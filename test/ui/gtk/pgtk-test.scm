@@ -1824,13 +1824,12 @@
 ;; GNU Emacs lays out the row whose top is above `it.last_visible_y`
 ;; and whose bottom crosses it (`try_window`'s loop), and the drawing
 ;; layer stops its ink at the window's box
-;; (`get_glyph_string_clip_rects`). This backend draws every row one
-;; cell high today - the per-face fonts that would make a row taller are
-;; named in DEPARTURES.md - so no row it is given places ink past the
-;; bottom. The run is therefore called *directly*, at five pixels above
-;; the text area's bottom: the same call the redisplay makes, at a place
-;; only a taller row could put it. Without the clip the run's background
-;; paints into the mode line's row.
+;; (`get_glyph_string_clip_rects`). A row that crosses the bottom is the
+;; one case the clip must catch, and the run is called *directly* at five
+;; pixels above the text area's bottom - the same call the redisplay
+;; makes, at a place only a row taller than the space left could put it.
+;; Without the clip the run's background paints into the mode line's
+;; row.
 ;;------------------------------------------------------------------
 
 (test-begin "schemacs_pgtk_text_area_clip")
@@ -1863,7 +1862,8 @@
   ;; The cursor is a glyph string too (`draw_window_cursor` hands it the
   ;; window), so its box stops at the same line.
   (dn:clear-frame-area! d)
-  (dn:draw-window-cursor! d w y 0 1 'filled-box-cursor 1 "X" token)
+  (dn:draw-window-cursor! d w y 0 (car (pt:pgtk-cell-size)) ch (- ch 4)
+                          'filled-box-cursor 1 "X" token)
   (let ((pixel (shot-of d)))
     (test-assert "the cursor box is drawn inside the text area"
                  (not (equal? white (pixel 4 (- bottom 2)))))
@@ -2719,4 +2719,178 @@
       (let ((after (shot-bytes d)))
         (test-assert "after a zoom and a shrink the screen is the one before it"
           (bytevector=? (cdr before) (cdr after)))))))
+
+;; A blank line has no text of its own, but `display_line` gives it the
+;; appended newline glyph (`append_space_for_newline`, `xdisp.c:26597`),
+;; whose face is the buffer's *remapped* default - so it scales with the
+;; text. Measuring it with the frame's line height instead made a
+;; shrunken buffer's single blank line look like two or three of its
+;; text lines. The same face measures the appended space itself
+;; (`PRODUCE_GLYPHS` uses the face's font), so its advance is the scaled
+;; space's, not a frame cell.
+(let* ((ed2 (get-buffer-create "text-scale-blank"))
+       (frame2 (fr:new-frame ed2 24 80))
+       (window2 (fr:frame-selected-window frame2)))
+  (with-current-buffer ed2 (insert "a\n\nb"))
+  (set-point ed2 1)
+  (parameterize ((fr:*current-frame* frame2)) (xd:redisplay-frames!))
+  (parameterize ((fr:*current-frame* frame2))
+    (scale:text-scale-increase -2))
+  (parameterize ((fr:*current-frame* frame2)) (xd:redisplay-frames!))
+  (let* ((rows (glyph-matrix-rows (window-current-matrix window2)))
+         (enabled (let loop ((i 0) (acc '()))
+                    (if (or (>= i (vector-length rows))
+                            (not (glyph-row-enabled? (vector-ref rows i))))
+                        (reverse acc)
+                        (loop (+ i 1) (cons (vector-ref rows i) acc)))))
+         (heights (map glyph-row-height enabled)))
+    (test-assert "the blank line has a row of its own"
+      (>= (length enabled) 3))
+    (test-equal "a blank line is as tall as the text lines around it"
+      (car heights) (cadr heights))
+    (test-equal "and so is the empty area below the buffer"
+      (car heights) (list-ref heights (- (length heights) 1)))
+    (test-assert "the blank line's space is measured in the scaled face"
+      (< (glyph-pixel-width
+          (vector-ref (glyph-row-glyphs (cadr enabled)) 0))
+         (fr:frame-char-width frame2)))))
 (test-end "schemacs_pgtk_text_scale")
+
+;;------------------------------------------------------------------
+;; The cursor scales with the text
+;;
+;; **`display_and_set_cursor` takes its height and ascent from the glyph
+;; *row*** (`xdisp.c:35379`: `w->phys_cursor_ascent = glyph_row->ascent;
+;; w->phys_cursor_height = glyph_row->height`), and its width is the
+;; glyph's own advance, which `draw_phys_cursor_glyph` leaves in
+;; `w->phys_cursor_width`. Frame-cell sizes here are what made the
+;; cursor "absurdly small" at a big text scale and "absurdly big" at a
+;; small one (Chris's report): the box stayed the frame's cell while the
+;; text around it was resized.
+;;------------------------------------------------------------------
+(test-begin "schemacs_pgtk_cursor_scale")
+
+(let* ((d (new-display))
+       (ed (get-buffer-create "cursor-big")))
+  (with-current-buffer ed (insert " \n \n"))
+  (set-point ed 1)
+  (let ((frame (fr:new-frame ed 24 80)))
+    (with-current-buffer ed (scale:text-scale-increase 4))
+    (parameterize ((fr:*current-frame* frame)) (xd:redisplay-frames!))
+    (let* ((w (fr:frame-selected-window frame))
+           (row (vector-ref (glyph-matrix-rows (window-current-matrix w)) 0))
+           (h (glyph-row-height row))
+           (gw (glyph-pixel-width (vector-ref (glyph-row-glyphs row) 0)))
+           ;; the cursor's column is the window's box left - the frame
+           ;; this suite has by now carries the 8-pixel fringes an
+           ;; earlier group set in `default-frame-alist'
+           (x0 (fr:window-box-left w))
+           (s (shot-of d)))
+      (test-assert "the cursor box is as tall as its row"
+        (equal? '(0 0 0) (s (+ x0 2) (- h 2))))
+      (test-assert "and as wide as its glyph, not the frame's cell"
+        (and (> gw (car cell-size))
+             (equal? '(0 0 0) (s (+ x0 (- gw 2)) (quotient h 2))))))))
+
+(let* ((d (new-display))
+       (ed (get-buffer-create "cursor-glyph")))
+  (with-current-buffer ed (insert "MMMM\nMMMM\n"))
+  (set-point ed 1)
+  (let ((frame (fr:new-frame ed 24 80)))
+    (with-current-buffer ed (scale:text-scale-increase 4))
+    (parameterize ((fr:*current-frame* frame)) (xd:redisplay-frames!))
+    (let* ((w (fr:frame-selected-window frame))
+           (row (vector-ref (glyph-matrix-rows (window-current-matrix w)) 0))
+           (h (glyph-row-height row))
+           (gw (glyph-pixel-width (vector-ref (glyph-row-glyphs row) 0)))
+           (x0 (fr:window-box-left w))
+           (s (shot-of d))
+           ;; the glyph is redrawn in the box in the ink colour
+           ;; (`draw_phys_cursor_glyph` with `DRAW_CURSOR`), so the
+           ;; character under a filled cursor stays visible
+           (ink (let loop ((x 0) (y 0) (n 0))
+                  (cond ((>= y h) n)
+                        ((>= x gw) (loop 0 (+ y 1) n))
+                        (else
+                         (loop (+ x 1) y
+                               (if (>= (car (s (+ x0 x) y)) 200)
+                                   (+ n 1)
+                                   n)))))))
+      (test-assert "the character under a filled cursor is drawn in it"
+        (> ink 3)))))
+
+(let* ((d (new-display))
+       (ed (get-buffer-create "cursor-small")))
+  (with-current-buffer ed (insert " \n \n"))
+  (set-point ed 1)
+  (let ((frame (fr:new-frame ed 24 80)))
+    (with-current-buffer ed (scale:text-scale-increase -2))
+    (parameterize ((fr:*current-frame* frame)) (xd:redisplay-frames!))
+    (let* ((w (fr:frame-selected-window frame))
+           (row (vector-ref (glyph-matrix-rows (window-current-matrix w)) 0))
+           (h (glyph-row-height row))
+           (x0 (fr:window-box-left w))
+           (s (shot-of d)))
+      (test-assert "a shrunk cursor stops at its row's bottom, not the cell's"
+        (and (< h (cdr cell-size))
+             (equal? '(255 255 255) (s (+ x0 2) (+ h 2))))))))
+(test-end "schemacs_pgtk_cursor_scale")
+
+;;------------------------------------------------------------------
+;; A window-tree change redraws the frame it changed
+;;
+;; GNU Emacs's window-tree DEFUNs end with `adjust_frame_glyphs (f)`
+;; (`window.c:3712` for `delete-other-windows-internal`) - the current
+;; matrices are freed and re-created empty, so the next redisplay draws
+;; every row. Without it the row diff skipped the rows the grown window
+;; judged equal, and pixels the old layout left behind survived: Chris's
+;; `C-x 1` on a split whose upper window's text was scaled left the
+;; central mode line and some of the discarded window's text on screen.
+;;
+;; The reference is a fresh frame showing the same buffer; after `C-x 1`
+;; the two surfaces must be identical, byte for byte.
+;;------------------------------------------------------------------
+(test-begin "schemacs_pgtk_window_layout_redraw")
+
+(let* ((ed (get-buffer-create "layout-scaled"))
+       (other (get-buffer-create "layout-plain")))
+  (with-current-buffer ed
+    (let loop ((i 1))
+      (when (<= i 60)
+        (insert (string-append "SCALED line " (number->string i)
+                               " abcdefghijklmnopqrstuvwxyz 0123456789"))
+        (insert "\n")
+        (loop (+ i 1)))))
+  (with-current-buffer other
+    (let loop ((i 1))
+      (when (<= i 60)
+        (insert (string-append "plain line " (number->string i)
+                               " abcdefghijklmnopqrstuvwxyz"))
+        (insert "\n")
+        (loop (+ i 1)))))
+  (set-point ed 1)
+  (set-point other 1)
+  ;; no cursor in either surface: this is about the rows a deleted
+  ;; window left behind, and with two frames the cursor belongs to the
+  ;; one whose turn came last
+  (set-buffer-local-value! ed 'cursor-type #f)
+  (set-buffer-local-value! other 'cursor-type #f)
+  (with-current-buffer ed (scale:text-scale-increase 4))
+  (let* ((dref (new-display))
+         (fref (fr:new-frame ed 24 80)))
+    (parameterize ((fr:*current-frame* fref)) (xd:redisplay-frames!))
+    (let ((ref (shot-bytes dref)))
+      (let* ((d (new-display))
+             (frame (fr:new-frame ed 24 80))
+             (upper (fr:frame-selected-window frame))
+             (lower (parameterize ((fr:*current-frame* frame))
+                      (window:split-window upper #f #f))))
+        (fr:set-window-buffer! lower other)
+        (parameterize ((fr:*current-frame* frame)) (fr:select-window upper))
+        (parameterize ((fr:*current-frame* frame)) (xd:redisplay-frames!))
+        (parameterize ((fr:*current-frame* frame))
+          (window:delete-other-windows upper))
+        (parameterize ((fr:*current-frame* frame)) (xd:redisplay-frames!))
+        (test-assert "C-x 1 on a scaled split paints the whole frame"
+          (bytevector=? (cdr ref) (cdr (shot-bytes d))))))))
+(test-end "schemacs_pgtk_window_layout_redraw")

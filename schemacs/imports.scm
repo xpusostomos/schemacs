@@ -279,6 +279,7 @@
     *adaptive-fill-function*
     *adaptive-fill-mode*
     *adaptive-fill-regexp*
+    *adjust-frame-glyphs-function*
     *adjust-suspend-auto-hscroll-function*
     *after-change-functions*
     *after-change-major-mode-hook*
@@ -1310,6 +1311,7 @@
     add-to-invisibility-spec
     add-to-list
     adjust-coding-eol-type
+    adjust-frame-glyphs
     adjust-frame-size!
     adjust-glyph-matrix
     adjust-intervals-for-deletion

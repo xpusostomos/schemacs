@@ -292,6 +292,12 @@
    ;; The seam `set-window-scroll-bars` marks a window stale through - the
    ;; glyph matrix is `xdisp.scm`'s. It installs the setter at load.
    *mark-window-redisplay-function*
+   ;; GNU Emacs's `adjust_frame_glyphs` (`dispnew.c:2600`), the call every
+   ;; DEFUN that rewrites a window tree makes so that the next redisplay
+   ;; draws every row. The matrices are `xdisp.scm`'s, so it goes through
+   ;; this seam like the one above.
+   *adjust-frame-glyphs-function*
+   adjust-frame-glyphs
    %window-end-pos set!%window-end-pos
    %window-end-vpos set!%window-end-vpos
    %window-end-valid? set!%window-end-valid?
@@ -1626,6 +1632,36 @@
       ;; the suite's fabricated frames see.
       ;;--------------------------------------------------------------
       (make-parameter (lambda (window) #f)))
+
+    (define *adjust-frame-glyphs-function*
+      ;; GNU Emacs's `adjust_frame_glyphs` (`dispnew.c:2600`): "Adjust
+      ;; glyph matrices of frame F." It is what every DEFUN that rewrites
+      ;; a window tree calls - `split-window-internal` (`window.c:5677`),
+      ;; `delete-window-internal` (`:5808`), `delete-other-windows-
+      ;; internal` (`:3712`), `window-resize-apply` (`:4996`) and
+      ;; `set-window-configuration` (`:8054`) - and the part a layout
+      ;; change needs is the one C does first: `free_window_matrices`,
+      ;; then allocate the frame's matrices again empty. A current matrix
+      ;; is what the row diff compares against, so a window that grows
+      ;; into rows the old layout left *disabled* must not keep it: the
+      ;; rows it was clipped to were only partly painted, and the diff
+      ;; would skip them and leave the old window's mode line and text on
+      ;; the surface. That is exactly `C-x 1` on a split with the upper
+      ;; window's text scaled (Chris's report): the central mode line
+      ;; survived in the band where the kept window's last old row had
+      ;; been cut off.
+      ;;
+      ;; The matrices are `xdisp.scm`'s, so the call goes through this
+      ;; seam - the same arrangement as `*mark-window-redisplay-function*`
+      ;; - and `xdisp.scm` installs the real one at load. A no-op until it
+      ;; does, which is what a suite's fabricated frames see.
+      ;;--------------------------------------------------------------
+      (make-parameter (lambda (frame) #f)))
+
+    (define (adjust-frame-glyphs frame)
+      ;; GNU Emacs's `adjust_frame_glyphs` for FRAME, through the seam.
+      ;;--------------------------------------------------------------
+      ((*adjust-frame-glyphs-function*) frame))
 
     (define *record-window-buffer-function*
       ;; GNU Emacs's `Fset_window_buffer` calls `record-window-buffer`

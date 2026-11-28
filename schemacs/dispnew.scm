@@ -731,9 +731,10 @@
     ;;     draw_phys_cursor_glyph (w, cursor_row, hl);
     ;;
     ;; - the glyph at the *previous* cursor position, redrawn in its own
-    ;; face. `(erase-window-cursor! display window row column cells text
-    ;; token)', with the arguments `draw-window-cursor!' takes less TYPE
-    ;; and WIDTH: there is no shape to draw, only the glyph to put back,
+    ;; face. `(erase-window-cursor! display window row column width height
+    ;; ascent text token)', with the arguments `draw-window-cursor!' takes
+    ;; less TYPE and CURSOR-WIDTH: there is no shape to draw, only the
+    ;; glyph to put back, at its own width and on the row's baseline,
     ;; clipped to WINDOW's text area as the draw is.
     ;;
     ;; **This is not optional once a frame stops being repainted whole.**
@@ -748,20 +749,23 @@
     ;; Put the display cursor at pixel ROW, COLUMN (frame coordinates),
     ;; in the shape TYPE, over the text TEXT drawn in TOKEN's face.
     ;; Emacs's `draw_window_cursor'. `(draw-window-cursor! display window
-    ;; row column cells type width text token)'.
+    ;; row column width height ascent type cursor-width text token)'.
     ;;
     ;; **WINDOW is the one being drawn**, as in the C's `draw_window_cursor
     ;; (struct window *w, ...)`: a backend clips the cursor to the window's
     ;; text area as it clips a glyph string (`get_glyph_string_clip_rects`),
     ;; which matters on a row cut off at the bottom.
     ;;
-    ;; CELLS is how many cells the *glyph* under the cursor takes: a
-    ;; cursor over a double-width character is drawn over two cells, as
-    ;; Emacs's is - it sits on the glyph, and the glyph is two cells.
-    ;; WIDTH is the cursor's own measurement, which is a different number
-    ;; and only some types use it: a bar's thickness, an hbar's height.
-    ;; Emacs carries the two as `w->phys_cursor_width' and the
-    ;; `cursor_width' out-parameter of `get_window_cursor_type'.
+    ;; WIDTH is `w->phys_cursor_width`: the *glyph's* own advance, which is
+    ;; what `draw_phys_cursor_glyph` leaves it as - the cursor sits on the
+    ;; glyph, so a wide character's cursor covers it whole and a scaled
+    ;; face's cursor is the scaled glyph's width. HEIGHT and ASCENT are
+    ;; the glyph *row*'s, which `display_and_set_cursor` records as
+    ;; `phys_cursor_height`/`phys_cursor_ascent` (`xdisp.c:35379`).
+    ;; CURSOR-WIDTH is the type's own measurement - the `cursor_width`
+    ;; out-parameter of `get_window_cursor_type` - which is a different
+    ;; number and only some types use: a bar's thickness, an hbar's
+    ;; height.
     ;;
     ;; TYPE is one of `filled-box-cursor', `hollow-box-cursor',
     ;; `bar-cursor', `hbar-cursor' and `no-cursor' - the C's own

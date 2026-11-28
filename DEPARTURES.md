@@ -22559,3 +22559,162 @@ and periods, define/destroy/face, the two logical mappings (including
 the 4-slot partial and the `t` fallback), the buffer-local options, the
 styles and the query seam - and `pgtk-test.scm`'s fringe group, which
 reads the rendered row's bitmap and draws a user bitmap in red.
+
+## A blank line did not scale with the text (2026-11-28)
+
+Chris: at smaller text-scale amounts a single blank line in a Groovy
+file looked like three or four blank lines. Its row kept the frame's
+height while the text rows shrank.
+
+`row-metrics` measured a row with no text runs - an empty line - with
+`(face-metrics display #f)`, the *frame's* font. Emacs's `display_line`
+never has such a row on a window system: it appends a space at the
+line's end (`append_space_for_newline`, `xdisp.c:26597`), whose face is
+the newline's own, and at `ZV` the `default_face_p` form (`:26083`)
+uses `lookup_basic_face (DEFAULT_FACE_ID)` - the buffer's *remapped*
+default. `compute_line_metrics`'s `FRAME_LINE_HEIGHT` fallback is for a
+row that displays nothing *at all*, not for an empty line.
+
+`row-metrics` now takes whether the row ends its line (LAST?), merges
+the appended newline glyph's face into the row's ascent/descent (the
+C's two maxima), and falls back to the frame font only when there is no
+glyph at all. That is also what makes the blank rows below `ZV` scale,
+as Emacs's do - measured on Emacs 31.1 under broadway: `posn-at-point`
+at `ZV` is y=20 unscaled and y=29 at text-scale amount 2.
+
+The same pass fixed four callers that handed a *token* to
+`face-text-width`, which wants attributes: `%window-reserve-width`,
+the two edge-marker widths in `display-window!` and in
+`draw-glyph-row!` (and `draw-special-glyph!`), and the appended
+newline's space. On a terminal a token is the folded attribute plist,
+so they happened to work; on Gtk a token is an integer, so every one of
+them measured in the frame's font: a text-scaled buffer's `$` and `\`
+had the unscaled advance, and the appended space had the frame cell's
+width. `default-face-attrs` (`merge-face-ref 'default` over an empty
+set, Emacs's `lookup_basic_face`) is the attributes those sites pass
+now; `append-space-for-newline!` measures its space with them, as
+`PRODUCE_GLYPHS` draws it with the face's font (`:24288`).
+
+Tests: `schemacs_pgtk_text_scale` gained the blank-line case - at
+scale -2 the blank row's height equals the text rows', so does the
+last empty row below the buffer, and the blank line's space advance is
+smaller than a frame cell. Both height checks fail with the newline
+face disabled: the blank row keeps the frame's 21-pixel line while the
+text rows shrink.
+
+## The cursor is glyph-sized, and a window tree change redraws its frame
+## (2026-11-28)
+
+Two reports from Chris in one session - "the cursor doesn't scale with
+the text" and "C-x 1 after scaling leaves the central mode line and
+some smaller text until a PGDN" - and both were places where the C has
+a rule this tree had not ported.
+
+### The cursor's geometry
+
+`display_and_set_cursor` (`xdisp.c:35292`) takes a filled cursor's
+width from `draw_phys_cursor_glyph`, which draws the *one glyph* at
+`w->phys_cursor.hpos` and leaves
+
+    w->phys_cursor_width = x1 - w->phys_cursor.x;      /* :35132 */
+
+- the glyph's own advance - and its height and ascent from the glyph
+*row* (`:35379`):
+
+    w->phys_cursor_ascent = glyph_row->ascent;
+    w->phys_cursor_height = glyph_row->height;
+
+`pgtk_draw_hollow_cursor` takes the width from
+`get_phys_cursor_geometry` (`:34984`, the glyph's `pixel_width`, or
+`min (FRAME_COLUMN_WIDTH, wd)` on a stretch glyph) and
+`pgtk_draw_bar_cursor` clamps its bar to `min (cursor_glyph->pixel_width,
+width)` (`pgtkterm.c:3011`).
+
+This tree passed `cursor-cells` - a *frame-cell* count from the buffer
+character at point - and the backends drew
+`cell-width × cells` by `cell-height` with `*font-ascent*`. Everything
+there is frame metrics, so a text-scaled buffer's cursor stayed the
+frame's size: absurdly small at a big scale and absurdly big at a small
+one, which is exactly what was reported.
+
+Now `render!` computes the C's three numbers before it draws:
+`phys-cursor-hpos` finds the glyph at the cursor's pixel x by walking
+the row's advances (the walk `%buffer-posn-from-pixels` makes for a
+click - and the *index*, where the old code handed the pixel offset on
+as one, so on Gtk a filled cursor almost always redrew the default
+space instead of the character under it), `phys-cursor-glyph` is
+`get_phys_cursor_glyph` at that index, `phys-cursor-width` is the
+glyph's `pixel-width`, and the row's `glyph-row-ascent`/`-height`/`-y`
+are the row's own. `draw-window-cursor!` and `erase-window-cursor!`
+take `(width height ascent)` in place of `cells`, and the Gtk methods
+draw the box at the glyph's advance and the row's height, on the row's
+baseline, with the glyph's *own font* in the ink colour
+(`cursor-ink-colour`); the hollow box's height is the font's
+ascent+descent raised to `FRAME_LINE_HEIGHT` and clipped to the row;
+the bar is `min (width, cursor-width)`.
+
+**Named departures**:
+
+* The hollow box's height uses the *row's* ascent and the face font's
+  descent. Emacs prefers the glyph's own ascent when it is taller than
+  the row's (`get_phys_cursor_geometry`'s `row->ascent < glyph->ascent`
+  branch); a glyph here does not record font metrics - its face's font
+  record does - so the branch has nothing to read. It is visible only on
+  a row whose tallest face is not the cursor glyph's.
+* A filled cursor's glyph is drawn with its font and colours, but not
+  its underline or strike-through (Emacs draws the whole glyph string
+  under `DRAW_CURSOR`). Nothing a scaled cursor needs.
+* The phys-cursor record is **per frame**, not per window
+  (`*phys-cursors*`, a weak-key hash). Emacs keeps `w->phys_cursor` on
+  the window and erases a window's cursor when that window is
+  redisplayed. This renderer draws one cursor per frame - the frame's
+  selected window - and redisplays every frame on every pass, so one
+  global record made the *last frame redisplayed* the only one with a
+  cursor: rendering the second frame erased the first's. Measured with
+  two frames on two displays, each now keeping its cursor. The window a
+  record belongs to travels in it, so a cursor is erased even after the
+  frame's selection has moved.
+
+### `adjust_frame_glyphs` and the stale surface after C-x 1
+
+`Fdelete_other_windows_internal` ends with
+
+    adjust_frame_glyphs (f);          /* window.c:3712 */
+
+and so do `Fsplit_window_internal` (`:5677`), `Fdelete_window_internal`
+(`:5808`) and `Fset_window_configuration` (`:8054`) - every DEFUN that
+rewrites a window tree. `adjust_frame_glyphs` (`dispnew.c:2600`) frees
+and re-allocates the frame's glyph matrices (`free_window_matrices`),
+so the next redisplay has *no current matrix* to diff against and draws
+every row.
+
+This tree diffs each window's desired matrix against its current one
+and skips equal rows. A row that was clipped by the window's bottom -
+because the window was smaller, or the row was taller than the space
+left - was only *partly* painted, yet the current matrix claims it
+whole. When the window grows (C-x 1 after a split with the upper
+window's text scaled large), such a row compares equal and is skipped:
+the pixels below its old clip line keep whatever the old layout left
+there. Measured: with the split's 39-pixel rows, the kept window's last
+old row was cut at y=220 and its row ran to 234, so a 14-pixel band of
+the deleted central mode line survived - and the failure reproduced
+headlessly as a 30,780-byte difference against a from-scratch frame.
+
+`frame.scm` now has the seam `*adjust-frame-glyphs-function*` and
+`adjust-frame-glyphs` (the matrices are `xdisp.scm`'s, as with
+`*mark-window-redisplay-function*`); `xdisp.scm` installs a function
+that **clears every window's current and desired matrix and marks the
+window display-inaccurate**, which is the state `free_window_matrices`
++ allocation leaves; and `window.scm` calls it from the four sites
+above (`window-resize-apply` already garbages the frame). The surface is
+*not* cleared - `adjust_frame_glyphs` does not clear the screen either;
+every row is drawn again and the windows tile the frame.
+
+The regression is `schemacs_pgtk_window_layout_redraw`: a 60-line
+scaled buffer in a split against an unscaled one, `C-x 1`, and the
+surface must equal a fresh frame's byte for byte (it differed by 30,780
+bytes before). `schemacs_pgtk_cursor_scale` pins the cursor's new
+geometry: the box reaches its row's bottom, it is wider than the frame
+cell at scale +4, the character under a filled cursor is drawn in it,
+and at scale -2 the box stops at its row's bottom rather than the
+frame cell's.

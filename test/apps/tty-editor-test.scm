@@ -1700,7 +1700,8 @@
 
 ;; **The terminal's cursor is placed at the cursor's frame row and
 ;; column**, which is a different call from drawing it: `render!` reads
-;; the saved `*phys-cursor*` record when it places the terminal cursor.
+;; the frame's saved cursor record (`*phys-cursors*`) when it places the
+;; terminal cursor.
 ;; A change to that record's shape - the window it gained so the cursor
 ;; could be clipped - shifted the numbers once: a window reached
 ;; `set-terminal-cursor!` as the row, and the terminal's `cmgoto` raised

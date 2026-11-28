@@ -281,11 +281,12 @@
       (set!test-display-terminal-cursor d (list row column)))
 
     (define-method (erase-window-cursor! (d <test-display>) window row column
-                                         cells text token)
+                                         width height ascent text token)
       (set!test-display-cursor d #f))
 
     (define-method (draw-window-cursor! (d <test-display>) window row column
-                                        cells type width text token)
+                                        width height ascent type cursor-width
+                                        text token)
       (set!test-display-cursor d (list row column type)))
 
     (define-method (flush-display! (d <test-display>)) #t)

@@ -78,6 +78,10 @@
           frame-number-of-windows set!frame-number-of-windows
           *frame-list*
           *mark-window-redisplay-function*
+          ;; `adjust_frame_glyphs`, which every DEFUN that rewrites a
+          ;; window tree calls - the matrices it empties are the
+          ;; redisplay's, so it arrives through frame.scm's seam.
+          adjust-frame-glyphs
           window-type?
           make<window>
           frame-selected-window frame-windows select-window
@@ -789,6 +793,10 @@ narrower, explicitly specify the SIZE argument of that function."
                           0 #f 0 0 0 0)))
                 (%split-window-install! frame window new horizontal before?
                                         top height start width)
+                ;; `adjust_frame_glyphs (f)` (`window.c:5677`): a leaf
+                ;; split is the C's other `adjust_frame_glyphs` site, and
+                ;; the grown/new window must draw every row it owns.
+                (adjust-frame-glyphs frame)
                 new)))
           (let* ((frame (window-frame window))
                  (refer (if (window-live-p window)
@@ -835,6 +843,8 @@ narrower, explicitly specify the SIZE argument of that function."
                           0 #f 0 0 0 0)))
                 (%split-window-install! frame window new horizontal before?
                                         top height left width)
+                ;; `adjust_frame_glyphs (f)` (`window.c:5677`).
+                (adjust-frame-glyphs frame)
                 new))))))
     (define (split-main-window-below buffer size)
       ;; Show BUFFER in a new window at the bottom of the frame, SIZE rows
@@ -2146,6 +2156,10 @@ minibuffer window or is dedicated to its buffer."
             (unless (eq? (window-buffer (selected-window))
                          new-current-buffer)
               (goto-char (max 1 old-point)))))
+        ;; `adjust_frame_glyphs (f)` (`window.c:8054`): the restored
+        ;; tree hands windows rectangles and buffers they were not
+        ;; showing, so no current row is a picture of the screen.
+        (when (frame-live-p frame) (adjust-frame-glyphs frame))
         (and (frame-live-p frame) #t)))
 
     (define (switch-to-buffer-other-window buffer-or-name . args)
@@ -2506,6 +2520,10 @@ minibuffer window or is dedicated to its buffer."
                 ;; the end of the C's success branch - a *failed* delete
                 ;; is not a window change.
                 (set!frame-window-change frame #t)
+                ;; `adjust_frame_glyphs (f)` (`window.c:5808`), after the
+                ;; resize applied the sizes: the surviving windows own
+                ;; rows that were not theirs (or were clipped) before.
+                (adjust-frame-glyphs frame)
                 #f))))))
 
     (define-command (delete-window window)
@@ -2595,6 +2613,14 @@ WINDOW defaults to the selected one. Return nil."
         ;; the same two facts in `frame-windows` (the body) and
         ;; `frame-minibuffer-window`, and `window-list` composes them.
         (set!frame-windows frame (list window))
+        ;; `adjust_frame_glyphs (f)` (`window.c:3712`), the C's last act
+        ;; before it returns: the kept window has grown into rows it was
+        ;; clipped to - some only partly painted - so every matrix is
+        ;; emptied and the next redisplay draws every row. Without it the
+        ;; diff skipped the rows it judged equal and left the discarded
+        ;; window's mode line and text on the surface: Chris's C-x 1 on
+        ;; a split with the upper window's text scaled.
+        (adjust-frame-glyphs frame)
         window))
 
     (define-command (split-window-below size window-to-split)

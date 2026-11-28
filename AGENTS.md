@@ -19859,3 +19859,105 @@ Tests: `test/fringe-test.scm` (33) is in the runner; the pgtk fringe
 group draws a real bitmap and a user bitmap and reads the pixels.
 Full battery on the settled tree: **124 suites, exit 0**, and
 `tools/pty-check.py` **116/116**.
+
+# Blank lines scale with the text (2026-11-28)
+
+Chris: at small text sizes one blank line looked like three or four of
+them. `row-metrics` measured an empty line with the frame's font.
+Emacs's `display_line` gives every line an appended newline glyph
+(`append_space_for_newline`), whose face is the newline's - or, at ZV,
+the buffer's remapped default - so an empty line's row is the default
+face's height and scales with the text. `row-metrics` now takes a
+LAST? flag (whether the row ends its line), merges that glyph's face
+into the row's ascent/descent, and uses the frame font only for a row
+with no glyph at all. Blank rows below the buffer scale too (measured
+on Emacs: `posn-at-point` at ZV is y=29 at text-scale 2, y=20
+unscaled).
+
+**Also fixed, and worth knowing for any new code: `face-text-width`
+takes face *attributes*, and several callers passed
+`(face->attribute 'default)` - a token.** On a terminal the token is
+the folded attribute plist, so it worked; on Gtk it is an integer, so
+the edge markers (`$`/`\`), the wrap reserve and the appended
+newline's space all measured in the frame's font. `default-face-attrs`
+in `xdisp.scm` is the attributes to pass. Pass attributes, never a
+token.
+
+Tests: `schemacs_pgtk_text_scale` (blank-line height, the empty area
+below the buffer, and the scaled space advance); pgtk 193, full
+battery and pty re-run on the settled tree.
+
+# The cursor scales with the text, and a window tree change redraws its
+# frame (2026-11-28)
+
+Two reports from Chris - *"the cursor doesn't scale with the text ... at
+big font sizes absurdly small and at small font sizes absurdly big"* and
+*"C-x 1 after scaling the upper window left the central mode line and
+some of the smaller text until a PGDN"* - and both were C rules this
+tree had not ported. DEPARTURES.md's section of this date has the C and
+every named departure; this is what the next session needs.
+
+## The cursor
+
+`render!` computed `cursor-cells` (a *frame-cell* count from the buffer
+character) and the Gtk backend drew `cells × cell-width` by
+`cell-height` on `*font-ascent*`. Everything there is frame metrics, so
+the cursor never scaled. GNU Emacs's `display_and_set_cursor`
+(`xdisp.c:35292`) takes the *width* from the glyph -
+`draw_phys_cursor_glyph` leaves `w->phys_cursor_width = x1 - x`
+(`:35132`) - and the height and ascent from the glyph *row*
+(`:35379`).
+
+What is in now:
+
+* `phys-cursor-hpos`, `phys-cursor-glyph`, `phys-cursor-width` in
+  `xdisp.scm` - `w->phys_cursor.hpos`/`get_phys_cursor_glyph`/the
+  width. **`hpos` is a glyph index**, found by walking the row's
+  advances to the cursor's pixel x; the old code passed the *pixel
+  offset* where an index was wanted, so on Gtk (9-pixel cells) a filled
+  cursor almost always redrew the default space and hid the character.
+* `draw-window-cursor!`/`erase-window-cursor!` take
+  `(width height ascent)` where they took `cells`; a filled box is the
+  glyph's advance by the row's height, the glyph redrawn in its own font
+  on the row's baseline; a hollow box is the glyph's width and the
+  font's ascent+descent clipped to the row; a bar is
+  `min (width, cursor-width)`. Three backends and the one direct call in
+  `pgtk-test` take the new argument list.
+* `*phys-cursors*` is **per frame** (a weak-key hash), not one global
+  `*phys-cursor*`: redisplaying a frame erased the previous frame's
+  cursor, so with two frames only the last redisplayed had one. Emacs
+  keeps `w->phys_cursor` per window; per frame is what this renderer's
+  one-cursor-per-frame needs, and the window travels in the record.
+* `note-phys-cursor!` takes FRAME first; the terminal placement reads
+  `(hashq-ref *phys-cursors* frame)`.
+
+## `adjust_frame_glyphs`
+
+`Fdelete_other_windows_internal` ends `adjust_frame_glyphs (f)`
+(`window.c:3712`), as do `split-window-internal`, `delete-window-
+internal` and `set-window-configuration`. It frees and re-allocates the
+frame's matrices, so the next redisplay has no current matrix and draws
+every row. This tree's row diff skipped a row that had been *clipped* by
+its window's bottom (only partly painted, but claimed whole by the
+current matrix), so after `C-x 1` a band of the deleted central mode
+line survived.
+
+* `frame.scm`: `*adjust-frame-glyphs-function*` seam (default no-op) and
+  `adjust-frame-glyphs`; exported, so `imports.scm` was regenerated.
+* `xdisp.scm` installs the real function at load: clear every window's
+  current and desired matrix (`clear-glyph-matrix`) and
+  `mark-window-display-accurate-1 w #f`. The surface is not cleared -
+  the C does not clear the screen either; every row is simply drawn.
+* `window.scm` calls it at the four C sites: `delete-other-windows`,
+  both `split-window` branches, `delete-window-internal`, and
+  `set-window-configuration`. `window-resize-apply` already garbages
+  the frame (stronger than the C, fine).
+
+**Tests**: `schemacs_pgtk_cursor_scale` (4) - the box reaches its row's
+bottom, is wider than the frame cell at scale +4, the character under a
+filled cursor is drawn, and at scale -2 the box stops at the row's
+bottom; `schemacs_pgtk_window_layout_redraw` (1) - C-x 1 on a scaled
+split must equal a fresh frame byte for byte (30,780 bytes different
+before the fix). `pgtk-test` is 198 passes; all affected suites pass;
+`imports.scm` regenerated (153 libraries, 6,465 names). **A running
+editor keeps its code - restart before looking.**

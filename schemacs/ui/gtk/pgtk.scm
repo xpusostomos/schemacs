@@ -3809,104 +3809,115 @@
       (or (face-token-background token) (frame-background-colour frame)))
 
     (define-method (draw-window-cursor! (d <pgtk-display>) window row column
-                                        cells type width text token)
-      ;; The cursor at the cell, in the shape TYPE.
+                                        width height ascent type cursor-width
+                                        text token)
+      ;; The cursor at frame pixel (COLUMN, ROW), in the shape TYPE.
       ;;
-      ;; A *filled box* is not a black rectangle painted over the text -
-      ;; that is what it used to be here, and it hid the character under
-      ;; the cursor. Emacs fills the box and then redraws the glyph in
-      ;; the ink colour (`draw_phys_cursor_glyph' with `DRAW_CURSOR'), so
-      ;; the character stays readable. CELLS is how many cells the glyph
-      ;; under the cursor takes, which is what the box has to cover.
+      ;; **The geometry is the glyph's and the row's**, as GNU Emacs's
+      ;; `display_and_set_cursor` sets it (`xdisp.c:35379`): WIDTH is
+      ;; `w->phys_cursor_width` - the advance of the glyph under the
+      ;; cursor, as `draw_phys_cursor_glyph` leaves it - and HEIGHT and
+      ;; ASCENT are the glyph *row*'s, from `compute_line_metrics`.
+      ;; Frame-cell sizes here are what made the cursor stay frame-sized
+      ;; while `text-scale-mode` resized the text: absurdly small at a
+      ;; big scale, absurdly big at a small one.
       ;;
-      ;; The box's rectangle is in cells because this display's grid is;
-      ;; a bar's WIDTH is in *pixels*, as Emacs's is - its default of 2
-      ;; is two pixels of a real font, not two cells.
+      ;; A *filled box* is not a black rectangle painted over the text:
+      ;; Emacs fills the box and then redraws the glyph in the ink colour
+      ;; (`draw_phys_cursor_glyph` with `DRAW_CURSOR`), so the character
+      ;; stays readable - and in the glyph's *own* font, so a scaled
+      ;; character is drawn at its scaled size.
+      ;;
+      ;; **CURSOR-WIDTH is the type's own measurement** -
+      ;; `get_window_cursor_type`'s `*width` out-parameter: a bar's
+      ;; thickness, an hbar's height. Emacs clamps both to the glyph's
+      ;; advance (`pgtkterm.c`).
       ;;--------------------------------------------------------------
       (let ((cr (pgtk-cr d)))
         (when cr
-          ;; **ROW is a pixel y and COLUMN a cell x.** The redisplay
-          ;; hands the cursor the same coordinates it hands
-          ;; `write-glyphs!' - a pixel y from its own row walk, which is
-          ;; `w->cursor.y' in the C - and this used to multiply it by the
-          ;; cell height a second time (`cell-y'): a cursor on row 3 of a
-          ;; 20-pixel cell landed at 1200 pixels, below the document.
-          ;; Chris, on the font-resizing editor: "it goes down a dozen
-          ;; lines to an empty square, but the cursor flashes /" - the
-          ;; glyph was right, the place was not. X stays a cell, the
-          ;; horizontal pitch being one per frame, as in the run draw.
-          ;; **The cursor is clipped to the text area with the row**:
-          ;; `get_glyph_string_clip_rects` applies to the cursor's glyph
-          ;; string too, so a cursor on a row cut off at the bottom stops
-          ;; at the same line its text does.
           (with-pgtk-clip
            d (pgtk-text-area-clip d window)
            (lambda ()
-          (let ((left column)
-                (top row)
-                (box-w (* *cell-width* (max 1 cells))))
-            (let ((frame (pgtk-frame-for d)))
-              (case type
-                ((no-cursor) #t)
-                ((filled-box-cursor)
-                 (apply cairo-set-source-rgb cr (cursor-box-colour frame))
-                 (cairo-rectangle cr left top box-w *cell-height*)
-                 (cairo-fill cr)
-                 ;; the glyph again, in the ink colour, so it is visible
-                 (apply cairo-set-source-rgb cr (cursor-ink-colour token frame))
-                 (pgtk-show-text! d text left (+ top *font-ascent*)))
-                ((hollow-box-cursor)
-                 (apply cairo-set-source-rgb cr (cursor-box-colour frame))
-                 (cairo-set-line-width cr 1)
-                 (cairo-rectangle cr (+ left 0.5) (+ top 0.5)
-                                  (- box-w 1) (- *cell-height* 1))
-                 (cairo-stroke cr))
-                ((bar-cursor)
-                 (apply cairo-set-source-rgb cr (cursor-box-colour frame))
-                 (cairo-rectangle cr left top (max 1 width) *cell-height*)
-                 (cairo-fill cr))
-                ((hbar-cursor)
-                 ;; the bar sits at the foot of the cell, as Emacs's does
-                 (apply cairo-set-source-rgb cr (cursor-box-colour frame))
-                 (cairo-rectangle cr left (- (+ top *cell-height*)
-                                             (max 1 width))
-                                  box-w (max 1 width))
-                 (cairo-fill cr))
-                (else #t)))))))))
+             (let ((left column)
+                   (top row)
+                   (box-w (max 1 width))
+                   (box-h (max 1 height))
+                   (frame (pgtk-frame-for d)))
+               (case type
+                 ((no-cursor) #t)
+                 ((filled-box-cursor)
+                  ;; `pgtk_set_cursor_gc` (`pgtkterm.c:1256`): the ink is
+                  ;; the face's own background, so the glyph reads inside
+                  ;; the cursor - and "If the glyph would be invisible,
+                  ;; try a different foreground": the face's foreground,
+                  ;; then the frame's, before ink and box can coincide.
+                  (let* ((box (cursor-box-colour frame))
+                         (ink (cursor-ink-colour token frame))
+                         (ink (if (equal? ink box)
+                                  (or (face-token-foreground token)
+                                      (colour->rgb
+                                       (face-attribute 'default ':foreground))
+                                      (list 0.0 0.0 0.0))
+                                  ink)))
+                    (apply cairo-set-source-rgb cr box)
+                    (cairo-rectangle cr left top box-w box-h)
+                    (cairo-fill cr)
+                    ;; the glyph again, in the ink colour, so it is
+                    ;; visible; its baseline is the row's
+                    (apply cairo-set-source-rgb cr ink)
+                    (pgtk-show-text! d text left (+ top ascent)
+                                     (face-token-font-description token))))
+                 ((hollow-box-cursor)
+                  ;; `get_phys_cursor_geometry`: the glyph's width; the
+                  ;; height is the font's ascent + descent raised to the
+                  ;; frame's line height and clipped to the row. (The
+                  ;; glyph's *own* ascent, which Emacs uses when it is
+                  ;; taller than the row's, is not carried - a glyph here
+                  ;; does not record font metrics; named in
+                  ;; DEPARTURES.md.)
+                  (let* ((descent (face-token-font-descent token))
+                         (h0 (min *cell-height* box-h))
+                         (h (min box-h (max h0 (+ ascent descent)))))
+                    (apply cairo-set-source-rgb cr (cursor-box-colour frame))
+                    (cairo-set-line-width cr 1)
+                    (cairo-rectangle cr (+ left 0.5) (+ top 0.5)
+                                     (- box-w 1) (- h 1))
+                    (cairo-stroke cr)))
+                 ((bar-cursor)
+                  (apply cairo-set-source-rgb cr (cursor-box-colour frame))
+                  (cairo-rectangle cr left top
+                                   (max 1 (min box-w cursor-width))
+                                   box-h)
+                  (cairo-fill cr))
+                 ((hbar-cursor)
+                  ;; the bar sits at the foot of the row, as Emacs's does
+                  (let ((bar (max 1 (min box-h cursor-width))))
+                    (apply cairo-set-source-rgb cr (cursor-box-colour frame))
+                    (cairo-rectangle cr left (- (+ top box-h) bar)
+                                     (max 0 (- box-w 1)) bar)
+                    (cairo-fill cr)))
+                 (else #t))))))))
 
     (define-method (erase-window-cursor! (d <pgtk-display>) window row column
-                                         cells text token)
+                                         width height ascent text token)
       ;; Put the glyph at the old cursor position back: GNU Emacs's
       ;; `erase_phys_cursor`'s last act, `draw_phys_cursor_glyph (w,
-      ;; cursor_row, hl)` - the glyph at the *old* cursor position drawn
-      ;; back in its own face. A box or bar cursor is painted over the
-      ;; row, so the character under it is in the surface again only if
-      ;; this puts it there: the row the cursor sits on is usually one
-      ;; the diff did not select.
+      ;; cursor_row, hl)` - the glyph drawn back in its own face, at its
+      ;; own width and on the row's baseline. A box or bar cursor is
+      ;; painted over the row, so the character under it is in the
+      ;; surface again only if this puts it there: the row the cursor
+      ;; sits on is usually one the diff did not select.
       ;;--------------------------------------------------------------
       (let ((cr (pgtk-cr d)))
         (when cr
-          ;; the glyph goes back inside the text area, like the draw
           (with-pgtk-clip
            d (pgtk-text-area-clip d window)
            (lambda ()
-          (let* ((left column)
-                 (top row)
-                 (box-w (* *cell-width* (max 1 cells))))
-            (apply cairo-set-source-rgb
-                   cr
-                   (or (face-token-background token)
-                       (colour->rgb (face-attribute 'default ':background))
-                       (list 1.0 1.0 1.0)))
-            (cairo-rectangle cr left top box-w *cell-height*)
-            (cairo-fill cr)
-            ;; and the glyph in its own colour, which is what
-            ;; `draw_phys_cursor_glyph` ends by doing
-            (when (and text (> (string-length text) 0))
-              (apply cairo-set-source-rgb
-                     cr
-                     (or (face-token-foreground token) (list 0.0 0.0 0.0)))
-              (pgtk-show-text! d text left (+ top *font-ascent*)))))))))
+             ;; One run of one glyph, drawn by the same code that drew
+             ;; the row: the face's background, the glyph in its own
+             ;; font, and its underline.
+             (%pgtk-write-run d (list (cons text (max 1 width)))
+                              row column token ascent height))))))
 
     (define (pgtk-present! d gtk-cr)
       ;; Paint what we have drawn into the context Gtk handed us. This is

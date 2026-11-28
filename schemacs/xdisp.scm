@@ -35,7 +35,8 @@
     ;; is an exact one - `pgtk.sld''s `pgtk-ensure-surface!' makes
     ;; the same conversion for the same reason.
     (only (guile) delq filter sort string<? inexact->exact format cdddr
-          make-hash-table hashq-set! hashq-ref
+          make-hash-table hashq-set! hashq-ref hashq-remove!
+          make-weak-key-hash-table
           ;; `string-pixel-width` measures the widest line of a string
           ;; that holds newlines, as the C's `buffer-text-pixel-size`
           ;; does over the work buffer.
@@ -207,6 +208,7 @@
          window-config-scroll-bar-cols window-scroll-bar-width window-live-p
          scroll-bar-adjust-thumb-portion
          *mark-window-redisplay-function*
+         *adjust-frame-glyphs-function*
          window-list
          ;; `WINDOW_XFRAME (w)': the frame a window is on, which is what
          ;; the drawing of a window asks when the frame being drawn is
@@ -260,8 +262,7 @@
           fringe-bitmap-period fringe-bitmap-align fringe-bitmap-face
           fringe-align-center fringe-align-top fringe-align-bottom)
     (only (schemacs disp-table)
-         char-display-cursor-width char-display-width
-         char-display-glyph display-text-width)
+         char-display-width char-display-glyph display-text-width)
     ;; `current-line-display-column' is `indent.c''s walk - it moved out of
     ;; `disp-table.sld' on 2026-10-06, when it stopped being a second copy
     ;; of `scan_for_column' and became that function asked one question.
@@ -2932,6 +2933,19 @@ buffer size, the line number and the column number."
     ;;----------------------------------------------------------------
     ;; Faces
 
+    (define (default-face-attrs)
+      ;; The buffer's `default' face as `face_at_buffer_position` starts
+      ;; from: `merge_face_ref` over an empty set, which applies the
+      ;; buffer's `face-remapping-alist` - Emacs's `lookup_basic_face`
+      ;; for `DEFAULT_FACE_ID` (`xfaces.c:7005`). The *attributes*, not
+      ;; the display's token: `face-text-width` measures a font request,
+      ;; and a token is an integer on Gtk. Passing the token there made
+      ;; every edge marker measure in the frame's font - a text-scaled
+      ;; buffer's `$` and `\` were the wrong width (and so was the
+      ;; appended newline's space), while the glyph itself drew scaled.
+      ;;--------------------------------------------------------------
+      (merge-face-ref 'default (face-attributes-empty)))
+
     (define (face->attribute face-name . args)
       ;; The display's drawing token for a *named* face: GNU Emacs's
       ;; `face_at_buffer_position' where the face is known by name, which
@@ -3190,7 +3204,7 @@ buffer size, the line number and the column number."
                (with-current-buffer (or (window-buffer window)
                                         (current-buffer))
                  (max 1 (face-text-width display
-                                         (face->attribute 'default)
+                                         (default-face-attrs)
                                          glyph)))))))
     (*line-reserve-width-function* %window-reserve-width)
 
@@ -3229,7 +3243,7 @@ buffer size, the line number and the column number."
               (loop (+ c 1)))))
         v))
 
-    (define (row-metrics ed slice-start len)
+    (define (row-metrics ed slice-start len last?)
       ;; The ascent and height of one screen row, in pixels: Emacs's
       ;; `compute_line_metrics` (`xdisp.c:24077`), which accumulates
       ;;
@@ -3242,29 +3256,55 @@ buffer size, the line number and the column number."
       ;; the greatest descent independently, which is the C's two maxima
       ;; and not the maximum of their sums.
       ;;
+      ;; **The newline's glyph counts too when this row ends its line.**
+      ;; `display_line` appends a space at the line's end
+      ;; (`append_space_for_newline`, `xdisp.c:26597`) whose face is the
+      ;; newline's own - or, at `ZV`, the `default_face_p` form's, which
+      ;; `lookup_basic_face` makes the buffer's *remapped* `default`
+      ;; (`:26083`). An empty line is nothing but that glyph, so its row
+      ;; is the buffer's default face's height, not the frame's: a
+      ;; text-scaled buffer's blank lines scale with its text. Using
+      ;; `FRAME_LINE_HEIGHT` here - the C's fallback for a row that
+      ;; displays nothing *at all* - made a shrunken buffer's blank
+      ;; lines look like two or three of its text lines, and a zoomed
+      ;; one's blank line shorter than the text around it.
+      ;;
       ;; **This is what makes a scaled line taller than its neighbours**
       ;; rather than moving them, which is the whole point of
       ;; `text-scale-mode`.
       ;;--------------------------------------------------------------
-      (let ((display (current-display)))
-        (let loop ((runs (line-face-runs ed slice-start len))
-                   (ascent 0)
-                   (descent 0))
-          (if (null? runs)
-              ;; A row with no glyphs of its own - an empty line, or the
-              ;; cells after a short line - is one line of the default
-              ;; face, which is `compute_line_metrics`'s
-              ;; `it->max_descent = FRAME_LINE_HEIGHT` fallback.
-              (if (and (= ascent 0) (= descent 0))
-                  (let ((m (face-metrics display #f)))
-                    (cons (car m) (+ (car m) (cdr m))))
-                  (cons ascent (+ ascent descent)))
-              (let* ((m (face-metrics display
-                                      (attrs-at-buffer-position
-                                       ed (+ slice-start (caar runs)))))
-                     (a (max ascent (car m)))
-                     (d (max descent (cdr m))))
-                (loop (cdr runs) a d))))))
+      ;; **The faces are ED's**, so ED is the buffer the remapping is
+      ;; read through - the display iterator's face comes from the buffer
+      ;; it walks, and a measurement of a window that is not the selected
+      ;; one must not take the selected buffer's `text-scale-mode`.
+      (with-current-buffer ed
+        (let* ((display (current-display))
+               (newline-attrs
+                (and last?
+                     (if (>= (+ slice-start len) (buffer-z ed))
+                         (default-face-attrs)
+                         (attrs-at-buffer-position ed (+ slice-start len)))))
+               (newline-m (and newline-attrs
+                               (face-metrics display newline-attrs))))
+          (let loop ((runs (line-face-runs ed slice-start len))
+                     (ascent 0)
+                     (descent 0))
+            (if (null? runs)
+                (let ((a (if newline-m (max ascent (car newline-m)) ascent))
+                      (d (if newline-m (max descent (cdr newline-m)) descent)))
+                  (if (and (= a 0) (= d 0))
+                      ;; A row with no glyph at all - the C's
+                      ;; `max_ascent + max_descent == 0` case, whose height
+                      ;; is `FRAME_LINE_HEIGHT` because it does not matter.
+                      (let ((m (face-metrics display #f)))
+                        (cons (car m) (+ (car m) (cdr m))))
+                      (cons a (+ a d))))
+                (let* ((m (face-metrics display
+                                        (attrs-at-buffer-position
+                                         ed (+ slice-start (caar runs)))))
+                       (a (max ascent (car m)))
+                       (d (max descent (cdr m))))
+                  (loop (cdr runs) a d)))))))
 
     (define (line-display-width line-string)
       ;; The width of LINE-STRING in screen cells: the sum of its
@@ -3450,9 +3490,10 @@ buffer size, the line number and the column number."
       ;; row and an unscaled strip under it.
       ;;--------------------------------------------------------------
       (let* ((display (current-display))
-             (token (face->attribute 'default))
+             (attrs (default-face-attrs))
+             (token (lookup-face display attrs))
              (unit (car (display-cell-size display)))
-             (w (max 1 (face-text-width display token glyph)))
+             (w (max 1 (face-text-width display attrs glyph)))
              (g (make-glyph glyph token w 'char #f 0))
              (vec (vector g))
              (r (make-glyph-row vec 1 x (glyph-row-y row) 1
@@ -3695,8 +3736,9 @@ buffer size, the line number and the column number."
     ;; How the cursor is drawn is a *type*, not a fixed box: Emacs's
     ;; `cursor-type' names a filled box, a hollow box, a bar, a
     ;; horizontal bar, or nothing at all, and the same variable decides
-    ;; it per buffer. `cursor-cells' below answers how WIDE the cursor
-    ;; is; these two answer *what* it is.
+    ;; it per buffer. `phys-cursor-width` below answers how WIDE the
+    ;; cursor is - the glyph's own advance, as `draw_phys_cursor_glyph`
+    ;; leaves `w->phys_cursor_width` - and these two answer *what* it is.
     ;;------------------------------------------------------------------
 
     (define (get-specified-cursor-type arg width)
@@ -3806,10 +3848,41 @@ buffer size, the line number and the column number."
           ;; yet (`x_draw_window_cursor' takes it and never reads it)
           (list (car shown) (cdr shown) active?))))
 
-    (define (phys-cursor-glyph row column)
+    (define (phys-cursor-hpos row x)
+      ;; GNU Emacs's `w->phys_cursor.hpos`: *which glyph* of ROW the
+      ;; cursor sits on. Emacs records it as the display iterator laid the
+      ;; row out; here the row carries each glyph's pixel advance, so the
+      ;; glyph is the one whose span contains pixel X - the same walk
+      ;; `%buffer-posn-from-pixels` makes for a click.
+      ;;
+      ;; **The index, not the pixel.** This used to be `(- column
+      ;; glyph-row-x)`, which is a pixel offset; on a frame whose cells
+      ;; are more than one pixel wide it almost always named a glyph past
+      ;; the row's end and answered the default space, so a filled cursor
+      ;; never showed the character under it on Gtk.
+      ;;--------------------------------------------------------------
+      (let* ((x0 (and row (glyph-row-x row)))
+             (n (and row (glyph-row-used row))))
+        (cond
+         ((not (and row (> n 0))) 0)
+         (else
+          (let ((local (- x x0)))
+            (if (< local 0)
+                0
+                (let loop ((i 0) (cum 0))
+                  (cond
+                   ((>= i n) (- n 1))
+                   ((< local (+ cum (glyph-pixel-width
+                                     (vector-ref (glyph-row-glyphs row) i))))
+                    i)
+                   (else
+                    (loop (+ i 1)
+                          (+ cum (glyph-pixel-width
+                                  (vector-ref (glyph-row-glyphs row) i)))))))))))))
+
+    (define (phys-cursor-glyph row hpos)
       ;; GNU Emacs's `get_phys_cursor_glyph` (`xdisp.c:37894`): the glyph
-      ;; of the *row* the cursor sits on, at its screen column, as
-      ;; `(TEXT . TOKEN)`.
+      ;; of the *row* the cursor sits on, at HPOS, as `(TEXT . TOKEN)`.
       ;;
       ;; **The row's glyph, not the buffer character's.** `display_line`
       ;; gives every line a space glyph where its newline is
@@ -3821,56 +3894,43 @@ buffer size, the line number and the column number."
       ;; under the cursor. Taking the buffer's character instead (a
       ;; newline, whose displayed glyph is none) answered the default
       ;; face and wiped that cell.
-      ;;
-      ;; COLUMN is a frame cell column, which is what the display is
-      ;; handed; the row's glyphs start at `(glyph-row-x row)` - one
-      ;; cell in from the window's body on a horizontally scrolled row,
-      ;; where the cell it gave up carries the left truncation glyph.
       ;;--------------------------------------------------------------
-      (let* ((x0 (and row (glyph-row-x row)))
-             (n (and row (glyph-row-used row))))
+      (let ((n (and row (glyph-row-used row))))
         (cond
          ((not (and row (> n 0)))
           ;; A row with no glyphs has nothing under the cursor to draw
           ;; back; the space beyond the text is what Emacs shows.
           (cons " " (face->attribute 'default)))
+         ((or (< hpos 0) (>= hpos n))
+          ;; `append_space_for_newline` gives a text row a space past its
+          ;; last character, so this is the cell beyond the text - or the
+          ;; one an hscrolled row gave up to the left truncation glyph -
+          ;; and the default face is what fills it.
+          (cons " " (face->attribute 'default)))
          (else
-          (let ((i (- column x0)))
-            (cond
-             ((< i 0)
-              ;; the left truncation glyph `glyph-row-draw!` writes at
-              ;; the window's first cell, in the default face
-              (cons "$" (face->attribute 'default)))
-             ((>= i n)
-              (cons " " (face->attribute 'default)))
-             (else
-              (let ((g (vector-ref (glyph-row-glyphs row) i)))
-                (cons (glyph-char g) (glyph-face-id g))))))))))
+          (let ((g (vector-ref (glyph-row-glyphs row) hpos)))
+            (cons (glyph-char g) (glyph-face-id g)))))))
 
-    (define (cursor-cells ed position)
-      ;; How many cells wide the cursor over POSITION is drawn: the
-      ;; width of the character there.
+    (define (phys-cursor-width row hpos)
+      ;; GNU Emacs's `w->phys_cursor_width` as `draw_phys_cursor_glyph`
+      ;; computes it (`xdisp.c:35132`): the *glyph's* own advance, which
+      ;; is what `draw_glyphs` returns less the cursor's x - "the glyph
+      ;; under the cursor", so a wide character's cursor covers it whole
+      ;; and a scaled face's cursor is the scaled glyph's width. The old
+      ;; `cursor-cells` answered a frame-cell count instead, which is why
+      ;; the cursor stayed frame-sized while the text scaled.
       ;;
-      ;; Emacs puts the cursor on the glyph at point, so over a
-      ;; double-width character it is two cells wide. Past the end of the
-      ;; line there is no character to sit on, and Emacs draws a one-cell
-      ;; cursor in the space beyond it - which is what this answers there.
-      ;;
-      ;; **It reads the character at the position, not a line string.**
-      ;; This used to build the whole line with `line-string-at' and
-      ;; index it - a string of the line, per call, to look at one
-      ;; character. Emacs asks the glyph at point (`xdisp.c'), and what
-      ;; is at a buffer position here is `fetch-char' - the same
-      ;; `FETCH_CHAR' every other reader in the tree uses. `#f' from it
-      ;; *is* "past the end of the line".
+      ;; No glyph (a row not built, or the cell past an hscrolled row's
+      ;; end): the default face's space advance, which is what Emacs's
+      ;; appended newline space measures.
       ;;--------------------------------------------------------------
-      (let* ((line-start (text-editor-get-start-of-line ed position))
-             (ch (fetch-char ed position))
-             (column (- position line-start)))
-        (if ch
-            (char-display-cursor-width ch
-                                       (current-line-display-column ed column))
-            1)))
+      (let ((n (and row (glyph-row-used row))))
+        (if (and row (> n 0) (>= hpos 0) (< hpos n))
+            (max 1 (glyph-pixel-width (vector-ref (glyph-row-glyphs row) hpos)))
+            (let ((display (current-display)))
+              (if display
+                  (max 1 (face-text-width display (default-face-attrs) " "))
+                  1)))))
 
     (define (window-pixel-y window row)
       ;; The pixel y, within WINDOW's text area, at which screen row ROW
@@ -3898,7 +3958,8 @@ buffer size, the line number and the column number."
                             yy))
                       (let* ((slice (car rest))
                              (m (row-metrics ed (+ line-start (car slice))
-                                             (- (cdr slice) (car slice)))))
+                                             (- (cdr slice) (car slice))
+                                             (null? (cdr rest)))))
                         (inner (cdr rest) (+ n 1) (+ yy (cdr m)))))))))))
 
     (define (window-to-frame-pixel-y window y)
@@ -4107,7 +4168,8 @@ buffer size, the line number and the column number."
                         (let* ((slice (car rest))
                                (metrics (row-metrics
                                          ed (+ line-start (car slice))
-                                         (- (cdr slice) (car slice)))))
+                                         (- (cdr slice) (car slice))
+                                         (null? (cdr rest)))))
                           (inner (cdr rest)
                                  (+ row-y (cdr metrics))
                                  (if (null? (cdr rest))
@@ -4158,7 +4220,8 @@ buffer size, the line number and the column number."
                   (let* ((from (car slice))
                          (to (cdr slice))
                          (metrics (row-metrics ed (+ line-start from)
-                                               (- to from)))
+                                               (- to from)
+                                               (= k (- (length slices) 1))))
                          (base-row (rows-above-in-window window line-start))
                          (screen-row (+ (or base-row
                                             (rows-above window line-start))
@@ -4942,9 +5005,10 @@ buffer size, the line number and the column number."
       ;; `extend_face_to_end_of_line` sees it as the row's last glyph -
       ;; which is what `it->face_id` is at its own call.
       ;;--------------------------------------------------------------
-      (let* ((token (if (>= line-end (buffer-z ed))
-                        (face->attribute 'default)
-                        (face-at-buffer-position ed line-end)))
+      (let* ((attrs (if (>= line-end (buffer-z ed))
+                        (default-face-attrs)
+                        (attrs-at-buffer-position ed line-end)))
+             (token (lookup-face (current-display) attrs))
              (vec (glyph-row-glyphs row))
              (need (+ n 1))
              (vec (if (>= (vector-length vec) need)
@@ -4956,10 +5020,17 @@ buffer size, the line number and the column number."
                             (loop (+ i 1))))
                         new))))
         (let ((slot (vector-ref vec n))
-              (unit (car (display-cell-size (current-display)))))
+              ;; **The space's own advance**, not a frame cell: `PRODUCE_
+              ;; GLYPHS` in `append_space_for_newline` (`xdisp.c:24288`)
+              ;; draws it with the face's font, and the C measures
+              ;; `char_width` from that font (`:24233`). A text-scaled
+              ;; buffer's space is wider or narrower than the frame's
+              ;; cell, and the row's width, the cursor at end of line and
+              ;; the fill's start all follow it.
+              (advance (max 1 (face-text-width (current-display) attrs " "))))
           (if (glyph? slot)
-              (%reset-glyph! slot " " token unit)
-              (vector-set! vec n (make-glyph " " token unit
+              (%reset-glyph! slot " " token advance)
+              (vector-set! vec n (make-glyph " " token advance
                                              glyph-type-char #f 0))))
         (set-glyph-row-glyphs! row vec)
         (set-glyph-row-used! row need)
@@ -5179,11 +5250,11 @@ buffer size, the line number and the column number."
              ;; `produce_special_glyphs`' `lookup_basic_face` uses it.
              (truncation-glyph-width
               (let ((display (current-display)))
-                (max 1 (face-text-width display (face->attribute 'default)
+                (max 1 (face-text-width display (default-face-attrs)
                                         "$"))))
              (continuation-glyph-width
               (let ((display (current-display)))
-                (max 1 (face-text-width display (face->attribute 'default)
+                (max 1 (face-text-width display (default-face-attrs)
                                         "\\"))))
              ;; The room `init_iterator` leaves at the right edge for the
              ;; special glyph, when a right fringe is not there to draw
@@ -5261,7 +5332,7 @@ buffer size, the line number and the column number."
                     ;; `prepare_desired_row` enables each one. Built
                     ;; rows compare equal on the next redisplay and are
                     ;; skipped; unbuilt ones are cleared again every time.
-                    (let ((metrics (row-metrics ed line-start 0)))
+                    (let ((metrics (row-metrics ed line-start 0 #t)))
                       (let blank ((r row) (yy y))
                         ;; A blank row whose top is above the text area's
                         ;; bottom is built too, including the one that
@@ -5292,7 +5363,8 @@ buffer size, the line number and the column number."
                                   (let* ((slice (car rest))
                                          (metrics (row-metrics
                                                    ed (+ line-start (car slice))
-                                                   (- (cdr slice) (car slice))))
+                                                   (- (cdr slice) (car slice))
+                                                   (null? (cdr rest))))
                                          (slot (and desired
                                                     (glyph-matrix-row-ref desired r))))
                                     (when slot
@@ -5455,7 +5527,7 @@ buffer size, the line number and the column number."
                                 ;; so it was cleared - as a whole row of
                                 ;; spaces, on a terminal - on every
                                 ;; redisplay.
-                                (let ((metrics (row-metrics ed line-start 0)))
+                                (let ((metrics (row-metrics ed line-start 0 #t)))
                                   (let blank ((r (car next-row))
                                               (yy (cdr next-row)))
                                     (if (and (< r vheight) (< yy y-limit))
@@ -5673,9 +5745,9 @@ buffer size, the line number and the column number."
              ;; face-sized advance; a scaled or proportional default face
              ;; need not make `$' and `\' the same width.
              (truncation-glyph-width
-              (max 1 (face-text-width display (face->attribute 'default) "$")))
+              (max 1 (face-text-width display (default-face-attrs) "$")))
              (continuation-glyph-width
-              (max 1 (face-text-width display (face->attribute 'default) "\\"))))
+              (max 1 (face-text-width display (default-face-attrs) "\\"))))
         ;; **The row is handed over whole, and the backend splits it into
         ;; runs** - `write_glyphs`' argument list, `(w, row, string, area,
         ;; len)`. The split moved out of here when the interface was
@@ -6486,28 +6558,44 @@ buffer size, the line number and the column number."
     ;; handler must not do it here, or a window resize signal fired by the
     ;; drawing itself would run `ignore` and redisplay again, and again.
 
-    (define *phys-cursor* (make-parameter #f))
-    ;; ^ Where the cursor was last *painted*, and what was under it, as
-    ;; `(DISPLAY WINDOW ROW COLUMN CELLS TEXT TOKEN)' - GNU Emacs's
-    ;; `w->phys_cursor` and `w->phys_cursor_on_p` (`window.h`). The
-    ;; cursor is drawn over a row, so it has to be taken off again before
-    ;; the next one is drawn; Emacs does that in `erase_phys_cursor`
+    (define *phys-cursors* (make-weak-key-hash-table))
+    ;; ^ Where each frame's cursor was last *painted*, and what was under
+    ;; it, as `(DISPLAY WINDOW ROW COLUMN WIDTH HEIGHT ASCENT TEXT
+    ;; TOKEN)' - GNU Emacs's `w->phys_cursor` and its
+    ;; `phys_cursor_width`/`-height`/`-ascent` (`window.h`), plus the
+    ;; glyph to redraw.
+    ;;
+    ;; The cursor is drawn over a row, so it has to be taken off again
+    ;; before the next one is drawn; Emacs does that in `erase_phys_cursor`
     ;; (`xdisp.c:35146`) by redrawing the glyph underneath. A display
     ;; whose frame is repainted whole never showed the need; one that
     ;; draws only the rows that changed does - moving the cursor left a
     ;; trail of boxes behind it.
+    ;;
+    ;; **Keyed by frame, and not one global record.** Emacs keeps the
+    ;; record per *window* (`w->phys_cursor`), and its redisplay erases a
+    ;; window's cursor when that window is redisplayed. This renderer
+    ;; draws one cursor per frame - the frame's selected window - and
+    ;; redraws every frame on every pass, so a single record made the
+    ;; *last frame redisplayed* the only one with a cursor: rendering the
+    ;; second frame erased the first's. The window the record belongs to
+    ;; travels in it, which is what lets a cursor be erased after the
+    ;; frame's selection has moved to another window.
 
-    (define (erase-phys-cursor!)
-      ;; GNU Emacs's `erase_phys_cursor`: put the glyph that was under
-      ;; the cursor back.
+    (define (erase-phys-cursor! frame)
+      ;; GNU Emacs's `erase_phys_cursor` for FRAME's recorded cursor:
+      ;; put the glyph that was under it back.
       ;;--------------------------------------------------------------
-      (let ((saved (*phys-cursor*)))
+      (let ((saved (hashq-ref *phys-cursors* frame)))
         (when saved
-          (*phys-cursor* #f)
+          (hashq-remove! *phys-cursors* frame)
           (apply erase-window-cursor! saved))))
 
-    (define (note-phys-cursor! display window row column cells text token)
-      (*phys-cursor* (list display window row column cells text token)))
+    (define (note-phys-cursor! frame display window row column
+                               width height ascent text token)
+      (hashq-set! *phys-cursors* frame
+                  (list display window row column
+                        width height ascent text token)))
 
     (define (clear-garbaged-frames! frame windows)
       ;; GNU Emacs's `clear_garbaged_frames` (`xdisp.c:13699`) for the one
@@ -6781,7 +6869,7 @@ buffer size, the line number and the column number."
         ;; `redisplay_window` calls `erase_phys_cursor` for the same
         ;; reason, and it is the only thing an incremental redisplay
         ;; needs that a full repaint got for free.
-        (erase-phys-cursor!)
+        (erase-phys-cursor! frame)
         ;; **The cursor is hidden for the whole frame update**, which is
         ;; `update_frame`'s `update_begin`/`update_end` pair
         ;; (`dispnew.c`), and for a terminal it is `tty_hide_cursor`/
@@ -7021,50 +7109,57 @@ buffer size, the line number and the column number."
               (when at
                 (let* ((buffer (window-buffer selected))
                        (cursor (get-window-cursor-type selected))
-                       ;; the glyph under the cursor is the *row's*, at
-                       ;; the cursor's screen column (`get_phys_cursor_glyph`)
-                       ;; - the row `update-window!` has just marked
-                       ;; current for this window.
+                       ;; the row the cursor's point is on, in the matrix
+                       ;; `update-window!` has just marked current
                        (index (- (car at) (window-body-top selected)))
                        (matrix (window-current-matrix selected))
                        (row (and matrix (glyph-matrix-row-ref matrix index)))
-                       (glyph (phys-cursor-glyph row (cdr at))))
+                       (column (cdr at))
+                       ;; **`w->phys_cursor.hpos`**: the glyph the cursor
+                       ;; sits on, which is the one whose advance contains
+                       ;; the cursor's pixel x - an *index*, where this
+                       ;; used to hand the pixel offset on as one.
+                       (hpos (phys-cursor-hpos row column))
+                       ;; the glyph under the cursor is the *row's*
+                       ;; (`get_phys_cursor_glyph`) - the row
+                       ;; `update-window!` has just marked current for
+                       ;; this window
+                       (glyph (phys-cursor-glyph row hpos))
+                       ;; **`w->phys_cursor_width`, and the row's
+                       ;; metrics**: `display_and_set_cursor`
+                       ;; (`xdisp.c:35379`) sets `phys_cursor_ascent` and
+                       ;; `phys_cursor_height` from the glyph *row* and
+                       ;; leaves the width `draw_phys_cursor_glyph`'s
+                       ;; answer - the glyph's own advance. Frame-cell
+                       ;; sizes here are what made the cursor absurdly
+                       ;; small at a big text scale and absurdly big at a
+                       ;; small one.
+                       (cursor-width (phys-cursor-width row hpos))
+                       (metrics (or (and row
+                                         (cons (glyph-row-ascent row)
+                                               (glyph-row-height row)))
+                                    (let ((m (face-metrics (current-display)
+                                                           (default-face-attrs))))
+                                      (cons (car m) (+ (car m) (cdr m))))))
+                       (cursor-y (or (and row (glyph-row-y row))
+                                     (window-to-frame-pixel-y
+                                      selected
+                                      (window-pixel-y selected index)))))
                   (note-phys-cursor!
+                   frame
                    (current-display)
                    selected
-                   (window-to-frame-pixel-y
-                    selected
-                    (window-pixel-y
-                     selected
-                     (- (car at) (window-body-top selected))))
-                   (cdr at)
-                   (cursor-cells buffer (window-point selected))
+                   cursor-y
+                   column
+                   cursor-width
+                   (cdr metrics) (car metrics)
                    (car glyph) (cdr glyph))
                   (draw-window-cursor! (current-display)
                                        selected
-                                       ;; **The cursor's pixel y**, which
-                                       ;; is `w->cursor.y` in the C: the
-                                       ;; sum of the heights of the rows
-                                       ;; above it, not its row index -
-                                       ;; once rows differ in height those
-                                       ;; are not the same.
-                                       ;;
-                                       ;; `cursor-screen-position`
-                                       ;; answers a *frame* row (it adds
-                                       ;; `window-top'), and
-                                       ;; `window-pixel-y' walks rows
-                                       ;; inside the window, so the
-                                       ;; window's own top comes back off
-                                       ;; before the walk and goes back
-                                       ;; on with the heights in pixels.
-                                       (window-to-frame-pixel-y
-                                        selected
-                                        (window-pixel-y
-                                         selected
-                                         (- (car at) (window-body-top selected))))
-                                       (cdr at)
-                                       (cursor-cells buffer
-                                                     (window-point selected))
+                                       cursor-y
+                                       column
+                                       cursor-width
+                                       (cdr metrics) (car metrics)
                                        (car cursor) (cadr cursor)
                                        (car glyph) (cdr glyph)))))))
         ;; **The display's own cursor is placed once the frame's text is
@@ -7081,7 +7176,7 @@ buffer size, the line number and the column number."
         ;; that cannot be seen: the cursor is addressed while
         ;; `update-begin!` still has it hidden, so it never appears at
         ;; whatever cell the last glyph write left it in.
-        (let ((phys (*phys-cursor*)))
+        (let ((phys (hashq-ref *phys-cursors* frame)))
           (when phys
             ;; `(DISPLAY WINDOW ROW COLUMN ...)': the cursor is placed at
             ;; the row and column, not at the window that carries them.
@@ -8804,6 +8899,30 @@ buffer size, the line number and the column number."
     ;; window for redisplay goes through here. Installed at load.
     (*mark-window-redisplay-function*
      (lambda (window) (mark-window-display-accurate-1 window #f)))
+
+    ;; **`adjust_frame_glyphs`' half a layout change needs** (`frame.scm`'s
+    ;; `*adjust-frame-glyphs-function*`): every window's current and
+    ;; desired matrix is emptied and the window marked inaccurate, so the
+    ;; next redisplay builds every row and, having no current row to
+    ;; compare it with, draws it. GNU Emacs does this by freeing the
+    ;; matrices (`free_window_matrices`) and allocating them again empty;
+    ;; a cleared matrix is the same state.
+    ;;
+    ;; **The surface is not cleared.** `adjust_frame_glyphs` does not
+    ;; clear the screen either: the point is that every row is drawn
+    ;; again, and the windows tile the frame, so every pixel they cover -
+    ;; including the mode line a deleted window left behind - is
+    ;; repainted.
+    (*adjust-frame-glyphs-function*
+     (lambda (frame)
+       (for-each
+        (lambda (w)
+          (let ((current (window-current-matrix w))
+                (desired (window-desired-matrix w)))
+            (when current (clear-glyph-matrix current))
+            (when desired (clear-glyph-matrix desired)))
+          (mark-window-display-accurate-1 w #f))
+        (window-list frame #t))))
 
     ;; **The point-position seam** (`subr.scm`'s
     ;; `*event--posn-at-point-function*`): `event-start` and `event-end`
