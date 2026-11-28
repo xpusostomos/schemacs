@@ -701,6 +701,34 @@ def check_minibuffer_arrows():
     return problems
 
 
+def check_minibuffer_grows():
+    """A prompt longer than the frame is wide is given the rows it wraps to.
+
+    GNU Emacs resizes the minibuffer window for the *active* prompt -
+    `redisplay_window`'s `resize_mini_window (w, false)` when
+    `minibuf_level >= 1` (`xdisp.c:20575`), and `redisplay_internal`'s
+    when the minibuffer window is selected (`:17575`) - so a prompt that
+    wraps shows every row of itself. The port resized only for the echo
+    area, and a 200-character `M-x` prompt showed only its last row.
+
+    The screen is read as rows: with the window grown, at least two rows
+    hold a long run of the typed character; in a one-row window only the
+    row the window start chose has it. The prompt is left up - `drive'
+    kills the editor after its settle - because a C-g would repaint the
+    screen with "Quit" and the prompt's rows would be gone from the
+    transcript's last full repaint.
+    """
+    path = "/tmp/pty-check-mini-grow.txt"
+    open(path, "w").write("mini\n")
+    M_x = b"\x1b" + b"x"
+    screen = screen_of(drive([M_x, WAIT(b"M-x"), b"x" * 200], path))
+    long_rows = sum(1 for row in screen.splitlines() if "x" * 60 in row)
+    if long_rows < 2:
+        return ["a 200-character prompt did not grow the minibuffer window "
+                "(%d rows carry it; screen %r)" % (long_rows, screen[-400:])]
+    return []
+
+
 def check_truecolor():
     """A truecolor terminal is drawn in the theme's exact colours.
 
@@ -6514,6 +6542,7 @@ CHECKS = {
     "minibuffer": check_minibuffer,
     "minibuffer-cx-o": check_minibuffer_cx_o,
     "minibuffer-arrows": check_minibuffer_arrows,
+    "minibuffer-grows": check_minibuffer_grows,
     "pagedown": check_pagedown,
     "eval-expression": check_eval_expression,
     "eval-region": check_eval_region,

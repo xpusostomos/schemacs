@@ -19961,3 +19961,213 @@ split must equal a fresh frame byte for byte (30,780 bytes different
 before the fix). `pgtk-test` is 198 passes; all affected suites pass;
 `imports.scm` regenerated (153 libraries, 6,465 names). **A running
 editor keeps its code - restart before looking.**
+
+# Handoff - the split's ratio, the mode line's spaces, and exact bar
+# pixels (2026-11-29)
+
+Chris's four reports from one editing session, plus the primitives two
+of them needed. DEPARTURES.md's section of this date has the C each rule
+came from and every named departure.
+
+## What landed
+
+- **The split no longer drifts as the font changes.** `resize-frame-
+  windows!` scaled each window by the ratio of the frame's old cell size
+  to its new one, so every zoom step rounded and a 50:50 split ended
+  75:25. `resize-frame-windows` (`window.scm`) is now
+  `resize_frame_windows` (`window.c:5046`) - one axis per call, the
+  root handed the pixel difference through the resize engine, children
+  keeping their stored normal sizes, the minibuffer window re-placed
+  from the root's new bottom, `window_pixel_to_total` after the apply.
+  `frame.scm`'s wrapper keeps its cell-based signature for the front
+  ends and `tab-bar.scm`, converts to inner pixels and calls the seam
+  twice; the seam itself takes the C's `(frame inner-pixels
+  horizontal)`. `scale-window!` and the ratio walk are gone.
+- **The mode line's spaces before the position** are the format's own
+  `"   "` element (`bindings.el:830`). `%12b` pads on the *right*
+  (`store_mode_line_string` conses the padding after the string), so
+  Emacs shows six spaces after a 9-character buffer name: three pad,
+  three literal. Five tty mode-line expectations moved from 3 to 6.
+- **`window-scroll-bar-width` is the configured pixel width** (`window.c:1260`,
+  `WINDOW_SCROLL_BAR_AREA_WIDTH`), not columns x `frame-char-width`: a
+  13-pixel bar on 9-pixel columns reports 13 and takes 2 layout
+  columns. `test/scroll-bar-test.scm` pins both.
+- **`string-pixel-width` honours BUFFER** (`subr-x.el:389`): the temp
+  buffer gets BUFFER's buffer-local `face-remapping-alist` and
+  `char-property-alias-alist`, and BUFFER's `default-text-properties`
+  (local, else global) is bound around the measure through the
+  parameter. The first version had the `buffer-local-value` arguments
+  reversed and fed the temp buffer a #f remapping, which surfaced as
+  `(assq 'default #f)` in `merge-face-ref`.
+- **The hollow cursor's box is the glyph's geometry**, with the C's
+  lift when the glyph's font is taller than its row
+  (`get_phys_cursor_geometry`, `xdisp.c:2707`). **The filled cursor
+  draws its glyph's underline**, through the shared
+  `%pgtk-draw-underline` (the run writer's underline half); strike-
+  through and overline are still not drawn for any text.
+
+## Before touching any of it
+
+- `resize-frame-windows` takes the frame's new **inner pixel** size -
+  `FRAME_INNER_HEIGHT`/`WIDTH`, the top margin excluded - and one axis
+  per call, as `change_frame_size_1` calls it (`frame.c:1043`,
+  `:1078`). The callers above speak cells; the conversion and the
+  margin subtraction live in `frame.scm`'s wrapper.
+- Every call site of `resize-frame-windows!` still passes the old cell
+  sizes; the C's function needs neither and the wrapper ignores them,
+  documenting the change only.
+- `window-scroll-bar-width` is for Lisp; `window-config-scroll-bar-cols`
+  is the layout's ceiling and stays a column count.
+- The hollow branch's `box-h` is the glyph row's height and `ascent`
+  its ascent; the token's own font metrics come from
+  `face-token-font-ascent`/`-descent`. A test that wants the lift must
+  pass a token whose font is taller than the row.
+
+## Tests
+
+- `test/window-test.scm`'s `schemacs_window_resize_ratio` (3): a fresh
+  split `(12 11)`, an 8-cell frame `(4 3)`, back to 24 `(12 11)` - it
+  fails with the old ratio walk.
+- `test/scroll-bar-test.scm` +5 (73): the 13-pixel bar, its two layout
+  columns, and the frame's 18 after a nil-width reset.
+- `test/ui/gtk/pgtk-test.scm` +6: the hollow box shorter than a scaled
+  row and ending at the glyph's ascent + descent, the red underline
+  below the baseline inside a filled cursor, and the new
+  `schemacs_pgtk_string_pixel_width` group (a scaled buffer measures
+  wider; an unscaled one equals no buffer).
+- `test/apps/tty-editor-test.scm`'s five mode-line strings now carry
+  six spaces after the name, Emacs 31.1's own answers.
+
+## Gates still owed at the time of writing
+
+The full suite battery and `tools/pty-check.py` are run on the settled
+tree after this handoff; the pty battery must run **alone**. A running
+editor keeps its code - restart before looking.
+
+# Handoff - the click's toolkit cost, and the frame's remainder
+# (2026-11-29, later the same day as the section above)
+
+Chris's two reports after the earlier pass: clicks were dog slow again,
+and at some font sizes the mode line/tab bar fell short of the frame
+edge (a few pixels, then 20% and 40% at tiny fonts, healed by a
+resize). DEPARTURES.md's same-day section has the C and the
+measurements; this is what the next session needs.
+
+## Clicks: guile-gi on every redisplay
+
+A live Wayland editor's redisplay was 72-130 ms, all of it guile-gi
+dispatch, sampled in `pgtk-update-scroll-bar-pos` and
+`pgtk-set-scroll-bar-thumb`: the thumb setter read the adjustment's page
+size, step and value back through the toolkit -- four crossings per
+window per redisplay -- and the geometry wrote margins every time. Each
+bar's vector now stores the last geometry and `(size value step)` and
+only crosses when a value changes, recording what the widget *holds*
+(the C's nested page-size condition can leave one field alone). And
+`flush-display!` no longer updates the tool bar and the scroll bars'
+colours unconditionally: Emacs reaches them only when a mode line was
+redone (`xdisp.c:21526`, `:21565`), so both are behind
+`(or (windows-or-buffers-changed?) (update-mode-lines?))`. Measured:
+redisplay 2.5-4.2 ms, window switch ~30 ms.
+
+## The bar shortfall: three cell-vs-pixel bugs
+
+1. `resize_frame_windows` got `cols x unit`; Emacs passes the frame's
+   inner **pixel** size. `%frame-inner-pixels` now uses the display's
+   allocation when the requested counts came from it, and the wrapper
+   hands the seam those pixels.
+2. `adjust_frame_size`'s per-axis choice was missing: an unchanged pixel
+   size with a changed column/line count must call
+   `window--pixel-to-total` (`frame.c:1064`, `:1083`). It is a new seam,
+   `*window-pixel-to-total-function*`, installed by `window.scm`; and
+   `%window-resize-apply-total-1` writes only cell fields, as the C
+   does, so it cannot drop the remainder.
+3. Frame rows clipped to the last whole cell; they now clip to the
+   allocation, and `fill-row-pixel-remainder!` paints the sub-cell
+   remainder of the mode line/tab line in the row's face. The mode-line
+   and tab-line records include the window's pixel width, so a resize
+   that moves only the remainder still redraws the row.
+
+`imports.scm` was regenerated for `*window-pixel-to-total-function*`
+(and the two earlier resize exports).
+
+Two more causes, found from Chris's minibuffer report ("only the top
+half visible"):
+
+4. `sync-frame-size!` compared column/line counts where the C compares
+   `FRAME_INNER_WIDTH`/`HEIGHT`; a configure that moved fewer pixels
+   than a cell was ignored and the echo row floated above a band of
+   frame background. It now re-tiles with the exact inner pixels when
+   they differ from the windows' own.
+5. `grow-mini-window` set the mini and body sizes from *rows*, whose
+   cell setters recompute pixels as `rows x unit` and drop the
+   remainder; it now multiplies DELTA by the cell height and moves
+   pixels, so the mini's bottom stays on the frame's and a grown
+   minibuffer cannot be clipped.
+
+The deterministic pin is `schemacs_pgtk_frame_remainder` (4 tests): a
+fake 741-pixel allocation at 9-pixel cells gives a window of 741 pixels
+and 82 columns, the mode-line row's last pixel carries the row's face,
+and `sync-frame-size!` alone re-tiles when the allocation moved within
+one cell.
+
+## Gates
+
+The right-sized suites (`pgtk-test`, `window-test`, `scroll-bar-test`,
+`mode-line-test`, `tty-editor-test`) and the full suite/pty batteries
+are run on the settled tree; the pty battery must run alone. A running
+editor keeps its code - restart before looking.
+
+### The third cause: a prompt was never resized (2026-11-29, same day)
+
+The floating echo row was only half of "only the top half of the
+minibuffer is visible". GNU Emacs resizes the minibuffer window for the
+*active* prompt as well as for the echo area - `redisplay_window`'s
+`resize_mini_window (w, false)` when `minibuf_level >= 1`
+(`xdisp.c:20575`) and `redisplay_internal`'s when the minibuffer window
+is selected (`:17575`) - and the port had gated the call behind
+`display-echo?` (`(or echo (not (*minibuffer*)))`), so a wrapping prompt
+stayed in a one-row window and its second row was never drawn.
+
+`render!` now resizes whenever the selected frame's minibuffer window
+has a buffer (`display-mini?`), after swapping the echo buffer in when
+there is a message; the default `grow-only` mode grows for a prompt and
+shrinks only when the buffer is empty, which is the C's rule
+(`:13432`). `schemacs_pgtk_mini_window_prompt` (5) pins it: a
+200-character prompt grows the window and its bottom stays on the
+frame's last pixel, and the empty buffer the unwind restores shrinks it
+back. A fabricated prompt in a test must first do what
+`read_minibuf` does - `clear_message (1, 1)` (`minibuf.c:905`) - or an
+old message is displayed instead of the prompt and the measurement is
+of the message.
+
+### The other half of the cut-off minibuffer: the root's children
+
+The prompt-growth call alone did not fix it. `grow_mini_window` in Emacs
+takes the rows from the root **through the resize engine**
+(`window__resize_root_window_vertically`, `window.c:5919`), so a root
+that is a combination shrinks its children; the port had set the root's
+pixel height directly, which left a split root's children at their old
+heights and drawing over the minibuffer's upper rows - the user's
+"something displays over it to hide the bottom half" was literally that.
+`grow-mini-window` is now the C's shape, with
+`window--resize-root-window-vertically` (`window.el:3450`) in
+`window.scm` and a frame.scm seam to reach it
+(`*window--resize-root-window-vertically-function*`; exports and
+`imports.scm` regenerated). The C's `grow != 0`/`window_resize_check`
+guard is carried - a frame whose windows are at their minima refuses to
+grow the mini, as in Emacs. `schemacs_pgtk_mini_window_prompt` now has
+a split-root group (8 passes): the prompt grows, the mini's top is the
+root's new bottom, and the children sum to the root's height.
+
+## Gates, final (2026-11-29)
+
+On the settled tree: **124 suites pass, exit 0** (`pgtk-test` 216,
+`tty-editor-test` 379, `mouse-test` 84, `window-test` 25,
+`scroll-bar-test` 73, `mode-line-test` 91), the touched libraries
+compile with no new warnings, `tools/gen-imports.scm --check` is clean
+(153 libraries, 6469 names), and `tools/pty-check.py` is **117/117**,
+exit 0, run alone - the new `minibuffer-grows` check among them. One
+`-j 8` run had `mouse-test` red on its 450 ms follow-link timing; it
+passes 3/3 alone and in the `-j 4` run, the battery's documented
+load-flake class. A running editor keeps its code - restart before
+looking at any of it.

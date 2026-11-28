@@ -261,6 +261,7 @@
     %window-point
     %window-prev-buffers
     %window-resize-apply-1
+    %window-resize-check
     %window-start
     %window-start-at-line-beg
     %window-start-set!
@@ -1037,6 +1038,7 @@
     *rename-uniquely-function*
     *replace-buffer-in-windows-function*
     *require-final-newline*
+    *resize-frame-windows-function*
     *resize-mini-windows*
     *run-hooks-function*
     *safe-local-eval-forms*
@@ -1218,10 +1220,12 @@
     *use-short-answers*
     *user-init-file*
     *visual-line-fringe-indicators*
+    *window--resize-root-window-vertically-function*
     *window-combination-limit*
     *window-combination-resize*
     *window-configuration-change-hook*
     *window-persistent-parameters*
+    *window-pixel-to-total-function*
     *window-restore-killed-buffer-windows*
     *window-scroll-function*
     *window-setup-hook*

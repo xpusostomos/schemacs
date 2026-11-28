@@ -151,6 +151,20 @@
                 18 (frame-scroll-bar-width f))
     (test-equal "the frame parameter reports the computed width"
                 18 (frame-parameter f 'scroll-bar-width))
+    ;; `window.c:1260` answers `WINDOW_SCROLL_BAR_AREA_WIDTH`, the
+    ;; *configured* pixels - not the width rounded up to whole columns
+    ;; that the text area is laid out with. A 13-pixel bar on 9-pixel
+    ;; columns takes two columns and is 13 pixels.
+    (test-assert "a 13-pixel bar can be set"
+                 (set-window-scroll-bars w 13 'right))
+    (test-equal "the reported width is the configured 13 pixels"
+                13 (window-scroll-bar-width w))
+    (test-equal "while the layout still gives it two columns"
+                2 (window-right-scroll-bar-cols w))
+    (test-assert "and the frame's own 18 can be set back"
+                 (set-window-scroll-bars w #f 'right))
+    (test-equal "which reports 18 again"
+                18 (window-scroll-bar-width w))
     (test-equal "the frame's side parameter"
                 'right (frame-parameter f 'vertical-scroll-bars))
     ;; A left bar moves the text without changing the width.

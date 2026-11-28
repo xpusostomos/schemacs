@@ -25,7 +25,7 @@
  (only (rnrs bytevectors) bytevector=?)
  (only (guile) setvbuf delete-file getpid)
  (only (srfi 64) test-assert test-equal test-begin test-end)
- (only (oop goops) make compute-applicable-methods)
+ (only (oop goops) make compute-applicable-methods slot-set!)
  (prefix (only (schemacs ui gtk pgtk)
                <pgtk-display> initialize-pgtk-faces! pgtk-write-screenshot!
                note-mouse-movement pgtk-mouse-moved
@@ -2594,6 +2594,147 @@
          (fr:frame-char-height frame))
       (caddr record))))
 (test-end "schemacs_pgtk_window_pixels")
+;;------------------------------------------------------------------
+;; The frame's last partial cell, and `resize_frame_windows`
+;;
+;; A window's inner pixel size is `FRAME_INNER_WIDTH'/`HEIGHT' - the
+;; allocation, which need not be a whole number of cells. A 741-pixel
+;; frame at 9-pixel cells is 82 columns and three pixels; Emacs gives
+;; the root window `pixel_width = 741', `total_cols = 82', and the last
+;; glyph of each row stretches over the remainder
+;; (`fill_stretch_glyph'). Multiplying the column count back up hands
+;; the windows 738 and the mode line and tab bar stop short of the
+;; frame's edge by up to a cell.
+;;------------------------------------------------------------------
+(test-begin "schemacs_pgtk_frame_remainder")
+
+;; A configure event that moves fewer pixels than one cell keeps the
+;; column and line count; `sync-frame-size!' must still give the windows
+;; the new pixel size (the C's `change_frame_size_1` compares
+;; `FRAME_INNER_WIDTH'/`HEIGHT', not the counts).
+(let* ((d (new-display)))
+  (slot-set! d 'allocated-size (cons 741 480))
+  (let* ((ed (get-buffer-create "frame-remainder-sync"))
+         (frame (fr:new-frame ed)))
+    (with-current-buffer ed (insert "sync\n"))
+    (parameterize ((fr:*current-frame* frame))
+      (fr:sync-frame-size! frame))
+    (test-equal "a configure within one cell still re-tiles the windows"
+      741 (fr:window-pixel-width (fr:frame-selected-window frame)))))
+
+(let* ((d (new-display)))
+  (slot-set! d 'allocated-size (cons 741 480))
+  (let* ((ed (get-buffer-create "frame-remainder"))
+         (frame (fr:new-frame ed)))
+    (with-current-buffer ed (insert "a\nb\n"))
+    ;; `new-frame' takes its size from `display-rows-cols' - 82x24 -
+    ;; and tiles the windows from the count; the resize hands the
+    ;; engine the display's own pixels.
+    (parameterize ((fr:*current-frame* frame))
+      (fr:resize-frame-windows! frame (fr:frame-height frame)
+                                (fr:frame-width frame)
+                                (fr:frame-height frame)
+                                (fr:frame-width frame)))
+    (parameterize ((fr:*current-frame* frame)) (xd:redisplay-frames!))
+    (let* ((w (fr:frame-selected-window frame))
+           (s (shot-of d)))
+      (test-equal "a window's pixel width is the frame's allocation"
+        741 (fr:window-pixel-width w))
+      (test-equal "and its column count is the allocation over the cell"
+        82 (fr:window-width w))
+      ;; The mode line's row: the window's bottom less its line height,
+      ;; sampled inside the row. The last pixel must carry the row's
+      ;; face, not the frame's background.
+      (test-assert "the mode line reaches the frame's last pixel"
+        (equal? (s 600 450) (s 740 450))))))
+(test-end "schemacs_pgtk_frame_remainder")
+
+;;------------------------------------------------------------------
+;; A wrapping prompt grows the minibuffer window
+;;
+;; `resize_mini_window` measures the mini-window's text with the
+;; display iterator, and `redisplay_window` calls it for the *active*
+;; minibuffer (`xdisp.c:20575`) as well as for the echo area, while
+;; `redisplay_internal` does so when the minibuffer window is selected
+;; (`:17575`). A prompt longer than the frame is wide wraps, and with
+;; only the echo-area path resizing, the second row was never given a
+;; window - "only the top half of the minibuffer is visible". The
+;; default `resize-mini-windows` (`grow-only`) means the prompt grows
+;; the window and the empty buffer the unwind restores shrinks it
+;; back (`:13432`).
+;;------------------------------------------------------------------
+(test-begin "schemacs_pgtk_mini_window_prompt")
+(let* ((d (new-display))
+       (ed (get-buffer-create "mini-prompt-body"))
+       (frame (fr:new-frame ed)))
+  (slot-set! d 'allocated-size (cons 738 413))
+  (with-current-buffer ed (insert "body\n"))
+  (parameterize ((fr:*current-frame* frame))
+    (fr:sync-frame-size! frame))
+  (let* ((mini (fr:frame-minibuffer-window frame))
+         (root (fr:frame-root-window frame))
+         (prompt (get-buffer-create " *Minibuf-prompt*")))
+    (with-current-buffer prompt (insert (make-string 200 #\p)))
+    (test-equal "a fresh minibuffer is one row" 1 (fr:window-height mini))
+    ;; `read_minibuf`'s `clear_message (1, 1)` (`minibuf.c:905`) - a
+    ;; message from an earlier command must not be displayed instead of
+    ;; the prompt.
+    (parameterize ((fr:*current-frame* frame))
+      (fr:set!frame-message frame ""))
+    (parameterize ((fr:*current-frame* frame) (fr:*minibuffer* #t))
+      (fr:set-window-buffer! mini prompt)
+      (xd:redisplay-frames!))
+    (test-assert "a wrapping prompt grows the minibuffer window"
+      (> (fr:window-height mini) 1))
+    (test-equal "and its bottom stays on the frame's"
+      (fr:window-pixel-height root)
+      (fr:window-pixel-top mini))
+    ;; The unwind puts an empty buffer back; the next redisplay shrinks
+    ;; the window to its one normal row.
+    (let ((empty (get-buffer-create " *Minibuf-empty*")))
+      (parameterize ((fr:*current-frame* frame))
+        (fr:set-window-buffer! mini empty)
+        (xd:redisplay-frames!))
+      (test-equal "an empty echo buffer shrinks it again"
+        1 (fr:window-height mini))
+      (test-equal "and its bottom is still the frame's last pixel"
+        413 (+ (fr:window-pixel-top mini) (fr:window-pixel-height mini))))))
+
+;; **A root that is a combination** - the startup splash's shape, and
+;; the one the user saw cut off: the root must give the prompt its rows
+;; through the resize engine, so its *children* shrink rather than
+;; keeping their old heights and drawing over the minibuffer.
+(let* ((d (new-display))
+       (ed (get-buffer-create "mini-prompt-split"))
+       (frame (fr:new-frame ed)))
+  ;; 30 rows, so the root can give a row up: each leaf has a four-line
+  ;; minimum, and a frame whose windows are already at theirs refuses
+  ;; (the C's `window-sizable` clamp), which the growth assertion below
+  ;; would otherwise hide.
+  (slot-set! d 'allocated-size (cons 738 600))
+  (with-current-buffer ed (insert "a\nb\nc\nd\ne\nf\ng\nh\n"))
+  (parameterize ((fr:*current-frame* frame))
+    (fr:sync-frame-size! frame)
+    (window:split-window-below 10 (fr:frame-selected-window frame))
+    (xd:redisplay-frames!))
+  (let* ((mini (fr:frame-minibuffer-window frame))
+         (root (fr:frame-root-window frame))
+         (prompt (get-buffer-create " *Minibuf-prompt-split*")))
+    (with-current-buffer prompt (insert (make-string 200 #\p)))
+    (parameterize ((fr:*current-frame* frame))
+      (fr:set!frame-message frame ""))
+    (parameterize ((fr:*current-frame* frame) (fr:*minibuffer* #t))
+      (fr:set-window-buffer! mini prompt)
+      (xd:redisplay-frames!))
+    (test-assert "the prompt grows in a split frame too"
+      (> (fr:window-height mini) 1))
+    (test-equal "a split root gives the prompt its rows"
+      (fr:window-pixel-top mini)
+      (+ (fr:window-pixel-top root) (fr:window-pixel-height root)))
+    (test-equal "and its children sum to the root's new height"
+      (fr:window-pixel-height root)
+      (apply + (map fr:window-pixel-height (fr:window-list frame #f))))))
+(test-end "schemacs_pgtk_mini_window_prompt")
 
 ;; `string-pixel-width` (`subr-x.el:389`) measures through the display
 ;; iterator, so the face a string carries - a tab caption's bold face, a
@@ -2834,6 +2975,111 @@
       (test-assert "a shrunk cursor stops at its row's bottom, not the cell's"
         (and (< h (cdr cell-size))
              (equal? '(255 255 255) (s (+ x0 2) (+ h 2))))))))
+;; The hollow box is the *glyph's* geometry (`get_phys_cursor_geometry`,
+;; `xdisp.c:2707`): h = min (row->height, max (min (FRAME_LINE_HEIGHT,
+;; row->visible_height), row->ascent + glyph->descent)). A frame-font
+;; glyph in a row scaled to twice the height therefore gets a box that
+;; stops at the row's ascent plus its own descent, not a box as tall as
+;; the row.
+(let* ((d (new-display))
+       (ed (get-buffer-create "cursor-hollow")))
+  (with-current-buffer ed (insert " \n \n"))
+  (set-point ed 1)
+  (let ((frame (fr:new-frame ed 24 80)))
+    (with-current-buffer ed (scale:text-scale-increase 4))
+    (parameterize ((fr:*current-frame* frame)) (xd:redisplay-frames!))
+    (let* ((w (fr:frame-selected-window frame))
+           (row (vector-ref (glyph-matrix-rows (window-current-matrix w)) 0))
+           (rh (glyph-row-height row))
+           (ra (glyph-row-ascent row))
+           (top (glyph-row-y row))
+           (gw (glyph-pixel-width (vector-ref (glyph-row-glyphs row) 0)))
+           (x0 (fr:window-box-left w))
+           (token (xd:face->attribute 'default))
+           (gd ((@@ (schemacs ui gtk pgtk) face-token-font-descent) token))
+           (expect (min rh (max (min (cdr cell-size) rh) (+ ra gd))))
+           (s (begin
+                (dn:clear-frame-area! d)
+                (dn:draw-window-cursor! d w top 0 gw rh ra
+                                        'hollow-box-cursor 1 " " token)
+                (shot-of d)))
+           ;; the lowest row of the box's left border
+           (last-black
+            (let loop ((y top) (last #f))
+              (if (>= y (+ top rh))
+                  last
+                  (loop (+ y 1)
+                        (if (equal? '(0 0 0) (s x0 y)) y last))))))
+      (test-assert "the hollow box is shorter than a scaled row"
+        (< expect rh))
+      (test-equal "and its bottom is the glyph's ascent plus descent"
+        (- (+ top expect) 1) last-black))))
+
+;; `draw_phys_cursor_glyph` draws the glyph string under `DRAW_CURSOR`,
+;; decorations too, so an underlined face keeps its rule inside a filled
+;; cursor (`pgtk_draw_glyph_string` underlines every run).
+(let* ((d (new-display))
+       (ed (get-buffer-create "cursor-underline")))
+  (with-current-buffer ed (insert "MMMM\nMMMM\n"))
+  (set-point ed 1)
+  (let ((frame (fr:new-frame ed 24 80)))
+    (with-current-buffer ed (scale:text-scale-increase 4))
+    (parameterize ((fr:*current-frame* frame)) (xd:redisplay-frames!))
+    (let* ((w (fr:frame-selected-window frame))
+           (row (vector-ref (glyph-matrix-rows (window-current-matrix w)) 0))
+           (rh (glyph-row-height row))
+           (ra (glyph-row-ascent row))
+           (top 100)
+           (token (xd:face->attribute '(:underline "red"))))
+      (dn:clear-frame-area! d)
+      (dn:draw-window-cursor! d w top 0 19 rh ra
+                              'filled-box-cursor 1 "M" token)
+      (let* ((s (shot-of d))
+             (red-rows
+              (let loop ((y top) (acc '()))
+                (if (>= y (+ top rh))
+                    (reverse acc)
+                    (loop (+ y 1)
+                          (if (let xloop ((x 1) (hit #f))
+                                (cond ((>= x 18) hit)
+                                      ((let ((p (s x y)))
+                                         (and (> (car p) 150)
+                                              (< (cadr p) 120)
+                                              (< (caddr p) 120)))
+                                       (xloop (+ x 1) #t))
+                                      (else (xloop (+ x 1) hit))))
+                              (cons y acc)
+                              acc))))))
+        (test-assert "an underlined face keeps its rule inside a filled cursor"
+          (pair? red-rows))
+        (test-assert "and the rule is below the glyph's baseline"
+          (and (pair? red-rows)
+               (let loop ((ys red-rows) (ok #t))
+                 (cond ((null? ys) ok)
+                       ((<= (car ys) (+ top ra)) #f)
+                       (else (loop (cdr ys) ok))))))))))
+
+;; `string-pixel-width` takes a BUFFER and must measure that buffer's
+;; text with that buffer's own face remapping (`work-buffer--prepare-
+;; pixelwise`, `subr-x.el`) - a scaled buffer's string is wider.
+(test-begin "schemacs_pgtk_string_pixel_width")
+(let* ((d (new-display))
+       (plain (get-buffer-create "spw-plain"))
+       (scaled (get-buffer-create "spw-scaled")))
+  (with-current-buffer plain (insert "hello"))
+  (with-current-buffer scaled (insert "hello"))
+  (let ((frame (fr:new-frame plain 24 80)))
+    (parameterize ((fr:*current-frame* frame)) (xd:redisplay-frames!))
+    (with-current-buffer scaled (scale:text-scale-increase 4))
+    (parameterize ((fr:*current-frame* frame))
+      (test-assert "a scaled buffer's text measures wider than the default's"
+        (> (xd:string-pixel-width "hello" scaled)
+           (xd:string-pixel-width "hello")))
+      (test-equal "and the default and an unscaled buffer measure the same"
+        (xd:string-pixel-width "hello")
+        (xd:string-pixel-width "hello" plain)))))
+(test-end "schemacs_pgtk_string_pixel_width")
+
 (test-end "schemacs_pgtk_cursor_scale")
 
 ;;------------------------------------------------------------------

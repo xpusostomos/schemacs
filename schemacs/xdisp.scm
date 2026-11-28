@@ -88,7 +88,8 @@
     ;; `make-buffer-string` is `editfns.c:1561`'s and is
     ;; `intervals.scm`'s - it must live below `search.scm`, which
     ;; calls it and cannot import `editfns.scm` (2026-10-13).
-    (only (schemacs intervals) make-buffer-string get)
+    (only (schemacs intervals) make-buffer-string get
+          *default-text-properties*)
     ;; `symbol-value`'s fallback for a minor mode's variable.
     (only (schemacs data) default-value default-boundp)
     
@@ -2116,6 +2117,15 @@ buffer size, the line number and the column number."
              ;; default one makes it bold - and the map that makes a
              ;; click on the name go to the previous buffer.
              mode-line-buffer-identification
+             ;; **`"   "` - three literal spaces** (`bindings.el:830`).
+             ;; The field `%12b` pads a name shorter than twelve
+             ;; characters, but a longer one is printed whole, and Emacs
+             ;; keeps its distance from the position item with this
+             ;; element. Without it a long file name ran straight into
+             ;; the percentage ("file.groovy42%", Chris's report); with
+             ;; a short name there were only the field's own padding
+             ;; spaces, which is what made the gap look arbitrary.
+             "   "
              ;; `mode-line-position' - named, as Emacs's default format
              ;; names it. A symbol element is evaluated and its value
              ;; processed as a construct (`mode-line-symbol-value`).
@@ -3325,47 +3335,75 @@ buffer size, the line number and the column number."
 
     (define (string-pixel-width string . args)
       ;; GNU Emacs's `string-pixel-width` (`subr-x.el:389`): "Return the
-      ;; width of STRING in pixels. ... If you call this function to
-      ;; measure pixel width of a string with embedded newlines, it
-      ;; returns the width of the widest substring that does not include
-      ;; newlines."
+      ;; width of STRING in pixels. ... If BUFFER is non-nil, use the
+      ;; face remappings, alternative and default properties from that
+      ;; buffer when determining the width."
       ;;
       ;; **It lives here rather than in a `subr-x` library**, because it
       ;; needs the frame's cell size and `subr.scm` is below `frame.scm`.
       ;; It is the same placement `buffer-text-pixel-size` would have if
       ;; this tree had one.
       ;;
-      ;; **The measurement is the display's now**, not a cell product:
+      ;; **The measurement is the display's**, not a cell product:
       ;; `buffer-text-pixel-size` runs the display iterator over the
       ;; string, and the iterator asks each face's font. The temp buffer
       ;; carries the string's text properties, so a tab caption in
       ;; `tab-line-tab-current`'s bold face measures in that face - which
       ;; is what `tab-bar-auto-width` needs. The selected window supplies
       ;; the display, exactly as Emacs's temp-buffer trick does.
+      ;;
+      ;; **BUFFER's face world travels into the work buffer**, as
+      ;; `work-buffer--prepare-pixelwise` (`subr-x.el`) does: the three
+      ;; variables it copies are the ones a face lookup consults. Emacs
+      ;; copies a variable only when the originating buffer has a
+      ;; *local* value, and so does this; `default-text-properties` is a
+      ;; parameter here rather than a buffer-local, so it is bound around
+      ;; the measurement instead of copied. `line-prefix`, `wrap-prefix`
+      ;; and `display-line-numbers-disable` - which the C also sets on
+      ;; the work buffer - have no reader in this renderer.
       ;;--------------------------------------------------------------
-      (if (= (string-length string) 0)
-          0
-          (let ((display (or (and (*current-frame*)
-                                  (frame-output (*current-frame*)))
-                             (current-display))))
-            (if (not display)
-                ;; No display at all (a batch probe): the old cell rule,
-                ;; which is the only measurement there is.
-                (* (apply max (map string-width
-                                   (string-split string #\newline)))
-                   (frame-char-width))
-                (with-temp-buffer
-                  (insert string)
-                  (let ((ed (current-buffer)))
-                    (let loop ((pos (point-min)) (widest 0))
-                      (if (>= pos (point-max))
-                          widest
-                          (let* ((texts (line-display-texts ed pos))
-                                 (width (%display-line-texts-width
-                                         display ed pos texts))
-                                 (next (line-next-start ed pos)))
-                            (loop (or next (point-max))
-                                  (max widest width)))))))))))
+      (let ((buffer (and (pair? args) (car args))))
+        (if (= (string-length string) 0)
+            0
+            (let ((display (or (and (*current-frame*)
+                                    (frame-output (*current-frame*)))
+                               (current-display))))
+              (if (not display)
+                  ;; No display at all (a batch probe): the old cell rule,
+                  ;; which is the only measurement there is.
+                  (* (apply max (map string-width
+                                     (string-split string #\newline)))
+                     (frame-char-width))
+                  (with-temp-buffer
+                    (let ((ed (current-buffer)))
+                      (when buffer
+                        (for-each
+                         (lambda (v)
+                           ;; `local-variable-p`, not a truth test on
+                           ;; the value: a buffer whose local value *is*
+                           ;; nil has a local binding all the same, and
+                           ;; Emacs copies it.
+                           (when (local-variable-p v buffer)
+                             (set-buffer-local-value!
+                              ed v (buffer-local-value buffer v))))
+                         '(face-remapping-alist
+                           char-property-alias-alist)))
+                      (insert string)
+                      (parameterize ((*default-text-properties*
+                                      (if buffer
+                                          (buffer-local-value
+                                           buffer 'default-text-properties
+                                           (*default-text-properties*))
+                                          (*default-text-properties*))))
+                        (let loop ((pos (point-min)) (widest 0))
+                          (if (>= pos (point-max))
+                              widest
+                              (let* ((texts (line-display-texts ed pos))
+                                     (width (%display-line-texts-width
+                                             display ed pos texts))
+                                     (next (line-next-start ed pos)))
+                                (loop (or next (point-max))
+                                      (max widest width)))))))))))))
 
     ;;----------------------------------------------------------------
     ;; The fringes
@@ -5838,6 +5876,38 @@ buffer size, the line number and the column number."
                                               x x #f)
                               'text x width token))))
 
+    (define (fill-row-pixel-remainder! window y face)
+      ;; The frame's last *partial* cell of WINDOW's row at pixel Y:
+      ;; GNU Emacs's `fill_stretch_glyph` lets the row's last glyph take
+      ;; the pixels between the last whole cell and the frame's edge.
+      ;; The mode line and the tab line are padded to whole cells, so
+      ;; their last run ends at `window-width` cells; this paints the
+      ;; fewer-than-one-cell remainder in the row's face. Without it a
+      ;; frame whose width is not a multiple of the character width - a
+      ;; 461-pixel window at 8-pixel cells, 57 columns and 5 pixels -
+      ;; showed the frame's background there, and the bar looked short
+      ;; by up to a cell (Chris: "half a dozen pixels").
+      ;;--------------------------------------------------------------
+      ;; **The leftover is the window's *pixel* width modulo the cell**,
+      ;; not `pixel-width - width-in-cells x unit`: a window whose column
+      ;; count rounds up (461 pixels at 8-pixel cells is 58 columns) has
+      ;; `width x unit` past the edge, and the paint has to land on the
+      ;; last whole cell's edge regardless of what the count says.
+      (let* ((display (current-display))
+             (unit (car (display-cell-size display)))
+             (used (* (quotient (window-pixel-width window) unit) unit))
+             (gap (- (window-pixel-width window) used)))
+        (when (> gap 0)
+          ;; **Clipped to the frame, not to the window's text box**: the
+          ;; mode line and tab line run the window's whole width, and
+          ;; that includes the scroll bar's columns; the box's right edge
+          ;; is left of the remainder, so a window-clipped fill is cut to
+          ;; nothing.
+          (clear-end-of-line-row! display #f 0 y
+                                  (+ (* (window-left window) unit) used)
+                                  gap
+                                  (face->attribute face)))))
+
     (define (fill-line-end-row! display window index y x width token . args)
       ;; Fill [X, X+WIDTH) of the row at pixel Y so that the *line* carries
       ;; TOKEN to its edge. X and WIDTH are in *cells* here - they come
@@ -6321,8 +6391,14 @@ buffer size, the line number and the column number."
                    (list %mouse-face-beg %mouse-face-end %mouse-face-attrs)))
              ;; **The run is part of the record**: a mode line whose text
              ;; did not change still has to be redrawn when the pointer
-             ;; moves onto or off its items.
-             (record (list line face y x0 mouse-run)))
+             ;; moves onto or off its items. **The window's pixel width
+             ;; is too**: a resize can leave the text, its face and its
+             ;; row unchanged while the last, partial cell - the pixels
+             ;; `fill-row-pixel-remainder!` fills - does not, and a
+             ;; record without it skipped the redraw and kept a bar that
+             ;; stopped at the old edge.
+             (record (list line face y x0 mouse-run
+                           (window-pixel-width window))))
         (unless (and (not (windows-or-buffers-changed?))
                      (not (frame-garbaged-p (window-frame window)))
                      ;; **Properties count**, which `equal?` does not see:
@@ -6331,6 +6407,7 @@ buffer size, the line number and the column number."
                      (equal-including-properties (window-last-mode-line window)
                                                  record))
           (draw-mode-line! line face y x0 mouse-run)
+          (fill-row-pixel-remainder! window y face)
           (set!window-last-mode-line window record))
         ;; **The separator between side-by-side windows.** GNU Emacs
         ;; draws it one of two ways, and this is the branch:
@@ -6425,7 +6502,7 @@ buffer size, the line number and the column number."
              (face (if (eq? window (selected-window))
                        'tab-line-active
                        'tab-line-inactive))
-             (record (list line face y x0)))
+             (record (list line face y x0 (window-pixel-width window))))
         (unless (and (not (windows-or-buffers-changed?))
                      (not (frame-garbaged-p (window-frame window)))
                      ;; the mode line's rule, and the reason it matters
@@ -6434,6 +6511,7 @@ buffer size, the line number and the column number."
                      (equal-including-properties (window-last-tab-line window)
                                                  record))
           (draw-mode-line! line face y x0)
+          (fill-row-pixel-remainder! window y face)
           (set!window-last-tab-line window record)))))
 
     (define (force-mode-line-update . args)
@@ -6972,20 +7050,33 @@ buffer size, the line number and the column number."
         ;; (`xdisp.c:13783`) - **the echo area is displayed with no
         ;; message too**, which is what lets a grown minibuffer window
         ;; shrink back ("they return to their normal size ... when the
-        ;; echo area becomes empty", `resize-mini-windows`). During a
-        ;; read with no message it is left alone, because its row is the
-        ;; prompt's.
+        ;; echo area becomes empty", `resize-mini-windows`).
+        ;;
+        ;; **An active prompt is resized for the same reason.** The
+        ;; minibuffer window's row is the prompt's, and a prompt longer
+        ;; than the window is wide wraps - `redisplay_window` calls
+        ;; `resize_mini_window (w, false)` for it (`xdisp.c:20575`,
+        ;; "we could have a message produced by set-minibuffer-message
+        ;; displayed in the mini-window as an overlay, so resize the
+        ;; mini-window if needed"), and `redisplay_internal` does the
+        ;; same when the selected window is the minibuffer
+        ;; (`:17575`). Without it a two-row prompt showed only its
+        ;; first row - "only the top half of the minibuffer is
+        ;; visible". The call is grow-only in the default mode, so a
+        ;; prompt does not shrink the window and an empty echo buffer
+        ;; does ("until we display an empty message, in which case the
+        ;; window shrinks again", `resize-mini-window`, `:13432`).
         (let* ((mini (frame-minibuffer-window frame))
                (echo (and mini
                           (eq? frame (*current-frame*))
                           (echo-area-message-buffer)))
-               (display-echo? (and mini (eq? frame (*current-frame*))
-                                   (or echo (not (*minibuffer*)))))
+               (display-mini? (and mini (eq? frame (*current-frame*))
+                                   (window-buffer mini)))
                (saved (and echo
                            (list (window-buffer mini)
                                  (window-point mini)
                                  (marker-position (%window-start mini))))))
-          (when display-echo?
+          (when display-mini?
             (when echo
               (set!window-buffer mini echo)
               (set-window-point! mini 1)

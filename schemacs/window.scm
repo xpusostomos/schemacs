@@ -140,7 +140,13 @@
           window-new-total set-window-new-total
           window-new-normal set-window-new-normal
           window-resize-apply window-resize-apply-total
-          %window-resize-apply-1
+          %window-resize-apply-1 %window-resize-check
+          ;; The pixel setters `resize_frame_windows` writes with, and
+          ;; the seam it is installed through.
+          set-window-pixel-top! set-window-pixel-width!
+          set-window-pixel-height! window-wants-mode-line
+          *resize-frame-windows-function* *window-pixel-to-total-function*
+          *window--resize-root-window-vertically-function*
           ;; `window-start` is `window.c`'s; the redisplay's marker,
           ;; answered as a position.
           window-start
@@ -3637,6 +3643,127 @@ by this function.  This happens in an interactive call."
         ;; "Apply the new sizes."
         (window-resize-apply-total frame horizontal)))
 
+    (define (resize-frame-windows frame size horizontal)
+      ;; GNU Emacs's `resize_frame_windows` (`window.c:5046`) for a frame
+      ;; whose size has just changed: SIZE is the frame's new *inner
+      ;; pixel* size on one axis (`FRAME_INNER_WIDTH`/`HEIGHT`, the top
+      ;; margin and internal borders excluded) and HORIZONTAL says which
+      ;; axis is being changed. `change_frame_size_1` calls it once per
+      ;; axis (`frame.c:1043`, `:1078`), and `frame.scm`'s wrapper does
+      ;; the same, converting its cells first.
+      ;;
+      ;; **The mechanism is the resize engine, and that is the point.**
+      ;; The root window is handed the pixel *difference* and
+      ;; `window--resize-this-window` distributes it by the children's
+      ;; stored normal sizes, which are kept across the resize. The
+      ;; ratio walk this replaces recomputed each child's share from the
+      ;; cell heights it had at that moment, so every zoom step rounded
+      ;; and a 50:50 split drifted (Chris: 75:25 after a huge font and
+      ;; then a tiny one).
+      ;;--------------------------------------------------------------
+      (%resize-frame-windows-axis frame size horizontal))
+
+    (define (%window-body-pixels window unit)
+      ;; `window_body_height (w, WINDOW_BODY_IN_PIXELS)` (`window.c:1120`)
+      ;; as far as this tree has the pieces: a header line, a horizontal
+      ;; scroll bar and a bottom divider do not exist here.
+      ;;--------------------------------------------------------------
+      (max 0 (- (window-pixel-height window)
+                (* (window-tab-line-height window) unit)
+                (* (window-mode-line-height window) unit))))
+
+    (define (%resize-frame-windows-axis frame size horizontal)
+      ;; One axis of `resize_frame_windows` (`window.c:5046`). SIZE is
+      ;; the frame's new inner size in pixels, as the C's is.
+      ;;--------------------------------------------------------------
+      (let* ((root (frame-root-window frame))
+             (unit (if horizontal (frame-char-width frame)
+                       (frame-char-height frame)))
+             (mini (frame-minibuffer-window frame))
+             (margin (frame-top-margin frame))
+             ;; "int mini_height = ... unit + m->pixel_height -
+             ;; window_body_height (m, PIXELS)": the minibuffer window's
+             ;; whole height. A minibuffer window has no mode or tab
+             ;; line, so its body is its height and this is one unit -
+             ;; and a frame resize collapses a grown minibuffer window
+             ;; back to the echo row, as the C's closing assignment does.
+             (mini-height
+              (and mini (not horizontal)
+                   (+ unit
+                      (window-pixel-height mini)
+                      (- (%window-body-pixels mini unit)))))
+             ;; `size`: the frame's inner size in pixels. Emacs's
+             ;; `FRAME_INNER_HEIGHT` (`frame.h:1820`) excludes the top
+             ;; margin - the menu and tab bars - and the minibuffer row
+             ;; is inside it, coming out below.
+             (size (max 0 size))
+             (new-pixel-size (max (if horizontal size (- size mini-height))
+                                  unit))
+             (old-pixel-size (if horizontal
+                                 (window-pixel-width root)
+                                 (window-pixel-height root)))
+             (top-pixels (* margin unit)))
+        (cond
+         ;; "if (new_pixel_size == old_pixel_size && (horflag ||
+         ;; r->pixel_top == FRAME_TOP_MARGIN_HEIGHT (f)))": nothing to
+         ;; do - except when the top margin moved (a menu or tab bar
+         ;; change passes the same size on purpose).
+         ((and (= new-pixel-size old-pixel-size)
+               (or horizontal
+                   (= (window-pixel-top root) top-pixels)))
+          #t)
+         ((not (window-combination-p root))
+          ;; "For a leaf root window just set the size."
+          (if horizontal
+              (set-window-pixel-width! root new-pixel-size)
+              (begin
+                (set!window-top root margin)
+                (set-window-pixel-top! root top-pixels)
+                (set-window-pixel-height! root new-pixel-size)))
+          (when (not (= new-pixel-size old-pixel-size))
+            (set!frame-window-change frame #t)))
+         (else
+          (unless horizontal
+            (set!window-top root margin)
+            (set-window-pixel-top! root top-pixels))
+          (let ((delta (- new-pixel-size old-pixel-size)))
+            ;; `resize_root_window (root, delta, ..., pixelwise t)' - the
+            ;; C's `window--resize-root-window`: give the root the
+            ;; difference, which the engine spreads over the children by
+            ;; their normal sizes. The C tries the ordinary minimum sizes
+            ;; first and `ignore' t ("reasonable minimum sizes") second.
+            (define (try! ignore?)
+              (when (window-sizable-p root delta horizontal ignore? #t)
+                (window--resize-reset frame horizontal)
+                (window--resize-this-window root delta horizontal ignore? #t))
+              (if (and (%window-resize-check root horizontal)
+                       (= new-pixel-size (window-new-pixel root)))
+                  (begin
+                    (%window-resize-apply-1 root horizontal)
+                    ;; `window_pixel_to_total (r->frame, horflag)': the
+                    ;; cell sizes follow the pixels.
+                    (window--pixel-to-total frame horizontal)
+                    #t)
+                  #f))
+            ;; "Play safe": when neither attempt produces a layout the
+            ;; check accepts, the tree is left as it was.
+            (or (try! #f) (try! #t) #f))))
+        ;; "if (FRAME_HAS_MINIBUF_P (f) && !FRAME_MINIBUF_ONLY_P (f))":
+        ;; the echo row is the frame's last one, placed from the root's
+        ;; new bottom edge.
+        (when mini
+          (if horizontal
+              (begin
+                (set!window-width mini (quotient new-pixel-size unit))
+                (set-window-pixel-width! mini new-pixel-size))
+              (begin
+                (set!window-height mini (quotient mini-height unit))
+                (set-window-pixel-height! mini mini-height)
+                (set!window-top mini (+ (window-top root)
+                                        (window-height root)))
+                (set-window-pixel-top! mini (+ (window-pixel-top root)
+                                               (window-pixel-height root))))))))
+
     (define (window--resize-reset . args)
       ;; GNU Emacs's `window--resize-reset` (`window.el:2826`).
       ;;--------------------------------------------------------------
@@ -4033,6 +4160,52 @@ by this function.  This happens in an interactive call."
               (when sub
                 (window--resize-this-window sub delta horizontal ignore #t trail edge char-size)
                 (loop (window-next-sibling sub)))))))))
+
+    (define (window--resize-root-window-vertically window delta pixelwise)
+      ;; GNU Emacs's `window--resize-root-window-vertically`
+      ;; (`window.el:3450`): "Resize root window WINDOW vertically by
+      ;; DELTA lines. ... Return the number of lines [pixels] that were
+      ;; recovered." `grow_mini_window` (`window.c:5919`) is its caller:
+      ;; the minibuffer window's growth is taken from the root through
+      ;; *this* engine, so a root that is a combination gives the pixels
+      ;; to its children by their normal sizes rather than leaving them
+      ;; where they were.
+      ;;
+      ;; The two directions are deliberately different, and the C says
+      ;; why: shrinking emulates an edge drag to avoid resizing other
+      ;; windows if possible (bug#12419), and growing resizes
+      ;; proportionally so windows get their original sizes back.
+      ;;--------------------------------------------------------------
+      (let* ((frame (window-frame window))
+             (pixel-delta (if pixelwise
+                              delta
+                              (* (frame-char-height frame) delta)))
+             (ignore #f))
+        (cond
+         ((= pixel-delta 0) #f)
+         ((< pixel-delta 0)
+          (set! pixel-delta
+                (window-sizable window pixel-delta #f #f pixelwise))
+          (window--resize-reset frame)
+          ;; "When shrinking the root window, emulate an edge drag in
+          ;;  order to not resize other windows if we can avoid it"
+          (window--resize-this-window
+           window pixel-delta #f ignore #t 'before
+           (+ (window-pixel-top window) (window-pixel-height window)))
+          ;; "Don't record new normal sizes to make sure that shrinking
+          ;;  back proportionally works as intended."
+          (walk-window-tree
+           (lambda (w) (set-window-new-normal w 'ignore)) frame #t))
+         ((> pixel-delta 0)
+          (window--resize-reset frame)
+          (unless (window-sizable window pixel-delta #f #f pixelwise)
+            (set! ignore #t))
+          ;; "When growing the root window, resize proportionally."
+          (window--resize-this-window window pixel-delta #f ignore #t)))
+        ;; "Return the possibly adjusted DELTA."
+        (if pixelwise
+            pixel-delta
+            (quotient pixel-delta (frame-char-height frame)))))
 
     (define (window--resize-mini-window window delta)
       ;; GNU Emacs's `window--resize-mini-window` (`window.el:2853`), over
@@ -5179,5 +5352,17 @@ column narrower."
                                             acc)))
                              (else (loop (cdr items) acc))))))
         (if buffer (cons buffer buffers) buffers)))
+
+    ;; The frame-resize seam (`frame.scm`'s
+    ;; `*resize-frame-windows-function*`): `change_frame_size` is
+    ;; `dispnew.c`'s and this tree's version is `frame.scm`'s, while the
+    ;; resize engine is `window.el`'s and lives here - so the call goes
+    ;; through the seam, installed as this library loads.
+    (*resize-frame-windows-function* resize-frame-windows)
+    (*window-pixel-to-total-function* window--pixel-to-total)
+    ;; ...and `grow_mini_window`'s: the root gives the minibuffer its
+    ;; pixels through the same resize engine.
+    (*window--resize-root-window-vertically-function*
+     window--resize-root-window-vertically)
     
     ))

@@ -12,7 +12,8 @@
        frame-change-stamp frame-window-change
        set-window-buffer! select-window selected-frame
        window-parent window-combination-axis window-combined-p
-       window-width window-left)
+       window-width window-left window-height window-list
+       resize-frame-windows!)
  (only (schemacs window)
        split-window delete-window delete-other-windows
        get-buffer-window-list
@@ -265,3 +266,37 @@
 
 
 (test-end "schemacs_editor_window")
+
+;;------------------------------------------------------------------
+;; A frame resize keeps the split's ratio
+;;
+;; GNU Emacs's `resize_frame_windows` (`window.c:5046`) hands the root
+;; window the pixel difference and lets `window--resize-this-window`
+;; distribute it by the children's stored normal sizes. A ratio walk
+;; that recomputed each child's share from the cell heights it had at
+;; that moment rounded on every step, so a 50:50 split drifted: Chris
+;; saw 75:25 after a huge font then a tiny one. The engine keeps the
+;; normals, so the ratio comes back when the frame does.
+;;------------------------------------------------------------------
+(test-begin "schemacs_window_resize_ratio")
+
+(let* ((frame (fresh-frame))
+       (upper (frame-selected-window frame))
+       (lower (parameterize ((*current-frame* frame))
+                (split-window upper #f #f))))
+  (define (heights)
+    (map window-height (window-list frame)))
+  (let ((start (heights)))
+    (test-equal "a fresh split is half and half"
+      '(12 11) start)
+    ;; A frame that shrinks the way a huge font's cell count does, then
+    ;; grows back.
+    (parameterize ((*current-frame* frame))
+      (resize-frame-windows! frame 24 80 8 80))
+    (test-equal "the split shrinks proportionally" '(4 3) (heights))
+    (parameterize ((*current-frame* frame))
+      (resize-frame-windows! frame 8 80 24 80))
+    (test-equal "and growing back restores the split"
+      start (heights))))
+
+(test-end "schemacs_window_resize_ratio")

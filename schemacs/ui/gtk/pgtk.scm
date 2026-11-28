@@ -3015,6 +3015,16 @@
             (begin (unless *font-description* (pgtk-ensure-font!)) #f)
             (vector-ref (%face-font-record key) 0))))
 
+    (define (face-token-font-ascent token)
+      ;; TOKEN's font ascent in pixels: the top of its glyphs above the
+      ;; baseline, `struct face`'s `font->ascent`. The frame's when the
+      ;; token names no font.
+      ;;--------------------------------------------------------------
+      (let ((key (face-token-font-key token)))
+        (if (not key)
+            (max 1 *font-ascent*)
+            (vector-ref (%face-font-record key) 1))))
+
     (define (face-token-font-descent token)
       ;; TOKEN's font descent in pixels: the baseline's distance to the
       ;; bottom of its glyphs, which is where the underline is placed
@@ -3271,10 +3281,16 @@
              ;; fills to the window's right edge and not past it. A
              ;; frame-matrix row has no window and is clipped to the
              ;; frame. X and WIDTH are in display units (pixels).
+             ;; **A frame-matrix row is clipped to the frame's last
+             ;; *pixel*, not to its last whole cell**: the last cell of a
+             ;; row is stretched over the remainder (`fill_stretch_glyph`),
+             ;; and a row wider than the grid - a window whose column
+             ;; count rounds up, or a font change that moved the columns
+             ;; without the pixels - has to be cut at the frame's edge.
              (right (if window
                         (+ (window-box-left window)
                            (window-box-width window))
-                        (* (car (pgtk-cells d)) unit)))
+                        (car (pgtk-allocated-pixels d))))
              (width (min width (- right x))))
         (when (and cr (> width 0))
           (with-pgtk-clip
@@ -3370,13 +3386,6 @@
             ;; reads `font->descent` and `font->underline_thickness`.
             (description (face-token-font-description token))
             (descent (face-token-font-descent token))
-            ;; `pgtkterm.c:2664`: a one-pixel rule unless
-            ;; `underline-line-scaling-flag` is set, in which case the
-            ;; face font's own thickness.
-            (underline-thickness
-             (if underline-line-scaling-flag
-                 (face-token-underline-thickness token)
-                 1))
             (baseline (+ y ascent)))
         (when cr
           ;; The run's cells first: the face's own background, so that a
@@ -3424,49 +3433,63 @@
             (when (pair? ps)
               (pgtk-show-text! d (caar ps) px baseline description)
               (loop (cdr ps) (+ px (cdar ps)))))
-          ;; **The underline.** `realize-face-token` interns the face's
-          ;; `:underline`, and until this was drawn nothing acted on it -
-          ;; a `header-line` face with only an underline came out plain.
-          ;; GNU Emacs's `pgtk_draw_glyph_string` (`pgtkterm.c:2662'): a
-          ;; line at `(font->descent + 1) / 2` below the baseline -
-          ;; rounded down, and at least `underline_minimum_offset` (1) -
-          ;; one pixel thick, or `font->underline_thickness` pixels when
-          ;; `underline-line-scaling-flag` says to scale it, clamped to
-          ;; the row by the C's two sanity checks. The descent is the
-          ;; *run's font's*, so a scaled face underlines where its own
-          ;; glyphs end, not where the frame's do.
-          ;;
-          ;; The ink is the face's `:underline` when that is a *colour*
-          ;; (a theme's `:underline "#3f8f8a"`) and the foreground when
-          ;; it is `t` - the C's `underline_defaulted_p`/
-          ;; `underline_color`. Not carried: the second line of a double
-          ;; underline, the wave, the `(:style wave ...)` plist spelling,
-          ;; and `x-use-underline-position-properties`' font-provided
-          ;; position - Pango's metrics are not read anywhere else in
-          ;; this renderer.
-          (when (face-token-part token 3)
-            (let* ((raw-descent (max 0 descent))
-                   (position (max 1 (quotient (+ raw-descent 1) 2)))
-                   (position (if (<= (+ y height) (+ baseline position))
-                                 (max 0 (- height 1 ascent))
-                                 position))
-                   (thickness (if (< (+ y height)
-                                    (+ baseline position underline-thickness))
-                                  (- (+ y height) (+ baseline position))
-                                  underline-thickness)))
-              (when (> thickness 0)
-                (apply cairo-set-source-rgb
-                       cr (or (and (string? (face-token-part token 3))
-                                   (colour->rgb (face-token-part token 3)))
-                              foreground
-                              (colour->rgb
-                               (face-attribute 'default ':foreground))
-                              (list 0.0 0.0 0.0)))
-                (cairo-rectangle cr x
-                                 (+ baseline position)
-                                 run-width
-                                 thickness)
-                (cairo-fill cr)))))))
+          ;; **The underline**, drawn by the same helper the filled
+          ;; cursor uses for the glyph under it.
+          (%pgtk-draw-underline cr x y run-width ascent height descent
+                                token foreground))))
+
+    (define (%pgtk-draw-underline cr x y width ascent height descent token
+                                  foreground)
+      ;; The face's underline over the run at (X, Y), WIDTH wide and
+      ;; HEIGHT tall, whose text sits on Y + ASCENT in a font with
+      ;; DESCENT. GNU Emacs's `pgtk_draw_glyph_string`
+      ;; (`pgtkterm.c:2662'): a line at `(font->descent + 1) / 2` below
+      ;; the baseline - rounded down, and at least
+      ;; `underline_minimum_offset` (1) - one pixel thick, or
+      ;; `font->underline_thickness` pixels when
+      ;; `underline-line-scaling-flag` says to scale it, clamped to the
+      ;; row by the C's two sanity checks. The descent is the *run's
+      ;; font's*, so a scaled face underlines where its own glyphs end,
+      ;; not where the frame's do.
+      ;;
+      ;; The ink is the face's `:underline` when that is a *colour* (a
+      ;; theme's `:underline "#3f8f8a"`) and FOREGROUND when it is `t` -
+      ;; the C's `underline_defaulted_p`/`underline_color`. Not carried:
+      ;; the second line of a double underline, the wave, the
+      ;; `(:style wave ...)` plist spelling, and
+      ;; `x-use-underline-position-properties`' font-provided position.
+      ;; **That last one cannot be Pango's metric**: Emacs's pgtk build
+      ;; takes `font->underline_position` from FreeType
+      ;; (`ftcrfont.c:289`), where it is the face's own, and Pango's
+      ;; `pango_font_metrics_get_underline_position` answers 0 or -1 for
+      ;; the fonts here - 0 would put the rule at the baseline, higher
+      ;; than Emacs draws it. See DEPARTURES.md.
+      ;;--------------------------------------------------------------
+      (when (face-token-part token 3)
+        (let* ((baseline (+ y ascent))
+               (raw-descent (max 0 descent))
+               (position (max 1 (quotient (+ raw-descent 1) 2)))
+               (position (if (<= (+ y height) (+ baseline position))
+                             (max 0 (- height 1 ascent))
+                             position))
+               (underline-thickness
+                (if underline-line-scaling-flag
+                    (face-token-underline-thickness token)
+                    1))
+               (thickness (if (< (+ y height)
+                                (+ baseline position underline-thickness))
+                              (- (+ y height) (+ baseline position))
+                              underline-thickness)))
+          (when (> thickness 0)
+            (apply cairo-set-source-rgb
+                   cr (or (and (string? (face-token-part token 3))
+                               (colour->rgb (face-token-part token 3)))
+                          foreground
+                          (colour->rgb
+                           (face-attribute 'default ':foreground))
+                          (list 0.0 0.0 0.0)))
+            (cairo-rectangle cr x (+ baseline position) width thickness)
+            (cairo-fill cr)))))
 
     (define-method (write-glyphs! (d <pgtk-display>) window row area x
                                   glyphs len)
@@ -3525,10 +3548,12 @@
             ;; system, and cells on a terminal. The window's rectangle is
             ;; in cells, so it is multiplied out.
             (unit *cell-width*)
+            ;; the frame's last *pixel*, as `write-glyphs!` explains -
+            ;; the remainder of its last cell belongs to the row
             (right (if window
                        (+ (window-box-left window)
                           (window-box-width window))
-                       (* (car (pgtk-cells d)) unit)))
+                       (car (pgtk-allocated-pixels d))))
             (clip (and (eq? area 'text) (pgtk-text-area-clip d window))))
         (with-pgtk-clip
          d clip
@@ -3863,25 +3888,54 @@
                     (cairo-rectangle cr left top box-w box-h)
                     (cairo-fill cr)
                     ;; the glyph again, in the ink colour, so it is
-                    ;; visible; its baseline is the row's
+                    ;; visible; its baseline is the row's. Emacs's
+                    ;; `draw_phys_cursor_glyph` draws the whole glyph
+                    ;; string under `DRAW_CURSOR`, decorations too, so an
+                    ;; underlined face stays underlined inside the cursor.
                     (apply cairo-set-source-rgb cr ink)
                     (pgtk-show-text! d text left (+ top ascent)
-                                     (face-token-font-description token))))
+                                     (face-token-font-description token))
+                    (%pgtk-draw-underline
+                     cr left top box-w ascent box-h
+                     (face-token-font-descent token) token ink)))
                  ((hollow-box-cursor)
-                  ;; `get_phys_cursor_geometry`: the glyph's width; the
-                  ;; height is the font's ascent + descent raised to the
-                  ;; frame's line height and clipped to the row. (The
-                  ;; glyph's *own* ascent, which Emacs uses when it is
-                  ;; taller than the row's, is not carried - a glyph here
-                  ;; does not record font metrics; named in
-                  ;; DEPARTURES.md.)
-                  (let* ((descent (face-token-font-descent token))
+                  ;; `get_phys_cursor_geometry` (`xdisp.c:34984`): the
+                  ;; glyph's advance is the width; the box is as tall as
+                  ;; the *glyph's own* ascent + descent, raised to the
+                  ;; frame's line height and clipped to the row - and it
+                  ;; rises above the row's top when the glyph's ascent is
+                  ;; taller than the row's. (Emacs skips that lift at
+                  ;; `ZV`; the case it is there for is a line-number
+                  ;; glyph, and this renderer has none.)
+                  ;;
+                  ;; The two adjustments at the end are the C's "If y is
+                  ;; below window bottom, ensure that we still see a
+                  ;; cursor", against the text area's own edges.
+                  (let* ((glyph-ascent (face-token-font-ascent token))
+                         (glyph-descent (face-token-font-descent token))
+                         (lift (max 0 (- glyph-ascent ascent)))
+                         ;; the C's `ascent`: the row's, or the glyph's
+                         ;; when that is taller
+                         (glyph-top (max ascent glyph-ascent))
                          (h0 (min *cell-height* box-h))
-                         (h (min box-h (max h0 (+ ascent descent)))))
+                         (y (- top lift))
+                         (box-top (window-box-top window))
+                         (box-bottom (+ box-top (window-box-height window)))
+                         (h0 (min h0 (+ glyph-top glyph-descent)))
+                         (y0 (- box-bottom h0))
+                         (h (min box-h
+                                 (max (min *cell-height* box-h)
+                                      (+ glyph-top glyph-descent)))))
+                    (when (< y box-top)
+                      (set! h (max (+ (- h (- box-top y)) 1) h0))
+                      (set! y (- box-top 1)))
+                    (when (> y y0)
+                      (set! h (+ h (- y y0)))
+                      (set! y y0))
                     (apply cairo-set-source-rgb cr (cursor-box-colour frame))
                     (cairo-set-line-width cr 1)
-                    (cairo-rectangle cr (+ left 0.5) (+ top 0.5)
-                                     (- box-w 1) (- h 1))
+                    (cairo-rectangle cr (+ left 0.5) (+ y 0.5)
+                                     (- box-w 1) (max 0 (- h 1)))
                     (cairo-stroke cr)))
                  ((bar-cursor)
                   (apply cairo-set-source-rgb cr (cursor-box-colour frame))
@@ -3955,11 +4009,22 @@
       ;; that changes it runs during the same redisplay.
       ;;--------------------------------------------------------------
       (pgtk-set-frame-menubar d)
-      (pgtk-set-frame-toolbar d)
-      ;; The scroll bars' colours, which a theme change moves, are
-      ;; checked here for the same reason and at the same cost as the
-      ;; menu bar's: two face lookups and an `equal?` when nothing moved.
-      (pgtk-theme-scroll-bars! d)
+      ;; **The tool bar and the scroll bars' colours only when a mode
+      ;; line was redone**, which is where GNU Emacs calls them from:
+      ;; `redisplay_window` reaches `update_frame_tool_bar` inside
+      ;; `if (update_mode_line && EQ (FRAME_SELECTED_WINDOW (f),
+      ;; window))` (`xdisp.c:21526`, `:21565`). A point move that leaves
+      ;; the mode line alone does not touch either. Running them on every
+      ;; redisplay cost 51 ms (the tool bar) and 9.6 ms (the scroll bars'
+      ;; two face lookups) per keystroke - the two face reads and the
+      ;; style question cross into the toolkit's face realization, and
+      ;; that was what made an ordinary click feel like seconds again.
+      ;; A theme change or a `tool-bar-mode`/`scroll-bar-mode` toggle
+      ;; sets one of these two flags (`set-face-attribute` and the frame
+      ;; parameter setters do), so the colours still follow.
+      (when (or (windows-or-buffers-changed?) (update-mode-lines?))
+        (pgtk-set-frame-toolbar d)
+        (pgtk-theme-scroll-bars! d))
       (let ((area (pgtk-area d)))
         (when area (gtk-widget-queue-draw (pgtk-widget-pointer area)))))
 
@@ -6250,6 +6315,16 @@
     (define %bar-widget 2)
     (define %bar-adjustment 3)
     (define %bar-dragging 4)
+    ;; **The last values that reached the widget** - `(x y width height)`,
+    ;; or the symbol `hidden`, and `(size value step)`. Emacs's setter
+    ;; reads them back from the `GtkAdjustment` each time; here each such
+    ;; read is a guile-gi crossing (~3.5 ms), four of them every redisplay
+    ;; for every window, which is where an ordinary click's lag comes
+    ;; from. The observable result is Emacs's: a value only crosses the
+    ;; toolkit when it changes. `-1` in `%bar-dragging` is the C's "not
+    ;; dragging", and a drag skips this path exactly as the C's does.
+    (define %bar-geom 5)
+    (define %bar-thumb 6)
     ;; ^ `struct scroll_bar`'s `window`, `x_window`'s widget, `top`/
     ;; `left`/`width`/`height` (kept in the vector's own layout by the
     ;; overlay's margins) and `dragging` (-1 when not dragging).
@@ -6468,7 +6543,7 @@
       (let* ((adj (adjustment:new %sb-min %sb-min %sb-max 0.1 0.1 0.1))
              (widget (make <GtkScrollbar>))
              (box (make <GtkEventBox>))
-             (bar (vector window box widget adj -1))
+             (bar (vector window box widget adj -1 #f #f))
              (overlay (pgtk-overlay d)))
         (widget:set-name widget "verticalScrollBar")
         (orientable:set-orientation widget
@@ -6512,19 +6587,25 @@
       ;; overlay child by its margins, so a move is two margin writes.
       ;;--------------------------------------------------------------
       (let ((box (vector-ref bar %bar-box))
-            (widget (vector-ref bar %bar-widget)))
+            (widget (vector-ref bar %bar-widget))
+            (last (vector-ref bar %bar-geom)))
         (if (or (<= width 0) (<= height 0)
                 (< height (pgtk-theme-min-slider d)))
-            (widget:hide box)
-            (begin
-              (widget:set-margin-start box x)
-              (widget:set-margin-top box y)
-              (widget:set-size-request widget width height)
-              (widget:show-all box)
-              ;; Gtk does not redraw until the main loop is re-entered.
-              (let ((area (pgtk-area d)))
-                (when area
-                  (gtk-widget-queue-draw (pgtk-widget-pointer area))))))))
+            (unless (eq? last 'hidden)
+              (vector-set! bar %bar-geom 'hidden)
+              (widget:hide box))
+            (let ((geom (list x y width height)))
+              (unless (equal? geom last)
+                (vector-set! bar %bar-geom geom)
+                (widget:set-margin-start box x)
+                (widget:set-margin-top box y)
+                (widget:set-size-request widget width height)
+                (widget:show-all box)
+                ;; Gtk does not redraw until the main loop is re-entered.
+                (let ((area (pgtk-area d)))
+                  (when area
+                    (gtk-widget-queue-draw
+                     (pgtk-widget-pointer area)))))))))
 
     (define (pgtk-set-scroll-bar-thumb d bar portion position whole)
       ;; `xg_set_toolkit_scroll_bar_thumb` (`gtkutil.c:4991`): "We are
@@ -6551,22 +6632,38 @@
                              (min (- %sb-max size)
                                   (inexact->exact (round (* top %sb-range))))))
                  (new-step (quotient size (max 1 (if frame (frame-height frame) 24))))
-                 (old-size (inexact->exact (round (adjustment:get-page-size adj))))
-                 (old-step (inexact->exact (round (adjustment:get-step-increment adj))))
+                 ;; The values the widget already has, from what we last
+                 ;; put there - the C reads them back from the adjustment
+                 ;; and the range, two crossings each.
+                 (last (vector-ref bar %bar-thumb))
+                 (old-size (if last (car last) -1))
+                 (old-value (if last (cadr last) 0))
+                 (old-step (if last (caddr last) -1))
                  (changed #f))
-            (unless (= old-size size)
-              (unless (= old-step new-step)
-                (adjustment:set-page-size adj size)
-                (adjustment:set-step-increment adj new-step)
-                (adjustment:set-page-increment adj (- size (quotient size 20)))
-                (set! changed #t)))
-            (when (or changed
-                      (not (= (inexact->exact (round (range:get-value widget)))
-                              value)))
-              (set! pgtk-ignore-scrollbar #t)
-              (unless (= (inexact->exact (round (range:get-value widget))) value)
-                (range:set-value widget value))
-              (set! pgtk-ignore-scrollbar #f))))))
+            (unless (and last (= old-size size) (= old-value value)
+                         (= old-step new-step))
+              (let ((sets-size-and-step
+                     (and (not (= old-size size))
+                          (not (= old-step new-step)))))
+                (when sets-size-and-step
+                  (adjustment:set-page-size adj size)
+                  (adjustment:set-step-increment adj new-step)
+                  (adjustment:set-page-increment adj (- size (quotient size 20)))
+                  (set! changed #t))
+                (when (or changed (not (= old-value value)))
+                  (set! pgtk-ignore-scrollbar #t)
+                  (unless (= old-value value)
+                    (range:set-value widget value))
+                  (set! pgtk-ignore-scrollbar #f))
+                ;; **The store is what the widget now holds, not what was
+                ;; computed.** The C's nested conditions mean a size change
+                ;; whose step did not change leaves the adjustment's page
+                ;; size alone; recording SIZE there would make the next
+                ;; redisplay skip a set the widget still needs.
+                (vector-set! bar %bar-thumb
+                             (list (if sets-size-and-step size old-size)
+                                   value
+                                   (if sets-size-and-step new-step old-step)))))))))
 
     (define-method (display-set-window-scroll-bar (d <pgtk-display>) window side
                                                   x y width height

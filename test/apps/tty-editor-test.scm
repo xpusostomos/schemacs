@@ -2047,8 +2047,8 @@
 ;; draws ` (LINE,COL)` - the `line-number-mode` + `column-number-mode`
 ;; arm. It is turned on around the assertions and off again because it is
 ;; a *global* mode.
-(test-equal '("-UUU:**- alpha.txt   All (1,3)      (Fundamental)"
-              "-UUU:**- alpha.txt   All (1,0)      (Fundamental)")
+(test-equal '("-UUU:**- alpha.txt      All (1,3)      (Fundamental)"
+              "-UUU:**- alpha.txt      All (1,0)      (Fundamental)")
   (let* ((frame (frame-with "alpha\nbeta\n"))
          (ed (frame-editor frame)))
     (set!text-editor-buffer-name ed "alpha.txt")
@@ -2095,9 +2095,9 @@
 ;; The lighter is what makes the key visible at all: until the next
 ;; character is typed the buffer is unchanged, so without it the Insert
 ;; key looks like it did nothing. It toggles back off on a second press.
-(test-equal '("-UUU:**- alpha.txt   All L1     (Fundamental)"
-              "-UUU:**- alpha.txt   All L1     (Fundamental Ovwrt)"
-              "-UUU:**- alpha.txt   All L1     (Fundamental)")
+(test-equal '("-UUU:**- alpha.txt      All L1     (Fundamental)"
+              "-UUU:**- alpha.txt      All L1     (Fundamental Ovwrt)"
+              "-UUU:**- alpha.txt      All L1     (Fundamental)")
   (let* ((frame (frame-with "alpha\nbeta\n"))
          (ed (frame-editor frame)))
     (set!text-editor-buffer-name ed "alpha.txt")
@@ -2139,9 +2139,9 @@
 ;; **A terminal cannot show the scaling itself** - the glyphs are the
 ;; terminal's font - so the lighter is the honest check here, and the
 ;; pixels are checked in `pgtk-tests.scm`.
-(test-equal '("-UUU:**- alpha.txt   All L1     (Fundamental)"
-              "-UUU:**- alpha.txt   All L1     (Fundamental +1)"
-              "-UUU:**- alpha.txt   All L1     (Fundamental)")
+(test-equal '("-UUU:**- alpha.txt      All L1     (Fundamental)"
+              "-UUU:**- alpha.txt      All L1     (Fundamental +1)"
+              "-UUU:**- alpha.txt      All L1     (Fundamental)")
   (let* ((frame (frame-with "alpha\nbeta\n"))
          (ed (frame-editor frame)))
     (set!text-editor-buffer-name ed "alpha.txt")
@@ -2485,7 +2485,7 @@
     (dynamic-wind
      (lambda () (column-number-mode 1))
      (lambda ()
-       (string=? "-UUU:**- probe.txt   All (1,1)      (Fundamental)"
+       (string=? "-UUU:**- probe.txt      All (1,1)      (Fundamental)"
                  (format-in frame (*mode-line-format*))))
      (lambda () (column-number-mode -1)))))
 

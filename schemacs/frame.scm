@@ -298,6 +298,20 @@
    ;; this seam like the one above.
    *adjust-frame-glyphs-function*
    adjust-frame-glyphs
+   ;; GNU Emacs's `resize_frame_windows` (`window.c:5046`), implemented
+   ;; in `window.scm` over the resize engine, which is `window.el`'s and
+   ;; lives there. `resize-frame-windows!` reaches it through this seam,
+   ;; with the C's own `(frame inner-pixels horizontal)` arguments.
+   *resize-frame-windows-function*
+   ;; GNU Emacs's `window--pixel-to-total` (`window.el:2785`), which
+   ;; `adjust_frame_size` calls for an axis whose *pixel* size did not
+   ;; change while its column or line count did (`frame.c:1064`,
+   ;; `:1083`). Same reason for a seam: `window.scm` is above this file.
+   *window-pixel-to-total-function*
+   ;; GNU Emacs's `window--resize-root-window-vertically`
+   ;; (`window.el:3450`), which `grow_mini_window` calls so the root
+   ;; gives the minibuffer its pixels through the resize engine.
+   *window--resize-root-window-vertically-function*
    %window-end-pos set!%window-end-pos
    %window-end-vpos set!%window-end-vpos
    %window-end-valid? set!%window-end-valid?
@@ -437,6 +451,10 @@
    ;; `split-window-internal` ends with it, so `split-window` here needs
    ;; it (`window.scm`).
    %window-resize-apply-1
+   ;; `window_resize_check` (`window.c:4716`): the engine's layout test,
+   ;; which `resize_frame_windows` asks before it applies - see
+   ;; `window.scm`'s `resize-frame-windows`.
+   %window-resize-check
    )
 
   (begin
@@ -1663,6 +1681,62 @@
       ;;--------------------------------------------------------------
       ((*adjust-frame-glyphs-function*) frame))
 
+    (define *resize-frame-windows-function*
+      ;; GNU Emacs's `resize_frame_windows` (`window.c:5046`), which gives
+      ;; a frame that has just changed size its windows again. The
+      ;; mechanism is `window.el`'s resize engine - the root window is
+      ;; handed the pixel *difference* and `window--resize-this-window`
+      ;; distributes it by the children's stored normal sizes - and that
+      ;; engine is `window.scm`, above this library; so the call goes
+      ;; through this seam, as `*window-scroll-function*` does, and
+      ;; `window.scm` installs it at load.
+      ;;
+      ;; **Why it is the engine and not a ratio walk**: a ratio walk
+      ;; recomputes every child's share from the cell heights it has now,
+      ;; so each zoom step rounds and the split drifts. Chris: a 50:50
+      ;; split became 75:25 after a big font then a small one. The
+      ;; engine keeps each child's normal size, so the ratio survives the
+      ;; pixel-to-cell rounding of any one step.
+      ;;--------------------------------------------------------------
+      (make-parameter
+       (lambda (frame size horizontal)
+         (error "resize-frame-windows!: (schemacs window) is not loaded"))))
+
+    (define *window-pixel-to-total-function*
+      ;; GNU Emacs's `window--pixel-to-total` (`window.el:2785`), the
+      ;; other half of `adjust_frame_size` (`frame.c:1064`, `:1083`):
+      ;; when an axis's *pixel* size is unchanged but its column or line
+      ;; count moved - a font change whose window the compositor kept at
+      ;; the same pixel size - the windows' totals still have to be
+      ;; recomputed from their pixel sizes at the new character size.
+      ;; Without it `window-width` keeps the old column count and the
+      ;; mode line and tab bar are drawn short of the window's edge
+      ;; (Chris: 20% then 40% at small fonts, healed by a resize, which
+      ;; changes the pixel size and so takes the other branch).
+      ;;
+      ;; **The seam is the only way in**: `window.scm` is above this
+      ;; library, and `window.scm` installs the real function at load.
+      ;;--------------------------------------------------------------
+      (make-parameter
+       (lambda (frame horizontal)
+         (error "window--pixel-to-total: (schemacs window) is not loaded"))))
+
+    (define *window--resize-root-window-vertically-function*
+      ;; GNU Emacs's `window--resize-root-window-vertically`
+      ;; (`window.el:3450`), which `grow_mini_window` (`window.c:5919`)
+      ;; calls with the root window and the *negative* of the delta the
+      ;; mini-window wants: the root gives up the pixels through the
+      ;; resize engine, so a root that is a combination hands them to
+      ;; its children proportionally instead of leaving them at their
+      ;; old heights - the children would then draw over the grown
+      ;; minibuffer ("only the top half of it is visible"). That engine
+      ;; is `window.scm`, above this library, so the call goes through
+      ;; this seam and `window.scm` installs the real function at load.
+      ;;--------------------------------------------------------------
+      (make-parameter
+       (lambda (window delta pixelwise)
+         (error "window--resize-root-window-vertically: (schemacs window) is not loaded"))))
+
     (define *record-window-buffer-function*
       ;; GNU Emacs's `Fset_window_buffer` calls `record-window-buffer`
       ;; (`window.c:4475`: `calln (Qrecord_window_buffer, window)`) on the
@@ -2724,51 +2798,70 @@ process:
     ;; is the floor `window_resize_check` puts under the root window when
     ;; the minibuffer grows.
 
-    (define (frame-body-window frame)
-      ;; The window the minibuffer window takes its rows from: the frame's
-      ;; first, which fills everything above the echo area.
-      ;;--------------------------------------------------------------
-      (let ((windows (frame-windows frame)))
-        (and (pair? windows) (car windows))))
-
     (define (grow-mini-window window delta)
       ;; GNU Emacs's `grow_mini_window` (`window.c:5901`): "Grow
       ;; mini-window W by DELTA pixels. If DELTA is negative, this may
       ;; shrink the minibuffer window to the minimum height to display one
       ;; line of text."
       ;;
-      ;; The C grows the mini window by taking the rows from the frame's
-      ;; root window (`window__resize_root_window_vertically`) and then
-      ;; puts the mini window's top at the root's bottom
-      ;; (`resize_mini_window_apply`). Here the root is the frame's one
-      ;; body window, and DELTA is in *rows*, the unit this renderer's
-      ;; windows are measured in.
+      ;; **The C goes through the root window's resize engine**:
+      ;; `window__resize_root_window_vertically (root, -delta, Qt)`
+      ;; gives the root the negative of the mini's delta, the engine
+      ;; distributes it among the root's children by their normal sizes,
+      ;; and what it actually recovered comes back as GROW;
+      ;; `resize_mini_window_apply (w, -grow)` then gives the mini
+      ;; exactly those pixels and puts its top at the root's new bottom.
+      ;; A direct assignment to the root's height - which this was -
+      ;; leaves a root that is a *combination* with its children at
+      ;; their old heights: they draw over the grown minibuffer's upper
+      ;; rows, and the user sees the prompt's bottom half (or, from the
+      ;; other side, the body's last line) cut off.
+      ;;
+      ;; DELTA arrives in *rows*, this tree's window unit, and is
+      ;; converted to pixels here; the C's own `unit` is the frame's
+      ;; line height, and `min-pixels` is its floor for the mini.
       ;;--------------------------------------------------------------
       (when (window-minibuffer-p window)
         (let* ((frame (window-frame window))
-               (body (frame-body-window frame))
-               (unit 1)
-               (min-height unit))
-          (unless (eq? body window)
-            ;; "Never shrink mini-window to less than its minimum height."
-            (when (< (+ (window-height window) delta) min-height)
-              (set! delta (if (> (window-height window) min-height)
-                              (- min-height (window-height window))
-                              0)))
-            ;; `window_resize_check`: the root has to keep its own
-            ;; minimum.
-            (let ((room (- (window-height body) %window-min-height)))
-              (when (< delta (- room)) (set! delta (- room))))
-            (when (not (= delta 0))
-              (let ((old (window-height window)))
-                (set!window-height window (+ old delta))
-                (set!window-top window (- (window-top window) delta))
-                (set!window-height body (- (window-height body) delta))
-                (set!window-top body (window-top body))
-                ;; `resize_mini_window_apply` ends with `fset_redisplay`
-                ;; and `SET_FRAME_GARBAGED` when the frame is already due
-                ;; for one: every row below the old text has moved.
-                (set-frame-garbaged! frame #t)))))))
+               (unit (max 1 (window-cell-height window)))
+               (min-pixels unit)
+               (pixel-delta (* delta unit)))
+          ;; "Never shrink mini-window to less than its minimum height."
+          (when (< (+ (window-pixel-height window) pixel-delta) min-pixels)
+            (set! pixel-delta
+                  (if (> (window-pixel-height window) min-pixels)
+                      (- min-pixels (window-pixel-height window))
+                      0)))
+          (when (not (= pixel-delta 0))
+            (let* ((root (frame-root-window frame))
+                   ;; "grow = window__resize_root_window_vertically
+                   ;;  (root, -delta, Qt)"
+                   (grow ((*window--resize-root-window-vertically-function*)
+                          root (- pixel-delta) #t)))
+              ;; "It might be impossible to resize the window ... calling
+              ;;  resize_mini_window_apply will set off an infinite loop"
+              ;; (`window.c:5924`, bug#69140): only apply what was
+              ;; recovered, and only when the root passes the check.
+              (when (and (integer? grow)
+                         (not (= grow 0))
+                         (%window-resize-check root #f))
+                ;; `resize_mini_window_apply (w, -grow)` (`:5861`): the
+                ;; mini takes the pixels the root gave up, the root's new
+                ;; sizes are applied, and the mini's top is the root's
+                ;; new bottom.
+                (let ((applied (- grow)))
+                  (set-window-pixel-height!
+                   window (+ (window-pixel-height window) applied))
+                  (%window-resize-apply-1 root #f)
+                  (set-window-pixel-top! window
+                                         (+ (window-pixel-top root)
+                                            (window-pixel-height root))))
+                ;; "Enforce full redisplay of the frame" - every row
+                ;; below the old text has moved - and, as
+                ;; `resize_mini_window_apply` ends, adjust the frame's
+                ;; glyph matrices (`adjust_frame_glyphs`, `:5880`).
+                (set-frame-garbaged! frame #t)
+                (adjust-frame-glyphs frame)))))))
 
     (define (shrink-mini-window window)
       ;; GNU Emacs's `shrink_mini_window` (`window.c:5943`): "Shrink
@@ -4043,65 +4136,73 @@ first (leftmost) menu-bar item; you can select other items by typing
     ;; commands use, and which live in `window.el' - default to larger
     ;; numbers; Emacs has both, and so does this.
 
+    (define (%frame-inner-pixels frame new-width new-height)
+      ;; NEW-WIDTH x NEW-HEIGHT in cells as the frame's inner size in
+      ;; *pixels*: the display's own allocation when those counts are the
+      ;; ones `display-rows-cols' derives from it, and the cells' product
+      ;; otherwise (a test, or a caller naming a size the display has not
+      ;; been given yet).
+      ;;
+      ;; **The remainder is the point.** A 461-pixel window at 8-pixel
+      ;; cells is 57 columns wide and five pixels wider than 57 cells;
+      ;; `resize_frame_windows` is given `FRAME_INNER_WIDTH` - the 461 -
+      ;; and the last glyph of each row stretches over the remainder
+      ;; (`fill_stretch_glyph`). Multiplying the column count back up
+      ;; hands the windows 456, so the mode line, the tab bar and the
+      ;; tab line stop short of the frame's edge by up to a cell, and a
+      ;; font change (which keeps the column count and moves the pixels)
+      ;; could leave a window's pixel size and its width in columns
+      ;; describing different things.
+      ;;--------------------------------------------------------------
+      (let* ((margin (frame-top-margin frame))
+             (unit-width (max 1 (frame-char-width frame)))
+             (unit-height (max 1 (frame-char-height frame)))
+             (display (frame-output frame))
+             (native (and display (screen-size display)))
+             (alloc-w (and native (car native)))
+             (alloc-h (and native (cdr native))))
+        (cons
+         (if (and alloc-w (>= alloc-w 0)
+                  (= new-width (quotient alloc-w unit-width)))
+             alloc-w
+             (* new-width unit-width))
+         (if (and alloc-h (>= alloc-h 0)
+                  (= new-height (quotient alloc-h unit-height)))
+             (max 0 (- alloc-h (* margin unit-height)))
+             (* (max 0 (- new-height margin)) unit-height)))))
+
     (define (resize-frame-windows! frame old-height old-width new-height
                                    new-width)
-      ;; Give the frame's windows the frame's new size, in proportion to
-      ;; the size they had: GNU Emacs's `resize_frame_windows', of which
-      ;; this is the result rather than the mechanism. Emacs hands the
-      ;; root window the *difference* and lets `window_resize_apply'
-      ;; distribute it among the children - machinery that also serves
-      ;; `enlarge-window' and `window-combination-resize'. What it
-      ;; produces, for a frame that has simply changed size, is each
-      ;; window scaled to the new frame with the remainder kept whole at
-      ;; the end, and that is what this computes.
+      ;; A frame whose size has just changed gives its windows the new
+      ;; size: GNU Emacs's `resize_frame_windows` (`window.c:5046`),
+      ;; which `change_frame_size_1` calls once per axis with the frame's
+      ;; new *inner pixel* size. This tree's callers pass the old and new
+      ;; sizes in cells, which is the frame's own unit; the engine reads
+      ;; the root's current pixel size itself, as the C does.
       ;;
-      ;; The row above the echo area is the text area: the echo area has
-      ;; the frame's last row, as GNU Emacs's minibuffer window does.
+      ;; **The flags stay here.** A resize is a window change
+      ;; (`window_resize_apply` sets `FRAME_WINDOW_CHANGE`,
+      ;; `window.c:4896`) and it changes the tab bar's width, which
+      ;; `tab-bar-auto-width` distributes from `frame-inner-width` - so
+      ;; the mode lines are out of date. Without the second, a resize
+      ;; kept the items at the width they were first built at while
+      ;; `tab-bar--event-to-item` recomputed them at the click's width.
+      ;;
+      ;; The mechanism itself is above this library (see
+      ;; `*resize-frame-windows-function*`), and its signature is the
+      ;; C's: `resize_frame_windows (f, size, horflag)` (`window.c:5046`)
+      ;; takes the frame's new *inner pixel* size one axis at a time,
+      ;; which is how `change_frame_size_1` calls it (`frame.c:1043`,
+      ;; `:1078`). The callers here speak the frame's own unit, cells, so
+      ;; each axis is converted here; OLD-HEIGHT and OLD-WIDTH are the
+      ;; caller's memory of the change and the C's function needs
+      ;; neither.
       ;;--------------------------------------------------------------
-      ;; **The top margin is the menu bar's.** `resize_frame_windows`
-      ;; gives the root window `new_size = new_height - FRAME_TOP_MARGIN
-      ;; - 1` rows starting at `FRAME_TOP_MARGIN` (`window.c:5050`), so a
-      ;; frame with a bar divides its rows between the bar, the text area
-      ;; and the echo row.
-      ;;
-      ;; **It is a window change**: the C's `resize_frame_windows` reaches
-      ;; `window_resize_apply`, which sets `FRAME_WINDOW_CHANGE`
-      ;; (`window.c:4896`). This function assigns the rectangles itself,
-      ;; so the flag is set here - a terminal resize runs
-      ;; `window-configuration-change-hook` in Emacs and must here.
       (set!frame-window-change frame #t)
-      ;; **The mode lines are out of date too.** `tab-bar-auto-width`
-      ;; distributes the tabs across `frame-inner-width`, and Emacs's
-      ;; docstring says the widths "change only when tabs are added or
-      ;; deleted, or when the frame's dimensions change" - so a resize
-      ;; is exactly the case that must rebuild the tab bar (and the mode
-      ;; line). Without this the items kept the width they were first
-      ;; built at, while `tab-bar--event-to-item` recomputed them at the
-      ;; click's width: the bar drew wide and the hit test was narrow,
-      ;; so a click on the second tab landed past the last one and
-      ;; answered "New tab".
       (set-update-mode-lines! #t)
-      (let ((margin (frame-top-margin frame)))
-        (scale-window! (car (frame-windows frame))
-                       margin 0 old-width
-                       (max 1 (- old-height margin 1))
-                       margin 0 new-width
-                       (max 1 (- new-height margin 1))))
-      ;; **The minibuffer window is the frame's last row, so a resize
-      ;; moves it too.** `resize_frame_windows` (`window.c`) sizes the
-      ;; root window to `new_height - 1` and leaves `FRAME_MINIBUF_WINDOW`
-      ;; the row that is left. This walk used to re-tile only the first of
-      ;; the frame's windows, so the minibuffer window kept the row it was
-      ;; made with, and after any resize the prompt was drawn part way up
-      ;; the frame - over the text - at a position that had nothing to do
-      ;; with point and everything to do with the size the frame used to
-      ;; be.
-      (let ((mini (frame-minibuffer-window frame)))
-        (when mini
-          (set!window-top mini (max 0 (- new-height 1)))
-          (set!window-left mini 0)
-          (set!window-width mini new-width)
-          (set!window-height mini 1))))
+      (let ((pixels (%frame-inner-pixels frame new-width new-height)))
+        ((*resize-frame-windows-function*) frame (cdr pixels) #f)
+        ((*resize-frame-windows-function*) frame (car pixels) #t)))
 
     (define-custom *frame-inhibit-implied-resize* #f
       "Whether frames should be resized implicitly.\nIf this option is nil, setting font, menu bar, tool bar, tab bar,\ninternal borders, fringes or scroll bars of a specific frame may resize\nthe frame in order to preserve the number of columns or lines it\ndisplays.\n\nIf this option is t, no such resizing happens once Emacs has agreed with\nthe window manager on the final initial size of a frame.  That size will\nhave taken into account the size of the text area requested by the user\nand the size of all decorations initially present on the frame.\n\nIf this is the symbol ‘force’, no implicit resizing happens even before\na frame has obtained its final initial size.  As a consequence, the\ninitial frame size may not necessarily be the one requested by the user.\nThis value can be useful with tiling window managers where the initial\nsize of a frame is determined by external means.\n\nThe value of this option can be also a list of frame parameters.  In\nthis case, resizing is inhibited once a frame has obtained its final\ninitial size when changing a parameter that appears in that list.  The\nparameters currently handled by this option include ‘font’,\n‘font-backend’, ‘internal-border-width’, ‘menu-bar-lines’,\n‘tool-bar-lines’ and ‘tab-bar-lines’.\n\nChanging any of the parameters ‘scroll-bar-width’, ‘scroll-bar-height’,\n‘vertical-scroll-bars’, ‘horizontal-scroll-bars’, ‘left-fringe’ and\n‘right-fringe’ is handled as if the frame contained just one live\nwindow.  This means, for example, that removing vertical scroll bars on\na frame containing several side by side windows will shrink the frame\nwidth by the width of one scroll bar provided this option is nil and\nkeep it unchanged if this option is either t or a list containing\n‘vertical-scroll-bars’.\n\nIn GTK+ and NS that use the external tool bar, the default value is\n'(tab-bar-lines) which means that adding/removing a tab bar does\nnot change the frame height.  On all other types of GUI frames, the\ndefault value is '(tab-bar-lines tool-bar-lines) which means that\nadding/removing a tool bar or tab bar does not change the frame\nheight.  Otherwise it’s t which means the frame size never changes\nimplicitly when there’s no window system support.\n\nNote that the size of fullscreen and maximized frames, the height of\nfullheight frames and the width of fullwidth frames never change\nimplicitly.  Note also that when a frame is not large enough to\naccommodate a change of any of the parameters listed above, Emacs may\ntry to enlarge the frame even if this option is non-nil."
@@ -4222,12 +4323,42 @@ first (leftmost) menu-bar item; you can select other items by typing
                              (= final-lines old-lines)
                              (= new-native-width old-native-width)
                              (= new-native-height old-native-height))
-                  (set!frame-width frame final-cols)
-                  (set!frame-height frame final-lines)
-                  (when (or (not (= old-cols final-cols))
-                            (not (= old-lines final-lines)))
-                    (resize-frame-windows! frame old-lines old-cols
-                                           final-lines final-cols))))
+                  ;; **Which axis changed in *pixels*?** The C decides
+                  ;; each axis separately (`frame.c:1064`, `:1083`):
+                  ;; `resize_frame_windows` for a new inner pixel size,
+                  ;; and `window--pixel-to-total` when the pixel size is
+                  ;; the same but the column or line count moved. The
+                  ;; counts come from the display's actual allocation,
+                  ;; so a compositor that refused the font's resize
+                  ;; request leaves the pixels alone and moves only the
+                  ;; counts - the case that used to skip the work and
+                  ;; leave every window's `window-width` at the old
+                  ;; character size.
+                  (let* ((root (frame-root-window frame))
+                         (mini (frame-minibuffer-window frame))
+                         (pixels (%frame-inner-pixels frame final-cols
+                                                     final-lines))
+                         (new-inner-width (car pixels))
+                         (new-inner-height (cdr pixels))
+                         (old-inner-width (window-pixel-width root))
+                         (old-inner-height
+                          (+ (window-pixel-height root)
+                             (if mini (window-pixel-height mini) 0)))
+                         (width-pixels-changed
+                          (not (= new-inner-width old-inner-width)))
+                         (height-pixels-changed
+                          (not (= new-inner-height old-inner-height))))
+                    (set!frame-width frame final-cols)
+                    (set!frame-height frame final-lines)
+                    (when (or width-pixels-changed height-pixels-changed)
+                      (resize-frame-windows! frame old-lines old-cols
+                                             final-lines final-cols))
+                    (when (and (not width-pixels-changed)
+                               (not (= old-cols final-cols)))
+                      ((*window-pixel-to-total-function*) frame #t))
+                    (when (and (not height-pixels-changed)
+                               (not (= old-lines final-lines)))
+                      ((*window-pixel-to-total-function*) frame #f)))))
               #t))))
 
     (define delayed-size-change #f)
@@ -4365,82 +4496,33 @@ first (leftmost) menu-bar item; you can select other items by typing
       ;; redisplay. The `or' covers the test frames, whose output is #f.
       (let ((display (or (frame-output frame) (current-display))))
         (when display
-          (let ((size (display-rows-cols display)))
-            (change-frame-size frame (cdr size) (car size) #f #f)))))
-
-    (define (scale-window! window old-top old-left old-width old-height
-                           new-top new-left new-width new-height)
-      ;; WINDOW's rectangle goes from OL? to NEW?, and its children - if
-      ;; it holds them - divide the new rectangle in proportion to the old
-      ;; one, along the axis they are arranged on.
-      ;;--------------------------------------------------------------
-      (let ((children (window-children window)))
-        (cond
-         ((null? children)
-          (set!window-top window new-top)
-          (set!window-left window new-left)
-          (set!window-width window new-width)
-          (set!window-height window new-height))
-         ((window-stacked? window)
-          ;; every node carries its own rectangle, as Emacs's
-          ;; `window_resize_apply' leaves them: a *parent* that kept the
-          ;; size it was made with would poison every later geometry
-          ;; decision (an absorb that followed a stale bottom edge).
-          (set!window-top window new-top)
-          (set!window-left window new-left)
-          (set!window-width window new-width)
-          (set!window-height window new-height)
-          (let ((old-total (let loop ((rest children) (sum 0))
-                             (if (null? rest)
-                                 sum
-                                 (loop (cdr rest)
-                                       (+ sum (window-height (car rest)))))))
-                (new-total (max (* min-safe-window-height (length children))
-                                new-height)))
-            (let loop ((rest children) (offset 0))
-              (unless (null? rest)
-                (let* ((child (car rest))
-                       (last? (null? (cdr rest)))
-                       (old (window-height child))
-                       (want (if last?
-                                 (- new-total offset)
-                                 (max min-safe-window-height
-                                      (round (/ (* old new-total)
-                                                old-total))))))
-                  (scale-window! child
-                                 (window-top child) (window-left child)
-                                 old-width (window-height child)
-                                 (+ new-top offset) new-left
-                                 new-width want)
-                  (loop (cdr rest) (+ offset want)))))))
-         (else
-          (set!window-top window new-top)
-          (set!window-left window new-left)
-          (set!window-width window new-width)
-          (set!window-height window new-height)
-          (let ((old-total (let loop ((rest children) (sum 0))
-                             (if (null? rest)
-                                 sum
-                                 (loop (cdr rest)
-                                       (+ sum (window-width (car rest)))))))
-                (new-total (max (* min-safe-window-width (length children))
-                                new-width)))
-            (let loop ((rest children) (offset 0))
-              (unless (null? rest)
-                (let* ((child (car rest))
-                       (last? (null? (cdr rest)))
-                       (old (window-width child))
-                       (want (if last?
-                                 (- new-total offset)
-                                 (max min-safe-window-width
-                                      (round (/ (* old new-total)
-                                                old-total))))))
-                  (scale-window! child
-                                 (window-top child) (window-left child)
-                                 (window-width child) old-height
-                                 new-top (+ new-left offset)
-                                 want new-height)
-                  (loop (cdr rest) (+ offset want))))))))))
+          (let* ((size (display-rows-cols display))
+                 (lines (car size))
+                 (cols (cdr size)))
+            (change-frame-size frame cols lines #f #f)
+            ;; **A pixel size that moved *within one cell* still has to
+            ;; reach the windows.** `change_frame_size_1` compares
+            ;; `FRAME_INNER_WIDTH`/`HEIGHT` (`frame.c:1041`, `:1076`) -
+            ;; pixels - while this path goes through the column and line
+            ;; counts, so a compositor configure that keeps the counts
+            ;; and moves only the remainder is invisible to it. Measured
+            ;; on Wayland: an echo row 20 pixels tall left at the top of
+            ;; a 33-pixel bottom band, the frame's background under it -
+            ;; "only the top half of the minibuffer is visible" - and the
+            ;; mode line stopping a few pixels short of the frame edge.
+            ;; Emacs resizes the windows for the pixels; so does this.
+            (let* ((root (frame-root-window frame))
+                   (mini (frame-minibuffer-window frame))
+                   (pixels (%frame-inner-pixels frame cols lines))
+                   (now-width (window-pixel-width root))
+                   (now-height
+                    (+ (window-pixel-height root)
+                       (if mini (window-pixel-height mini) 0))))
+              (when (or (not (= (car pixels) now-width))
+                        (not (= (cdr pixels) now-height)))
+                (resize-frame-windows! frame lines cols lines cols)
+                (set-frame-garbaged! frame #t)
+                (set-update-mode-lines! #t)))))))
 
     (define (window-combination-axis window)
       ;; `w->vchild`/`w->hchild` as one field: the axis WINDOW's children
@@ -5332,13 +5414,24 @@ first (leftmost) menu-bar item; you can select other items by typing
 
     (define (window-scroll-bar-width window)
       ;; GNU Emacs's `window-scroll-bar-width` (`window.c:1260`): "Return
-      ;; the width of WINDOW's vertical scrollbar. The result is in
-      ;; pixels." `WINDOW_SCROLL_BAR_AREA_WIDTH` is 0 when no bar is
-      ;; shown.
+      ;; the width in pixels of WINDOW's vertical scrollbar. WINDOW must
+      ;; be a live window..." The C answers
+      ;; `WINDOW_SCROLL_BAR_AREA_WIDTH (w)' (`window.h:976'), which is
+      ;; the *configured* pixel width - the `scroll-bar-width' window
+      ;; parameter, or the frame's - and 0 when no bar is shown.
+      ;;
+      ;; **Not `cols x frame-char-width`.** `WINDOW_CONFIG_SCROLL_BAR_
+      ;; COLS` is the pixel width rounded *up* to whole columns, for the
+      ;; text area; a bar configured at 13 pixels with 9-pixel columns
+      ;; takes two columns of layout but is 13 pixels wide, and Emacs
+      ;; says 13. The column product's extra pixels are rounded away by
+      ;; the `ceiling' in `window-min-size`, which is why nothing
+      ;; noticed, but the Lisp value is observably different.
       ;;--------------------------------------------------------------
       (let ((window (%decode-live-window window)))
-        (* (window-scroll-bar-cols window)
-           (frame-char-width (window-frame window)))))
+        (if (window-vertical-scroll-bar-type window)
+            (window-config-scroll-bar-width window)
+            0)))
 
     (define (window-scroll-bar-height window)
       ;; GNU Emacs's `window-scroll-bar-height` (`window.c:1274`): the
@@ -5475,25 +5568,26 @@ first (leftmost) menu-bar item; you can select other items by typing
       ;; `window_resize_apply_total` (`window.c:4905`): the same walk as
       ;; above, but from the total sizes rather than the pixel ones.
       ;;
-      ;; The C writes only `total_cols`/`total_lines` here and leaves the
-      ;; pixel fields alone; this tree's cell fields are derived from the
-      ;; pixels, so the total setter writes both. That keeps every reader
-      ;; - the renderer included - looking at a consistent window, and
-      ;; the next `window-resize-apply` overwrites both with the exact
-      ;; pixel sizes anyway.
+      ;; **Only the cell fields are written**, as the C's are: the pixel
+      ;; size did not change on this path (`window--pixel-to-total` is
+      ;; called when it did not), and a setter that recomputes the pixel
+      ;; size from the new cell count would drop the frame's remainder -
+      ;; the five pixels of a 461-pixel window at 8-pixel cells that the
+      ;; last glyph of a row stretches over. The C leaves pixel fields
+      ;; and positions alone here, and so does this.
       ;;--------------------------------------------------------------
       (let* ((children (window-children window))
              (stacked (and (pair? children) (window-stacked? window)))
              (edge (if horizontal (window-left window) (window-top window))))
         (if horizontal
-            (set!window-width window (window-new-total window))
-            (set!window-height window (window-new-total window)))
+            (set!%window-width window (window-new-total window))
+            (set!%window-height window (window-new-total window)))
         (let loop ((rest children))
           (when (pair? rest)
             (let ((child (car rest)))
               (if horizontal
-                  (set!window-left child edge)
-                  (set!window-top child edge))
+                  (set!%window-left child edge)
+                  (set!%window-top child edge))
               (%window-resize-apply-total-1 child horizontal)
               (when (if stacked (not horizontal) horizontal)
                 (set! edge (+ edge (if horizontal
