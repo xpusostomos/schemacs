@@ -210,6 +210,11 @@
           menu-show
           <display> *mouse-event-keys* clear-frame-area! clear-end-of-line!
           draw-fringe! fill-frame-remainder!
+          fringe-draw-x fringe-draw-y fringe-draw-wd fringe-draw-h
+          fringe-draw-bits fringe-draw-bitmap-width fringe-draw-row-offset
+          fringe-draw-clear-x fringe-draw-clear-y
+          fringe-draw-clear-w fringe-draw-clear-h
+          fringe-draw-token fringe-draw-overlay?
           ensure-surface! column-width
           current-display
           delete-frame-display!
@@ -3199,47 +3204,55 @@
               (cairo-rectangle cr 0 height (min width aw) (- ah height))
               (cairo-fill cr))))))
 
-    (define-method (draw-fringe! (d <pgtk-display>) window row x width bits
-                                 token)
-      ;; One fringe of a text row. `fringe.c`'s `draw_fringe_bitmap_1`:
-      ;; the fringe face's background fills the gutter for the row's
-      ;; height, and BITS - 8 rows of 8 bits, the high bit leftmost - is
-      ;; drawn 8x8, centred horizontally in the fringe and vertically in
-      ;; the row (`ALIGN_BITMAP_CENTER`, `fringe.c:632`). The bitmap does
-      ;; not take the text's font or scale, which is why a text-scaled
-      ;; buffer's gutter arrow stays the same size.
+    (define-method (draw-fringe! (d <pgtk-display>) window row params)
+      ;; One fringe bitmap of a text row: `fringe.c`'s
+      ;; `draw_fringe_bitmap_1' and `pgtk_draw_fringe_bitmap'. The
+      ;; gutter rectangle is repainted in the fringe face's background
+      ;; and the bitmap's set pixels are drawn one device pixel each.
+      ;; The bitmap's own width and height are its own - a user bitmap
+      ;; may be 16 wide or 72 tall - and a periodic bitmap starts at
+      ;; ROW-OFFSET into its source rows.
       ;;--------------------------------------------------------------
-      (let ((cr (pgtk-cr d)))
-        (when (and cr (> width 0))
+      (let ((cr (pgtk-cr d))
+            (x (fringe-draw-x params))
+            (y (fringe-draw-y params))
+            (wd (fringe-draw-wd params))
+            (h (fringe-draw-h params))
+            (bits (fringe-draw-bits params))
+            (bw (fringe-draw-bitmap-width params))
+            (dh (fringe-draw-row-offset params))
+            (cx (fringe-draw-clear-x params))
+            (cy (fringe-draw-clear-y params))
+            (cw (fringe-draw-clear-w params))
+            (ch (fringe-draw-clear-h params))
+            (token (fringe-draw-token params))
+            (overlay (fringe-draw-overlay? params)))
+        (when cr
           (with-pgtk-clip
            d #f
            (lambda ()
-             (let ((y (glyph-row-y row))
-                   (height (glyph-row-height row)))
+             (when (and (>= cx 0) (not overlay) (> cw 0) (> ch 0))
                (apply cairo-set-source-rgb
                       cr (or (face-token-background token)
                              (list 1.0 1.0 1.0)))
-               (cairo-rectangle cr x y width height)
-               (cairo-fill cr)
-               (when bits
-                 (let* ((bw 8)
-                        (bh (vector-length bits))
-                        (bx (+ x (max 0 (quotient (- width bw) 2))))
-                        (by (+ y (max 0 (quotient (- height bh) 2)))))
-                   (apply cairo-set-source-rgb
-                          cr (or (face-token-foreground token)
-                                 (list 0.0 0.0 0.0)))
-                   (let row-loop ((r 0))
-                     (when (< r bh)
-                       (let ((byte (vector-ref bits r)))
-                         (let col-loop ((b 0))
-                           (when (< b bw)
-                             (when (not (zero? (logand byte
-                                                       (ash 1 (- 7 b)))))
-                               (cairo-rectangle cr (+ bx b) (+ by r) 1 1)
-                               (cairo-fill cr))
-                             (col-loop (+ b 1)))))
-                       (row-loop (+ r 1))))))))))))
+               (cairo-rectangle cr cx cy cw ch)
+               (cairo-fill cr))
+             (when (and bits (> wd 0) (> h 0))
+               (apply cairo-set-source-rgb
+                      cr (or (face-token-foreground token)
+                             (list 0.0 0.0 0.0)))
+               (let ((rows (vector-length bits))
+                     (cols (min wd bw)))
+                 (let row-loop ((r 0))
+                   (when (and (< r h) (< (+ dh r) rows))
+                     (let ((byte (vector-ref bits (+ dh r))))
+                       (let col-loop ((b 0))
+                         (when (< b cols)
+                           (when (not (zero? (logand byte (ash 1 (- 7 b)))))
+                             (cairo-rectangle cr (+ x b) (+ y r) 1 1)
+                             (cairo-fill cr))
+                           (col-loop (+ b 1)))))
+                     (row-loop (+ r 1)))))))))))
 
     (define-method (clear-end-of-line! (d <pgtk-display>) window row area x
                                        width token)

@@ -85,6 +85,7 @@ SUITES = [
     'test/fileio-test.scm',
     'test/files-test.scm',
     'test/find-cmd-test.scm',
+    'test/fringe-test.scm',
     'test/process-test.scm',
     'test/external/dash-test.scm',
     'test/external/s-test.scm',

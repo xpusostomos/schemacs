@@ -264,6 +264,10 @@
     ;; map it becomes while it is read.
     (only (schemacs keymap)
           define-key *current-keymap* *default-keymap*)
+    ;; `fringe-query-style` prompts through `completing-read`; the
+    ;; fringe library is below the minibuffer, so it asks through this
+    ;; seam and the installer at the end of the file supplies it.
+    (only (schemacs fringe) *fringe-completing-read-function*)
     )
 
   (export
@@ -4781,5 +4785,13 @@ whole, and it is the one `shell-command-to-string` runs."
 
     ;; `shell-command-to-string` (`simple.scm`) calls through here.
     (*shell-command-function* shell-command)
+
+    ;; `fringe-query-style` (`fringe.el:212`) reads its style through
+    ;; the minibuffer; the fringe library is below this one, so it has
+    ;; a seam rather than an import. Installed after `completing-read`
+    ;; exists, as every seam that names a same-library procedure is.
+    (*fringe-completing-read-function*
+     (lambda (prompt collection require-match)
+       (completing-read prompt collection #f require-match)))
 
     ))

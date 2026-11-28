@@ -19787,3 +19787,75 @@ is **116/116**, exit 0, run alone on the settled tree - the
 `continuation` check that had been the only failure among them is
 green. A running editor keeps its old code - restart before judging the
 last-line fix.
+
+# The zoom-and-shrink last line: the row diff's memory (2026-11-28)
+
+Chris: *"I still see corruption of the last line when scaling fonts from
+big to small."* The earlier mode-line-position fix was not the whole
+story. DEPARTURES.md's section of this date has the C; this is what the
+next session needs.
+
+**The bug was the C's `update_window` "Mark all rows below the last
+visible one in the current matrix as invalid" (`dispnew.c:4518`), which
+this tree did not port.** A zoom up lays out a few tall rows that paint
+over the window; the small rows below them stay enabled in the current
+matrix claiming their pre-zoom pixels. Zooming down lays the small rows
+out again, the diff finds them "equal" to that stale claim and skips
+them, and the tall rows' ink stays on screen. `mark-invisible-current-rows!`
+in `xdisp.scm` is the rule now (both of the C's passes), called from
+`update-window!` before `matrix-mark-current!`.
+
+**The test trap**: `render!` does not clear `windows-or-buffers-changed`;
+`redisplay-frames!` does. Probes that call `render!` directly leave the
+flag set from face realization, so every render takes the garbaged
+branch, clears the current matrices and hides the skip. Use
+`redisplay-frames!` in any test of the row diff.
+
+**Regression**: `schemacs_pgtk_text_scale` in `pgtk-test.scm` - zoom up,
+shrink back, the surface must equal the pre-zoom surface byte for byte
+(35,703 pixels differed with the rule removed), plus the invariant that
+no current row below the last visible one stays enabled. Both checks
+were seen failing with the call disabled. `(scheme base)` does not
+export `bytevector=?`; the test imports it from `(rnrs bytevectors)`.
+
+**Also in this pass**: `global-text-scale-adjust` bound
+`frame-inhibit-implied-resize` with a `let` (a parameter, so the
+binding did nothing) - `parameterize` now, and the option is honoured.
+Measured against Emacs under broadway; the remaining pixel-height
+difference is named in DEPARTURES.md.
+
+A running editor keeps its code - restart before judging any of it.
+
+# The fringe registry and `fringe-mode` (2026-11-28)
+
+`schemacs/fringe.scm` now carries `src/fringe.c` and `lisp/fringe.el`:
+the 24 standard bitmaps and the user bitmap table, per-bitmap faces,
+the logical indicator/cursor alists, and `fringe-mode` with its
+styles. `xdisp.scm` draws any bitmap through `draw-fringe-bitmap!`
+(logical mapping -> the row's fields -> the gutter), and `pgtk.scm`'s
+`draw-fringe!` paints it one pixel per set bit.
+
+Before touching it:
+
+- Emacs has a `fringe-mode` *variable* and a `fringe-mode` *command*;
+  the command keeps the name, the variable is `*fringe-mode*` with
+  `fringe-mode-value`.
+- `draw-fringe!` is a `dispnew` generic. A front end must define a
+  method of the *imported* generic; a `define-method` on an unbound
+  name makes a fresh generic in that module (the pointer-query trap).
+- The row's fringe/indicator fields are on `<glyph-row>` and copied by
+  `assign-row`; `row-equal?` compares them, which is what makes a
+  boundary arrow appear while no glyph changes.
+- The 8x8 bitmaps are drawn in logical pixels: a HiDPI surface scales
+  them with the text. Emacs's are device pixels after the scale
+  factor - named in DEPARTURES.
+- Not carried: display margins, `fringes-outside-margins`, drawing the
+  cursor alist, the `update_window_fringes` boundary/empty-line
+  indicator pass and the overlay arrow, and buffer-local fringe
+  widths. The library header and DEPARTURES list each with what it
+  would take.
+
+Tests: `test/fringe-test.scm` (33) is in the runner; the pgtk fringe
+group draws a real bitmap and a user bitmap and reads the pixels.
+Full battery on the settled tree: **124 suites, exit 0**, and
+`tools/pty-check.py` **116/116**.

@@ -60,6 +60,33 @@
    ;; is a later screen line of a wrapped line. The left fringe's
    ;; continuation bitmap reads it.
    glyph-row-continuation-line? set-glyph-row-continuation-line!
+   ;; `fringe.c`'s per-row state (`struct glyph_row`, `dispextern.h`):
+   ;; which physical bitmap each fringe shows and the face and offset it
+   ;; is drawn with; the user `left-fringe`/`right-fringe` display
+   ;; property's bitmap; the overlay arrow; and the logical indicators
+   ;; `update_window_fringes` sets from the buffer-boundary and
+   ;; empty-line display options.
+   glyph-row-visible-height set-glyph-row-visible-height!
+   glyph-row-truncated-on-left? set-glyph-row-truncated-on-left!
+   glyph-row-indicate-bob? set-glyph-row-indicate-bob!
+   glyph-row-indicate-top-line? set-glyph-row-indicate-top-line!
+   glyph-row-indicate-eob? set-glyph-row-indicate-eob!
+   glyph-row-indicate-bottom-line? set-glyph-row-indicate-bottom-line!
+   glyph-row-indicate-empty-line? set-glyph-row-indicate-empty-line!
+   glyph-row-left-user-fringe-bitmap set-glyph-row-left-user-fringe-bitmap!
+   glyph-row-right-user-fringe-bitmap set-glyph-row-right-user-fringe-bitmap!
+   glyph-row-left-user-fringe-face set-glyph-row-left-user-fringe-face!
+   glyph-row-right-user-fringe-face set-glyph-row-right-user-fringe-face!
+   glyph-row-left-fringe-bitmap set-glyph-row-left-fringe-bitmap!
+   glyph-row-right-fringe-bitmap set-glyph-row-right-fringe-bitmap!
+   glyph-row-left-fringe-face set-glyph-row-left-fringe-face!
+   glyph-row-right-fringe-face set-glyph-row-right-fringe-face!
+   glyph-row-left-fringe-offset set-glyph-row-left-fringe-offset!
+   glyph-row-right-fringe-offset set-glyph-row-right-fringe-offset!
+   glyph-row-fringe-bitmap-periodic? set-glyph-row-fringe-bitmap-periodic!
+   glyph-row-overlay-arrow-bitmap set-glyph-row-overlay-arrow-bitmap!
+   glyph-row-redraw-fringe-bitmaps? set-glyph-row-redraw-fringe-bitmaps!
+   glyph-row-cursor-in-fringe? set-glyph-row-cursor-in-fringe!
    glyph-row-start glyph-row-end
    set-glyph-row-start! set-glyph-row-end!
    ;; `row_equal_p` and the hash it compares first
@@ -207,14 +234,31 @@
     ;;   start, end    the buffer positions this row begins and ends at
     ;;
     ;; Not carried: the three areas (no margins), the physical
-    ;; ascent/height (this grid's rows are one height), the fringe and
-    ;; overlay-arrow fields, `reversed_p` (no bidi), and the per-row
-    ;; `redisplay` flag - `enabled?` is the one `row_equal_p`'s callers
-    ;; actually read.
+    ;; ascent/height (this grid's rows are one height), `reversed_p` (no
+    ;; bidi), and the per-row `redisplay` flag - `enabled?` is the one
+    ;; `row_equal_p`'s callers actually read.
+    ;;
+    ;; The fringe fields are `fringe.c`'s: a bitmap is an index into
+    ;; `(schemacs fringe)`'s registry, 0 meaning none; an overlay arrow
+    ;; of -1 means "use the default arrow bitmap"; and the face fields
+    ;; hold the face reference the bitmap is drawn in, #f for the
+    ;; `fringe` face. They are on the row because `update_window_fringes`
+    ;; compares them to decide whether the current matrix's fringes need
+    ;; redrawing, and `fringe-bitmaps-at-pos` reads them back.
 
     (define-record-type <glyph-row>
-      (make-glyph-row glyphs used x y pixel-width ascent height
-                      start end continuation-line)
+      (%make-glyph-row glyphs used x y pixel-width ascent height
+                       start end continuation-line
+                       visible-height truncated-on-left
+                       indicate-bob indicate-top-line indicate-eob
+                       indicate-bottom-line indicate-empty-line
+                       left-user-fringe-bitmap right-user-fringe-bitmap
+                       left-user-fringe-face right-user-fringe-face
+                       left-fringe-bitmap right-fringe-bitmap
+                       left-fringe-face right-fringe-face
+                       left-fringe-offset right-fringe-offset
+                       fringe-bitmap-periodic overlay-arrow-bitmap
+                       redraw-fringe-bitmaps cursor-in-fringe)
       glyph-row?
       (glyphs        glyph-row-glyphs        set-glyph-row-glyphs!)
       (used          glyph-row-used          set-glyph-row-used!)
@@ -244,7 +288,62 @@
       ;; `MATRIX_ROW_CONTINUATION_LINE_P` (`dispextern.h:1300`): this row
       ;; continues a line begun on an earlier screen row.
       (continuation-line glyph-row-continuation-line?
-                         set-glyph-row-continuation-line!))
+                         set-glyph-row-continuation-line!)
+      (visible-height glyph-row-visible-height
+                      set-glyph-row-visible-height!)
+      (truncated-on-left glyph-row-truncated-on-left?
+                         set-glyph-row-truncated-on-left!)
+      (indicate-bob  glyph-row-indicate-bob? set-glyph-row-indicate-bob!)
+      (indicate-top-line glyph-row-indicate-top-line?
+                        set-glyph-row-indicate-top-line!)
+      (indicate-eob  glyph-row-indicate-eob? set-glyph-row-indicate-eob!)
+      (indicate-bottom-line glyph-row-indicate-bottom-line?
+                           set-glyph-row-indicate-bottom-line!)
+      (indicate-empty-line glyph-row-indicate-empty-line?
+                          set-glyph-row-indicate-empty-line!)
+      (left-user-fringe-bitmap glyph-row-left-user-fringe-bitmap
+                               set-glyph-row-left-user-fringe-bitmap!)
+      (right-user-fringe-bitmap glyph-row-right-user-fringe-bitmap
+                                set-glyph-row-right-user-fringe-bitmap!)
+      (left-user-fringe-face glyph-row-left-user-fringe-face
+                             set-glyph-row-left-user-fringe-face!)
+      (right-user-fringe-face glyph-row-right-user-fringe-face
+                              set-glyph-row-right-user-fringe-face!)
+      (left-fringe-bitmap glyph-row-left-fringe-bitmap
+                          set-glyph-row-left-fringe-bitmap!)
+      (right-fringe-bitmap glyph-row-right-fringe-bitmap
+                           set-glyph-row-right-fringe-bitmap!)
+      (left-fringe-face glyph-row-left-fringe-face
+                        set-glyph-row-left-fringe-face!)
+      (right-fringe-face glyph-row-right-fringe-face
+                         set-glyph-row-right-fringe-face!)
+      (left-fringe-offset glyph-row-left-fringe-offset
+                          set-glyph-row-left-fringe-offset!)
+      (right-fringe-offset glyph-row-right-fringe-offset
+                           set-glyph-row-right-fringe-offset!)
+      (fringe-bitmap-periodic glyph-row-fringe-bitmap-periodic?
+                             set-glyph-row-fringe-bitmap-periodic!)
+      (overlay-arrow-bitmap glyph-row-overlay-arrow-bitmap
+                            set-glyph-row-overlay-arrow-bitmap!)
+      (redraw-fringe-bitmaps glyph-row-redraw-fringe-bitmaps?
+                             set-glyph-row-redraw-fringe-bitmaps!)
+      (cursor-in-fringe glyph-row-cursor-in-fringe?
+                        set-glyph-row-cursor-in-fringe!))
+
+    (define (make-glyph-row glyphs used x y pixel-width ascent height
+                            start end continuation-line)
+      ;; The tree's old constructor, kept as the boundary: the fringe
+      ;; fields all start empty (`fringe.c`'s NO_FRINGE_BITMAP and
+      ;; DEFAULT_FACE_ID) and `visible_height` is the row's height until
+      ;; clipping says otherwise (`display_line`, `xdisp.c:14950`).
+      ;;--------------------------------------------------------------
+      (%make-glyph-row glyphs used x y pixel-width ascent height
+                       start end continuation-line
+                       height #f #f #f #f #f #f
+                       0 0 #f #f
+                       0 0 #f #f
+                       0 0 #f 0
+                       #f #f))
 
     (define (row-hash row)
       ;; GNU Emacs's `hash_row` (`dispnew.c`): a checksum of the row's
@@ -342,6 +441,43 @@
                (eq? (glyph-row-fill-line? a) (glyph-row-fill-line? b))
                (eq? (glyph-row-continuation-line? a)
                     (glyph-row-continuation-line? b))
+               ;; `row_equal_p`'s fringe comparison (`dispnew.c:1307`):
+               ;; these flip without any glyph changing, which is what
+               ;; makes a boundary arrow appear on an unedited row.
+               (eqv? (glyph-row-visible-height a)
+                     (glyph-row-visible-height b))
+               (eq? (glyph-row-truncated-on-left? a)
+                    (glyph-row-truncated-on-left? b))
+               (eq? (glyph-row-cursor-in-fringe? a)
+                    (glyph-row-cursor-in-fringe? b))
+               (eqv? (glyph-row-left-fringe-bitmap a)
+                     (glyph-row-left-fringe-bitmap b))
+               (equal? (glyph-row-left-fringe-face a)
+                       (glyph-row-left-fringe-face b))
+               (eqv? (glyph-row-left-fringe-offset a)
+                     (glyph-row-left-fringe-offset b))
+               (eqv? (glyph-row-right-fringe-bitmap a)
+                     (glyph-row-right-fringe-bitmap b))
+               (equal? (glyph-row-right-fringe-face a)
+                       (glyph-row-right-fringe-face b))
+               (eqv? (glyph-row-right-fringe-offset a)
+                     (glyph-row-right-fringe-offset b))
+               (eq? (glyph-row-fringe-bitmap-periodic? a)
+                    (glyph-row-fringe-bitmap-periodic? b))
+               (eqv? (glyph-row-overlay-arrow-bitmap a)
+                     (glyph-row-overlay-arrow-bitmap b))
+               (eq? (glyph-row-redraw-fringe-bitmaps? a)
+                    (glyph-row-redraw-fringe-bitmaps? b))
+               (eq? (glyph-row-indicate-bob? a)
+                    (glyph-row-indicate-bob? b))
+               (eq? (glyph-row-indicate-top-line? a)
+                    (glyph-row-indicate-top-line? b))
+               (eq? (glyph-row-indicate-eob? a)
+                    (glyph-row-indicate-eob? b))
+               (eq? (glyph-row-indicate-bottom-line? a)
+                    (glyph-row-indicate-bottom-line? b))
+               (eq? (glyph-row-indicate-empty-line? a)
+                    (glyph-row-indicate-empty-line? b))
                (let loop ((i 0))
                  (cond ((>= i (glyph-row-used a)) #t)
                        ((not (glyph-equal? (vector-ref (glyph-row-glyphs a) i)

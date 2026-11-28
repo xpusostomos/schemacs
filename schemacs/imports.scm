@@ -90,6 +90,7 @@
     (schemacs font-core)
     (schemacs font-lock)
     (except (schemacs frame)  *current-buffer*)
+    (schemacs fringe)
     (schemacs glyph)
     (schemacs help)
     (schemacs help-fns)
@@ -722,6 +723,12 @@
     *frame-garbage-function*
     *frame-inhibit-implied-resize*
     *frame-list*
+    *fringe-bitmaps*
+    *fringe-completing-read-function*
+    *fringe-cursor-alist*
+    *fringe-faces*
+    *fringe-indicator-alist*
+    *fringe-mode*
     *gap-bytes-dfl*
     *gap-bytes-min*
     *get-local-map-function*
@@ -768,6 +775,8 @@
     *imenu-use-popup-menu*
     *in-property-change-p*
     *indent-tabs-mode*
+    *indicate-buffer-boundaries*
+    *indicate-empty-lines*
     *inhibit-auto-fill*
     *inhibit-field-text-motion*
     *inhibit-file-name-handlers*
@@ -884,6 +893,7 @@
     *max-char*
     *max-eol-check-count*
     *max-mini-window-height*
+    *max-used-fringe-bitmap*
     *maximum-scroll-margin*
     *menu-bar-close-window*
     *menu-bar-edit-menu*
@@ -954,6 +964,7 @@
     *occur-mode-find-occurrence-hook*
     *old-selected-window*
     *open-paren-in-column-0-is-defun-start*
+    *overflow-newline-into-fringe*
     *overriding-local-map*
     *overriding-local-map-menu-flag*
     *overriding-terminal-local-map*
@@ -1223,6 +1234,8 @@
     *yank-pop-change-selection*
     /=
     <display>
+    <fringe-bitmap>
+    <fringe-draw-params>
     <glyph-matrix>
     <glyph-row>
     <glyph>
@@ -3033,6 +3046,7 @@
     define-compilation-mode
     define-custom
     define-derived-mode
+    define-fringe-bitmap
     define-globalized-minor-mode
     define-icon
     define-key
@@ -3104,6 +3118,7 @@
     describe-syntax
     describe-variable
     describe-vector
+    destroy-fringe-bitmap
     detach-marker
     detect-coding-bytes
     detect-coding-system
@@ -3703,6 +3718,44 @@
     frame-window-change
     frame-windows
     frame?
+    fringe--check-style
+    fringe-align-bottom
+    fringe-align-center
+    fringe-align-top
+    fringe-bitmap-align
+    fringe-bitmap-bits
+    fringe-bitmap-dynamic?
+    fringe-bitmap-face
+    fringe-bitmap-height
+    fringe-bitmap-p
+    fringe-bitmap-period
+    fringe-bitmap-width
+    fringe-bitmap?
+    fringe-bitmaps-at-pos
+    fringe-columns
+    fringe-cursor-alist
+    fringe-custom-set-bitmap
+    fringe-draw-bitmap-width
+    fringe-draw-bits
+    fringe-draw-clear-h
+    fringe-draw-clear-w
+    fringe-draw-clear-x
+    fringe-draw-clear-y
+    fringe-draw-h
+    fringe-draw-overlay?
+    fringe-draw-params?
+    fringe-draw-row-offset
+    fringe-draw-token
+    fringe-draw-wd
+    fringe-draw-x
+    fringe-draw-y
+    fringe-indicator-alist
+    fringe-mode
+    fringe-mode-explicit
+    fringe-mode-initialize
+    fringe-mode-value
+    fringe-query-style
+    fringe-styles
     funcall
     funcall-interactively
     function-key-name
@@ -3721,8 +3774,12 @@
     get-char-property
     get-file-buffer
     get-free-disk-space
+    get-fringe-bitmap-data
+    get-fringe-bitmap-name
     get-keyelt
     get-local-map
+    get-logical-cursor-bitmap
+    get-logical-fringe-bitmap
     get-pos-property
     get-process
     get-scratch-buffer-create
@@ -3759,19 +3816,40 @@
     glyph-row-ascent
     glyph-row-continuation-line?
     glyph-row-continued?
+    glyph-row-cursor-in-fringe?
     glyph-row-displays-text?
     glyph-row-enabled?
     glyph-row-end
     glyph-row-ends-at-zv?
     glyph-row-fill-line?
+    glyph-row-fringe-bitmap-periodic?
     glyph-row-glyphs
     glyph-row-hash
     glyph-row-height
+    glyph-row-indicate-bob?
+    glyph-row-indicate-bottom-line?
+    glyph-row-indicate-empty-line?
+    glyph-row-indicate-eob?
+    glyph-row-indicate-top-line?
+    glyph-row-left-fringe-bitmap
+    glyph-row-left-fringe-face
+    glyph-row-left-fringe-offset
+    glyph-row-left-user-fringe-bitmap
+    glyph-row-left-user-fringe-face
     glyph-row-mode-line?
+    glyph-row-overlay-arrow-bitmap
     glyph-row-pixel-width
+    glyph-row-redraw-fringe-bitmaps?
+    glyph-row-right-fringe-bitmap
+    glyph-row-right-fringe-face
+    glyph-row-right-fringe-offset
+    glyph-row-right-user-fringe-bitmap
+    glyph-row-right-user-fringe-face
     glyph-row-start
+    glyph-row-truncated-on-left?
     glyph-row-truncated-on-right?
     glyph-row-used
+    glyph-row-visible-height
     glyph-row-x
     glyph-row-y
     glyph-row?
@@ -3941,6 +4019,8 @@
     indent-sexp
     indent-to
     indent-to-left-margin
+    indicate-buffer-boundaries
+    indicate-empty-lines
     inhibit-local-variables-p
     inhibit-startup-screen
     init-menu-items
@@ -4280,6 +4360,7 @@
     looking-back
     lookup-char-property
     lookup-face
+    lookup-fringe-bitmap
     lookup-key
     lookup-keymaps
     lookup-minor-mode-from-indicator
@@ -4320,6 +4401,7 @@
     make-frame
     make-frame-command
     make-frame-window
+    make-fringe-draw-params
     make-glyph
     make-glyph-matrix
     make-glyph-row
@@ -4697,6 +4779,7 @@
     other-buffer
     other-frame
     other-window
+    overflow-newline-into-fringe
     overlay-arrow-position
     overlay-arrow-string
     overlay-buffer
@@ -5407,6 +5490,8 @@
     set!frame-width
     set!frame-window-change
     set!frame-windows
+    set!fringe-cursor-alist
+    set!fringe-indicator-alist
     set!history-entries
     set!imenu--index-alist
     set!imenu--menubar-keymap!
@@ -5420,6 +5505,8 @@
     set!imenu-prev-index-position-function
     set!imenu-submenus-on-top
     set!imenu-syntax-alist
+    set!indicate-buffer-boundaries
+    set!indicate-empty-lines
     set!interval-left
     set!interval-plist
     set!interval-position
@@ -5533,6 +5620,12 @@
     set-fill-column
     set-frame-garbaged!
     set-frame-parameter
+    set-fringe-bitmap-face
+    set-fringe-completing-read-function!
+    set-fringe-mode
+    set-fringe-mode-1
+    set-fringe-mode-value!
+    set-fringe-style
     set-glyph-char!
     set-glyph-face-id!
     set-glyph-matrix-height!
@@ -5543,19 +5636,40 @@
     set-glyph-row-ascent!
     set-glyph-row-continuation-line!
     set-glyph-row-continued!
+    set-glyph-row-cursor-in-fringe!
     set-glyph-row-displays-text!
     set-glyph-row-enabled!
     set-glyph-row-end!
     set-glyph-row-ends-at-zv!
     set-glyph-row-fill-line!
+    set-glyph-row-fringe-bitmap-periodic!
     set-glyph-row-glyphs!
     set-glyph-row-hash!
     set-glyph-row-height!
+    set-glyph-row-indicate-bob!
+    set-glyph-row-indicate-bottom-line!
+    set-glyph-row-indicate-empty-line!
+    set-glyph-row-indicate-eob!
+    set-glyph-row-indicate-top-line!
+    set-glyph-row-left-fringe-bitmap!
+    set-glyph-row-left-fringe-face!
+    set-glyph-row-left-fringe-offset!
+    set-glyph-row-left-user-fringe-bitmap!
+    set-glyph-row-left-user-fringe-face!
     set-glyph-row-mode-line!
+    set-glyph-row-overlay-arrow-bitmap!
     set-glyph-row-pixel-width!
+    set-glyph-row-redraw-fringe-bitmaps!
+    set-glyph-row-right-fringe-bitmap!
+    set-glyph-row-right-fringe-face!
+    set-glyph-row-right-fringe-offset!
+    set-glyph-row-right-user-fringe-bitmap!
+    set-glyph-row-right-user-fringe-face!
     set-glyph-row-start!
+    set-glyph-row-truncated-on-left!
     set-glyph-row-truncated-on-right!
     set-glyph-row-used!
+    set-glyph-row-visible-height!
     set-glyph-row-x!
     set-glyph-row-y!
     set-glyph-type!
@@ -5714,6 +5828,7 @@
     ssymbol
     standard-case-table
     standard-category-table
+    standard-fringe-bitmap-count
     standard-syntax-runs
     standard-syntax-table
     start-file-process

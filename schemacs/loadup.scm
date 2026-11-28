@@ -208,6 +208,7 @@
         (schemacs faces)
         (schemacs fileio)
         (schemacs find-cmd)
+        (schemacs fringe)
         (schemacs json)
         (schemacs filevercmp)
         (schemacs files)

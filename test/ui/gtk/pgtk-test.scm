@@ -20,6 +20,9 @@
  (only (schemacs editfns) insert propertize)
  (scheme base)
  (scheme char)
+ ;; `bytevector=?` is R7RS's but Guile's `(scheme base)` does not export
+ ;; it (measured), so the surface comparison below names its library.
+ (only (rnrs bytevectors) bytevector=?)
  (only (guile) setvbuf delete-file getpid)
  (only (srfi 64) test-assert test-equal test-begin test-end)
  (only (oop goops) make compute-applicable-methods)
@@ -69,6 +72,7 @@
        glyph-row-enabled? glyph-row-displays-text?
        glyph-row-continued? glyph-row-continuation-line?
        glyph-row-glyphs glyph-row-used glyph-row-x glyph-pixel-width
+       glyph-row-y glyph-row-height
        set-glyph-row-enabled!)
  (only (schemacs matrix) glyph-matrix-rows window-desired-matrix
        window-current-matrix make-glyph-matrix matrix-diff-rows)
@@ -78,6 +82,11 @@
        %mark-marker with-current-buffer
  set-point allocate-buffer buffer-pt get-buffer-create
  set!buffer-word-wrap buffer-word-wrap)
+ ;; The fringe registry and its public functions, for the bitmap/face
+ ;; checks at the end of the fringe group.
+ (only (schemacs fringe)
+       define-fringe-bitmap destroy-fringe-bitmap set-fringe-bitmap-face
+       fringe-bitmaps-at-pos)
  ;; the mark's read and write are marker.c's now, on the buffer's own
  ;; slot; `text-editor-mark`/`set!text-editor-mark` are gone.
  (only (schemacs marker) marker-position set-marker)
@@ -318,6 +327,20 @@
     (let ((pixel (pixel-reader path)))
       (delete-file path)
       pixel)))
+
+(define (shot-bytes display)
+  ;; The surface's pixels as a bytevector - the same PNG round trip
+  ;; `shot-of' makes, kept whole so two renders can be compared exactly.
+  ;; The *pair* holds the decoded surface as well as its bytes: the data
+  ;; belongs to the surface, so the surface has to stay alive while the
+  ;; two bytevectors are compared.
+  (let ((path (string-append "/tmp/schemacs-pgtk-tests-bytes-"
+                             (number->string (getpid)) ".png")))
+    (pt:pgtk-write-screenshot! display path)
+    (let* ((surf (cairo-image-surface-create-from-png path))
+           (data (cairo-image-surface-get-data surf)))
+      (delete-file path)
+      (cons surf data))))
 
 ;; The region [3, 6) of "hello world" - Emacs's positions, so the three
 ;; `l', `l' and `o' at columns 2, 3 and 4 - with point at 6.
@@ -2498,6 +2521,39 @@
                              (- mid 6) (+ mid 6))))
     (> n 3)))
 
+;; `fringe-bitmaps-at-pos` (`fringe.c:1708') reads the *current*
+;; matrix's row fields, which the redisplay now fills as it draws. Row 0
+;; continues the line, so its right fringe carries `right-curly-arrow'
+;; and its left does not.
+(test-equal "fringe-bitmaps-at-pos answers the row's bitmap names"
+  (list #f 'right-curly-arrow #f)
+  (parameterize ((fr:*current-frame* fringed-frame))
+    (fringe-bitmaps-at-pos 1 fringed-window)))
+
+;; A user-defined bitmap and a face on it: `define-fringe-bitmap'
+;; allocates the next slot, `set-fringe-bitmap-face` merges its face
+;; with `fringe`, and the buffer-local `fringe-indicator-alist` makes
+;; the redisplay choose it. The bitmap is solid 8x8, so every pixel of
+;; its rectangle is the face's foreground.
+(define-fringe-bitmap 'fringe-test-solid
+  (vector #xff #xff #xff #xff #xff #xff #xff #xff) 8 8 'center)
+(set-fringe-bitmap-face 'fringe-test-solid '(:foreground "red"))
+(set-buffer-local-value! (fr:window-buffer fringed-window)
+                         'fringe-indicator-alist
+                         '((continuation . fringe-test-solid)))
+(parameterize ((fr:*current-frame* fringed-frame))
+  (xd:render! fringed-frame))
+(define fringe-solid-pix (shot-of fringed-display))
+(test-equal "a user bitmap is drawn in its face in the gutter"
+  '(255 0 0)
+  (fringe-solid-pix (+ right-fringe-x 1) 6))
+(test-equal "and its full 8x8 rectangle is painted"
+  '(255 0 0)
+  (fringe-solid-pix (+ right-fringe-x cell-w -1) 13))
+(set-buffer-local-value! (fr:window-buffer fringed-window)
+                         'fringe-indicator-alist #f)
+(destroy-fringe-bitmap 'fringe-test-solid)
+
 (test-end "schemacs_pgtk_fringes")
 
 ;; `window_resize_apply` (`window.c:4815`) stores the *pixel* size the
@@ -2589,3 +2645,78 @@
       w0
       (car (xd:pos-visible-in-window-p 2 w #t))))))
 (test-end "schemacs_pgtk_posn_pixels")
+
+;;------------------------------------------------------------------
+;; A zoom and a shrink leave the screen as it was
+;;
+;; GNU Emacs's `update_window` (`dispnew.c:4518`): "Mark all rows below
+;; the last visible one in the current matrix as invalid. This is
+;; necessary because of variable line heights. Consider the case of
+;; three successive redisplays, where the first displays 5 lines, the
+;; second 3 lines, and the third 5 lines again. If the second redisplay
+;; wouldn't mark rows in the current matrix invalid, the third
+;; redisplay might be tempted to optimize redisplay based on lines
+;; displayed in the first redisplay."
+;;
+;; **A `text-scale-mode` cycle is exactly that case.** Scaling up lays
+;; out a few tall rows that paint over the window; scaling back down
+;; lays out the small rows again. The current matrix still claimed the
+;; rows below the tall layout's last row showed the small lines they
+;; held before the zoom, so the row diff skipped them and the tall
+;; rows' ink stayed below the shrunken text - the corrupted last line
+;; after a shrink, which a fresh render of the same window start does
+;; not have.
+;;
+;; The check needs the redisplay's *full* path: `render!` alone leaves
+;; `windows-or-buffers-changed` set, so the next render clears the
+;; current matrices and the stale-row skip never happens.
+;;--------------------------------------------------------------
+(test-begin "schemacs_pgtk_text_scale")
+(let* ((d (new-display))
+       (ed (get-buffer-create "text-scale-rows")))
+  (with-current-buffer ed
+    (let loop ((i 1))
+      (when (<= i 60)
+        (insert (string-append "line " (number->string i)
+                               " abcdefghijklmnopqrstuvwxyz 0123456789"))
+        (insert "\n")
+        (loop (+ i 1)))))
+  (set-point ed 1)
+  (let* ((frame (fr:new-frame ed 24 80))
+         (window (fr:frame-selected-window frame)))
+    (parameterize ((fr:*current-frame* frame)) (xd:redisplay-frames!))
+    (let ((before (shot-bytes d)))
+      (parameterize ((fr:*current-frame* frame))
+        (scale:text-scale-increase 4))
+      (parameterize ((fr:*current-frame* frame)) (xd:redisplay-frames!))
+      (let* ((desired-rows (glyph-matrix-rows (window-desired-matrix window)))
+             (current-rows (glyph-matrix-rows (window-current-matrix window)))
+             (yb (+ (fr:window-box-top window) (fr:window-box-height window)))
+             (n (min (vector-length desired-rows)
+                     (vector-length current-rows)))
+             (crossing
+              (let loop ((i 0))
+                (cond ((>= i n) #f)
+                      ((let ((r (vector-ref desired-rows i)))
+                         (and r
+                              (glyph-row-enabled? r)
+                              (>= (+ (glyph-row-y r) (glyph-row-height r))
+                                  yb)))
+                       i)
+                      (else (loop (+ i 1)))))))
+        (test-assert "a zoom lays out a row that reaches the text bottom"
+          crossing)
+        (test-assert "no current row below the last visible one stays enabled"
+          (and crossing
+               (let loop ((i (+ crossing 1)))
+                 (or (>= i n)
+                     (let ((r (vector-ref current-rows i)))
+                       (and (or (not r) (not (glyph-row-enabled? r)))
+                            (loop (+ i 1)))))))))
+      (parameterize ((fr:*current-frame* frame))
+        (scale:text-scale-increase 0))
+      (parameterize ((fr:*current-frame* frame)) (xd:redisplay-frames!))
+      (let ((after (shot-bytes d)))
+        (test-assert "after a zoom and a shrink the screen is the one before it"
+          (bytevector=? (cdr before) (cdr after)))))))
+(test-end "schemacs_pgtk_text_scale")

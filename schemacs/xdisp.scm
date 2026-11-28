@@ -57,6 +57,7 @@
           ;; with the other one at the end of `redisplay-frames!`.
           update-mode-lines? set-update-mode-lines!
           write-glyphs! draw-box! draw-fringe!
+          make-fringe-draw-params
           face-metrics face-text-width smallest-font-height display-cell-size clear-frame-area!
           fill-frame-remainder!
           clear-end-of-line! ensure-surface!
@@ -249,6 +250,15 @@
          window-last-mode-line set!window-last-mode-line
          ;; `mark_window_display_accurate`'s walk over the window tree
          window-internal? window-type? window-children)
+    ;; The fringe registry and logical-indicator mapping. `fringe.c`'s
+    ;; drawing itself stays here, because face realization is this
+    ;; library's; the bitmaps, their faces and the alist it chooses them
+    ;; through are `(schemacs fringe)`'s.
+    (only (schemacs fringe)
+          get-logical-fringe-bitmap get-fringe-bitmap-data
+          fringe-bitmap-bits fringe-bitmap-height fringe-bitmap-width
+          fringe-bitmap-period fringe-bitmap-align fringe-bitmap-face
+          fringe-align-center fringe-align-top fringe-align-bottom)
     (only (schemacs disp-table)
          char-display-cursor-width char-display-width
          char-display-glyph display-text-width)
@@ -373,6 +383,17 @@
           glyph-row-ascent set-glyph-row-ascent!
           glyph-row-height set-glyph-row-height!
           glyph-row-pixel-width set-glyph-row-pixel-width!
+          glyph-row-visible-height set-glyph-row-visible-height!
+          glyph-row-left-fringe-bitmap set-glyph-row-left-fringe-bitmap!
+          glyph-row-right-fringe-bitmap set-glyph-row-right-fringe-bitmap!
+          glyph-row-left-fringe-face set-glyph-row-left-fringe-face!
+          glyph-row-right-fringe-face set-glyph-row-right-fringe-face!
+          glyph-row-left-fringe-offset set-glyph-row-left-fringe-offset!
+          glyph-row-right-fringe-offset set-glyph-row-right-fringe-offset!
+          glyph-row-fringe-bitmap-periodic?
+          set-glyph-row-fringe-bitmap-periodic!
+          glyph-row-overlay-arrow-bitmap
+          set-glyph-row-overlay-arrow-bitmap!
           row-hash)
     (only (schemacs matrix)
           glyph-matrix-row-ref glyph-matrix-height glyph-matrix-width
@@ -3151,6 +3172,7 @@ buffer size, the line number and the column number."
     (*line-measure-function* %line-pixel-measure)
     (*line-unit-width-function* %window-horizontal-unit)
 
+
     (define (%window-reserve-width window)
       ;; The advance of the edge marker in WINDOW's buffer's default
       ;; face - `init_iterator`'s `continuation_pixel_width` for a
@@ -3316,60 +3338,102 @@ buffer size, the line number and the column number."
     ;; truncated line to the left/right arrows.
     ;;----------------------------------------------------------------
 
-    (define fringe-left-curly-bits
-      (vector #x3c #x7c #xc0 #xe4 #xfc #x7c #x3c #x7c))
-    (define fringe-right-curly-bits
-      (vector #x3c #x3e #x03 #x27 #x3f #x3e #x3c #x3e))
-    (define fringe-left-arrow-bits
-      (vector #x18 #x30 #x60 #xfc #xfc #x60 #x30 #x18))
-    (define fringe-right-arrow-bits
-      (vector #x18 #x0c #x06 #x3f #x3f #x06 #x0c #x18))
+    (define (fringe-token index)
+      ;; `draw_fringe_bitmap_1`'s face: the bitmap's own face merged
+      ;; with `fringe` when it has one, else the fringe face alone.
+      ;;--------------------------------------------------------------
+      (let ((face (and (> index 0) (fringe-bitmap-face index))))
+        (if face
+            (face->attribute (list face 'fringe))
+            (face->attribute 'fringe))))
+
+    (define (draw-fringe-bitmap! window row index left?)
+      ;; One bitmap in the left or right fringe: `fringe.c`'s
+      ;; `draw_fringe_bitmap_1` (`:576`). The bitmap is clipped to the
+      ;; gutter, centred in it, and aligned in the row by its own
+      ;; ALIGN; a periodic bitmap starts at Y modulo its period. A
+      ;; bitmap index of 0 draws no bits but still repaints the gutter,
+      ;; which is the C's clear-the-fringe path.
+      ;;--------------------------------------------------------------
+      (let* ((display (current-display))
+             (box-left (window-box-left window))
+             (box-width (window-box-width window))
+             (gutter (if left? (window-left-fringe-width window)
+                         (window-right-fringe-width window)))
+             (fb (and (> index 0) (get-fringe-bitmap-data index)))
+             (bw (if fb (fringe-bitmap-width fb) 0))
+             (bh (if fb (fringe-bitmap-height fb) 0))
+             (period (if fb (fringe-bitmap-period fb) 0))
+             (wd (min bw gutter))
+             (x (if left?
+                    (- box-left wd (quotient (- gutter wd) 2))
+                    (+ box-left box-width (quotient (- gutter wd) 2))))
+             (y0 (glyph-row-y row))
+             (dh (if (> period 0) (modulo y0 period) 0))
+             (h (max 0 (- bh dh)))
+             (align (if fb (fringe-bitmap-align fb) fringe-align-center))
+             (y (+ y0
+                   (cond ((eq? align fringe-align-center)
+                          (quotient (- (glyph-row-height row) h) 2))
+                         ((eq? align fringe-align-bottom)
+                          (- (glyph-row-visible-height row) h))
+                         (else 0))))
+             (clear-x (if left? (- box-left gutter)
+                          (+ box-left box-width))))
+        (set-glyph-row-left-fringe-bitmap! row
+          (if left? index (glyph-row-left-fringe-bitmap row)))
+        (set-glyph-row-right-fringe-bitmap! row
+          (if left? (glyph-row-right-fringe-bitmap row) index))
+        (if left?
+            (begin
+              (set-glyph-row-left-fringe-face! row (fringe-bitmap-face index))
+              (set-glyph-row-left-fringe-offset! row 0))
+            (begin
+              (set-glyph-row-right-fringe-face! row (fringe-bitmap-face index))
+              (set-glyph-row-right-fringe-offset! row 0)))
+        (set-glyph-row-fringe-bitmap-periodic! row (> period 0))
+        (draw-fringe! display window row
+                      (make-fringe-draw-params
+                       x y wd h
+                       (if fb (fringe-bitmap-bits fb) #f)
+                       bw dh
+                       clear-x y0 gutter (glyph-row-height row)
+                       (fringe-token index)
+                       #f))))
 
     (define (draw-row-fringes! window row)
-      ;; `draw_row_fringe_bitmaps` (`fringe.c:891`) for one text row: the
-      ;; left bitmap is a truncation arrow for a horizontally scrolled
-      ;; row, else the continuation arrow when the row continues a line
-      ;; begun above; the right is a truncation arrow when the row is cut
-      ;; off at the edge, else the continuation arrow when the line goes
-      ;; on below. `fringe.c:1245`, `:1290`.
-      ;;
-      ;; A graphical frame's fringes are gutters outside the text area;
-      ;; the bitmap is 8x8 whatever the text's font or scale, vertically
-      ;; centred in the row (`ALIGN_BITMAP_CENTER`, `fringe.c:632`). A
-      ;; terminal has none, and `draw-fringe!`'s default method does
-      ;; nothing there.
+      ;; `draw_row_fringe_bitmaps` (`fringe.c:891`). The logical
+      ;; indicators and their physical bitmaps are chosen through
+      ;; `fringe-indicator-alist`, so a user's replacement is honoured;
+      ;; the buffer-boundary and empty-line indicators join this pass
+      ;; when `update_window_fringes` is ported.
       ;;--------------------------------------------------------------
       (let ((display (current-display)))
         (when (and display
                    (window-system-display? display)
                    (or (> (window-left-fringe-width window) 0)
                        (> (window-right-fringe-width window) 0)))
-          (let* ((token (face->attribute 'fringe))
-                 (box-left (window-box-left window))
-                 (box-width (window-box-width window))
-                 (left-width (window-left-fringe-width window))
-                 (right-width (window-right-fringe-width window)))
+          (let* ((left-width (window-left-fringe-width window))
+                 (right-width (window-right-fringe-width window))
+                 (left (cond
+                        ((zero? left-width) 0)
+                        ((and (not (window-wraps? window))
+                              (> (%window-hscroll window) 0))
+                         (get-logical-fringe-bitmap 'truncation #f #f))
+                        ((glyph-row-continuation-line? row)
+                         (get-logical-fringe-bitmap 'continuation #f #f))
+                        (else 0)))
+                 (right (cond
+                         ((zero? right-width) 0)
+                         ((glyph-row-truncated-on-right? row)
+                          (get-logical-fringe-bitmap 'truncation #t #f))
+                         ((glyph-row-continued? row)
+                          (get-logical-fringe-bitmap 'continuation #t #f))
+                         (else 0))))
             (when (> left-width 0)
-              (let ((bits (cond ((and (not (window-wraps? window))
-                                      (> (%window-hscroll window) 0))
-                                 fringe-left-arrow-bits)
-                                ((glyph-row-continuation-line? row)
-                                 fringe-left-curly-bits)
-                                (else #f))))
-                (draw-fringe! display window row
-                              (- box-left left-width)
-                              left-width
-                              bits token)))
+              (draw-fringe-bitmap! window row left #t))
             (when (> right-width 0)
-              (let ((bits (cond ((glyph-row-truncated-on-right? row)
-                                 fringe-right-arrow-bits)
-                                ((glyph-row-continued? row)
-                                 fringe-right-curly-bits)
-                                (else #f))))
-                (draw-fringe! display window row
-                              (+ box-left box-width)
-                              right-width
-                              bits token)))))))
+              (draw-fringe-bitmap! window row right #f))))))
 
     (define (draw-special-glyph! window row x glyph)
       ;; The continuation glyph (`\') or the truncation glyph (`$') in a
@@ -5449,6 +5513,63 @@ buffer size, the line number and the column number."
                              (min cell (- bottom y)) 0 0 #f))
             (loop (+ y cell))))))
 
+    (define (mark-invisible-current-rows! window current desired)
+      ;; GNU Emacs's `update_window` (`dispnew.c:4518`): "Mark all rows
+      ;; below the last visible one in the current matrix as invalid.
+      ;; This is necessary because of variable line heights. Consider
+      ;; the case of three successive redisplays, where the first
+      ;; displays 5 lines, the second 3 lines, and the third 5 lines
+      ;; again. If the second redisplay wouldn't mark rows in the
+      ;; current matrix invalid, the third redisplay might be tempted
+      ;; to optimize redisplay based on lines displayed in the first
+      ;; redisplay."
+      ;;
+      ;; **That is exactly a text-scale cycle**, and it is where the
+      ;; corrupted last line came from: scaling up lays out five tall
+      ;; rows that paint over the whole window, and scaling back down
+      ;; lays out more small rows. The current matrix still claimed the
+      ;; rows below the tall layout's last row showed the small lines
+      ;; they had held *before* the zoom, so `matrix-diff-rows` skipped
+      ;; them and the tall rows' ink stayed on screen. A fresh render
+      ;; of the same window start has no such history and is correct,
+      ;; which is what made the damage look like a drawing fault rather
+      ;; than a stale matrix.
+      ;;
+      ;; The C walks the *desired* rows - each enabled one whose bottom
+      ;; reaches the text area's bottom is the last on the screen, and
+      ;; every current row below it is invalidated. If no desired row
+      ;; crosses (the C's `!invisible_rows_marked` fallback), the same
+      ;; walk over the current matrix finds the first row that does.
+      ;;--------------------------------------------------------------
+      (let ((yb (+ (window-box-top window) (window-box-height window)))
+            (n (min (glyph-matrix-height current)
+                    (glyph-matrix-height desired))))
+        ;; `for (i = vpos + 1; i < current->nrows - 1; ++i)
+        ;;    SET_MATRIX_ROW_ENABLED_P (current, i, false)'
+        (define (invalidate-below! from)
+          (let down ((j (+ from 1)))
+            (when (< j n)
+              (let ((c (glyph-matrix-row-ref current j)))
+                (when c (set-glyph-row-enabled! c #f)))
+              (down (+ j 1)))))
+        ;; The row index of the first enabled row in ROWS whose bottom
+        ;; reaches the text area's bottom, or #f.
+        (define (first-crossing rows)
+          (let loop ((i 0))
+            (cond ((>= i n) #f)
+                  ((let ((r (glyph-matrix-row-ref rows i)))
+                     (and r
+                          (glyph-row-enabled? r)
+                          (>= (+ (glyph-row-y r) (glyph-row-height r)) yb)))
+                   i)
+                  (else (loop (+ i 1))))))
+        (let ((crossing (first-crossing desired)))
+          (if crossing
+              (invalidate-below! crossing)
+              ;; The C's second pass, only `if (!invisible_rows_marked)'.
+              (let ((c (first-crossing current)))
+                (when c (invalidate-below! c)))))))
+
     (define (update-window! window)
       ;; GNU Emacs's `update_window` (`dispnew.c:4400`): draw the rows the
       ;; desired matrix has that the current one does not.
@@ -5482,6 +5603,12 @@ buffer size, the line number and the column number."
                           (when (and d (glyph-row-enabled? d))
                             (draw-glyph-row! window d))))
                       diffs)))
+          ;; **Rows below the last visible one are no longer on the
+          ;; screen**, whatever the current matrix claimed - the C's
+          ;; `update_window` invalidation for variable line heights.
+          ;; Without it a shrink after a zoom skips exactly the rows the
+          ;; zoom painted over. See the comment on the helper.
+          (mark-invisible-current-rows! window current desired)
           (matrix-mark-current! current desired)
           (update-window-end! (current-display)))))
 

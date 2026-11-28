@@ -46,12 +46,12 @@
   ;; `substitute-command-keys`; and `text-scale-pinch`, which needs a
   ;; `pinch` event - there is no touch input here.
   ;;
-  ;; **One departure, and it is the renderer's**: Emacs gives every glyph
-  ;; row its own height, so scaling one buffer leaves other windows
-  ;; alone. `pgtk-ensure-font!` merges the default face of the buffer
-  ;; being edited and draws the whole frame at that size, so a buffer's
-  ;; scale is the frame's. Closing that needs per-window row heights - a
-  ;; renderer of its own.
+  ;; **The renderer's half is in**: every glyph row gets its own height
+  ;; from the faces on it (`row-metrics`), and `pgtk-ensure-font!` reads
+  ;; the *frame's* `default` face - the unremapped one - so a buffer's
+  ;; `text-scale-mode` no longer resizes the frame or its other windows.
+  ;; What remains is only that the mode line and the tab line follow the
+  ;; frame's font, which is Emacs's answer too.
 
   (import
     (scheme base)
@@ -71,7 +71,8 @@
     ;; frame's pixel geometry - `frame.c''s `frame-char-height' and
     ;; `frame-char-width', and `frame.el''s `display-pixel-width'.
     (only (schemacs frame)
-          *frame-inhibit-implied-resize* display-graphic-p frame-char-height
+          *frame-inhibit-implied-resize*
+          display-graphic-p frame-char-height
           frame-char-width display-pixel-width)
     (only (schemacs custom) define-custom)
     (only (schemacs core easy-mmode) define-minor-mode)
@@ -207,8 +208,9 @@ and characters per line when the font size is adjusted."
             ;; frame's pixels alone - so the frame holds fewer rows. With
             ;; it clear, `adjust_frame_size' keeps the row and column
             ;; count by growing the frame, `Qfont`'s inhibit of 3.
-            (let ((*frame-inhibit-implied-resize*
-                   (if (global-text-scale-adjust-resizes-frames) #f #t)))
+            (parameterize ((*frame-inhibit-implied-resize*
+                            (if (global-text-scale-adjust-resizes-frames)
+                                #f #t)))
               (set-face-attribute 'default #f ':height new)
               (redisplay-frames!))
             ;; "If the display cannot honour the step, widen it" - the C

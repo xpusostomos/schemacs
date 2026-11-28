@@ -44,6 +44,16 @@
    ;; 8-row bitmap chosen by the redisplay and whose rectangle is one
    ;; fringe of a text row.
    draw-fringe!
+   ;; `struct draw_fringe_bitmap_params' (`dispextern.h:3493'): what the
+   ;; backend needs to paint one fringe bitmap - the clipped bitmap
+   ;; rectangle, the source row offset for a periodic bitmap, the
+   ;; rectangle to clear, and the face token.
+   <fringe-draw-params> make-fringe-draw-params fringe-draw-params?
+   fringe-draw-x fringe-draw-y fringe-draw-wd fringe-draw-h
+   fringe-draw-bits fringe-draw-bitmap-width fringe-draw-row-offset
+   fringe-draw-clear-x fringe-draw-clear-y
+   fringe-draw-clear-w fringe-draw-clear-h
+   fringe-draw-token fringe-draw-overlay?
    glyphs->text
    clear-frame-area!
    ;; The part of the toolkit's allocation that is not whole character
@@ -473,16 +483,34 @@
     ;; `(fill-frame-remainder! display frame)`.
     (define-method (fill-frame-remainder! (d <display>) frame) #f)
 
+    (define-record-type <fringe-draw-params>
+      (make-fringe-draw-params x y wd h bits bitmap-width row-offset
+                               clear-x clear-y clear-w clear-h token overlay)
+      fringe-draw-params?
+      (x fringe-draw-x)
+      (y fringe-draw-y)
+      (wd fringe-draw-wd)
+      (h fringe-draw-h)
+      (bits fringe-draw-bits)
+      (bitmap-width fringe-draw-bitmap-width)
+      (row-offset fringe-draw-row-offset)
+      (clear-x fringe-draw-clear-x)
+      (clear-y fringe-draw-clear-y)
+      (clear-w fringe-draw-clear-w)
+      (clear-h fringe-draw-clear-h)
+      (token fringe-draw-token)
+      (overlay fringe-draw-overlay?))
+    ;; ^ The C's `struct draw_fringe_bitmap_params' (`dispextern.h`):
+    ;; X/Y/WD/H is the clipped bitmap rectangle, BITS the source rows
+    ;; with ROW-OFFSET for a periodic bitmap, CLEAR-X/Y/W/H the gutter
+    ;; area to repaint, TOKEN the realized face and OVERLAY true when
+    ;; the bitmap is an overlay arrow or cursor.
+
     (define-generic draw-fringe!)
-    ;; Draw one fringe of a text row: fill `(X, row-y, WIDTH, row-height)`
-    ;; with TOKEN's background, and BITS - a vector of row bytes, the
-    ;; high bit the leftmost pixel, or `#f` - centred in it. `fringe.c`'s
-    ;; `draw_fringe_bitmap_1`: an 8x8 bitmap with
-    ;; `ALIGN_BITMAP_CENTER` is placed `(row->height - bitmap_height) / 2`
-    ;; down the row and centred in the fringe's width, so it does not
-    ;; scale with the text. A terminal has no fringes and answers `#f`.
-    ;; `(draw-fringe! display window row x width bits token)`.
-    (define-method (draw-fringe! (d <display>) window row x width bits token)
+    ;; Draw one fringe bitmap of a text row. The parameters are
+    ;; `make-fringe-draw-params''s; a terminal has no fringes and its
+    ;; method does nothing. `(draw-fringe! display window row params)`.
+    (define-method (draw-fringe! (d <display>) window row params)
       #f)
 
     (define-generic clear-end-of-line!)

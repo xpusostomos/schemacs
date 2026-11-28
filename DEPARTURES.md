@@ -22120,11 +22120,12 @@ The backslash fill was standing in for a display feature: fringes.
   frame is now cleared whole when it is garbaged. That band is where the
   previous zoom's rows survived - the "line or two at the bottom". It is
   a host compensation, not a C behaviour.
-- `fringe-mode`, `set-fringe-style`, display margins and
-  `fringes-outside-margins` beyond storing the flag, user fringe
-  bitmaps (`define-fringe-bitmap`), fringe cursors, `empty-line`/
-  overlay-arrow bitmaps, and `set-window-buffer`'s reset of
-  non-persistent fringes are not carried.
+- Display margins and `fringes-outside-margins` beyond storing the
+  flag, drawing `fringe-cursor-alist` bitmaps, the `empty-line`/
+  overlay-arrow indicator pass and `set-window-buffer`'s reset of
+  non-persistent fringes are not carried. (`fringe-mode`, the styles,
+  `define-fringe-bitmap` and the indicator/cursor alists landed with
+  the fringe port - see the section at the end of this file.)
 - The terminal keeps the text `$`/`\` glyphs: a tty has no fringes, and
   Emacs on a tty draws them in the last cell (`xdisp.c:26689`).
 - The fringe bitmap is drawn in *logical* pixels, so a HiDPI surface
@@ -22249,10 +22250,11 @@ does not grow with the font.
   allocation is not always a multiple of the line height. It is named
   as host compensation, not as an Emacs function.
 - **The fringe machinery is not the whole of `fringe.el`/`fringe.c`.**
-  The four standard bitmaps and the `fringe` face are here; `fringe-mode`,
-  the styles, `define-fringe-bitmap`, user bitmaps, indicator and cursor
-  alists, margins, `fringes-outside-margins`, continuation/truncation
-  cursor bitmaps and redisplay's fringe indicator table are not.
+  The standard/user bitmaps, `fringe-mode` and its styles, the
+  indicator and cursor alists and the `fringe` face are here now;
+  display margins, `fringes-outside-margins`, fringe cursor drawing,
+  and the `update_window_fringes` boundary/empty-line/overlay-arrow
+  pass are not.
 - **The Gtk backend still draws fringe bitmaps in logical pixels.**
   Emacs's are device pixels after the scale factor; the visible size is
   the same, but a bitmap is not as sharp on a HiDPI surface as Emacs's.
@@ -22322,10 +22324,11 @@ recorded mode line y must be 459.
   arithmetic remains only as the pre-matrix fallback. `last-visible-y`
   is the pixel box height plus the tab line, not a row count.
 - Still open from the pixel list: a PIXELWISE split still rounds SIZE
-  to cells, and the full `fringe.el`/`fringe.c` bitmap registry
-  (`fringe-mode`, user bitmaps, the indicator/cursor alists, margins)
-  is not ported. The four standard bitmaps used by continuation and
-  truncation are.
+  to cells, and of the fringe machinery display margins,
+  `fringes-outside-margins`, fringe cursor drawing and the
+  `update_window_fringes` indicator pass are not ported. The bitmap
+  registry, `fringe-mode` and the alists are - see the fringe section
+  at the end of this file.
 
 ## The continuation marker's cell, and the fill through
 ## `last_visible_x` (2026-11-28)
@@ -22407,3 +22410,152 @@ and the blank/short row test's 80 glyphs are preserved by the ordinary
 Tests: `tools/pty-check.py`'s `continuation` (red before, green
 after), `hscroll` and `wide-columns`; all 123 suites pass, and the full
 pty battery is **116/116**.
+
+## A zoom and a shrink left the tall rows' ink below the text (2026-11-28)
+
+Chris, again: reducing the scaled font from very large to small still
+corrupted the last line, after the mode-line-position fix above. The
+mode line was in the right place this time; the damage was the row
+diff's memory of the screen.
+
+### The C
+
+`update_window` (`dispnew.c:4518`) invalidates the current matrix's
+rows below the last visible one, after updating each enabled desired
+row whose bottom reaches `yb = window_text_bottom_y (w)`:
+
+```c
+  for (; row < end; ++row)
+    if (row->enabled_p)
+      {
+	changed_p |= update_window_line (w, vpos, ...);
+	/* Mark all rows below the last visible one in the current
+	   matrix as invalid.  This is necessary because of variable
+	   line heights. ... */
+	if (MATRIX_ROW_BOTTOM_Y (row) >= yb)
+	  {
+	    for (i = vpos + 1; i < w->current_matrix->nrows - 1; ++i)
+	      SET_MATRIX_ROW_ENABLED_P (w->current_matrix, i, false);
+	    invisible_rows_marked = true;
+	  }
+      }
+  ...
+  if (!invisible_rows_marked)
+    { ... the same walk over the current matrix ... }
+```
+
+### Why it is the bug
+
+A text-scale cycle is the C's own example. Scaling up (1.2^4) lays out
+about half as many rows, each twice as tall; those rows paint over the
+whole window. The initial small layout's rows below the tall layout's
+last row are still enabled in the current matrix and still claim the
+small lines they held before the zoom - but their pixels were painted
+over. Scaling back down lays the same small rows out again; the diff
+compares each desired row with the current matrix's claim, finds them
+equal, and skips the paint. The screen keeps the tall rows' ink below
+the small text - exactly the corrupted last line.
+
+### The fix
+
+`mark-invisible-current-rows!` in `xdisp.scm`, called from
+`update-window!` before `matrix-mark-current!`. Both of the C's passes
+are ported: the desired-matrix walk with `yb` from
+`window-box-top + window-box-height`, and the current-matrix fallback
+when no desired row crosses. The C's `nrows - 1` bound (which excludes
+its mode-line row) becomes the whole matrix here, because this
+matrix holds no mode-line row.
+
+### The test trap that hid it for two probes
+
+`render!` is what the pgtk tests call, and it does *not* clear
+`windows-or-buffers-changed`; `redisplay-frames!` does, once every
+frame is drawn (`xdisp.c:18166`'s pair). Every earlier offscreen probe
+called `render!` directly, so the flag stayed set from face
+realization; each render took the garbaged branch and cleared the
+current matrices, which masked the stale-row skip. The live editor
+runs `redisplay-frames!` (the poll and the command loop do), so the
+flag is clear and the bug shows. **A redisplay test that means to
+exercise the row diff must go through `redisplay-frames!`.**
+
+The regression is `schemacs_pgtk_text_scale` in `pgtk-test.scm`: a
+sixty-line buffer, zoom up four steps, shrink back, and the surface
+must equal the pre-zoom surface byte for byte; plus the invariant
+itself (no current row below the last visible one enabled). Measured
+with the call removed: **35,703 differing pixels** in the lower half
+of the window, and the invariant check fails.
+
+Guile fact paid for by the test: **`(scheme base)` defines but does
+not export `bytevector=?`** (measured; `(rnrs bytevectors)` does), so
+the surface comparison names that library.
+
+## `global-text-scale-adjust`'s inhibit was a `let` (2026-11-28)
+
+`global-text-scale-adjust` bound `frame-inhibit-implied-resize` with a
+Scheme `let`, which shadows a *parameter* object and leaves the value
+the font realization reads untouched - so the option
+`global-text-scale-adjust-resizes-frames` had no effect, and the frame
+was always resized to keep its rows and columns. It is `parameterize`.
+
+Measured against Emacs 31.1 on this desktop under broadway, with the
+option nil: Emacs's frame keeps its *width* and loses pixel height on
+the first font change (752x720 -> 752x679, lines 36 -> 28), and the
+height stays after the restore (lines 33). Ours does the same kind of
+thing (738x504 -> 738x396, then 18 lines at 21px); the exact pixel
+shrink differs, a Gtk sizing difference rather than a policy one.
+**Still named**: the frame's pixel height is not preserved exactly by
+either editor, and our shrink is larger.
+
+## The fringe registry, `fringe-mode` and the GUI gutters (2026-11-28)
+
+The first full fringe tranche, ported from `src/fringe.c` and
+`lisp/fringe.el`: `schemacs/fringe.scm` (one library, both halves),
+`xdisp.scm`'s drawing through it, and `pgtk.scm`'s `draw-fringe!`.
+
+- **The registry**: `struct fringe_bitmap` with `fringe.c`'s own bit
+  rows for the 24 standard bitmaps (`question-mark`, the four curly
+  arrows and straight arrows, `filled-rectangle`, `empty-line` and its
+  72-row period-3 pattern, `hollow-rectangle`, ...), their standard
+  indices, the dynamic table behind `define-fringe-bitmap` and
+  `destroy-fringe-bitmap`, `lookup-fringe-bitmap`,
+  `get-fringe-bitmap-name`/`-data`, and the per-bitmap faces
+  (`set-fringe-bitmap-face`, `fringe-bitmap-face`). A user bitmap at a
+  standard bitmap's index overrides it without losing the standard
+  entry.
+- **The logical mappings**: `fringe-indicator-alist` and
+  `fringe-cursor-alist` as buffer-locals with accessor pairs, their
+  partial-list and `t`-fallback rules, and
+  `get-logical-fringe-bitmap`.
+- **`fringe.el`**: the styles, `fringe-mode`, `set-fringe-style`,
+  `set-fringe-mode`, `fringe-mode-initialize`, `fringe-query-style`
+  (over a completing-read seam), the `fringe-mode` variable,
+  `fringe-columns`, `fringe-custom-set-bitmap` and
+  `fringe-bitmaps-at-pos`.
+- **Drawing**: `draw-fringe-bitmap!` places any bitmap by its own
+  align and period in the gutter, clipped to it, in the bitmap's face
+  merged over `fringe`; `draw-fringe!` is a `dispnew` generic whose Gtk
+  method paints the clear rectangle and then one pixel per set bit.
+  Left and right gutters both go through the logical mapping. The
+  row's fringe fields (bitmap, face, offset, periodic, cursor, overlay
+  arrow) are on `<glyph-row>` and copied by `assign-row`, and
+  `row-equal?` compares them - which is what makes a boundary arrow
+  appear on a row whose glyphs did not change.
+
+**The Lisp-1 collision**: Emacs has both a `fringe-mode` variable and a
+`fringe-mode` command. The command keeps the name; the variable is
+`*fringe-mode*` with `fringe-mode-value`/`set!fringe-mode-value!`.
+
+**Named, not carried**: display margins and `fringes-outside-margins`
+placement; drawing the `fringe-cursor-alist` bitmaps over a GUI cursor;
+`overflow-newline-into-fringe`; the `update_window_fringes` pass that
+fills the buffer-boundary (`indicate-buffer-boundaries`) and
+empty-line (`indicate-empty-lines`) indicators and the overlay arrow;
+buffer-local fringe widths (`set-window-fringes`). The bitmaps are
+drawn in *logical* pixels, so a HiDPI surface scales the 8x8 bitmap
+with the text, where Emacs's are device pixels after the scale factor.
+
+Tests: `test/fringe-test.scm` 33 - the registry, the names, alignment
+and periods, define/destroy/face, the two logical mappings (including
+the 4-slot partial and the `t` fallback), the buffer-local options, the
+styles and the query seam - and `pgtk-test.scm`'s fringe group, which
+reads the rendered row's bitmap and draws a user bitmap in red.

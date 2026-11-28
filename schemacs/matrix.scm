@@ -46,6 +46,43 @@
                 glyph-row-continued? set-glyph-row-continued!
                 glyph-row-continuation-line?
                 set-glyph-row-continuation-line!
+                glyph-row-visible-height set-glyph-row-visible-height!
+                glyph-row-truncated-on-left?
+                set-glyph-row-truncated-on-left!
+                glyph-row-indicate-bob? set-glyph-row-indicate-bob!
+                glyph-row-indicate-top-line?
+                set-glyph-row-indicate-top-line!
+                glyph-row-indicate-eob? set-glyph-row-indicate-eob!
+                glyph-row-indicate-bottom-line?
+                set-glyph-row-indicate-bottom-line!
+                glyph-row-indicate-empty-line?
+                set-glyph-row-indicate-empty-line!
+                glyph-row-left-user-fringe-bitmap
+                set-glyph-row-left-user-fringe-bitmap!
+                glyph-row-right-user-fringe-bitmap
+                set-glyph-row-right-user-fringe-bitmap!
+                glyph-row-left-user-fringe-face
+                set-glyph-row-left-user-fringe-face!
+                glyph-row-right-user-fringe-face
+                set-glyph-row-right-user-fringe-face!
+                glyph-row-left-fringe-bitmap
+                set-glyph-row-left-fringe-bitmap!
+                glyph-row-right-fringe-bitmap
+                set-glyph-row-right-fringe-bitmap!
+                glyph-row-left-fringe-face set-glyph-row-left-fringe-face!
+                glyph-row-right-fringe-face set-glyph-row-right-fringe-face!
+                glyph-row-left-fringe-offset
+                set-glyph-row-left-fringe-offset!
+                glyph-row-right-fringe-offset
+                set-glyph-row-right-fringe-offset!
+                glyph-row-fringe-bitmap-periodic?
+                set-glyph-row-fringe-bitmap-periodic!
+                glyph-row-overlay-arrow-bitmap
+                set-glyph-row-overlay-arrow-bitmap!
+                glyph-row-redraw-fringe-bitmaps?
+                set-glyph-row-redraw-fringe-bitmaps!
+                glyph-row-cursor-in-fringe?
+                set-glyph-row-cursor-in-fringe!
                 glyph-row-displays-text? set-glyph-row-displays-text!
                 glyph-row-ends-at-zv? set-glyph-row-ends-at-zv!
                 glyph-row-fill-line? set-glyph-row-fill-line!
@@ -219,6 +256,50 @@
       (set-glyph-row-fill-line! current (glyph-row-fill-line? desired))
       (set-glyph-row-continuation-line!
        current (glyph-row-continuation-line? desired))
+      ;; `copy_row_except_pointers` memcpy's everything after the glyph
+      ;; pointers, so every fringe/indicator field moves with the row.
+      (set-glyph-row-visible-height! current
+                                     (glyph-row-visible-height desired))
+      (set-glyph-row-truncated-on-left!
+       current (glyph-row-truncated-on-left? desired))
+      (set-glyph-row-indicate-bob! current
+                                   (glyph-row-indicate-bob? desired))
+      (set-glyph-row-indicate-top-line!
+       current (glyph-row-indicate-top-line? desired))
+      (set-glyph-row-indicate-eob! current
+                                   (glyph-row-indicate-eob? desired))
+      (set-glyph-row-indicate-bottom-line!
+       current (glyph-row-indicate-bottom-line? desired))
+      (set-glyph-row-indicate-empty-line!
+       current (glyph-row-indicate-empty-line? desired))
+      (set-glyph-row-left-user-fringe-bitmap!
+       current (glyph-row-left-user-fringe-bitmap desired))
+      (set-glyph-row-right-user-fringe-bitmap!
+       current (glyph-row-right-user-fringe-bitmap desired))
+      (set-glyph-row-left-user-fringe-face!
+       current (glyph-row-left-user-fringe-face desired))
+      (set-glyph-row-right-user-fringe-face!
+       current (glyph-row-right-user-fringe-face desired))
+      (set-glyph-row-left-fringe-bitmap!
+       current (glyph-row-left-fringe-bitmap desired))
+      (set-glyph-row-right-fringe-bitmap!
+       current (glyph-row-right-fringe-bitmap desired))
+      (set-glyph-row-left-fringe-face!
+       current (glyph-row-left-fringe-face desired))
+      (set-glyph-row-right-fringe-face!
+       current (glyph-row-right-fringe-face desired))
+      (set-glyph-row-left-fringe-offset!
+       current (glyph-row-left-fringe-offset desired))
+      (set-glyph-row-right-fringe-offset!
+       current (glyph-row-right-fringe-offset desired))
+      (set-glyph-row-fringe-bitmap-periodic!
+       current (glyph-row-fringe-bitmap-periodic? desired))
+      (set-glyph-row-overlay-arrow-bitmap!
+       current (glyph-row-overlay-arrow-bitmap desired))
+      (set-glyph-row-redraw-fringe-bitmaps!
+       current (glyph-row-redraw-fringe-bitmaps? desired))
+      (set-glyph-row-cursor-in-fringe!
+       current (glyph-row-cursor-in-fringe? desired))
       (set-glyph-row-enabled! current #t))
 
     (define (matrix-diff-rows current desired)
