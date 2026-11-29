@@ -23393,3 +23393,277 @@ optimization level (see the tool-bar handoff); the same care applies.
   `special-mode-map` gap.
 - The `quit-restore` `'tab` kind and the frame auto-hide function are named
   gaps in `quit-restore-window`.
+
+## `select-window` records the buffer, NORECORD stops it, and the command loop
+## re-asserts the window's buffer (2026-11-29)
+
+`Fselect_window`'s first line makes WINDOW's buffer current
+(`Fset_buffer (w->contents)`, `window.c:534`) and its tail records that
+buffer as the most recently used one unless NORECORD is non-nil
+(`window.c:575-583`):
+
+```c
+  if (NILP (norecord))
+    {
+      w->use_time = ++window_select_count;
+      record_buffer (w->contents);
+    }
+```
+
+- **NORECORD is the second argument** of `select-window` and of
+  `select-frame` (`do_switch_frame` ends with `Fselect_window
+  (f->selected_window, norecord)`). Emacs's `with-selected-window`,
+  `save-selected-window` and `with-selected-frame` all pass `'norecord`;
+  this tree had no such argument and five commands called
+  `record-buffer!` by hand to stand in for it - and the mouse click,
+  which calls `select-window` directly from `posn-set-point`, had nothing.
+- **The early-return path still records**: `switch-to-buffer` uses
+  `(select-window (selected-window))` as "a clever way to call
+  record_buffer from Elisp" (the C's own comment), so selecting the
+  window already selected records; `select_frame` on the already
+  selected frame returns before `Fselect_window` (`frame.c`'s
+  `else if (f == sf) return frame`), so it records nothing.
+- **`with-selected-window` restores the current buffer, not just the
+  window** - Emacs 31 is `save-current-buffer` around the
+  `unwind-protect` (`subr.el:5259-5282`). Measured on Emacs 31.1:
+  `(with-selected-window (selected-window) (switch-to-buffer "ccc"))`
+  leaves the window showing ccc and `(current-buffer)` bbb, the buffer
+  it found. This tree's macro restored only the window, which is what
+  made a `tab-line-select-tab` click appear to change `(current-buffer)`
+  when called directly - the test that said so was pinning the
+  departure, and is corrected.
+- **The command loop re-asserts the selected window's buffer.**
+  `command_loop_1` (a) opens every iteration with "Make sure the current
+  window's buffer is selected",
+  `set_buffer_internal (XBUFFER (XWINDOW (selected_window)->contents))`
+  (`keyboard.c:1366`), and (b) does it again as soon as the key sequence
+  has been read (`:1430`, "A filter may have run while we were reading
+  the input"). That is what makes a command that ends with a different
+  buffer current - a plain `set-buffer`, or `save-current-buffer`
+  restoring the old one - harmless: the next command runs in the buffer
+  the screen shows. Ported as `%make-selected-window-buffer-current!`,
+  called at the top of `command-loop` and at the top of
+  `command-loop-key!` (the front end that owns its loop has no
+  `command-loop` on the stack). `set-buffer` is `Fset_buffer`: it does
+  **not** record, so this changes no ordering.
+
+**The prompt's buffer is now a hidden " *Minibuf-N*" buffer** -
+`get_minibuffer` (`minibuf.c:1044`), `Vminibuffer_list`, and
+`read_minibuf`'s `get_minibuffer (minibuf_level + 1)` (`minibuf.c:667`),
+reused per nesting depth and reset on reuse (`reset_buffer`: erase,
+clear read-only, kill local variables). The leading space is
+load-bearing: `BUFFER_HIDDEN_P` (`buffer.h:1152`) is what `other-buffer`
+tests before a buffer may be shown in a window, and selecting the
+minibuffer window was newly recording the prompt's buffer. The old
+anonymous `Untitled` engine buffer then reached the front of the buffer
+list, and `C-x k` replaced the killed buffer's window with the prompt's
+leftover text (the `tty-editor-test` regression).
+
+Tests: `test/window-test.scm`'s `schemacs_window_select_record` (3),
+`test/mouse-test.scm`'s `schemacs_editor_mouse_click_records` (4, seen
+red with the recording disabled: actual `click-record-a`),
+`test/tab-line-test.scm`'s two command-loop steps (the fixture's
+display is now made before its frame, or the full redisplay calls
+`window-system-display?` on #f), and `tty-editor-test`'s `C-x k`
+replacement back to `*scratch*`.
+
+## The menu bar and the tool bar share one widget cache (2026-11-29)
+
+`(schemacs ui gtk widget-cache)` is a new front-end-neutral library: the
+cache and reconciliation both bars now run on. It holds the *bar*
+level logic - a bar is a list of named groups of child widgets; a group
+whose fingerprint is unchanged costs nothing, one whose flags moved is
+patched, one whose contents changed is reconciled child by child, and
+one that is new or renamed is built (reusing any child the bar's *pool*
+still holds) - and it knows nothing about Gtk or about Lisp structures.
+The menu bar (`menubar-cache.scm`) and the tool bar
+(`toolbar-cache.scm`) supply what a group *is* and how a child is made.
+
+**The shared pieces, and what each bar keeps.** `bar-cache-apply` owns
+the four-way classification, the group lookup by key, the release of a
+group that left the bar, the child pool (`cache-pool-take` /
+`cache-pool-add`, newest first, deduplicated by key, capped at 512) and
+the child planner (`cache-plan`: a descriptor whose key matches a pooled
+child is reused, everything else is created; a *create-only* descriptor
+may never be answered from the pool). The menu bar keeps its
+`menu_items` slices, its call-data boxes and the radio/nested-menu
+rules; the tool bar keeps its item-vector descriptors, the image choice
+and the style. Both now call `cache-plan` for their children, so the
+identity matching is one implementation.
+
+**The tool-bar cache is the tool bar's half of a performance departure
+that GNU Emacs does not make.** `update_frame_tool_bar`
+(`gtkutil.c:5843`) walks `f->tool_bar_items` positionally: the widget at
+display position j is compared with the item at index i by
+`xg_tool_item_stale_p` (`gtkutil.c:5712`), which compares the image's
+stock/icon name, the label's presence and text, and the box
+orientation - and then reuses it **only if it did not move**. It cannot
+match an item that moved, and it cannot reuse anything after the bar has
+shown a different item set at all, because the button's `client_data`
+is the item's index (`gtkutil.c:6130`). In C that positional rule is
+cheap; here every GObject call crosses guile-gi at milliseconds, and
+isearch replaces the whole tool bar on every search.
+
+This tree's tool-bar cache departs in these ways, all consequences of
+matching by identity instead of position:
+
+- **A button is matched by what it draws and what it sends**: its key
+  sequence, its kind (separator/button), the image chosen for its
+  current enabled/selected state, its label, the box orientation the
+  style gives it, and its help string. Two builds that agree keep the
+  widget wherever it moved.
+- **A click carries its key, not an index.** `pgtk-make-tool-item`'s
+  closure holds the item's key sequence, so a reused button is correct
+  at any position; the C's `client_data` index would have to be
+  rewritten, and is why the C rebuilds.
+- **A child that leaves the bar is pooled**, not destroyed. Switching to
+  the isearch tool bar and back reuses every button of each - the pool
+  is `widget-cache.scm`'s, and has no Emacs counterpart.
+- **The image choice is part of the identity.** `xg_tool_item_stale_p`
+  resolves the stock name before comparing, so an enabled change that
+  selects a different one of the four images rebuilds that button in
+  Emacs too; `toolbar-item-image-choice` is the same rule at the
+  descriptor level.
+- **A label change rebuilds the button.** The C instead sets the text on
+  the existing label widget (`gtkutil.c:5739`) when the label merely
+  changed; the observable result is the same and the widget identity is
+  not user-visible.
+- **An enabled/selected change with no image change is patched**: one
+  `gtk_widget_set_sensitive` per changed item, the loop
+  `update_frame_tool_bar` itself runs (`:6107`), and nothing else.
+- **The menu bar pools nothing.** Its `release` answers `'()`: a
+  menu-bar entry rarely leaves the bar, its children are cheap next to
+  a submenu shell, and the call-data-box shift rules are simpler when a
+  child never changes entry. The pool machinery is shared; only the
+  tool bar uses it.
+
+`pgtk-toolbar-set-children!` is the one place that reorders the bar: a
+bar already showing exactly the target widgets costs one
+`container:get-children`; otherwise the old children are removed and
+the new list is appended (a `GtkToolItem` cannot be inserted while it
+is parented). `gtk_toolbar_insert (…, -1)` is the append.
+
+Tests: `test/ui/gtk/toolbar-cache-test.scm` (26) pins the tool-bar
+rules with fake widgets - enabled-only patching, a label change
+rebuilding only its button, insertion and reordering keeping widgets,
+the pool across a tool-bar swap, the style and the image-choice rules -
+and `menubar-cache-test.scm`'s 26 still pass, which is the menu bar's
+gate for the refactor.
+
+## The bars' CSS provider belongs to the screen, and pooled widgets need a real ref
+## (2026-11-29, same day as the cache above)
+
+Two GTK facts the bar caches exposed, both measured on this Gtk 3.24 build.
+
+**A provider added to one widget's style context styles that widget's
+own CSS node alone.** The bar and menu rules were registered with
+`gtk_style_context_add_provider` on the menubar/menu/toolbar widgets,
+which is enough for the `menubar.schemacs-menubar { ... }`,
+`menu.schemacs-menu { ... }` and `toolbar.schemacs-toolbar { ... }`
+rules themselves but **not** for any descendant rule: the tool bar's
+`button`/`label` rules never matched, so its labels kept the GTK theme's
+colour - white on a dark theme, over this tree's light `mode-line` grey,
+and unreadable. Measured: a `toolbar.schemacs-toolbar label {
+font-size: 40px; }` loaded into the provider left every label at 24
+pixels; attaching the same provider to one label's own context scaled
+that label to 49. The provider is therefore registered **for the
+display's screen** (`gtk_style_context_add_provider_for_screen`, one
+per display), and every rule is scoped by one of the three classes, so
+nothing outside the bar, its drop-downs and the tool bar is affected.
+The selectors are descendant selectors rather than child ones as well:
+GtkMenu may put an intermediate node between `menu` and its
+`menuitem`s, and a `>` rule then paints the menu without its items.
+
+**A guile-gi proxy is not a strong reference to its GObject.** A tool
+bar button is kept alive by Gtk's container while it is in the bar; a
+button that leaves the bar - the main bar's buttons while isearch shows
+its own - has no reference left and is destroyed underneath the live
+proxy. The cached proxy still answers Scheme questions (its class reads
+`<GtkToolItem>`) and every C call on it is a Gtk-CRITICAL:
+`gtk_toolbar_insert: assertion 'GTK_IS_TOOL_ITEM (item)' failed`, and
+the editor eventually died. It reproduced only when a GC ran during
+the swap; a forced `(gc)` beforehand made the same swap clean, which is
+what named the cause. Every tool-bar widget is now pinned with
+`g_object_ref` in `pgtk-hold-toolbar-widget!` - the call Emacs itself
+makes on its tooltip label (`qttip_cb`, `gtkutil.c:861`) for exactly
+this reason - and the ref is never dropped: the pool is the bar's, and
+the display outlives it. Verified live: ten main<->isearch swaps with a
+forced GC between every one, zero Gtk criticals.
+
+The tool bar's `pgtk-toolbar-set-children!` reorders by removing every
+old child and appending the new list (`gtk_toolbar_insert (…, -1)`),
+because a `GtkToolItem` cannot be inserted while it is parented; a bar
+showing the target list already costs one `container:get-children`.
+A reused button needs no index: its click closure carries the item's key
+where the C stores the item's index as `client_data`
+(`gtkutil.c:6130`), so a reused button is correct at any position.
+## The drop-down menus' ink was painted away by a menu-bar rule
+## (2026-11-29, corrected 2026-11-30)
+
+Chris, with a light Omarchy theme loaded: "we still have visible menu
+bars, but invisible menus under them."
+
+**The label colour was never wrong; a menu-bar rule painted the whole
+drop-down in the background colour.** The rule
+
+    menubar.schemacs-menubar menuitem:selected label { color: BG; }
+
+is a *descendant* rule, and GTK matches CSS ancestors through the
+**widget tree**: a menubar item's submenu (`GtkMenu`) is that item's
+child widget, so every label inside the open drop-down is a descendant
+of the selected `menuitem`. Exactly when a menu is open (its bar item is
+`:selected`) the rule's specificity (0,2,3) beats the menu's own label
+rule (0,1,2), and every item label is painted `#e6e4d9` on a `#e6e4d9`
+background. The panel, its items and the separators were painted; only
+the text vanished.
+
+**Why every earlier measurement said the colour was right**: they all
+opened the menu without selecting the bar item - `popup_at_widget`, a
+`(menu-bar-open)` on an unfocused window, programmatic pops - so the
+`:selected` ancestor never existed, and `gtk_style_context_get_color`
+and `gtk_render_background` in the normal state read the correct ink.
+The failing state lives on the **ancestor**, not on the label, so
+reading the label's colour or rendering it in the normal state cannot
+see it. It takes a selected menu-bar item - what a real click or F10
+produces.
+
+**The fix**: the bar's own label carries a `schemacs-bar-label` style
+class. `make-top` in `pgtk-menubar-builder` puts it on the item's GTK
+label child (`bin:get-child`), and the bar's normal and hover/selected
+label rules are scoped to that class:
+
+    menubar.schemacs-menubar menuitem .schemacs-bar-label { color: FG; }
+    menubar.schemacs-menubar menuitem:hover .schemacs-bar-label,
+    menubar.schemacs-menubar menuitem:selected .schemacs-bar-label { color: BG; }
+
+Popup labels never carry the class, so the menu's own rules colour
+them; both use the same `FG`/`BG` pair, so the drop-downs read exactly
+like the bar. **GTK 3.24 here rejects the child combinator**
+(`menuitem > label` gives "Expected a valid selector"), so a style
+class is the mechanism, not `>`.
+
+`menu.schemacs-menu` also clears `background-image` now (the bar and
+every item already did); a theme's menu gradient would paint over our
+`background-color` while `get_background_color` still reports it. On
+this build with Breeze-Dark there is no menu gradient, so that rule
+changes no pixel here; it is hardening for a theme that has one.
+
+**The method that found it, worth reusing**: a minimal PyGObject app -
+
+    Gtk.Window > Gtk.Box > Gtk.MenuBar (class schemacs-menubar)
+    with one item "File" whose Gtk.Menu (class schemacs-menu) holds
+    four plain items, our CSS loaded for the screen,
+    then (menu-bar.select_first TRUE)
+
+- reproduced the blank popup. Adding the stylesheet to it one rule at a
+  time located the offending rule in five steps; with the final CSS plus
+  `schemacs-bar-label` on the item's label the control shows both the
+  selected bar label (inverted, readable) and all four popup items.
+  Real Emacs and this editor both refuse to map a popup when the parent
+  surface is not top-most ("Tried to map a popup with a non-top most
+  parent"), which is why driving menus through the back door is not a
+  valid reproduction of a click.
+
+Verification: the control above; `pgtk-test` 221, `menubar-cache-test`
+26 and `toolbar-cache-test` 26 pass; `pgtk.scm` compiles with only the
+known AT-SPI/gi warnings.

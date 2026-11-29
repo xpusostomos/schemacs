@@ -246,7 +246,10 @@
           *history-add-new-input*
           *read-buffer-function*
           *read-buffer-completion-ignore-case* *completion-ignore-case*
-          all-completions test-completion try-completion)
+          all-completions test-completion try-completion
+          ;; `get_minibuffer` (`minibuf.c:1044`): the " *Minibuf-N*"
+          ;; buffer a prompt at a given depth is read in.
+          get-minibuffer)
     ;; `apply-partially' is `subr.el''s, and `internal-complete-buffer-except'
     ;; is written with it, as Emacs writes it.
     ;; `completion-list-candidate-at-point` tests `(/= pt (point-max))`
@@ -695,7 +698,29 @@ read-number-history
         (%window-start-set! mini (cadr state))
         (set-window-point! mini (caddr state))))
 
+    (define %minibuffer-depth 0)
+    ;; ^ GNU Emacs's `minibuf_level` (`minibuf.c`): how many prompts are
+    ;; being read. It chooses the prompt's buffer - `get_minibuffer
+    ;; (minibuf_level + 1)` - and so the " *Minibuf-N*" name. A plain
+    ;; variable, as the C's counter is; the wrapper below binds it with
+    ;; a `dynamic-wind` so a quit unwinds it too.
+
     (define (read-minibuffer-1 prompt initial keymap history default)
+      ;; The body of `read-from-minibuffer', with the prompt depth
+      ;; bound around it. Emacs increments `minibuf_level` in
+      ;; `read_minibuf` (`minibuf.c:667`) and `minibuffer_unwind`
+      ;; decrements it; the `dynamic-wind` is the unwind, and putting it
+      ;; around the *whole* body means an error while the prompt is
+      ;; being built cannot leak the depth.
+      ;;--------------------------------------------------------------
+      (let ((depth (+ %minibuffer-depth 1)))
+        (dynamic-wind
+          (lambda () (set! %minibuffer-depth depth))
+          (lambda () (%read-minibuffer-1 depth prompt initial keymap
+                                         history default))
+          (lambda () (set! %minibuffer-depth (- depth 1))))))
+
+    (define (%read-minibuffer-1 depth prompt initial keymap history default)
       ;; The body of `read-from-minibuffer'.
       ;;
       ;; INITIAL is the string to put in the minibuffer before reading -
@@ -734,7 +759,12 @@ read-number-history
              ;; does not leave the command that asked working in a
              ;; one-row window at the bottom of the frame.
              (entry-window (selected-window))
-             (ed (allocate-buffer))
+             ;; **`get_minibuffer (minibuf_level + 1)`** (`minibuf.c:667`):
+             ;; the " *Minibuf-N*" buffer for this depth, reused across
+             ;; prompts and hidden - which is what keeps the buffer the
+             ;; minibuffer window records (`select-window`) out of
+             ;; `other-buffer`'s reach.
+             (ed (get-minibuffer depth))
              (text (if (pair? initial) (car initial) initial))
              ;; **What the minibuffer window was showing, and where**:
              ;; captured before the prompt takes the window, for

@@ -105,7 +105,7 @@
  ;; `text-editor-mark`, the read that used to be here, is gone.
  (only (schemacs buffer) %mark-marker with-current-buffer
  set-point allocate-buffer buffer-pt buffer-z
- get-buffer-create)
+ get-buffer-create buffer-list buffer-name record-buffer!)
  (only (schemacs marker) marker-position))
 
 ;; Unbuffered output, so a run that hangs shows where it got to.
@@ -1046,5 +1046,47 @@
                   'horizontal-drag
                   (cursor-over! f col 0)))))
 (test-end "schemacs_editor_frame_cursor")
+
+;;----------------------------------------------------------------------
+;; A click records the clicked window's buffer
+;;
+;; `mouse-set-point` (`mouse.el:1586`) ends in `posn-set-point`, which is
+;; `(select-window (posn-window position))` - and `Fselect_window`
+;; records the window's buffer as the most recently used one unless
+;; NORECORD is given (`window.c:575-583`). Five commands here called
+;; `record_buffer` by hand to stand in for that; the click path had
+;; nothing, so a click moved point and left `(buffer-list)` - and with it
+;; the Buffers menu's order - where it was. Measured on Emacs 31.1: a
+;; click in a window showing another buffer moves that buffer to the
+;; front of `(buffer-list)`.
+;;----------------------------------------------------------------------
+(test-begin "schemacs_editor_mouse_click_records")
+(let* ((frame (new-frame (get-buffer-create "click-record-a") 24 80))
+       (top (frame-selected-window frame))
+       (a (window-buffer top))
+       (bottom (split-window top -12 #f))
+       (b (get-buffer-create "click-record-b")))
+  (parameterize ((*current-frame* frame) (*current-buffer* #f))
+    (with-current-buffer b (insert "hello\n"))
+    (set-window-buffer! bottom b)
+    (render! frame)
+    ;; Start with A the most recent buffer and the top window selected,
+    ;; the way a user's session is between commands.
+    (select-window top 'norecord)
+    (record-buffer! a)
+    (test-equal "the setup has A the most recent buffer"
+      "click-record-a" (buffer-name (car (buffer-list))))
+    (test-equal "a click in the lower window selects it"
+      #t (begin (posn-set-point (posn-at-x-y 0 (window-top bottom) frame))
+                (eq? (selected-window) bottom)))
+    (test-equal "and records its buffer as the most recent"
+      "click-record-b" (buffer-name (car (buffer-list))))
+    (test-equal "a click back in the upper window records A again"
+      (list #t "click-record-a")
+      (begin
+        (posn-set-point (posn-at-x-y 0 (window-top top) frame))
+        (list (eq? (selected-window) top)
+              (buffer-name (car (buffer-list))))))))
+(test-end "schemacs_editor_mouse_click_records")
 
 (test-end "schemacs_editor_mouse")

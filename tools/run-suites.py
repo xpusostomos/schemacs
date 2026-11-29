@@ -152,6 +152,8 @@ SUITES = [
     'test/timefns-test.scm',
     'test/tool-bar-test.scm',
     'test/tooltip-test.scm',
+    'test/ui/gtk/menubar-cache-test.scm',
+    'test/ui/gtk/toolbar-cache-test.scm',
     'test/ui/gtk/pgtk-test.scm',
     'test/ui/gtk/pgtk-win-test.scm',
     'test/ui/tty/tinfo-test.scm',

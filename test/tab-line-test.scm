@@ -20,7 +20,8 @@
  (only (schemacs textprop) get-text-property)
  (only (schemacs subr) *after-change-major-mode-hook* run-hooks
        posn-area posn-point posn-string)
- (only (schemacs keyboard) *last-read-event* dispatch-key)
+ (only (schemacs keyboard) *last-read-event* dispatch-key
+       command-loop-key!)
  (only (schemacs simple) *last-command*)
  (only (schemacs frame) frame-message set!frame-keymap-state)
  (only (schemacs xdisp) posn-at-x-y render!)
@@ -57,11 +58,18 @@
 (define tab-buffer (get-buffer-create "tab-one"))
 (with-current-buffer tab-buffer (insert "one"))
 
-(*current-frame* (new-frame tab-buffer 24 80))
-
 ;; A display object, so that a position's *row* can be measured - `one
 ;; cell is one row'. Nothing is opened; the stub answers the generics.
+;;
+;; **It goes before the frame.** `new-frame` records the display that is
+;; current when it is made, and `redisplay-frames!` draws every frame: a
+;; frame made with no display left `tty-type` calling
+;; `window-system-display?` on #f the moment a command-loop step
+;; redisplayed, which is a property of this fixture and not of the
+;; editor (a real frame is always made on a display).
 (current-display (make <test-display>))
+
+(*current-frame* (new-frame tab-buffer 24 80))
 
 (define (fresh name text)
   ;; A buffer called NAME, shown in the selected window, holding TEXT.
@@ -177,9 +185,28 @@
 
 (tab-line-select-tab (tab-event (tab-string-for tab-two) (selected-window)))
 
-(test-equal "clicking a tab selects its buffer"
+(test-equal "clicking a tab gives its buffer to the window"
             "tab-two"
-            (buffer-name (current-buffer)))
+            (buffer-name (window-buffer (selected-window))))
+
+;; **The command loop is what makes it current for the next command.**
+;; `tab-line-select-tab`'s body is a `with-selected-window`, and
+;; `with-selected-window`'s `save-current-buffer` puts back the buffer it
+;; found when it returns (`subr.el:5271-5282`) - in Emacs too, so a
+;; direct call answers the *old* buffer there as well (measured on
+;; 31.1). What the user gets is `command_loop_1`'s first statement of
+;; every iteration - "Make sure the current window's buffer is selected"
+;; (`keyboard.c:1366`, and `:1430` after the key is read) - which
+;; `command-loop-key!` runs before it dispatches an event, on both front
+;; ends. Without it the click moved the window and the next command
+;; still acted on the buffer the screen no longer showed.
+(test-equal "and the next command runs in the clicked tab's buffer"
+            "tab-two"
+            (begin
+              ;; any event is one command-loop step; an undefined key
+              ;; only says "is undefined"
+              (command-loop-key! (*current-frame*) 'f19)
+              (buffer-name (current-buffer))))
 
 (test-end "schemacs_editor_tab_line_tabs")
 
@@ -364,9 +391,19 @@
 
 (click-tab! (get-buffer "click-two"))
 
+;; The window is what changes; `current-buffer` follows at the *next*
+;; command-loop step, which is what `command-loop-key!` does before it
+;; dispatches (see the group above).
 (test-equal "a click on a tab runs tab-line-select-tab through its keymap"
             "click-two"
-            (buffer-name (current-buffer)))
+            (parameterize ((*current-frame* click-frame))
+              (buffer-name (window-buffer (selected-window)))))
+
+(test-equal "and the next command runs in the clicked tab's buffer"
+            "click-two"
+            (parameterize ((*current-frame* click-frame))
+              (command-loop-key! click-frame 'f19)
+              (buffer-name (current-buffer))))
 
 ;; A click in an area with no binding is the click alone - Emacs's "last
 ;; event alone" rule - so the click still reaches `mouse-drag-region` and
@@ -473,16 +510,19 @@
 
 ;; **The tab clicked is the one that is not the window's buffer** - the
 ;; row here is "|posn-b x|posn-a x| +" and the window shows posn-b, so a
-;; click on posn-a's name must leave posn-b. (Clicking the *first* tab
-;; cannot tell the bug from the fix: position 1 of the whole row is the
-;; first tab either way.)
-(test-equal "a click on a tab's name selects that tab's buffer"
+;; click on posn-a's name must switch the window to posn-a. (Clicking
+;; the *first* tab cannot tell the bug from the fix: position 1 of the
+;; whole row is the first tab either way.)
+(test-equal "a click on a tab's name gives it to the window"
             "posn-a"
             (parameterize ((*current-frame* posn-click-frame))
               (tab-line-select-tab
                (list 'down-mouse-1
                      (posn-at-x-y (column-of "posn-a") 0 posn-click-frame)))
-              (buffer-name (current-buffer))))
+              ;; The *window's* buffer is what the click changes;
+              ;; `current-buffer` follows at the next command-loop step
+              ;; (the `click` group above pins that rule).
+              (buffer-name (window-buffer (selected-window)))))
 
 (test-equal '(#t #t)
   (parameterize ((*current-frame* posn-click-frame))

@@ -167,11 +167,13 @@
           settings-schema:get-key
           widget:get-style-context style-context:add-class
           style-context:add-provider
+          style-context:add-provider-for-screen
           css-provider:new
           css-provider:load-from-data?
           <GtkOrientation> <GtkAlign>
           box:pack-start box:set-homogeneous
           menu-shell:append menu-item:set-label menu-item:set-submenu
+          bin:get-child
           check-menu-item:set-active check-menu-item:active
           radio-menu-item:join-group
           container:remove container:get-children
@@ -445,6 +447,17 @@
           set!widget-value-enabled! set!widget-value-button-type
           set!widget-value-selected! set!widget-value-key
           set!widget-value-call-data)
+    ;; The bars' widget caches - the performance departure this front end
+    ;; makes from `set_frame_menubar`'s rebuild-everything rule and
+    ;; `update_frame_tool_bar`'s positional staleness test. Both are on
+    ;; the shared core in `widget-cache.scm`. See "The menu bar" and
+    ;; "The tool bar" below.
+    (only (schemacs ui gtk menubar-cache)
+          make-menubar-builder menubar-cache-apply
+          menubar-entry-state menubar-entry-start
+          menubar-state-children menubar-child-widgets)
+    (only (schemacs ui gtk toolbar-cache)
+          make-toolbar-builder toolbar-cache-apply toolbar-cache-current?)
     ;; A colour *name* means what `term/tty-colors.el' says it means.
     (only (schemacs term tty-colors) tty-color-standard-values))
 
@@ -479,13 +492,10 @@
    ;; The queue itself, and the drain that dispatches it, for the test
    ;; that pins a queued key being delivered rather than stranded.
    pgtk-queue pgtk-drain-queue!
-   ;; What an unchanged bar is compared against, and the two rules that
-   ;; let a changed one be patched instead of rebuilt: which widget a
-   ;; `menu_items' index was built as, and whether two tool-bar item
-   ;; vectors differ only in enabled flags. Exported for the tests that
-   ;; pin those rules without a window.
+   ;; What an unchanged bar is compared against: which widget a
+   ;; `menu_items' index was built as. Exported for the tests that pin
+   ;; the rule without a window.
    pgtk-menubar-widgets pgtk-menubar-widget-at
-   pgtk-toolbar-enable-slots-only?
    ;; The current frame written to a PNG: how a windowed editor is
    ;; checked without a pair of eyes on it.
    pgtk-write-screenshot!
@@ -1234,12 +1244,19 @@
       (menubar-used  #:init-value 0 #:accessor pgtk-menubar-used)
       (menubar-height #:init-value 0 #:accessor pgtk-menubar-height)
       ;; The menu-item widget for each `menu_items' index (`call_data'),
-      ;; so a change that only flips an enabled or selected slot is
-      ;; applied to the widgets in place instead of rebuilding the bar -
-      ;; see `pgtk-update-menubar-toggles!'. Emacs keeps the same fact
-      ;; on the widgets themselves: `widget_value.call_data' is the
+      ;; rebuilt from the cache after every update. Emacs keeps the same
+      ;; fact on the widgets themselves: `widget_value.call_data' is the
       ;; index, and the widget is reachable from the menu item.
       (menubar-widgets #:init-value '() #:accessor pgtk-menubar-widgets)
+      ;; **The per-entry widget cache** (`menubar-cache.scm'): one entry
+      ;; per menu-bar key, holding that submenu's built widgets, its
+      ;; call-data boxes and the `menu_items' slice they were built from.
+      ;; It is what lets an unchanged submenu keep its widgets, a
+      ;; flag-only change be patched, and a changed submenu be
+      ;; reconciled item by item. Emacs has no counterpart: its C
+      ;; rebuilds every widget whenever the vector differs
+      ;; (`xmenu.c:1082').
+      (menubar-cache #:init-value '() #:accessor pgtk-menubar-cache)
       ;; Whether the bar is currently taken down. An empty bar is hidden
       ;; once and then left alone; see `pgtk-set-frame-menubar`.
       (menubar-hidden #:init-value #f #:accessor pgtk-menubar-hidden?)
@@ -1249,24 +1266,28 @@
       ;; `pgtk-theme-menubar!`.
       (menubar-css   #:init-value #f #:accessor pgtk-menubar-css)
       (menubar-theme #:init-value #f #:accessor pgtk-menubar-theme)
+      ;; Whether the provider has been put on the display's screen.
+      ;; **GTK 3 applies a provider added to one widget's style context
+      ;; to that widget's own CSS node alone.** A rule written for the
+      ;; tool bar then coloured the bar and never its buttons' labels,
+      ;; which kept the GTK theme's white text; the provider goes on the
+      ;; screen, where the rules' class scoping confines it to the bar,
+      ;; its drop-downs and the tool bar.
+      (menubar-screened #:init-value #f #:accessor pgtk-menubar-screened?)
       ;; The tool bar - `f->output_data.xp->toolbar_widget' and the
-      ;; bookkeeping `update_frame_tool_bar` keeps beside it. The widget
-      ;; is made on the first redisplay that has items, packed after the
-      ;; menu bar (`xg_pack_tool_bar`, `gtkutil.c:5468`), and rebuilt
-      ;; when the item vector changes. `toolbar-held` is the proxies the
-      ;; current buttons were made from (see `pgtk-hold-widget!`), and
-      ;; `toolbar-height` is the allocation the window was last grown by.
+      ;; bookkeeping that stands beside it. The widget is made on the
+      ;; first redisplay that has items and packed after the menu bar
+      ;; (`xg_pack_tool_bar`, `gtkutil.c:5468`). `toolbar-cache` is the
+      ;; per-button widget cache (`toolbar-cache.scm'): it says whether
+      ;; the bar is current, patches an enabled flag where it can, and
+      ;; keeps the buttons of a tool bar that is off the screen - the
+      ;; main bar while isearch shows its own - so coming back costs no
+      ;; widget work. `toolbar-held` is the proxies the buttons were made
+      ;; from (see `pgtk-hold-widget!`), and `toolbar-height` is the
+      ;; allocation the window was last grown by.
       (toolbar        #:init-value #f #:accessor pgtk-toolbar)
       (toolbar-held   #:init-value '() #:accessor pgtk-toolbar-held)
-      (toolbar-items  #:init-value #f #:accessor pgtk-toolbar-items)
-      ;; One entry per button currently in the bar, in the toolbar's own
-      ;; order: `(TI . BUTTON)' for a button, `separator' for a
-      ;; separator. `TI' is the `GtkToolItem' and BUTTON the `GtkButton'
-      ;; whose sensitivity an enabled-only change patches - what
-      ;; `update_frame_tool_bar` keeps in its `GtkToolItem`s to decide
-      ;; whether an item is stale (`xg_tool_item_stale_p`,
-      ;; `gtkutil.c:6040`).
-      (toolbar-widgets #:init-value #f #:accessor pgtk-toolbar-widgets)
+      (toolbar-cache  #:init-value #f #:accessor pgtk-toolbar-cache)
       (toolbar-height #:init-value 0 #:accessor pgtk-toolbar-height)
       (toolbar-hidden #:init-value #f #:accessor pgtk-toolbar-hidden?)
       (surface #:init-value #f #:accessor pgtk-surface)
@@ -4176,26 +4197,79 @@
                 "#ffffff")))
 
     (define (pgtk-menubar-css-text fg bg)
-      ;; The two rules. A `:hover` inverts the pair, which is the mode
-      ;; line's own emphasis seen the way Emacs's `menu` face says a menu
-      ;; is emphasised on a tty - `:inverse-video t` - and keeps a
-      ;; hovered item distinguishable without inventing a third colour.
+      ;; The bar's and its menus' rules. A `:hover`/`:selected` inverts
+      ;; the pair, which is the mode line's own emphasis seen the way
+      ;; Emacs's `menu` face says a menu is emphasised on a tty -
+      ;; `:inverse-video t` - and keeps a hovered item distinguishable
+      ;; without inventing a third colour.
+      ;;
+      ;; **The selectors are descendant selectors, not child ones.** A
+      ;; theme may put an intermediate CSS node between `menu` and its
+      ;; `menuitem`s (GtkMenu scrolls its items through a box when the
+      ;; menu is taller than the screen), and a `>` rule then paints
+      ;; only the menu itself: the background is ours and the text keeps
+      ;; the theme's colour - white on a dark GTK theme, over a light
+      ;; `mode-line` grey, which is unreadable.
+      ;;
+      ;; **Every rule that sets `background-color' also clears
+      ;; `background-image', and the drop-down menu's own node was the
+      ;; one place missing it.** A theme's `menu { background-image:
+      ;; linear-gradient(...) }' paints *over* our background-color, so
+      ;; a light Emacs theme drew a light bar (its image cleared) around
+      ;; drop-downs still painted by the GTK theme's dark gradient, with
+      ;; our dark ink on top - the "menus are invisible" report.
+      ;; `gtk_style_context_get_background_color' cannot show this: it
+      ;; reports the colour, not the image that covers it.
+      ;;
+      ;; **The bar's own labels are marked with the `schemacs-bar-label'
+      ;; class** and coloured by a rule scoped to it, while the menus'
+      ;; labels use the combined rule below. They are the same `fg'
+      ;; value, so the drop-downs read exactly like the bar - but the
+      ;; scoping matters: see the comment on the class rule.
       ;;--------------------------------------------------------------
       (string-append
        "menubar.schemacs-menubar { background-color: " bg ";"
        " background-image: none; color: " fg "; border: none; }\n"
-       "menubar.schemacs-menubar > menuitem { background-color: " bg ";"
+       "menubar.schemacs-menubar menuitem { background-color: " bg ";"
        " background-image: none; color: " fg "; border: none; }\n"
-       "menubar.schemacs-menubar > menuitem:hover { background-color: " fg
-       "; color: " bg "; }\n"
-       "menu.schemacs-menu { background-color: " bg "; border-color: " fg
-       "; }\n"
-       "menu.schemacs-menu > menuitem { background-color: " bg ";"
-       " background-image: none; color: " fg "; }\n"
-       "menu.schemacs-menu > menuitem:hover,"
-       " menu.schemacs-menu > menuitem:selected {"
+       "menu.schemacs-menu label,"
+       " menu.schemacs-menu accelerator { color: " fg "; }\n"
+       ;; **The bar's own label carries `schemacs-bar-label', and the
+       ;; rules below are scoped to that class rather than to `label'.**
+       ;; GTK matches CSS ancestors through the *widget* tree, and a
+       ;; menubar item's submenu is its child widget: a rule like
+       ;; `menubar.schemacs-menubar menuitem:selected label' therefore
+       ;; matches every label inside the open drop-down too (the menu is
+       ;; a descendant of the selected bar item). With its higher
+       ;; specificity it beat the menu's own label rule and painted the
+       ;; whole drop-down in the background colour - the "invisible
+       ;; menus" report. The class exists only on the top-level items'
+       ;; labels, so only they are affected.
+       "menubar.schemacs-menubar menuitem .schemacs-bar-label {"
+       " color: " fg "; }\n"
+       "menubar.schemacs-menubar menuitem:hover,"
+       " menubar.schemacs-menubar menuitem:selected {"
        " background-color: " fg "; color: " bg "; }\n"
-       "menu.schemacs-menu > separator { background-color: " fg "; }\n"
+       "menubar.schemacs-menubar menuitem:hover .schemacs-bar-label,"
+       " menubar.schemacs-menubar menuitem:selected .schemacs-bar-label {"
+       " color: " bg "; }\n"
+       "menu.schemacs-menu { background-color: " bg ";"
+       " background-image: none; border-color: " fg
+       "; color: " fg "; }\n"
+       "menu.schemacs-menu viewport,"
+       " menu.schemacs-menu box { background-color: transparent;"
+       " background-image: none; }\n"
+       "menu.schemacs-menu menuitem { background-color: " bg ";"
+       " background-image: none; color: " fg "; }\n"
+       "menu.schemacs-menu menuitem:hover,"
+       " menu.schemacs-menu menuitem:selected {"
+       " background-color: " fg "; color: " bg "; }\n"
+       "menu.schemacs-menu menuitem:hover label,"
+       " menu.schemacs-menu menuitem:selected label,"
+       " menu.schemacs-menu menuitem:hover accelerator,"
+       " menu.schemacs-menu menuitem:selected accelerator {"
+       " color: " bg "; }\n"
+       "menu.schemacs-menu separator { background-color: " fg "; }\n"
        ;; **The tool bar**, which is a toolkit widget the redisplay
        ;; never touches (`pgtk-ensure-toolbar!` adds the class and this
        ;; provider). Same pair as the mode line, so the bar reads as one
@@ -4207,8 +4281,10 @@
        "toolbar.schemacs-toolbar button { background-color: transparent;"
        " background-image: none; color: " fg "; border: none;"
        " box-shadow: none; text-shadow: none; }\n"
+       "toolbar.schemacs-toolbar button label { color: " fg "; }\n"
        "toolbar.schemacs-toolbar button:hover { background-color: " fg
        "; color: " bg "; }\n"
+       "toolbar.schemacs-toolbar button:hover label { color: " bg "; }\n"
        "toolbar.schemacs-toolbar separator { background-color: " fg "; }\n"))
 
     (define (pgtk-menubar-provider d)
@@ -4219,18 +4295,35 @@
             (set! (pgtk-menubar-css d) provider)
             provider)))
 
-    (define (pgtk-style-menu-widget! d w bar?)
-      ;; Give W the class the rules are written against, and the provider
-      ;; that carries them. Adding the provider to the widget's own
-      ;; style context is what reaches a *popup* menu: it is a toplevel
-      ;; window of its own, so a provider on the frame's widget would not
-      ;; follow it.
+    (define (pgtk-menubar-ensure-screen! d)
+      ;; Put the style provider on the display's screen, once.
+      ;;
+      ;; **`gtk_style_context_add_provider' styles one widget's own CSS
+      ;; node, not its subtree** (measured: a `font-size` rule on the tool
+      ;; bar left every button's label untouched; the same provider
+      ;; attached to one label did scale that label). A *screen* provider
+      ;; reaches every widget, and because every rule is scoped by one of
+      ;; our classes - `menubar.schemacs-menubar', `menu.schemacs-menu',
+      ;; `toolbar.schemacs-toolbar' - nothing outside those three is
+      ;; affected. It also follows a popup menu, which is a toplevel
+      ;; window of its own.
       ;;--------------------------------------------------------------
-      (let ((ctx (widget:get-style-context w)))
-        (style-context:add-class ctx
-                                 (if bar? "schemacs-menubar" "schemacs-menu"))
-        (style-context:add-provider ctx (pgtk-menubar-provider d)
-                                    *menubar-css-priority*)))
+      (unless (pgtk-menubar-screened? d)
+        (let ((win (pgtk-window d)))
+          (when win
+            (style-context:add-provider-for-screen
+             (widget:get-screen win)
+             (pgtk-menubar-provider d)
+             *menubar-css-priority*)
+            (set! (pgtk-menubar-screened? d) #t)))))
+
+    (define (pgtk-style-menu-widget! d w bar?)
+      ;; Give W the class the rules are written against. The provider
+      ;; that carries them is the screen's (`pgtk-menubar-ensure-screen!').
+      ;;--------------------------------------------------------------
+      (pgtk-menubar-ensure-screen! d)
+      (style-context:add-class (widget:get-style-context w)
+                               (if bar? "schemacs-menubar" "schemacs-menu")))
 
     (define (pgtk-theme-menubar! d)
       ;; Load the bar's colours, if they have changed since the last
@@ -4250,7 +4343,8 @@
               (css-provider:load-from-data? (pgtk-menubar-provider d)
                                             (string->utf8
                                              (pgtk-menubar-css-text
-                                              (car colours) (cdr colours)))))))))
+                                              (car colours) (cdr colours))))))
+          (pgtk-menubar-ensure-screen! d))))
 
     (define (pgtk-open-window columns rows)
       ;; Make one GTK window with a drawing area and wire its signals, and
@@ -4688,15 +4782,21 @@
         (cons w (if (eq? type 'radio) (or group w) #f))))
 
     (define *menubar-widget-sink* (make-parameter #f))
-    ;; ^ Collects `(INDEX . WIDGET)' for every menu item
-    ;; `pgtk-install-menubar!` creates, so a later change that only flips
-    ;; an enabled or selected slot is applied to the widget instead of
-    ;; rebuilding the bar (`pgtk-update-menubar-toggles!`). Emacs has no
-    ;; such table: `widget_value.call_data` is the index there and the
-    ;; widget it belongs to is the menu item itself.
+    ;; ^ Collects `(ABSOLUTE-INDEX . WIDGET)' for every menu item a build
+    ;; creates inside the item being built - the menu cache's per-item
+    ;; widget map (`menubar-cache.scm`). Emacs has no such table:
+    ;; `widget_value.call_data` is the index there and the widget it
+    ;; belongs to is the menu item itself.
     ;;
     ;; A popup's menu (`x-popup-menu`) leaves it #f, so its widgets are
     ;; not recorded as if they were the bar's.
+
+    (define *menubar-box-sink* (make-parameter #f))
+    ;; ^ Collects the call-data *box* of every item a build creates. The
+    ;; cache moves a reused item's boxes when an insertion shifts its
+    ;; `menu_items' index - Emacs instead rebuilds the widget with the
+    ;; new index - so the activate callback must read the index from the
+    ;; box, never capture the number.
 
     (define (pgtk-create-one-menuitem d item select-proc group)
       ;; gtkutil.c's `xg_create_one_menuitem` (`:3317`): the widget, its
@@ -4707,19 +4807,20 @@
                        (widget-value-key item)))
              (made (pgtk-make-menu-item d label key item group))
              (w (car made))
-             (type (widget-value-button-type item)))
-        ;; The bar's item for this `call_data' index, for the in-place
-        ;; enabled/selected update. `call_data' is the `menu_items'
-        ;; index (`digest_single_submenu'), and only real entries have
-        ;; one - a separator or a pane label does not.
+             (type (widget-value-button-type item))
+             ;; The item's `call_data' lives in a box the cache can move:
+             ;; it is the `menu_items' index (`digest_single_submenu'),
+             ;; and that index changes when an earlier item is inserted.
+             (box (and (integer? (widget-value-call-data item))
+                       (cons (widget-value-call-data item) #f))))
         (let ((sink (*menubar-widget-sink*)))
-          (when (and sink (integer? (widget-value-call-data item)))
-            (sink (widget-value-call-data item) w)))
+          (when (and sink box)
+            (sink (car box) w)))
+        (when (and (*menubar-box-sink*) box)
+          ((*menubar-box-sink*) box))
         ;; A submenu item has no command of its own; only a final item
         ;; does, which is the C's `item->call_data && !item->contents`.
-        (when (and select-proc
-                   (widget-value-call-data item)
-                   (not (widget-value-contents item)))
+        (when (and select-proc box (not (widget-value-contents item)))
           (connect w (make <signal> #:name "activate")
                    (lambda (widget)
                      ;; **A radio's deactivation emits this signal too**,
@@ -4728,7 +4829,7 @@
                      ;; would run its command as well.
                      (when (or (not (eq? type 'radio))
                                (check-menu-item:active widget))
-                       (select-proc (widget-value-call-data item)))
+                       (select-proc (car box)))
                      #f)))
         (cons w (cdr made))))
 
@@ -4781,10 +4882,24 @@
     ;; `emacs -nw` has none in a Gtk build.
 
     (define (pgtk-hold-toolbar-widget! d w)
-      ;; `pgtk-hold-widget!`'s rule, for the tool bar's proxies: a
-      ;; guile-gi proxy owns its GObject, so a collected proxy destroys
-      ;; the widget even while Gtk's container holds it.
+      ;; `pgtk-hold-widget!`'s rule, for the tool bar's proxies - and one
+      ;; thing more.
+      ;;
+      ;; **A guile-gi proxy is not a strong reference to its GObject.**
+      ;; While a widget is in Gtk's container the container's reference
+      ;; keeps it alive; a button that leaves the bar - the main bar's
+      ;; buttons while isearch shows its own - has no reference left and
+      ;; is destroyed underneath the live proxy, which then passes
+      ;; `GTK_IS_TOOL_ITEM`'s assertion only by accident and fails
+      ;; `gtk_toolbar_insert` (measured: the cached button's class reads
+      ;; fine in Scheme and every C call on it is a Gtk-CRITICAL). The
+      ;; tooltip label hit this first and is pinned with `g_object_ref`
+      ;; (`gtkutil.c:861'); a pooled button needs the same. One ref per
+      ;; widget is never dropped: the pool is the bar's, and the display
+      ;; outlives it.
       ;;--------------------------------------------------------------
+      (when w
+        (g-object-ref (slot-ref w 'value)))
       (set! (pgtk-toolbar-held d) (cons w (pgtk-toolbar-held d)))
       w)
 
@@ -4852,29 +4967,15 @@
              (pgtk-hold-toolbar-widget!
               d (image:new-from-icon-name icon (pgtk-toolbar-icon-size tb))))))
 
-    (define (pgtk-toolbar-image-spec d tb images enabled selected)
-      ;; The `:image` half of `update_frame_tool_bar`
-      ;; (`gtkutil.c:5985`): IMAGES is one spec or a vector of four for
-      ;; the button states (`enum tool_bar_item_image`,
-      ;; `dispextern.h:3500`: enabled-selected, enabled-deselected,
-      ;; disabled-selected, disabled-deselected). Answers a descriptor
-      ;; the stale test can compare - `(icon . NAME)' for a themed icon,
-      ;; `(file . FILE)' for the XPM - rather than a widget.
-      ;;
-      ;; **The theme's icon comes first, the XPM only as the fallback**,
-      ;; which is `update_frame_tool_bar`'s order (`gtkutil.c:5904`): a
-      ;; desktop theme is what real Emacs shows, and the file is what it
-      ;; falls back to when the theme has none of the mapped names.
+    (define (pgtk-toolbar-image-descriptor tb image)
+      ;; The theme-resolved form of one *chosen* tool-bar image - the
+      ;; `gtkutil.c:5904` order: the desktop icon first, the XPM file as
+      ;; the fallback. Which of an item's four images is chosen is
+      ;; `toolbar-item-image-choice`'s (`toolbar-cache.scm`), because it
+      ;; is part of what makes two builds the same button; this turns the
+      ;; choice into the descriptor the widget builder uses.
       ;;--------------------------------------------------------------
-      (let* ((image (if (and (vector? images)
-                             (>= (vector-length images) 4))
-                        (let ((idx (cond ((and enabled selected) 0)
-                                         (enabled 1)
-                                         (selected 2)
-                                         (else 3))))
-                          (vector-ref images idx))
-                        images))
-             (file (and (pair? image) (image-property image ':file))))
+      (let ((file (and (pair? image) (image-property image ':file))))
         (and file
              (or (let ((icon (pgtk-theme-icon-name tb (x-gtk-map-stock file))))
                    (and icon (cons 'icon icon)))
@@ -5058,10 +5159,9 @@
             ;; provider that carries them - added to the toolbar's own
             ;; context as the menus' is (`pgtk-style-menu-widget!`), so a
             ;; reload of the provider repaints it.
-            (let ((ctx (widget:get-style-context tb)))
-              (style-context:add-class ctx "schemacs-toolbar")
-              (style-context:add-provider ctx (pgtk-menubar-provider d)
-                                          *menubar-css-priority*))
+            (pgtk-menubar-ensure-screen! d)
+            (style-context:add-class (widget:get-style-context tb)
+                                     "schemacs-toolbar")
             (box:pack-start vbox tb #f #f 0)
             (when (not (eq? pos 'bottom))
               (box:reorder-child vbox tb 1))
@@ -5077,7 +5177,6 @@
                        (pgtk-grow-by-toolbar! d)
                        #t))
             (set! (pgtk-toolbar d) tb)
-            (set! (pgtk-toolbar-items d) #f)
             (set! (pgtk-toolbar-hidden? d) #t)
             tb)))
 
@@ -5090,115 +5189,69 @@
       (let ((tb (pgtk-toolbar d)))
         (when (and tb (not (pgtk-toolbar-hidden? d)))
           (set! (pgtk-toolbar-hidden? d) #t)
-          (set! (pgtk-toolbar-items d) #f)
           (set! (pgtk-toolbar-height d) 0)
           (widget:hide tb))))
 
-    (define (pgtk-toolbar-enable-slots-only? old new)
-      ;; Whether OLD and NEW (the 12-slot item vectors) differ only in
-      ;; `enabled' flags - what an ordinary command changes when, say,
-      ;; Save becomes applicable or Cut when the mark is set. The slot is
-      ;; `TOOL_BAR_ITEM_ENABLED_P'; anything else - an image, a label,
-      ;; the number of items - needs the widgets rebuilt.
+    (define (pgtk-toolbar-set-children! tb widgets)
+      ;; Put WIDGETS in the toolbar, in order - the `set-children' half of
+      ;; `(schemacs ui gtk toolbar-cache)`'s builder. A bar that already
+      ;; shows exactly these widgets costs one `get-children' and nothing
+      ;; else, which is what an enabled flag patched in place comes back
+      ;; with. Otherwise every old child is taken out (a `GtkToolItem`
+      ;; cannot be inserted while it is still parented) and the new list
+      ;; appended in order.
+      ;;
+      ;; **A reused button needs no index.** Its click closure carries
+      ;; the item's key (`pgtk-make-tool-item`), where the C stores the
+      ;; item's index in `f->tool_bar_items` as the callback's
+      ;; `client_data` (`gtkutil.c:6130`) - so the C must rebuild a
+      ;; button whose item moved, and this cache need not.
       ;;--------------------------------------------------------------
-      (and (vector? old)
-           (= (vector-length old) (vector-length new))
-           (let loop ((i 0))
-             (cond
-              ((>= i (vector-length new)) #t)
-              ((equal? (vector-ref old i) (vector-ref new i))
-               (loop (+ i 1)))
-              (else
-               (and (= (modulo i tool-bar-item-nslots)
-                       tool-bar-item-enabled-p)
-                    (boolean? (vector-ref old i))
-                    (boolean? (vector-ref new i))
-                    (loop (+ i 1))))))))
+      (let ((current (container:get-children tb)))
+        (unless (and (= (length current) (length widgets))
+                     (let loop ((a current) (b widgets))
+                       (cond ((null? a) #t)
+                             ((eq? (car a) (car b)) (loop (cdr a) (cdr b)))
+                             (else #f))))
+          (for-each (lambda (w) (container:remove tb w)) current)
+          (for-each (lambda (w) (toolbar:insert tb w -1)) widgets))))
 
-    (define (pgtk-update-toolbar-enables! d old new)
-      ;; Apply an enabled-only change to the existing buttons: one
-      ;; `gtk_widget_set_sensitive` per changed item, which is the loop
-      ;; `update_frame_tool_bar` runs (`gtkutil.c:6107`). Answers #f when
-      ;; the widget table does not match the items, so the caller
-      ;; rebuilds.
+    (define (pgtk-toolbar-builder d tb)
+      ;; The Gtk half of `toolbar-cache.scm`'s builder interface - the
+      ;; procedures its reconciliation calls. A descriptor's payload is
+      ;; `(KEY TYPE CHOSEN-IMAGE LABEL HELP HORIZ TEXT-IMAGE ENABLED)`,
+      ;; the values `update_frame_tool_bar` reads from the vector.
       ;;--------------------------------------------------------------
-      (let* ((states (pgtk-toolbar-widgets d))
-             (n (/ (vector-length new) tool-bar-item-nslots)))
-        (and (vector? states)
-             (= (vector-length states) n)
-             (let loop ((i 0))
-               (cond
-                ((>= i (vector-length new)) #t)
-                ((equal? (vector-ref old i) (vector-ref new i))
-                 (loop (+ i 1)))
-                (else
-                 (let* ((item (quotient i tool-bar-item-nslots))
-                        (cell (vector-ref states item))
-                        (button (and (pair? cell) (cdr cell))))
-                   (and button
-                        (begin
-                          (widget:set-sensitive
-                           button (if (vector-ref new i) #t #f))
-                          (loop (+ i 1)))))))))))
-
-    (define (pgtk-rebuild-toolbar! d tb items)
-      ;; Build every button afresh - `update_frame_tool_bar`'s creation
-      ;; branch without its per-item reuse. The C keeps the existing
-      ;; `GtkToolItem`s when `xg_tool_item_stale_p` says they still
-      ;; describe the item; here a change that only flips an enabled
-      ;; flag never reaches this function
-      ;; (`pgtk-update-toolbar-enables!` patches it), so a rebuild means
-      ;; the items themselves changed and rebuilding is what the C does
-      ;; for the stale ones. The table of what was built is kept for the
-      ;; next enabled-only change.
-      ;;--------------------------------------------------------------
-      (for-each (lambda (w) (container:remove tb w))
-                (container:get-children tb))
-      (let* ((style (tool-bar-get-system-style))
-             (text-image (eq? style 'text-image-horiz))
-             (horiz (or (eq? style 'both-horiz) text-image))
-             (n (/ (vector-length items) tool-bar-item-nslots))
-             (states (make-vector n #f)))
-        (let loop ((i 0))
-          (when (< i n)
-            (let* ((base (* i tool-bar-item-nslots))
-                   (type (vector-ref items (+ base tool-bar-item-type))))
-              (if (eq? type #t)
-                  (begin
-                    (toolbar:insert
-                     tb (pgtk-hold-toolbar-widget! d (make <GtkSeparatorToolItem>))
-                     i)
-                    (vector-set! states i 'separator))
-                  (let* ((enabled (vector-ref items (+ base tool-bar-item-enabled-p)))
-                         (selected (vector-ref items (+ base tool-bar-item-selected-p)))
-                         (vert-only (vector-ref items (+ base tool-bar-item-vert-only)))
-                         (raw-label (if (or (eq? style 'image)
-                                            (and vert-only horiz))
-                                        #f
-                                        (vector-ref items (+ base tool-bar-item-label))))
-                         ;; The C passes NULL for a nil label and "" for a
-                         ;; non-string one (`gtkutil.c:6008`).
-                         (label (cond ((not raw-label) #f)
-                                      ((string? raw-label) raw-label)
-                                      (else "")))
-                         (descriptor (if (eq? style 'text)
-                                         #f
-                                         (pgtk-toolbar-image-spec
-                                          d tb
-                                          (vector-ref items (+ base tool-bar-item-images))
-                                          enabled selected)))
-                         (help (or (vector-ref items (+ base tool-bar-item-help))
-                                   (vector-ref items (+ base tool-bar-item-caption))))
-                         (image (and descriptor
-                                     (pgtk-toolbar-image-widget d tb descriptor)))
-                         (made (pgtk-make-tool-item
-                                d (vector-ref items (+ base tool-bar-item-key))
-                                help image label horiz text-image)))
-                    (widget:set-sensitive (cadr made) (if enabled #t #f))
-                    (toolbar:insert tb (car made) i)
-                    (vector-set! states i (cons (car made) (cadr made))))))
-            (loop (+ i 1))))
-        (set! (pgtk-toolbar-widgets d) states)))
+      (make-toolbar-builder
+       ;; make-item: (WIDGET BUTTON LABEL)
+       (lambda (data)
+         (let ((key (list-ref data 0))
+               (type (list-ref data 1))
+               (chosen (list-ref data 2))
+               (label (list-ref data 3))
+               (help (list-ref data 4))
+               (horiz (list-ref data 5))
+               (text-image (list-ref data 6))
+               (enabled (list-ref data 7)))
+           (if (eq? type #t)
+               (let ((ti (pgtk-hold-toolbar-widget!
+                          d (make <GtkSeparatorToolItem>))))
+                 (list ti #f #f))
+               (let* ((descriptor (and chosen
+                                       (pgtk-toolbar-image-descriptor tb chosen)))
+                      (image (and descriptor
+                                  (pgtk-toolbar-image-widget d tb descriptor)))
+                      (made (pgtk-make-tool-item d key help image label
+                                                 horiz text-image))
+                      (ti (list-ref made 0))
+                      (wb (list-ref made 1))
+                      (wl (list-ref made 2)))
+                 (widget:set-sensitive wb (if enabled #t #f))
+                 (list ti wb wl)))))
+       ;; set-enabled
+       (lambda (button value) (widget:set-sensitive button (if value #t #f)))
+       ;; set-children
+       (lambda (bar widgets) (pgtk-toolbar-set-children! bar widgets))))
 
     (define (pgtk-grow-by-toolbar! d)
       ;; `adjust_frame_size (f, -1, -1, 2, false, Qtool_bar_lines)`
@@ -5218,14 +5271,22 @@
 
     (define (pgtk-set-frame-toolbar d)
       ;; GNU Emacs's `update_frame_tool_bar` (`gtkutil.c:5843`): make the
-      ;; bar from `f->tool_bar_items`, rebuild it when that vector has
-      ;; changed, take it down when there is nothing to show or
-      ;; `tool-bar-lines` is 0.
+      ;; bar from `f->tool_bar_items`, bring it up to date when that
+      ;; vector - or the desktop's style - has changed, take it down when
+      ;; there is nothing to show or `tool-bar-lines` is 0.
       ;;
       ;; **`tool-bar-lines` is read before the comparison**, as
       ;; `pgtk_set_tool_bar_lines` reads it: turning the bar off sets the
       ;; parameter on every frame, and that does not go through the
       ;; item vector.
+      ;;
+      ;; The update itself is `toolbar-cache.scm`'s, the same core the
+      ;; menu bar's cache uses: an unchanged vector costs one `equal?`,
+      ;; an enabled flag moving patches the buttons that are there, and
+      ;; anything else reconciles item by item - a tool bar that has
+      ;; been off the screen (isearch's, or the main one while isearch
+      ;; was showing) comes back from the cache's pool with its widgets
+      ;; already built.
       ;;--------------------------------------------------------------
       (let ((frame (pgtk-frame-for d)))
         (when (and frame (pgtk-vbox d))
@@ -5240,48 +5301,37 @@
                 (pgtk-hide-toolbar! d)
                 (let* ((tb (pgtk-ensure-toolbar! d))
                        (items (frame-tool-bar-items frame))
-                       (style (tool-bar-get-system-style)))
+                       (style (tool-bar-get-system-style))
+                       (cache (pgtk-toolbar-cache d)))
                   ;; `tbinfo->last_tool_bar`'s comparison
-                  ;; (`gtkutil.c:5919`): unchanged items, an unchanged
-                  ;; **style** and a visible bar mean no work. "Are we up
-                  ;; to date?" tests `Fequal (tbinfo->style, style)`
-                  ;; beside the item vector, and that is why a desktop
-                  ;; that changes its `toolbar-style` live gets a new
-                  ;; bar: the labels and the box orientation are decided
-                  ;; at fill time, not in the vector. The cached value is
-                  ;; `(STYLE . ITEMS)` so one `equal?` compares both.
-                  (unless (and (pgtk-toolbar-items d)
-                               (not (pgtk-toolbar-hidden? d))
-                               (equal? (cons style items)
-                                       (pgtk-toolbar-items d)))
-                    (let ((old (pgtk-toolbar-items d)))
-                      ;; **An enabled flag moving is patched, not
-                      ;; rebuilt.** Emacs walks its `GtkToolItem`s and
-                      ;; calls `gtk_widget_set_sensitive` on each
-                      ;; (`gtkutil.c:6107`), which is cheap in C; here a
-                      ;; rebuild is hundreds of guile-gi calls (measured
-                      ;; seconds per click when Save/Cut flip), so the
-                      ;; same observable result is reached by touching
-                      ;; the buttons that changed and nothing else.
-                      ;; Anything beyond an enabled flag still rebuilds,
-                      ;; as `xg_tool_item_stale_p` would make it.
-                      (if (and (pair? old)
-                               (eq? (car old) style)
-                               (pgtk-toolbar-enable-slots-only? (cdr old) items)
-                               (pgtk-update-toolbar-enables! d (cdr old) items))
-                          (set! (pgtk-toolbar-items d) (cons style items))
-                          (begin
-                            (pgtk-rebuild-toolbar! d tb items)
-                            (set! (pgtk-toolbar-items d) (cons style items))
-                            (widget:show-all tb)
-                            (set! (pgtk-toolbar-hidden? d) #f)
-                            ;; The C's `if (xg_update_tool_bar_sizes (f))
-                            ;; adjust_frame_size (...)` at the end of
-                            ;; `update_frame_tool_bar`. It runs here, when the
-                            ;; bar was (re)built or shown - not on every
-                            ;; redisplay; `tb_size_cb` above catches the later
-                            ;; allocation changes.
-                            (pgtk-grow-by-toolbar! d)))))))))))
+                  ;; (`gtkutil.c:5919`): unchanged items and an unchanged
+                  ;; **style**. "Are we up to date?" tests `Fequal
+                  ;; (tbinfo->style, style)` beside the item vector, and
+                  ;; that is why a desktop that changes its
+                  ;; `toolbar-style` live gets rebuilt buttons: the
+                  ;; labels and the box orientation are decided at fill
+                  ;; time, not in the vector.
+                  (if (toolbar-cache-current? cache style items)
+                      ;; Current. A bar that was taken down is shown
+                      ;; again as it stands - its buttons are still its
+                      ;; children.
+                      (when (pgtk-toolbar-hidden? d)
+                        (set! (pgtk-toolbar-hidden? d) #f)
+                        (widget:show-all tb)
+                        (pgtk-grow-by-toolbar! d))
+                      (let ((cache* (toolbar-cache-apply
+                                     cache style items tb
+                                     (pgtk-toolbar-builder d tb))))
+                        (set! (pgtk-toolbar-cache d) cache*)
+                        (set! (pgtk-toolbar-hidden? d) #f)
+                        (widget:show-all tb)
+                        ;; The C's `if (xg_update_tool_bar_sizes (f))
+                        ;; adjust_frame_size (...)` at the end of
+                        ;; `update_frame_tool_bar`. It runs here, when the
+                        ;; bar was (re)built or shown - not on every
+                        ;; redisplay; `tb_size_cb` above catches the later
+                        ;; allocation changes.
+                        (pgtk-grow-by-toolbar! d)))))))))
 
     ;;----------------------------------------------------------------
     ;; Popup menus - `pgtk_menu_show` (`pgtkmenu.c:588`)
@@ -5934,67 +5984,162 @@
                   ((make <signal> #:name "activate-item") (car children))
                   #t)))))))
 
-    (define (pgtk-install-menubar! d items submenus vector)
-      ;; Digest the freshly built `menu_items` into a `widget_value` tree
-      ;; and hang Gtk widgets off the bar - the half of `set_frame_menubar`
-      ;; that only runs when the array has changed.
+    (define (pgtk-menubar-builder d)
+      ;; The Gtk half of `menubar-cache.scm`'s builder interface - the
+      ;; procedures its reconciliation calls. Each item made here records
+      ;; its widget by `call_data' and its call-data *box*, which is what
+      ;; lets a reused widget answer an index that has moved.
       ;;--------------------------------------------------------------
-      (let ((bar (pgtk-menubar d))
-            (root (make-widget-value "menubar" #f #t #f)))
-        (let loop ((rest submenus) (prev #f))
-          (when (pair? rest)
-            (let* ((sub (car rest))
-                   (wv (begin
-                         ;; The digest reads the pane count, and the C
-                         ;; sets it per submenu before each call.
-                         (set!menu-items-n-panes! (list-ref sub 2))
-                         (digest-single-submenu
-                          (list-ref sub 0) (list-ref sub 1)
-                          (list-ref sub 3)))))
-              (set!widget-value-enabled! wv #t)
-              (set!widget-value-button-type wv 'none)
-              (if prev
-                  (set!widget-value-next prev wv)
-                  (set!widget-value-contents root wv))
-              (loop (cdr rest) wv))))
-        ;; **The C's second loop** (`xmenu.c:1103`): each submenu's root
-        ;; takes the *bar item's* name - which is why `digest_single_submenu`
-        ;; leaves it as "menu" and this sets it - and only its *contents*
-        ;; have their strings moved from `lname`/`lkey` to `name`/`key`.
-        (let loop ((rest items) (wv (widget-value-contents root)))
-          (when (and (pair? rest) wv)
-            (set!widget-value-name wv (list-ref (car rest) 1))
-            (update-submenu-strings (widget-value-contents wv))
-            (loop (cdr rest) (widget-value-next wv))))
-        ;; What the widgets' `call_data` indexes, kept beside the
-        ;; widgets that carry it - `fset_menu_bar_vector`.
+      (let ((select-proc (lambda (call-data)
+                           (pgtk-menu-selection! d call-data))))
+        (make-menubar-builder
+         ;; make-top: the bar's item, without a submenu. Its label is the
+         ;; one widget the `schemacs-bar-label' class is put on - it is
+         ;; the GTK-created label child of the item (`set-label'), and
+         ;; the class is what keeps the bar's label rules off the
+         ;; drop-down's labels (which are descendants of this item in
+         ;; the widget tree).
+         (lambda (name item)
+           (let ((w (car (pgtk-make-menu-item d name #f item #f))))
+             (let ((child (bin:get-child w)))
+               (when child
+                 (style-context:add-class
+                  (widget:get-style-context child) "schemacs-bar-label")))
+             w))
+         ;; make-item: (WIDGET GROUP BOXES WIDGETS)
+         (lambda (wv start group)
+           (let ((boxes '()) (widgets '()))
+             (parameterize ((*menubar-box-sink*
+                             (lambda (box) (set! boxes (cons box boxes))))
+                            (*menubar-widget-sink*
+                             (lambda (i w)
+                               (set! widgets (cons (cons i w) widgets)))))
+               (let* ((separator? (menu-separator-name? (widget-value-name wv)))
+                      (made
+                       (if separator?
+                           ;; A separator ends a radio group, as
+                           ;; `create_menus`' own loop does.
+                           (cons (pgtk-hold-widget! d
+                                                    (make <GtkSeparatorMenuItem>))
+                                 #f)
+                           (pgtk-create-one-menuitem d wv select-proc group))))
+                 ;; A child that has a submenu of its own - the Edit
+                 ;; menu's Search entries - gets it here, exactly as
+                 ;; `create_menus` sets one for every item with contents.
+                 ;; The cache always rebuilds such a child (its identity
+                 ;; is only its name), so no stale subtree can hide here.
+                 (unless separator?
+                   (when (widget-value-contents wv)
+                     (menu-item:set-submenu
+                      (car made)
+                      (pgtk-create-menus (widget-value-contents wv) d
+                                         select-proc #f #f))))
+                 (list (car made) (cdr made)
+                       (reverse boxes) (reverse widgets))))))
+         ;; make-menu
+         (lambda ()
+           (let ((menu (pgtk-hold-widget! d (make <GtkMenu>))))
+             (pgtk-style-menu-widget! d menu #f)
+             menu))
+         ;; set-children
+         (lambda (menu widgets)
+           (for-each (lambda (w) (container:remove menu w))
+                     (container:get-children menu))
+           (for-each (lambda (w) (menu-shell:append menu w)) widgets))
+         ;; set-submenu
+         (lambda (item menu) (menu-item:set-submenu item menu))
+         ;; show-menu
+         (lambda (menu) (widget:show-all menu))
+         ;; set-enabled / set-selected
+         (lambda (widget value)
+           (widget:set-sensitive widget (if value #t #f)))
+         (lambda (widget value)
+           (when (is-a? widget <GtkCheckMenuItem>)
+             (check-menu-item:set-active widget (if value #t #f))))
+         ;; bar-set-children
+         (lambda (bar widgets)
+           (let ((current (container:get-children bar)))
+             (unless
+                 (and (= (length current) (length widgets))
+                      (let loop ((a current) (b widgets))
+                        (cond ((null? a) #t)
+                              ((eq? (car a) (car b)) (loop (cdr a) (cdr b)))
+                              (else #f))))
+               (for-each (lambda (w) (container:remove bar w)) current)
+               (for-each (lambda (w) (menu-shell:append bar w))
+                         widgets)))))))
+
+    (define (pgtk-menubar-widget-table cache)
+      ;; `(ABSOLUTE-INDEX . WIDGET)' for every item in the bar, from the
+      ;; cache's per-entry *relative* maps - which is why a start move
+      ;; costs no widget work at all.
+      ;;--------------------------------------------------------------
+      (let loop ((entries cache) (acc '()))
+        (if (null? entries)
+            acc
+            (let* ((entry (car entries))
+                   (state (menubar-entry-state entry))
+                   (start (menubar-entry-start entry)))
+              (loop
+               (cdr entries)
+               (let child-loop ((children (menubar-state-children state))
+                                (acc acc))
+                 (if (null? children)
+                     acc
+                     (child-loop
+                      (cdr children)
+                      (let map-loop
+                          ((cells (menubar-child-widgets (car children)))
+                           (acc acc))
+                        (if (null? cells)
+                            acc
+                            (map-loop
+                             (cdr cells)
+                             (cons (cons (+ start (car (car cells)))
+                                         (cdr (car cells)))
+                                   acc))))))))))))
+
+    (define (pgtk-menubar-apply! d items submenus vector)
+      ;; Build each bar entry's `widget_value' tree exactly as
+      ;; `set_frame_menubar` does - the digest, the name from the
+      ;; `menu-bar-items` quad, the Lisp strings moved into `name`/`key`
+      ;; - and hand the per-entry specs to the cache. The cache decides
+      ;; which entries need widgets at all; see `menubar-cache.scm`.
+      ;;--------------------------------------------------------------
+      (let* ((bar (pgtk-menubar d))
+             (builder (pgtk-menubar-builder d))
+             (specs
+              (let loop ((quads items) (subs submenus) (acc '()))
+                (if (or (null? quads) (null? subs))
+                    (reverse acc)
+                    (let* ((quad (car quads))
+                           (sub (car subs))
+                           (start (list-ref sub 0))
+                           (end (list-ref sub 1))
+                           (n (list-ref sub 2))
+                           (top (list-ref sub 3))
+                           (name (list-ref quad 1)))
+                      ;; The digest reads the pane count, and the C sets
+                      ;; it per submenu before each call.
+                      (set!menu-items-n-panes! n)
+                      (let ((wv (digest-single-submenu start end top)))
+                        (set!widget-value-enabled! wv #t)
+                        (set!widget-value-button-type wv 'none)
+                        (set!widget-value-name wv name)
+                        (update-submenu-strings (widget-value-contents wv))
+                        (loop (cdr quads) (cdr subs)
+                              (cons (list (list-ref quad 0) name start wv
+                                          (vector-copy (menu-items) start end))
+                                    acc)))))))
+             (cache (menubar-cache-apply (pgtk-menubar-cache d) bar specs
+                                         vector builder)))
+        (set! (pgtk-menubar-cache d) cache)
         (set! (pgtk-menubar-vector d) vector)
         (set! (pgtk-menubar-used d) (vector-length vector))
-        ;; The old children are removed and their proxies left held;
-        ;; Gtk unparents them, and a proxy released while its object
-        ;; lives is the crash `pgtk-hold-widget!` exists to prevent.
-        (for-each (lambda (w) (container:remove bar w))
-                  (container:get-children bar))
-        (set! (pgtk-menubar-widgets d) '())
-        (if (null? (widget-value-contents root))
-            (begin
-              (widget:hide bar)
-              (set! (pgtk-menubar-hidden? d) #t))
-            (begin
-              ;; The widget for each `call_data' index, so the next
-              ;; enabled/selected-only change can be patched in place -
-              ;; see `pgtk-update-menubar-toggles!`.
-              (parameterize ((*menubar-widget-sink*
-                              (lambda (i w)
-                                (set! (pgtk-menubar-widgets d)
-                                      (cons (cons i w)
-                                            (pgtk-menubar-widgets d))))))
-                (pgtk-create-menus (widget-value-contents root) d
-                                   (lambda (call-data)
-                                     (pgtk-menu-selection! d call-data))
-                                   bar #t))
-              (widget:show-all bar)
-              (set! (pgtk-menubar-hidden? d) #f)))))
+        (set! (pgtk-menubar-widgets d) (pgtk-menubar-widget-table cache))
+        (set! (pgtk-menubar-hidden? d) #f)
+        (widget:show-all bar)
+        cache))
 
     (define (pgtk-hide-menubar! d)
       ;; Take the bar down, once: remove its widgets and hide it.
@@ -6011,6 +6156,9 @@
           (set! (pgtk-menubar-vector d) #f)
           (set! (pgtk-menubar-used d) 0)
           (set! (pgtk-menubar-widgets d) '())
+          ;; The cache goes too: when the bar comes back every widget is
+          ;; built again, from an empty cache (`menubar-cache.scm`).
+          (set! (pgtk-menubar-cache d) '())
           (for-each (lambda (w) (container:remove bar w))
                     (container:get-children bar))
           (widget:hide bar))))
@@ -6021,53 +6169,6 @@
       ;;--------------------------------------------------------------
       (let ((cell (assv index (pgtk-menubar-widgets d))))
         (and cell (cdr cell))))
-
-    (define (pgtk-update-menubar-toggles! d old new)
-      ;; Apply a change that is only enabled/selected flags to the
-      ;; existing widgets. Answers #f when anything else differs, so the
-      ;; caller rebuilds.
-      ;;
-      ;; **This is a performance departure from `set_frame_menubar`.** The
-      ;; C compares `menu_items` with `memcmp` and recreates the whole
-      ;; widget tree when it differs (`xmenu.c:1082`), which in C is
-      ;; cheap. Here every GObject call crosses guile-gi at a few
-      ;; milliseconds (GOOPS dispatch), so a rebuild that only reflects
-      ;; `:enable' changing - the ordinary case when the selected window
-      ;; moves to a read-only buffer, which disables the Replace items -
-      ;; cost seconds per click. When the arrays differ only in booleans
-      ;; (the enabled and selected slots), each item is patched instead
-      ;; (`gtk_widget_set_sensitive`, `gtk_check_menu_item_set_active`)
-      ;; and no widget is touched otherwise. Anything else - a label, a
-      ;; key, a structure - still rebuilds, which is the C's behaviour.
-      ;;
-      ;; The mapping is exact rather than a guess: `call_data' is the
-      ;; `menu_items' index, the enabled flag is at base+1
-      ;; (`MENU_ITEMS_ITEM_ENABLE') and selected at base+6
-      ;; (`MENU_ITEMS_ITEM_SELECTED'), so a differing index is an
-      ;; enabled slot only when INDEX-1 is a known item, and a selected
-      ;; slot only when INDEX-6 is.
-      ;;--------------------------------------------------------------
-      (and old
-           (= (vector-length old) (vector-length new))
-           (let loop ((i 0))
-             (cond
-              ((>= i (vector-length new)) #t)
-              ((equal? (vector-ref old i) (vector-ref new i))
-               (loop (+ i 1)))
-              (else
-               (let ((a (vector-ref old i)) (b (vector-ref new i)))
-                 (and (boolean? a) (boolean? b)
-                      (let ((w (pgtk-menubar-widget-at d (- i 1))))
-                        (if w
-                            (begin (widget:set-sensitive w (if b #t #f))
-                                   (loop (+ i 1)))
-                            (let ((w (pgtk-menubar-widget-at d (- i 6))))
-                              (and w
-                                   (begin
-                                     (when (is-a? w <GtkCheckMenuItem>)
-                                       (check-menu-item:set-active
-                                        w (if b #t #f)))
-                                     (loop (+ i 1))))))))))))))
 
     (define (pgtk-set-frame-menubar d)
       ;; GNU Emacs's `set_frame_menubar (f, false)` (`xmenu.c:970`): build
@@ -6178,13 +6279,12 @@
               (unless (and old
                            (> (vector-length vector) 0)
                            (equal? vector old))
-                (if (pgtk-update-menubar-toggles! d old vector)
-                    ;; Only enabled/selected flags moved: the widgets
-                    ;; already describe their items, so patch them and
-                    ;; keep the tree (see the function for why the C's
-                    ;; rebuild would be a performance departure here).
-                    (set! (pgtk-menubar-vector d) vector)
-                    (pgtk-install-menubar! d items (reverse submenus) vector)))))))))))))))
+                ;; The cache decides per bar entry: an unchanged
+                ;; submenu keeps its widgets, a flags-only change is
+                ;; patched, and only a changed submenu is reconciled -
+                ;; item by item, so even inside it the widgets that did
+                ;; not change are reused. See `menubar-cache.scm`.
+                (pgtk-menubar-apply! d items (reverse submenus) vector))))))))))))))
 
     (define (pgtk-title-frame! frame)
       ;; Give FRAME's window the frame's name as its title. GNU Emacs's

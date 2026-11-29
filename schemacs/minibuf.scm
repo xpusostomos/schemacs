@@ -46,7 +46,14 @@
     ;; `compare-strings' is fns.c's, and now lives in `fns.sld' - it is
     ;; still exported from here, so that the callers below and the tests
     ;; that reach it as `mb:compare-strings' do not move.
-    (only (schemacs fns) compare-strings))
+    (only (schemacs fns) compare-strings)
+    ;; `get_minibuffer` (`minibuf.c:1044`) makes and resets the buffers
+    ;; a prompt is read in, so it needs buffer.c's constructors and its
+    ;; reset (`buffer.c`'s `reset_buffer`: erase, drop the local
+    ;; variables, clear read-only).
+    (only (schemacs buffer)
+          get-buffer-create buffer-live-p erase-buffer with-current-buffer
+          set!buffer-read-only kill-all-local-variables))
 
   (export
    *history-add-new-input*
@@ -59,6 +66,7 @@
    test-completion
    try-completion
    *completion-ignore-case*
+   get-minibuffer
    )
 
   (begin
@@ -344,3 +352,56 @@
                     (loop (cdr rest)))))))))
 
     ))
+
+    ;;----------------------------------------------------------------
+    ;; The buffers a prompt is read in - `minibuf.c`'s
+    ;; `Vminibuffer_list`/`get_minibuffer`
+    ;;----------------------------------------------------------------
+
+    ;; A top-level form after the `define-library` form, like
+    ;; `case-preferred?`, `all-completions` and `test-completion` above it:
+    ;; Guile evaluates what follows the library form in the library's own
+    ;; module, and the `export` clause above names it.
+    (define %minibuffer-list '())
+    ;; ^ GNU Emacs's `Vminibuffer_list` (`minibuf.c`): one buffer per
+    ;; minibuffer nesting *depth*, " *Minibuf-1*", " *Minibuf-2*", ...
+    ;; **The leading space is load-bearing**: `BUFFER_HIDDEN_P`
+    ;; (`buffer.h:1152`) is the test `other-buffer` makes before a
+    ;; buffer may be shown in a window, and selecting the minibuffer
+    ;; window records the prompt's buffer as the most recent one
+    ;; (`Fselect_window`'s `record_buffer`, `window.c:575-583`) - as
+    ;; Emacs does. This tree used to read prompts in an anonymous
+    ;; `Untitled` engine buffer, so that recording put a non-hidden
+    ;; buffer at the front of the list, and `C-x k` replaced a killed
+    ;; buffer's window with the prompt's leftover text.
+
+    (define (get-minibuffer depth)
+      ;; GNU Emacs's `get-minibuffer` (`minibuf.c:1044`): "Return a
+      ;; buffer to be used as the minibuffer at depth DEPTH. depth = 0
+      ;; is the lowest allowed argument, and that is the value used for
+      ;; nonrecursive minibuffer invocations."
+      ;;
+      ;; A buffer is created on first use and then *reused*, which is
+      ;; why the reset is here: `read_minibuf` (`minibuf.c:667`) expects
+      ;; an empty buffer, and `reset_buffer` (`buffer.c`) is what empties
+      ;; it. The prompt's keymap and `default-directory` are set again by
+      ;; `read-minibuffer-1`.
+      ;;--------------------------------------------------------------
+      (let loop ((n (length %minibuffer-list)))
+        (if (<= n depth)
+            (begin
+              (set! %minibuffer-list (append %minibuffer-list (list #f)))
+              (loop (+ n 1)))))
+      (let ((buf (list-ref %minibuffer-list depth)))
+        (if (and buf (buffer-live-p buf))
+            (begin
+              (with-current-buffer buf
+                (set!buffer-read-only buf #f)
+                (erase-buffer)
+                (kill-all-local-variables))
+              buf)
+            (let ((new (get-buffer-create
+                        (string-append " *Minibuf-"
+                                       (number->string depth) "*"))))
+              (set-car! (list-tail %minibuffer-list depth) new)
+              new))))

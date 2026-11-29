@@ -180,7 +180,7 @@
     (only (schemacs buffer)
           bury-buffer default-directory erase-buffer
           get-buffer-create
-          kill-all-local-variables %kill-buffer other-buffer record-buffer!
+          kill-all-local-variables %kill-buffer other-buffer
           *scratch-buffer-name*
           set-buffer
           set!buffer-default-directory set!buffer-file-name set!buffer-read-only
@@ -1342,19 +1342,26 @@ narrower, explicitly specify the SIZE argument of that function."
                  (cond ((null? rest) #f)
                        ((not (eq? (car rest) (selected-window))) (car rest))
                        (else (loop (cdr rest)))))))
+          ;; **Displaying a buffer does not record it.** Emacs's
+          ;; `display-buffer` only puts the buffer in a window;
+          ;; `record_buffer` runs from `select-window`
+          ;; (`window.c:575-583`), and `display-buffer` does not select.
+          ;; Measured on Emacs 31.1: after `(display-buffer "bbb")` the
+          ;; buffer list still had "aaa" first and "bbb" last. The
+          ;; `record-buffer!` calls this used to make at each branch were
+          ;; this tree's compensation for a `select-window` that could
+          ;; not record, and they made `display-buffer` reorder the
+          ;; buffer list where Emacs does not.
           (cond
            (same-window?
             (let ((window (selected-window)))
               (window--display-buffer buffer window 'reuse action-entries)
-              (record-buffer! buffer)
               window))
            (showing
             (window--display-buffer buffer showing 'reuse action-entries)
-            (record-buffer! buffer)
             showing)
            (other
             (window--display-buffer buffer other 'reuse action-entries)
-            (record-buffer! buffer)
             other)
            (else
             (let* ((window (selected-window))
@@ -1364,12 +1371,10 @@ narrower, explicitly specify the SIZE argument of that function."
                   ;; is Emacs's `display-buffer-use-some-window' fallback
                   (begin
                     (window--display-buffer buffer window 'reuse action-entries)
-                    (record-buffer! buffer)
                     window)
                   ;; split below, and the new window shows it
                   (let ((new (split-window window #f #f)))
                     (window--display-buffer buffer new 'window action-entries)
-                    (record-buffer! buffer)
                     new))))))))
 
     (define (window-normalize-buffer-to-switch-to buffer-or-name)
@@ -1428,18 +1433,13 @@ narrower, explicitly specify the SIZE argument of that function."
                            #f))
              (buffer (window-normalize-buffer-to-switch-to buffer-or-name))
              (window (display-buffer buffer action)))
-        ;; Emacs falls back to making the buffer current when
-        ;; `display-buffer' found no window at all.
-        (if window (select-window window) #f)
-        ;; ... and in either case the buffer becomes the current one:
-        ;; Emacs's `pop-to-buffer' ends by selecting the window it found,
-        ;; and `select-window' makes that window's buffer current
-        ;; (`Fselect_window', window.c:3803). `select-window' is the
-        ;; frame's here and cannot reach `set-buffer' - `(schemacs editor
-        ;; buffer)' is built *on* it - so the two commands that switch
-        ;; buffers do it themselves, as `switch-to-buffer' does.
-        (set-buffer buffer)
-        (unless norecord (record-buffer! buffer))
+        ;; Emacs's own tail (`window.el:9458`): select the window it
+        ;; found - `select-window` makes the buffer current, swaps the
+        ;; points and records it unless NORECORD - and fall back to
+        ;; `set-buffer` when `display-buffer` supplied no window at all.
+        (if window
+            (select-window window norecord)
+            (set-buffer buffer))
         buffer))
 
     (define (pop-to-buffer-same-window buffer . args)
@@ -1526,7 +1526,13 @@ Return the buffer switched to."
              (buffer (window-normalize-buffer-to-switch-to buffer-or-name))
              (window (selected-window)))
         (set-window-buffer! window buffer)
-        (unless norecord (record-buffer! buffer))
+        ;; Emacs's tail: `(unless norecord (select-window
+        ;; (selected-window)))' (`window.el:9700`) - selecting the
+        ;; window that is already selected is the C's way to call
+        ;; `record_buffer' from Lisp (`window.c:540`) - and then
+        ;; `(set-buffer buffer)'.
+        (unless norecord
+          (select-window window))
         ;; The C's last line is `(set-buffer buffer)' (window.el:9706):
         ;; switching to a buffer *switches to it*, so the commands that
         ;; follow act on it. Without this the window showed the new buffer
@@ -2766,9 +2772,10 @@ minibuffer window or is dedicated to its buffer."
                 (set!window-children window '())
                 (set!window-parent window #f)
                 (when (eq? window selected)
-                  (let ((first (car (window-list frame))))
-                    (select-window first)
-                    (record-buffer! (window-buffer first))))
+                  ;; The C's `Fdelete_window_internal` ends
+                  ;; `Fselect_window (window, Qnil)` (`window.c:5866`),
+                  ;; which records the replacement's buffer.
+                  (select-window (car (window-list frame))))
                 ;; `FRAME_WINDOW_CHANGE (f) = true;` (`window.c:5828`), at
                 ;; the end of the C's success branch - a *failed* delete
                 ;; is not a window change.
@@ -2838,8 +2845,9 @@ WINDOW defaults to the selected one. Return nil."
       ;; only window, filling the frame.
       ;;--------------------------------------------------------------
       (let ((frame (*current-frame*)))
+        ;; `Fdelete_other_windows_internal` ends `Fselect_window (window,
+        ;; Qnil)` (`window.c:3712`), which records the buffer too.
         (select-window window)
-        (record-buffer! (window-buffer window))
         ;; **`FRAME_WINDOW_CHANGE`** - the C's `Fdelete_other_windows_internal`
         ;; sets it itself, at the end (`window.c:3715`), where this
         ;; function assigns the rectangle directly instead of running the
@@ -3009,18 +3017,13 @@ windows on from the selected one; a negative COUNT goes the other way."
              (n (length windows))
              (at (window-position (selected-window) windows))
              (window (list-ref windows (modulo (+ at count) n))))
+        ;; `select-window` makes the buffer current, swaps the points and
+        ;; records the buffer (`window.c:534`, `:575-583`) - Emacs's
+        ;; `other-window` is this one call. The hand-written `set-buffer`
+        ;; and `record-buffer!` this replaces were here because this
+        ;; tree's `select-window` could not do them; that was the hole
+        ;; the mouse click fell through.
         (select-window window)
-        ;; ... and the buffer it shows becomes current, which in Emacs is
-        ;; `select-window''s own doing (`Fselect_window', window.c:3803).
-        ;; **A window with no buffer has nothing to make current** - the
-        ;; minibuffer window before a prompt is read - and the C guards
-        ;; both calls the same way (`Fset_buffer (w->contents)` with a nil
-        ;; `contents`, and `record_buffer` inside `if (NILP (norecord))`
-        ;; after it has checked the buffer).
-        (let ((buffer (window-buffer window)))
-          (when buffer
-            (set-buffer buffer)
-            (record-buffer! buffer)))
         window))
 
 
@@ -3142,14 +3145,25 @@ by this function.  This happens in an interactive call."
       ;; window that was selected however BODY leaves - which is the
       ;; `unwind-protect' in the C, a `dynamic-wind' here.
       ;;--------------------------------------------------------------
+      ;;
+      ;; **`'norecord` and the buffer restore are Emacs's**
+      ;; (`subr.el:5262`): the selection and the restore both pass
+      ;; NORECORD, and `save-current-buffer` puts back the buffer the
+      ;; body may have changed. Without them a temporary selection - and
+      ;; there are hundreds - would reorder the buffer list against
+      ;; Emacs's own rule, which is what `select-window` now records.
+      ;;--------------------------------------------------------------
       (syntax-rules ()
         ((with-selected-window window body ...)
-         (let ((saved-window (selected-window)))
-           (select-window window)
+         (let ((saved-window (selected-window))
+               (saved-buffer (current-buffer)))
            (dynamic-wind
-             (lambda () #f)
+             (lambda () (select-window window 'norecord))
              (lambda () body ...)
-             (lambda () (select-window saved-window)))))))
+             (lambda ()
+               (when (window-live-p saved-window)
+                 (select-window saved-window 'norecord))
+               (set-buffer saved-buffer)))))))
 
     (define-syntax save-selected-window
       ;; GNU Emacs's `save-selected-window' (window.el): "Execute BODY,
@@ -3168,7 +3182,11 @@ by this function.  This happens in an interactive call."
            (dynamic-wind
              (lambda () #f)
              (lambda () body ...)
-             (lambda () (select-window saved-window)))))))
+             (lambda ()
+               (when (window-live-p saved-window)
+                 ;; NORECORD is Emacs's (`window.el:57`): "does not alter
+                 ;; the buffer list ordering".
+                 (select-window saved-window 'norecord))))))))
 
     (define-syntax save-window-excursion
       ;; GNU Emacs's `save-window-excursion' (`subr.el:5304'):

@@ -87,6 +87,8 @@
           ;; a click's window - `current_active_maps` switches to the
           ;; buffer of the window clicked on before it reads anything
           window-type? window-buffer
+          ;; `command_loop_1`'s buffer re-assertion, below
+          selected-window
           set!frame-keymap-state set!frame-message
           set!frame-quit-cont
           *echo-area-buffer*)
@@ -107,6 +109,9 @@
     (only (schemacs buffer)
           buffer-local-keymap buffer-overwrite-mode
           current-buffer mark-active transient-mark-mode
+          ;; the command loop's re-assertion of the selected window's
+          ;; buffer (`set_buffer_internal`)
+          set-buffer
           ;; `deactivate-mark' is a buffer-local *variable*
           ;; (`keyboard.c:14030'), not a slot of the buffer record: the
           ;; command loop clears it before every command and applies it
@@ -2442,6 +2447,34 @@
       ;;--------------------------------------------------------------
       (not %dispatching))
 
+    (define (%make-selected-window-buffer-current!)
+      ;; GNU Emacs's `command_loop_1` opens every iteration with "Make
+      ;; sure the current window's buffer is selected"
+      ;; (`keyboard.c:1366'), and does it again as soon as the key
+      ;; sequence has been read (`:1430', "A filter may have run while we
+      ;; were reading the input"):
+      ;;
+      ;;   set_buffer_internal (XBUFFER (XWINDOW (selected_window)->contents));
+      ;;
+      ;; **The window is the authority.** A command can end with some
+      ;; other buffer current without selecting anything - a plain
+      ;; `set-buffer`, or `with-selected-window`'s `save-current-buffer`
+      ;; putting back the buffer it found (`subr.el:5271-5282`, whose
+      ;; restore runs *after* the window has been selected again) - and
+      ;; Emacs still reads the next key's command in the buffer the
+      ;; screen shows. This tree had no such step, so `tab-line-select-tab`
+      ;; (whose body is `with-selected-window (posn-window) (switch-to-buffer ...)')
+      ;; moved the window to the clicked tab and left `(current-buffer)'
+      ;; on the old one for every later command.
+      ;;
+      ;; The minibuffer is not a special case: while a prompt is read its
+      ;; window is the selected one (`read_minibuf`, `minibuf.c:840'), so
+      ;; this re-asserts the prompt's buffer.
+      ;;--------------------------------------------------------------
+      (let ((window (selected-window)))
+        (when (and window (window-buffer window))
+          (set-buffer (window-buffer window)))))
+
     (define (command-loop-key! frame ev)
       ;; Everything the command loop does with one event *except* read
       ;; it: stop the idle clock, run any timer that came due, dispatch
@@ -2455,6 +2488,12 @@
       ;; `last-command` and the region bookkeeping - so nothing is lost
       ;; by the loop not being on the stack.
       ;;--------------------------------------------------------------
+      ;; `command_loop_1`'s re-assertion once the key sequence has been
+      ;; read (`keyboard.c:1430'): this is where a front end that owns
+      ;; its loop gets the rule, because it has no `COMMAND-LOOP` on the
+      ;; stack. It runs before the timers too, as the C's statement does
+      ;; before the command.
+      (%make-selected-window-buffer-current!)
       (timer-idle-stop!)
       (command-loop-timers!)
       (set! %dispatching #t)
@@ -2503,6 +2542,13 @@
              ;; prompt's state to another frame.
              (when (and (pair? args) (car args))
                (set! frame (or (*current-frame*) frame)))
+             ;; **`command_loop_1`'s first statement of every iteration**
+             ;; (`keyboard.c:1366'): "Make sure the current window's
+             ;; buffer is selected." Where the other call site is - see
+             ;; `%make-selected-window-buffer-current!` - this is the
+             ;; top of the iteration; a front end with its own loop gets
+             ;; it from `COMMAND-LOOP-KEY!` instead.
+             (%make-selected-window-buffer-current!)
              ;; The half of the loop that belongs to *waiting*: give the
              ;; development REPL a turn, arm the cursor blink, and mark
              ;; the editor idle. A front end that owns its loop calls the

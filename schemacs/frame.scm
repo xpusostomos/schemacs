@@ -81,6 +81,10 @@
           ;; buffer. It has no Lisp name, and it was the engine's
           ;; until 2026-10-13.
           fetch-char set-point buffer-beg buffer-pt
+          ;; `Fselect_window`'s tail records the window's buffer as the
+          ;; most recently used one (`window.c:575-583`), and its first
+          ;; line makes it current. Both calls are buffer.c's.
+          record-buffer! set-buffer
           ;; `window_outdated` (`window.c:231`) asks the buffer's two
           ;; modification ticks.
           buffer-modified-tick buffer-overlay-modified-tick
@@ -3767,7 +3771,7 @@ This is currently supported only on xterm."
       ;;--------------------------------------------------------------
       (append (*frame-list*) '()))
 
-    (define (select-frame frame)
+    (define (select-frame frame . args)
       ;; GNU Emacs's `select-frame' (`frame.c:2097'): "Select FRAME.
       ;; Subsequent editing commands apply to its selected window."
       ;;
@@ -3800,7 +3804,8 @@ This is currently supported only on xterm."
         (error "Wrong type argument: frame-live-p"))
       ;; `let*' and not `let': `changing?' reads `old', and a `let'
       ;; binding's init is evaluated in the enclosing scope.
-      (let* ((old (*current-frame*))
+      (let* ((norecord (and (pair? args) (car args)))
+             (old (*current-frame*))
              ;; Emacs's `select_window' does nothing at all when the
              ;; window is already selected (`window.c:545'): it returns
              ;; through `record_and_return' without touching point.
@@ -3834,7 +3839,18 @@ This is currently supported only on xterm."
         ;; because nothing had told the buffer that the window had
         ;; changed. `(current-editor)' reads the *new* frame now, so it
         ;; answers that frame's buffer.
-        (*current-buffer* (current-editor)))
+        (*current-buffer* (current-editor))
+        ;; **`do_switch_frame' ends with `Fselect_window
+        ;; (f->selected_window, norecord)'**, so the frame's selected
+        ;; window's buffer is recorded as most recent unless NORECORD
+        ;; says otherwise (`window.c:575-583`). The point swap above is
+        ;; the same call's other half; the recording is written here
+        ;; because `select-window' reads `(selected-window)' from the
+        ;; frame being changed, which is this function's own business.
+        (unless norecord
+          (let* ((window (frame-selected-window frame))
+                 (buffer (and window (window-buffer window))))
+            (when buffer (record-buffer! buffer)))))
       frame)
 
     (define-syntax with-selected-frame
@@ -3843,19 +3859,33 @@ This is currently supported only on xterm."
       ;; returned is the value of the last form in BODY.  See also
       ;; `with-temp-buffer' and `with-selected-window'."
       ;;
-      ;; Emacs selects with NORECORD and restores in `unwind-protect';
-      ;; `dynamic-wind' here is the same two calls around the body. It
-      ;; is the first caller that made this worth having: `omarchy.el'
-      ;; selects a graphical frame before asking `set-face-attribute'
-      ;; to load a font, since that call acts on the selected frame.
+      ;; **Emacs selects with NORECORD and restores the buffer too**
+      ;; (`subr.el:5284`): `(select-frame FRAME 'norecord)`, the body,
+      ;; then `(select-frame OLD 'norecord)` and `(set-buffer
+      ;; OLD-BUFFER)` - "changes the order of neither the recently
+      ;; selected windows nor the buffers in the buffer list". Without
+      ;; the NORECORD arguments every font load in `omarchy.el' - the
+      ;; first caller that made this worth having - reordered the buffer
+      ;; list. It selects a graphical frame before asking
+      ;; `set-face-attribute' to load a font, since that call acts on
+      ;; the selected frame.
       ;;--------------------------------------------------------------
       (syntax-rules ()
         ((_ frame body ...)
-         (let ((old-frame (selected-frame)))
+         (let ((old-frame (selected-frame))
+               (old-buffer (current-buffer)))
            (dynamic-wind
-             (lambda () (select-frame frame))
+             (lambda () (select-frame frame 'norecord))
              (lambda () body ...)
-             (lambda () (select-frame old-frame)))))))
+             (lambda ()
+               ;; `subr.el:5284`'s two independent tests: the frame is
+               ;; restored when it is live, and the buffer when *it* is
+               ;; live - a frame that died during BODY does not stop the
+               ;; buffer being put back, and a dead buffer is not set.
+               (when (frame-live-p old-frame)
+                 (select-frame old-frame 'norecord))
+               (when (buffer-live-p old-buffer)
+                 (set-buffer old-buffer))))))))
 
     (define (%frame-step frame back?)
       ;; The frame after - or before - FRAME in the cyclic order, or #f
@@ -4643,15 +4673,28 @@ first (leftmost) menu-bar item; you can select other items by typing
       (or (*selected-window-override*)
           (frame-selected-window (*current-frame*))))
 
-    (define (select-window window)
+    (define (select-window window . args)
       ;; Make WINDOW the selected window, the way GNU Emacs's
       ;; `select-window' does: the buffer's point is left in the window
       ;; being left, and WINDOW's point becomes the buffer's. Selecting
-      ;; the window that is already selected changes nothing.
+      ;; the window that is already selected changes nothing but the
+      ;; recording below.
+      ;;
+      ;; **NORECORD** is Emacs's second argument (`window.c:512`): "do
+      ;; not change the order of recently selected windows nor the
+      ;; buffer list". `Fselect_window` records the window's buffer as
+      ;; most recent unless it is non-nil (`window.c:575-583`); every
+      ;; temporary selection (`with-selected-window`,
+      ;; `save-selected-window`, `with-selected-frame`) passes it, and
+      ;; the commands that select for real do not. This tree used to
+      ;; have no NORECORD and compensated with `record-buffer!` in five
+      ;; commands, which left the mouse click - which calls this
+      ;; function directly - not recording at all.
       ;;--------------------------------------------------------------
       (when (window-internal? window)
         (error "Attempt to select an internal window"))
-      (let ((frame (*current-frame*))
+      (let ((norecord (and (pair? args) (car args)))
+            (frame (*current-frame*))
             (old (selected-window)))
         (when (and old (not (eq? old window)))
           ;; the window being left keeps the point it had. **Only a
@@ -4692,6 +4735,15 @@ first (leftmost) menu-bar item; you can select other items by typing
         ;; `BUFFERP (w->contents)' before it does anything with it
         (let ((buffer (current-editor)))
           (when buffer (*current-buffer* buffer)))
+        ;; **... and it records that buffer as the most recent one**,
+        ;; `Fselect_window`'s tail (`window.c:575-583`): "record_buffer
+        ;; can call maybe_quit, so make sure it is run only after we have
+        ;; re-established the invariant between selected_window and
+        ;; selected_frame". The buffer recorded is `w->contents`, the
+        ;; window's own, not the echo-area stand-in above.
+        (unless norecord
+          (let ((buffer (window-buffer window)))
+            (when buffer (record-buffer! buffer))))
         ;; **The menu bar is the current buffer's, so selecting a window
         ;; has to say so.** The C's `select_window` reaches the same place
         ;; by a stronger route - `redisplay_other_windows ()` (`window.c`)

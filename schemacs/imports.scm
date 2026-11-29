@@ -3800,6 +3800,7 @@
     get-local-map
     get-logical-cursor-bitmap
     get-logical-fringe-bitmap
+    get-minibuffer
     get-pos-property
     get-process
     get-scratch-buffer-create

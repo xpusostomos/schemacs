@@ -10,18 +10,20 @@
        *current-frame* *current-buffer* *default-frame-alist*
        new-frame frame-selected-window
        frame-change-stamp frame-window-change
-       set-window-buffer! select-window selected-frame
-       window-parent window-combination-axis window-combined-p
+       set-window-buffer! select-window select-frame
+       selected-frame selected-window
+       window-buffer window-parent window-combination-axis window-combined-p
        window-width window-left window-height window-list
        resize-frame-windows!)
  (only (schemacs window)
-       split-window delete-window delete-other-windows
+       split-window split-window-below delete-window delete-other-windows
        get-buffer-window-list
        adjust-window-trailing-edge
        current-window-configuration set-window-configuration
        *window-configuration-change-hook*
        run-window-change-functions)
- (only (schemacs buffer) get-buffer-create))
+ (only (schemacs buffer) get-buffer-create buffer-list buffer-name
+       record-buffer!))
 
 ;; Regression tests for `run_window_change_functions` (`window.c:4111`) -
 ;; the mechanism that decides when `window-configuration-change-hook`
@@ -300,3 +302,55 @@
       start (heights))))
 
 (test-end "schemacs_window_resize_ratio")
+
+;;----------------------------------------------------------------------
+;; `select-window` records the window's buffer, and NORECORD does not
+;;
+;; `Fselect_window`'s tail (`window.c:575-583`): selecting a window
+;; makes its buffer the most recently used one unless NORECORD is
+;; non-nil. Five commands here used to call `record_buffer` by hand to
+;; stand in for it - and the mouse click, which calls `select-window`
+;; directly, had none at all. Measured on Emacs 31.1 with
+;; `(buffer-list)`.
+;;----------------------------------------------------------------------
+(test-begin "schemacs_window_select_record")
+(let* ((frame (fresh-frame))
+       (a (get-buffer-create "select-record-a"))
+       (b (get-buffer-create "select-record-b")))
+  (parameterize ((*current-frame* frame) (*current-buffer* #f))
+    (set-window-buffer! (frame-selected-window frame) a)
+    (split-window-below 8 (frame-selected-window frame))
+    (let* ((windows (window-list frame))
+           (wa (car windows))
+           (wb (cadr windows)))
+      (set-window-buffer! wb b)
+      (record-buffer! a)
+      (test-equal "the setup has A the most recent buffer"
+        "select-record-a" (buffer-name (car (buffer-list))))
+      (select-window wb 'norecord)
+      (test-equal "NORECORD still selects B's window"
+        b (window-buffer (selected-window)))
+      (test-equal "NORECORD leaves the buffer order alone"
+        "select-record-a" (buffer-name (car (buffer-list))))
+      (select-window wb)
+      (test-equal "selecting B records it as the most recent"
+        "select-record-b" (buffer-name (car (buffer-list))))
+      (record-buffer! a)
+      (select-window wa)
+      (test-equal "and selecting A records A"
+        "select-record-a" (buffer-name (car (buffer-list)))))))
+
+;; `do_switch_frame` ends with `Fselect_window (f->selected_window,
+;; norecord)`, so a frame switch records the frame's buffer unless
+;; NORECORD is given.
+(let* ((fa (new-frame (get-buffer-create "frame-record-a") 24 80))
+       (fb (new-frame (get-buffer-create "frame-record-b") 24 80)))
+  (parameterize ((*current-frame* fa) (*current-buffer* #f))
+    (record-buffer! (window-buffer (frame-selected-window fa)))
+    (select-frame fb 'norecord)
+    (test-equal "select-frame NORECORD leaves the buffer order alone"
+      "frame-record-a" (buffer-name (car (buffer-list))))
+    (select-frame fb)
+    (test-equal "select-frame records the frame's buffer"
+      "frame-record-b" (buffer-name (car (buffer-list))))))
+(test-end "schemacs_window_select_record")

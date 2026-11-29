@@ -20289,3 +20289,132 @@ before copying that approach.
   `pgtk-grow-by-toolbar!`), not to the window tree.
 - `completion-list-mode-map`'s `:suppress` (typing a letter in the list
   inserts it), the standing `special-mode-map` gap.
+
+# The menu bar and the tool bar now share one widget cache (2026-11-29)
+
+`(schemacs ui gtk widget-cache)` is new: the bar-level cache both bars
+run on. A bar is a list of named groups; a group is classified four ways
+(fingerprint identical / only patchable flags moved / contents changed /
+new or renamed), children are matched **by identity** rather than
+position, and a *pool* keeps the children of a configuration that has
+left the screen, so it is rebuilt from the widgets it already had when it
+comes back. The menu bar (`menubar-cache.scm`, now a thin layer over the
+core) and the tool bar (`toolbar-cache.scm`, new) supply what a group is
+and how a child is made. `pgtk.scm` imports both; the display carries a
+`toolbar-cache` slot where `toolbar-items`/`toolbar-widgets` used to be.
+
+## Measured live (Gtk under broadway)
+
+- **`switch-to-buffer` + redisplay: ~197 ms/call** where the earlier
+  session measured ~2053 ms (1842 ms of it the menu bar alone). A switch
+  itself is 0.011 ms and an unchanged redisplay 2.4 ms - the rest is the
+  Buffers menu reorder and the toolbar's widget work, through broadway's
+  round trips.
+- **Main tool bar ↔ isearch tool bar: ~152 ms/swap**, with the opposite
+  configuration's buttons reused from the pool (all 13 main-bar widgets
+  came back as the same GObjects; verified by `eq?` on the proxies).
+- **Ten swaps with a forced `(gc)` between each: 0 Gtk criticals.**
+
+## The two GTK facts behind the last bugs (read DEPARTURES.md's section)
+
+- **A style provider on one widget's style context styles that widget's
+  own CSS node only.** Descendant rules written for the tool bar never
+  reached its buttons or labels (white text on a dark theme over the
+  light `mode-line` grey). The provider is now registered **for the
+  display's screen**, once, with the rules class-scoped to
+  `*.schemacs-menubar`, `*.schemacs-menu`, `*.schemacs-toolbar`.
+- **A guile-gi proxy is not a strong GObject reference.** A pooled tool
+  bar button was destroyed under its live proxy after leaving the
+  toolbar; insertion then hit `GTK_IS_TOOL_ITEM` assertion failures and
+  the editor died (only when a GC ran mid-swap). Every tool-bar widget
+  is pinned with `g_object_ref` in `pgtk-hold-toolbar-widget!`, as Emacs
+  pins its tooltip label (`gtkutil.c:861`).
+
+## Files, and why the bar-specific halves are separate
+
+`widget-cache.scm` holds everything shared and imports only
+`(scheme base)`. `menubar-cache.scm` keeps `menu_items` slices, flag
+slots, item identity from `widget_value`s, radio/nested-menu rules and
+the call-data box arithmetic. `toolbar-cache.scm` keeps `tool_bar_items`
+slot reading, the four-image choice and the label/style rules. The two
+bar files do not call each other - they call the same core - so keeping
+them apart keeps a reader of one out of the other, and keeps the core
+free of menu and keyboard imports.
+
+## Tests and status
+
+- `test/ui/gtk/toolbar-cache-test.scm` (26, new): enabled-only patching,
+  a label change rebuilding one button, insertion/reorder reuse, the
+  pool across a bar swap, style and image-choice rules.
+- `test/ui/gtk/menubar-cache-test.scm` (26): unchanged, the gate for the
+  menubar refactor.
+- `test/ui/gtk/pgtk-test.scm`: 221 (the 7 assertions of the old tool-bar
+  vector rule moved into `toolbar-cache-test.scm`; `pgtk-toolbar-enable-
+  slots-only?` is gone).
+- `schemacs/imports.scm` was regenerated (`get-minibuffer` from the
+  earlier Part 1 work had been missed) and compiled - **compile it after
+  `tools/gen-imports.scm`**, as always.
+- **All suites pass (exit 0) and `tools/pty-check.py` is 118/118**, run
+  alone on the compiled tree.
+- **The drop-downs' ink is the bar's ink, and the rule that painted it
+  invisible is gone.** The bar's own label now carries the
+  `schemacs-bar-label` style class (`make-top` puts it on the item's GTK
+  label child via `bin:get-child`), and the bar's label rules are scoped
+  to that class; the menus' labels use `menu.schemacs-menu label`. Both
+  use the same FG/BG pair. **Why the old rule was fatal**:
+  `menubar.schemacs-menubar menuitem:selected label { color: BG }` is a
+  descendant rule, and GTK matches CSS ancestors through the *widget*
+  tree - a menubar item's submenu is its child widget, so with the menu
+  open (the item `:selected`) that rule matched **every** popup label,
+  at higher specificity than the menu's own label rule, and painted them
+  `#e6e4d9` on `#e6e4d9`. Panel, items and separators painted; the text
+  vanished. GTK 3.24 rejects the child combinator here (`menuitem >
+  label` is "Expected a valid selector"), hence the class.
+  `menu.schemacs-menu` also clears `background-image` (hardening for a
+  theme whose menu has a gradient; no pixel change under Breeze-Dark).
+- **The colour oracles could not see it, because the poison was on the
+  ancestor, not the label.** `gtk_style_context_get_color` (the ink
+  oracle: GTK paints a GtkLabel with exactly that) and
+  `gtk_render_background` (the paint oracle: a 12x12 ARGB32 cairo
+  surface, `gtk_render_background (cr, 0, 0, 12, 12)`, then the centre
+  pixel) both read the **normal** state in a programmatically opened
+  menu. The rule only fires when the bar item is `:selected`, which a
+  real click or F10 creates. Any test of a menu's look must select the
+  bar item first.
+- **The reproduction that settles it is a minimal PyGObject app**:
+  `Gtk.Window > Gtk.Box > Gtk.MenuBar` (class `schemacs-menubar`) with a
+  "File" item whose `Gtk.Menu` (class `schemacs-menu`) holds four items,
+  our CSS loaded for the screen, then `menu-bar.select_first(True)`.
+  With the old stylesheet its popup paints blank; adding rules one at a
+  time names the culprit; with the final CSS plus the class on the
+  item's label both the selected bar label (inverted, readable) and all
+  four items show. Driving our editor's menus from the back door cannot
+  reproduce a click: Wayland refuses to map a popup whose parent is not
+  top-most ("Tried to map a popup with a non-top most parent").
+
+## `se` on PATH runs the installed snapshot, not this checkout (2026-11-29)
+
+**The prefix was stale (and interpreted), though it was not the cause of the
+invisible menus.** `se` on PATH is
+`~/.local/bin/se`, an installed *copy*, and it loads its libraries from
+`~/.local/share/guile/site/3.0/schemacs` and its `.go` (if any) from
+`~/.local/lib/guile/3.0/site-ccache`. That snapshot was from 07:36 that
+morning - pre-dating the screen-level provider and the class-scoped
+label fix - and it ran interpreted. It was refreshed, but it was **not**
+the invisible-menu cause: the terminal history shows schemacs started as
+`bin/se -w FILE` from the checkout, and the real cause was the CSS rule
+above. The lesson is still the measuring one: **verify a user-visible
+fix through the launcher the user actually runs.**
+
+The install command that keeps the prefix current *and compiled* is
+
+    make -j8 all && make install PREFIX=$HOME/.local
+
+(`install-local` ships no `.go`, and `bin/se` passes `--no-auto-compile`,
+so an `install-local` prefix runs the editor **interpreted** - the
+launcher only uses `prefix/lib/guile/<ver>/site-ccache` when it exists).
+After this pass the prefix holds 219 compiled `.go`, starts in under a
+second, and its File menu draws 1100 dark ink pixels on the
+`(230 228 217)` background (darkest `(16 15 15)`) - measured by
+`gtk_widget_draw`ing the open popup into a cairo surface, which is the
+paint-level check the colour-only probe could not make.
