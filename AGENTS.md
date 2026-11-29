@@ -20171,3 +20171,32 @@ exit 0, run alone - the new `minibuffer-grows` check among them. One
 passes 3/3 alone and in the `-j 4` run, the battery's documented
 load-flake class. A running editor keeps its code - restart before
 looking at any of it.
+
+## Correction: the minibuffer's cut line was the frame's bottom band
+
+Chris, after the root-engine fix: *"the bottom half of the bottom line of
+the minibuffer is cut off ... every size and every test"*. The **size
+calculation was already right** - measured against Emacs 31.1 itself in
+an Xvfb frame: a 200-character prompt on a 24-row frame gives the mini
+pixel top 420, height 60 (3 rows), root 420, frame 480, flush; ours
+grows by the same wrapped rows and sits flush. What was missing was
+paint: `fill-frame-remainder!` filled the sub-cell band at the frame's
+bottom with the frame background at the **start** of every redisplay,
+and the mini window's box reaches the allocation's bottom - so when the
+row diff skipped the unchanged mini row, the `allocation mod line-height`
+bottom pixels of its last line stayed erased. With the old call,
+measured over four skipped-row renders, the band's dark pixels were
+250/0/0/0; with the fix, 250/250/250/250.
+
+`fill-frame-remainder!` now takes the windows' furthest pixel edges
+(`covered-bottom`, `covered-right`) from `render!` and fills only beyond
+them. The gate is **`tools/frame-band-check.scm`** (offscreen Gtk, four
+renders; exits 1 on the old call, 0 on the fix). An in-process
+`pgtk-test` check could not tell the two states apart - this process's
+other frames keep the redisplay flags churning and rebuild every row,
+measured - which is why the check is a tool with a header saying so.
+
+The earlier root-engine fix (`window--resize-root-window-vertically`
+for a split root) and the prompt-resize gate are both real and kept;
+neither was this symptom. Do not trust a redisplay-ordering bug to an
+in-suite pixel test without first putting the bug back.

@@ -23124,3 +23124,78 @@ repaints the screen with "Quit", and `screen_of` reads the transcript's
 newest full repaint, which would then hold none of the prompt's rows.
 The first version of the check sent C-g and `C-x C-c` and failed on its
 own success for exactly that reason.
+
+# The minibuffer's last line was painted over, not mis-sized (2026-11-29)
+
+Chris: *"the bottom half of the bottom line of the minibuffer is cut off
+... every size and every test ... Have you compared the size calculation
+with emacs?"* The size calculation is right, and it was measured against
+Emacs before this was written; the loss was a **paint** at the frame's
+bottom edge.
+
+## The sizes, measured on both editors
+
+Real Emacs 31.1 (Xvfb, X11, `-F '((width . 80) (height . 24))'`) with an
+active `(read-from-minibuffer (make-string 200 ?Q))`:
+
+    frame-pixel 752x480, frame 80x24
+    minibuffer: pixel top 420, pixel height 60 (3 rows), width 752
+    root window: pixel height 420
+    mini bottom 480 = the frame's pixel height
+
+Ours, the same model (600 characters on a 140-column frame): frame 34
+rows; root top 20, height 569; mini top 589, height 100 (5 rows); bottom
+689 = the allocation. So the mini grows by the rows its wrapped text
+needs, takes them from the root, and sits flush - Emacs's arithmetic.
+
+## What was actually cutting it
+
+`fill-frame-remainder!` fills the part of the allocation outside the
+frame's whole-cell grid with the frame's background, and `render!` calls
+it at the **start of every redisplay**, before the row diff decides what
+to redraw. The minibuffer window's box reaches the allocation's bottom
+(the pixel window model), so the `allocation mod FRAME_LINE_HEIGHT`
+pixels below the grid are the bottom of its **last row**. When the row
+diff then found that row unchanged and skipped it, the fill stayed - the
+bottom half of the last line's letters erased. It is invisible on a
+frame whose allocation is a whole number of rows and on any redisplay
+where something else forces the row to be rebuilt.
+
+Measured on the offscreen Gtk display with the prompt row skipped, four
+renders in a row, darkest pixel in the band (y 482-488, ink expected):
+
+| | render 1 | 2 | 3 | 4 |
+|---|---|---|---|---|
+| before (unconditional fill) | 250 dark px | **0** | **0** | **0** |
+| after | 250 | 250 | 250 | 250 |
+
+## The fix
+
+`fill-frame-remainder!` takes `covered-bottom` and `covered-right` - the
+furthest pixel edges the frame's windows reach - and fills only beyond
+them. `render!` computes them from `(window-list frame #t)`; with the
+minibuffer reaching the allocation's bottom the bottom band is never
+filled, and the row (drawn on its first render, or still holding its
+pixels when skipped) keeps its ink. The band beyond every window is
+still painted, which is what the fill was for.
+
+## Correction to the two earlier diagnoses
+
+- The **prompt-size gate** (`render!` resized only the echo area) and
+  the **root-engine** fix (a split root's children kept their old
+  heights when the mini grew) were both real departures and are kept;
+  neither was this symptom. The root-engine verification reproduced a
+  genuine overlap on a *split* frame, but a single-window frame showed
+  the same cut before it - the band.
+- The **grow-mini pixel arithmetic** (delayed by a remainder) was also
+  real (the echo row floated above a band); it is not this.
+
+## Gate
+
+`tools/frame-band-check.scm` renders the offscreen display four times
+with the row skipped and requires the band's ink; **it exits 1 with the
+old call and 0 with the fix** (`darkest 255` against `darkest 1`). A
+test inside `pgtk-test.scm` could not make the distinction - measured,
+it passed with the bug put back, because that process's other frames
+keep the redisplay flags churning and every row is rebuilt - so the
+check is a tool of its own, and the note in its header says why.

@@ -3191,12 +3191,23 @@
               (cairo-restore cr))
             (thunk))))
 
-    (define-method (fill-frame-remainder! (d <pgtk-display>) frame)
+    (define-method (fill-frame-remainder! (d <pgtk-display>) frame . args)
       ;; The part of the allocation outside the frame's whole cells,
       ;; painted the frame's background. See the generic's note: Emacs
       ;; has no such band, and this renderer's cell grid can leave one.
+      ;;
+      ;; **Only the part no window reaches is filled.** COVERED-BOTTOM
+      ;; and COVERED-RIGHT are the furthest pixel edges the frame's
+      ;; windows reach; the minibuffer window's bottom is the
+      ;; allocation's, so the bottom band is its last row's and filling
+      ;; it would erase the bottom half of its line every time the row
+      ;; diff then skips that row.
       ;;--------------------------------------------------------------
-      (let ((cr (pgtk-cr d)))
+      (let* ((covered-bottom (if (pair? args) (car args) 0))
+             (covered-right (if (and (pair? args) (pair? (cdr args)))
+                                (cadr args)
+                                0))
+             (cr (pgtk-cr d)))
         (when cr
           (let* ((alloc (pgtk-allocated-pixels d))
                  (aw (car alloc))
@@ -3204,14 +3215,16 @@
                  (cell (pgtk-cell-size))
                  (width (* (frame-width frame) (car cell)))
                  (height (* (frame-height frame) (cdr cell)))
+                 (right (max width covered-right))
+                 (bottom (max height covered-bottom))
                  (colour (or (frame-background-colour frame)
                              (list 1.0 1.0 1.0))))
             (apply cairo-set-source-rgb cr colour)
-            (when (> aw width)
-              (cairo-rectangle cr width 0 (- aw width) ah)
+            (when (> aw right)
+              (cairo-rectangle cr right 0 (- aw right) ah)
               (cairo-fill cr))
-            (when (> ah height)
-              (cairo-rectangle cr 0 height (min width aw) (- ah height))
+            (when (> ah bottom)
+              (cairo-rectangle cr 0 bottom (min width aw) (- ah bottom))
               (cairo-fill cr))))))
 
     (define-method (draw-fringe! (d <pgtk-display>) window row params)

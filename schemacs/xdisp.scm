@@ -6890,9 +6890,25 @@ buffer size, the line number and the column number."
         ;; that no window row covers, where the previous font's pixels
         ;; survive. Emacs's frame is its allocation and its glyph matrix
         ;; covers it; this call is the host compensation.
+        ;; **Only the part of the band no window reaches is filled.**
+        ;; The minibuffer window's box is the frame's last row and
+        ;; reaches the allocation's bottom (the pixel window model makes
+        ;; it so), so that band is row content: filling it here - before
+        ;; the row diff, which may then skip the row - erased the bottom
+        ;; half of the minibuffer's last line. `fill-row-pixel-
+        ;; remainder!' and the run writer paint a row's own sub-cell
+        ;; remainder; this fills only what is outside every window.
         (let ((display (current-display)))
           (when display
-            (fill-frame-remainder! display frame)))
+            (let loop ((ws windows) (bottom 0) (right 0))
+              (if (null? ws)
+                  (fill-frame-remainder! display frame bottom right)
+                  (let ((w (car ws)))
+                    (loop (cdr ws)
+                          (max bottom (+ (window-pixel-top w)
+                                         (window-pixel-height w)))
+                          (max right (+ (window-pixel-left w)
+                                        (window-pixel-width w)))))))))
         ;; **`prepare_menu_bars`'s `pre-redisplay-function` call**
         ;; (`xdisp.c:14267`), which `redisplay--pre-redisplay-functions`
         ;; (`simple.el:7391`) makes the hook walk: each window's

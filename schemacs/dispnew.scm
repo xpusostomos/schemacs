@@ -479,9 +479,22 @@
     ;; rows are laid out on a cell grid, and a window whose allocation is
     ;; not a multiple of `FRAME_LINE_HEIGHT' (or a frame size that has not
     ;; caught up with a font change) leaves a band no row paints: the
-    ;; previous font's rows survive there. Default: nothing to do.
-    ;; `(fill-frame-remainder! display frame)`.
-    (define-method (fill-frame-remainder! (d <display>) frame) #f)
+    ;; previous font's rows survive there.
+    ;;
+    ;; **The band can be covered by a window row.** The minibuffer
+    ;; window's box reaches the allocation's bottom by design (the pixel
+    ;; window model), so the last `allocation - FRAME_LINE_HEIGHT *
+    ;; lines' pixels of the frame are the bottom of its last row. The
+    ;; renderer fills this band at the start of every redisplay, before
+    ;; the row diff decides what to redraw - so filling it when the row
+    ;; is *not* redrawn erases the bottom half of the minibuffer's last
+    ;; line, which is exactly what a user sees ("the bottom half of the
+    ;; letters is missing"). The caller passes COVERED-BOTTOM and
+    ;; COVERED-RIGHT, the furthest pixel edges the frame's windows reach;
+    ;; only the part of the band outside them is filled. Default:
+    ;; nothing to do.
+    ;; `(fill-frame-remainder! display frame covered-bottom covered-right)`.
+    (define-method (fill-frame-remainder! (d <display>) frame . args) #f)
 
     (define-record-type <fringe-draw-params>
       (make-fringe-draw-params x y wd h bits bitmap-width row-offset
