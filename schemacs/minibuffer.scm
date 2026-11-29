@@ -74,7 +74,10 @@
     ;; which the completion map is built with - this library's `km:' names
     ;; are the keymap library's, not this one's.)
     (only (schemacs textprop)
-          get-text-property put-text-property remove-text-properties)
+          get-text-property put-text-property remove-text-properties
+          ;; `completion-list-candidate-at-point` walks the
+          ;; `completion--string` run, as `simple.el:10557` does.
+          next-single-property-change previous-single-property-change)
     (only (schemacs buffer)
           *case-fold-search*
           *current-buffer* *inhibit-read-only*
@@ -91,7 +94,10 @@
           set-buffer
           ;; `read-buffer''s completion is over the buffer registry, which
           ;; is an alist of `(NAME . BUFFER)' - see `internal-complete-buffer'
-          *buffer-list* buffer-name bufferp other-buffer set-point allocate-buffer buffer-beg buffer-z buffer-pt set!buffer-read-only)
+          *buffer-list* buffer-name bufferp other-buffer set-point allocate-buffer buffer-beg buffer-z buffer-pt set!buffer-read-only
+          ;; `choose-completion-string` refuses to insert into a dead
+          ;; destination buffer (`simple.el:10588`).
+          buffer-live-p)
     ;; `getcwd' is Guile's, for a buffer that has no `default-directory'.
     (only (guile) getcwd)
     ;; The environment `M-:' evaluates in (`%eval-expression-environment') -
@@ -114,6 +120,10 @@
           quit-window
           split-main-window-below switch-to-buffer-other-window
           window-live-p window-min-height with-selected-window
+          ;; `minibuffer-completion-help` records the window it showed
+          ;; the list in, which is what `quit-window` later uses to put
+          ;; the selection back on the prompt.
+          display-buffer-record-window
           ;; `minibuffer_unwind` puts the minibuffer window's buffer back
           ;; from `w->prev_buffers`, which `set_window_buffer` filled in.
           window-prev-buffers set-window-prev-buffers)
@@ -128,6 +138,9 @@
           buffer-substring buffer-substring-no-properties
           char-after char-before delete-region eolp forward-line goto-char
           insert mark-marker
+          ;; `choose-completion-string` reads the text from
+          ;; `field-beginning` to point, as `simple.el:10708` does.
+          field-beginning
           line-end-position
           line-number-at-pos message point point-max point-min
           save-excursion
@@ -220,7 +233,12 @@
           ;; the completions window's display, as
           ;; `completion--in-region-1` reads and moves it
           frame-visible-p set-window-start! %window-start-set!
-          window-frame window-point)
+          window-frame window-point
+          ;; `completion-setup-function` offers the mouse only where
+          ;; there is one (`display-mouse-p`, `simple.el:10789`); this
+          ;; tree's terminal has no mouse reporting, so the graphic
+          ;; display's answer is the same one.
+          display-graphic-p)
     ;; `try-completion' and `all-completions' are `minibuf.c''s and live in
     ;; `(schemacs minibuf)'; this library is `minibuffer.el' and uses
     ;; them rather than defining them.
@@ -231,7 +249,19 @@
           all-completions test-completion try-completion)
     ;; `apply-partially' is `subr.el''s, and `internal-complete-buffer-except'
     ;; is written with it, as Emacs writes it.
-    (only (schemacs subr) apply-partially error-message-string user-error)
+    ;; `completion-list-candidate-at-point` tests `(/= pt (point-max))`
+    ;; as Emacs's does; `/=` is `(schemacs data)`'s.
+    (only (schemacs data) /=)
+    (only (schemacs subr) apply-partially error-message-string user-error
+          ;; `choose-completion`'s EVENT is the posn of the click or key;
+          ;; these are `subr.el`'s accessors.
+          event-start posn-window posn-point
+          run-hook-with-args-until-success)
+    ;; `completion-list-mode` is `(define-derived-mode completion-list-mode
+    ;; special-mode ...)` in `simple.el:10732`, and `special-mode` is in
+    ;; `(schemacs simple)`; the macro is `derived.el`'s and lives in the
+    ;; core library.
+    (only (schemacs core derived) define-derived-mode)
     ;; `caddr' is `(scheme cxr)'s: a style's entry in
     ;; `completion-styles-alist' is a four-element list.
     (only (scheme cxr) caddr)
@@ -246,7 +276,12 @@
           sit-for
           ;; `completion--in-region-1` asks whether the repeated key was
           ;; S-TAB; `this-command-keys` is how it knows.
-          *this-command-keys*)
+          *this-command-keys*
+          ;; `choose-completion`'s interactive form is
+          ;; `(list last-nonmenu-event current-prefix-arg)`
+          ;; (`simple.el:10585`); a keyboard event's position is the
+          ;; window point, which `event-start` answers.
+          *last-nonmenu-event*)
     ;; The event model, for `read-char-from-minibuffer': it asks the
     ;; key *event* what it is, `char-alt' being `lisp.h''s lowest
     ;; modifier bit - the boundary between a plain character and a
@@ -274,6 +309,13 @@
    *minibuffer-completion-table*
    *completion-styles*
    choose-completion
+   choose-completion-string
+   choose-completion-guess-base-position
+   completion-list-candidate-at-point
+   completion-list-mode completion-list-mode-hook
+   completion-list-insert-choice-function
+   *completion-no-auto-exit* *choose-completion-string-functions*
+   choose-completion-deselect-if-after
    completion--do-completion
    completion--complete-and-exit completion-complete-and-exit
    completion-list-mode-map
@@ -1280,8 +1322,15 @@ previous element of the minibuffer history in the minibuffer."
                       (filled (display-completion-list
                                all (substring typed base-size (string-length typed))))
                       (window2 (completion-fit-window filled)))
-                 (set-buffer-local-value! filled 'completion-base-position
-                                          (list base-size (string-length typed)))
+                 ;; **Buffer positions, as Emacs's are.** The old value
+                 ;; was an offset into the typed text (0-based);
+                 ;; `choose-completion-string` replaces between them in
+                 ;; the minibuffer *buffer*, which has the prompt in
+                 ;; front of the text, so the prompt's end is the base.
+                 (set-buffer-local-value!
+                  filled 'completion-base-position
+                  (list (+ (minibuffer-prompt-end) base-size)
+                        (+ (minibuffer-prompt-end) (string-length typed))))
                  ;; `temp-buffer-window-show` (`window.el:138`): the
                  ;; window shown becomes `minibuffer-scroll-window`, and
                  ;; its start is the beginning of the list - point in the
@@ -1911,18 +1960,29 @@ updated for subsequent attempts to complete."
       ;;--------------------------------------------------------------
       (logior (if modified 4 0) (if completions 2 0) (if exact 1 0)))
 
-    (define (completion--replace completion)
-      ;; GNU Emacs's `completion--replace': rewrite what has been typed as
-      ;; COMPLETION, with point at the end of it. Emacs replaces the text
-      ;; between BEG and END, which here is the whole of what was typed.
+    (define (completion--replace beg end newtext)
+      ;; GNU Emacs's `completion--replace' (`minibuffer.el:1464'):
+      ;; "Replace the buffer text between BEG and END with NEWTEXT.
+      ;; Moves point to the end of the new text." It acts on the current
+      ;; buffer, which for a minibuffer completion is the minibuffer's
+      ;; own (`simple.el:10708`'s `choose-completion-string` sets it
+      ;; there before calling the insert function).
+      ;;
+      ;; The properties on NEWTEXT include the
+      ;; `completions-first-difference` face, which is not wanted upon
+      ;; insertion; Emacs copies the string and strips them.
+      ;; `minibuffer-allow-text-properties` is not carried, so that is
+      ;; always the answer, and the copy is only needed because a Scheme
+      ;; string here is immutable anyway. Emacs replaces with
+      ;; `replace-region-contents` - which keeps markers pointing into
+      ;; the replaced text - and this tree's minibuffer text carries no
+      ;; markers of its own, so `delete-region` and `insert` are the
+      ;; same change.
       ;;--------------------------------------------------------------
-      (let ((mb (*minibuffer*)))
-        (when mb
-          (let ((ed (minibuffer-editor mb))
-                (beg (%minibuffer-prompt-end mb)))
-            (with-current-buffer ed
-              (delete-region beg (point-max))
-              (insert completion))))))
+      (delete-region beg end)
+      (goto-char beg)
+      (insert newtext)
+      (goto-char (+ beg (string-length newtext))))
 
     (define (completion--do-completion string table predicate point expect-exact)
       ;; GNU Emacs's `completion--do-completion': complete STRING, put the
@@ -1960,7 +2020,9 @@ updated for subsequent attempts to complete."
                  (completed (not (string-ci=? completion string)))
                  (unchanged (string=? completion string))
                  (exact (test-completion completion table predicate)))
-            (unless unchanged (completion--replace completion))
+            (unless unchanged
+              (completion--replace (minibuffer-prompt-end) (point-max)
+                                   completion))
             ;; Which of the three things happened decides what is said,
             ;; and the order of the three is Emacs's - and it is the
             ;; order that matters most, because the first case covers
@@ -2063,7 +2125,8 @@ updated for subsequent attempts to complete."
                        ;; replace the whole thing with a call to
                        ;; do-completion."
                        (= (string-length string) (string-length compl)))
-              (completion--replace compl))))
+              (completion--replace (minibuffer-prompt-end) (point-max)
+                                   compl))))
         (exit-function))
        ;; The user is permitted to exit with an input that's rejected by
        ;; test-completion, after confirming her choice.
@@ -2158,7 +2221,8 @@ updated for subsequent attempts to complete."
                     (string-length typed))))
         (cond
          ((and (pair? comp) (not (string=? (car comp) typed)))
-          (completion--replace (car comp)))
+          (completion--replace (minibuffer-prompt-end) (point-max)
+                               (car comp)))
          ((not comp)
           (completion--message "No match"))
          (else (minibuffer-completion-help)))))
@@ -2686,27 +2750,49 @@ If this is nil, no heading line will be shown."
       :type '(choice (const :tag "No heading line" nil) (string :tag "Format string for heading line")) :version "29.1")
 
     (define (completion-setup-function buffer)
-      ;; GNU Emacs's `completion-setup-function', which writes the two
-      ;; lines that say how to use the list at the top of it: the key that
-      ;; takes a candidate, and the keys that move between them.
+      ;; GNU Emacs's `completion-setup-function' (`simple.el:10775'),
+      ;; run on `completion-setup-hook'. It enters
+      ;; `completion-list-mode`, records the buffer the completion was
+      ;; asked for as `completion-reference-buffer`, and writes the two
+      ;; lines that say how to use the list at the top of it.
       ;;
       ;; It is on `completion-setup-hook' in Emacs, and that function is
       ;; simple.el's - but it fills the `*Completions*' buffer, and simple
       ;; is imported *by* this library, so it lives here instead. A `.el'
       ;; file needs no such care: it only has to be loaded once.
       ;;
-      ;; Emacs renders the lines with `substitute-command-keys', which is
-      ;; where `\[minibuffer-choose-completion]' becomes the key it is
+      ;; **The mode is entered before the help is inserted**, as Emacs
+      ;; does. `special-mode`'s body makes the buffer read-only, so the
+      ;; insert runs inside `inhibit-read-only` - which is what
+      ;; `window--display-buffer` binds around its `body-function`
+      ;; (`window.el:5233`) for the same reason.
+      ;;
+      ;; Emacs renders the lines with `substitute-command-keys', which
+      ;; is where `\[minibuffer-choose-completion]' becomes the key it is
       ;; bound to; the keys are written out here because nothing here
-      ;; substitutes. `display-mouse-p' is false of a terminal, which is
-      ;; why Emacs's line does not offer to click.
+      ;; substitutes. The first line is the one `display-mouse-p'
+      ;; branches (`simple.el:10789'): a display with a mouse also says
+      ;; "Click or type ...", a terminal without one does not. This
+      ;; tree's terminal has no mouse reporting at all, so the graphic
+      ;; display is the one that offers the click.
       ;;--------------------------------------------------------------
-      (when (*completion-show-help*)
-        (set-point buffer (buffer-beg buffer))
-        (with-current-buffer buffer (insert "Type M-RET on a completion to select it.\n"))
-        (with-current-buffer buffer (insert (string-append
-                             "Type M-<down> or M-<up> to move point between "
-                             "completions.\n\n")))))
+      (let ((mainbuf (current-buffer)))
+        (with-current-buffer buffer
+          (completion-list-mode)
+          ;; `completion-reference-buffer`: the buffer the completion
+          ;; was requested from, which `choose-completion` inserts into.
+          (set-buffer-local-value! buffer 'completion-reference-buffer mainbuf)
+          (when (*completion-show-help*)
+            (parameterize ((*inhibit-read-only* #t))
+              (goto-char (point-min))
+              ;; Emacs's line offers the click only where `display-mouse-p'
+              ;; is true (`simple.el:10789`): "Click or type M-RET ...".
+              (insert (if (display-graphic-p)
+                          "Click or type M-RET on a completion to select it.\n"
+                          "Type M-RET on a completion to select it.\n"))
+              (insert (string-append
+                       "Type M-<down> or M-<up> to move point between "
+                       "completions.\n\n")))))))
 
     (define *completion-setup-hook*
       ;; GNU Emacs's `completion-setup-hook': run at the end of
@@ -2929,19 +3015,27 @@ in one column."
           (goto-char (point-max))
           (*completions-common-substring* common-substring)
           (insert-completions-header! buffer (length completions))
-          (completion--insert-strings buffer completions)
-          ;; The help goes in at the *top*, above the heading, which is
-          ;; what Emacs's `completion-setup-function' does by going to
-          ;; `point-min' and inserting there - and it leaves point just
-          ;; after the help, on the heading line, with the candidates
-          ;; below it, so the first `M-<down>' reaches the first one.
-          ;;
-          ;; This insertion in the *middle* of a buffer whose text
-          ;; carries properties is the one that used to come apart: see
-          ;; the note on `adjust-intervals-for-insertion' in
-          ;; `(schemacs intervals)'.
-          (run-completion-setup-hook! buffer)
-          (set!buffer-read-only buffer #t))
+          (completion--insert-strings buffer completions))
+        ;; "At the end, this runs the normal hook
+        ;; `completion-setup-hook'." (`minibuffer.el:2678') - run
+        ;; *outside* the `with-current-buffer`, as Emacs runs it, so that
+        ;; `completion-setup-function` sees the buffer that asked for the
+        ;; completion as current. That is where
+        ;; `completion-reference-buffer' comes from, and so where
+        ;; `choose-completion` learns which minibuffer to insert into.
+        ;;
+        ;; The help goes in at the *top*, above the heading, which is
+        ;; what Emacs's `completion-setup-function' does by going to
+        ;; `point-min' and inserting there - and it leaves point just
+        ;; after the help, on the heading line, with the candidates
+        ;; below it, so the first `M-<down>' reaches the first one.
+        ;;
+        ;; This insertion in the *middle* of a buffer whose text
+        ;; carries properties is the one that used to come apart: see
+        ;; the note on `adjust-intervals-for-insertion' in
+        ;; `(schemacs intervals)'.
+        (run-completion-setup-hook! buffer)
+        (set!buffer-read-only buffer #t)
         buffer))
 
     (define-custom *completions-max-height* #f
@@ -3011,8 +3105,19 @@ in one column."
              (bottom (and (pair? windows)
                           (list-ref windows (- (length windows) 1)))))
         (if (and bottom (eq? (window-buffer bottom) buffer))
-            (begin (record-buffer! buffer) bottom)
-            (split-main-window-below buffer (window-min-height)))))
+            (begin
+              ;; `display-buffer-at-bottom` reuses that window with
+              ;; `window--display-buffer ... 'reuse` (`window.el:9102`),
+              ;; which records the quit-restore parameter.
+              (display-buffer-record-window 'reuse bottom buffer)
+              (record-buffer! buffer)
+              bottom)
+            ;; ... and the split arm records 'window, which is what puts
+            ;; the *previously selected* window - the minibuffer - in the
+            ;; parameter that `quit-window` selects afterwards.
+            (let ((window (split-main-window-below buffer (window-min-height))))
+              (display-buffer-record-window 'window window buffer)
+              window))))
 
     (define (completion-fit-window buffer)
       ;; Size the `*Completions*' window to its list, and answer with it:
@@ -3030,68 +3135,274 @@ in one column."
             (begin
               (when (and window (< 1 (length (window-list))))
                 (delete-window window))
-              (split-main-window-below buffer needed)))))
+              (let ((window (split-main-window-below buffer needed)))
+                ;; A replacement is a *new* window, so its quit-restore
+                ;; record is the 'window kind; the deleted one's went
+                ;; with it.
+                (display-buffer-record-window 'window window buffer)
+                window)))))
 
-    (define (choose-completion-string choice mb base-position)
-      ;; GNU Emacs's `choose-completion-string' (`simple.el'): "insert the
-      ;; completion choice CHOICE. BASE-POSITION says where to insert
-      ;; the completion" - CHOICE replaces the minibuffer's text from
-      ;; the first position to the second, and with no BASE-POSITION the
-      ;; whole of it. For a file name the base is the end of the
-      ;; directory, so `alpha.txt' chosen in a `/tmp/mbtest/' list gives
-      ;; `/tmp/mbtest/alpha.txt'.
-      ;;
-      ;; Emacs then exits the minibuffer unless the choice is a directory
-      ;; (its boundaries end where the text does); nothing here exits on
-      ;; a choice - RET does - so that decision is not made here.
-      ;;--------------------------------------------------------------
-      (let* ((text (minibuffer-contents))
-             (start (if (pair? base-position) (car base-position) 0))
-             (end (if (and (pair? base-position) (pair? (cdr base-position)))
-                      (cadr base-position)
-                      (string-length text))))
-        (minibuffer-set-contents!
-         mb (string-append (substring text 0 (min start (string-length text)))
-                           choice
-                           (substring text (min end (string-length text))
-                                      (string-length text))))))
+    ;;----------------------------------------------------------------
+    ;; Choosing from the completion list
+    ;;
+    ;; GNU Emacs's `choose-completion' and `choose-completion-string'
+    ;; (`simple.el:10573', `:10653'). The piece that matters to a user:
+    ;; choosing a file candidate inserts it into the minibuffer that
+    ;; asked, *exits* that minibuffer unless the choice leads to more
+    ;; completions (a directory), and takes the completion window away -
+    ;; `quit-window`, whose `quit-restore` parameter puts the selection
+    ;; back on the minibuffer window. The old port inserted without
+    ;; exiting and then deleted the window by hand, so RET left the
+    ;; prompt alive with the cursor in a regular buffer.
+    ;;------------------------------------------------------------------
 
-      ;; GNU Emacs's `choose-completion': take the candidate on this line
-      ;; and put it in the minibuffer that asked for the completion, then
-      ;; take the completions window away.
-      ;;
-      ;; Emacs finds the candidate's text properties to know what to
-      ;; insert; here the line point is on *is* the candidate, so the line
-      ;; is what is read - and that is why the buffer is one per line.
+    (define *completion-no-auto-exit* (make-parameter #f))
+    ;; ^ GNU Emacs's `completion-no-auto-exit' (`simple.el:10129'):
+    ;; "Non-nil means `choose-completion-string' should never exit the
+    ;; minibuffer." `choose-completion' `let'-binds it for its NO-EXIT
+    ;; argument, so it is a parameter.
+
+    (define *choose-completion-string-functions* (make-parameter '()))
+    ;; ^ GNU Emacs's `choose-completion-string-functions'
+    ;; (`simple.el:10645'): "Functions that may override the normal
+    ;; insertion of a completion choice." A hook, so a parameter.
+
+    (define completion-list-insert-choice-function completion--replace)
+    ;; ^ GNU Emacs's `completion-list-insert-choice-function'
+    ;; (`simple.el:10136'): "Function to use to insert the text chosen
+    ;; in *Completions*." Emacs `setq-local`s it in the completions
+    ;; buffer; here the buffer-local slot holds a per-buffer override and
+    ;; this is the global default the reader falls back on.
+
+    (define choose-completion-deselect-if-after #f)
+    ;; ^ GNU Emacs's `choose-completion-deselect-if-after'
+    ;; (`simple.el:10552'): whether `choose-completion' uses the
+    ;; `completion--string` at the event's position alone instead of the
+    ;; whole candidate run. A plain variable, as Emacs `defvar`s it.
+
+    (define (completion-list-candidate-at-point . args)
+      ;; GNU Emacs's `completion-list-candidate-at-point'
+      ;; (`simple.el:10557'): "Candidate string and bounds at PT in
+      ;; completions buffer. The return value has the format (STR BEG
+      ;; END)." The optional argument PT defaults to point.
       ;;--------------------------------------------------------------
-    (define-command (choose-completion)
-      "Select the completion on this line."
-      (interactive)
-      (let* ((ed (current-buffer))
-             (candidate (get-text-property (buffer-pt ed)
-                                           'completion--string ed))
-             (mb (*minibuffer*)))
-        (when (and mb (> (string-length candidate) 0))
-          (choose-completion-string candidate mb
-                                    (buffer-local-value ed 'completion-base-position #f))
-          (quit-window))))
+      (let ((pt (or (and (pair? args) (car args)) (point))))
+        (if (cond ((and (/= pt (point-max))
+                        (get-text-property pt 'completion--string))
+                   (set! pt (+ pt 1))
+                   #t)
+                  ((and (/= pt (point-min))
+                        (get-text-property (- pt 1) 'completion--string))
+                   #t)
+                  (else #f))
+            (begin
+              (set! pt (or (previous-single-property-change
+                            pt 'completion--string)
+                           pt))
+              (list (get-text-property pt 'completion--string)
+                    pt
+                    (or (next-single-property-change pt 'completion--string)
+                        (point-max))))
+            ;; Emacs's nil: a `when` that does not fire is the
+            ;; unspecified value here, which is true.
+            #f)))
+
+    (define (choose-completion-guess-base-position string)
+      ;; GNU Emacs's `choose-completion-guess-base-position'
+      ;; (`simple.el:10615'): "Delete the longest partial match for
+      ;; STRING that can be found before POINT." It *answers* the
+      ;; position it would delete to; the name is Emacs's own.
+      ;;--------------------------------------------------------------
+      (save-excursion
+        (let ((opoint (point)))
+          ;; Try moving back by the length of the string.
+          (goto-char (max (- (point) (string-length string))
+                          (minibuffer-prompt-end)))
+          ;; See how far back we were actually able to move. That is the
+          ;; upper bound on how much we can match and delete.
+          (let ((len (- opoint (point))))
+            (when (*completion-ignore-case*)
+              (set! string (string-downcase string)))
+            (let loop ()
+              (when (and (> len 0)
+                         (let ((tail (buffer-substring (point) opoint)))
+                           (when (*completion-ignore-case*)
+                             (set! tail (string-downcase tail)))
+                           (not (string=? tail (substring string 0 len)))))
+                (set! len (- len 1))
+                (forward-char 1)
+                (loop)))
+            (point)))))
+
+    (define-command (choose-completion . args)
+      "Choose the completion at point.
+If EVENT, use EVENT's position to determine the starting position.
+With prefix argument NO-EXIT, insert the completion at point to the
+minibuffer, but don't exit the minibuffer.  When the prefix argument
+is not provided, then whether to exit the minibuffer depends on the value
+of `completion-no-auto-exit`.
+If NO-QUIT is non-nil, insert the completion at point to the
+minibuffer, but don't quit the completions window."
+      ;; GNU Emacs's `choose-completion' (`simple.el:10573'). It is the
+      ;; command `completion-list-mode-map` binds RET to.
+      ;;
+      ;; Emacs runs `mouse-leave-buffer-hook` first "In case this is run
+      ;; via the mouse, give temporary modes such as isearch a chance to
+      ;; turn off"; nothing in this tree turns a temporary mode on from
+      ;; the mouse, so there is no hook to run.
+      ;;--------------------------------------------------------------
+      (interactive (list (*last-nonmenu-event*) (current-prefix-arg)))
+      (let* ((event (and (pair? args) (car args)))
+             (no-exit (and (pair? args) (pair? (cdr args)) (cadr args)))
+             (no-quit (and (pair? args) (pair? (cdr args))
+                           (pair? (cddr args)) (caddr args)))
+             (posn (event-start event))
+             (ed (window-buffer (posn-window posn))))
+        (with-current-buffer ed
+          (let* ((buffer (buffer-local-value ed 'completion-reference-buffer #f))
+                 (base-position (buffer-local-value ed 'completion-base-position #f))
+                 (insert-function
+                  (or (buffer-local-value ed 'completion-list-insert-choice-function #f)
+                      completion-list-insert-choice-function))
+                 (*completion-no-auto-exit*
+                  (if no-exit #t (*completion-no-auto-exit*)))
+                 (choice
+                  (let ((candidate
+                         (if choose-completion-deselect-if-after
+                             (get-text-property (posn-point posn)
+                                                'completion--string)
+                             (let ((at (completion-list-candidate-at-point
+                                        (posn-point posn))))
+                               (and at (car at))))))
+                    (if candidate candidate (error "No completion here")))))
+            (unless (buffer-live-p buffer)
+              (error "Destination buffer is dead"))
+            (unless no-quit
+              (quit-window #f (posn-window posn)))
+            (choose-completion-string
+             choice buffer
+             (or base-position
+                 ;; If all else fails, just guess.
+                 (list (choose-completion-guess-base-position choice)))
+             insert-function)))))
+
+    (define (choose-completion-string choice . args)
+      "Switch to BUFFER and insert the completion choice CHOICE.
+BASE-POSITION says where to insert the completion.
+INSERT-FUNCTION says how to insert the completion and falls
+back on `completion-list-insert-choice-function' when nil."
+      ;; GNU Emacs's `choose-completion-string' (`simple.el:10653').
+      ;; If BUFFER is the minibuffer, exit the minibuffer unless it is
+      ;; reading a file name and CHOICE is a directory, or
+      ;; `completion-no-auto-exit' is non-nil.
+      ;;--------------------------------------------------------------
+      (let* ((buffer (or (and (pair? args) (car args))
+                         (buffer-local-value (current-buffer)
+                                             'completion-reference-buffer #f)))
+             (base-position (and (pair? args) (pair? (cdr args)) (cadr args)))
+             (insert-function (and (pair? args) (pair? (cdr args))
+                                   (pair? (cddr args)) (caddr args)))
+             (mini-p (and buffer (*minibuffer*)
+                          (eq? buffer (minibuffer-editor (*minibuffer*))))))
+        ;; If BUFFER is a minibuffer, barf unless it's the currently
+        ;; active minibuffer.
+        (if (and mini-p
+                 (not (let ((w (active-minibuffer-window)))
+                        (and w (eq? buffer (window-buffer w))))))
+            (error "Minibuffer is not active for completion")
+            (begin
+              ;; Set buffer so buffer-local
+              ;; `choose-completion-string-functions` works.
+              (set-buffer buffer)
+              (unless (run-hook-with-args-until-success
+                       *choose-completion-string-functions*
+                       ;; The fourth arg used to be `mini-p` but was
+                       ;; useless (since minibufferp can be used on the
+                       ;; `buffer` arg) and indeed unused.
+                       choice buffer base-position #f)
+                ;; Insert the completion into the buffer where it was
+                ;; requested.
+                (let ((insert (or insert-function
+                                  completion-list-insert-choice-function)))
+                  (insert (or (and (pair? base-position)
+                                   (car base-position))
+                              (point))
+                          (or (and (pair? base-position)
+                                   (pair? (cdr base-position))
+                                   (cadr base-position))
+                              (point))
+                          choice))
+                ;; Update point in the window that BUFFER is showing in.
+                (let ((window (get-buffer-window buffer #t)))
+                  (when window
+                    (set-window-point! window (point))))
+                ;; If completing for the minibuffer, exit it with this
+                ;; choice.
+                (and (not (*completion-no-auto-exit*))
+                     mini-p
+                     (*minibuffer-completion-table*)
+                     ;; If this is reading a file name, and the file name
+                     ;; chosen is a directory, don't exit the minibuffer.
+                     (let* ((result (buffer-substring (field-beginning) (point)))
+                            (bounds (completion-boundaries
+                                     result
+                                     (*minibuffer-completion-table*)
+                                     (*minibuffer-completion-predicate*)
+                                     "")))
+                       (if (= (car bounds) (string-length result))
+                           ;; The completion chosen leads to a new set of
+                           ;; completions (e.g. it's a directory): don't
+                           ;; exit the minibuffer yet.
+                           (begin
+                             (let ((mini (active-minibuffer-window)))
+                               (when mini (select-window mini)))
+                             ;; `minibuffer-auto-raise` is not carried;
+                             ;; there is a `raise-frame`, but no option
+                             ;; asking for it here.
+                             #f)
+                           (exit-minibuffer)))))))))
 
     (define completion-list-mode-map
-      ;; GNU Emacs's `completion-list-mode-map': RET selects the
-      ;; completion on the line - putting it in the minibuffer that is
-      ;; still being read - and `q' takes the window away again.
+      ;; GNU Emacs's `completion-list-mode-map' (`simple.el:10110').
+      ;; Its parent is `special-mode-map` - which `define-derived-mode`
+      ;; installs when `completion-list-mode` runs, and which is where
+      ;; `q` (quit-window), SPC and DEL come from.
       ;;
-      ;; Emacs also binds `n' and `p' to the ordinary line motion, which
-      ;; is not stated here because the buffer's keymap falls back to the
-      ;; global one, where those already live.
+      ;; RET is `"\C-m"` in Emacs; `kbd` makes RET and C-m the same
+      ;; event here, so the one binding is stated under its Emacs name.
+      ;;
+      ;; Not carried, with what each waits for: the mouse bindings
+      ;; (`mouse-2`, `follow-link`, `down-mouse-2` - the completion
+      ;; commands take events already, but the terminal has no mouse and
+      ;; no test drives one), `next-completion`/`previous-completion`
+      ;; and the `M-<up>`/`M-<down>` pair (`minibuffer-next-completion`
+      ;; exists, these line commands do not), `delete-completion-window`
+      ;; (not ported), `kill-current-buffer` (`z`) and
+      ;; `switch-to-minibuffer` (`M-g M-c`).
       ;;--------------------------------------------------------------
       (let ((map (km:keymap '*completion-list-mode-map*)))
-        (define (bind! key command)
-          (define-key map (kbd key) command))
-        (bind! "q" quit-window)
-        (bind! "C-m" choose-completion)
-        (bind! "RET" choose-completion)
+        (define-key map (kbd "C-m") choose-completion)
         map))
+
+    (define completion-list-mode-hook (make-parameter '()))
+    ;; ^ `completion-list-mode-hook`, made by `define-derived-mode` in
+    ;; Emacs's `(define-derived-mode completion-list-mode nil "Completion
+    ;; List")`; here the macro takes it, and it is a parameter like every
+    ;; hook so `add-hook` can reach it.
+
+    (define-derived-mode (completion-list-mode special-mode "Completion List"
+                                               completion-list-mode-map
+                                               completion-list-mode-hook)
+      "Major mode for buffers showing lists of possible completions.
+Type \\<completion-list-mode-map>\\[choose-completion] in the completion list\
+ to select the completion near point.
+Or click to select one with the mouse.
+
+See the `completions-format' user option to control how this
+buffer is formatted.
+
+\\{completion-list-mode-map}"
+      #f)
 
     ;;----------------------------------------------------------------
     ;; Messages in the echo area while the minibuffer is being read
@@ -3591,26 +3902,30 @@ and `clear-minibuffer-message' called automatically via
              (get-text-property (buffer-pt buffer)
                                 'completion--string buffer))))
 
-    (define (minibuffer-choose-completion . args)
-      ;; GNU Emacs's `minibuffer-choose-completion': put the candidate
-      ;; the completions window's point is on into the minibuffer that
-      ;; is being read, without leaving it.
-      ;;
-      ;; The prefix argument says not to exit the minibuffer
-      ;; (NO-EXIT) and not to quit the completions window (NO-QUIT);
-      ;; nothing here exits the minibuffer of its own accord, so
-      ;; NO-EXIT has nothing to do, and the window is left to the
-      ;; minibuffer's own exit.
+    (define-command (minibuffer-choose-completion . args)
+      "Run `choose-completion' from the minibuffer in its completions window.
+With prefix argument NO-EXIT, insert the completion candidate at point to
+the minibuffer, but don't exit the minibuffer.  When the prefix argument
+is not provided, then whether to exit the minibuffer depends on the value
+of `completion-no-auto-exit'.
+If NO-QUIT is non-nil, insert the completion candidate at point to the
+minibuffer, but don't quit the completions window."
+      ;; GNU Emacs's `minibuffer-choose-completion' (`minibuffer.el:5418').
+      ;; It is `with-minibuffer-completions-window` around
+      ;; `(choose-completion nil no-exit no-quit)` - the completions
+      ;; window is selected for the duration, so `event-start` of the
+      ;; nil event answers that window's point.
       ;;--------------------------------------------------------------
-      (let ((candidate (completion--selected-candidate)))
-        (if (not candidate)
-            (error "No completion here")
-            (let ((mb (*minibuffer*))
-                  (buffer (get-buffer "*Completions*")))
-              (when mb
-                (choose-completion-string
-                 candidate mb
-                 (buffer-local-value buffer 'completion-base-position #f)))))))
+      (interactive "P")
+      (let ((no-exit (and (pair? args) (car args)))
+            (no-quit (and (pair? args) (pair? (cdr args)) (cadr args))))
+        (let ((window (or (completions-window)
+                          (begin
+                            (minibuffer-completion-help)
+                            (completions-window)))))
+          (when window
+            (with-selected-window window
+              (choose-completion #f no-exit no-quit))))))
 
       ;; GNU Emacs's `minibuffer-next-completion': move through the
       ;; candidates - the next cell of the layout, which for the
@@ -3633,18 +3948,26 @@ and `clear-minibuffer-message' called automatically via
       (interactive "p")
       (move-completions (- count)))
 
-    ;; GNU Emacs's `minibuffer-completion-exit': insert the selected
-    ;; completion if there is one, then leave the minibuffer. It is
-    ;; what RET is bound to in a completing minibuffer, and it is why
-    ;; moving through the candidates with M-<down> and then pressing
-    ;; RET takes the one moved to.
+    ;; GNU Emacs's `minibuffer-completion-exit' (`minibuffer.el:3417'):
+    ;; insert the selected completion if there is one - using
+    ;; `minibuffer-choose-completion` with NO-EXIT and NO-QUIT, so that
+    ;; the insertion does not leave the minibuffer or take the list
+    ;; down - then leave the minibuffer. It is what RET is bound to in a
+    ;; completing minibuffer, and it is why moving through the
+    ;; candidates with M-<down> and then pressing RET takes the one
+    ;; moved to.
     ;;--------------------------------------------------------------
-    (define-command (minibuffer-completion-exit)
-      "Accept what has been typed, taking the selected completion first."
-      (interactive)
-      (when (completion--selected-candidate)
-        (minibuffer-choose-completion))
-      (exit-recursive-edit #f))
+    (define-command (minibuffer-completion-exit . args)
+      "Call `exit-minibuffer', inserting the selected completion first if any.
+
+If NO-EXIT is non-nil, don't `exit-minibuffer', just insert the selected
+completion."
+      (interactive "P")
+      (let ((no-exit (and (pair? args) (car args))))
+        (when (completion--selected-candidate)
+          (minibuffer-choose-completion #t #t))
+        (unless no-exit
+          (exit-minibuffer))))
 
     (define minibuffer-local-filename-completion-map
       ;; GNU Emacs's `minibuffer-local-filename-completion-map', which

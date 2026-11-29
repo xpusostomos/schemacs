@@ -2650,6 +2650,114 @@
 (test-end "schemacs_pgtk_frame_remainder")
 
 ;;------------------------------------------------------------------
+;; The minibuffer window's two views, and a split's pixel rectangles
+;;
+;; A drawing area that is not a whole number of lines gives the root a
+;; *rounded* line count and an exact pixel height, so the frame's last
+;; row is only partly covered by cells. Emacs writes the minibuffer
+;; window's cell box (`top_line`, `total_lines`) and pixel box
+;; (`pixel_top`, `pixel_height`) separately for that reason
+;; (`window.c:5024`, `:5122`): the cell top is the root's cell bottom
+;; and the pixel top its exact pixel bottom. A setter that derives one
+;; from the other moves the echo row down by the frame's remainder on
+;; every `window--pixel-to-total` - the band of frame background
+;; between the last text row and the minibuffer Chris saw after `TAB
+;; TAB` and after choosing a completion. The same arithmetic has to
+;; hold for a split's two rectangles, on both axes: subtracting a width
+;; from a height, or reading the old window's size after its cell size
+;; had been rewritten, gives a zero-sized window (the terminal suite's
+;; `(0 0 0 23)` edges).
+;;------------------------------------------------------------------
+(test-begin "schemacs_pgtk_split_remainder")
+(define (leaf-pixel-heights window)
+  (if (pair? (fr:window-children window))
+      (apply + (map leaf-pixel-heights (fr:window-children window)))
+      (fr:window-pixel-height window)))
+(define (children-fill-row? parent)
+  ;; The children of a horizontal combination, edge to edge: each starts
+  ;; where the previous ended and the last ends at the parent's right
+  ;; edge. A child given zero pixels fails both halves.
+  (let loop ((kids (fr:window-children parent))
+             (edge (fr:window-pixel-left parent)))
+    (cond ((null? kids)
+           (= edge (+ (fr:window-pixel-left parent)
+                      (fr:window-pixel-width parent))))
+          ((or (not (= (fr:window-pixel-left (car kids)) edge))
+               (<= (fr:window-pixel-width (car kids)) 0))
+           #f)
+          (else (loop (cdr kids)
+                      (+ edge (fr:window-pixel-width (car kids))))))))
+(let* ((d (new-display)))
+  ;; 741 = 82 columns of 9 pixels and a 3-pixel remainder; 437 = 20
+  ;; lines of 21 pixels and a 17-pixel remainder.
+  (slot-set! d 'allocated-size (cons 741 437))
+  (let* ((ed (get-buffer-create "split-remainder"))
+         (frame (fr:new-frame ed)))
+    (with-current-buffer ed (insert "a\nb\n"))
+    (parameterize ((fr:*current-frame* frame))
+      (fr:sync-frame-size! frame)
+      (let* ((root (fr:frame-root-window frame))
+           (mini (fr:frame-minibuffer-window frame))
+           (bottom (+ (fr:window-pixel-top root)
+                      (fr:window-pixel-height root))))
+      (test-equal "the root and the echo row fill the allocation"
+        437 (+ (fr:window-pixel-height root)
+               (fr:window-pixel-height mini)))
+      (test-equal "the echo row's pixel top is the root's pixel bottom"
+        bottom (fr:window-pixel-top mini))
+      (test-assert "its cell top is the rounded line count, not the pixel row"
+        (>= (fr:window-top mini)
+            (quotient bottom (fr:frame-char-height frame))))
+      ;; `display-buffer-at-bottom' - the completion list - splits the root.
+      (window:split-main-window-below
+       (get-buffer-create "*Split Remainder Completions*") 4)
+      (let ((root (fr:frame-root-window frame)))
+        (test-equal "a completion split keeps the root's pixel height"
+          (- 437 (fr:window-pixel-height mini))
+          (fr:window-pixel-height root))
+        (test-equal "its children sum to the root's height"
+          (fr:window-pixel-height root) (leaf-pixel-heights root))
+        (test-equal "the echo row stays at the root's pixel bottom"
+          (+ (fr:window-pixel-top root) (fr:window-pixel-height root))
+          (fr:window-pixel-top mini)))
+      ;; Deleting and re-splitting is `completion-fit-window`'s path.
+      (let* ((cb (get-buffer-create "*Split Remainder Completions*"))
+             (w (window:get-buffer-window cb)))
+        (when (and w (< 1 (length (fr:window-list frame 'nomini))))
+          (window:delete-window w)))
+      (window:split-main-window-below
+       (get-buffer-create "*Split Remainder Completions*") 8)
+      (let ((root (fr:frame-root-window frame)))
+        (test-equal "after the fit the children still sum to the root"
+          (fr:window-pixel-height root) (leaf-pixel-heights root))
+        (test-equal "and the echo row is still on the pixel bottom"
+          (+ (fr:window-pixel-top root) (fr:window-pixel-height root))
+          (fr:window-pixel-top mini)))
+      ;; A horizontal split: a new parent first, then a sibling split,
+      ;; on a frame whose width has a remainder of its own. Widths sum
+      ;; within a *horizontal* combination only, so the check is the
+      ;; split's own parent, not the root.
+      (let ((new (window:split-window
+                  (car (fr:window-list frame 'nomini)) #f 'right)))
+        (let ((parent (fr:window-parent new)))
+          (test-equal "a horizontal split's children sum to their parent's width"
+            (fr:window-pixel-width parent)
+            (apply + (map fr:window-pixel-width
+                          (fr:window-children parent))))
+          (test-assert "and they are laid out edge to edge"
+            (children-fill-row? parent))))
+      (let ((new (window:split-window
+                  (cadr (fr:window-list frame 'nomini)) #f 'right)))
+        (let ((parent (fr:window-parent new)))
+          (test-equal "a sibling split keeps the parent's width exact"
+            (fr:window-pixel-width parent)
+            (apply + (map fr:window-pixel-width
+                          (fr:window-children parent))))
+          (test-assert "and no sibling was given zero columns"
+            (children-fill-row? parent))))))))
+(test-end "schemacs_pgtk_split_remainder")
+
+;;------------------------------------------------------------------
 ;; A wrapping prompt grows the minibuffer window
 ;;
 ;; `resize_mini_window` measures the mini-window's text with the

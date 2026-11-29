@@ -95,6 +95,14 @@
           window-stacked? set-window-combination-axis!
           window-body-width window-body-height window-top window-width
           window-internal?
+          ;; The raw cell and pixel setters: `resize_frame_windows`
+          ;; writes the minibuffer window's two views separately, as the
+          ;; C does (`window.c:5122`), because a frame whose drawing area
+          ;; is not a whole number of lines has a root whose rounded line
+          ;; count and exact pixel height disagree on purpose.
+          set!%window-top set!%window-height set!%window-width
+          set!%window-pixel-top set!%window-pixel-width
+          set!%window-pixel-height
           %window-start set!%window-start
           %window-start-at-line-beg set!%window-start-at-line-beg
           set-window-start! set-window-point! window-point
@@ -110,7 +118,7 @@
           set!window-buffer set!frame-selected-window
           window-parameters set-window-parameter
           window-minibuffer-p *minibuffer*
-          frame-list frame-live-p select-frame
+          frame-list frame-live-p select-frame delete-frame
           ;; `window-persistent-parameters` - which is window.c's
           ;; variable, and what `current-window-configuration` saves.
           *window-persistent-parameters*
@@ -143,7 +151,7 @@
           %window-resize-apply-1 %window-resize-check
           ;; The pixel setters `resize_frame_windows` writes with, and
           ;; the seam it is installed through.
-          set-window-pixel-top! set-window-pixel-width!
+          set-window-pixel-left! set-window-pixel-top! set-window-pixel-width!
           set-window-pixel-height! window-wants-mode-line
           *resize-frame-windows-function* *window-pixel-to-total-function*
           *window--resize-root-window-vertically-function*
@@ -191,6 +199,14 @@
     ;; installed by `simple.scm`. The import is acyclic: indent does not
     ;; reach window.scm.
     (only (schemacs indent) *this-command-function*)
+    ;; `quit-window-kill-buffer` may hold a list of major modes, and
+    ;; `quit-window` asks `derived-mode-p` about the buffer's own
+    ;; (`window.el:5590`). `(schemacs core derived)` reaches `buffer`,
+    ;; `subr` and `search`, none of which imports this library.
+    (only (schemacs core derived) derived-mode-p)
+    ;; `/=` is `data.c`'s, and `quit-restore-window` compares sizes with
+    ;; it as the Lisp does.
+    (only (schemacs data) /=)
     (only (schemacs subr) assq-delete-all delq kbd run-hooks user-error nth
           with-temp-buffer)
     ;; `temp-buffer-window-show' puts point at the beginning of the
@@ -202,6 +218,7 @@
    delete-other-windows
    delete-window
    display-buffer *display-buffer-overriding-action*
+   display-buffer-record-window *display-buffer-mark-dedicated*
    get-buffer-window
    get-buffer-window-list
    list-substitute
@@ -211,6 +228,8 @@
    run-window-change-functions
    pop-to-buffer
    quit-window
+   *quit-window-kill-buffer* *quit-window-hook*
+   *quit-restore-window-no-switch*
    pop-to-buffer-same-window
    force-window-update
    split-window
@@ -621,7 +640,8 @@ narrower, explicitly specify the SIZE argument of that function."
             (else (cons (car lst) (list-insert-before item new (cdr lst))))))
 
     (define (%split-window-install! frame window new horizontal before?
-                                    top height left width)
+                                    top height left width
+                                    p-top p-height p-left p-width)
       ;; Where `split-window` puts the new window, which is the C's
       ;; `combination_limit` decision (`window.c:5427`): "Set
       ;; combination_limit if we have to make a new parent window. We do
@@ -652,26 +672,74 @@ narrower, explicitly specify the SIZE argument of that function."
                       frame window
                       (make-window-parent window new before?
                                           top height left width))))
+              ;; **The parent takes WINDOW's *pixel* rectangle.** Emacs
+              ;; makes the parent from the old window's rectangle
+              ;; (`Fsplit_window_internal`), and this tree's rectangles
+              ;; are cells, so `make-window-parent` derived the parent's
+              ;; pixels as cells times the frame's line height. On a
+              ;; frame whose pixel height is not a whole number of lines
+              ;; - a Gtk frame usually is not - that multiply adds the
+              ;; remainder back, the parent claims more pixels than the
+              ;; window it replaced, and the resize engine places the new
+              ;; window over its siblings instead of below them: the
+              ;; completion list drew on top of the frame's other windows
+              ;; and the minibuffer floated above a blank band.
+              ;;
+              ;; The rectangle is passed in because it must be read
+              ;; *before* the split mutates the old window's cell size -
+              ;; a window whose `%pixel-height` was never stored falls
+              ;; back to cells times the line height, which is the
+              ;; post-split size once the mutation has happened.
+              ;;--------------------------------------------------------
+              (set-window-pixel-left! p p-left)
+              (set-window-pixel-top! p p-top)
+              (set-window-pixel-width! p p-width)
+              (set-window-pixel-height! p p-height)
               ;; The new combination's axis - `w->vchild`/`w->hchild` in
               ;; the C, which a split sets with its direction
               ;; (`window.c:5500`: `wset_hchild`/`wset_vchild`).
               (set-window-combination-axis! p (if horizontal
                                                    'horizontal
                                                    'vertical))
-              (when (window-internal? window)
-                ;; **"Get entire space from WINDOW"** (`window.el:5945`):
-                ;; an internal window's children give up the new window's
-                ;; share in the proportion the resize engine uses, which
-                ;; is the same rule the delete that takes the new window
-                ;; away hands it back by. `split-window-internal` does
-                ;; this too - the C's `window_resize_apply (p, horflag)`
-                ;; at its end - and a leaf has nothing to redistribute,
-                ;; which is why the ordinary split never noticed.
-                (let ((size-pixels (window-size new horizontal #t)))
-                  (window--resize-reset frame horizontal)
-                  (set-window-new-pixel new size-pixels)
-                  (window--resize-this-window window (- size-pixels) horizontal #f)
-                  (%window-resize-apply-1 p horizontal)))
+              ;; **Emacs's pixel sizing of the two children.**
+              ;; `split-window` computes `new-pixel-size` and then always
+              ;; does `(set-window-new-pixel window (- old-pixel-size
+              ;; new-pixel-size))` (`window.el:5896'), whether or not
+              ;; WINDOW is a combination; `split-window-internal`
+              ;; resizes a combination's children by the delta and
+              ;; applies the pixel sizes. This tree's split only wrote
+              ;; cell sizes for a leaf, so on a frame whose pixel height
+              ;; is not a whole number of lines the old window kept its
+              ;; pre-split pixel height and the new window's pixels were
+              ;; derived from rows - the two together overflowed the
+              ;; parent, and the completion window landed on top of its
+              ;; siblings with the minibuffer above a blank band.
+              ;;
+              ;; `p-height`/`p-width` are the split window's pixel size
+              ;; on the axis being split, read *before* the split changed
+              ;; its cell size; the new window's pixel size on that axis
+              ;; is what its rows or columns come to. **The axis is not
+              ;; optional**: a horizontal split of an 80-column frame
+              ;; whose windows are 22 rows tall took `22 - new-width` and
+              ;; gave the left window zero pixels, which the terminal
+              ;; suite saw as `(0 0 0 23)` window edges.
+              ;;--------------------------------------------------------
+              (let* ((new-pixels (window-size new horizontal #t))
+                     (old-pixels (- (if horizontal p-width p-height)
+                                    new-pixels)))
+                (window--resize-reset frame horizontal)
+                (set-window-new-pixel new new-pixels)
+                (set-window-new-pixel window (max 0 old-pixels))
+                (when (window-internal? window)
+                  ;; "Get entire space from WINDOW" (`window.el:5945`):
+                  ;; an internal window's children give up the new
+                  ;; window's share in the proportion the resize engine
+                  ;; uses, which is the same rule the delete that takes
+                  ;; the new window away hands it back by.
+                  (window--resize-this-window window (- new-pixels)
+                                              horizontal #f))
+                (%window-resize-apply-1 p horizontal)
+                (window--pixel-to-total frame horizontal))
               (window-set-parent-and-normal-sizes p)
               p)
             (begin
@@ -687,6 +755,34 @@ narrower, explicitly specify the SIZE argument of that function."
                (if before?
                    (list-insert-before window new (window-children parent))
                    (list-insert-after window new (window-children parent))))
+              ;; **The sibling split sizes the two windows in pixels
+              ;; too.** `split-window` sets the new window's pixel size
+              ;; and gives WINDOW the difference (`window.el:5960`), and
+              ;; `split-window-internal` then applies the parent's
+              ;; children (`window.c:5680`). Writing only the cell sizes
+              ;; made the new window's pixels the row count times the
+              ;; line height, while the old window kept its exact pixel
+              ;; height, so on a frame whose drawing area is not a whole
+              ;; number of lines the two overflowed the parent by the
+              ;; remainder - the completion window's overlap, one split
+              ;; deeper.
+              (let* ((new-pixels (window-size new horizontal #t))
+                     ;; OLD's size *before* the split changed its cell
+                     ;; size: `split-window` reads `old-pixel-size` at
+                     ;; the top (`window.el:5825`) and only then does
+                     ;; `(set-window-new-pixel window (- old new))`.
+                     ;; Reading it here would answer the row count the
+                     ;; split just wrote times the line height - the
+                     ;; rows the old window *keeps* - and the subtraction
+                     ;; would give it zero pixels.
+                     (old-pixels (if horizontal p-width p-height)))
+                (window--resize-reset frame horizontal)
+                (set-window-new-pixel new new-pixels)
+                (set-window-new-pixel window (max 0 (- old-pixels new-pixels)))
+                (window--resize-this-window window (- new-pixels)
+                                            horizontal #f)
+                (%window-resize-apply-1 parent horizontal)
+                (window--pixel-to-total frame horizontal))
               (window-set-parent-and-normal-sizes parent)
               new))))
 
@@ -747,7 +843,16 @@ narrower, explicitly specify the SIZE argument of that function."
                  (left (cond ((not size) (floor-quotient (+ width 1) 2))
                              ((< 0 size) size)
                              (else (- width (abs size)))))
-                 (right (- width left)))
+                 (right (- width left))
+                 ;; The old window's pixel rectangle *as it stands now*:
+                 ;; the setters below write its cell size, and a window
+                 ;; with no stored `%pixel-width` derives pixels from
+                 ;; cells, so reading it afterwards would answer the
+                 ;; split size rather than the rectangle being replaced.
+                 (p-top (window-pixel-top window))
+                 (p-height (window-pixel-height window))
+                 (p-left (window-pixel-left window))
+                 (p-width (window-pixel-width window)))
             (when (or (< left 1) (< right 1)
                       (and (not size)
                            (or (< left (window-min-width))
@@ -798,7 +903,8 @@ narrower, explicitly specify the SIZE argument of that function."
                           #f 0 0 0 0 0 0 0 -1 #f '() #f
                           0 #f 0 0 0 0)))
                 (%split-window-install! frame window new horizontal before?
-                                        top height start width)
+                                        top height start width
+                                        p-top p-height p-left p-width)
                 ;; `adjust_frame_glyphs (f)` (`window.c:5677`): a leaf
                 ;; split is the C's other `adjust_frame_glyphs` site, and
                 ;; the grown/new window must draw every row it owns.
@@ -812,7 +918,13 @@ narrower, explicitly specify the SIZE argument of that function."
                  (upper (cond ((not size) (floor-quotient (+ height 1) 2))
                               ((< 0 size) size)
                               (else (- height (abs size)))))
-                 (lower (- height upper)))
+                 (lower (- height upper))
+                 ;; Read before `set!window-height` below mutates the
+                 ;; cell size - see the horizontal branch's note.
+                 (p-top (window-pixel-top window))
+                 (p-height (window-pixel-height window))
+                 (p-left (window-pixel-left window))
+                 (p-width (window-pixel-width window)))
             (when (or (< upper 1) (< lower 1)
                       (and (not size)
                            (or (< upper (window-min-height))
@@ -848,7 +960,8 @@ narrower, explicitly specify the SIZE argument of that function."
                           #f 0 0 0 0 0 0 0 -1 #f '() #f
                           0 #f 0 0 0 0)))
                 (%split-window-install! frame window new horizontal before?
-                                        top height left width)
+                                        top height left width
+                                        p-top p-height p-left p-width)
                 ;; `adjust_frame_glyphs (f)` (`window.c:5677`).
                 (adjust-frame-glyphs frame)
                 new))))))
@@ -1016,6 +1129,126 @@ narrower, explicitly specify the SIZE argument of that function."
       (and (pair? action)
            (eq? (car action) 'display-buffer-same-window)))
 
+    (define (display-buffer-record-window type window buffer)
+      ;; GNU Emacs's `display-buffer-record-window' (`window.el:6986'):
+      ;; "Record information for window used by `display-buffer'."
+      ;;
+      ;; The `quit-restore` parameter is the four-element list Emacs
+      ;; documents: the first element is `window`, `frame`, `same` or
+      ;; `other`; the second is `window`, `frame`, or the tuple of the
+      ;; buffer previously shown with its start, point, size and
+      ;; combination direction; the third is the window selected when
+      ;; the parameter was created; the fourth is BUFFER.
+      ;;
+      ;; **The third element is what `quit-window` selects afterwards**,
+      ;; and for the `*Completions*` window it is the minibuffer window -
+      ;; the window selected when TAB displayed the list. That is the
+      ;; whole mechanism behind "RET in the completion list returns to
+      ;; the prompt".
+      ;;
+      ;; `window-point-insertion-type` is read buffer-locally as the C
+      ;; reads `Vwindow_point_insertion_type`; this tree has the slot
+      ;; (`messages-buffer-mode` sets it) and no global variable, so the
+      ;; buffer-local read is all there is.
+      ;;--------------------------------------------------------------
+      (cond
+       ((eq? type 'reuse)
+        (let ((quit-restore (window-parameter window 'quit-restore)))
+          (if (eq? (window-buffer window) buffer)
+              ;; WINDOW shows BUFFER already. Update WINDOW's
+              ;; quit-restore parameter, if any.
+              (when (pair? quit-restore)
+                (set-car! quit-restore 'same)
+                ;; The selected-window might have changed in between
+                ;; (Bug#20353).
+                (unless (or (eq? window (selected-window))
+                            (eq? window (%quit-restore-nth quit-restore 2)))
+                  (set-car! (cddr quit-restore) (selected-window))))
+              ;; WINDOW shows another buffer.
+              (with-current-buffer (window-buffer window)
+                (set-window-parameter
+                 window (if quit-restore 'quit-restore-prev 'quit-restore)
+                 (list 'other
+                       ;; A quintuple of WINDOW's buffer, start, point,
+                       ;; height and combination direction.
+                       (list (current-buffer) (window-start window)
+                             ;; Preserve window-point-insertion-type
+                             ;; (Bug#12855).
+                             (copy-marker
+                              (window-point window)
+                              (buffer-local-value (current-buffer)
+                                                  'window-point-insertion-type))
+                             (if (window-combined-p window)
+                                 (window-total-height window)
+                                 (window-total-width window))
+                             (window-combined-p window))
+                       (selected-window) buffer))))))
+       ((eq? type 'window)
+        ;; WINDOW has been created on an existing frame.
+        (set-window-parameter
+         window 'quit-restore
+         (list 'window 'window (selected-window) buffer)))
+       ((eq? type 'frame)
+        ;; WINDOW has been created on a new frame.
+        (set-window-parameter
+         window 'quit-restore
+         (list 'frame 'frame (selected-window) buffer)))
+       ((eq? type 'tab)
+        ;; WINDOW is the selected window and BUFFER was created in a new
+        ;; tab.
+        (set-window-parameter
+         window 'quit-restore
+         (list 'tab 'tab (selected-window) buffer)))))
+
+    (define (window--display-buffer buffer window type . args)
+      ;; GNU Emacs's `window--display-buffer' (`window.el:5207'):
+      ;; "Display BUFFER in WINDOW. WINDOW must be a live window chosen
+      ;; by a buffer display action function for showing BUFFER. TYPE
+      ;; tells whether WINDOW existed already before that action function
+      ;; was called or is a new window created by that function."
+      ;;
+      ;; The action-alist tail - `bump-use-time`, `body-function`,
+      ;; `window-height`, `window-width`, `preserve-size` - is not
+      ;; carried: this tree's `display-buffer` has one display policy
+      ;; rather than a list of action functions, and none of its callers
+      ;; pass an alist entry for them. The dedicated handling is, because
+      ;; it changes which `quit-window` branch applies.
+      ;;--------------------------------------------------------------
+      (let ((alist (if (pair? args) (car args) '())))
+        (when (and (buffer-live-p buffer) (window-live-p window))
+          (display-buffer-record-window type window buffer)
+          (unless (eq? buffer (window-buffer window))
+            ;; Unless WINDOW already shows BUFFER reset its dedicated
+            ;; flag.
+            (set-window-dedicated-p window #f)
+            (set-window-buffer! window buffer))
+          (let ((alist-dedicated (assq 'dedicated alist)))
+            ;; Maybe dedicate WINDOW to BUFFER if asked for.
+            (cond
+             ;; Don't dedicate WINDOW if it is dedicated because it
+             ;; shows BUFFER already or it is reused and is not a side
+             ;; window.
+             ((or (window-dedicated-p window)
+                  (and (eq? type 'reuse)
+                       (not (window-parameter window 'window-side)))))
+             ;; Otherwise, if ALIST contains a 'dedicated entry, use
+             ;; that entry's value (which may be nil).
+             (alist-dedicated
+              (set-window-dedicated-p window (cdr alist-dedicated)))
+             ;; Otherwise, if 'display-buffer-mark-dedicated' is
+             ;; non-nil, use that.
+             ((*display-buffer-mark-dedicated*)
+              (set-window-dedicated-p window (*display-buffer-mark-dedicated*)))))
+          (when (memq type '(window frame tab))
+            (set-window-prev-buffers window '()))
+          window)))
+
+    (define *display-buffer-mark-dedicated* (make-parameter #f))
+    ;; ^ GNU Emacs's `display-buffer-mark-dedicated' (`window.el:8022'):
+    ;; "If non-nil, `display-buffer' marks the windows it creates as
+    ;; dedicated." Emacs `let`-binds it (`minibuffer-completion-help`
+    ;; binds it to `soft`), so it is a parameter.
+
     (define (display-buffer buffer . args)
       ;; Show BUFFER in some window without selecting it, and answer with
       ;; that window, or false when there is none: GNU Emacs's
@@ -1064,6 +1297,16 @@ narrower, explicitly specify the SIZE argument of that function."
              ;; crashed the help window's split ("cdr: Wrong type
              ;; argument ... ()").
              (action-alist (if (pair? action) action '()))
+             ;; **The action's *entries* are its cdr.** ACTION is
+             ;; `(FUNCTION . ALIST)`; this tree does not dispatch on the
+             ;; function (it has one policy), but the alist travels to
+             ;; `window--display-buffer` for its `dedicated` entry. Occur
+             ;; passes `(nil (category . occur))` - an entry with no
+             ;; function at all, as Emacs's own `occur-1` does
+             ;; (`replace.el:2327`) - so the cdr is where the entries
+             ;; are, and treating the whole list as the alist made
+             ;; `(assq 'dedicated ...)` die on its nil car.
+             (action-entries (if (pair? action-alist) (cdr action-alist) '()))
              (refuse-selected (or (and action (not (null? action))
                                        (not (pair? action)))
                                   (display-buffer--inhibit-same-window?
@@ -1102,13 +1345,17 @@ narrower, explicitly specify the SIZE argument of that function."
           (cond
            (same-window?
             (let ((window (selected-window)))
-              (set-window-buffer! window buffer)
+              (window--display-buffer buffer window 'reuse action-entries)
               (record-buffer! buffer)
               window))
-           (showing (record-buffer! buffer) showing)
-           (other (set-window-buffer! other buffer)
-                  (record-buffer! buffer)
-                  other)
+           (showing
+            (window--display-buffer buffer showing 'reuse action-entries)
+            (record-buffer! buffer)
+            showing)
+           (other
+            (window--display-buffer buffer other 'reuse action-entries)
+            (record-buffer! buffer)
+            other)
            (else
             (let* ((window (selected-window))
                    (height (window-height window)))
@@ -1116,12 +1363,12 @@ narrower, explicitly specify the SIZE argument of that function."
                   ;; no room to split: the selected window shows it, which
                   ;; is Emacs's `display-buffer-use-some-window' fallback
                   (begin
-                    (set-window-buffer! window buffer)
+                    (window--display-buffer buffer window 'reuse action-entries)
                     (record-buffer! buffer)
                     window)
                   ;; split below, and the new window shows it
                   (let ((new (split-window window #f #f)))
-                    (set-window-buffer! new buffer)
+                    (window--display-buffer buffer new 'window action-entries)
                     (record-buffer! buffer)
                     new))))))))
 
@@ -2669,29 +2916,85 @@ WINDOW defaults to the selected one. Return nil."
     ;; commands below record for themselves. `pop-to-buffer' and
     ;; `switch-to-buffer' do it with their own NORECORD argument.
 
-    (define-command (quit-window)
-      ;; GNU Emacs's `quit-window' (q in the Buffer Menu, Dired and the
-      ;; startup screen), which is `window.el''s: take this window off the
-      ;; frame and bury the buffer it was showing. It is window.el's plain
-      ;; function, and a command at the same time - which is why those
-      ;; three can bind it to q directly.
+    (define-custom *quit-window-kill-buffer* #f
+      "Non-nil means `quit-window' will try to kill buffer of WINDOW it quits.
+If this variable is nil (the default), `quit-window' will bury WINDOW's
+buffer if the KILL argument is nil and kill it otherwise.
+If this is t, `quit-window' will try to kill WINDOW's buffer regardless
+of the value of KILL.
+If this is a list of major modes, `quit-window' will kill the WINDOW's
+buffer regardless of the value of KILL if that buffer's major mode is
+either a member of this list or is derived from a member of this list.
+For any other value, `quit-window' will kill the buffer only if KILL is
+non-nil and bury it otherwise."
+      :type '(choice (boolean :tag "All major modes")
+                     (repeat (symbol :tag "major mode")))
+      :version "31.1"
+      :group 'windows)
+
+    (define *quit-window-hook* (make-parameter '()))
+    ;; ^ GNU Emacs's `quit-window-hook` (`window.el:5533'): "Hook run
+    ;; before performing any other actions in the `quit-window'
+    ;; command." A parameter, like every other hook here, so `add-hook`
+    ;; can reach it.
+
+    (define-custom *quit-restore-window-no-switch* #f
+      "Non-nil means `quit-restore-window' preferably won't switch buffers.
+If this is nil, `quit-restore-window' unconditionally calls
+`switch-to-prev-buffer' unless the window is dedicated or has been made
+by `display-buffer'.  If this is t, `quit-restore-window' will try to
+delete the window unless a live buffer exists that was previously shown
+in that window.  If this is the symbol `skip-first', it will switch to a
+previous buffer only if there are at least two of them.
+
+The net effect of making this non-nil is that if `quit-restore-window'
+doesn't find a suitable buffer previously shown in the window, it will
+rather try to delete the window (and maybe its frame) than show a buffer
+the window has never shown before."
+      :type '(choice (const :tag "Switch to previous buffer" nil)
+                     (const :tag "Skip previous buffer" skip-first)
+                     (const :tag "Try to delete window" t))
+      :version "31.1"
+      :group 'windows)
+
+    (define-command (quit-window . args)
+      ;; GNU Emacs's `quit-window' (`window.el:5572'): "Quit WINDOW and
+      ;; bury its buffer. WINDOW must be a live window and defaults to
+      ;; the selected one. With prefix argument KILL non-nil, kill the
+      ;; buffer instead of burying it."
       ;;
-      ;; **A frame's only window cannot be removed, and then the *window*
-      ;; is given another buffer.** Emacs's `quit-restore-window' ends
-      ;; `(set-window-buffer window (other-buffer ...))' for that case
-      ;; (`window.el'), which this did not: it buried the buffer and left
-      ;; the window *showing* it, so `q' in Dired - or on the startup
-      ;; screen - looked like it had done nothing at all. Burying a buffer
-      ;; is not the same as showing a different one.
-      "Leave the selected window and bury the buffer it was showing."
-      (interactive)
-      (let* ((frame (*current-frame*))
-             (window (frame-selected-window frame))
-             (buffer (window-buffer window)))
-        (bury-buffer buffer)
-        (if (> (length (window-list)) 1)
-            (delete-window window)
-            (switch-to-buffer (other-buffer buffer)))))
+      ;; The work is `quit-restore-window`'s, as in Emacs; this command
+      ;; is the hook, the `quit-window-kill-buffer` rule, and the
+      ;; choice between killing and burying.
+      ;;
+      ;; **It used to be a hand-written pair here** - bury the buffer,
+      ;; delete the window if there was another one - with no
+      ;; `quit-restore` state behind it. That is why RET in
+      ;; `*Completions*` left the cursor in a regular buffer instead of
+      ;; the minibuffer: `choose-completion` quits the completion
+      ;; window first, and the window's `quit-restore` parameter is
+      ;; what remembers which window was selected when it was shown.
+      ;;--------------------------------------------------------------
+      "Quit WINDOW and bury its buffer.
+WINDOW must be a live window and defaults to the selected one.
+With prefix argument KILL non-nil, kill the buffer instead of
+burying it.  If `quit-window-kill-buffer' is non-nil, perhaps
+kill the buffer even if KILL is nil; see the doc string of
+that variable for the details."
+      (interactive "P")
+      (let* ((kill (window--opt args 0))
+             (window (window--opt args 1))
+             (kill-from-mode
+              (with-current-buffer
+                  (window-buffer (window-normalize-window window))
+                ;; Run the hook from the buffer implied to get any
+                ;; buffer-local values.
+                (run-hooks *quit-window-hook*)
+                (or (eq? (*quit-window-kill-buffer*) #t)
+                    (and (pair? (*quit-window-kill-buffer*))
+                         (derived-mode-p (*quit-window-kill-buffer*)))))))
+        (quit-restore-window window
+                             (if (or kill kill-from-mode) 'kill 'bury))))
 
     (define-command (other-window count)
       "Select another window in cyclic ordering of windows, COUNT
@@ -2890,23 +3193,233 @@ by this function.  This happens in an interactive call."
              (lambda () body ...)
              (lambda () (set-window-configuration wconfig)))))))
 
-    (define (quit-restore-window window bury-or-kill)
-      ;; GNU Emacs's `quit-restore-window' (window.el): "Deal with
-      ;; WINDOW after having displayed it before and now burying or
-      ;; killing it." Two of its jobs are done here - take WINDOW off the
-      ;; frame when it is not the only one, and kill or bury the buffer
-      ;; it was showing. The third is not: putting back the buffer the
-      ;; window showed before, out of the `quit-restore' window
-      ;; parameter, which Emacs's `display-buffer' records when it shows
-      ;; a buffer and this tree's does not (it has one display policy
-      ;; rather than a list of action functions to record between).
+    (define (%quit-restore-nth list n)
+      ;; `(nth N LIST)` with Emacs's nil answers: a parameter that is
+      ;; absent is #f here, and `(car #f)` would raise where Elisp's
+      ;; `(car nil)` answers nil. `quit-restore-window` reads a list
+      ;; that may not be there at all.
       ;;--------------------------------------------------------------
-      (let ((buffer (window-buffer window)))
-        (when (and (window-live-p window) (< 1 (length (window-list))))
-          (delete-window window))
-        (cond ((eq? bury-or-kill 'kill) (%kill-buffer buffer))
-              ((eq? bury-or-kill 'bury) (bury-buffer buffer))
-              (else #f))))
+      (let loop ((rest list) (i 0))
+        (cond ((not (pair? rest)) #f)
+              ((= i n) (car rest))
+              (else (loop (cdr rest) (+ i 1))))))
+
+    (define (window--delete . args)
+      ;; GNU Emacs's `window--delete` (`window.el:5060'): "Delete WINDOW
+      ;; if possible. Optional argument DEDICATED-ONLY non-nil means to
+      ;; delete WINDOW only if it's dedicated to its buffer. Optional
+      ;; argument KILL means the buffer shown in window will be killed.
+      ;; Return non-nil if WINDOW gets deleted or its frame is
+      ;; auto-hidden."
+      ;;
+      ;; **Not carried**: the `'tab` arm - this tree's `window-deletable-p`
+      ;; never answers `'tab` - and `frame-auto-hide-function`, which is
+      ;; not ported (no iconification). A frame is deleted when KILL is
+      ;; true and otherwise left alone, which is what Emacs does when
+      ;; `frame-auto-hide-function` holds no function.
+      ;;--------------------------------------------------------------
+      (let* ((window (window-normalize-window (window--opt args 0) #t))
+             (dedicated-only (window--opt args 1))
+             (kill (window--opt args 2)))
+        (unless (and dedicated-only (not (window-dedicated-p window)))
+          (let ((deletable (window-deletable-p window)))
+            (cond
+             ((eq? deletable 'tab) 'tab)
+             ((eq? deletable 'frame)
+              (let ((frame (window-frame window)))
+                (when kill (delete-frame frame)))
+              'frame)
+             (deletable
+              (delete-window window)
+              #t)
+             (else #f))))))
+
+    (define (window--quit-restore-select-window window . args)
+      ;; GNU Emacs's `window--quit-restore-select-window`
+      ;; (`window.el:5369'): "Select WINDOW after having quit another
+      ;; one. Do not select an inactive minibuffer window."
+      ;;
+      ;; `set-frame-selected-window` on the *selected* frame is
+      ;; `Fselect_window` itself (`window.c:480'), so the point swap and
+      ;; the buffer change happen; on another frame it records the
+      ;; window and `select-frame` then runs the C's
+      ;; `Fselect_window (f->selected_window, norecord)`.
+      ;;--------------------------------------------------------------
+      (let ((frame (window--opt args 0)))
+        (when (and (window-live-p window)
+                   (or (not (window-minibuffer-p window))
+                       (minibuffer-window-active-p window)))
+          ;; If WINDOW is not on the selected frame, don't switch to
+          ;; another frame.
+          (unless (and (eq? frame (selected-frame))
+                       (not (eq? frame (window-frame window))))
+            (set! frame (window-frame window))
+            (if (eq? frame (selected-frame))
+                (select-window window)
+                (begin
+                  (set!frame-selected-window frame window)
+                  (select-frame frame)))))))
+
+    (define (quit-restore-window window bury-or-kill)
+      ;; GNU Emacs's `quit-restore-window' (`window.el:5383'): "Quit
+      ;; WINDOW and deal with its buffer. According to information stored
+      ;; in WINDOW's `quit-restore' and `quit-restore-prev' parameters
+      ;; either (1) delete WINDOW and its frame, (2) delete WINDOW but
+      ;; leave its frame alone, (3) restore the buffer previously shown in
+      ;; WINDOW, or (4) make WINDOW display some other buffer."
+      ;;
+      ;; **This is what makes RET in `*Completions*` behave like Emacs.**
+      ;; `display-buffer` records the window that was selected when it
+      ;; showed the buffer - for the completion list, the minibuffer
+      ;; window - and the second branch below deletes the completion
+      ;; window and selects that one again. Without the parameter the
+      ;; completion window was deleted by hand and the cursor was left in
+      ;; whichever regular window the deletion happened to choose, which
+      ;; is the departure Chris reported.
+      ;;
+      ;; Not carried, each with what it waits for: the `'tab` arm
+      ;; (`window-deletable-p` never answers `'tab` here), the frame
+      ;; auto-hide function (no iconification), and `window-side`
+      ;; windows (nothing sets that parameter).
+      ;;--------------------------------------------------------------
+      (let* ((window (window-normalize-window window #t))
+             (buffer (window-buffer window))
+             (quit-restore (window-parameter window 'quit-restore))
+             (quit-restore-prev (window-parameter window 'quit-restore-prev))
+             (quit-restore-2 (%quit-restore-nth quit-restore 2))
+             (quit-restore-prev-2 (%quit-restore-nth quit-restore-prev 2))
+             (prev-buffer
+              (let loop ((bufs (window-prev-buffers window)))
+                (cond ((null? bufs) #f)
+                      ((and (not (eq? (car (car bufs)) buffer))
+                            (buffer-live-p (car (car bufs))))
+                       (car (car bufs)))
+                      (else (loop (cdr bufs))))))
+             (dedicated (window-dedicated-p window))
+             (frame (window-frame window))
+             (quint #f)
+             (reset-prev #f))
+        (cond
+         ;; First try to delete dedicated windows that are not side
+         ;; windows.
+         ((and dedicated (not (eq? dedicated 'side))
+               (window--delete window #t
+                               (if (memq bury-or-kill '(kill killing)) #t #f)))
+          ;; If the previously selected window is still alive, select it.
+          (window--quit-restore-select-window quit-restore-2 frame))
+         ((and (not prev-buffer)
+               (or (memq (%quit-restore-nth quit-restore 1) '(frame tab))
+                   (and (eq? (%quit-restore-nth quit-restore 1) 'window)
+                        ;; If the window has been created on an existing
+                        ;; frame and ended up as the sole window on that
+                        ;; frame, do not delete it (Bug#12764).
+                        (not (eq? window (frame-root-window window)))))
+               (eq? (%quit-restore-nth quit-restore 3) buffer)
+               ;; Delete WINDOW if possible.
+               (window--delete window #f (eq? bury-or-kill 'kill)))
+          ;; If the previously selected window is still alive, select it.
+          (window--quit-restore-select-window quit-restore-2 frame))
+         ((and (or (and (*quit-restore-window-no-switch*) (not prev-buffer))
+                   ;; Ignore first of the previous buffers if
+                   ;; `quit-restore-window-no-switch` says so.
+                   (and (eq? (*quit-restore-window-no-switch*) 'skip-first)
+                        (not (pair? (cdr (window-prev-buffers window))))))
+               ;; Delete WINDOW if possible.
+               (window--delete window #f
+                               (if (memq bury-or-kill '(kill killing)) #t #f)))
+          ;; If the previously selected window is still alive, select it.
+          (window--quit-restore-select-window quit-restore-2 frame))
+         ((or (and (let ((c (%quit-restore-nth quit-restore-prev 1)))
+                     (set! quint c)
+                     (pair? c))
+                   (buffer-live-p (car quint))
+                   (eq? (%quit-restore-nth quit-restore-prev 3) buffer)
+                   ;; Use selected window from quit-restore-prev.
+                   (begin (set! quit-restore-2 quit-restore-prev-2) #t)
+                   ;; We want to reset quit-restore-prev only.
+                   (begin (set! reset-prev #t) #t))
+              (and (let ((c (%quit-restore-nth quit-restore 1)))
+                     (set! quint c)
+                     (pair? c))
+                   (buffer-live-p (car quint))
+                   (eq? (%quit-restore-nth quit-restore 3) buffer)))
+          ;; Show another buffer stored in quit-restore(-prev) parameter.
+          (when (and (integer? (%quit-restore-nth quint 3))
+                     ;; Make sure the actual combination type of WINDOW
+                     ;; matches the one stored in the new fifth subslot of
+                     ;; the second slot of the `quit-restore-prev` or
+                     ;; `quit-restore` parameter. Otherwise we might end
+                     ;; up with a window unexpectedly resizing in the
+                     ;; wrong direction (Rahguzar's scenario for
+                     ;; Bug#81614).
+                     (eq? (%quit-restore-nth quint 4) (window-combined-p window))
+                     (if (window-combined-p window)
+                         (/= (%quit-restore-nth quint 3)
+                             (window-total-height window))
+                         (/= (%quit-restore-nth quint 3)
+                             (window-total-width window))))
+            ;; Try to resize WINDOW to its old height but don't signal
+            ;; an error.
+            (guard (e (else #f))
+              (window-resize
+               window
+               (- (%quit-restore-nth quint 3)
+                  (if (window-combined-p window)
+                      (window-total-height window)
+                      (window-total-width window)))
+               (window-combined-p window #t))))
+          (set-window-dedicated-p window #f)
+          ;; Restore WINDOW's previous buffer, start and point position.
+          (set-window-buffer-start-and-point
+           window (%quit-restore-nth quint 0)
+           (%quit-restore-nth quint 1) (%quit-restore-nth quint 2))
+          ;; Restore the `side` dedicated flag as well.
+          (when (eq? dedicated 'side)
+            (set-window-dedicated-p window 'side))
+          ;; Deal with the buffer we just removed from WINDOW.
+          (let ((entry (and (eq? bury-or-kill 'append)
+                            (assq buffer (window-prev-buffers window)))))
+            (when (memq bury-or-kill '(bury burying kill killing))
+              ;; Remove buffer from WINDOW's previous and next buffers.
+              (unrecord-window-buffer window buffer))
+            (when entry
+              ;; Append old buffer's entry to list of WINDOW's previous
+              ;; buffers so it's less likely to get switched to soon but
+              ;; `display-buffer-in-previous-window` can nevertheless
+              ;; find it.
+              (set-window-prev-buffers
+               window (append (window-prev-buffers window) (list entry)))))
+          ;; Reset the quit-restore(-prev) parameter.
+          (set-window-parameter window 'quit-restore-prev #f)
+          (unless reset-prev
+            ;; If quit-restore-prev was not used, reset the quit-restore
+            ;; parameter
+            (set-window-parameter window 'quit-restore #f))
+          ;; If WINDOW is the selected window and the previously selected
+          ;; window is still alive, try to select that window. But do
+          ;; that only if WINDOW is either the selected window or we are
+          ;; neither "burying" nor "killing".
+          (unless (and (not (eq? window (selected-window)))
+                       (memq bury-or-kill '(killing burying)))
+            (window--quit-restore-select-window quit-restore-2)))
+         (else
+          ;; Show some other buffer in WINDOW and leave the
+          ;; quit-restore(-prev) parameters alone (Juri's idea).
+          ;; Make sure that WINDOW is no more dedicated.
+          (set-window-dedicated-p window #f)
+          ;; Try to switch to a previous buffer. Delete the window only
+          ;; if that is not possible (Bug#48367).
+          (if (switch-to-prev-buffer window bury-or-kill)
+              (when (eq? dedicated 'side)
+                (set-window-dedicated-p window 'side))
+              (window--delete window #f
+                              (if (memq bury-or-kill '(kill killing)) #t #f)))))
+        ;; Deal with the buffer.
+        (cond
+         ((not (buffer-live-p buffer)) #f)
+         ((eq? bury-or-kill 'kill) (%kill-buffer buffer))
+         ((eq? bury-or-kill 'bury) (bury-buffer buffer)))
+        #f))
 
     (define display-buffer-below-selected
       ;; GNU Emacs's `display-buffer-below-selected' (window.el): "Try
@@ -3752,16 +4265,30 @@ by this function.  This happens in an interactive call."
         ;; the echo row is the frame's last one, placed from the root's
         ;; new bottom edge.
         (when mini
+          ;; **The cell and pixel views of the mini window are written
+          ;; separately, and they may disagree on purpose.** The C
+          ;; (`window.c:5122-5136`) sets `m->total_lines` to
+          ;; `mini_height / unit` and `m->pixel_height` to `mini_height`,
+          ;; then `m->top_line` to `r->top_line + r->total_lines` and
+          ;; `m->pixel_top` to `r->pixel_top + r->pixel_height`. When the
+          ;; frame's drawing area is not a whole number of lines the
+          ;; root's `total_lines` is rounded *up* by
+          ;; `window--pixel-to-total` while its pixel height stays exact,
+          ;; so the mini's cell top is one row past its pixel top's row.
+          ;; The deriving setters (`set!window-top` and friends) would
+          ;; recompute the pixel top from that rounded cell top and put
+          ;; the echo row in the middle of the last text row - the 3-pixel
+          ;; band above the minibuffer Chris saw at some font sizes.
           (if horizontal
               (begin
-                (set!window-width mini (quotient new-pixel-size unit))
-                (set-window-pixel-width! mini new-pixel-size))
+                (set!%window-width mini (quotient new-pixel-size unit))
+                (set!%window-pixel-width mini new-pixel-size))
               (begin
-                (set!window-height mini (quotient mini-height unit))
-                (set-window-pixel-height! mini mini-height)
-                (set!window-top mini (+ (window-top root)
-                                        (window-height root)))
-                (set-window-pixel-top! mini (+ (window-pixel-top root)
+                (set!%window-height mini (quotient mini-height unit))
+                (set!%window-pixel-height mini mini-height)
+                (set!%window-top mini (+ (window-top root)
+                                         (window-height root)))
+                (set!%window-pixel-top mini (+ (window-pixel-top root)
                                                (window-pixel-height root))))))))
 
     (define (window--resize-reset . args)

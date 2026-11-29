@@ -20200,3 +20200,92 @@ The earlier root-engine fix (`window--resize-root-window-vertically`
 for a split root) and the prompt-resize gate are both real and kept;
 neither was this symptom. Do not trust a redisplay-ordering bug to an
 in-suite pixel test without first putting the bug back.
+
+# Handoff - the completion list's RET, and the minibuffer's two boxes
+# (2026-11-29)
+
+Chris's reports, all from the Gtk editor: RET in `*Completions*` completed
+the name instead of opening the file; the minibuffer looked like a regular
+buffer and left a large empty space; then, after RET was made to select, the
+minibuffer "grows to about four lines" when the list appears and "about ten
+lines" after choosing. Plus the earlier
+`Wrong type argument ... (display-buffer-same-window (inhibit-same-window
+. #f))`. DEPARTURES.md's section of this date has the C and every departure;
+this is what the next session needs.
+
+## What landed
+
+- **The RET chain** (`simple.el`): `choose-completion`,
+  `choose-completion-string`, `completion-list-mode` (derived from
+  `special-mode`), its map with RET, the help lines, and
+  `completion-reference-buffer`/`completion-base-position` as buffer-locals.
+  M-RET in the minibuffer is `minibuffer-choose-completion`.
+- **The display/quit chain** (`window.el`): `display-buffer-record-window`,
+  `window--display-buffer` (the ACTION's `(cdr action)` entries),
+  `quit-window` (a command over `quit-window-kill-buffer`/`quit-window-hook`),
+  `quit-restore-window`, `window--delete`,
+  `window--quit-restore-select-window`. `frame-root-window` accepts a window.
+- **Splits size in pixels, both branches** (`window.scm`):
+  `%split-window-install!`'s new-parent branch takes the split window's exact
+  pre-split rectangle and gives both children pixel sizes through the resize
+  engine; the sibling branch does the same with the pre-mutation pixel size.
+  The completion list's `display-buffer-at-bottom` split of the root is the
+  case that exposed it.
+- **The minibuffer window's two boxes** (`frame.scm`/`window.scm`):
+  `window-resize-apply-total` and `resize_frame_windows` write its cell top
+  and pixel top with the raw setters, as `window.c:5024`/`:5122` do. They
+  disagree on purpose when the frame's drawing area is not a whole number of
+  lines.
+- Tests: `pgtk-test.scm`'s `schemacs_pgtk_split_remainder` (12), and
+  `tools/pty-check.py`'s `completion-choose`.
+
+## Before touching it
+
+- **Do not size a split from a window whose cell size the split already
+  wrote.** The pixel size must be read first (`window.el:5825`); the
+  pre-split values are passed into `%split-window-install!` for that reason.
+- **The subtraction is on the split axis**: `(if horizontal p-width
+  p-height)`. Using the height for a horizontal split gave the left window
+  zero pixels and took out mouse, scroll-bar and window-state tests.
+- **The minibuffer window's cell top is deliberately not `pixel_top /
+  line-height`.** A deriving setter moves the echo row by the frame's
+  remainder on every `window--pixel-to-total` - a band of background above
+  the minibuffer. Use `set!%window-top`/`set!%window-pixel-top` (and the
+  width/height pair) where the C writes the two views separately; the raw
+  setters are exported from `frame.scm` for exactly this.
+- **A restore point for window tests**: the `*Completions*` window's
+  `quit-restore` third element is the minibuffer window, which is what makes
+  RET return to the prompt. `completion-display-window` records it *after*
+  the split, while the minibuffer is still selected.
+- `display-graphic-p` stands in for `display-mouse-p` in the completion help
+  text; the terminal has no mouse reporting, so it is exact here.
+
+## `C-x o` profiled: 2 ms of Scheme, 1.8 s of menu-bar widgets
+
+Measured in a live Gtk editor, 20 iterations each: `other-window` **0.046
+ms**, `select-window` 0.061 ms, an unchanged `redisplay-frames!` 0.88 ms,
+but `other-window` + `redisplay-frames!` **2053 ms per call**. The breakdown:
+`pgtk-set-frame-menubar` **1842 ms**, the tool bar 0.16 ms, the redisplay
+after it 13.6 ms.
+
+`select-window` records the buffer (`window.c:575-583`, Emacs's own rule), so
+the Buffers menu's two most recent entries swap and the built `menu_items`
+vector differs in 6 slots - a real change, which Emacs rebuilds in C
+(`xmenu.c:1082`). `pgtk-update-menubar-toggles!` accepts enable/selected
+changes only, so this takes the full `pgtk-install-menubar!`: all 347 slots'
+widgets recreated, ~3 ms per guile-gi crossing. **The fix is in the Gtk
+front end** - reuse the menubar and each top-level item's `GtkMenu`, and
+rebuild only the submenu whose range changed (here Buffers), or patch labels
+and order in place. Mind the tool-bar reuse loop's Guile 3.0.11 segfault
+before copying that approach.
+
+## Still open
+
+- The Gtk frame's drawing area loses the menu/tool bar's height on the first
+  command rather than the toplevel growing: measured fresh at 504 pixels,
+  then 437 after `C-x C-f` or `C-x 2`, with the window tree re-tiled
+  correctly each time. It is pre-existing and not this pass's; a fix belongs
+  to the front end's bar-creation path (`pgtk-grow-by-menubar!` /
+  `pgtk-grow-by-toolbar!`), not to the window tree.
+- `completion-list-mode-map`'s `:suppress` (typing a letter in the list
+  inserts it), the standing `special-mode-map` gap.

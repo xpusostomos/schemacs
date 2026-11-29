@@ -450,6 +450,7 @@
     *charset-table*
     *check-fixnum-coerce-marker-function*
     *check-mark-function*
+    *choose-completion-string-functions*
     *clear-message-function*
     *coding-categories-bound*
     *coding-category-priority*
@@ -543,6 +544,7 @@
     *completion-auto-wrap*
     *completion-ignore-case*
     *completion-ignored-extensions*
+    *completion-no-auto-exit*
     *completion-setup-hook*
     *completion-show-help*
     *completion-show-inline-help*
@@ -617,6 +619,7 @@
     *dired-trivial-filenames*
     *disabled-command-function*
     *dispatch-event*
+    *display-buffer-mark-dedicated*
     *display-buffer-overriding-action*
     *display-color-cells*
     *display-type*
@@ -1011,6 +1014,9 @@
     *query-replace-read-from-default*
     *query-replace-read-from-regexp-default*
     *quit-flag*
+    *quit-restore-window-no-switch*
+    *quit-window-hook*
+    *quit-window-kill-buffer*
     *read-answer-short*
     *read-buffer-completion-ignore-case*
     *read-buffer-function*
@@ -2550,6 +2556,9 @@
     check-coding-system
     check-face
     choose-completion
+    choose-completion-deselect-if-after
+    choose-completion-guess-base-position
+    choose-completion-string
     cl--defmethod-doc-pos
     cl-delete-duplicates
     cl-intersection
@@ -2923,6 +2932,10 @@
     completion-boundaries
     completion-candidates-message
     completion-complete-and-exit
+    completion-list-candidate-at-point
+    completion-list-insert-choice-function
+    completion-list-mode
+    completion-list-mode-hook
     completion-list-mode-map
     completion-setup-function
     completion-styles-alist
@@ -3232,6 +3245,7 @@
     dispatch-key-event
     display-buffer
     display-buffer-below-selected
+    display-buffer-record-window
     display-cell-size
     display-color-cells
     display-color-p
@@ -5311,15 +5325,21 @@
     set!%window-end-pos
     set!%window-end-valid?
     set!%window-end-vpos
+    set!%window-height
     set!%window-hscroll
     set!%window-min-hscroll
     set!%window-next-buffers
     set!%window-old-point
+    set!%window-pixel-height
+    set!%window-pixel-top
+    set!%window-pixel-width
     set!%window-point
     set!%window-prev-buffers
     set!%window-start
     set!%window-start-at-line-beg
     set!%window-suspend-auto-hscroll?
+    set!%window-top
+    set!%window-width
     set!abbrev-mode-variable!
     set!adaptive-fill-first-line-regexp
     set!adaptive-fill-mode

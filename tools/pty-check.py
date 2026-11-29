@@ -2408,6 +2408,70 @@ def check_completion_tab_tab():
     return problems
 
 
+def check_completion_choose():
+    """RET in the completions window opens the chosen file.
+
+    GNU Emacs binds RET in `*Completions*` to `choose-completion`
+    (`simple.el:10117`): the candidate at point is inserted into the
+    minibuffer that asked and, for a file name that is not a directory,
+    the minibuffer exits. `choose-completion-string` calls
+    `quit-window` first, whose `quit-restore` parameter deletes the
+    list's window and selects the minibuffer again, so `read-file-name`
+    returns and `find-file` visits the file. The old port bound RET to
+    `minibuffer-completion-exit`, which completed the name in place and
+    left the prompt and the list up; Chris saw the cursor land in a
+    regular buffer with the minibuffer still on screen.
+    """
+    directory = "/tmp/pty-check-completion-choose"
+    os.makedirs(directory, exist_ok=True)
+    for name, text in (("alpha.txt", "ALPHA-CONTENT\n"),
+                       ("beta.txt", "BETA-CONTENT\n")):
+        open(os.path.join(directory, name), "w").write(text)
+    start = "/tmp/pty-check-completion-choose-start.txt"
+    open(start, "w").write("START-CONTENT\n")
+    typed = directory + "/"
+    C_n = b"\x0e"
+
+    def mode_lines(screen):
+        return [r for r in screen.split("\n") if MODE_LINE_RE.search(r)]
+
+    # TAB TAB lists both names; C-x o twice moves from the minibuffer to
+    # the file window and then to the completions window; C-n walks down
+    # the two help lines, the blank and the heading to the candidates;
+    # RET chooses the first one, alpha.txt.
+    screen = screen_of(drive([C_x + C_f, C_a, C_k, typed.encode(),
+                              b"\t", b"\t",
+                              C_x + b"o", C_x + b"o",
+                              C_n, C_n, C_n, C_n, RET], start))
+    ml = mode_lines(screen)
+    problems = []
+    if len(ml) != 1:
+        problems.append("the list's window outlived the choice (%d mode "
+                        "lines, expected 1)" % len(ml))
+    if "Find file:" in screen:
+        problems.append("the minibuffer is still reading after RET")
+    # **Which candidate is first is this tree's business, not the
+    # check's**: the list comes in `readdir` order where Emacs sorts it
+    # (`completions-sort`, a named departure of the completion pass).
+    # What RET must do is open the file whose name the mode line now
+    # carries, and no other - so the check reads the name off the mode
+    # line and demands that file's content.
+    chosen = [n for n in ("alpha.txt", "beta.txt") if n in " ".join(ml)]
+    if len(chosen) != 1:
+        problems.append("the mode line does not name exactly one of the "
+                        "two candidates: %r" % (ml,))
+    else:
+        own = "ALPHA-CONTENT" if chosen[0] == "alpha.txt" else "BETA-CONTENT"
+        other = "BETA-CONTENT" if chosen[0] == "alpha.txt" else "ALPHA-CONTENT"
+        if own not in screen:
+            problems.append("%s's text is not on screen" % chosen[0])
+        if other in screen:
+            problems.append("the other candidate's text is on screen too")
+    if "START-CONTENT" in screen:
+        problems.append("the original file is still showing")
+    return problems
+
+
 def check_completion_columns():
     """Ask for the completion list and get it in *columns*.
 
@@ -6557,6 +6621,7 @@ CHECKS = {
     "completions": check_completions,
     "completion-ui": check_completion_ui,
     "completion-tab-tab": check_completion_tab_tab,
+    "completion-choose": check_completion_choose,
     "completion-columns": check_completion_columns,
     "completion-window": check_completion_window,
     "completion-width": check_completion_width,

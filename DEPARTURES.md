@@ -23199,3 +23199,197 @@ test inside `pgtk-test.scm` could not make the distinction - measured,
 it passed with the bug put back, because that process's other frames
 keep the redisplay flags churning and every row is rebuilt - so the
 check is a tool of its own, and the note in its header says why.
+
+# The completion window's RET, and the minibuffer's two views (2026-11-29)
+
+Chris, from the Gtk editor: `C-x C-f`, `TAB TAB` for the completion window,
+`C-x o` into `*Completions*`, move to an item and `RET` opened the file on a
+terminal but on Gtk merely completed the name and left the cursor in a regular
+buffer - and the minibuffer looked "the size of a regular buffer"; pressing RET
+there left a large empty space. The same session reported
+`Wrong type argument in position 2 (expecting association list):
+(display-buffer-same-window (inhibit-same-window . #f))`, and then, after RET
+was made to select, that the minibuffer "grows to about four lines" when the
+list appears and "to about ten lines and stays there" after choosing.
+
+## 1. RET in `*Completions*` was not `choose-completion`
+
+GNU Emacs binds RET in the completion list to `choose-completion`
+(`simple.el:10117`), and `minibuffer-choose-completion` to M-RET in the
+minibuffer (`:10128`). The commands are in `simple.el`:
+
+- `choose-completion (&optional event no-exit no-quit)` (`:10573`), whose
+  interactive spec is `(list last-nonmenu-event current-prefix-arg)`;
+- `choose-completion-string (choice &optional buffer base-position
+  insert-function)` (`:10653`), which runs
+  `choose-completion-string-functions`, inserts through
+  `completion-list-insert-choice-function` (`completion--replace`), and exits
+  the minibuffer unless the choice is a directory boundary,
+  `completion-no-auto-exit` is set, or the minibuffer is no longer active.
+
+The port had a `minibuffer-completion-exit` bound to RET that completed the
+text in the minibuffer and never exited. It is replaced by Emacs's two
+functions and `completion-list-mode` (`:10732`, derived from `special-mode`)
+with `completion-list-mode-map`'s RET binding; `completion-setup-function`
+now enters the mode, records `completion-reference-buffer` and
+`completion-base-position`, and inserts Emacs's own help lines. The
+`quit-restore` parameter is what removes the list's window and reselects the
+minibuffer - see 2.
+
+**Departure named in the source**: the help lines are written with the keys
+spelled out (`M-RET`, `M-<down>`, `M-<up>`) instead of through
+`substitute-command-keys`, because nothing here substitutes `\[...]`. The
+display with a mouse gets Emacs's "Click or type M-RET ..." branch
+(`display-mouse-p`, `simple.el:10789`), with `display-graphic-p` standing in:
+this tree's terminal has no mouse reporting at all, so a graphic frame is the
+only display that has a mouse here.
+
+## 2. `display-buffer`'s action, and `quit-restore`
+
+The association-list error came from `display-buffer` handing its whole ACTION
+to `window--display-buffer`; Emacs passes `(cdr action)` - the action's
+alist - and `window--display-buffer` `assq`s `inhibit-same-window` in it
+(`window.el:5194`, `:5233`). With the whole action the `assq` got a list whose
+car is the function symbol, and the action `(display-buffer-same-window
+(inhibit-same-window . #f))` raised. `display-buffer` now passes the entries.
+
+`display-buffer-record-window` (`window.el:6986`), `window--display-buffer`,
+`quit-window` (`:5309`) and `quit-restore-window` (`:5383`) are ported:
+the `quit-restore` parameter is `(KIND EXTRA SELECTED-WINDOW BUFFER)`, where
+the third element is the window selected when the buffer was displayed, and
+`quit-restore-window`'s delete branch selects it again. That is the mechanism
+behind "RET in the list returns to the prompt": TAB displays the list from the
+minibuffer, so the minibuffer window is the third element, and choosing must
+land back there.
+
+`quit-window` is a command over `quit-window-kill-buffer` and
+`quit-window-hook` now; `frame-root-window` accepts a window (`window.c`), as
+`quit-restore-window`'s "sole window on that frame" test asks. Headless
+`q` in `*Help*`, the Buffer Menu and Dired was broken by the old
+`frame-root-window`-with-a-window error and works again.
+
+## 3. A split lost the pixel rectangle's remainder, on both axes
+
+`split-window` reads the split window's pixel size *before* it changes its
+cell size, sets the new window's pixel size and gives WINDOW the difference,
+then `split-window-internal` applies the parent's children in pixels
+(`window.el:5825`, `:5941`, `:5960`; `window.c:5410`, `:5680`). This tree's
+split wrote only cell sizes, and a new parent's pixel rectangle came from
+cells. A Gtk frame's drawing area is usually not a whole number of lines, so
+each split added the row remainder back and the children overflowed the
+parent: the completion list drew over its siblings and the minibuffer floated
+above a band. Measured on the live Gtk display before the fix: after
+`TAB TAB` the root was `0..375` and the echo row's pixel top was `378`;
+after it, the echo row is `375..396`, flush with the allocation.
+
+Both branches of the split are in Emacs's shape now:
+
+- a **new parent** takes the split window's exact pre-split pixel rectangle,
+  and the two children are sized in pixels through the resize engine;
+- a **sibling split** (WINDOW already in a same-axis combination) writes the
+  old window's pixel size from the value read before its cell size was
+  rewritten - reading it afterwards is the rows it keeps times the line
+  height, which gave it zero pixels - and sets both children's new pixels
+  before `window_resize_apply`.
+
+**The axis is not optional.** The first version subtracted the new window's
+pixel width from the old window's pixel *height*, so `C-x 3` on a 24x80 frame
+gave the left window `22 - 40 -> 0` pixels: the terminal suite's window
+tests saw `(0 0 0 23)` edges, and the mouse pointer, scroll-bar and
+window-state suites followed. All 10 failures were this one line
+(`(if horizontal p-width p-height)`).
+
+## 4. The minibuffer window's cell box and pixel box disagree on purpose
+
+`window--pixel-to-total` (`window.el:2805`) rounds the root's line count to
+the nearest integer, so a frame whose drawing area is not a whole number of
+lines has `root.total_lines` one row more than `root.pixel_height /
+line_height`. The C keeps the minibuffer window's two views separately:
+
+- `window_resize_apply_total` (`window.c:5003`) writes only `m->top_line` and
+  `m->total_lines` - "This function does not assign pixel or normal size
+  values" - and
+- `resize_frame_windows` (`window.c:5122`) writes `m->top_line = r->top_line +
+  r->total_lines` **and** `m->pixel_top = r->pixel_top + r->pixel_height`.
+
+The port passed the minibuffer window through the deriving setters
+(`set!window-top` and friends), which write `pixel_top = top_line *
+line_height`. Every `window--pixel-to-total` - which every split calls - then
+moved the echo row down by the frame's remainder. Measured on the live Gtk
+frame (396-pixel drawing area, 21-pixel lines, 3-pixel remainder): root
+`0..375`, echo row pixel top `378`; the 3-pixel band above the minibuffer is
+exactly this. `window_resize_apply_total` and `resize_frame_windows` write the
+two views with the raw field setters now, as the C does. The cell top remains
+one row past the pixel top's row, and that disagreement is the C's.
+
+## Verification
+
+- **Live Gtk** (Xvfb, synthetic Gdk key events): fresh frame, `C-x C-f`,
+  `TAB TAB`, `C-x o` into `*Completions*`, `C-n` to a candidate, RET - the
+  list's window closes, that candidate's file is selected, the minibuffer is
+  gone, and the echo row's pixel top is the root's pixel bottom (375 of a
+  396-pixel drawing area). The GUI help line reads "Click or type M-RET ...".
+- **Regression tests**: `pgtk-test.scm`'s `schemacs_pgtk_split_remainder` (12)
+  pins the echo row at the root's pixel bottom before and after a completion
+  split and after `completion-fit-window`'s delete-and-resplit, and checks a
+  horizontal split's children edge to edge with a 3-pixel frame remainder.
+  Seen red with each fix reverted: the deriving setter fails two echo-row
+  rows; the `p-height` subtraction fails all four horizontal rows.
+- `tools/pty-check.py`'s `completion-choose` drives the user's keys on a
+  terminal and asserts the file is visited, the list's window is gone, no
+  prompt remains and the original buffer is not showing. Seen red with RET
+  bound to a non-choosing command (the reported symptom: the list and the
+  prompt stay, the original buffer still shows).
+- All **124 suites** pass (exit 0) and the full pty battery is **118/118** on
+  the settled tree, run alone.
+
+## `C-x o` on Gtk: the Buffers menu rebuild (profile, not a departure in the
+## Lisp)
+
+Chris: "can you profile C-x o, it is really slow". Measured in a live Gtk
+editor, in-process, 20 iterations each:
+
+| operation | per call |
+|---|---|
+| `other-window` alone | **0.046 ms** |
+| `other-window` + `redisplay-frames!` | **2053 ms** |
+| `redisplay-frames!` with nothing changed | 0.88 ms |
+| `select-window` (same window) | 0.061 ms |
+
+Split of the 2053 ms, by calling the front end's parts directly after an
+`other-window`:
+
+| part | ms |
+|---|---|
+| `pgtk-set-frame-menubar` | **1842** |
+| `pgtk-set-frame-toolbar` | 0.16 |
+| the redisplay after it | 13.6 |
+
+The menu bar's built `menu_items` vector differs in exactly **6 slots** after
+the switch. Every GNU Emacs `select-window` with NORECORD nil calls
+`record_buffer` on the window's buffer (`window.c:538`, `:575-583`, "it's
+important that we call record_buffer"), so the Buffers menu's two most recent
+entries swap - **the rebuild itself is Emacs's behaviour**, not a departure.
+Emacs's `set_frame_menubar` rebuilds its widgets in C (`xmenu.c:1082`);
+`pgtk-update-menubar-toggles!` only accepts enable/selected changes, so this
+vector difference takes the full `pgtk-install-menubar!`, which recreates all
+347 item slots' widgets, and each guile-gi crossing costs ~3 ms.
+
+**The fix is a front-end one and is not in this pass**: reuse the existing
+`GtkMenuBar` and each top-level item's `GtkMenu`, rebuilding only the submenu
+whose built range changed (here, Buffers), or patch labels/order in place.
+The earlier per-item tool-bar reuse loop segfaulted at Guile 3.0.11's default
+optimization level (see the tool-bar handoff); the same care applies.
+
+## Not carried
+
+- `choose-completion-deselect-if-after` is a plain variable, as Emacs
+  `defvar`s it; `completion-no-auto-exit` and
+  `choose-completion-string-functions` are parameters because Emacs
+  `let`-binds them.
+- `completion-list-mode`'s `completion-list-mode-map` inherits
+  `special-mode-map` through the keymap parent walk; `:suppress t` is not
+  carried (the tree's keymaps have no layer for it), which is the standing
+  `special-mode-map` gap.
+- The `quit-restore` `'tab` kind and the frame auto-hide function are named
+  gaps in `quit-restore-window`.

@@ -273,6 +273,15 @@
    set!window-left
    set!window-top
    set!window-width
+   ;; The raw field writers `resize_frame_windows` and
+   ;; `window_resize_apply_total` need: they write the minibuffer
+   ;; window's cell and pixel boxes independently (the C's
+   ;; `window.c:5122' and `:5024'), and a frame whose drawing area is
+   ;; not a whole number of lines has a rounded cell top and an exact
+   ;; pixel top that disagree on purpose. The deriving setters above
+   ;; would recompute one from the other and lose the remainder.
+   set!%window-top set!%window-height set!%window-width
+   set!%window-pixel-top set!%window-pixel-width set!%window-pixel-height
    ;; GNU Emacs's `w->start' and what is stored beside it: where the
    ;; window's display begins, whether that was a line beginning, where
    ;; its last glyph was, and the line-number cache `%l' counts from.
@@ -4955,12 +4964,23 @@ first (leftmost) menu-bar item; you can select other items by typing
 
     (define (frame-root-window . args)
       ;; GNU Emacs's `frame-root-window` (`frame.c`): "Return the root
-      ;; window of FRAME. FRAME defaults to the selected frame." The
-      ;; root is the body tree's first entry - `frame-windows` always
-      ;; holds exactly one, because a split replaces the window it split
-      ;; with the internal window that now holds both halves.
+      ;; window of FRAME-OR-WINDOW. If omitted, it defaults to the
+      ;; selected frame. If FRAME-OR-WINDOW is a window, the root window
+      ;; of its frame is returned." The root is the body tree's first
+      ;; entry - `frame-windows` always holds exactly one, because a
+      ;; split replaces the window it split with the internal window that
+      ;; now holds both halves.
+      ;;
+      ;; **The window argument is Emacs's, and `quit-restore-window`
+      ;; passes one**: `(not (eq window (frame-root-window window)))`
+      ;; (`window.el:5415'). Taking only a frame made that call raise
+      ;; "Wrong type argument: #<window ...>" instead.
       ;;--------------------------------------------------------------
-      (let ((frame (or (%opt args 0) (*current-frame*))))
+      (let* ((thing (%opt args 0))
+             (frame (cond ((not thing) (*current-frame*))
+                          ((window-type? thing)
+                           (window-frame thing))
+                          (else thing))))
         (and frame (car (frame-windows frame)))))
 
     (define (frame-root-window-p window)
@@ -5623,10 +5643,19 @@ first (leftmost) menu-bar item; you can select other items by typing
           (%window-resize-apply-total-1 root horizontal)
           (let ((mini (frame-minibuffer-window frame)))
             (when (and mini (not (eq? mini root)))
+              ;; "This function does not assign pixel or normal size
+              ;; values" (`window.c:5010`): the C writes `m->top_line`
+              ;; and `m->total_lines` only, and `resize_frame_windows`
+              ;; has already put the pixel box at the root's exact pixel
+              ;; bottom. The deriving setters here would recompute the
+              ;; pixel top from the *rounded* cell top
+              ;; (`window--pixel-to-total` rounds the root's line count
+              ;; up), moving the echo row down by the frame's sub-row
+              ;; remainder on every `window--pixel-to-total`.
               (if horizontal
-                  (set!window-width mini (window-new-total mini))
+                  (set!%window-width mini (window-new-total mini))
                   (begin
-                    (set!window-top mini (+ (window-top root) (window-height root)))
-                    (set!window-height mini (window-new-total mini)))))))
+                    (set!%window-top mini (+ (window-top root) (window-height root)))
+                    (set!%window-height mini (window-new-total mini)))))))
         #t))
     ))
