@@ -11,7 +11,16 @@
 (import
  (scheme base)
  (only (srfi 64) test-assert test-equal test-begin test-end)
- (only (schemacs buffer) allocate-buffer set-buffer buffer-local-value)
+ (only (srfi srfi-13) string-contains)
+ (only (oop goops) make)
+ (only (schemacs dispnew) current-display)
+ (only (schemacs test-display) <test-display>)
+ (only (schemacs frame) new-frame *current-frame* *current-buffer*)
+ (only (schemacs buffer) allocate-buffer set-buffer buffer-local-value
+       get-buffer get-buffer-create with-current-buffer erase-buffer)
+ (only (schemacs minibuffer)
+       shell-command shell-command-on-region async-shell-command)
+ (only (schemacs process) accept-process-output)
  (only (schemacs editfns) insert point point-max goto-char
        buffer-substring-no-properties)
  (only (schemacs simple)
@@ -242,3 +251,64 @@
                 1 ran)))
 
 (test-end "schemacs_simple_mode_hook")
+
+;;----------------------------------------------------------------------
+;; `shell-command' and `shell-command-on-region' (`simple.el:4398')
+;;----------------------------------------------------------------------
+;; Every expectation is Emacs 31.1's `emacs -Q --batch' answer for the
+;; same calls: the replace form returns 0 and leaves "ABC", the plain
+;; form returns 0, leaves the source buffer and puts "ABC" in
+;; `shell-command-buffer-name', and `shell-command "echo hi"' leaves
+;; "hi\n" there. The async form is driven with `accept-process-output'
+;; until its buffer has the text - a bounded wait, as the comint suite
+;; waits on its shell.
+
+(test-begin "schemacs_simple_shell_command")
+
+(current-display (make <test-display>))
+(*current-frame* (new-frame (get-buffer-create "simple-shell") 24 80))
+(*current-buffer* #f)
+
+(test-equal "shell-command-on-region with REPLACE replaces the region"
+  (list 0 "ABC")
+  (with-current-buffer (get-buffer-create "*simple-sh-test*")
+    (erase-buffer)
+    (insert "abc")
+    (let ((ret (shell-command-on-region 1 4 "tr a-z A-Z" #f #t)))
+      (list ret (buffer-substring-no-properties 1 (point-max))))))
+
+(test-equal "without REPLACE the source is untouched and the output is separate"
+  (list 0 "abc" "ABC")
+  (with-current-buffer (get-buffer-create "*simple-sh-test*")
+    (erase-buffer)
+    (insert "abc")
+    (let ((ret (shell-command-on-region 1 4 "tr a-z A-Z" #f #f)))
+      (list ret
+            (buffer-substring-no-properties 1 (point-max))
+            (with-current-buffer (get-buffer-create "*Shell Command Output*")
+              (buffer-substring-no-properties 1 (point-max)))))))
+
+(test-equal "shell-command puts a synchronous command's output in its buffer"
+  (begin
+    (shell-command "echo hi")
+    (with-current-buffer (get-buffer-create "*Shell Command Output*")
+      (buffer-substring-no-properties 1 (point-max))))
+  "hi\n")
+
+(test-assert "async-shell-command delivers output to its own buffer"
+  (begin
+    (async-shell-command "echo async-probe")
+    (let loop ((tries 0))
+      (let ((buf (get-buffer "*Async Shell Command*")))
+        (cond
+         ((and buf
+               (with-current-buffer buf
+                 (string-contains (buffer-substring-no-properties 1 (point-max))
+                                  "async-probe")))
+          #t)
+         ((< tries 250)
+          (accept-process-output #f 0.02)
+          (loop (+ tries 1)))
+         (else #f))))))
+
+(test-end "schemacs_simple_shell_command")

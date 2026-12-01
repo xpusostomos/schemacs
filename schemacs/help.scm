@@ -511,7 +511,8 @@
       ;; is `display-buffer`, which is where `temp-buffer-window-show`
       ;; ends, and it does not select the window.
       ;;--------------------------------------------------------------
-      (let ((buffer (get-buffer-create buffer-or-name)))
+      (let ((buffer (get-buffer-create buffer-or-name))
+            (value #f))
         (with-current-buffer buffer
           (unless (derived-mode-p 'help-mode)
             (when (*help-mode-function*)
@@ -523,7 +524,13 @@
           (parameterize ((*inhibit-read-only* #t))
             (erase-buffer)
             (delete-all-overlays buffer)
-            (callback)))
+            ;; `(let ((standard-output (current-buffer))) (funcall
+            ;; callback))` (`help.el:2257'): output a help command makes
+            ;; with `princ' and `terpri` goes to *Help*, not to the echo
+            ;; area - which is what `help-fns--face-attributes` and its
+            ;; siblings depend on.
+            (parameterize ((*standard-output* (current-buffer)))
+              (set! value (callback)))))
         ;; `temp-buffer-window-show`'s tail (`window.el:113`), which is
         ;; what `help-window-setup` ends at: the buffer unmodified and
         ;; read-only, point at the top *before* the display (so the new
@@ -535,7 +542,10 @@
         (let ((window (display-buffer buffer)))
           (when window
             (set-window-hscroll! window 0)))
-        #f))
+        ;; "The return value from BODY will be returned" - Emacs's
+        ;; `(prog1 (funcall callback) ...)'; `describe-variable` and its
+        ;; siblings answer their buffer's text.
+        value))
 
     (define (internal-temp-output-buffer-show buffer)
       ;; GNU Emacs's `internal-temp-output-buffer-show' (`subr.el:5322'):

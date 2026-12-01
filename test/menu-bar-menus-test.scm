@@ -17,15 +17,49 @@
         (only (guile) string-contains)
         (only (schemacs buffer) allocate-buffer *current-buffer*
               current-buffer with-current-buffer get-buffer-create
-              buffer-read-only? text-editor-undo-list)
+              buffer-read-only? text-editor-undo-list
+              ;; The Options toggles' `:button` forms read it.
+              transient-mark-mode-value set-buffer-local-value!)
+        ;; The `:button` forms are data evaluated where the menu is
+        ;; built; the names they read are imported here for the same
+        ;; reason a mode's interactive expression imports its own.
+        (only (schemacs data) default-value default-boundp set-default)
+        (only (schemacs frame) *blink-cursor-mode* frame-parameter
+              set-frame-parameter)
+        (only (schemacs tool-bar) tool-bar-mode-variable)
+        (only (schemacs scroll-bar) *scroll-bar-mode*)
+        (only (schemacs fringe) fringe-mode-value)
+        (only (schemacs command) command-record-named)
         ;; The Paste form asks the selection backend, as Emacs's does.
         (only (schemacs select) gui-backend-selection-exists-p)
         ;; The undo state the Undo/Redo `:enable` forms read.
         (only (schemacs simple) undo undo--last-change-was-undo-p
               *last-command* *pending-undo-list* *kill-ring*)
+        ;; The debugger toggles' variables - `eval.c`'s.
+        (only (schemacs eval) debug-on-error debug-on-quit)
         (only (guile) eval)
         (only (schemacs frame) *current-frame* new-frame)
-        (only (schemacs editfns) insert buffer-string)
+        (only (schemacs editfns) insert buffer-string goto-char point)
+        ;; The Search submenu's commands and the state its `:enable`
+        ;; forms read (`menu-bar.el:265-406`, `isearch.el:253-270`).
+        (only (schemacs menu-bar)
+              menu-bar-search-menu
+              nonincremental-search-forward nonincremental-search-backward
+              nonincremental-re-search-forward nonincremental-re-search-backward
+              nonincremental-repeat-search-forward
+              nonincremental-repeat-search-backward
+              menu-bar-last-search-type
+              ;; The Incremental Search submenu and the Options menu's
+              ;; Default Search Options (`menu-bar.el:331`, `:1484`).
+              menu-bar-search-options-menu
+              menu-bar-search-literal menu-bar-search-regexp
+              menu-bar-search-words menu-bar-search-symbols
+              toggle-case-fold-search toggle-debug-on-error toggle-debug-on-quit
+              menu-bar-options-menu)
+        (only (schemacs isearch) search-ring regexp-search-ring
+              search-default-mode word-search-regexp isearch-symbol-regexp)
+        (only (schemacs buffer) *case-fold-search*)
+        (only (schemacs textprop) get-text-property)
         (only (schemacs help-fns)
               describe-function help-fns--insert-menu-bindings)
         (only (schemacs keymap) keymap-lookup keymap-order
@@ -37,13 +71,141 @@
         (only (schemacs menu-bar)
               menu-bar-separator global-buffers-menu-map
               menu-bar-update-buffers frame-or-buffer-changed-p
-              popup-menu))
+              popup-menu menu-bar-describe-menu
+              ;; The predicates the new `:button`/`:visible` forms read.
+              menu-bar-frame-for-menubar menu-bar-positive-p))
 
 (test-begin "schemacs_editor_menu_bar_menus")
 
 (test-equal "the bar has the menus this tree can back, in display order"
-  '("File" "Edit" "Buffers")
+  '("File" "Edit" "Options" "Buffers" "Tools" "Help")
   (map cadr (menu-bar-items)))
+
+;;------------------------------------------------------------------
+;; The menus added by filling them out from existing functionality
+;;------------------------------------------------------------------
+
+;; Each path reaches the command a click would run. The nesting is the
+;; bar's own: a submenu's `(menu-item NAME KEYMAP)` binding is unwrapped
+;; by `access_keymap`, as Emacs's is.
+(test-equal "the new menu items reach their commands"
+  '(tab-new print-buffer goto-line fill-region compile shell-command
+           describe-mode describe-key)
+  (list (keymap-lookup *default-keymap* (kbd "<menu-bar> <file> <make-tab>"))
+        (keymap-lookup *default-keymap*
+                       (kbd "<menu-bar> <file> <print> <print-buffer>"))
+        (keymap-lookup *default-keymap*
+                       (kbd "<menu-bar> <edit> <goto> <go-to-line>"))
+        (keymap-lookup *default-keymap* (kbd "<menu-bar> <edit> <fill>"))
+        (keymap-lookup *default-keymap* (kbd "<menu-bar> <tools> <compile>"))
+        (keymap-lookup *default-keymap*
+                       (kbd "<menu-bar> <tools> <shell-commands> <shell>"))
+        (keymap-lookup *default-keymap*
+                       (kbd "<menu-bar> <help-menu> <describe> <describe-mode>"))
+        (keymap-lookup *default-keymap*
+                       (kbd "<menu-bar> <help-menu> <describe> <describe-key-1>"))))
+
+(test-equal "the Describe submenu is Emacs's, in display order"
+  '(describe-mode describe-key-1 describe-command describe-function
+    describe-variable describe-face list-keybindings
+    separator-desc-mule describe-coding-system)
+  (keymap-order menu-bar-describe-menu))
+
+(test-equal "the new Describe items reach their commands"
+  '(describe-command describe-face)
+  (list (keymap-lookup *default-keymap*
+                       (kbd "<menu-bar> <help-menu> <describe> <describe-command>"))
+        (keymap-lookup *default-keymap*
+                       (kbd "<menu-bar> <help-menu> <describe> <describe-face>"))))
+
+(test-equal "the Show/Hide items are the modes this tree has"
+  '(line-number-mode column-number-mode size-indication-mode
+    global-tab-line-mode tooltip-mode toggle-menu-bar-mode-from-frame
+    toggle-tab-bar-mode-from-frame)
+  (list (keymap-lookup *default-keymap*
+                       (kbd "<menu-bar> <options> <showhide> <line-number-mode>"))
+        (keymap-lookup *default-keymap*
+                       (kbd "<menu-bar> <options> <showhide> <column-number-mode>"))
+        (keymap-lookup *default-keymap*
+                       (kbd "<menu-bar> <options> <showhide> <size-indication-mode>"))
+        (keymap-lookup *default-keymap*
+                       (kbd "<menu-bar> <options> <showhide> <showhide-tab-line-mode>"))
+        (keymap-lookup *default-keymap*
+                       (kbd "<menu-bar> <options> <showhide> <showhide-tooltip-mode>"))
+        (keymap-lookup *default-keymap*
+                       (kbd "<menu-bar> <options> <showhide> <menu-bar-mode>"))
+        (keymap-lookup *default-keymap*
+                       (kbd "<menu-bar> <options> <showhide> <showhide-tab-bar>"))))
+
+(test-equal "the coding-system menu reaches the commands mule-cmds has"
+  '(universal-coding-system-argument set-buffer-file-coding-system
+    revert-buffer-with-coding-system describe-coding-system)
+  (list (keymap-lookup *default-keymap*
+                       (kbd "<menu-bar> <options> <mule> <set-various-coding-system> <universal-coding-system-argument>"))
+        (keymap-lookup *default-keymap*
+                       (kbd "<menu-bar> <options> <mule> <set-various-coding-system> <set-buffer-file-coding-system>"))
+        (keymap-lookup *default-keymap*
+                       (kbd "<menu-bar> <options> <mule> <set-various-coding-system> <revert-buffer-with-coding-system>"))
+        (keymap-lookup *default-keymap*
+                       (kbd "<menu-bar> <options> <mule> <describe-coding-system>"))))
+
+(define (item-property item key)
+  ;; The raw value of KEY in a `(menu-item NAME CMD PROPS...)` list, as
+  ;; `parse_menu_item` reads it: walk from the command, one element at a
+  ;; time, and the keyword is the car with its value the cadr.
+  ;;--------------------------------------------------------------
+  (let loop ((rest (cddr item)))
+    (cond ((or (not (pair? rest)) (not (pair? (cdr rest)))) #f)
+          ((eq? (car rest) key) (cadr rest))
+          (else (loop (cdr rest))))))
+
+(define (showhide-binding key)
+  ;; The raw binding of KEY in the Show/Hide menu.
+  ;;--------------------------------------------------------------
+  (hashv-ref (keymap-bindings
+              (keymap-lookup *default-keymap*
+                             (kbd "<menu-bar> <options> <showhide>")))
+             key))
+
+;; `menu-bar-make-mm-toggle` must produce Emacs's item: the command is the
+;; *symbol*, and the `:button` value's cdr is `(and (default-boundp 'MODE)
+;; (default-value 'MODE))`. Getting the symbol from a template instead
+;; would put the procedure there, which is true for ever.
+(test-equal "a minor-mode toggle is Emacs's quoted item"
+  '(line-number-mode (and (default-boundp (quote line-number-mode))
+                          (default-value (quote line-number-mode))))
+  (let ((item (showhide-binding 'line-number-mode)))
+    (list (car (cddr item))
+          (cdr (item-property item ':button)))))
+
+;; The C's `default-boundp`/`default-value` pair, evaluated where the menu
+;; evaluates it. `column-number-mode` starts off and is a `:global` mode,
+;; so the macro's own state store (`set-default`) is what it reads.
+(test-equal "the mm-toggle expression follows the mode's default"
+  '(#f #t #f)
+  (let* ((item (showhide-binding 'column-number-mode))
+         (form (cdr (item-property item ':button))))
+    (let ((off (eval form (current-module))))
+      (set-default 'column-number-mode #t)
+      (let ((on (eval form (current-module))))
+        (set-default 'column-number-mode #f)
+        (list off on (eval form (current-module)))))))
+
+;; `transient-mark-mode` is a `define-minor-mode` over the buffer-local
+;; reader; its item's form must answer the buffer's value, not a
+;; procedure's truthiness.
+(test-equal "the transient-mark toggle reads the buffer's mode"
+  '(#t #f)
+  (let ((ed (allocate-buffer)))
+    (parameterize ((*current-buffer* ed))
+      (let* ((map (keymap-lookup *default-keymap*
+                                 (kbd "<menu-bar> <options>")))
+             (item (hashv-ref (keymap-bindings map) 'transient-mark-mode))
+             (form (cdr (item-property item ':button))))
+        (set-buffer-local-value! ed 'transient-mark-mode #t)
+        (let ((on (eval form (current-module))))
+          (set-buffer-local-value! ed 'transient-mark-mode #f)
+          (list on (eval form (current-module))))))))
 
 ;; GNU Emacs's `popup-menu` (`menu-bar.el:2682`) takes
 ;; `(menu &optional position prefix from-menu-bar)`, so a Lisp caller
@@ -224,5 +386,243 @@
       (let ((empty-ring (edit-menu-enable "<paste>")))
         (*kill-ring* (list "abc"))
         (list empty-ring (edit-menu-enable "<paste>"))))))
+
+;;------------------------------------------------------------------
+;; The Search submenu - `menu-bar.el:265-406`
+;;------------------------------------------------------------------
+;;
+;; Every row below is Emacs 31.1's own answer on the same buffer,
+;; measured with `emacs -Q --batch` first:
+;;
+;;   fwd "world" -> point 12, type `string`, ring car "world" with
+;;   `isearch-case-fold-search` nil (the defvar's default outside a
+;;   search) and `isearch-regexp-function` nil; re "wor.d" -> point 25
+;;   and the regexp ring; repeat forward from 1 -> 12; backward "hello"
+;;   -> point 1; an empty answer searches the ring's car -> 6 for
+;;   "hello" and 12 for "wor.d".
+
+(define (search-item-enable-form key)
+  ;; The raw `:enable` of KEY's item in the Search submenu.
+  ;;--------------------------------------------------------------
+  (let* ((map (keymap-lookup *default-keymap*
+                             (kbd "<menu-bar> <edit> <search>")))
+         (item (hashv-ref (keymap-bindings map) (vector-ref (kbd key) 0))))
+    (item-property item ':enable)))
+
+(test-begin "schemacs_editor_menu_bar_search")
+
+(test-equal "the Search submenu is Emacs's, in display order"
+  '(search-forward search-backward re-search-forward re-search-backward
+    separator-repeat-search repeat-search-fwd repeat-search-back)
+  (keymap-order menu-bar-search-menu))
+
+(test-equal "the Search items reach their commands"
+  '(nonincremental-search-forward nonincremental-search-backward
+    nonincremental-re-search-forward nonincremental-re-search-backward
+    nonincremental-repeat-search-forward
+    nonincremental-repeat-search-backward)
+  (list (keymap-lookup *default-keymap*
+                       (kbd "<menu-bar> <edit> <search> <search-forward>"))
+        (keymap-lookup *default-keymap*
+                       (kbd "<menu-bar> <edit> <search> <search-backward>"))
+        (keymap-lookup *default-keymap*
+                       (kbd "<menu-bar> <edit> <search> <re-search-forward>"))
+        (keymap-lookup *default-keymap*
+                       (kbd "<menu-bar> <edit> <search> <re-search-backward>"))
+        (keymap-lookup *default-keymap*
+                       (kbd "<menu-bar> <edit> <search> <repeat-search-fwd>"))
+        (keymap-lookup *default-keymap*
+                       (kbd "<menu-bar> <edit> <search> <repeat-search-back>"))))
+
+;; `nonincremental-repeat-search-forward` with nothing to repeat:
+;; `(error "No previous search")` (`menu-bar.el:279`). It has to run
+;; before any search in this process - the type and the rings are
+;; process state.
+(test-equal "with no previous search, Repeat signals"
+  '(error "No previous search")
+  (let ((ed (allocate-buffer)))
+    (parameterize ((*current-buffer* ed))
+      (guard (e (else (list 'error (error-object-message e))))
+        (nonincremental-repeat-search-forward)))))
+
+;; The repeat items are enabled only when the last menu search's ring has
+;; something to repeat (`menu-bar.el:374-385`).
+(test-equal "Repeat is enabled only after a search"
+  '(#f #t)
+  (let ((before (eval (search-item-enable-form "<repeat-search-fwd>")
+                      (current-module))))
+    (let ((ed (allocate-buffer)))
+      (parameterize ((*current-buffer* ed))
+        (with-current-buffer ed
+          (insert "hello world\nsecond world line\n")
+          (goto-char 1)
+          (nonincremental-search-forward "world"))
+        (list before
+              (eval (search-item-enable-form "<repeat-search-fwd>")
+                    (current-module)))))))
+
+(test-equal "the nonincremental search, Emacs 31.1's own answers"
+  (list 12 'string "world" #f #f
+        25 "wor.d"
+        12
+        1
+        6 "hello"
+        12)
+  (let ((ed (allocate-buffer)))
+    (parameterize ((*current-buffer* ed))
+      (with-current-buffer ed
+        (insert "hello world\nsecond world line\n")
+        (goto-char 1))
+      (with-current-buffer ed (goto-char 1))
+      (nonincremental-search-forward "world")
+        (let ((forward (point))
+              (type menu-bar-last-search-type)
+              (ring (car search-ring))
+              (fold (get-text-property 0 'isearch-case-fold-search
+                                       (car search-ring)))
+              (function (get-text-property 0 'isearch-regexp-function
+                                           (car search-ring))))
+          (nonincremental-re-search-forward "wor.d")
+          (let ((regexp (point))
+                (regexp-ring (car regexp-search-ring)))
+            (with-current-buffer ed (goto-char 1))
+            (nonincremental-repeat-search-forward)
+            (let ((repeat (point)))
+              (nonincremental-search-backward "hello")
+              (let ((back (point)))
+                (with-current-buffer ed (goto-char 1))
+                (nonincremental-search-forward "")
+                (let ((empty (point))
+                      (empty-ring (car search-ring)))
+                  (with-current-buffer ed (goto-char 1))
+                  (nonincremental-re-search-forward "")
+                  (list forward type ring fold function
+                        regexp regexp-ring repeat back empty empty-ring
+                        (point))))))))))
+
+(test-end "schemacs_editor_menu_bar_search")
+
+;;--------------------------------------------------------------------
+;; The Incremental Search submenu, and Default Search Options
+;;--------------------------------------------------------------------
+
+(test-begin "schemacs_editor_menu_bar_search_modes")
+
+;; `menu-bar-i-search-menu` (`menu-bar.el:331`) in display order, less
+;; the symbol-at-point entry (its `find-tag-default-bounds` is not
+;; ported). The commands are symbols in the keymap, as the C's are.
+(test-equal "the Incremental Search submenu is Emacs's"
+  '(isearch-forward isearch-backward isearch-forward-regexp
+    isearch-backward-regexp isearch-forward-word isearch-forward-symbol)
+  (map (lambda (key)
+         (keymap-lookup *default-keymap*
+                        (kbd (string-append
+                              "<menu-bar> <edit> <i-search> " key))))
+       '("<isearch-forward>" "<isearch-backward>"
+         "<isearch-forward-regexp>" "<isearch-backward-regexp>"
+         "<isearch-forward-word>" "<isearch-forward-symbol>")))
+
+;; The Options menu's submenu, in display order: the C defines the
+;; symbols, words, regexp and literal items in that source order, and
+;; `define-key` prepends. "Fold Characters" is not carried.
+(test-equal "Default Search Options has Emacs's items"
+  '(case-fold-search custom-separator regular-search regexp-search
+    word-search-regexp isearch-symbol-regexp)
+  (keymap-order menu-bar-search-options-menu))
+
+(define (search-option-binding key)
+  ;; The raw `(menu-item ...)` of KEY in the Default Search Options
+  ;; menu, as `parse_menu_item` sees it.
+  ;;--------------------------------------------------------------
+  (hashv-ref (keymap-bindings
+              (keymap-lookup *default-keymap*
+                             (kbd "<menu-bar> <options> <search-options>")))
+             key))
+
+;; Each item sets `search-default-mode' and says so, exactly as the C's
+;; inline lambdas do. The modes are parameters - `(search-default-mode)`
+;; is the value - and the two function modes are the procedures from
+;; `isearch.scm`.
+(test-equal "the search-mode items set search-default-mode"
+  '(#t #t #t #f)
+  (let ((regexp (begin (menu-bar-search-regexp) (search-default-mode)))
+        (word (begin (menu-bar-search-words) (search-default-mode)))
+        (symbol (begin (menu-bar-search-symbols) (search-default-mode)))
+        (literal (begin (menu-bar-search-literal) (search-default-mode))))
+    (list regexp
+          (eq? word word-search-regexp)
+          (eq? symbol isearch-symbol-regexp)
+          literal)))
+
+;; The radio state is the C's `(:radio . FORM)`; the form is evaluated
+;; where the menu evaluates it (the ambient user module), so it calls
+;; the parameter and compares against the procedure.
+(test-equal "the radio expressions read the current mode"
+  '(#t #f)
+  (let ((form (cdr (item-property
+                    (search-option-binding 'regexp-search) ':button))))
+    (menu-bar-search-regexp)
+    (list (eval form (current-module))
+          (begin (menu-bar-search-literal)
+                 (eval form (current-module))))))
+
+;; "Ignore Case" is `toggle-case-fold-search`, generated in Emacs by
+;; `menu-bar-make-toggle-command`: the item names that command and its
+;; button is the variable. The toggle flips the global
+;; `case-fold-search` and answers the new value.
+(test-equal "Ignore Case toggles case-fold-search"
+  '(toggle-case-fold-search #f #t)
+  (let ((item (search-option-binding 'case-fold-search)))
+    (toggle-case-fold-search)
+    (let ((off (*case-fold-search*)))
+      (toggle-case-fold-search)
+      (list (car (cddr item)) off (*case-fold-search*)))))
+
+(test-end "schemacs_editor_menu_bar_search_modes")
+
+;; The debugger toggles. Emacs makes them with
+;; `menu-bar-make-toggle-command` as a side effect of defining the
+;; Options menu; their variable is a `define-custom` parameter here, so
+;; the setter is the call spelling and the commands are written out. The
+;; item's `:button` form is the tree's tick - it calls the parameter and
+;; treats the empty list as nil, which is Emacs's `(and t '())` being
+;; unticked.
+(test-begin "schemacs_editor_menu_bar_debugger_toggles")
+
+(test-equal "the debugger toggles flip their options"
+  '(#t #f #t #f)
+  (parameterize ((debug-on-error #f) (debug-on-quit #f))
+    (toggle-debug-on-error)
+    (let ((error-on (debug-on-error)))
+      (toggle-debug-on-error)
+      (toggle-debug-on-quit)
+      (let ((error-off (debug-on-error))
+            (quit-on (debug-on-quit)))
+        (toggle-debug-on-quit)
+        (list error-on error-off quit-on (debug-on-quit))))))
+
+(define (options-binding key)
+  ;; The raw `(menu-item ...)` of KEY in the Options menu.
+  ;; `keymap-lookup` answers the command - `get_keyelt`'s coercion - so
+  ;; the item itself is read from the bindings table, as
+  ;; `search-option-binding` does for its submenu.
+  ;;--------------------------------------------------------------
+  (hashv-ref (keymap-bindings menu-bar-options-menu) key))
+
+(test-equal "the Options menu carries the two debugger items"
+  '("Enter Debugger on Error" "Enter Debugger on Quit/C-g")
+  (list (list-ref (options-binding 'debug-on-error) 1)
+        (list-ref (options-binding 'debug-on-quit) 1)))
+
+(test-equal "the tick is on for a list value and off for the empty one"
+  '(#t #f)
+  (let ((form (cdr (item-property (options-binding 'debug-on-error)
+                                  ':button))))
+    (parameterize ((debug-on-error '(scan-error)))
+      (let ((on (eval form (current-module))))
+        (parameterize ((debug-on-error '()))
+          (list on (eval form (current-module))))))))
+
+(test-end "schemacs_editor_menu_bar_debugger_toggles")
 
 (test-end "schemacs_editor_menu_bar_menus")

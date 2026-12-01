@@ -190,7 +190,8 @@
 
   (export
    ;; the mode and its frames
-   tab-bar-mode tab-bar-mode-variable tab-bar--update-tab-bar-lines
+   tab-bar-mode tab-bar-mode-variable toggle-tab-bar-mode-from-frame
+   tab-bar--update-tab-bar-lines
    tab-bar--tab-bar-lines-for-frame toggle-frame-tab-bar
    ;; the tab list
    tab-bar-tabs tab-bar-tabs-set *tab-bar-tabs-function*
@@ -2191,7 +2192,7 @@ If GROUP-NAME is the empty string, then remove the tab from any group."
                            (list-ref tabs (1- tab-number)))))
          (list (read-from-minibuffer
                 "Group name for tab (leave blank to remove group): "
-                #f #f #f (or group-name ""))
+                #f #f #f #f (or group-name ""))
                (current-prefix-arg))))
       (let* ((tabs ((*tab-bar-tabs-function*)))
              (tab-index (if tab-number
@@ -2218,7 +2219,7 @@ If GROUP-NAME is the empty string, then remove the tab from any group."
                           ((*tab-bar-tabs-function*))))
               (names (delete-duplicates (cons current names))))
          (list (read-from-minibuffer "Close all tabs with group name: "
-                                     #f #f #f (or current "")))))
+                                     #f #f #f #f (or current "")))))
       (let* ((close-group (and (> (string-length group-name) 0) group-name)))
         (parameterize
             ((*tab-bar-tab-prevent-close-functions*
@@ -2272,7 +2273,7 @@ and rename it to NAME."
                                 (tab-bar--tabs-recent))))
          (list (read-from-minibuffer
                 (format-prompt "Switch to tab by name" (car recent-tabs))
-                #f #f #f (car recent-tabs)))))
+                #f #f #f #f (car recent-tabs)))))
       (let ((tab-index (tab-bar--tab-index-by-name name)))
         (if tab-index
             (tab-bar-select-tab-internal (1+ tab-index))
@@ -2285,7 +2286,7 @@ and rename it to NAME."
 Interactively, prompt for NAME."
       (interactive
        (list (read-from-minibuffer
-              "Close tab by name: " #f #f #f
+              "Close tab by name: " #f #f #f #f
               (tab-bar--alist-get 'name (tab-bar--current-tab-find)))))
       (tab-bar-close-tab (1+ (tab-bar--tab-index-by-name name)) #f))
 
@@ -2295,12 +2296,12 @@ If NEW-NAME is the empty string, then use the automatic name
 function `tab-bar-tab-name-function'."
       (interactive
        (let ((tab-name (read-from-minibuffer
-                        "Rename tab by name: " #f #f #f
+                        "Rename tab by name: " #f #f #f #f
                         (tab-bar--alist-get 'name (tab-bar--current-tab-find)))))
          (list tab-name
                (read-from-minibuffer
                 "New name for tab (leave blank for automatic naming): "
-                #f #f #f tab-name))))
+                #f #f #f #f tab-name))))
       (tab-bar-rename-tab new-name (1+ (tab-bar--tab-index-by-name tab-name))))
 
     (define (tab-bar-move-tab-to-group . args)
@@ -2934,6 +2935,20 @@ to switch the frame between different window configurations."
       (if (tab-bar-mode-variable)
           (tab-bar--define-keys)
           (tab-bar--undefine-keys)))
+
+    (define-command (toggle-tab-bar-mode-from-frame . args)
+      "Toggle tab bar on or off, based on the status of the current frame.
+Used in the Show/Hide menu, to have the toggle reflect the current frame.
+See `tab-bar-mode' for more information."
+      ;; GNU Emacs's `toggle-tab-bar-mode-from-frame` (`tab-bar.el:605`).
+      ;; `frame-parameter`'s nil FRAME is the selected frame, which is
+      ;; this tree's `#f`.
+      (interactive (list (or (current-prefix-arg) 'toggle)))
+      (let ((arg (if (pair? args) (car args) #f)))
+        (if (eq? arg 'toggle)
+            (tab-bar-mode (if (> (or (frame-parameter #f 'tab-bar-lines) 0) 0)
+                              0 1))
+            (tab-bar-mode arg))))
 
     ;;--------------------------------------------------------------
     ;; The seams and the names `tab-bar-tabs-function` finally gets

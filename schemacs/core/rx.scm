@@ -1412,6 +1412,13 @@
                    (if (= (string-length item) 1) 't 'seq))))
         ((%rx-characterp item)
          (cons (list (regexp-quote (char-to-string item))) 't))
+        ((char? item)
+         ;; Emacs's rx expressions carry characters as fixnums, so
+         ;; `?.` is an integer there and the arm above catches it. Here
+         ;; a character object is the spelling, and this arm is that
+         ;; arm's equivalent (`format-spec.el`'s `(group ?. (+ digit))'
+         ;; is the first ported use).
+         (cons (list (regexp-quote (%rx-string item))) 't))
         ((symbol? item)
          (rx--translate-symbol item))
         ((pair? item)

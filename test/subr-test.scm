@@ -8,7 +8,12 @@
        define-key-after keymap-canonicalize
        add-hook remove-hook
        assoc-delete-all assq-delete-all
-       string-lines ensure-list)
+       string-lines ensure-list
+       make-progress-reporter progress-reporter-update
+       progress-reporter-force-update progress-reporter-done
+       progress-reporter-text
+       *progress-reporter-update-functions*
+       *progress-reporter-message-function*)
  (only (schemacs keymap)
        keymap-index keymap-index->events
        make-sparse-keymap define-key set-keymap-parent keymap-parent
@@ -503,4 +508,51 @@
 (test-equal "and leaves a list alone" '(1 2) (ensure-list '(1 2)))
 (test-equal "nil is nil, not (nil)" '() (ensure-list #f))
 (test-equal "the empty list is itself" '() (ensure-list '()))
+(test-begin "schemacs_editor_subr_progress")
+
+;; `make-progress-reporter` and the two indicators (`subr.el:7160`-
+;; `:7300'). Emacs 31.1's answers for the same calls: a message ending
+;; in an alphanumeric gets "...", a numeric reporter advances by
+;; MIN-CHANGE (1%) per update and reaches MAX, a pulsing one counts up,
+;; and `progress-reporter-done` reports the `done` state.
+(test-equal "a message ending in an alphanumeric gets three dots"
+  (list "Working..." "Pulse..." "Working...50%")
+  (list (progress-reporter-text (make-progress-reporter "Working" 0 100 0 1 0))
+        (progress-reporter-text (make-progress-reporter "Pulse" #f #f #f #f 0))
+        ;; ...and the echo-area text of a numeric update.
+        (let ((texts '()))
+          (parameterize ((*progress-reporter-message-function*
+                          (lambda (text) (set! texts (cons text texts)))))
+            (let ((r (make-progress-reporter "Working" 0 100 0 1 0)))
+              (progress-reporter-force-update r 50)
+              (car texts))))))
+
+(test-equal "a numeric reporter advances by MIN-CHANGE and reaches MAX"
+  (list 51 100 '(0.0 0.5 1.0))
+  (let ((states '()))
+    (parameterize ((*progress-reporter-update-functions*
+                    (list (lambda (reporter state update-text)
+                            (set! states (cons state states))))))
+      (let ((r (make-progress-reporter "Working" 0 100 0 1 0)))
+        (progress-reporter-update r 50)
+        (let ((mid (car r)))
+          (progress-reporter-force-update r 100)
+          (list mid (car r) (reverse states)))))))
+
+(test-equal "a pulsing reporter counts up, and done is a state"
+  (list 3 '(1 2 3) '(done))
+  (let ((states '())
+        (done '()))
+    (parameterize ((*progress-reporter-update-functions*
+                    (list (lambda (reporter state update-text)
+                            (if (eq? state 'done)
+                                (set! done (cons state done))
+                                (set! states (cons state states)))))))
+      (let ((r (make-progress-reporter "Pulse" #f #f #f #f 0)))
+        (progress-reporter-update r)
+        (progress-reporter-update r)
+        (progress-reporter-done r)
+        (list (car r) (reverse states) (reverse done))))))
+
+(test-end "schemacs_editor_subr_progress")
 (test-end "schemacs_editor_subr_lines")

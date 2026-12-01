@@ -19,6 +19,7 @@
         (only (schemacs faces)
               set-face-attribute face-attribute *window-system*)
         (only (schemacs editfns) *message-log-function*)
+        (only (schemacs dispnew) noninteractive)
         (only (schemacs external omarchy omarchy)
               *omarchy-font-height* *omarchy-fallback-font-height*
               omarchy-apply-font))
@@ -82,16 +83,28 @@
     (test-equal 140 (resolve-font-height #f))
     (test-equal 0 messages)))
 
-;; a poisoned one falls back to 110 and warns exactly once
+;; a poisoned one falls back to 110 and warns exactly once.
+;;
+;; **The warning is observed the way Emacs reports it in batch**:
+;; `display-warning`'s *interactive* arm writes to `*Warnings*` and
+;; does not call `message` at all, so a session with no frame shows
+;; nothing through `*message-log-function*` - only the batch arm does
+;; (`warnings.el:380`). This suite ran against the old
+;; `display-warning` stand-in, which always went through `message`;
+;; `noninteractive` is bound so the count is Emacs's batch answer.
 (reset-font-state!)
 (set-face-attribute 'default #f ':height 1)
 (let ((messages 0))
   (parameterize ((*omarchy-font-height* #f)
                  (*message-log-function*
                   (lambda (text) (set! messages (+ messages 1)))))
-    (test-equal 110 (resolve-font-height #f))
-    (test-equal 110 (resolve-font-height #f))
-    (test-equal 1 messages)))
+    (dynamic-wind
+      (lambda () (set! noninteractive #t))
+      (lambda ()
+        (test-equal 110 (resolve-font-height #f))
+        (test-equal 110 (resolve-font-height #f))
+        (test-equal 1 messages))
+      (lambda () (set! noninteractive #f)))))
 (test-assert (omarchy--private 'omarchy--warned-unusable-height))
 
 ;; `omarchy-fallback-font-height' controls the value used

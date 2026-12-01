@@ -100,7 +100,7 @@
     ;; `transient-mark-mode` and `mark-active` are `buffer.c`'s
     ;; buffer-locals; `isearch-query-replace`'s point placement reads
     ;; both.
-    (only (schemacs buffer) transient-mark-mode mark-active)
+    (only (schemacs buffer) transient-mark-mode-value mark-active)
     ;; The search primitives: the searches that find the occurrences
     ;; and the match data and `replace-match' that make the edits.
     (only (schemacs search)
@@ -556,7 +556,7 @@ re-executed as a normal key sequence.")
               ;; put it in as well would file it twice - and would file
               ;; it in the *walked* list, which holds the pairs.
               (parameterize ((*history-add-new-input* #f))
-                (read-from-minibuffer prompt #f #f walked #f))))
+                (read-from-minibuffer prompt #f #f #f walked #f))))
         (if (and (= 0 (string-length from))
                  (pair? defaults)
                  (not default))
@@ -608,7 +608,7 @@ re-executed as a normal key sequence.")
              (parameterize ((*history-add-new-input* #f))
                (read-from-minibuffer
                 (format #f "~a ~a with: " prompt (query-replace-descr from))
-                #f #f *query-replace-history* from))))
+                #f #f #f *query-replace-history* from))))
         (set!history-entries
          *query-replace-history*
          (add-to-history (history-entries *query-replace-history*) to #f #t))
@@ -713,7 +713,7 @@ re-executed as a normal key sequence.")
                (else found))))))))
 
     (define (replace-highlight match-beg match-end search-string
-                               case-fold backward)
+                               case-fold backward regexp-flag)
       ;; GNU Emacs's `replace-highlight' (replace.el:3034): "Highlight the
       ;; match to be replaced" - an overlay carrying the `query-replace'
       ;; face, "higher than lazy overlays" at priority 1001, and the rest
@@ -740,9 +740,16 @@ re-executed as a normal key sequence.")
               (overlay-put overlay 'face 'query-replace))))
       (when (*query-replace-lazy-highlight*)
         (let ((frame (*current-frame*)))
+          ;; REGEXP-FLAG is the C's own argument (it also picks the
+          ;; submatch faces, which are not ported): it decides whether the
+          ;; lazy highlighter searches the string as a regexp or quotes
+          ;; it, so `query-replace-regexp` highlights what it replaces.
           (isearch-lazy-highlight-update (current-buffer)
                                          (frame-selected-window frame)
-                                         search-string case-fold)))
+                                         search-string case-fold
+                                         (if regexp-flag
+                                             search-string
+                                             (regexp-quote search-string)))))
       (render! (*current-frame*))
       #f)
 
@@ -799,7 +806,7 @@ re-executed as a normal key sequence.")
                                      (edited
                                       (read-from-minibuffer
                                        "Edit replacement string: "
-                                       before #f #f #f)))
+                                       before #f #f #f #f)))
                                 ;; the answer replaces everything up
                                 ;; to the `\?', the text after it
                                 ;; following: the C replaces the
@@ -1144,7 +1151,8 @@ re-executed as a normal key sequence.")
                                    (unless (or literal noedit)
                                      (replace-highlight
                                       (match-beginning 0) (match-end 0)
-                                      search-string case-fold backward))
+                                      search-string case-fold backward
+                                      regexp-flag))
                                    (set! noedit
                                          (replace-match-maybe-edit
                                           next-replacement nocasify literal
@@ -1172,7 +1180,8 @@ re-executed as a normal key sequence.")
                                            (set-match-data real-match-data)
                                            (replace-highlight
                                             (match-beginning 0) (match-end 0)
-                                            search-string case-fold backward)
+                                            search-string case-fold backward
+                                            regexp-flag)
                                            (let* ((replacement-presentation
                                                    (if (*query-replace-show-replacement*)
                                                        (match-substitute-replacement
@@ -1367,6 +1376,7 @@ re-executed as a normal key sequence.")
                                                              ""))
                                                         next-replacement
                                                         #f
+                                                        #f
                                                         *query-replace-history*
                                                         #f))
                                                  (set! noedit #f)
@@ -1513,8 +1523,7 @@ type \\[help-command] at that time."
       (barf-if-buffer-read-only)
       (let* ((delimited (and arg (not (eq? arg '-))))
              (backward (and arg (eq? arg '-)))
-             (from (isearch-string-propertize isearch-string
-                                              isearch-case-fold-search)))
+             (from (isearch-string-propertize isearch-string)))
         ;; `(let ((case-fold-search isearch-case-fold-search)
         ;;        (search-upper-case nil)) ...)': the folding the search
         ;; was using, and no re-inference of it in the TO prompt's
@@ -1525,7 +1534,7 @@ type \\[help-command] at that time."
                    (if backward
                        (> isearch-other-end (point))
                        (< isearch-other-end (point)))
-                   (not (and (transient-mark-mode) (mark-active)
+                   (not (and (transient-mark-mode-value) (mark-active)
                              (if backward
                                  (> (marker-position (mark)) (point))
                                  (< (marker-position (mark)) (point))))))
@@ -1803,7 +1812,7 @@ the return value of this function for its DEFAULT argument."
                       (and (string? default)
                            (< 0 (string-length default))
                            (query-replace-descr default))))
-                 #f #f history default)))
+                 #f #f #f history default)))
              (result (if (equal? input "") default input)))
         (when result
           (set!history-entries

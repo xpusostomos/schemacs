@@ -1299,7 +1299,7 @@ Remove trailing \": \"."
                                     (read-passwd  (format-prompt prompt #f)))
                                 (if (and (string? default) (*auth-source-save-behavior*))
                                     (read-from-minibuffer
-                                     (format-prompt prompt default) #f #f #f default)
+                                     (format-prompt prompt default) #f #f #f #f default)
                                     (%auth-source-eval-default default)))))
 
              (when data
@@ -1817,7 +1817,7 @@ See `auth-source-search' for details on SPEC."
                                       plain))
                                 (if (and (string? default) (*auth-source-save-behavior*))
                                     (read-from-minibuffer
-                                     (format-prompt prompt default) #f #f #f default)
+                                     (format-prompt prompt default) #f #f #f #f default)
                                     (%auth-source-eval-default default)))))
 
              (when data
@@ -2578,7 +2578,7 @@ by doing (clear-string STRING)."
                                      ;; ((enable-recursive-minibuffers t)) ...)'
                                      ;; around this read.
                                      (*enable-recursive-minibuffers* #t))
-                        (read-from-minibuffer prompt #f #f #t default))) ; t = "no history"
+                        (read-from-minibuffer prompt #f #f #f #t default))) ; t = "no history"
                     (lambda ()
                       (when (buffer-live-p minibuf)
                         (with-current-buffer minibuf

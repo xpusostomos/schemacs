@@ -93,6 +93,13 @@
           itree-insert itree-remove itree-insert-gap itree-delete-gap
           itree-iterator-start itree-iterator-next itree-iterator-narrow
           *ptrdiff-min* *ptrdiff-max*)
+    ;; `define-custom` is `custom.el`'s. The one option this library
+    ;; declares is `transient-mark-mode`, and it needs the delayed
+    ;; initializer and the minor-mode setter; see the declaration for why.
+    ;; `custom.scm` imports only the symbol-property leaf, so this is not
+    ;; a cycle.
+    (only (schemacs custom)
+          define-custom custom-initialize-delay custom-set-minor-mode)
     (scheme case-lambda))
   (cond-expand
    ;; The record's pretty-printer below is Guile's.
@@ -185,6 +192,7 @@
    ;; `M-:`, the REPL and the init file picked whichever came first, so
    ;; `M-x kill-buffer` there was not the command.
    *scratch-buffer-name*
+   *other-buffer-scratch-function*
    buffer-default-directory
    default-directory
    *change-major-mode-hook*
@@ -239,7 +247,7 @@
    buffer-cursor-in-non-selected-windows
    buffer-cursor-type
    buffer-name
-   mark-active set!mark-active transient-mark-mode
+   mark-active set!mark-active transient-mark-mode-value
    set!buffer-cursor-in-non-selected-windows
    set!buffer-cursor-type
    set!buffer-truncate-lines
@@ -347,6 +355,16 @@
     (define *scratch-buffer-name* "*scratch*")
     ;; ^ The name of the buffer Emacs makes when there would otherwise be
     ;; no buffer at all, and the name it starts with.
+    (define *other-buffer-scratch-function* (make-parameter #f))
+    ;; ^ `other-buffer`'s fallback when there is no other buffer.
+    ;; GNU Emacs's `Fother_buffer` calls the *Lisp* function
+    ;; `get-scratch-buffer-create` there (`buffer.c`: "If no other buffer
+    ;; exists, return the buffer `*scratch*' (creating it if necessary)")
+    ;; - which is `simple.el`'s, above this library. The seam is the
+    ;; obarray's stand-in: `window.scm` installs a thunk that consults
+    ;; `*get-scratch-buffer-create-function*`, and `startup.scm` supplies
+    ;; the real function when it loads. Until then a bare `*scratch*` is
+    ;; made, which is what Emacs's own C would do with nothing to call.
     (define (run-buffer-list-update-hook!)
       ;; Tell whoever is listening that the list of buffers changed.
       ;;--------------------------------------------------------------
@@ -652,30 +670,68 @@
       ;; here is a parameter until the store is per-buffer.
       ;;--------------------------------------------------------------
       (make-parameter #f))
-    (define *transient-mark-mode*
-      ;; GNU Emacs's `transient-mark-mode', which is `buffer.c''s: whether
-      ;; the mark is *transient* - active until a command that is not a
-      ;; motion or a mark command runs - and whether the region is drawn
-      ;; while it is.
-      ;;
-      ;; It is on, as it is in an interactive Emacs, and that default is
-      ;; worth writing down because it is hidden: the C's value is nil and
-      ;; nothing in Lisp turns it on either. What does is `cus-start.el':
+    (define-custom *transient-mark-mode* #t
+      "Non-nil if Transient Mark mode is enabled.
+See the command `transient-mark-mode' for a description of this minor mode.
+
+Non-nil also enables highlighting of the region whenever the mark is active.
+The region is highlighted with the `region' face.
+The variable `highlight-nonselected-windows' controls whether to highlight
+all windows or just the selected window.
+
+Lisp programs may give this variable certain special values:
+
+- The symbol `lambda' enables Transient Mark mode temporarily.
+  The mode is disabled again after any subsequent action that would
+  normally deactivate the mark (e.g. buffer modification).
+
+- The pair (only . OLDVAL) enables Transient Mark mode
+  temporarily.  After any subsequent point motion command that is
+  not shift-translated, or any other action that would normally
+  deactivate the mark (e.g. buffer modification), the value of
+  `transient-mark-mode' is set to OLDVAL."
+      ;; GNU Emacs's `transient-mark-mode' is `buffer.c`'s DEFVAR_LISP,
+      ;; and it is a *user option* because `cus-start.el:165` says so:
       ;;
       ;;   (transient-mark-mode editing-basics boolean nil
-      ;;                        :standard (not noninteractive))
+      ;;     :standard (not noninteractive)
+      ;;     :initialize custom-initialize-delay
+      ;;     :set custom-set-minor-mode)
       ;;
-      ;; so it is on in a session and off under `--batch' - which is why
-      ;; `emacs --batch -Q' answers nil. There is no batch here to differ
-      ;; from, so it is on.
-      ;;--------------------------------------------------------------
-      (make-parameter #t))
-    (define (transient-mark-mode)
+      ;; **`(not noninteractive)` is written as the standard**, because
+      ;; there is no batch mode here to differ from and the expression
+      ;; would be a constant: `noninteractive` is `#f` in every session.
+      ;; That default is why an interactive Emacs has the mode on though
+      ;; the C's own value is nil, and why `emacs --batch -Q` answers nil.
+      ;;
+      ;; **`:initialize custom-initialize-delay` is load-bearing.** The
+      ;; `:set` is `custom-set-minor-mode`, which runs the mode's
+      ;; *command* - and that command is `simple.el`'s, defined long after
+      ;; this library. The declaration therefore only queues the symbol;
+      ;; `command-line` processes the queue once every library is loaded
+      ;; and before the init file, which is Emacs's own order
+      ;; (`startup.el:1479`), and is what runs the mode at startup the way
+      ;; a dumped Emacs does.
+      :type 'boolean
+      :group 'editing-basics
+      :initialize custom-initialize-delay
+      :set custom-set-minor-mode)
+    (define (transient-mark-mode-value)
       ;; The mode as the *buffer* sees it: its own value if it has one,
       ;; else the global one. GNU Emacs turns the mode on for a single
       ;; command by setting the buffer-local value to the symbol `lambda'
-      ;; (and `deactivate-mark' resets it), which is the one case where
-      ;; the two differ.
+      ;; (`activate-mark`) or to `(only . OLDVAL)` (shift selection), and
+      ;; `deactivate-mark`/`mouse-set-region-1` put it back - the cases
+      ;; where the buffer and the global differ.
+      ;;
+      ;; **The parameter `*transient-mark-mode*` is the *value*; this is
+      ;; the buffer's view of it**, and it takes the `-value` suffix
+      ;; because the command of the same name is `simple.el`'s and this
+      ;; is a Lisp-1. That is the family `electric-indent-mode-value` and
+      ;; `electric-pair-mode-value` belong to - the same reader, for the
+      ;; same reason. (`define-minor-mode`'s generated reader is
+      ;; `MODE-variable`, the *storage* accessor; this is the
+      ;; buffer-or-global one.)
       ;;--------------------------------------------------------------
       (buffer-local-value (current-buffer) 'transient-mark-mode
                           (*transient-mark-mode*)))
@@ -1027,8 +1083,12 @@
         (let loop ((rest (*buffer-list*)))
           (cond
            ((null? rest)
-            ;; Emacs's `Fother_buffer' creates a buffer rather than fail
-            (get-buffer-create *scratch-buffer-name*))
+            ;; Emacs's `Fother_buffer` creates a buffer rather than fail:
+            ;; it calls `get-scratch-buffer-create` when it has one to
+            ;; call, and the seam is how this library reaches it.
+            (if (*other-buffer-scratch-function*)
+                ((*other-buffer-scratch-function*))
+                (get-buffer-create *scratch-buffer-name*)))
            ((eq? (cdar rest) avoid) (loop (cdr rest)))
            ;; **A hidden buffer is never a candidate**: `BUFFER_HIDDEN_P
            ;; (b)` (`buffer.h:1152`) is "its name starts with a space",

@@ -86,7 +86,7 @@
           mark)
     (only (schemacs buffer)
           buffer-auto-hscroll-mode current-buffer set!buffer-auto-hscroll-mode
-          set-buffer-local-value! transient-mark-mode)
+          set-buffer-local-value! transient-mark-mode-value)
     ;; ^ `set-buffer-local-value!' is also what clears the buffer's
     ;; deferred `deactivate-mark' flag below - it is a buffer-local
     ;; *variable* (`keyboard.c:14030') and not a slot of the buffer.
@@ -200,7 +200,7 @@
           mouse-buffer-menu mouse-buffer-menu-map mouse-buffer-menu-alist
           mouse-buffer-menu-split
           *mouse-buffer-menu-mode-mult* *mouse-buffer-menu-maxlen*
-          mark mouse-key?
+          mark mouse-key? mouse-event-p
           ;; `mouse.el`'s mode-line menus. The two parameters are the
           ;; seams `menu-bar.scm` installs; the commands are what the
           ;; mode name and the lighters are bound to.
@@ -322,7 +322,7 @@
     ;; The commands
     ;;------------------------------------------------------------------
 
-    (define-command (mouse-set-point event promote-to-region)
+    (define-command (mouse-set-point event . rest)
       "Move point to the position clicked on with the mouse.
 This should be bound to a mouse click event type.
 If PROMOTE-TO-REGION is non-nil and event is a multiple-click, select
@@ -358,6 +358,17 @@ point determined by `mouse-select-region-move-to-beginning'."
            (memq key '(mouse-1 mouse-2 mouse-3
                        down-mouse-1 down-mouse-2 down-mouse-3
                        drag-mouse-1 drag-mouse-2 drag-mouse-3))))
+
+    (define (mouse-event-p object)
+      ;; GNU Emacs's `mouse-event-p` (`subr.el:1888`): "Return non-nil if
+      ;; OBJECT is a mouse click event." The C's `event-basic-type`
+      ;; strips the button words, so a `down-mouse-1`, a `mouse-1` and a
+      ;; `(mouse-1 POSN)' all answer `mouse-1`; the C's own comment
+      ;; wonders whether `mouse-movement` belongs and it is copied as
+      ;; Emacs has it.
+      ;;--------------------------------------------------------------
+      (memq (event-basic-type object)
+            '(mouse-1 mouse-2 mouse-3 mouse-movement)))
 
     ;;----------------------------------------------------------------
     ;; Following links with mouse-1 - `mouse.el:67-206'
@@ -772,12 +783,12 @@ This should be bound to a mouse drag event."
       ;; value, whose `only' is what tells `deactivate-mark' to put the
       ;; old value back rather than to stay off.
       ;;--------------------------------------------------------------
-      (unless (eq? (car-safe-of (transient-mark-mode)) 'only)
+      (unless (eq? (car-safe-of (transient-mark-mode-value)) 'only)
         (set-buffer-local-value!
          (current-buffer) 'transient-mark-mode
-         (cons 'only (if (eq? (transient-mark-mode) 'lambda)
+         (cons 'only (if (eq? (transient-mark-mode-value) 'lambda)
                          #f
-                         (transient-mark-mode))))))
+                         (transient-mark-mode-value))))))
 
     (define (mouse-drag-track start-event)
       ;; GNU Emacs's `mouse-drag-track' (`mouse.el:1919'). Not a command
@@ -882,9 +893,9 @@ This should be bound to a mouse drag event."
           ;; **`setq-local`, not `setq`** - Emacs writes the *buffer's*
           ;; Transient Mark mode, and so must this: the mode a buffer sees
           ;; is its own value, so a global set here would be invisible to
-          ;; `(transient-mark-mode)` and to `region-active-p`.
+          ;; `(transient-mark-mode-value)` and to `region-active-p`.
           (set-buffer-local-value! (current-buffer) 'transient-mark-mode
-                                   (cons 'only (transient-mark-mode)))
+                                   (cons 'only (transient-mark-mode-value)))
           ;; "Activate the region, using `mouse-start-end' to determine
           ;; where to put point and mark".
           (let ((range (mouse-start-end start-point start-point click-count)))

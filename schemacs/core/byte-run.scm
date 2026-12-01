@@ -17,17 +17,15 @@
   ;;   * `def-edebug-spec' and the edebug specification data: edebug is
   ;;     not ported, and the macro is a declaration that does nothing at
   ;;     run time. `cc-mode.el' calls it once;
-  ;;   * `make-obsolete-variable' and `define-obsolete-variable-alias':
-  ;;     the variable half needs `defvaralias' and the variable
-  ;;     obsoletion warning, and nothing here has a variable to alias
-  ;;     yet (a buffer-local variable in this tree is a slot, not a
-  ;;     symbol binding, so the alias would have to be invented rather
-  ;;     than ported) - `subword.el''s `c-subword-mode' *variable* alias
-  ;;     is the one caller, and it is named as a gap in `subword.scm';
-  ;;   * the byte-compiler warning and the `byte-obsolete-info' version
+  ;;   * the variable-obsoletion *warning* (`make-obsolete-variable''s
+  ;;     byte compiler half) and the `byte-obsolete-info' version
   ;;     filtering `M-x' does (`execute-extended-command' omits commands
   ;;     obsoleted after the running version): there is no byte compiler
-  ;;     and no Emacs version here;
+  ;;     and no Emacs version here. The `byte-obsolete-variable'
+  ;;     property itself IS written - `help-fns--obsolete' reads it -
+  ;;     and `define-obsolete-variable-alias' aliases a *parameter* by
+  ;;     sharing its object, which is the only variable form here that
+  ;;     can be aliased;
   ;;   * `byte-run--constant-obsolete-warning''s only use is the
   ;;     `(nil t)' mistake test, which is carried;
   ;;   * the rest of the file - `macro-declarations', the
@@ -37,13 +35,14 @@
   (import
     (scheme base)
     (only (guile) format)
-    (only (schemacs symbol-props) put)
+    (only (schemacs symbol-props) get put)
     ;; `defalias' is `command.scm`'s `define-alias`, whose expansion
     ;; defines the second name in the calling library and files it in
     ;; the command table - the two halves of `defalias` this tree has.
     (only (schemacs command) define-alias))
 
   (export make-obsolete define-obsolete-function-alias
+          make-obsolete-variable define-obsolete-variable-alias
           defsubst eval-and-compile
           byte-run--constant-obsolete-warning)
 
@@ -126,5 +125,57 @@
          (begin
            (define-alias obsolete-name current-name)
            (make-obsolete 'obsolete-name 'current-name when)))))
+
+    (define (make-obsolete-variable obsolete-name current-name when . rest)
+      ;; GNU Emacs's `make-obsolete-variable' (`byte-run.el:610'): "Make
+      ;; the byte-compiler warn that OBSOLETE-NAME is obsolete. The
+      ;; warning will say that CURRENT-NAME should be used instead."
+      ;;
+      ;; The compiler is not what reads it here - `help-fns--obsolete'
+      ;; is, through the `byte-obsolete-variable' property - and the
+      ;; property's value is the C's `(list current-name access-type
+      ;; when)'. The warning itself is the byte compiler's, which this
+      ;; tree does not have (see the header).
+      ;;--------------------------------------------------------------
+      (let ((access-type (and (pair? rest) (car rest))))
+        (byte-run--constant-obsolete-warning obsolete-name)
+        (put obsolete-name 'byte-obsolete-variable
+             (list current-name access-type when))
+        obsolete-name))
+
+    (define-syntax define-obsolete-variable-alias
+      ;; GNU Emacs's `define-obsolete-variable-alias'
+      ;; (`byte-run.el:625'): "Make OBSOLETE-NAME a variable alias for
+      ;; CURRENT-NAME and mark it obsolete." The C expands to
+      ;; `defvaralias', the `saved-value' property copy, and
+      ;; `make-obsolete-variable'.
+      ;;
+      ;; **The names are written as identifiers**, as `define-alias`'s
+      ;; are, because this tree's `defvaralias` equivalent is a Scheme
+      ;; `define` sharing the *parameter object*: `(define obsolete
+      ;; current)` makes both names one box, so setting either is seen
+      ;; by both - which is what Emacs's alias does. Quoted symbols
+      ;; cannot do that here. A variable that is not a parameter (a
+      ;; buffer-local slot, a plain define) has no object to share, so
+      ;; the macro is only usable on parameters; that is why it was not
+      ;; carried until `warnings.el` needed it for its two defcustom
+      ;; aliases.
+      ;;--------------------------------------------------------------
+      (syntax-rules ()
+        ((_ obsolete-name current-name date)
+         (begin
+           (define obsolete-name current-name)
+           (let ((saved (get 'obsolete-name 'saved-value))
+                 (comment (get 'obsolete-name 'saved-variable-comment)))
+             (when (and saved (not (get 'current-name 'saved-value)))
+               (put 'current-name 'saved-value saved))
+             (when (and comment
+                        (not (get 'current-name 'saved-variable-comment)))
+               (put 'current-name 'saved-variable-comment comment)))
+           (make-obsolete-variable 'obsolete-name 'current-name date)))
+        ((_ obsolete-name current-name date docstring)
+         (begin
+           (define obsolete-name current-name)
+           (make-obsolete-variable 'obsolete-name 'current-name date)))))
 
     ))

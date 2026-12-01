@@ -87,15 +87,19 @@
           identity
           delete
           %string
+          symbol-name
           nthcdr
    take
           nth
           elt
           %length
+          length>
+          length=
           proper-list-p
           mapcar
+          mapc
           mapcan
-          %substring
+          %substring substring-no-properties
           md5
           buffer-hash
           maphash
@@ -689,6 +693,47 @@
             ((not sequence) 0)
             (else (error "Wrong type argument: sequencep, ~s" sequence))))
 
+    (define (length> sequence n)
+      ;; GNU Emacs's `length>' (`fns.c:211`): "Return non-nil if
+      ;; SEQUENCE is longer than LENGTH."
+      ;;
+      ;; The list arm is the C's `length_internal (sequence, len + 1)':
+      ;; the walk counts down from LENGTH + 1 and answers -1 the moment
+      ;; the count would reach zero, so it stops after LENGTH + 1
+      ;; elements however long the list is - which is what `length>'
+      ;; exists for. Every other sequence compares `length''s answer.
+      ;;--------------------------------------------------------------
+      (unless (integer? n)
+        (error "Wrong type argument: fixnump, ~s" n))
+      (if (pair? sequence)
+          (let loop ((rest sequence) (left (+ n 1)))
+            (if (not (pair? rest))
+                #f
+                (let ((left (- left 1)))
+                  (if (<= left 0) #t (loop (cdr rest) left)))))
+          (> (%length sequence) n)))
+
+    (define (length= sequence n)
+      ;; GNU Emacs's `length=' (`fns.c:226'): "Return non-nil if
+      ;; SEQUENCE has length equal to LENGTH."
+      ;;
+      ;; The C's list arm is `length_internal (sequence, len + 1) == 1':
+      ;; the walk leaves 1 over when the list runs out exactly after
+      ;; LENGTH conses, and reaches zero (answering -1) one cons later.
+      ;; Every other sequence compares `length''s answer, and a negative
+      ;; LENGTH is nil before any walk.
+      ;;--------------------------------------------------------------
+      (unless (integer? n)
+        (error "Wrong type argument: fixnump, ~s" n))
+      (cond ((< n 0) #f)
+            ((pair? sequence)
+             (let loop ((rest sequence) (left (+ n 1)))
+               (cond ((not (pair? rest)) (= left 1))
+                     (else
+                      (let ((left (- left 1)))
+                        (if (<= left 0) #f (loop (cdr rest) left)))))))
+            (else (= (%length sequence) n))))
+
     (define (proper-list-p object)
       ;; GNU Emacs's `proper-list-p' (`fns.c:244'): "Return OBJECT's
       ;; length if it is a proper list, nil otherwise. A proper list is
@@ -792,6 +837,18 @@
             (reverse out)
             (loop (cdr rest) (cons (function (car rest)) out)))))
 
+    (define (mapc function sequence)
+      ;; GNU Emacs's `mapc' (`fns.c:3570`): "Apply FUNCTION to each
+      ;; element of SEQUENCE for side effects only. Unlike `mapcar',
+      ;; don't accumulate the results. Return SEQUENCE."
+      ;;
+      ;; The C is `mapcar1 (leni, 0, function, sequence)' - the same
+      ;; walk as `mapcar' with nowhere to put the answers, which is
+      ;; `for-each' over the same sequence-element reader.
+      ;;--------------------------------------------------------------
+      (for-each function (mapconcat-sequence-elements sequence))
+      sequence)
+
     (define (mapcan function sequence)
       ;; GNU Emacs's `mapcan' (`fns.c:3586'): "Apply FUNCTION to each
       ;; element of SEQUENCE, and concatenate the results by altering
@@ -856,6 +913,16 @@
                 (set-interval-object! copy result)
                 (set!string-intervals result copy))))
           result)))
+
+    (define (substring-no-properties string . args)
+      ;; GNU Emacs's `substring-no-properties` (`fns.c:1610`): "Return a
+      ;; substring of STRING, without text properties." The argument
+      ;; handling is `substring`'s, which `%substring` already validates;
+      ;; this is that call with the interval copy dropped.
+      ;;--------------------------------------------------------------
+      (let ((result (apply %substring string args)))
+        (set!string-intervals result #f)
+        result))
 
     (define (equal-including-properties o1 o2)
       ;; GNU Emacs's `equal-including-properties' (`fns.c:2823'): "Return
@@ -1311,6 +1378,19 @@
     ;; here would be the tree's duplicate-binding bug (`loadup-tests'
     ;; fails on two definitions of one name). Its walk is the same
     ;; two-cons step these use.
+
+    (define (symbol-name symbol)
+      ;; GNU Emacs's `symbol-name' (`fns.c:1160'): "Return SYMBOL's
+      ;; name, a string."
+      ;;
+      ;; `intern' and `intern-soft' are also `fns.c`'s, but they live in
+      ;; `subr.scm' here (the placement note there); the name of a
+      ;; symbol is a read of the object, needs nothing those two have,
+      ;; and stays in this file.
+      ;;--------------------------------------------------------------
+      (if (not (symbol? symbol))
+          (error "Wrong type argument: symbolp, ~s" symbol)
+          (symbol->string symbol)))
 
     ;;----------------------------------------------------------------
     ;; The dialog-box switches - `fns.c:6850'

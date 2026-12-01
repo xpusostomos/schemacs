@@ -10,6 +10,7 @@
  (only (schemacs editfns)
        buffer-substring goto-char insert point-max point-min)
  (only (schemacs frame) *current-buffer* *current-frame* new-frame)
+ (only (schemacs files) kill-buffer)
  (only (schemacs custom) custom-variable-p)
  (only (schemacs startup) *after-init-hook* *before-init-hook*
        *initial-scratch-message* get-scratch-buffer-create init-path
@@ -154,6 +155,15 @@
 
 (parameterize ((*current-frame* (new-frame ed 24 80))
                (*current-buffer* #f))
+  ;; `get-scratch-buffer-create` initializes the buffer only when it
+  ;; *creates* it, as Emacs's does - measured in `emacs -Q --batch`: an
+  ;; existing empty `*scratch*` stays empty there too. This process may
+  ;; already have one: the ported `dired-guess-shell-gnutar` probe runs
+  ;; at load time and `other-buffer` makes `*scratch*` when nothing else
+  ;; exists. So kill it first; the assertions below are about the create
+  ;; arm, which is where the message and the mode are put in.
+  (let ((old (get-buffer "*scratch*")))
+    (when old (kill-buffer old)))
   (define scratch (get-scratch-buffer-create))
   (define (scratch-text)
     (with-current-buffer scratch

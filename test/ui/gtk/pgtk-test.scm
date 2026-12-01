@@ -23,9 +23,11 @@
  ;; `bytevector=?` is R7RS's but Guile's `(scheme base)` does not export
  ;; it (measured), so the surface comparison below names its library.
  (only (rnrs bytevectors) bytevector=?)
+ (only (srfi srfi-13) string-contains)
  (only (guile) setvbuf delete-file getpid)
  (only (srfi 64) test-assert test-equal test-begin test-end)
  (only (oop goops) make compute-applicable-methods slot-set!)
+ (only (schemacs search) regexp-quote)
  (prefix (only (schemacs ui gtk pgtk)
                <pgtk-display> initialize-pgtk-faces! pgtk-write-screenshot!
                note-mouse-movement pgtk-mouse-moved
@@ -48,7 +50,12 @@
                ;; What a `menu_items' index was built as - the map the
                ;; menu bar's enabled/selected patch resolves through.
                ;; See the group at the end.
-               pgtk-menubar-widgets pgtk-menubar-widget-at)
+               pgtk-menubar-widgets pgtk-menubar-widget-at
+               ;; The bar's and the menus' stylesheet, whose *shape* the
+               ;; nested-label group pins: the child-combinator scoping
+               ;; is what keeps an open submenu's labels out of its
+               ;; parent item's inversion.
+               pgtk-menubar-css-text)
          pt:)
  (prefix (schemacs faces) f:)
  ;; The command this file can test and the terminal suites cannot: it is
@@ -884,8 +891,11 @@
     (let ((frame (fr:new-frame ed 24 80)))
       (parameterize ((fr:*current-frame* frame))
         (when pattern
+          ;; The highlighter now takes the pattern the search would use:
+          ;; a plain search quotes the string (`isearch-search-regexp`).
           (is:isearch-lazy-highlight-update
-           ed (fr:frame-selected-window frame) pattern #f))
+           ed (fr:frame-selected-window frame) pattern #f
+           (regexp-quote pattern)))
         (xd:render! frame))
       (shot-of d))))
 
@@ -964,8 +974,11 @@
     (let ((frame (fr:new-frame ed 24 80)))
       (parameterize ((fr:*current-frame* frame))
         (when pattern
+          ;; The highlighter now takes the pattern the search would use:
+          ;; a plain search quotes the string (`isearch-search-regexp`).
           (is:isearch-lazy-highlight-update
-           ed (fr:frame-selected-window frame) pattern #f))
+           ed (fr:frame-selected-window frame) pattern #f
+           (regexp-quote pattern)))
         (xd:render! frame))
       (shot-of d))))
 
@@ -987,7 +1000,7 @@
     (is:isearch-highlight 0 5)
     (is:isearch-lazy-highlight-update ed (fr:frame-selected-window
                                           (fr:*current-frame*))
-                                      "alpha" #f)
+                                      "alpha" #f "alpha")
     (test-equal "isearch-highlight puts the `isearch' face on an overlay"
       'isearch
       (let loop ((ovs (overlays-at 2 #t)))
@@ -1897,6 +1910,43 @@
   (test-assert "no widget before the bar is built"
                (not (pt:pgtk-menubar-widget-at d 239))))
 (test-end "schemacs_pgtk_bar_patch")
+
+;;----------------------------------------------------------------------
+;; A menu item's inverted labels are scoped to that item, not its submenu
+;;----------------------------------------------------------------------
+;; A submenu is a child *widget* of the item that opens it, and Gtk
+;; matches CSS ancestors through the widget tree - so a descendant rule
+;; `menuitem:selected label' also matches every label inside the open
+;; submenu. Measured on this Gtk (3.24) with a two-level control: with
+;; that form, opening Edit -> Search turned Search's items' ink to the
+;; menu's background colour, invisible until the pointer moved onto one
+;; (whose hover background is the foreground). The rules now use the
+;; child combinator, which reaches the item's direct label (the
+;; `set-label' spelling) or its box's labels (the
+;; `make_widget_for_menu_item' spelling) and nothing below.
+;;
+;; The live control and the measured colours are in DEPARTURES.md's
+;; "sub-sub menus" section; this group pins the stylesheet's shape, which
+;; is the part a test with no window can hold.
+(test-begin "schemacs_pgtk_menu_css")
+(define menu-css (pt:pgtk-menubar-css-text "#f1e9d2" "#23372b"))
+(test-assert "a selected item's own labels take the inverted ink"
+             (and (string-contains menu-css "menuitem:hover > label")
+                  (string-contains menu-css "menuitem:selected > label")))
+(test-assert "a boxed item's labels are reached through its box"
+             (and (string-contains menu-css "menuitem:hover > box > label")
+                  (string-contains menu-css
+                                   "menuitem:selected > box > label")))
+(test-assert "no descendant label rule leaks into an open submenu"
+             (and (not (string-contains menu-css "menuitem:hover label"))
+                  (not (string-contains menu-css
+                                        "menuitem:selected label"))))
+(test-assert "the bar's own label is still scoped by its class"
+             (and (string-contains menu-css
+                                   "menuitem:hover .schemacs-bar-label")
+                  (string-contains menu-css
+                                   "menuitem:selected .schemacs-bar-label")))
+(test-end "schemacs_pgtk_menu_css")
 
 ;;----------------------------------------------------------------------
 ;; Stage 1 of `plans/PER-FACE-FONTS.md`: the measurement interface

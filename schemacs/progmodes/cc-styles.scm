@@ -330,7 +330,7 @@ STYLE using `c-set-style' if the optional SET-P flag is non-nil."
     (let loop ()
       (unless offset
         (let ((input (read-from-minibuffer
-                      prompt #f #f c-read-offset-history
+                      prompt #f #f #f c-read-offset-history
                       (format #f "~a" (if oldoff oldoff "nil")))))
           (if (c-valid-offset input)
               (set! offset input)

@@ -56,9 +56,13 @@
           lstat opendir readdir sort string<?
           stat:atime stat:atimensec stat:ctime stat:dev
           stat:gid stat:ino stat:mode stat:mtime stat:mtimensec stat:nlink
-          stat:size stat:type stat:uid)
+          stat:size stat:type stat:uid
+          ;; `system-users` and `system-groups` (`dired.c:1147`, `:1168`):
+          ;; the C walks `getpwent`/`getgrent` and answers the names.
+          getpwent endpwent getgrent endgrent getenv string-prefix?)
     (only (schemacs fileio)
-          expand-file-name file-name-as-directory file-symlink-p)
+          expand-file-name file-name-as-directory file-symlink-p
+          file-directory-p)
     ;; the `(HIGH LOW USEC PSEC)' shape `file-attributes' answers a time
     ;; in - `make_lisp_time' is timefns.c's, and lives there
     (only (schemacs timefns) make-lisp-time)
@@ -70,6 +74,7 @@
    *completion-ignored-extensions*
    directory-files
    directory-files-and-attributes
+   file-name-all-completions
    file-attribute-access-time
    file-attribute-device-number
    file-attribute-group-id
@@ -83,6 +88,7 @@
    file-attribute-user-id
    file-attributes
    file-modes-string
+   system-users system-groups
    )
 
   (begin
@@ -262,6 +268,40 @@
                 (cond ((eof-object? entry) (closedir port) (reverse acc))
                       (else (loop (cons entry acc)))))))))
 
+    (define (file-name-all-completions file directory)
+      ;; GNU Emacs's `file-name-all-completions` (`dired.c:486`), which
+      ;; is `file_name_completion` (`:517`) with ALL-FLAG set: "Return a
+      ;; list of all completions of file name FILE in directory
+      ;; DIRECTORY. These are all file names in directory DIRECTORY
+      ;; which begin with FILE."
+      ;;
+      ;; **With ALL-FLAG the C includes every match**: the
+      ;; `completion-ignored-extensions` filtering sits inside
+      ;; `(if (!all_flag) ...)` (`dired.c:635`) and never runs, and
+      ;; neither does the "." / ".." exclusion - measured on Emacs 31.1,
+      ;; `(file-name-all-completions "" DIR)` answers `./` and `../`
+      ;; and a `.o` file. What remains is the prefix test, the trailing
+      ;; slash on a directory, and the C's order: each match is consed
+      ;; as `readdir` yields it (`:800`), so the answer is the *reverse*
+      ;; of the readdir order and is not sorted.
+      ;;
+      ;; `completion-ignore-case` is `minibuf.c`'s and lives above this
+      ;; library; matching is case-sensitive here, which is its default.
+      ;;--------------------------------------------------------------
+      (let* ((dir (file-name-as-directory (expand-file-name directory)))
+             (names (directory-names dir)))
+        (let loop ((rest names) (acc '()))
+          (cond ((null? rest) acc)
+                ((not (string-prefix? file (car rest)))
+                 (loop (cdr rest) acc))
+                (else
+                 (let* ((name (car rest))
+                        (full (string-append dir name))
+                        (shown (if (file-directory-p full)
+                                   (string-append name "/")
+                                   name)))
+                   (loop (cdr rest) (cons shown acc))))))))
+
     (define (directory-files directory . rest)
       ;; GNU Emacs's `directory-files' (`dired.c':379): "Return a list of
       ;; names of files in DIRECTORY."
@@ -332,5 +372,39 @@
                                           (string-append dir name))
                                       id-format)))
              names)))
+
+    ;;----------------------------------------------------------------
+    ;; `system-users` and `system-groups` (`dired.c:1147`, `:1168`)
+    ;;------------------------------------------------------------------
+    ;;
+    ;; The C conses each name as it walks `getpwent`/`getgrent`, so the
+    ;; list is in *reverse* enumeration order; the loop below does the
+    ;; same and reverses nothing. Guile answers the pieces as vectors:
+    ;; the passwd entry's name is element 0, the group entry's too -
+    ;; measured on this machine (`#("root" "x" ...)`).
+    ;;--------------------------------------------------------------
+
+    (define (system-users)
+      "Return a list of user names currently registered in the system."
+      (let loop ((users '()))
+        (let ((entry (getpwent)))
+          (if entry
+              (loop (cons (vector-ref entry 0) users))
+              (begin (endpwent)
+                     ;; "At least current user is always known": the
+                     ;; C's fallback is `user-real-login-name`, which
+                     ;; is `editfns.scm`'s and above this library; the
+                     ;; environment is the same answer here.
+                     (if (null? users)
+                         (list (or (getenv "USER") ""))
+                         users))))))
+
+    (define (system-groups)
+      "Return a list of user group names currently registered in the system."
+      (let loop ((groups '()))
+        (let ((entry (getgrent)))
+          (if entry
+              (loop (cons (vector-ref entry 0) groups))
+              (begin (endgrent) groups)))))
 
     ))

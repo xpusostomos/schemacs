@@ -77,6 +77,9 @@
     (only (schemacs keyboard) *this-command-keys* command-remapping
           sit-for)
     (only (schemacs syntax) skip-chars-forward syntax-ppss)
+    ;; `put` - `fns.c`'s symbol property - for `comint-mode`'s
+    ;; `mode-class` (`comint.el:703`), which `view-mode-enter` reads.
+    (only (schemacs symbol-props) put)
     (only (schemacs textprop)
           put-text-property add-text-properties remove-text-properties
           remove-list-of-text-properties get-char-property get-text-property
@@ -132,7 +135,12 @@
     (only (schemacs textmodes paragraphs) forward-paragraph)
     (only (schemacs minibuffer)
           read-from-minibuffer minibuffer-history-search-history
-          history-entries format-prompt)
+          history-entries format-prompt
+          ;; the seams `shell-command''s asynchronous arm reads - comint
+          ;; is above `minibuffer.scm`, so the C's `(require 'shell)`
+          ;; arrives this way; installed at the end of this file.
+          *comint-term-environment-function*
+          *shell-command-process-filter-function*)
     ;; The password commands: `read-passwd` and the obsoletion writers.
     (only (schemacs auth-source) read-passwd)
     (only (schemacs core byte-run)
@@ -643,6 +651,10 @@ See `comint-carriage-motion' for details."
     ;; `comint-mode` (`comint.el:707').
     ;;----------------------------------------------------------------
 
+    (put 'comint-mode 'mode-class 'special)
+    ;; ^ `comint.el:703`, beside the mode as Emacs writes it. The
+    ;; mode derives `fundamental-mode`, so there is no parent to
+    ;; inherit it from - and View mode must refuse a Comint buffer.
     (define-derived-mode (comint-mode fundamental-mode "Comint"
                                       comint-mode-map comint-mode-hook)
       "Major mode for interacting with an inferior interpreter.
@@ -1044,7 +1056,7 @@ The mode maintains an input history of size `comint-input-ring-size'."
       ;; GNU Emacs's `comint-regexp-arg` (`comint.el:1210'): "Return list
       ;; of regexp and prefix arg using PROMPT."
       ;;--------------------------------------------------------------
-      (let ((regexp (read-from-minibuffer prompt #f #f
+      (let ((regexp (read-from-minibuffer prompt #f #f #f
                                           minibuffer-history-search-history)))
         ;; If the user didn't enter anything, nothing is added to the
         ;; search history. Use the previous search regexp, if there is
@@ -2670,5 +2682,12 @@ the process mark is at the beginning of the accumulated input."
            comint-watch-for-password-prompt))
     (*comint-get-old-input* comint-get-old-input-default)
     (*comint-input-filter* comint-nonblank-p)
-    (*comint-input-sender* comint-simple-send)))
+    (*comint-input-sender* comint-simple-send)
+
+    ;; The two hooks `shell-command`'s asynchronous arm takes from the
+    ;; C's `(require 'shell)`: the terminal environment and the output
+    ;; filter (`comint-output-filter`, for carriage motion). Installed
+    ;; after both definitions, as every same-library seam is.
+    (*comint-term-environment-function* comint-term-environment)
+    (*shell-command-process-filter-function* comint-output-filter)))
 

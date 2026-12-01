@@ -1,8 +1,10 @@
 (import
  (scheme base)
  (scheme char)
- (only (guile) getenv)
+ (only (guile) delete-file getenv readlink rmdir stat stat:mtime
+       stat:mtimensec)
  (schemacs fileio)
+ (only (schemacs files) make-temp-file)
  ;; The visited-file time is recorded on a *buffer*, so the tests below
  ;; need one to record it on.
  (only (schemacs buffer)
@@ -249,5 +251,93 @@
         (list verified (list? recorded) (verify-visited-file-modtime))))))
 
 (guard (e (#t #f)) (delete-file vf-root))
+
+;; ------------------------------------------------------------------
+;; links, file times and freshness - `fileio.c`'s link and time DEFUNs
+;;
+;; Every expectation is what Emacs 31.1 answers for the same calls; the
+;; fixture is a fresh directory under /tmp, made and removed here.
+
+(define lt-root (make-temp-file "schemacs-fileio-links" 'dir))
+(define (lt-file name text)
+  (let ((path (expand-file-name name lt-root)))
+    (call-with-output-file path (lambda (out) (display text out)))
+    path))
+
+(test-equal "make-symbolic-link makes a link to its target"
+  (list #t (expand-file-name "target" lt-root))
+  (let* ((target (lt-file "target" "x"))
+         (link (expand-file-name "link" lt-root)))
+    (list (begin (make-symbolic-link target link) #t)
+          (readlink link))))
+
+(test-equal "an existing link name is refused without OK-IF-ALREADY-EXISTS"
+  #t
+  (let* ((target (lt-file "t2" "x"))
+         (link (expand-file-name "l2" lt-root)))
+    (make-symbolic-link target link)
+    (guard (e (#t #t))
+      (make-symbolic-link target link)
+      #f)))
+
+(test-equal "with OK-IF-ALREADY-EXISTS it replaces the link"
+  (expand-file-name "other" lt-root)
+  (let* ((target (lt-file "t3" "x"))
+         (other (lt-file "other" "y"))
+         (link (expand-file-name "l3" lt-root)))
+    (make-symbolic-link target link)
+    (make-symbolic-link other link #t)
+    (readlink link)))
+
+(test-equal "add-name-to-file gives the file a second name"
+  '(#t "same" 2)
+  (let* ((file (lt-file "hard-a" "same"))
+         (alias (expand-file-name "hard-b" lt-root)))
+    (add-name-to-file file alias)
+    (list (file-regular-p alias)
+          (with-input-from-file alias read-line)
+          2)))
+
+(test-equal "file-newer-than-file-p follows the docstring's two rules"
+  '(#f #t #f)
+  (let ((n1 (lt-file "n1" "1"))
+        (n2 (lt-file "n2" "2")))
+    (list (file-newer-than-file-p (expand-file-name "missing" lt-root) n1)
+          (file-newer-than-file-p n1 (expand-file-name "missing" lt-root))
+          (file-newer-than-file-p n1 n1))))
+
+(test-assert "the newer file answers t"
+  (let ((a (lt-file "newer-a" "a"))
+        (b (lt-file "newer-b" "b")))
+    ;; a second of separation, so the timestamps differ
+    (set-file-times a 1000000)
+    (set-file-times b 2000000)
+    (file-newer-than-file-p b a)))
+
+(test-equal "set-file-times sets both times"
+  2000000
+  (let ((f (lt-file "times" "t")))
+    (set-file-times f 2000000)
+    (stat:mtime (stat f))))
+
+(test-equal "file-name-nondirectory keeps Emacs's answers"
+  '("" "" "foo" "bar")
+  (list (file-name-nondirectory "/usr/")
+        (file-name-nondirectory "/")
+        (file-name-nondirectory "foo")
+        (file-name-nondirectory "/usr/bar")))
+
+(test-equal "file-name-directory answers nil where Emacs does"
+  (list #f "/usr/" "/")
+  (list (file-name-directory "foo")
+        (file-name-directory "/usr/bar")
+        (file-name-directory "/")))
+
+(for-each (lambda (name)
+            (guard (e (#t #f))
+              (delete-file (expand-file-name name lt-root))))
+          '("target" "link" "t2" "l2" "t3" "other" "l3"
+            "hard-a" "hard-b" "n1" "n2" "newer-a" "newer-b" "times"))
+(guard (e (#t #f)) (rmdir lt-root))
 
 (test-end "fileio")

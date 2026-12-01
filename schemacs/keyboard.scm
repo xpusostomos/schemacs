@@ -72,6 +72,10 @@
           command-interactive-spec command-name command-record-of
           command-type? define-command
           run-command)
+    ;; The debugger's entry test and its variables - `eval.c`'s. The
+    ;; debugger itself is `(schemacs core debug)`, which `keyboard.scm`
+    ;; cannot import: it calls `recursive-edit`, which is this library's.
+    (only (schemacs eval) maybe-call-debugger)
     ;; Reading a key, and asking the display what it means, is the
     ;; display's job - `getch', its timeout and the terminal's own key
     ;; table all belong to the driver, and this loop calls through the
@@ -108,7 +112,7 @@
     ;; like `*Completions*' its own bindings - and which buffer is current.
     (only (schemacs buffer)
           buffer-local-keymap buffer-overwrite-mode
-          current-buffer mark-active transient-mark-mode
+          current-buffer mark-active transient-mark-mode-value
           ;; the command loop's re-assertion of the selected window's
           ;; buffer (`set_buffer_internal`)
           set-buffer
@@ -262,7 +266,7 @@
    quoted-insert
    read-quoted-char
    *overriding-terminal-local-map* *overriding-local-map*
-   *this-command-keys* help-char help-event-list
+   *this-command-keys* help-char help-event-list *help-form*
    ;; `keyboard.c`'s menu-bar half. `menu_bar_items` and `parse_menu_item`
    ;; are C-internal in Emacs (the front end calls them); here the front
    ;; end is Scheme and must import them, so the property slots are
@@ -311,6 +315,9 @@
    set-transient-map
    sit-for
    report-command-error!
+   ;; The tree's spelling of `signal_or_quit`'s debugger offer
+   ;; (`eval.c:2050`), around a command or a command-loop iteration.
+   with-debugger
    ;; `signal-quit`, `quit-char`, `*quit-flag*` and `*inhibit-quit*` are
    ;; `(schemacs command)`'s and re-exported here, so that every
    ;; importer of this library is unchanged.
@@ -560,6 +567,14 @@
     ;; the value of `help-char`." Nil in a plain Emacs.
     (set! help-event-list help-event-list)
 
+    (define *help-form* (make-parameter #f))
+    ;; ^ GNU Emacs's `help-form` (`keyboard.c:14502`): "Form to execute
+    ;; when character `help-char' is read." Callers `let`-bind it around
+    ;; a prompt (`dired-query`'s rename and overwrite questions do), so
+    ;; it is a parameter; it is here beside `help-char` because
+    ;; keyboard.c defines it, and it is read by `minibuffer.scm`'s
+    ;; `dired-query` and by `read-char-from-minibuffer`'s callers.
+
     (define (this-command-name)
       ;; The command's name, as `Vthis_command' is in the C: the symbol
       ;; `define-command' bound the procedure with. A command may have
@@ -572,6 +587,70 @@
             cmd
             (let ((record (command-record-of cmd)))
               (and record (command-name record))))))
+
+    (define %debugger-escape (list 'debugger-escape))
+    ;; ^ The private marker that tells `with-debugger`'s normal return
+    ;; from a condition escaping its handler's `call/cc`. An object, not
+    ;; a symbol, so no command's value can be mistaken for it.
+
+    (define (with-debugger thunk)
+      ;; Offer THUNK's unhandled error (or quit) to the debugger before
+      ;; the command loop's own handler reports it, which is where GNU
+      ;; Emacs has `signal_or_quit` call `maybe_call_debugger`
+      ;; (`eval.c:2043-2061`) - "If no handler is present now, try to run
+      ;; the debugger"; the command loop's handler is the `error` clause
+      ;; the C runs it for.
+      ;;
+      ;; `with-exception-handler` calls its handler on the raising stack,
+      ;; which is where the debugger's frames still are; returning from
+      ;; the handler is invalid for a non-continuable `raise` (Guile
+      ;; then raises `&non-continuable` in place of the condition), so
+      ;; the handler escapes with the condition and it is raised again
+      ;; here, into the caller's `guard`, which reports it exactly as
+      ;; before.
+      ;;
+      ;; Two of the C's outcomes are carried: `debugger-continue` lets
+      ;; the signal go on, and `debugger-quit` discards it - for a
+      ;; *quit*, Emacs's `signal_or_quit` returns nil when it was
+      ;; continuable and the debugger ran (`eval.c:2058`), which is how
+      ;; C-g at the debugger's prompt is cancelled; for an error there is
+      ;; nothing to cancel and `debugger-quit`'s go-to-top-level is
+      ;; approximated by answering #f and letting the caller carry on -
+      ;; see DEPARTURES.md for what that skips.
+      ;;--------------------------------------------------------------
+      (let ((escaped
+             (call/cc
+              (lambda (escape)
+                (with-exception-handler
+                 (lambda (ex)
+                   (let ((outcome (maybe-call-debugger ex)))
+                     (escape (list %debugger-escape outcome ex))))
+                 (lambda ()
+                   (thunk)
+                   #f))))))
+        (if (and (pair? escaped) (eq? (car escaped) %debugger-escape))
+            (let ((outcome (cadr escaped))
+                  (ex (caddr escaped)))
+              (cond
+               ((eq? outcome 'quit) #f)
+               ;; "We can't return values to code which signaled an
+               ;; error, but we can continue code which has signaled a
+               ;; quit" (`eval.c:2056`).
+               ((and (quit-condition? ex) outcome) #f)
+               (else (raise ex))))
+            escaped)))
+
+    (define (run-command-guarded frame thunk)
+      ;; Run THUNK the way the command loop runs a command: offer an
+      ;; unhandled error to the debugger, then report it in the echo area
+      ;; and carry on, as `cmd_error` does. Emacs's command_loop_1 wraps
+      ;; the command (and its hooks) in one `condition-case` whose
+      ;; `error` handler is `cmd_error`; this tree's finer-grained guards
+      ;; each use this, so every place an error is "handled by the
+      ;; command loop" is also a place the debugger is offered.
+      ;;--------------------------------------------------------------
+      (guard (ex (else (report-command-error! frame ex)))
+        (with-debugger thunk)))
 
     (define (dispatch-action frame action)
       ;; Run an action reached by a key lookup. The pending prefix
@@ -636,7 +715,9 @@
         ;; kills, as Emacs's own does - left point one character along.
         (*point-before-last-command-or-undo* (buffer-pt (current-buffer)))
         (*buffer-before-last-command-or-undo* (current-buffer))
-        (guard (ex (else (report-command-error! frame ex)))
+        (run-command-guarded
+         frame
+         (lambda ()
           (cond
            ((command-type? action)
             ;; A command declares with its interactive spec whether it
@@ -670,7 +751,7 @@
                       (run-command record uarg)
                       (run-command record))
                   (action))))
-           (else (error "not a command" action)))))
+           (else (error "not a command" action))))))
         ;; `post-command-hook', where Emacs runs it: after the command has
         ;; run and its errors have been reported, before the region
         ;; bookkeeping and the `last-command' promotion
@@ -679,8 +760,8 @@
         ;; the command's own is reported and carries on, which is what
         ;; `safe_run_hooks' does (it also removes the offending function;
         ;; that part is named rather than copied).
-        (guard (ex (else (report-command-error! frame ex)))
-          (run-post-command-hook!))
+        (run-command-guarded
+         frame (lambda () (run-post-command-hook!)))
         ;; Commands such as `kill-ring-save' set the buffer's deferred
         ;; `deactivate-mark' flag. Apply it after the command, as Emacs does,
         ;; so later motion does not extend the copied region. Not
@@ -703,7 +784,7 @@
                 (deactivate-mark))
               (when (and (display-selections-p)
                          (*select-active-regions*)
-                         (transient-mark-mode)
+                         (transient-mark-mode-value)
                          (not (memq (this-command-name)
                                     (*selection-inhibit-update-commands*))))
                 ;; `buffer' and not `(current-buffer)' or
@@ -2573,6 +2654,8 @@
              ;; the window it had made stayed there until the next key.
              (guard (ex (else (report-command-error! frame ex)
                               (redisplay-frames!)))
+              (with-debugger
+               (lambda ()
              ;; **`read_key_sequence_vs` opens with `maybe_quit ()`**
              ;; (`keyboard.c:12457`): "a quit recorded since the last
              ;; read is signalled now", which is what makes a C-g that
@@ -2633,7 +2716,7 @@
                    (when quit (quit 'eof))))
                 ;; A timed-out read: a timer was due, which is the only
                 ;; reason this read was armed at all. Run it and redraw.
-                (else (command-loop-timers!))))))
+                (else (command-loop-timers!))))))))
              (loop))))))
 
     (define (recursive-edit frame)

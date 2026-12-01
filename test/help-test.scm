@@ -44,7 +44,11 @@
         help--for-help-make-commands help--for-help-make-sections)
   (only (schemacs help-fns) describe-function describe-variable
         describe-mode *describe-mode-outline* describe-syntax
-        internal-describe-syntax-value describe-symbol)
+        internal-describe-syntax-value describe-symbol
+        ;; The Help menu's Describe Command and Describe Face
+        ;; (`help-fns.el:345', `:1830').
+        describe-command describe-face face-list-p face-at-point)
+  (only (schemacs search) search-forward)
   ;; the modes `describe-mode` is tested on
   (schemacs textmodes text-mode)
   (only (schemacs textmodes fill) auto-fill-mode)
@@ -551,3 +555,85 @@
         (eq? (lookup-key *default-keymap* (kbd "C-h C-h")) help-for-help)))
 
 (test-end "schemacs_editor_help")
+
+;;------------------------------------------------------------------
+;; `describe-command` and `describe-face` - `help-fns.el:345`, `:1830`
+;;------------------------------------------------------------------
+;;
+;; Every expectation is Emacs 31.1's own output for the same face
+;; (`(princ (describe-face 'bold))` in `emacs -Q --batch`), less the two
+;; things this tree does not carry and names in the source: the
+;; "customize this face" button and the "Defined in 'faces.el'" link.
+;;
+;; **An undefined face signals in both editors**: the hook that prints
+;; the attribute table runs for any symbol, and `face-attribute` refuses
+;; a non-face - measured as `(error "Invalid face" no-such-face)` in
+;; Emacs 31.1. The "undefined face" line is printed before the signal.
+
+(test-begin "schemacs_editor_help_describe")
+
+(test-assert "describe-face prints the face, its sample and its documentation"
+  (with-buffer
+   (lambda ()
+     (let ((out (describe-face 'bold)))
+       (and (string-contains out "Face: bold (sample)")
+            (string-contains out "\nDocumentation:\nBasic bold face.\n"))))))
+
+(test-assert "describe-face's attribute table is Emacs's, right-aligned"
+  (with-buffer
+   (lambda ()
+     (let ((out (describe-face 'bold)))
+       (and (string-contains out "           Family: unspecified")
+            (string-contains out "           Weight: bold")
+            (string-contains out "DistantForeground: unspecified")
+            (string-contains out "          Inherit: unspecified"))))))
+
+(test-assert "the sample carries the face it names"
+  (with-buffer
+   (lambda ()
+     (describe-face 'bold)
+     (with-current-buffer (help-buffer)
+       (goto-char (point-min))
+       (search-forward "sample")
+       ;; The property covers the six characters, so the position *inside*
+       ;; them is the one to ask - point is one past the run.
+       (eq? 'bold (get-text-property (- (point) 3) 'font-lock-face))))))
+
+(test-equal "describe-face takes a list of faces"
+  '(#t #t)
+  (with-buffer
+   (lambda ()
+     (let ((out (describe-face '(bold italic))))
+       (list (if (string-contains out "Face: bold") #t #f)
+             (if (string-contains out "Face: italic") #t #f))))))
+
+(test-equal "describing an undefined face signals, and prints the line first"
+  '(#t "Invalid face")
+  (with-buffer
+   (lambda ()
+     (let ((printed #f)
+           (message #f))
+       (guard (e (else (set! message (error-object-message e))))
+         (describe-face 'no-such-face))
+       (with-current-buffer (help-buffer)
+         (set! printed (if (string-contains (buffer-string)
+                                            "Face: no-such-face   undefined face.")
+                           #t #f)))
+       (list printed message)))))
+
+(test-equal "describe-command is describe-function for a command"
+  #t
+  (with-buffer
+   (lambda ()
+     (equal? (describe-command 'describe-face)
+             (describe-function 'describe-face)))))
+
+(test-equal "face-list-p, Emacs 31.1's answers"
+  '(#t #t #f #f #f)
+  (list (face-list-p '())
+        (face-list-p '(bold))
+        (face-list-p 'bold)
+        (face-list-p '(foreground-color))
+        (face-list-p '(:weight bold))))
+
+(test-end "schemacs_editor_help_describe")

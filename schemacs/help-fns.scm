@@ -45,8 +45,8 @@
           string-join hashv-ref)
     (only (schemacs editfns)
           insert point point-min eolp bolp delete-region save-excursion goto-char
-          char-before line-beginning-position buffer-string format forward-line
-          point-max propertize)
+          char-before line-beginning-position buffer-string format format-message
+          forward-line point-max propertize)
     (only (schemacs search) re-search-backward re-search-forward)
     (only (schemacs textmodes fill) fill-region-as-paragraph fill-paragraph)
     (only (schemacs textmodes paragraphs) forward-paragraph)
@@ -55,7 +55,12 @@
     (only (schemacs subr) *minor-mode-alist* *global-minor-modes*
           *minor-mode-list* replace-regexp-in-string
           ;; `mode-line-minor-mode-help` reads the clicked posn's string.
-          posn-object event-start intern)
+          posn-object event-start intern
+          ;; `describe-face` and its face reader: `ensure-list` and
+          ;; `delete-dups` (`subr.el`), `last` (the attribute-table's
+          ;; right-aligned labels) and `add-hook` for the two face
+          ;; describe functions Emacs hooks onto the list.
+          ensure-list delete-dups last add-hook car-safe cdr-safe)
     ;; The `describe-minor-mode` family's three dependencies: the
     ;; indicator lookup and its completion table are `mouse.scm`'s (placed
     ;; there because they are what the mode line evaluates), and the seam
@@ -76,7 +81,7 @@
     ;; the readers the commands' interactive expressions name - evaluated
     ;; in *this* library's module, so they must be imported here
     (only (schemacs minibuffer) read-command read-variable
-          completing-read)
+          completing-read make<history> format-prompt)
     (only (schemacs help)
           with-help-window help-buffer help-setup-xref
           help--key-description-fontified help-fns-function-name
@@ -93,7 +98,13 @@
     (only (schemacs custom)
           custom-variable-p custom-variable-names custom--standard-value
           define-custom)
-    (only (schemacs textprop) put-text-property)
+    (only (schemacs textprop) put-text-property get-char-property)
+    ;; `describe-face` reads faces and their attributes.
+    (only (schemacs faces)
+          facep face-list face-attribute face-documentation)
+    ;; `face-list-p`'s keyword test is `data.c`'s `keywordp`.
+    (only (schemacs data) keywordp)
+    (only (schemacs fns) nreverse mapconcat concat)
     ;; `internal-describe-syntax-value` and `describe-syntax`
     (only (schemacs syntax)
           syntax-table syntax-class-to-char
@@ -120,7 +131,15 @@
           help-fns--insert-bindings help-fns--insert-menu-bindings
           help-fns--obsolete
           help-fns--ensure-empty-line ensure-empty-lines
-          describe-variable)
+          describe-variable
+          ;; The face/command describing half - `help-fns.el:345',
+          ;; `:1830', and the two `faces.el' readers it prompts with.
+          describe-command describe-face read-face-name face-at-point
+          face-list-p *face-name-history*
+          *help-fns-describe-face-functions*
+          describe-variable-custom-version-info
+          help-fns--run-describe-functions
+          help-fns--face-custom-version-info help-fns--face-attributes)
 
   (begin
 
@@ -967,6 +986,312 @@ Returns the documentation as a string, also."
               (ensure-empty-lines)
               (insert "You can customize this variable."))
             (buffer-string)))))
+
+    ;;----------------------------------------------------------------
+    ;; Describing commands and faces - `help-fns.el:345', `:1830', and
+    ;; the two `faces.el' readers `describe-face` prompts with
+    ;;----------------------------------------------------------------
+    ;;
+    ;; **Placement**: `read-face-name` (`faces.el:1100') and
+    ;; `face-at-point` (`:2071') are `faces.el`'s, but the first needs
+    ;; `completing-read` - the minibuffer's, above `faces.scm` - and the
+    ;; second `get-char-property`, the property layer's. `help-fns` is the
+    ;; first library above both, so they live here with the command that
+    ;; calls them, as `describe-minor-mode`'s helpers do.
+
+    (define-command (describe-command command)
+      ;; GNU Emacs's `describe-command' (`help-fns.el:345'): "Display the
+      ;; full documentation of COMMAND (a symbol). When called from Lisp,
+      ;; COMMAND may also be a function object."
+      ;;
+      ;; The prompt is `help-fns--describe-function-or-command-prompt` in
+      ;; Emacs, a `completing-read` over the obarray filtered by
+      ;; `commandp`. There is no obarray here; `read-command` (the `C`
+      ;; interactive code) completes over the command table, which is the
+      ;; only list of commands there is - the same substitution
+      ;; `describe-function`'s own spec makes.
+      ;;--------------------------------------------------------------
+      "Display the full documentation of COMMAND (a symbol).
+When called from Lisp, COMMAND may also be a function object."
+      (interactive "CDescribe command: ")
+      (describe-function command))
+
+    (define *face-name-history* (make<history> '()))
+    ;; ^ GNU Emacs's `face-name-history' (`faces.el`, a defvar): the
+    ;; history `read-face-name` passes. A history record is
+    ;; `minibuffer.scm`'s, which this library imports, so it lives with
+    ;; the reader rather than in `faces.scm`.
+
+    (define (face-list-p face-or-list)
+      ;; GNU Emacs's `face-list-p' (`faces.el:340'): "True if FACE-OR-LIST
+      ;; is a list of faces. Return nil if FACE-OR-LIST is a non-nil atom,
+      ;; or a cons cell whose car is either `foreground-color',
+      ;; `background-color', or a keyword."
+      ;;
+      ;; The C's `(listp nil)` is true and `(car nil)` is nil, so the
+      ;; empty list counts as a list of faces and the caller's loop runs
+      ;; zero times. `keywordp` is Emacs's (an interned symbol whose name
+      ;; starts with `:'), not Guile's keyword type.
+      ;;--------------------------------------------------------------
+      (and (or (null? face-or-list) (pair? face-or-list))
+           (let ((first (if (pair? face-or-list) (car face-or-list) #f)))
+             (and (not (memq first '(foreground-color background-color)))
+                  (not (keywordp first))))))
+
+    (define (face-at-point . args)
+      ;; GNU Emacs's `face-at-point' (`faces.el:2071'): "Return a face
+      ;; name from point in the current buffer. ... If TEXT is non-nil,
+      ;; return the text at point if it names an existing face. Otherwise,
+      ;; look at the faces in effect at point as text properties or
+      ;; overlay properties, and return one of these face names."
+      ;;
+      ;; **TEXT's first arm is not carried**: it is `(thing-at-point
+      ;; 'face)`, and `thingatpt.el` is not ported. The property arm - the
+      ;; `read-face-name` or `face` property at point, text or overlay -
+      ;; is the useful one, and it is whole. So `(face-at-point t)` here
+      ;; means the property arm, as `(face-at-point)` does.
+      ;;--------------------------------------------------------------
+      (let ((multiple (if (and (pair? args) (pair? (cdr args))) (cadr args) #f)))
+        (let ((faces '()))
+          (let ((faceprop (or (get-char-property (point) 'read-face-name)
+                              (get-char-property (point) 'face))))
+            (cond ((facep faceprop)
+                   (set! faces (cons faceprop faces)))
+                  ((face-list-p faceprop)
+                   (for-each (lambda (face)
+                               (if (facep face)
+                                   (set! faces (cons face faces))))
+                             faceprop))))
+          (if multiple
+              (delete-dups (nreverse faces))
+              (if (pair? faces) (car (last faces)) #f)))))
+
+    (define (read-face-name prompt . args)
+      ;; GNU Emacs's `read-face-name' (`faces.el:1100'): "Read and return
+      ;; one or more face names, strings, prompting with PROMPT. ..."
+      ;;
+      ;; Not carried, and named here: `completing-read-multiple` (crm is
+      ;; not ported), so MULTIPLE answers a one-element list and the
+      ;; prompt reads one face; the completion metadata that shows each
+      ;; candidate in its own font; and a list DEFAULT's "future history"
+      ;; (`M-n` walking the rest), of which only the first face is
+      ;; prompted with. The completion list is `face-list` rather than an
+      ;; obarray walk, and it is sorted for a stable order where Emacs
+      ;; takes obarray order.
+      ;;--------------------------------------------------------------
+      (let ((default (if (pair? args) (car args) #f))
+            (multiple (if (and (pair? args) (pair? (cdr args))) (cadr args) #f)))
+        (set! default (ensure-list default))
+        (when default
+          (set! default
+                (if multiple
+                    (mapconcat (lambda (f) (if (symbol? f) (symbol->string f) f))
+                               default ", ")
+                    (let ((first (car default)))
+                      (if (symbol? first) (symbol->string first) first)))))
+        ;; "Older versions of `read-face-name' did not append ': ' to the
+        ;; prompt ... If so, remove it."
+        (set! prompt (replace-regexp-in-string ": ?\\'" "" prompt))
+        (let* ((prompt (if default
+                           (format-prompt prompt default)
+                           (format "%s: " prompt)))
+               (nonalias '())
+               (alias '()))
+          (for-each
+           (lambda (face)
+             (if (get face 'face-alias)
+                 (set! alias (cons (symbol->string face) alias))
+                 (set! nonalias (cons (symbol->string face) nonalias))))
+           (face-list))
+          (let ((table (append (sort nonalias string<?) (sort alias string<?))))
+            (let ((name (completing-read prompt table #f #t #f
+                                         *face-name-history* default)))
+              (if (and name (not (string=? name ""))
+                       (facep (string->symbol name)))
+                  (if multiple
+                      (list (string->symbol name))
+                      (string->symbol name))
+                  (if multiple '() #f)))))))
+
+    (define (describe-variable-custom-version-info variable . args)
+      ;; GNU Emacs's `describe-variable-custom-version-info'
+      ;; (`help-fns.el:1330'): the "introduced, or its default value was
+      ;; changed, in version N of Emacs" paragraph, or nil.
+      ;;
+      ;; The package arm is carried without
+      ;; `customize-package-emacs-version-alist` (not ported): a package
+      ;; version prints without the "that is part of Emacs %s" clause,
+      ;; which is what Emacs prints when the alist has no entry.
+      ;;--------------------------------------------------------------
+      (let ((custom-version (get variable 'custom-version))
+            (cpv (get variable 'custom-package-version))
+            (type (let ((requested (if (pair? args) (car args) #f)))
+                    (or requested "variable")))
+            (output #f))
+        (if custom-version
+            (set! output
+                  (format "  This %s was introduced, or its default value was changed, in\n  version %s of Emacs.\n"
+                          type custom-version))
+            (when cpv
+              (let* ((package (car-safe cpv))
+                     ;; "(if (listp (cdr-safe cpv)) (car (cdr-safe cpv))
+                     ;; (cdr-safe cpv))" - `listp` is nil-or-cons.
+                     (rest (cdr-safe cpv))
+                     (version (if (or (not rest) (pair? rest))
+                                  (car-safe rest)
+                                  rest)))
+                (if (and package version)
+                    (set! output
+                          (format (concat "  This %s was introduced, or its default value was changed, in\n  version %s of the %s package.\n")
+                                  type version package))))))
+        output))
+
+    (define *help-fns-describe-face-functions* (make-parameter '()))
+    ;; ^ GNU Emacs's `help-fns-describe-face-functions'
+    ;; (`help-fns.el:61'): "List of functions to run in help buffer in
+    ;; `describe-face'. ..." A parameter, the tree's hook spelling.
+
+    (define (help-fns--run-describe-functions functions . args)
+      ;; GNU Emacs's `help-fns--run-describe-functions'
+      ;; (`help-fns.el:1620'): the blank lines around a block of describe
+      ;; functions, and each one run in the help buffer.
+      ;;
+      ;; Emacs measures `standard-output` around each call to record which
+      ;; functions wrote something (`help-fns--activated-functions`, which
+      ;; its restart machinery reads); nothing here reads that list, so a
+      ;; function that writes nothing simply adds nothing.
+      ;;--------------------------------------------------------------
+      (unless (bolp)
+        (insert "\n"))
+      (help-fns--ensure-empty-line)
+      (for-each (lambda (function) (apply function args)) functions)
+      (help-fns--ensure-empty-line))
+
+    (define (help-fns--face-custom-version-info face frame)
+      ;; GNU Emacs's `help-fns--face-custom-version-info'
+      ;; (`help-fns.el:1913').
+      ;;--------------------------------------------------------------
+      (let ((version-info (describe-variable-custom-version-info face 'face)))
+        (when version-info
+          (insert version-info)
+          (insert "\n"))))
+
+    (define (help-fns--face-attributes face frame)
+      ;; GNU Emacs's `help-fns--face-attributes' (`help-fns.el:1919'):
+      ;; one line per face attribute, the labels right-aligned to the
+      ;; longest ("DistantForeground").
+      ;;
+      ;; Emacs makes the `:inherit` value a hyperlink to the parent face;
+      ;; buttons are not carried (the library header), so it is plain
+      ;; text.
+      ;;--------------------------------------------------------------
+      (let* ((attrs '((:family . "Family")
+                      (:foundry . "Foundry")
+                      (:width . "Width")
+                      (:height . "Height")
+                      (:weight . "Weight")
+                      (:slant . "Slant")
+                      (:foreground . "Foreground")
+                      (:distant-foreground . "DistantForeground")
+                      (:background . "Background")
+                      (:underline . "Underline")
+                      (:overline . "Overline")
+                      (:strike-through . "Strike-through")
+                      (:box . "Box")
+                      (:inverse-video . "Inverse")
+                      (:stipple . "Stipple")
+                      (:font . "Font")
+                      (:fontset . "Fontset")
+                      (:extend . "Extend")
+                      (:inherit . "Inherit")))
+             (max-width (apply max
+                               (map (lambda (attribute)
+                                      (string-length (cdr attribute)))
+                                    attrs))))
+        (for-each
+         (lambda (attribute)
+           (let ((value (face-attribute face (car attribute) frame)))
+             (insert (make-string (- max-width (string-length (cdr attribute)))
+                                  #\space)
+                     (cdr attribute) ": " (format "%s" value))
+             (insert "\n")))
+         attrs)
+        (insert "\n")))
+
+    (define-command (describe-face face . rest)
+      ;; GNU Emacs's `describe-face' (`help-fns.el:1830'): "Display the
+      ;; properties of face FACE on FRAME. ..."
+      ;;
+      ;; Not carried, each because the machinery it needs is not here:
+      ;; the "customize this face" and "Defined in" buttons and links (no
+      ;; help buttons), and an aliased face's "obsolete face" sentence
+      ;; (nothing records `obsolete-face`). The face's own documentation
+      ;; and every attribute are carried.
+      ;;--------------------------------------------------------------
+      "Display the properties of face FACE on FRAME.
+Interactively, FACE defaults to the faces of the character after point
+and FRAME defaults to the selected frame.
+
+If the optional argument FRAME is given, report on face FACE in that frame.
+If FRAME is t, report on the defaults for face FACE (for new frames).
+If FRAME is omitted or nil, use the selected frame."
+      (interactive (list (read-face-name "Describe face"
+                                         (or (face-at-point #t) 'default)
+                                         #t)))
+      (let ((frame (if (pair? rest) (car rest) #f)))
+        ;; The interactive spec answers a list of faces (MULTIPLE is t);
+        ;; a direct call may answer one.
+        (help-setup-xref (list describe-face face)
+                         (called-interactively? describe-face))
+        (unless face
+          (set! face 'default))
+        (set! face (ensure-list face))
+        (save-excursion
+          (with-help-window (help-buffer)
+            (for-each
+             (lambda (f)
+               (unless (symbol? f)
+                 (set! f (string->symbol f)))
+               (when (symbol? f)
+                 (insert "Face: " (symbol->string f))
+                 (if (not (facep f))
+                     (insert "   undefined face.\n")
+                     (begin
+                       (insert " (")
+                       (insert (propertize "sample" 'font-lock-face f))
+                       (insert ")\n")
+                       (let ((alias (get f 'face-alias))
+                             (documented f))
+                         (when alias
+                           (set! documented alias)
+                           (insert
+                            (format "\n  %s is an alias for the face `%s'.\n"
+                                    f alias)))
+                         (insert "\nDocumentation:\n"
+                                 (or (face-documentation documented)
+                                     "Not documented as a face.")
+                                 "\n\n"))))
+                 ;; The C's `(terpri)` and the describe functions are
+                 ;; inside the `(when (symbolp f) ...)`, *after* the
+                 ;; `if` - so they run for an undefined face too, and
+                 ;; `face-attribute` in `help-fns--face-attributes` then
+                 ;; signals "Invalid face: X". Measured on Emacs 31.1:
+                 ;; `(describe-face 'no-such-face)` signals, so the
+                 ;; "undefined face" line is printed and then the error
+                 ;; comes - the branch is effectively unreachable in
+                 ;; both editors, and the shape is kept.
+                 (insert "\n")
+                 (help-fns--run-describe-functions
+                  (*help-fns-describe-face-functions*) f frame)))
+             face)
+            (buffer-string)))))
+
+    ;; Emacs `add-hook`s these two onto the list at `help-fns.el:1911`
+    ;; and `:1918`. `add-hook` prepends, so adding the version function
+    ;; first leaves Emacs's own order - measured in a running Emacs:
+    ;; `(help-fns--face-attributes help-fns--face-custom-version-info)`.
+    (add-hook *help-fns-describe-face-functions* help-fns--face-custom-version-info)
+    (add-hook *help-fns-describe-face-functions* help-fns--face-attributes)
 
     ;; `describe-function-1` is what `describe-key` (help.scm) calls for
     ;; the command a key runs; help.scm is below this library, so the two

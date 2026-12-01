@@ -45,7 +45,7 @@
     ;; `make-buffer-string` is `editfns.c:1561`'s and is
     ;; `intervals.scm`'s - it must live below `search.scm`, which
     ;; calls it and cannot import `editfns.scm` (2026-10-13).
-    (only (schemacs intervals) make-buffer-string)
+    (only (schemacs intervals) make-buffer-string get put)
     
     ;; `visited-file-modtime' is `fileio.c`'s, and the `(t . TIME)' undo
     ;; branch below is what reads it - the same questions asked of the
@@ -98,11 +98,14 @@
          signal-quit *quit-flag* *inhibit-quit*)
     ;; The buffer-local store, for `mark-ring' - which is the buffer's
     ;; own - and the variables that come from the libraries Emacs
-    ;; declares them in: `mark-active' and `transient-mark-mode' are
+    ;; declares them in: `mark-active' and `transient-mark-mode-value' are
     ;; `buffer.c''s, `mark-even-if-inactive' is `callint.c''s,
     ;; `region-beginning' and `region-end' are `editfns.c''s, and
     ;; `add-to-history' is `subr.el''s.
     (only (schemacs buffer) buffer-overwrite-mode set!buffer-overwrite-mode
+          ;; `read-only-mode`'s `:variable buffer-read-only`, and the
+          ;; mode-class test its view-read-only branch makes.
+          buffer-read-only? set!buffer-read-only major-mode
           barf-if-buffer-read-only
           get-buffer get-buffer-create buffer-list buffer-name set-buffer
           with-current-buffer set-buffer-modified-p
@@ -111,7 +114,7 @@
           next-overlay-change previous-overlay-change
           local-variable-p
           set!buffer-truncate-lines set!mark-active
-          set-buffer-local-value! transient-mark-mode kill-local-variable
+          set-buffer-local-value! transient-mark-mode-value kill-local-variable
           kill-all-local-variables
           ;; the *global* value, which is what `kill-local-variable'
           ;; falls back to
@@ -309,6 +312,7 @@
    ;; Visual Line mode (`simple.el:8580-8785') and the commands its map
    ;; remaps to.
    visual-line-mode visual-line-mode-map *visual-line-fringe-indicators*
+   toggle-truncate-lines
    *blink-matching-paren*
    default-font-height
    turn-on-visual-line-mode
@@ -338,6 +342,7 @@
    size-indication-mode-variable
    *overwrite-mode-textual* *overwrite-mode-binary*
    *activate-mark-hook* *deactivate-mark-hook*
+   transient-mark-mode
    *exchange-point-and-mark-highlight-region*
    *mark-ring-max* *use-empty-active-region*
    activate-mark deactivate-mark universal-argument digit-argument
@@ -371,7 +376,12 @@
    next-error-highlight-timer next-error-overlay-arrow-position
    next-error-last-buffer
 prefix-argument-description
-   count-lines
+   count-lines what-line
+   ;; `view-read-only` (files.el's, beside its reader) and the seams
+   ;; `read-only-mode` asks View mode through.
+   view-read-only view-read-only-p
+   *view-mode-active-function* *view-mode-enter-function*
+   *view-exit-and-edit-function*
    what-cursor-position
    ;; `eval-region' is `lread.c''s, M-x only as it is in Emacs -
    ;; `(where-is-internal 'eval-region)' is nil.
@@ -435,6 +445,12 @@ Other major modes are defined by comparison with this one."
     ;; and not a defcustom (`custom-variable-p` is nil for it there too),
     ;; so it is not a `define-custom`.
 
+    (put 'special-mode 'mode-class 'special)
+    ;; ^ "Identify special modes" (`simple.el:592`), and what
+    ;; `define-derived-mode` copies onto every mode that derives from
+    ;; this one. `view-mode-enter` refuses a special buffer (its own
+    ;; commands are the View-like ones), which is why the property is
+    ;; needed before View mode can behave as the C does.
     (define-derived-mode (special-mode #f "Special" special-mode-map
                                        special-mode-hook)
       "Parent major mode from which special major modes should inherit.
@@ -1314,34 +1330,86 @@ just inserts a newline without doing any indentation."
         (deactivate-mark))
       (signal-quit))
 
-    (define-command (read-only-mode uarg)
-      ;; GNU Emacs's `read-only-mode' (it used to be called
-      ;; `toggle-read-only'). With no argument it toggles; with one it
-      ;; turns read-only on for a positive count and off otherwise,
-      ;; which is the convention Emacs's minor modes follow. The
-      ;; buffer's text cannot be changed while it is on, and undo will
-      ;; not touch it either.
-      "Toggle whether the buffer can be changed (bound to C-x C-q)."
-      (interactive "P")
-      (let* ((frame (*current-frame*))
-             (ed (current-buffer))
-             ;; `(read-only-mode 'toggle)' is what `bindings.el`'s
-             ;; `mode-line-toggle-read-only` calls, and it is the symbol
-             ;; `define-minor-mode` reads as "flip it" - no number, so
-             ;; `uarg->integer` must not see it. Its generated body is
-             ;; `(if (and (numberp arg) (< arg 1)) nil t)` for every other
-             ;; non-nil ARG, which the `(< 0 ...)` here already gives a
-             ;; number.
-             (on? (cond
-                   ((eq? uarg 'toggle) (not (buffer-read-only? ed)))
-                   (uarg (< 0 (uarg->integer 1 uarg)))
-                   (else (not (buffer-read-only? ed))))))
-        (set!buffer-read-only ed on?)
-        (set!frame-message
-         frame
-         (if on?
-             "Read-Only mode enabled in current buffer"
-             "Read-Only mode disabled in current buffer"))))
+    ;; GNU Emacs's `view-read-only' (`files.el:815`). **A named
+    ;; placement departure**: it is files.el's variable, but its reader
+    ;; is this library's `read-only-mode` and `simple.scm` is below
+    ;; `files.scm` - the same move `page-delimiter` took into
+    ;; `paragraphs.scm`.
+    (define-custom view-read-only #f
+      "Non-nil means buffers visiting files read-only do so in view mode.
+In fact, this means that all read-only buffers normally have
+View mode enabled, including buffers that are read-only because
+you visit a file you cannot alter, and buffers you make read-only
+using \\[read-only-mode]."
+      :type 'boolean :group 'view)
+
+    (define (view-read-only-p)
+      ;; VIEW-READ-ONLY's value for the current buffer: the buffer-local
+      ;; one when set - `view--disable` kills it and `read-only-mode`
+      ;; below sets it - else the global option. Emacs reads the symbol
+      ;; and gets this for free; a parameter plus a buffer-local half
+      ;; needs the read spelled out.
+      ;;--------------------------------------------------------------
+      (buffer-local-value (current-buffer) 'view-read-only (view-read-only)))
+
+    (define *view-mode-active-function* (make-parameter #f))
+    (define *view-mode-enter-function* (make-parameter #f))
+    (define *view-exit-and-edit-function* (make-parameter #f))
+    ;; ^ Seams onto `(schemacs view)`, which is above this library:
+    ;; `read-only-mode`'s two view-read-only branches call View mode's
+    ;; commands, as the C's call their autoloaded definitions. view.scm
+    ;; installs the three at load; a session without it gets an error
+    ;; naming the missing command, as with every seam.
+
+    ;; GNU Emacs's `read-only-mode` (`simple.el:11267`), which used to be
+    ;; called `toggle-read-only`. The buffer's text cannot be changed
+    ;; while it is on, and undo will not touch it either. `:variable
+    ;; buffer-read-only` is the C's: the mode's state *is* the buffer's
+    ;; read-only flag.
+    (define-minor-mode read-only-mode
+      "Change whether the current buffer is read-only.
+
+If buffer is read-only and `view-read-only' is non-nil, enter
+view mode.
+
+Do not call this from a Lisp program unless you really intend to
+do the same thing as the \\[read-only-mode] command, including
+possibly enabling or disabling View mode.  Also, note that this
+command works by setting the variable `buffer-read-only`, which
+does not affect read-only regions caused by text properties.  To
+ignore read-only status in a Lisp program (whether due to text
+properties or buffer state), bind `inhibit-read-only' temporarily
+to a non-nil value.
+
+Reverting a buffer will keep the read-only status set by using
+this command."
+      :variable
+      (lambda () (buffer-read-only? (current-buffer)))
+      (lambda (v) (set!buffer-read-only (current-buffer) v))
+      ;; "We're saving this value here so that we can restore the
+      ;; readedness state after reverting the buffer to the value that's
+      ;; been explicitly set by the user."
+      (set-buffer-local-value! (current-buffer) 'read-only-mode--state
+                               (buffer-read-only? (current-buffer)))
+      (let ((view-active (*view-mode-active-function*)))
+        (cond
+         ((and (not (buffer-read-only? (current-buffer)))
+               view-active (view-active))
+          ;; `(read-only-mode 'toggle)' is what `bindings.el`'s
+          ;; `mode-line-toggle-read-only` calls; the generated command
+          ;; reads the symbol as "flip it".
+          (let ((f (*view-exit-and-edit-function*)))
+            (if f (f) (error "View-exit-and-edit is not available")))
+          ;; "Must leave view mode."
+          (set-buffer-local-value! (current-buffer) 'view-read-only #t))
+         ((and (buffer-read-only? (current-buffer))
+               (view-read-only-p)
+               ;; "If view-mode is already active, `view-mode-enter' is
+               ;; a nop."
+               (not (and view-active (view-active)))
+               (not (eq? (get (major-mode) 'mode-class) 'special)))
+          (let ((f (*view-mode-enter-function*)))
+            (if f (f) (error "view-mode-enter is not available")))))))
 
     (define-custom *exchange-point-and-mark-highlight-region*
       ;; GNU Emacs's `exchange-point-and-mark-highlight-region':
@@ -1549,8 +1617,8 @@ command has no effect if `truncate-partial-width-windows' is
 non-nil."
       ;; `simple.el:9341'. It is an M-x command there, bound to nothing -
       ;; so it is here, where the buffer's `truncate-lines' lives. The
-      ;; `visual-line-mode' half of its message has no counterpart: that
-      ;; minor mode is not ported.
+      ;; `visual-line-mode' state it refuses to fight is the mode defined
+      ;; below.
       (interactive (list (current-prefix-arg)))
       (let ((truncate
              (if (not arg)
@@ -2942,7 +3010,7 @@ point otherwise."
       ;; spelling most callers use.
       ;;--------------------------------------------------------------
       (let ((force (if (pair? args) (car args) #f)))
-        (if (or force (not (transient-mark-mode))
+        (if (or force (not (transient-mark-mode-value))
                 (mark-active) (*mark-even-if-inactive*))
             (marker-position (mark-marker))
             (error "The mark is not active now"))))
@@ -2972,7 +3040,7 @@ point otherwise."
       ;; "somehow we sometimes end up with mark-active non-nil but
       ;; without the mark being set (bug#17324)" - and so does this.
       ;;--------------------------------------------------------------
-      (and (transient-mark-mode) (mark-active) (mark #t) #t))
+      (and (transient-mark-mode-value) (mark-active) (mark #t) #t))
 
     (define (use-region-p)
       ;; GNU Emacs's `use-region-p': the region is active *and* worth
@@ -3033,7 +3101,7 @@ point otherwise."
           (error (if for-region
                      "The mark is not set now, so there is no region"
                      "The mark is not set now")))
-        (when (and (transient-mark-mode)
+        (when (and (transient-mark-mode-value)
                    (not (*mark-even-if-inactive*))
                    (not (mark-active)))
           ;; `xsignal0 (Qmark_inactive)` - there are no condition symbols
@@ -3064,7 +3132,7 @@ point otherwise."
         (when (mark #t)
           (unless (region-active-p)
             (set!mark-active #t)
-            (unless (or (transient-mark-mode) no-tmm)
+            (unless (or (transient-mark-mode-value) no-tmm)
               (set-buffer-local-value! (current-buffer)
                                        'transient-mark-mode 'lambda))
             (for-each (lambda (hook) (hook)) (*activate-mark-hook*))))))
@@ -3133,7 +3201,7 @@ point otherwise."
           ;; `kill-local-variable' has no counterpart here - the local
           ;; value is a slot, and there is no way to remove one - so
           ;; "back to the default" is written as the default's value.
-          ;; Every reader is `(transient-mark-mode)', which answers the
+          ;; Every reader is `(transient-mark-mode-value)', which answers the
           ;; same thing either way.
           (let ((tmm (buffer-local-value (current-buffer)
                                          'transient-mark-mode #f)))
@@ -3158,6 +3226,43 @@ point otherwise."
           ;; to unhighlight.
           (when (*current-frame*)
             (redisplay--update-region-highlight (selected-window))))))
+
+    (define-minor-mode transient-mark-mode
+      "Toggle Transient Mark mode.
+
+Transient Mark mode is a global minor mode.  When enabled, the
+region is highlighted with the `region' face whenever the mark
+is active.  The mark is \"deactivated\" after certain non-motion
+commands, including those that change the text in the buffer, and
+during shift or mouse selection by any unshifted cursor motion
+command (see Info node `Shift Selection' for more details).
+
+You can also deactivate the mark by typing \\[keyboard-quit] or
+\\[keyboard-escape-quit].
+
+Many commands change their behavior when Transient Mark mode is
+in effect and the mark is active, by acting on the region instead
+of their usual default part of the buffer's text.  Examples of
+such commands include \\[comment-dwim], \\[flush-lines], \\[keep-lines],
+\\[query-replace], \\[query-replace-regexp], \\[ispell], and \\[undo].
+To see the documentation of commands that are sensitive to the
+Transient Mark mode, invoke \\[apropos-documentation] and type \"transient\"
+or \"mark.*active\" at the prompt."
+      ;; `simple.el:7662`. **A placement departure**: the function
+      ;; belongs with the mark chapter of `simple.el`, and this tree's
+      ;; mark chapter is here, above the region-overlay machinery.
+      ;;
+      ;; **`:variable` is this tree's parameter pair.** GNU Emacs's mode
+      ;; state is the global C variable `transient-mark-mode`; here the
+      ;; global is `*transient-mark-mode*` (`buffer.scm`) and the
+      ;; per-buffer reader is `(transient-mark-mode-value)`. The mode toggles
+      ;; the global, as Emacs's `setq-default`-style global mode does;
+      ;; the buffer-local pins - `activate-mark`'s `lambda` and
+      ;; `mouse-set-region-1`'s `(only . OLD)` - are left alone.
+      :global #t
+      :group 'editing-basics
+      :variable (lambda () (*transient-mark-mode*))
+                (lambda (value) (*transient-mark-mode* value)))
 
     ;;----------------------------------------------------------------
     ;; The region is an overlay per window (`simple.el`)
@@ -3340,7 +3445,7 @@ point otherwise."
           ;; `C-SPC` leaves its line in `*Messages*` (measured, Emacs
           ;; 31.1; `set!frame-message` is the display half and does not).
           (message "Mark set"))
-        (when (or activate (not (transient-mark-mode)))
+        (when (or activate (not (transient-mark-mode-value)))
           (set-mark (mark #t)))
         #f))
 
@@ -4140,6 +4245,21 @@ If N is omitted or nil, move point 1 character to the left."
     (define-key *default-keymap* (kbd "C-t") transpose-chars)
     (define-key *default-keymap* (kbd "M-t") transpose-words)
 
+    (define-command (what-line)
+      "Print the current buffer line number and narrowed line number of point."
+      (interactive '())
+      ;; GNU Emacs's `what-line` (`simple.el:1787`).
+      ;;--------------------------------------------------------------
+      (let ((start (point-min))
+            (n (line-number-at-pos)))
+        (if (= start 1)
+            (message "Line %d" n)
+            (save-excursion
+              (save-restriction
+                (widen)
+                (message "line %d (narrowed line %d)"
+                         (+ n (line-number-at-pos start) -1) n))))))
+
     (define (count-lines start end . rest)
       ;; GNU Emacs's `count-lines' (`simple.el:1800'): "Return number of
       ;; lines between START and END. This is usually the number of
@@ -4597,10 +4717,10 @@ indicate wrapped lines, in the left and right fringes respectively."
       :group 'visual-line)
     ;; ^ GNU Emacs's `visual-line-fringe-indicators' (`simple.el:8710'):
     ;; "How fringe indicators are shown for wrapped lines in
-    ;; `visual-line-mode'." This editor has no fringes - `init_iterator`
-    ;; reserves no continuation cell for one, which is why a wrapped row
-    ;; holds WIDTH-1 cells and draws `\' - so the variable exists for the
-    ;; mode to set and has no drawing behind it.
+    ;; `visual-line-mode'." The renderer draws the standard continuation
+    ;; arrows in the gutters (`fringe.scm`, `xdisp.scm`); this variable's
+    ;; custom bitmaps are for `update_window_fringes`' boundary pass,
+    ;; which is not carried, so the mode sets it and nothing reads it.
 
     (define visual-line-mode-map (km:keymap 'visual-line-mode-map))
     ;; ^ GNU Emacs's `visual-line-mode-map' (`simple.el:8699'). The three

@@ -19,7 +19,7 @@
  (only (schemacs undo) text-editor-undo-disable! text-editor-undo-enable!)
     (scheme base)
     (only (scheme read) read)
-    (only (guile) sort port-column)
+    (only (guile) sort port-column umask lognot)
     (scheme char)
     ;; Reading and writing the file itself, and the `display' that writes
     ;; the buffer back line by line. Neither is in `(scheme base)', and a
@@ -64,7 +64,8 @@
     ;; `use-dialog-box` and `use-file-dialog` are `fns.c`'s switches;
     ;; `use-dialog-box-override` is `subr.el`'s. `mapconcat` and
     ;; `identity` are `fns.c`'s too, and `save-some-buffers` reads both.
-    (only (schemacs fns) *use-dialog-box* use-file-dialog line-number-at-pos
+    (only (schemacs data) string-to-number)
+    (only (schemacs fns) *use-dialog-box* use-file-dialog line-number-at-pos nthcdr
           mapconcat identity mapcar nconc concat)
     ;; `funcall` is `eval.c`'s; `save-some-buffers` calls it over
     ;; `save-some-buffers-functions`.
@@ -127,11 +128,14 @@
           buffer-name generate-new-buffer %kill-buffer
           fetch-char with-current-buffer
  set-point set!text-editor-file-name text-editor-buffer-name text-editor-file-name buffer-pt buffer-beg buffer-z buffer-modified-p buffer-read-only? set-buffer-modified-p set!buffer-read-only)
-    (only (schemacs simple) push-mark)
+    (only (schemacs simple) push-mark read-only-mode)
     ;; `string-prefix-p' is `subr.el''s and now lives in
     ;; `(schemacs subr)', which is below this library.
     (only (schemacs subr)
           kbd user-error assq-delete-all add-to-list delq
+          ;; `make-backup-file-name-1`'s absolute-backup-directory arm is
+          ;; `subst-char-in-string` and `string-replace` (`subr.el`).
+          subst-char-in-string string-replace
           run-hook-with-args-until-success run-hook-with-args-until-failure
           run-hooks string-suffix-p assoc-default *delay-mode-hooks*
           *change-major-mode-after-body-hook* *after-change-major-mode-hook*
@@ -188,6 +192,8 @@
           file-name-case-insensitive-p
           file-name-directory-part file-name-nondirectory-part
           make-directory-internal make-temp-file-internal
+          copy-file make-symbolic-link
+          file-modes set-file-modes set-file-times file-newer-than-file-p
           file-accessible-directory-p
           file-executable-p file-symlink-p file-system-info file-writable-p
           find-file-name-handler
@@ -206,7 +212,8 @@
     (only (schemacs env) substitute-env-vars)
     ;; `directory-files' and `file-attributes' are `dired.c''s, and
     ;; `delete-directory''s recursive half reads both.
-    (only (schemacs diredc) directory-files file-attributes)
+    (only (schemacs diredc) directory-files file-attributes
+          file-attribute-modification-time file-name-all-completions)
     ;; the truename walk, the home directory, and the last-dot search
     ;; `file-name-sans-extension' does
     (only (guile) canonicalize-path getenv resolve-module string-rindex list-head)
@@ -303,7 +310,12 @@
     (only (guile)
           access? format stat stat:mode W_OK X_OK logand logior
           closedir opendir readdir stat:type
-          string-index string-prefix? string-rindex)
+          string-index string-prefix? string-rindex
+          catch
+          ;; `write-region`'s MUSTBENEW `excl` arm opens with O_EXCL; the
+          ;; flags are Guile's own constants and `fdopen` gives the port
+          ;; the same binary write the ordinary arm uses.
+          open-fdes fdopen O_WRONLY O_CREAT O_EXCL O_TRUNC strerror)
     ;; `file-size-human-readable''s arithmetic
     (only (guile) caddr exact->inexact floor)
     ;; `format' here is Guile's (destination first); the C's `format' is
@@ -323,6 +335,7 @@
    *directory-files-no-dot-files-regexp*
    delete-directory
    delete-file
+   make-empty-file
    *require-final-newline*
    *mode-require-final-newline*
    require-final-newline
@@ -359,6 +372,19 @@
    file-name-extension
    file-name-sans-extension
    file-name-sans-versions
+   ;; the backup machinery, symbolic modes and directory copying
+   version-control dired-kept-versions kept-old-versions kept-new-versions
+   backup-directory-alist copy-directory-create-symlink
+   make-backup-file-name-function make-backup-file-name
+   make-backup-file-name--default-function make-backup-file-name-1
+   *backup-extract-version-start* backup-extract-version
+   find-backup-file-name file-newest-backup file-backup-file-names
+   file-equal-p file-in-directory-p copy-directory
+   directory-files-no-dot-files-regexp
+   file-modes-char-to-who file-modes-char-to-right
+   file-modes-rights-to-number default-file-modes
+   file-modes-symbolic-to-number
+   backup-file-name-p auto-save-file-name-p
    file-size-human-readable
    insert-directory
    files--use-insert-directory-program-p
@@ -590,10 +616,12 @@ This does code conversion according to the value of
 
 **Not carried**, each named rather than faked: the annotation hooks
 (`write-region-annotate-functions` and its post hook), file locking
-(LOCKNAME), the numeric form of APPEND (\"seek to that offset\"),
-MUSTBENEW's `excl`/confirmation, backups (they are `basic-save-buffer`'s
-here) and the `Updated`/`Added to` wordings of the message, which need
-the numeric APPEND."
+(LOCKNAME), the numeric form of APPEND (\"seek to that offset\"), and
+MUSTBENEW's confirmation arm - a non-nil value other than the symbol
+`excl` asks about overwriting in Emacs and is ignored here; `excl`
+itself is carried, for `make-empty-file`. Backups are
+`basic-save-buffer`'s here, and the `Updated`/`Added to` wordings of
+the message need the numeric APPEND."
       ;; GNU Emacs's `write-region' (`fileio.c:5479'). The optional
       ;; arguments arrive as REST: APPEND, VISIT, LOCKNAME, MUSTBENEW.
       ;;--------------------------------------------------------------
@@ -631,15 +659,44 @@ the numeric APPEND."
                            (buffer-file-coding-system buffer))))
           (let ((bytes (%code-points->file-bytes points coding)))
             (let* ((path (expand-file-name filename))
+                   ;; MUSTBENEW is the fifth optional argument - the
+                   ;; C's `(START END FILENAME &optional APPEND VISIT
+                   ;; LOCKNAME MUSTBENEW)`.
+                   (mustbenew
+                    (and (pair? rest) (pair? (cdr rest))
+                         (pair? (cdr (cdr rest)))
+                         (pair? (cdr (cdr (cdr rest))))
+                         (car (cdr (cdr (cdr rest))))))
                    (old (if append
                             (guard (e (#t #vu8()))
                               (call-with-port (open-input-file path #:encoding #f)
                                 get-bytevector-all))
-                            #vu8())))
-              (call-with-port (open-output-file path #:encoding #f)
-                (lambda (port)
-                  (put-bytevector port old)
-                  (put-bytevector port bytes)))))
+                            #vu8()))
+                   (write-bytes
+                    (lambda (port)
+                      (put-bytevector port old)
+                      (put-bytevector port bytes))))
+              ;; The C's `excl` MUSTBENEW opens with O_EXCL, "in case
+              ;; someone else has created the file in the meantime"
+              ;; (`make-empty-file` is its caller). A system error is a
+              ;; Guile *throw*, not a condition `guard` sees - the
+              ;; `%system-error-errno` rule in `fileio.scm`.
+              (if (eq? mustbenew 'excl)
+                  (let ((opened
+                         (catch 'system-error
+                           (lambda ()
+                             (cons #t (open-fdes
+                                       path
+                                       (logior O_WRONLY O_CREAT O_EXCL O_TRUNC)
+                                       #o666)))
+                           (lambda args
+                             (cons #f (car (list-ref args 4)))))))
+                    (if (car opened)
+                        (call-with-port (fdopen (cdr opened) "w") write-bytes)
+                        (error "Opening output file: ~a, ~a"
+                               (strerror (cdr opened)) path)))
+                  (call-with-port (open-output-file path #:encoding #f)
+                                  write-bytes))))
           (*last-coding-system-used* coding)
           ;; The C sets the buffer's filename in the visit block below
           ;; and its `modtime` field directly above it; this tree's
@@ -1692,6 +1749,21 @@ a regexp matching the name it is linked to."
         (file-name-sans-extension
          (file-name-nondirectory-part (or filename "")))))
 
+    (define (backup-file-name-p file)
+      ;; GNU Emacs's `backup-file-name-p' (`files.el:5916'): "Return
+      ;; non-nil if FILE is a backup file name (numeric or not). This is
+      ;; a separate function so you can redefine it for customization.
+      ;; You may need to redefine `file-name-sans-versions' as well."
+      ;;--------------------------------------------------------------
+      (string-match "~\\'" file))
+
+    (define (auto-save-file-name-p filename)
+      ;; GNU Emacs's `auto-save-file-name-p' (`files.el:7919'): "Return
+      ;; non-nil if FILENAME can be yielded by
+      ;; `make-auto-save-file-name'. FILENAME should lack slashes."
+      ;;--------------------------------------------------------------
+      (string-match "\\`#.*#\\'" filename))
+
 (define (file-local-name file)
   ;; GNU Emacs's `file-local-name' (`files.el:1559'): "Return the local
   ;; name component of FILE. ... This function removes from FILE the
@@ -2166,7 +2238,13 @@ a regexp matching the name it is linked to."
                     ;; and `(unless (file-name-absolute-p dir) (setq dir
                     ;; (expand-file-name dir)))', which this is.
                     (if (file-name-absolute-p d) d (expand-file-name d))))
-             (named-default (list-ref-or rest 1 #f))
+             (named-default
+              ;; "If DEFAULT-FILENAME is a list of strings, the first
+              ;; string is the default" - the docstring's own rule.
+              ;; `dired-mark-read-file-name` passes `dired-dwim-target-defaults`'s
+              ;; whole list here.
+              (let ((d (list-ref-or rest 1 #f)))
+                (if (pair? d) (car d) d)))
              (mustmatch (list-ref-or rest 2 #f))
              (initial (list-ref-or rest 3 #f))
              (predicate (list-ref-or rest 4 #f))
@@ -2870,8 +2948,11 @@ Set mark after the inserted text."
       (unless (file-exists-p filename)
         (error "~a does not exist" filename))
       (mode filename)
+      ;; Emacs turns the flag on through `read-only-mode', not with
+      ;; `setq buffer-read-only' - so `view-read-only' is honoured here
+      ;; too, and `read-only-mode--state' is recorded.
       (with-current-buffer (current-buffer)
-        (set!buffer-read-only (current-buffer) #t)))
+        (read-only-mode 1)))
 
     (define-command (find-file-read-only filename)
       ;; GNU Emacs's `find-file-read-only' (files.el:2095): "Edit file
@@ -3394,6 +3475,22 @@ the contents of a directory."
     ;; ^ GNU Emacs's `delete-by-moving-to-trash' (files.el), false by
     ;; default: "Non-nil means `delete-file' and `delete-directory'
     ;; move to the system trash instead of deleting."
+
+    (define-command (make-empty-file filename . rest)
+      "Create an empty file FILENAME.
+Optional arg PARENTS, if non-nil then creates parent dirs as needed.
+
+If called interactively, then PARENTS is non-nil."
+      (interactive "FCreate empty file: \np")
+      ;; `files.el:6823'. The `excl` is crucial, in case someone else has
+      ;; created the file in the meantime - and `write-region` carries it
+      ;; (`O_EXCL`), which is why that arm had to be ported first.
+      ;;--------------------------------------------------------------
+      (let ((parents (and (pair? rest) (car rest))))
+        (when parents
+          (let ((paren-dir (file-name-directory-part filename)))
+            (when paren-dir (make-directory paren-dir 'parents))))
+        (write-region "" #f filename #f 0 #f 'excl)))
 
     (define (delete-file filename . rest)
       ;; GNU Emacs's `delete-file' (files.el): "Delete file named
@@ -5453,5 +5550,533 @@ have fast storage with limited space, such as a RAM disk."
                                        next))
                         (loop #f root))
                        (else (loop file root))))))))
+
+    ;;================================================================
+    ;; The backup machinery, symbolic file modes, and directory copying
+    ;;
+    ;; Ported 2026-11-30 for `dired-aux.el'. These are `files.el`'s, and
+    ;; they are appended as one block rather than interleaved with the
+    ;; rest of the file because this library is large and the group is
+    ;; self-contained; each function names its `files.el` line. The
+    ;; handler arms are not carried anywhere (no file-name handler is
+    ;; registered in this tree), and the MS-DOS/Windows arms of
+    ;; `make-backup-file-name-1' and `copy-directory' are named as not
+    ;; carried rather than faked.
+    ;;================================================================
+
+    (define-custom version-control #f
+      "Control use of version-numbered backup files.
+When t, make numbered backup files unconditionally.
+When nil, make them for files that already have numbered backups.
+Any other value means to ask the user whether to make numbered backups.")
+    ;; ^ `files.el:298'.
+
+    (define-custom dired-kept-versions 2
+      "When cleaning directory, number of versions of numbered backups to keep.
+Overrides `kept-new-versions' in `dired-clean-directory'.")
+    ;; ^ `files.el:313'.
+
+    (define-custom kept-old-versions 2
+      "Number of oldest versions to keep when a new numbered backup is made.
+See `version-control' for how Emacs decides whether to make numbered backups.")
+    ;; ^ `files.el:333'.
+
+    (define-custom kept-new-versions 2
+      "Number of newest versions to keep when a new numbered backup is made.
+Includes the new backup.  Must be greater than 0.")
+    ;; ^ `files.el:340'.
+
+    (define-custom backup-directory-alist '()
+      "Alist of file name patterns and backup directory names.
+Each element looks like (REGEXP . DIRECTORY).  Backups of files with
+names matching REGEXP will be made in DIRECTORY.  DIRECTORY may be
+relative or absolute.  If it is absolute, so that all matching files
+are backed up into the same directory, the file names in this
+directory will be the full name of the file backed up with all
+directory separators changed to `!' to prevent clashes.  This will not
+work correctly if your filesystem truncates the resulting name.
+
+For the common case of all backups going into one directory, the alist
+should contain a single element pairing \".\" with the appropriate
+directory name.
+
+If this variable is nil, or it fails to match a file name, the backup
+is made in the original file's directory.")
+    ;; ^ `files.el:5776'.
+
+    (define-custom copy-directory-create-symlink #f
+      "This option influences the handling of symbolic links in `copy-directory'.
+If non-nil, `copy-directory' will create a symbolic link if the
+source directory is a symbolic link.  If nil, it'll follow the
+symbolic link and copy the contents instead.")
+    ;; ^ `files.el:6150'.
+
+    (define make-backup-file-name-function #f)
+    ;; A `defvar', not a defcustom (`files.el:5822'): the function
+    ;; `make-backup-file-name' delegates to. The self-assignment marks it
+    ;; mutable against the compiler's constant folding, the
+    ;; `*enable-disabled-menus-and-buttons*' rule.
+    (set! make-backup-file-name-function make-backup-file-name-function)
+
+    (define (make-backup-file-name file)
+      "Create the non-numeric backup file name for FILE.
+This calls the function that `make-backup-file-name-function' specifies,
+with a single argument FILE."
+      ;; `files.el:5829'.
+      ;;--------------------------------------------------------------
+      (funcall (or make-backup-file-name-function
+                   make-backup-file-name--default-function)
+               file))
+
+    (define (make-backup-file-name--default-function file)
+      "Default function for `make-backup-file-name'.
+Normally this just returns FILE's name with `~' appended.
+It searches for a match for FILE in `backup-directory-alist'.
+If the directory for the backup doesn't exist, it is created."
+      ;; `files.el:5837'. The C's MS-DOS long-name arm is not carried
+      ;; (there is no `system-type' in this tree), so the Unix arm is the
+      ;; whole of it.
+      ;;--------------------------------------------------------------
+      (string-append (make-backup-file-name-1 file) "~"))
+
+    (define (make-backup-file-name-1 file)
+      "Subroutine of `make-backup-file-name--default-function'.
+The function `find-backup-file-name' also uses this."
+      ;; `files.el:5852'. The Windows/`file-remote-p' normalisation is
+      ;; not carried; the Unix cases are the C's.
+      ;;--------------------------------------------------------------
+      (let loop ((alist (backup-directory-alist))
+                 (backup-directory #f))
+        (let ((elt (and (pair? alist) (car alist))))
+          (cond
+           ((and elt (string-match (car elt) file))
+            (loop '() (cdr elt)))
+           (elt (loop (cdr alist) backup-directory))
+           (else
+            (let ((abs-backup-directory
+                   (if backup-directory
+                       (expand-file-name backup-directory
+                                         (file-name-directory-part file))
+                       #f)))
+              ;; "If the directory for the backup doesn't exist, it is
+              ;; created" - and a directory that cannot be made means no
+              ;; backup directory, the C's `condition-case`.
+              (when (and abs-backup-directory
+                         (not (file-exists-p abs-backup-directory))
+                         (not (guard (e (#t #f))
+                                (make-directory abs-backup-directory 'parents)
+                                #t)))
+                (set! backup-directory #f)
+                (set! abs-backup-directory #f))
+              (cond
+               ((not backup-directory) file)
+               ((file-name-absolute-p backup-directory)
+                (expand-file-name
+                 (subst-char-in-string #\/ #\!
+                                       (string-replace "!" "!!" file))
+                 backup-directory))
+               (else
+                (expand-file-name (file-name-nondirectory-part file)
+                                  (file-name-as-directory
+                                   abs-backup-directory))))))))))
+
+    (define *backup-extract-version-start* (make-parameter #f))
+    ;; ^ `backup-extract-version-start` (`files.el:5927'), a `defvar` the
+    ;; C `let`-binds around a `mapcar` - so a parameter here.
+
+    (define (backup-extract-version fn)
+      "Given the name of a numeric backup file, FN, return the backup number.
+Uses the free variable `backup-extract-version-start', whose value should be
+the index in the name where the version number begins."
+      ;; `files.el:5931'.
+      ;;--------------------------------------------------------------
+      (let ((start (*backup-extract-version-start*)))
+        (if (and start
+                 (string-match "[0-9]+~/?$" fn start)
+                 (= (match-beginning 0) start))
+            (string-to-number (substring fn start
+                                         (- (string-length fn) 1)))
+            0)))
+
+    (define (find-backup-file-name fn)
+      "Find a file name for a backup file FN, and suggestions for deletions.
+Value is a list whose car is the name for the backup file
+and whose cdr is a list of old versions to consider deleting now.
+If the value is nil, don't make a backup.
+Uses `backup-directory-alist' in the same way as
+`make-backup-file-name--default-function' does."
+      ;; `files.el:5936'. The handler arm is not carried. The C's
+      ;; `condition-case' catches `file-error`; this tree has one error
+      ;; condition, so the guard is broad - a named departure. The
+      ;; MS-DOS arm is not carried.
+      ;;--------------------------------------------------------------
+      (if (eq? (version-control) 'never)
+          (list (make-backup-file-name fn))
+          (let* ((basic-name (make-backup-file-name-1 fn))
+                 (base-versions (string-append
+                                 (file-name-nondirectory-part basic-name)
+                                 ".~"))
+                 (state
+                  ;; `backup-extract-version` reads this parameter, so it
+                  ;; must be a *dynamic* binding - a `let` of a parameter
+                  ;; name binds the parameter object itself, which the
+                  ;; reader then applies: "Wrong type to apply: 5".
+                  (parameterize
+                      ((*backup-extract-version-start*
+                        (string-length base-versions)))
+                    (guard (e (#t #f))
+                      (let* ((possibilities
+                                  (file-name-all-completions
+                                   base-versions
+                                   (file-name-directory-part basic-name)))
+                                 (versions (sort
+                                            (map backup-extract-version
+                                                 possibilities)
+                                            <))
+                                 (high-water-mark (apply max 0 versions))
+                                 (deserve-versions-p
+                                  (or (version-control)
+                                      (> high-water-mark 0)))
+                                 (number-to-delete
+                                  (- (length versions)
+                                     (kept-old-versions)
+                                     (kept-new-versions)
+                                     -1)))
+                            (list possibilities versions high-water-mark
+                                  deserve-versions-p number-to-delete))))))
+            (if (not state)
+                (list (make-backup-file-name fn))
+                (let ((possibilities (list-ref state 0))
+                      (versions (list-ref state 1))
+                      (high-water-mark (list-ref state 2))
+                      (deserve-versions-p (list-ref state 3))
+                      (number-to-delete (list-ref state 4)))
+                  (if (not deserve-versions-p)
+                      (list (make-backup-file-name fn))
+                      (cons (string-append basic-name ".~"
+                                           (number->string
+                                            (+ 1 high-water-mark))
+                                           "~")
+                            (if (and (> number-to-delete 0)
+                                     (>= (+ (kept-new-versions)
+                                            (kept-old-versions)
+                                            -1)
+                                         0))
+                                (map (lambda (n)
+                                       (string-append basic-name ".~"
+                                                      (number->string n)
+                                                      "~"))
+                                     (let ((v (nthcdr (kept-old-versions)
+                                                      versions)))
+                                       (set-cdr! (nthcdr (- number-to-delete 1)
+                                                         v)
+                                                 '())
+                                       v))
+                                '()))))))))
+
+    (define (file-newest-backup filename)
+      "Return most recent backup file for FILENAME or nil if no backups exist."
+      ;; `files.el:6721'.
+      ;;--------------------------------------------------------------
+      (car (file-backup-file-names filename)))
+
+    (define (file-backup-file-names filename)
+      "Return a list of backup files for FILENAME.
+The list will be sorted by modification time so that the most
+recent files are first."
+      ;; `files.el:6725'. `file-name-all-completions` is dired.c's, and
+      ;; its ALL-FLAG arm is what this asks for.
+      ;;--------------------------------------------------------------
+      (let* ((filename (file-name-sans-versions
+                        (make-backup-file-name (expand-file-name filename))))
+             (dir (file-name-directory-part filename)))
+        (if (file-directory-p dir)
+            ;; The C maps the names to full names *before* filtering
+            ;; them (`(mapcar (lambda (file) (concat dir file)) ...)`),
+            ;; and compares the sans-versions full name with FILENAME.
+            (sort (let loop ((rest (map (lambda (file)
+                                          (string-append dir file))
+                                        (file-name-all-completions
+                                         (file-name-nondirectory-part filename)
+                                         dir)))
+                             (acc '()))
+                    (cond ((null? rest) (reverse acc))
+                          ((and (backup-file-name-p (car rest))
+                                (string=? (file-name-sans-versions (car rest))
+                                          filename))
+                           (loop (cdr rest) (cons (car rest) acc)))
+                          (else (loop (cdr rest) acc))))
+                  (lambda (a b) (file-newer-than-file-p a b)))
+            '())))
+
+    (define (%truename-or-expanded file)
+      ;; `file-truename` answers even for a name that does not exist -
+      ;; Emacs resolves the existing prefix and appends the rest. This
+      ;; tree's is Guile's `canonicalize-path`, which raises instead, so
+      ;; a *missing* tail under a symlinked directory is the one case
+      ;; where this fallback differs; every existing path is exact.
+      ;;--------------------------------------------------------------
+      (guard (e (#t (expand-file-name file)))
+        (file-truename file)))
+
+    (define (file-equal-p file1 file2)
+      "Return non-nil if files FILE1 and FILE2 name the same file.
+If FILE1 or FILE2 does not exist, the return value is unspecified."
+      ;; `files.el:6941'. The handler arm and the Haiku timestamp
+      ;; exception are not carried.
+      ;;--------------------------------------------------------------
+      (let ((f1-attr (file-attributes (%truename-or-expanded file1)))
+            (f2-attr (file-attributes (%truename-or-expanded file2))))
+        (and f1-attr f2-attr (equal? f1-attr f2-attr))))
+
+    (define (file-in-directory-p file dir)
+      "Return non-nil if DIR is a parent directory of FILE.
+Value is non-nil if FILE is inside DIR or inside a subdirectory of DIR.
+A directory is considered to be a \"parent\" of itself.
+DIR must be an existing directory, otherwise the function returns nil."
+      ;; `files.el:6964'. **An `if`, not a `when`**: a `when` whose test
+      ;; fails answers the unspecified value, which is true, and this is
+      ;; a predicate - a caller with DIR a file got "in the directory"
+      ;; for everything.
+      ;;--------------------------------------------------------------
+      (if (file-directory-p dir)
+          (let loop ((file (%truename-or-expanded file))
+                     (dir (%truename-or-expanded dir))
+                     (root (cond ((string-prefix? "//" file) "//")
+                                 ((string-prefix? "/" file) "/")
+                                 (else ""))))
+            (let ((ls1 (split-string file "/" #t))
+                  (ls2 (split-string dir "/" #t)))
+              (let scan ((ls1 ls1) (ls2 ls2) (root root) (mismatch #f))
+                (cond
+                 ((or (null? ls1) (null? ls2) mismatch)
+                  ;; The C's `(unless mismatch (file-equal-p root dir))`
+                  ;; answers nil when MISMATCH - and Scheme's `unless` in
+                  ;; value position answers the unspecified value, which is
+                  ;; TRUE. The explicit #f is the C's nil.
+                  (if mismatch #f (file-equal-p root dir)))
+                 ((string=? (car ls1) (car ls2))
+                  (scan (cdr ls1) (cdr ls2)
+                        (string-append root (car ls1) "/")
+                        #f))
+                 (else (scan '() '() root #t))))))
+          #f))
+
+    (define (copy-directory directory newname . rest)
+      "Copy DIRECTORY to NEWNAME.  Both args must be strings.
+This function always sets the file modes of the output files to match
+the corresponding input file.
+
+The third arg KEEP-TIME non-nil means give the output files the same
+last-modified time as the old ones.  (This works on only some systems.)
+
+A prefix arg makes KEEP-TIME non-nil.
+
+Noninteractively, the PARENTS argument says whether to create
+parent directories if they don't exist.  Interactively, this
+happens by default.
+
+If DIRECTORY is a symlink and `copy-directory-create-symlink' is
+non-nil, create a symlink with the same target as DIRECTORY.
+
+If NEWNAME is a directory name, copy DIRECTORY as a subdirectory
+there.  However, if called from Lisp with a non-nil optional
+argument COPY-CONTENTS, copy the contents of DIRECTORY directly
+into NEWNAME instead."
+      ;; `files.el:7017'. The handler arm and the Android timestamp arm
+      ;; are not carried.
+      ;;--------------------------------------------------------------
+      (let* ((keep-time (and (pair? rest) (car rest)))
+             (parents (and (pair? rest) (pair? (cdr rest)) (cadr rest)))
+             (copy-contents (and (pair? rest) (pair? (cdr rest))
+                                 (pair? (cddr rest)) (caddr rest)))
+             (directory (directory-file-name (expand-file-name directory)))
+             (newname (expand-file-name newname)))
+        (when (file-in-directory-p newname directory)
+          (error "Cannot copy `~a' into its subdirectory `~a'"
+                 directory newname))
+        (if (and (file-symlink-p directory) (copy-directory-create-symlink))
+            (let ((target (car (file-attributes directory))))
+              (if (directory-name-p newname)
+                  (make-symbolic-link
+                   target
+                   (string-append newname
+                                  (file-name-nondirectory-part directory))
+                   #t)
+                  (make-symbolic-link target newname #t)))
+            (let ((follow
+                   (if (not (directory-name-p newname))
+                       ;; If NEWNAME is not a directory name, create it;
+                       ;; that is where we will copy the files of
+                       ;; DIRECTORY.
+                       (make-directory newname parents)
+                       ;; NEWNAME is a directory name.  If COPY-CONTENTS
+                       ;; is non-nil, create NEWNAME if it is not already
+                       ;; a directory; otherwise, create
+                       ;; NEWNAME/[DIRECTORY-BASENAME].
+                       (begin
+                         (unless copy-contents
+                           (set! newname
+                                 (string-append
+                                  newname
+                                  (file-name-nondirectory-part directory))))
+                         (guard (e (#t (if (file-directory-p newname)
+                                            #f
+                                            (raise e))))
+                           (make-directory
+                            (directory-file-name newname) parents))))))
+              ;; Copy recursively.
+              (for-each
+               (lambda (file)
+                 (let* ((target (string-append
+                                 (file-name-as-directory newname)
+                                 (file-name-nondirectory-part file)))
+                        (filetype (car (file-attributes file))))
+                   (cond
+                    ((eq? filetype #t)      ; Directory but not a symlink.
+                     (copy-directory file target keep-time parents #t))
+                    ((string? filetype)     ; Symbolic link
+                     (make-symbolic-link filetype target #t))
+                    (else (copy-file file target #t keep-time)))))
+               (directory-files directory 'full
+                                directory-files-no-dot-files-regexp))
+              ;; Set directory attributes.
+              (let ((modes (file-modes directory))
+                    (times (and keep-time
+                                (file-attribute-modification-time
+                                 (file-attributes directory)))))
+                (when modes
+                  (set-file-modes newname modes (unless follow 'nofollow)))
+                (when times
+                  (set-file-times newname times (unless follow 'nofollow))))))))
+
+    (define directory-files-no-dot-files-regexp
+      "[^.]\\|\\.\\.\\.")
+    ;; ^ `files.el:6836`: "Regexp matching any file name except `.` and
+    ;; `..'."
+
+    ;;----------------------------------------------------------------
+    ;; Symbolic file modes (`files.el:8970`-`:9100`)
+    ;;------------------------------------------------------------------
+
+    (define (file-modes-char-to-who char)
+      "Convert CHAR to a numeric bit-mask for extracting mode bits.
+CHAR is in [ugoa] and represents the category of users (Owner, Group,
+Others, or All) for whom to produce the mask.
+The bit-mask that is returned extracts from mode bits the access rights
+for the specified category of users."
+      ;; `files.el:8970'.
+      ;;--------------------------------------------------------------
+      (cond ((char=? char #\u) #o4700)
+            ((char=? char #\g) #o2070)
+            ((char=? char #\o) #o1007)
+            ((char=? char #\a) #o7777)
+            (else (error "~a: Bad `who' character" char))))
+
+    (define (file-modes-char-to-right char . rest)
+      "Convert CHAR to a numeric value of mode bits.
+CHAR is in [rwxXstugo] and represents symbolic access permissions.
+If CHAR is in [Xugo], the value is taken from FROM (or 0 if omitted)."
+      ;; `files.el:8982'. Emacs's `(eq char ?u)` arms follow.
+      ;;--------------------------------------------------------------
+      (let ((from (or (and (pair? rest) (car rest)) 0)))
+        (cond ((char=? char #\r) #o0444)
+              ((char=? char #\w) #o0222)
+              ((char=? char #\x) #o0111)
+              ((char=? char #\s) #o6000)
+              ((char=? char #\t) #o1000)
+              ;; Rights relative to the previous file modes.
+              ((char=? char #\X) (if (= (logand from #o111) 0) 0 #o0111))
+              ((char=? char #\u)
+               (let ((uright (logand #o4700 from)))
+                 (+ uright (quotient uright #o10)
+                    (quotient uright #o100))))
+              ((char=? char #\g)
+               (let ((gright (logand #o2070 from)))
+                 (+ gright (quotient gright #o10) (* gright #o10))))
+              ((char=? char #\o)
+               (let ((oright (logand #o1007 from)))
+                 (+ oright (* oright #o10) (* oright #o100))))
+              (else (error "~a: Bad right character" char)))))
+
+    (define (file-modes-rights-to-number rights who-mask . rest)
+      "Convert a symbolic mode string specification to an equivalent number.
+RIGHTS is the symbolic mode spec, it should match \"([+=-][rwxXstugo]*)+\".
+WHO-MASK is the bit-mask specifying the category of users to which to
+apply the access permissions.  See `file-modes-char-to-who'.
+FROM (or 0 if nil) gives the mode bits on which to base permissions if
+RIGHTS request to add, remove, or set permissions based on existing ones,
+as in \"og+rX-w\"."
+      ;; `files.el:9005'. The C's `(pop list-rights)` walk is a named
+      ;; `let` here.
+      ;;--------------------------------------------------------------
+      (let* ((num-rights (or (and (pair? rest) (car rest)) 0))
+             (list-rights (string->list rights))
+             (op (and (pair? list-rights) (car list-rights)))
+             (list-rights (if (pair? list-rights) (cdr list-rights) '())))
+        (let loop ((op op) (list-rights list-rights) (num-rights num-rights))
+          (if (memq op '(#\+ #\- #\=))
+              (let rights-loop ((rest list-rights) (num-right 0))
+                (let ((char-right (and (pair? rest) (car rest))))
+                  (if (memv char-right '(#\r #\w #\x #\X #\s #\t #\u #\g #\o))
+                      (rights-loop
+                       (cdr rest)
+                       (logior num-right
+                               (file-modes-char-to-right char-right
+                                                         num-rights)))
+                      (let ((num-right (logand who-mask num-right))
+                            (next-op char-right))
+                        (loop next-op
+                              rest
+                              (cond ((char=? op #\+)
+                                     (logior num-rights num-right))
+                                    ((char=? op #\-)
+                                     (logand num-rights (lognot num-right)))
+                                    (else
+                                     (logior (logand num-rights
+                                                     (lognot who-mask))
+                                             num-right))))))))
+              num-rights))))
+
+    (define (default-file-modes)
+      "Return the default file protection for created files.
+The value is an integer."
+      ;; `fileio.c:3734`: `(~ realmask) & 0777`. Guile has no reader for
+      ;; the umask, only `(umask NEW)` answering the old value, so it is
+      ;; read by setting 0 and restoring - a transient change no other
+      ;; thread sees in practice here, and a named departure.
+      ;;--------------------------------------------------------------
+      (let ((old (umask 0)))
+        (umask old)
+        (logand (lognot old) #o777)))
+
+    (define (file-modes-symbolic-to-number modes . rest)
+      "Convert symbolic file modes to numeric file modes.
+MODES is the string to convert, it should match
+\"[ugoa]*([+=-][rwxXstugo]*)+,...\".
+FROM (or 0 if nil) gives the mode bits on which to base permissions if
+MODES request to add, remove, or set permissions based on existing ones,
+as in \"og+rX-w\"."
+      ;; `files.el:9073'.
+      ;;--------------------------------------------------------------
+      (let ((num-modes (or (and (pair? rest) (car rest)) 0)))
+        (let loop ((modes modes) (num-modes num-modes))
+          ;; `(string-to-char modes)` is 0 for the empty string in
+          ;; Emacs; `string-ref` raises here, so the test is the length.
+          (if (= (string-length modes) 0)
+              num-modes
+              (if (string-match "^\\([ugoa]*\\)\\([+=-][rwxXstugo]*\\)+\\(,\\|\\)"
+                                modes)
+                  (let ((num-who (apply logior 0
+                                        (map file-modes-char-to-who
+                                             (string->list
+                                              (match-string 1 modes))))))
+                    (when (= num-who 0)
+                      (set! num-who (logior #o7000 (default-file-modes))))
+                    (loop (substring modes (match-end 3))
+                          (file-modes-rights-to-number
+                           (substring modes (match-end 1))
+                           num-who num-modes)))
+                  (error "Parse error in modes near `~a'" modes))))))
 
     ))

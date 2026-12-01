@@ -54,8 +54,15 @@
           with-current-buffer)
     (only (schemacs command) define-command)
     ;; `define-custom` is `custom.el`'s, and `initial-scratch-message` is
-    ;; a defcustom - the declaration `startup.el:1841` writes.
-    (only (schemacs custom) define-custom)
+    ;; a defcustom - the declaration `startup.el:1841` writes. The delayed
+    ;; initializer pair is `command-line`'s block below.
+    (only (schemacs custom)
+          define-custom custom-reevaluate-setting
+          *custom-delayed-init-variables*)
+    ;; `daemonp` and `after-init-time` are `emacs.c`'s, beside
+    ;; `noninteractive`; they live there because `warnings.scm` - which
+    ;; is below this library - reads both.
+    (only (schemacs dispnew) after-init-time daemonp)
     (only (schemacs editfns) buffer-size goto-char insert)
     (only (schemacs fileio)
           expand-file-name file-exists-p locate-file-internal)
@@ -86,6 +93,12 @@
     ;; exactly the one the menus must still be there for.
     (only (schemacs menu-bar) menu-bar-file-menu menu-bar-edit-menu)
     (only (schemacs subr) kbd run-hooks)
+    ;; `after-init-time` is set with `current-time` (`startup.el:1717`),
+    ;; and `delayed-warnings-hook` is run with the init hook. Both are
+    ;; `(schemacs timefns)`'s and `(schemacs core warnings)`'s
+    ;; respectively.
+    (only (schemacs timefns) current-time)
+    (only (schemacs core warnings) *delayed-warnings-hook*)
     ;; `command-line-normalize-file-name` (`startup.el:3160`) is
     ;; `string-match`/`replace-match` and nothing else.
     (only (schemacs search) string-match replace-match save-match-data)
@@ -239,15 +252,11 @@
       ;;--------------------------------------------------------------
       'gnu/linux)
 
-    (define (daemonp)
-      ;; GNU Emacs's `daemonp` (`emacs.c:3398`): "Return non-nil if the
-      ;; current Emacs is a daemon." This tree has no `--daemon` mode:
-      ;; it is started attached to a terminal or a window and exits with
-      ;; it, so the answer is always nil. Named rather than faked - an
-      ;; external package that branches on it takes the non-daemon
-      ;; branch, which is the true one here.
-      ;;--------------------------------------------------------------
-      #f)
+    ;; `daemonp', `noninteractive' and `after-init-time' are
+    ;; `(schemacs dispnew)`'s now - the three `emacs.c` process facts,
+    ;; moved down because `warnings.scm` reads them and is below this
+    ;; library. `daemonp` is imported and re-exported, so the importers
+    ;; that took it from here are unchanged.
 
     (define *user-init-file* (make-parameter #f))
     ;; ^ GNU Emacs's `user-init-file' (`startup.el`): "File name of the
@@ -437,6 +446,17 @@
       ;; Emacs's `startup--load-user-init-file` catches the file's errors
       ;; itself, so the hook is past that catch.
       (run-hooks (*after-init-hook*))
+      ;; `startup.el:1717-1721`: "`after-init-time`" is set to the
+      ;; current time and then the two hooks run - the init hook, and
+      ;; `delayed-warnings-hook`, which is where `warnings.el`'s
+      ;; `delay-warning` output is finally displayed ("Display any
+      ;; accumulated warnings after all functions in `after-init-hook'
+      ;; like `desktop-read' have finalized possible changes in the
+      ;; window configuration"). A warning raised before this point goes
+      ;; through `warning-inhibit-types' only and is deferred; after it,
+      ;; `display-warning` displays at once.
+      (set! after-init-time (current-time))
+      (run-hooks (*delayed-warnings-hook*))
       ;; "If *scratch* exists and init file didn't change its mode,
       ;; initialize it" (`startup.el:1723-1727`). The front ends make the
       ;; buffer before this runs, so it arrives here bare - the branch
@@ -733,6 +753,28 @@ If this is nil, no message will be displayed."
       ;; is: this tree has no `normal-top-level', so the boot it would
       ;; have run is here.
       (open-user-environment!)
+      ;; **Predefined variables whose initial value depends on the runtime
+      ;; context** - GNU Emacs's `command-line` block (`startup.el:1479`):
+      ;;
+      ;;   (when (listp custom-delayed-init-variables)
+      ;;     (mapc #'custom-reevaluate-setting
+      ;;           (reverse custom-delayed-init-variables)))
+      ;;   (setq custom-delayed-init-variables t)
+      ;;
+      ;; It runs *before* the init file, which is why it is here and not
+      ;; after `load-init`: an init file may `setq` such a variable, and
+      ;; its value must already be the run-time one. The list is processed
+      ;; in load order (it is built by `push`), and setting it to `#t`
+      ;; after is what makes a later declaration initialize immediately.
+      ;;
+      ;; Emacs needs this because its C variables are initialized in the
+      ;; dump; this tree needs it because a `:set` can name a command
+      ;; defined above the declaring library - `transient-mark-mode` is
+      ;; the case (see its `define-custom` in `buffer.scm`).
+      (when (list? (*custom-delayed-init-variables*))
+        (for-each custom-reevaluate-setting
+                  (reverse (*custom-delayed-init-variables*))))
+      (*custom-delayed-init-variables* #t)
       (load-init)
       ;; **Global Font Lock mode is on from the start.** GNU Emacs's
       ;; `global-font-lock-mode` is `:init-value (not (or noninteractive

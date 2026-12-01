@@ -99,4 +99,31 @@
                (lambda () (cl-set-difference '(a) '(b) ':nonsense #t) #f)
                (lambda (k . args) #t)))
 
+;;----------------------------------------------------------------------
+;; `cl-position', `cl-find' and `cl-find-if' (`cl-seq.el:460', `:520',
+;; `:530') - added for `dired-aux.el`'s compression rules.
+;;
+;; **A string's elements are character *codes* here, as `aref' gives
+;; them in Emacs** (`(elt "abc" 1)' is 98), which is why the string rows
+;; pass integers: Emacs's `?a` is 97; this tree's `#\a` is a character
+;; object, and `eqv?' does not equate it with an integer.
+;;----------------------------------------------------------------------
+(test-equal "position finds a character code in a string"
+  3 (cl-position 120 "abcx"))
+(test-equal "position with :test finds a string"
+  2 (cl-position "B" '("a" "b" "B") ':test string-equal))
+(test-equal "position with :from-end takes the last match"
+  3 (cl-position 97 "abca" ':from-end #t))
+(test-equal "position with :start scans from there"
+  3 (cl-position 97 "abca" ':start 3))
+(test-equal "position with no match is #f"
+  #f (cl-position 122 "abc"))
+(test-equal "find answers the element, not the index"
+  (list 98 "B" 4)
+  (list (cl-find 98 "abc")
+        (cl-find "B" '("a" "B") ':test string-equal)
+        (cl-find-if (lambda (x) (> x 3)) '(1 2 4 5))))
+(test-equal "find-if with no match is #f"
+  #f (cl-find-if even? '(1 3 5)))
+
 (test-end "schemacs_editor_cl_seq")

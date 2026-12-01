@@ -21,30 +21,45 @@
   ;; is meant to be. The regexp is ported and measured to agree with
   ;; Emacs on every line shape a listing has, so the fallback is real.
   ;;
+  ;; **The subdirectory machinery is in (2026-11-30)**: dired-aux's
+  ;; insertion/tree/hide commands (`dired-maybe-insert-subdir` through
+  ;; `dired-hide-all`), and dired.el's half that they stand on -
+  ;; `dired--hide`/`-unhide`, `dired-subdir-hidden-p`,
+  ;; `dired-subdir-min`, `dired-get-subdir-max`,
+  ;; `dired-remember-hidden`/`dired-insert-old-subdirs` (so a revert
+  ;; puts inserted subdirectories back), the `-b`-switch and
+  ;; literal-newline warning machinery, and the four seams dired-aux
+  ;; installs as it loads. `dired-mark`'s subdir-headerline branch is
+  ;; therefore reachable now.
+  ;;
   ;; Not ported yet, and named rather than faked:
   ;;
-  ;;   * **the way in**: `dired-noselect', `dired-internal-noselect`,
-  ;;     `dired-readin', `dired' (C-x d) and `dired-revert'. They need
-  ;;     `create-file-buffer' and the `dired-buffers' registry, which
-  ;;     are the next piece of work; the listing they would produce is
-  ;;     already exact, since `insert-directory' is.
-  ;;   * **subdirectories**: `dired-insert-subdir', `dired-subdir-alist`,
-  ;;     `dired-build-subdir-alist`, `dired-next-dirline' and the
-  ;;     header line. Every `dired-get-subdir' branch below is left out
-  ;;     with the same reason.
-  ;;   * **the file operations**: the `dired-do-*' commands of
-  ;;     `dired.el' proper and all of `dired-aux.el' - copy, rename,
-  ;;     chmod, compress, and the shell-command guesses.
-  ;;   * **wdired**, **`dired-x'**, **desktop**, the font-lock keywords,
-  ;;     `dired-hide-details-mode', and `dired-click-to-select-mode' -
-  ;;     each of which is a feature with its own file in Emacs.
-  ;;   * `dired-mark''s region branch (`dired-mark-region',
-  ;;     `region-active-p') and the `dired-hide-details-*' properties.
-  ;;     `dired--hidden-p' itself *is* ported and is used by
-  ;;     `dired-move-to-end-of-filename', so that the guard there is the
-  ;;     C's guard rather than an omission; it answers nil everywhere
-  ;;     today, because nothing here sets `invisible' `dired' - the
-  ;;     hiding commands are what would.
+  ;;   * **the rest of `dired-aux.el`**: print, compress,
+  ;;     byte-compile/load, the search/replace cluster (isearch,
+  ;;     `dired-do-search`) and the diff family. Of `dired.el` proper,
+  ;;     the cursor/window position saving across a revert
+  ;;     (`dired-save-positions`), `dired-tree-lessp`'s callers outside
+  ;;     insertion, and `hack-dir-local-variables-non-file-buffer` (dir
+  ;;     locals is not ported).
+  ;;   * **copy, rename, chmod, the shell-command guesses** and the two
+  ;;     dired-aux moves `dired-clean-directory` (Mark Old Backups) and
+  ;;     `dired-do-open` (Display Externally) are in; the menus carry
+  ;;     what is still missing item by item, in the comments beside each
+  ;;     `easy-menu-define`.
+  ;;   * **wdired**, **`dired-x'**, **`desktop`**, the font-lock
+  ;;     keywords and `dired-click-to-select-mode' - each of which is a
+  ;;     feature with its own file in Emacs.
+  ;;
+  ;; **Ported with the menus (2026-11-30)**: `dired-mark`'s region
+  ;; branch (`dired-mark-region`, `region-active-p'), the mark family
+  ;; (`dired-toggle-marks`, the regexp and characteristic mark/flag
+  ;; commands, `dired-change-marks`, `dired-unmark-all-files' and its
+  ;; wraps, the next/previous-marked motions) and
+  ;; `dired-hide-details-mode` with the `dired-hide-details-*` invisible
+  ;; properties. `dired--hidden-p`'s guard in
+  ;; `dired-move-to-end-of-filename` is the C's; the hide-details values
+  ;; are different `invisible` symbols, so the two never confuse each
+  ;; other.
   ;;
   ;; And the *filesystem* half of the listing: `dired--insert-disk-space'
   ;; IS ported, so the `total N' line ls-lisp writes is deleted, as Emacs
@@ -62,7 +77,12 @@
   ;; space appears on the header, as Emacs 31 shows it.
 
   (import
-    (only (schemacs custom) define-custom)
+    (only (schemacs custom) custom-initialize-default custom-set-default
+          define-custom)
+    (only (schemacs core easymenu) easy-menu-define)
+    ;; the warning `dired-insert-subdir' pops for a file name holding a
+    ;; literal newline (`dired--display-filename-with-newline-warning')
+    (only (schemacs core warnings) display-warning)
     (scheme base)
     (scheme char)
     ;; `read' is Guile's, and wants a port where Emacs's takes a
@@ -72,14 +92,30 @@
     (only (guile) caddr cadddr cdddr cddddr delq open-input-string read)
     ;; The file primitives this is built on, and their library.
     (only (schemacs diredc) directory-files file-attributes
-          *completion-ignored-extensions*)
+          file-attribute-size *completion-ignored-extensions*)
+    (only (schemacs callproc) call-process)
+    (only (schemacs subr) ensure-list with-temp-buffer)
     (only (schemacs fileio)
           directory-file-name expand-file-name file-directory-p
-          file-exists-p file-name-absolute-p file-name-as-directory
+          file-exists-p file-executable-p file-name-absolute-p
+          file-name-as-directory
+          file-name-directory file-name-nondirectory
           file-name-directory-part file-name-nondirectory-part
           file-readable-p)
     (only (schemacs files)
           abbreviate-file-name create-file-buffer get-free-disk-space
+          find-file-noselect
+          ;; the two backup-name predicates `dired-flag-auto-save-files`
+          ;; and `dired-flag-backup-files` filter with.
+          auto-save-file-name-p backup-file-name-p
+          ;; `dired-number-of-marked-files` prints the total through the
+          ;; user's byte-count formatter (`files.el:1740`); the content
+          ;; search reads either a visiting buffer or a temp one
+          ;; (`dired.el:4859`), and the regexp default asks for the name
+          ;; extension (`file-name-extension`, with its PERIOD argument).
+          *byte-count-to-string-function* *insert-directory-program*
+          executable-find
+          get-file-buffer insert-file-contents file-name-extension
           *delete-by-moving-to-trash*
           *directory-files-no-dot-files-regexp*
           *find-directory-functions*
@@ -108,7 +144,7 @@
     ;; library's own `dired-directory' exists, and
     ;; `revert-buffer-function', which `dired-mode' sets to `dired-revert'.
     (only (schemacs buffer)
-          *case-fold-search* buffer-local-value buffer-modified-p
+          *case-fold-search* buffer-list buffer-local-value buffer-modified-p
           buffer-name current-buffer default-directory erase-buffer
           get-buffer get-buffer-create kill-all-local-variables major-mode
           restore-buffer-modified-p set!buffer-default-directory
@@ -118,23 +154,34 @@
           use-local-map with-current-buffer set!buffer-read-only bufferp)
     (only (schemacs editfns)
           bobp bolp buffer-substring buffer-substring-no-properties char-after
-          char-before delete-region eobp eolp forward-line format goto-char
-          insert
+          char-before delete-region eobp eolp forward-line format
+          format-message goto-char
+          insert insert-char
           insert-buffer-substring
           line-beginning-position line-end-position message
-          point point-marker point-max point-min preceding-char save-excursion
+          point point-marker point-max point-min preceding-char pos-bol
+          region-beginning region-end save-excursion subst-char-in-region
           widen)
     (only (schemacs search)
           looking-at looking-at-p match-beginning match-end match-string
           re-search-backward re-search-forward regexp-quote replace-match
-          search-forward string-match string-match-p)
+          save-match-data search-forward string-match string-match-p)
+    ;; `put` - `fns.c`'s symbol property - for `dired-mode`'s
+    ;; `mode-class` (below), and what a mode's own properties live in.
+    (only (schemacs symbol-props) put)
     (only (schemacs textprop)
           add-text-properties get-char-property get-text-property
           next-single-property-change put-text-property
-          remove-text-properties set-text-properties)
+          remove-list-of-text-properties remove-text-properties
+          set-text-properties text-property-any)
     (only (schemacs simple)
-          beginning-of-line delete-char end-of-line forward-char keyboard-quit
-          special-mode-map)
+          *last-command* add-to-invisibility-spec beginning-of-line delete-char
+          end-of-line forward-char keyboard-quit kill-append kill-new
+          kill-region region-active-p
+          remove-from-invisibility-spec special-mode-map string-empty-p)
+    ;; `char-to-string' is what `dired-build-subdir-alist' rebuilds an
+    ;; escaped subdirectory name with (`dired.el:3896').
+    (only (schemacs character) char-to-string)
     ;; the page walk `dired-log''s page header needs
     (only (schemacs pages) backward-page)
     ;; the date that header is headed with
@@ -144,11 +191,18 @@
     (only (schemacs core map-ynp) read-answer)
     (only (schemacs keymap) define-key set-keymap-parent
           *default-keymap*)
-    (only (schemacs command) current-prefix-arg define-command
-          uarg->integer)
+    (only (schemacs command) called-interactively? current-prefix-arg
+          define-command prefix-numeric-value quit-condition? uarg->integer)
     
     ;; the markers, from marker.c's own library
-    (only (schemacs marker) marker-position set-marker)
+    (only (schemacs marker) copy-marker marker-position markerp set-marker)
+    ;; `dired-align-file` skips fields and measures columns; its revert
+    ;; deletes backwards with `delete-char`.
+    (only (schemacs syntax) skip-chars-forward)
+    (only (schemacs cmds) delete-char)
+    ;; `/=' is data.c's (Emacs's `(/= x y)'), the position test
+    ;; `dired-align-file` makes; `eq` on the positions is `eqv?` here.
+    (only (schemacs data) /=)
     ;; the three mark faces are dired.el's own `defface's
     (only (schemacs faces) defface)
     ;; the mark keywords are run by font-lock, which `dired-mode' turns on
@@ -156,7 +210,8 @@
           set!font-lock-defaults!)
     (only (schemacs core regexp-opt) regexp-opt)
     (only (schemacs font-core) font-lock-mode)
-    (only (schemacs indentc) *indent-tabs-mode*)
+    (only (schemacs indentc) *indent-tabs-mode* current-column
+          move-to-column)
     (prefix (schemacs keymap) km:)
     (only (schemacs window)
           display-buffer display-buffer-below-selected pop-to-buffer-same-window
@@ -168,9 +223,40 @@
     ;; deletion confirmation is `yes-or-no-p', and the marked-file window
     ;; is filled by `completion--insert-strings'
     (only (schemacs minibuffer)
-          completion--insert-strings read-from-minibuffer yes-or-no-p)
-    (only (schemacs frame) *current-frame* window-list)
-    (only (schemacs subr) kbd run-hooks run-mode-hooks string-replace)
+          completion--insert-strings make<history> read-from-minibuffer
+          ;; `dired-query` is dired-aux.el's but lives below both this
+          ;; library and dired-aux - see its definition in minibuffer.scm.
+          dired-query
+          yes-or-no-p)
+    (only (schemacs frame) *current-frame* *post-command-hook* window-list)
+    (only (schemacs subr) add-hook kbd remove remove-hook run-hooks
+          run-mode-hooks split-string string-split string-replace user-error
+          with-silent-modifications with-temp-buffer)
+    ;; `read-char-event` is Emacs's `read-char`, which `dired-change-marks'
+    ;; reads its two marks with.
+    (only (schemacs keyboard) read-char-event)
+    ;; `concat` is `fns.c`'s, and the regexp prompts build with it as the
+    ;; C does (`(concat (if current-prefix-arg "Unmark" "Mark") ...)`).
+    ;; `length>`/`mapc`/`string-lessp` are the `dired--filename-with-
+    ;; newline-p` and `dired-build-subdir-alist` primitives.
+    (only (schemacs fns) concat identity length> length= mapc mapconcat nreverse
+          string-lessp)
+    ;; `dired-change-marks` refuses a mark character the terminal cannot
+    ;; display.
+    (only (schemacs international mule) char-displayable-p)
+    ;; `read-regexp` is replace.el's, which Emacs autoloads for these
+    ;; commands; here it is an import.
+    (only (schemacs replace) read-regexp)
+    ;; `dired-view-file` is `(view-file file)` (`dired.el:3246`).
+    (only (schemacs view) view-file)
+    ;; `derived-mode-p` is what `dired-hide-details-mode` and
+    ;; `dired-filename-update-invisibility-spec` ask about the buffer's
+    ;; mode.
+    (only (schemacs core derived) derived-mode-p)
+    ;; the macro that makes `dired-hide-details-mode`
+    (only (schemacs core easy-mmode) define-minor-mode)
+    ;; `dired-hide-details-update-invisibility-spec`'s four `funcall`s.
+    (only (schemacs eval) funcall)
     )
 
   (export
@@ -219,6 +305,7 @@
    dired-do-flagged-delete
    dired-fun-in-all-buffers
    dired-get-marked-files
+   dired-copy-filename-as-kill
    dired-internal-do-deletions
    dired-log
    dired-log-summary
@@ -283,6 +370,55 @@
    set!dired-actual-switches!
    set!dired-directory!
    dired-unmark
+   ;; the mark family ported with the menus (2026-11-30)
+   dired-mark-if dired-plural-s dired-file-marker
+   dired-mark--region-use-p dired-mark--region-beginning dired-mark--region-end
+   *dired-mark-region* *dired-always-read-filesystem*
+   dired-re-exe dired-regexp-history
+   dired-next-marked-file dired-prev-marked-file dired-toggle-marks
+   dired-mark-files-regexp dired-number-of-marked-files
+   dired-mark-files-containing-regexp dired-flag-files-regexp
+   dired-mark-symlinks dired-mark-directories dired-mark-executables
+   dired-mark-files-in-region
+   dired-flag-auto-save-files dired-flag-garbage-files
+   *dired-garbage-files-regexp* dired-flag-backup-files
+   dired-change-marks dired-unmark-all-marks dired-unmark-all-files
+   dired-unmark-backward
+   dired-display-file dired-view-file *dired-goto-subdir-function*
+   dired-get-subdir dired-do-delete dired-post-do-command
+   dired-uncache
+   ;; the hide-details mode, its options and its helpers
+   dired-hide-details-mode dired-hide-details-mode-variable
+   dired-hide-details-update-invisibility-spec
+   dired-filename-update-invisibility-spec
+   *dired-hide-details-hide-symlink-targets*
+   *dired-hide-details-hide-information-lines*
+   *dired-hide-details-hide-absolute-location*
+   *dired-hide-details-preserved-columns*
+   ;; the dired-aux tranche's helpers (2026-11-30)
+   dired-re-dir
+   dired-current-directory dired-make-absolute dired-make-relative
+   dired-string-replace-match
+   dired-switches-alist set!dired-switches-alist! dired-subdir-switches
+   dired-keep-marker-rename dired-keep-marker-copy dired-keep-marker-hardlink
+   dired-keep-marker-symlink dired-keep-marker-relsymlink
+   dired-dwim-target dired-copy-preserve-time dired-copy-dereference
+   dired-recursive-copies
+   dired-chown-program dired-touch-program
+   dired-guess-shell-case-fold-search dired-guess-shell-alist-user
+   dired-guess-shell-gnutar dired-guess-shell-gzip-quiet
+   dired-guess-shell-znew-switches
+   ;; the subdirectory machinery's dired.el half (2026-11-30)
+   dired-use-ls-dired dired-auto-toggle-b-switch dired--set-auto-toggle-b-switch
+   dired-switches-escape-p dired-switches-recursive-p dired--check-use-ls-dired
+   dired--find-hidden-pos dired--hide dired--unhide
+   dired-unhide-subdir dired-subdir-hidden-p dired-subdir-min
+   dired-get-subdir-max dired-remember-hidden dired-insert-old-subdirs
+   dired-buffer-more-recently-used-p dired--filename-with-newline-p
+   dired--remove-b-switch dired--toggle-b-switch
+   dired--display-filename-with-newline-warning
+   *dired-insert-subdir-function* *dired-hide-subdir-function*
+   *dired-prev-subdir-function*
    )
 
   (begin
@@ -313,6 +449,199 @@ For remote Dired buffers, this option supports connection-local values."
       :type 'string :group 'dired)
     ;; ^ GNU Emacs's `dired-listing-switches' (dired.el:63): "Switches
     ;; passed to `ls' for Dired. MUST contain `l' for proper operation."
+
+    (define-custom dired-subdir-switches #f
+      "If non-nil, switches passed to `ls' for inserting subdirectories.
+If nil, `dired-listing-switches' is used."
+      :group 'dired
+      :type '(choice (const :tag "Use dired-listing-switches" nil)
+                     (string :tag "Switches")))
+    ;; ^ GNU Emacs's `dired-subdir-switches' (dired.el:85), read by
+    ;; `dired-do-redisplay`'s subdir arm (`dired-aux.el:2019`).
+
+    (define-custom dired-keep-marker-rename #t
+      "Controls marking of renamed files.
+If t, files keep their previous marks when they are renamed.
+If a character, renamed files (whether previously marked or not)
+are afterward marked with that character.
+This option affects only files renamed by `dired-do-rename' and
+`dired-do-rename-regexp'.  See `wdired-keep-marker-rename'
+if you want to do the same for files renamed in WDired mode."
+      :type '(choice (const :tag "Keep" t)
+                     (character :tag "Mark" :value ?R))
+      :group 'dired-mark)
+    ;; ^ GNU Emacs's `dired-keep-marker-rename' (dired.el:182). The
+    ;; character is a Scheme character here (`#\R`), where Emacs's is the
+    ;; integer `?R`; `dired-create-files` accepts either.
+
+    (define-custom dired-keep-marker-copy #\C
+      "Controls marking of copied files.
+If t, copied files are marked if and as the corresponding original files were.
+If a character, copied files are unconditionally marked with that character."
+      :type '(choice (const :tag "Keep" t)
+                     (character :tag "Mark"))
+      :group 'dired-mark)
+    ;; ^ GNU Emacs's `dired-keep-marker-copy' (dired.el:195).
+
+    (define-custom dired-keep-marker-hardlink #\H
+      "Controls marking of newly made hard links.
+If t, they are marked if and as the files linked to were marked.
+If a character, new links are unconditionally marked with that character."
+      :type '(choice (const :tag "Keep" t)
+                     (character :tag "Mark"))
+      :group 'dired-mark)
+    ;; ^ GNU Emacs's `dired-keep-marker-hardlink' (dired.el:203).
+
+    (define-custom dired-keep-marker-symlink #\Y
+      "Controls marking of newly made symbolic links.
+If t, they are marked if and as the files linked to were marked.
+If a character, new links are unconditionally marked with that character."
+      :type '(choice (const :tag "Keep" t)
+                     (character :tag "Mark"))
+      :group 'dired-mark)
+    ;; ^ GNU Emacs's `dired-keep-marker-symlink' (dired.el:211).
+
+    (define dired-keep-marker-relsymlink #\S)
+    ;; ^ GNU Emacs's `dired-keep-marker-relsymlink' (dired.el:219) is a
+    ;; `defvar`, not a defcustom - so it is a plain variable, read by the
+    ;; commands that use it.
+
+    (define-custom dired-dwim-target #f
+      "If non-nil, Dired tries to guess a default target directory.
+This means: if there is a Dired buffer displayed in some window,
+use its current directory, instead of this Dired buffer's
+current directory.
+
+You can customize it to prefer either the next window with a Dired buffer,
+or the most recently used window with a Dired buffer, or to use any other
+function.  When the value is a function, it will be called with no
+arguments and is expected to return a list of directories which will
+be used as defaults (i.e. default target and \"future history\")
+\(though, `dired-dwim-target-defaults' might modify it a bit).
+The value t prefers the next windows on the same frame.
+
+The target is used in the prompt for file copy, rename etc."
+      :type '(choice
+              (const :tag "No guess" nil)
+              (function-item :tag "Prefer next windows on the same frame"
+                             dired-dwim-target-next)
+              (function-item :tag "Prefer next windows on visible frames"
+                             dired-dwim-target-next-visible)
+              (function-item :tag "Prefer most recently used windows"
+                             dired-dwim-target-recent)
+              (function :tag "Custom function")
+              (other :tag "Try to guess" t))
+      :group 'dired)
+    ;; ^ GNU Emacs's `dired-dwim-target' (dired.el:241). `dired-aux`
+    ;; reads it (and the two `dired-dwim-target-*` functions it names are
+    ;; that library's).
+
+    (define-custom dired-copy-preserve-time #t
+      "If non-nil, Dired preserves the last-modified time in a file copy.
+\(This works on only some systems.)"
+      :type 'boolean
+      :group 'dired)
+    ;; ^ GNU Emacs's `dired-copy-preserve-time' (dired.el:306).
+
+    (define-custom dired-copy-dereference #f
+      "If non-nil, Dired dereferences symlinks when copying them.
+This is similar to the \"-L\" option for the \"cp\" shell command."
+      :type 'boolean
+      :group 'dired)
+    ;; ^ GNU Emacs's `dired-copy-dereference' (dired.el:312).
+
+    (define-custom dired-recursive-copies 'top
+      "Whether Dired copies directories recursively.
+If nil, never copy recursively.
+`always' means to copy recursively without asking.
+`top' means to ask for each directory at top level.
+Any other value means to ask for each directory."
+      :type '(choice :tag "Copy directories"
+                     (const :tag "No recursive copies" nil)
+                     (const :tag "Ask for each directory" t)
+                     (const :tag "Ask for each top directory only" top)
+                     (const :tag "Copy directories without asking" always))
+      :group 'dired)
+    ;; ^ GNU Emacs's `dired-recursive-copies' (dired.el:5293, in the
+    ;; drag-and-drop section); placed here with the other copy options.
+
+
+    (define-custom dired-guess-shell-case-fold-search #t
+      "If non-nil, `dired-guess-shell-alist-default' and
+`dired-guess-shell-alist-user' are matched case-insensitively."
+      :group 'dired-guess
+      :type 'boolean
+      :version "29.1")
+    ;; ^ GNU Emacs's `dired-guess-shell-case-fold-search' (dired.el:444).
+
+    (define-custom dired-guess-shell-alist-user '()
+      "User-defined alist of rules for suggested commands.
+These rules take precedence over the predefined rules in the variables
+`dired-guess-shell-alist-default' and `dired-guess-shell-alist-optional'
+\(to which they are prepended).
+
+Each element of this list looks like
+
+    (REGEXP COMMAND...)
+
+COMMAND will be used if REGEXP matches the file to be processed.
+If several files are to be processed, REGEXP has to match all the
+files.
+
+Each COMMAND can either be a string or a Lisp expression that evaluates
+to a string.  If this expression needs to consult the name of the file for
+which the shell commands are being requested, it can access that file name
+as the variable `file'.
+
+**In this tree a non-string COMMAND is a procedure of FILE** - Scheme
+has no `eval` of Elisp forms - and the alist therefore holds a thunk of
+the file name where Emacs holds a quoted form.
+
+The variable `dired-guess-shell-case-fold-search' controls whether
+REGEXP is matched case-sensitively."
+      :group 'dired-guess
+      :type '(alist :key-type regexp :value-type (repeat sexp))
+      :version "29.1")
+    ;; ^ GNU Emacs's `dired-guess-shell-alist-user' (dired.el:451). The
+    ;; default is `()` and a user sets it with `setq`; here it is set by
+    ;; calling the parameter (the tree's convention).
+
+    (define-custom dired-guess-shell-gnutar
+      (let loop ((exes '("tar" "gtar")))
+        (if (null? exes)
+            #f
+            (if (guard (e (#t #f))
+                  (with-temp-buffer
+                    (call-process (car exes) #f #t #f "--version")
+                    (goto-char (point-max))
+                    (re-search-backward "GNU tar" #f #t)))
+                (car exes)
+                (loop (cdr exes)))))
+      "If non-nil, name of GNU tar executable.
+\\(E.g., \"tar\" or \"gtar\"\\).  The `z' switch will be used with it for
+compressed or gzip'ed tar files.  If you don't have GNU tar, set this
+to nil: a pipe using `zcat' or `gunzip -c' will be used."
+      :group 'dired-guess
+      :type '(choice (const :tag "Not GNU tar" nil)
+                     (string :tag "Command name"))
+      :version "29.1")
+    ;; ^ GNU Emacs's `dired-guess-shell-gnutar' (dired.el:480), whose
+    ;; default runs `tar --version' and searches the output - the same
+    ;; computation, with `ignore-errors' spelled as a `guard` (it is not
+    ;; ported).
+
+    (define-custom dired-guess-shell-gzip-quiet #t
+      "Non-nil says pass -q to gzip overriding verbose GZIP environment."
+      :group 'dired-guess
+      :type 'boolean
+      :version "29.1")
+
+    (define-custom dired-guess-shell-znew-switches #f
+      "If non-nil, then string of switches passed to `znew', example: \"-K\"."
+      :group 'dired-guess
+      :type '(choice (const :tag "None" nil)
+                     (string :tag "Switches"))
+      :version "29.1")
 
     (define *dired-marker-char* (make-parameter #\*))
     ;; ^ "In Dired, the current mark character. This is what the
@@ -403,6 +732,18 @@ with the buffer narrowed to the listing."
     (define dired-re-special
       (string-append dired-re-maybe-mark dired-re-inode-size "[bcsp][^:]"))
 
+    (define dired-re-exe
+      ;; GNU Emacs's `dired-re-exe' (dired.el:621): "match ls permission
+      ;; string of an executable file". Emacs builds it with `mapconcat'
+      ;; over the three permission strings below, each prefixed with
+      ;; `dired-re-maybe-mark' and `dired-re-inode-size'; the concatenation
+      ;; is written out because the shape of the answer is the same and
+      ;; this is load-time data.
+      (let ((prefix (string-append dired-re-maybe-mark dired-re-inode-size)))
+        (string-append prefix "-[-r][-w][xs][-r][-w].[-r][-w].\\|"
+                       prefix "-[-r][-w].[-r][-w][xs][-r][-w].\\|"
+                       prefix "-[-r][-w].[-r][-w].[-r][-w][xst]")))
+
     (define dired-re-perms "[-bcdlps][-r][-w].[-r][-w].[-r][-w].")
     ;; ^ "Regular expression to match the permission flags in `ls -l'."
 
@@ -436,21 +777,180 @@ always set this variable to t."
     ;; Emacs, which is what `ln -s foo bar; ls -F bar' gives as
     ;; `bar -> foo'.
 
+    (define-custom dired-chown-program
+      (cond ((executable-find "chown") "chown")
+            ((file-executable-p "/usr/sbin/chown") "/usr/sbin/chown")
+            ((file-executable-p "/etc/chown") "/etc/chown")
+            (else "chown"))
+      "Name of chown command (usually `chown')."
+      :group 'dired :type 'file)
+    ;; ^ GNU Emacs's `dired-chown-program' (dired.el:113). Emacs has it
+    ;; earlier in the file, among the program options; it sits here with
+    ;; the other listing options because this port's option block follows
+    ;; the file's own order only as far as it is ported.
+
+    (define-custom dired-use-ls-dired 'unspecified
+      "Non-nil means Dired should pass the \"--dired\" option to \"ls\".
+If nil, don't pass \"--dired\" to \"ls\".
+The special value of `unspecified' means to check whether
+`insert-directory-program' supports the \"--dired\" option, and save
+the result in this variable.
+This is performed the first time `dired-insert-directory'
+invokes `insert-directory-program'.
+
+Note that if you set this option to nil, either through choice or
+because your \"ls\" program does not support \"--dired\", Dired
+will fail to parse some \"unusual\" file names, e.g. those with leading
+spaces.  You might want to install ls from GNU Coreutils, which does
+support this option.  Alternatively, you might want to use Emacs's
+own emulation of \"ls\", by using:
+  (setq ls-lisp-use-insert-directory-program nil)
+  (require \\='ls-lisp)
+This is used by default on MS Windows, which does not have an \"ls\" program.
+Note that `ls-lisp' does not support as many options as GNU ls, though.
+For more details, see Info node `(emacs)ls in Lisp'."
+      :group 'dired
+      :type '(choice (const :tag
+                            "Use --dired only if `ls' supports it" unspecified)
+                     (const :tag "Do not use --dired" nil)
+                     (other :tag "Always use --dired" t)))
+    ;; ^ GNU Emacs's `dired-use-ls-dired' (dired.el:122). **Nothing here
+    ;; reads it yet**: `files.scm`'s `insert-directory` always takes the
+    ;; `ls-lisp` arm (its external-`ls` arm is a named gap), so the
+    ;; variable is carried for the day that arm is ported;
+    ;; `dired--check-use-ls-dired` is what the newline machinery asks
+    ;; instead, exactly as the C's comment says it must.
+
+    (define-custom dired-touch-program "touch"
+      "Name of touch command (usually `touch')."
+      :group 'dired :type 'file)
+    ;; ^ GNU Emacs's `dired-touch-program' (dired.el:139).
+    ;; `dired-chmod-program` and its `make-obsolete-variable`
+    ;; (`dired.el:134`) are not carried: nothing reads it, and
+    ;; `make-obsolete-variable` is not ported.
+
+    (define-custom *dired-hide-details-hide-symlink-targets* #t
+      "Non-nil means `dired-hide-details-mode' hides symbolic link targets."
+      :type 'boolean :version "24.4" :group 'dired)
+    ;; ^ GNU Emacs's `dired-hide-details-hide-symlink-targets'
+    ;; (dired.el:378).
+
+    (define-custom *dired-hide-details-hide-information-lines* #t
+      "Non-nil means `dired-hide-details-mode' hides all but header and file lines."
+      :type 'boolean :version "24.4" :group 'dired)
+    ;; ^ GNU Emacs's `dired-hide-details-hide-information-lines'
+    ;; (dired.el:384).
+
+    (define-custom *dired-hide-details-hide-absolute-location* #f
+      "Non-nil means `dired-hide-details-mode' hides directory absolute location."
+      :type 'boolean :version "31.1" :group 'dired)
+    ;; ^ GNU Emacs's `dired-hide-details-hide-absolute-location'
+    ;; (dired.el:390).
+
+    (define-custom *dired-always-read-filesystem* #f
+      "Non-nil means revert buffers visiting files before searching them.
+By default,  commands like `dired-mark-files-containing-regexp' will
+search any buffers visiting the marked files without reverting them,
+even if they were changed on disk.  When this option is non-nil, such
+buffers are always reverted in a temporary buffer before searching
+them: the search is performed on the temporary buffer, the original
+buffer visiting the file is not modified."
+      :type 'boolean :version "26.1" :group 'dired)
+    ;; ^ GNU Emacs's `dired-always-read-filesystem' (dired.el:396).
+
+    (define-custom *dired-mark-region* 'file
+      "Defines what commands that mark files do with the active region.
+
+When nil, marking commands don't operate on all files in the
+active region.  They process their prefix arguments as usual.
+
+When the value of this option is non-nil, then all Dired commands
+that mark or unmark files will operate on all files in the region
+if the region is active in Transient Mark mode.
+
+When `file', the region marking is based on the file name.
+This means don't mark the file if the end of the region is
+before the file name displayed on the Dired line, so the file name
+is visually outside the region.  This behavior is consistent with
+marking files without the region using the key \\`m' that advances
+point to the next line after marking the file.  Thus the number
+of keys used to mark files is the same as the number of keys
+used to select the region, for example \\`M-2 m' marks 2 files, and
+\\`C-SPC M-2 n m' marks 2 files, and \\`M-2 S-<down> m' marks 2 files.
+
+When `line', the region marking is based on Dired lines,
+so include the file into marking if the end of the region
+is anywhere on its Dired line, except the beginning of the line."
+      :type '(choice
+              (const :tag "Don't mark files in active region" nil)
+              (const :tag "Exclude file name outside of region" file)
+              (const :tag "Include the file at region end line" line))
+      :group 'dired :version "28.1")
+    ;; ^ GNU Emacs's `dired-mark-region' (dired.el:408).
+
+    (define-custom *dired-hide-details-preserved-columns* '()
+      "List of columns which are not hidden in `dired-hide-details-mode'."
+      :type '(repeat integer) :group 'dired :version "30.1")
+    ;; ^ GNU Emacs's `dired-hide-details-preserved-columns'
+    ;; (dired.el:532).
+
+    (define (dired--set-auto-toggle-b-switch symbol value)
+      ;; GNU Emacs's `dired--set-auto-toggle-b-switch' (dired.el:4125):
+      ;; "The :set function for user option
+      ;; `dired-auto-toggle-b-switch'."
+      ;;
+      ;; **Placed before the defcustom, which Emacs has far earlier in
+      ;; the file** (`dired.el:553'): a Scheme `define-custom' evaluates
+      ;; its keyword values when the form runs, so `:set' must already
+      ;; be bound - the ordering rule a `define-key' follows too.
+      ;;--------------------------------------------------------------
+      (custom-set-default symbol value)
+      (when (dired--check-use-ls-dired)
+        (if value
+            (add-hook *post-command-hook* dired--toggle-b-switch #f #t)
+            (remove-hook *post-command-hook* dired--toggle-b-switch #t))
+        (for-each (lambda (b)
+                    (with-current-buffer b (dired--toggle-b-switch)))
+                  (buffer-list))))
+
+    (define-custom dired-auto-toggle-b-switch #f
+      "Whether to automatically add or remove the `b' switch.
+If non-nil, the function `dired--toggle-b-switch' (which see) is added
+to `post-command-hook' in Dired mode, unless the `ls' used by Dired does
+not accept the `b' switch."
+      :type 'boolean
+      :group 'dired
+      :initialize custom-initialize-default
+      :set dired--set-auto-toggle-b-switch
+      :version "31.1")
+    ;; ^ GNU Emacs's `dired-auto-toggle-b-switch' (`dired.el:553'). The
+    ;; `:initialize #'custom-initialize-default' is Emacs's and it does
+    ;; *not* call the `:set' function at declaration time, so loading
+    ;; this library does not run `ls'.
+
+    (define (dired--find-hidden-pos start end)
+      ;; GNU Emacs's `dired--find-hidden-pos' (dired.el:3467): the
+      ;; position of the first character in START..END hidden by
+      ;; `dired-hide-subdir' (the `invisible' value `dired'), or nil.
+      ;;--------------------------------------------------------------
+      (text-property-any start end 'invisible 'dired))
+
     (define (dired--hidden-p . rest)
       ;; GNU Emacs's `dired--hidden-p' (dired.el:3470): "the line is
       ;; hidden", which the hiding commands mark with `invisible'
-      ;; `dired' on the text. Nothing here hides a line yet -
-      ;; `dired-hide-subdir' and friends are not ported - so this
-      ;; answers false for every position, which is the same answer the
-      ;; C gives in a buffer nothing has hidden. It is ported rather
-      ;; than left out so that `dired-move-to-end-of-filename''s guard
-      ;; is the C's guard and not an omission that would have to be
-      ;; found again.
+      ;; `dired' on the text. `dired-hide-details-mode' hides with other
+      ;; `invisible' values (`dired-hide-details-detail' and friends), so
+      ;; this test does not see those - the C's `eq' to `dired' is what
+      ;; keeps the two apart.
+      ;;
+      ;; **The `(- pos 1)' that used to be here was a departure**: it is
+      ;; the old zero-based interval convention, and the property layer
+      ;; is one-based now like the rest of the buffer. It made this
+      ;; raise "Args out of range (0)" at point-min the first time a
+      ;; command reached it (the mark predicates do).
       ;;--------------------------------------------------------------
       (let ((pos (if (and (pair? rest) (car rest)) (car rest) (point))))
-        ;; the property functions are the interval tree's, which is
-        ;; zero-based, and POS is a buffer position
-        (eq? (get-char-property (- pos 1) 'invisible) 'dired)))
+        (eq? (get-char-property pos 'invisible) 'dired)))
 
     (define (dired-check-switches switches short . rest)
       ;; GNU Emacs's `dired-check-switches': "Return non-nil if the string
@@ -469,6 +969,24 @@ always set this variable to t."
       ;; `b'."
       ;;--------------------------------------------------------------
       (dired-check-switches switches "b" "\\(quoting-style=\\)?escape"))
+
+    (define (dired-switches-recursive-p switches)
+      ;; GNU Emacs's `dired-switches-recursive-p' (dired.el:1796): "the
+      ;; string SWITCHES contains -R or --recursive".
+      ;;--------------------------------------------------------------
+      (dired-check-switches switches "R" "recursive"))
+
+    (define (dired--check-use-ls-dired)
+      ;; GNU Emacs's `dired--check-use-ls-dired' (dired.el:1802):
+      ;; "Return non-nil if `ls' supports the \"--dired\" switch."
+      ;;
+      ;; The C asks `insert-directory-program' itself, because
+      ;; `dired-use-ls-dired' may have been set to t by a user whose
+      ;; `ls' cannot do it - the comment at dired-insert-subdir's warning
+      ;; says so.
+      ;;--------------------------------------------------------------
+      (= 0 (call-process (*insert-directory-program*) #f #f #f
+                         "--dired" "-N")))
 
     ;;----------------------------------------------------------------
     ;; Reading a line: where the file name is
@@ -626,6 +1144,32 @@ always set this variable to t."
                          (if hidden
                              "File line is hidden, type \\[dired-hide-subdir] to unhide"
                              "No file on this line")))))))
+    (define (dired-unhide-subdir)
+      ;; GNU Emacs's `dired-unhide-subdir' (dired.el:3263).
+      ;;--------------------------------------------------------------
+      (with-silent-modifications
+        (dired--unhide (dired-subdir-min) (dired-subdir-max))))
+
+    (define (dired-subdir-hidden-p dir)
+      ;; GNU Emacs's `dired-subdir-hidden-p' (dired.el:3269): is the
+      ;; subdirectory DIR's body hidden? `dired-goto-subdir` is
+      ;; dired-aux's and arrives through the seam.
+      ;;--------------------------------------------------------------
+      (save-excursion
+        (let ((goto (*dired-goto-subdir-function*)))
+          (and goto (goto dir) (dired--hidden-p)))))
+
+    (define (dired-subdir-min)
+      ;; GNU Emacs's `dired-subdir-min' (dired.el:3274): "Point at
+      ;; beginning of current subdir or error." The C's
+      ;; `(dired-prev-subdir 0 t t)' is dired-aux's, through the seam.
+      ;;--------------------------------------------------------------
+      (save-excursion
+        (let ((prev (*dired-prev-subdir-function*)))
+          (if (not (and prev (prev 0 #t #t)))
+              (error "Not in a subdir!")
+              (point)))))
+
     (define (dired-get-filename . rest)
       ;; GNU Emacs's `dired-get-filename' (dired.el:3280): "In Dired,
       ;; return name of file mentioned on this line."
@@ -636,10 +1180,19 @@ always set this variable to t."
       (let* ((localp (if (pair? rest) (car rest) #f))
              (no-error-if-not-filep (and (pair? rest) (pair? (cdr rest))
                                          (cadr rest)))
+             ;; The C's `(and dired-subdir-alist
+             ;; (dired-subdir-hidden-p (dired-current-directory)))':
+             ;; reading a name on a hidden line means unhiding the
+             ;; subdir first (the characters are still there, but
+             ;; `dired-move-to-filename' checks `dired--hidden-p') and
+             ;; hiding it again afterwards.
+             (hidden (and (pair? (dired-subdir-alist))
+                          (dired-subdir-hidden-p (dired-current-directory))))
              (already-absolute #f)
              (p1 #f)
              (p2 #f)
              (file #f))
+        (when hidden (dired-unhide-subdir))
         ;; The C is `(save-excursion (if (setq p1 (dired-move-to-filename
         ;; ...)) (setq p2 (dired-move-to-end-of-filename ...))))': the
         ;; two moves are how the name is *found*, and point is left where
@@ -652,6 +1205,12 @@ always set this variable to t."
           (set! p1 (dired-move-to-filename (not no-error-if-not-filep)))
           (if p1
               (set! p2 (dired-move-to-end-of-filename no-error-if-not-filep))))
+        (when hidden
+          ;; the C's `(dired-hide-subdir 1)' - dired-aux's, through the
+          ;; seam, and called where the C calls it (which moves point to
+          ;; the next subdir line, as `dired-hide-subdir' does).
+          (let ((hide (*dired-hide-subdir-function*)))
+            (and hide (hide 1))))
         (set! file (and p1 p2 (buffer-substring p1 p2)))
         (when file
           ;; "Get rid of the mouse-face property that file names have" -
@@ -734,6 +1293,130 @@ always set this variable to t."
         (set-marker pos #f)
         (dired-move-to-filename)))
 
+    (define (dired-align-file beg end)
+      "Align the fields of a file to the ones of surrounding lines.
+BEG..END is the line where the file info is located."
+      ;; GNU Emacs's `dired-align-file' (dired.el:1672). "Some versions
+      ;; of ls try to adjust the size of each field so as to just hold
+      ;; the largest element ... So when a single line is output, the
+      ;; size of each field is just big enough for that one output. Thus
+      ;; when dired refreshes one line, the alignment of this line w.r.t
+      ;; the rest is messed up ... Since this is purely aesthetic, it is
+      ;; of utmost importance that it doesn't mess up anything like
+      ;; `dired-move-to-filename'. To this end, we limit ourselves to
+      ;; adding spaces only, and to only add them at places where there
+      ;; was already at least one space."
+      ;;
+      ;; **Markers do not do arithmetic in Scheme** (`(> file (point))'
+      ;; is a type error where Elisp coerces), so the comparisons read
+      ;; `marker-position' - the C's `file' and `other' are markers from
+      ;; the `copy-marker' below on, and plain positions before it.
+      ;;--------------------------------------------------------------
+      (save-excursion
+        (let ((file #f) (file-col #f) (other #f) (other-col #f))
+          ;; "Check that there is indeed a file, and that there is another
+          ;; adjacent file with which to align, and that additional spaces
+          ;; are needed to align the filenames."
+          (when
+              (and
+               (begin
+                 (goto-char beg)
+                 (set! file (dired-move-to-filename #f end))
+                 file)
+               (begin (set! file-col (current-column)) file-col)
+               (begin
+                 (set! other
+                       (or (and (begin (goto-char beg)
+                                       (= 0 (forward-line -1)))
+                                (dired-move-to-filename))
+                           (and (begin (goto-char beg)
+                                       (= 0 (forward-line 1)))
+                                (dired-move-to-filename))))
+                 other)
+               (begin (set! other-col (current-column)) other-col)
+               (/= file other)
+               ;; "Make sure there is some work left to do."
+               (> other-col file-col))
+            ;; "If we've only looked at the line above, check to see if
+            ;; the line below exists as well and if so, align with the
+            ;; shorter one."
+            (when (and (< other file)
+                       (begin (goto-char beg) (= 0 (forward-line 1)))
+                       (dired-move-to-filename))
+              (let ((alt-col (current-column)))
+                (when (< alt-col other-col)
+                  (set! other-col alt-col)
+                  (set! other (point)))))
+            ;; "Keep positions up-to-date when we insert stuff."
+            (if (> other file) (set! other (copy-marker other)))
+            (set! file (copy-marker file))
+            ;; "Main loop."
+            (goto-char beg)
+            (skip-chars-forward " ")    ; "Skip to the first field."
+            (let loop ()
+              (when (and (> other-col file-col)
+                         ;; "Don't touch anything just before (and after)
+                         ;; the beginning of the filename."
+                         (> (marker-position file) (point)))
+                ;; "We're now just in front of a field, with a space
+                ;; behind us."
+                (let* ((curcol (current-column))
+                       ;; "Nums are right-aligned."
+                       (num-align (looking-at-p "[0-9]"))
+                       ;; "Let's look at the other line, in the same
+                       ;; column ... Let's find the distance to the
+                       ;; alignment-point (either the beginning or the end
+                       ;; of the next field, depending on whether this
+                       ;; field is left or right aligned)."
+                       (align-pt-offset
+                        ;; "It is never TRT to realign the first column of
+                        ;; file's data. But the code below does attempt to
+                        ;; realign the first column if there's no whitespace
+                        ;; before it, so we force it to let the first column
+                        ;; alone."
+                        (if (= curcol 0)
+                            0
+                            (save-excursion
+                              (goto-char other)
+                              (move-to-column curcol)
+                              (if (looking-at
+                                   (concat
+                                    (if (eqv? (char-before) #\space)
+                                        " *"
+                                        "[^ ]* *")
+                                    (if num-align "[0-9][^ ]*" "")))
+                                  (- (match-end 0) (match-beginning 0))
+                                  #f))))
+                       ;; "Now, the number of spaces to insert is
+                       ;; align-pt-offset minus the distance to the
+                       ;; equivalent point on the current line."
+                       (spaces
+                        (if (not num-align)
+                            align-pt-offset
+                            (and align-pt-offset
+                                 (save-excursion
+                                   (skip-chars-forward "^ ")
+                                   (- align-pt-offset
+                                      (- (current-column) curcol)))))))
+                  (if (and spaces (> spaces 0))
+                      (begin
+                        (set! file-col (+ spaces file-col))
+                        (if (> file-col other-col)
+                            (set! spaces (- spaces (- file-col other-col))))
+                        (insert-char #\space spaces 'inherit)
+                        ;; "Let's just make really sure we did not mess up."
+                        (if (not (save-excursion
+                                   (eqv? (dired-move-to-filename)
+                                        (marker-position file))))
+                            ;; "Damn! We messed up: let's revert the
+                            ;; change."
+                            (delete-char (- spaces)))))
+                  ;; "Now skip to next field."
+                  (skip-chars-forward "^ ")
+                  (skip-chars-forward " ")
+                  (loop))))
+            (set-marker file #f)))))
+
     (define (dired-insert-directory dir switches . rest)
       ;; GNU Emacs's `dired-insert-directory' (dired.el:1806): "Insert a
       ;; directory listing of DIR, Dired style. If HDR is non-nil, insert
@@ -759,7 +1442,28 @@ always set this variable to t."
             (wildcard (and (pair? rest) (pair? (cdr rest)) (cadr rest)))
             (hdr (and (pair? rest) (pair? (cdr rest)) (pair? (cddr rest))
                       (caddr rest))))
-        (insert-directory dir switches wildcard (not wildcard))
+        ;; "If FILE-LIST is non-nil, list only those files" - the C's
+        ;; `((or file-list dir-wildcard) ...)' arm, one
+        ;; `insert-directory` per file. `dir-wildcard` is not carried:
+        ;; it needs `insert-directory-wildcard-in-dir-p` and the
+        ;; `insert-directory-program` arm (`ls` as a subprocess). The
+        ;; C's "insert a space if the line does not start with one" is
+        ;; what makes the line a Dired entry, and `dired-align-file`
+        ;; pads the single-line fields out to the surrounding listing's
+        ;; columns.
+        (if file-list
+            (for-each
+             (lambda (f)
+               (let ((beg (point)))
+                 (insert-directory f switches #f #f)
+                 (save-excursion
+                   (goto-char beg)
+                   (unless (looking-at-p " ")
+                     (insert " ")))
+                 ;; "Re-align fields, if necessary."
+                 (dired-align-file beg (point))))
+             file-list)
+            (insert-directory dir switches wildcard (not wildcard)))
         ;; "If we used --dired and it worked, the lines are already
         ;; indented. Otherwise, indent them."
         (if (not (save-excursion (goto-char opoint) (looking-at-p "  ")))
@@ -855,14 +1559,17 @@ line, following the directory name."
       ;; various text properties to the lines in the region, from BEG to
       ;; END."
       ;;
-      ;; What is ported is the part that matters without
-      ;; `dired-hide-details-mode' and the mouse: a line with no file on
-      ;; it is marked invisible, and a line with one carries
-      ;; `dired-filename' over the name - which is the seed
-      ;; `dired-move-to-filename' reads. The overlays the C puts on for
-      ;; `dired-filename-display-length', and the `invisible' detail
-      ;; properties for the hide-details toggles, are not ported; see the
-      ;; library comment.
+      ;; The invisible properties the hide-details mode toggles *are*
+      ;; carried now, with `dired-hide-details-preserved-columns'. The
+      ;; C's `dired-filename-display-length' ellipsis overlays,
+      ;; `dired-click-to-select-mode' keymap and `dired-mouse-drag-files'
+      ;; keymap are not - those features (dired.el:2091, :2115-2137) are
+      ;; not ported, so the name gets only the `dired-filename',
+      ;; `mouse-face' and `help-echo' properties the rest of the tree
+      ;; reads.
+      ;;
+      ;; Positions are the buffer's own - the C's `find_interval'
+      ;; subtracts `BUF_BEG' (intervals.c:614) and BEG is 1 here.
       ;;--------------------------------------------------------------
       (save-excursion
         (goto-char beg)
@@ -873,34 +1580,56 @@ line, following the directory name."
          (when (< (point) end)
           (guard (e (#t #f))
             (if (not (dired-move-to-filename))
-                (if (looking-at-p "^$")
-                    #f
-                    ;; Emacs 31's `dired-insert-set-properties'
-                    ;; (dired.el:2100): "put-text-property
-                    ;; (line-beginning-position) (1+ (line-end-position))
-                    ;; 'invisible 'dired-hide-details-information". The
-                    ;; interval tree's positions are the buffer's own
-                    ;; now - the C's `find_interval' subtracts `BUF_BEG'
-                    ;; (intervals.c:614) and BEG is 1, which is where the
-                    ;; tree starts here too - so there is nothing to
-                    ;; convert at the seam. The two `(- ... 1)'s that
-                    ;; used to be here were the old zero-based
-                    ;; conversion; they left `dired-filename' a position
-                    ;; to the left of the name.
-                    (put-text-property (line-beginning-position)
-                                       (+ 1 (line-end-position))
-                                       'invisible 'dired-hide-details-information))
-                (let ((opoint (point)))
+                (unless (or (looking-at-p "^$")
+                            (looking-at-p dired-subdir-regexp))
+                  ;; "put-text-property (line-beginning-position)
+                  ;; (1+ (line-end-position)) 'invisible
+                  ;; 'dired-hide-details-information".
+                  (put-text-property (line-beginning-position)
+                                     (+ 1 (line-end-position))
+                                     'invisible 'dired-hide-details-information))
+                (begin
+                  ;; The detail block: from just after the mark column to
+                  ;; the character before the name. The C gives the
+                  ;; columns in `dired-hide-details-preserved-columns'
+                  ;; back with `invisible' nil, walking the non-space runs.
                   (save-excursion
-                    (dired-move-to-end-of-filename)
-                    ;; the C's `(let ((beg (point)) (end ...(1- (point))))
-                    ;; (add-text-properties beg (1+ end) ...))' is beg to
-                    ;; point
+                    ;; The C's `(opoint (goto-char (1+ (pos-bol))))' -
+                    ;; the `goto-char' is part of the binding, because
+                    ;; the run walk below starts from the line's second
+                    ;; character. Without the move the first search has
+                    ;; its bound behind point ("Invalid search bound").
+                    (let ((detail-end (- (point) 1))
+                          (opoint (goto-char (+ 1 (pos-bol))))
+                          (i 0))
+                      (put-text-property opoint detail-end
+                                         'invisible
+                                         'dired-hide-details-detail)
+                      (let loop2 ()
+                        (when (re-search-forward "[^ ]+" detail-end #t)
+                          (set! i (+ i 1))
+                          (when (memv i (*dired-hide-details-preserved-columns*))
+                            (put-text-property opoint (point) 'invisible #f))
+                          (set! opoint (point))
+                          (loop2)))))
+                  ;; The name itself: `add-text-properties beg (1+ end)'
+                  ;; with END the last character of the name.
+                  (let ((name-beg (point))
+                        (name-end (save-excursion
+                                    (dired-move-to-end-of-filename)
+                                    (- (point) 1))))
                     (add-text-properties
-                     opoint (point)
+                     name-beg (+ 1 name-end)
                      (list dired-filename-property #t
                            'mouse-face 'highlight
-                           'help-echo "mouse-2: visit this file in other window"))))))
+                           'help-echo "mouse-2: visit this file in other window"))
+                    ;; "put-text-property (+ end 5) (line-end-position)
+                    ;; 'invisible 'dired-hide-details-link" - the five
+                    ;; characters are the " -> " before a link's target.
+                    (when (< (+ name-end 5) (line-end-position))
+                      (put-text-property (+ name-end 5) (line-end-position)
+                                         'invisible
+                                         'dired-hide-details-link))))))
           (forward-line 1)
           (loop)))))
 
@@ -939,6 +1668,155 @@ to move; the default is one line."
     ;; Marking
     ;;------------------------------------------------------------------
 
+    (define (dired-mark--region-use-p)
+      ;; GNU Emacs's `dired-mark--region-use-p' (dired.el:1095): "Whether
+      ;; Dired marking commands should act on region."
+      ;;--------------------------------------------------------------
+      (and (*dired-mark-region*)
+           (region-active-p)
+           (> (region-end) (region-beginning))))
+
+    (define (dired-mark--region-beginning)
+      ;; GNU Emacs's `dired-mark--region-beginning' (dired.el:1101):
+      ;; "Return the value of the region beginning aligned to Dired file
+      ;; lines."
+      ;;--------------------------------------------------------------
+      (if (dired-mark--region-use-p)
+          (save-excursion
+            (goto-char (region-beginning))
+            (line-beginning-position))
+          (point-min)))
+
+    (define (dired-mark--region-end)
+      ;; GNU Emacs's `dired-mark--region-end' (dired.el:1109): "Return the
+      ;; value of the region end aligned to Dired file lines."
+      ;;--------------------------------------------------------------
+      (if (dired-mark--region-use-p)
+          (save-excursion
+            (goto-char (region-end))
+            (if (if (eq? (*dired-mark-region*) 'line)
+                    (not (bolp))
+                    (get-text-property (- (point) 1) 'dired-filename))
+                (line-end-position)
+                (line-beginning-position)))
+          (point-max)))
+
+    (define (dired-plural-s count)
+      ;; GNU Emacs's `dired-plural-s' (dired.el:4455): the "s" a message
+      ;; adds for anything but one.
+      (if (= 1 count) "" "s"))
+
+    (define (%dired-mark-if predicate msg)
+      ;; The body of GNU Emacs's `dired-mark-if' (dired.el:918), with
+      ;; PREDICATE as a thunk - the same rendering `dired-repeat-over-lines'
+      ;; uses for the function it calls on each line. Emacs's macro binds
+      ;; `dired-marker-char' dynamically in the callers; here that is a
+      ;; `parameterize' around the call, so this procedure reads the
+      ;; parameter once into MARKER and uses that throughout, as the
+      ;; macro's expansion does.
+      ;;--------------------------------------------------------------
+      (parameterize ((*inhibit-read-only* #t))
+        (let ((use-region-p (dired-mark--region-use-p))
+              (beg (dired-mark--region-beginning))
+              (end (dired-mark--region-end))
+              (marker (*dired-marker-char*))
+              (count 0))
+          (save-excursion
+            (when msg
+              (message "%s %ss%s%s..."
+                       (cond ((char=? marker #\space) "Unmarking")
+                             ((char=? marker (*dired-del-marker*)) "Flagging")
+                             (else "Marking"))
+                       msg
+                       (if (char=? marker (*dired-del-marker*))
+                           " for deletion"
+                           "")
+                       (if use-region-p " in region" "")))
+            (goto-char beg)
+            (let loop ()
+              (when (< (point) end)
+                (when (predicate)
+                  (unless (char=? (char-after) marker)
+                    (delete-char 1)
+                    (insert marker)
+                    (set! count (+ count 1))))
+                (forward-line 1)
+                (loop)))
+            (when msg
+              (message "%s %s%s %s%s%s"
+                       count msg (dired-plural-s count)
+                       (if (char=? marker #\space) "un" "")
+                       (if (char=? marker (*dired-del-marker*))
+                           "flagged"
+                           "marked")
+                       (if use-region-p " in region" ""))))
+          (and (> count 0) count))))
+
+    (define-syntax dired-mark-if
+      ;; GNU Emacs's `dired-mark-if' (dired.el:918) as a macro, so that a
+      ;; caller writes PREDICATE where Emacs writes it - it is evaluated
+      ;; with point at the beginning of each line, and may move point.
+      ;;--------------------------------------------------------------
+      (syntax-rules ()
+        ((dired-mark-if predicate msg)
+         (%dired-mark-if (lambda () predicate) msg))))
+
+    (define-command (dired-next-marked-file arg . rest)
+      "Move to the ARGth next marked file.
+ARG is the numeric prefix argument and defaults to 1.
+If WRAP is non-nil, which happens interactively, wrap around
+to the beginning of the buffer and search from there, if no
+marked file is found after this line.
+Optional argument OPOINT specifies the buffer position to
+return to if no ARGth marked file is found; it defaults to
+the position where this command was invoked."
+      (interactive "p\np")
+      ;; GNU Emacs's `dired-next-marked-file' (dired.el:4588). WRAP is
+      ;; the second interactive `p' - a number when a key runs this, nil
+      ;; as `(null wrap)' in the C means no wrap - and OPOINT the
+      ;; optional third argument.
+      ;;--------------------------------------------------------------
+      (let ((wrap (and (pair? rest) (car rest)))
+            (opoint (and (pair? rest) (pair? (cdr rest)) (cadr rest))))
+        (or opoint (set! opoint (point)))
+        (if (if (> arg 0)
+                (re-search-forward dired-re-mark #f #t arg)
+                (begin
+                  (beginning-of-line)
+                  (re-search-backward dired-re-mark #f (- arg))))
+            (dired-move-to-filename)
+            (if wrap
+                (begin
+                  (message "(Wraparound for next marked file)")
+                  (goto-char (if (> arg 0) (point-min) (point-max)))
+                  (dired-next-marked-file arg #f opoint))
+                (begin
+                  (goto-char opoint)
+                  (error "No next marked file"))))))
+
+    (define-command (dired-prev-marked-file arg . rest)
+      "Move to the ARGth previous marked file.
+ARG is the numeric prefix argument and defaults to 1.
+If WRAP is non-nil, which happens interactively, wrap around
+to the end of the buffer and search backwards from there, if
+no ARGth marked file is found before this line."
+      (interactive "p\np")
+      ;; GNU Emacs's `dired-prev-marked-file' (dired.el:4612).
+      ;;--------------------------------------------------------------
+      (dired-next-marked-file (- arg) (and (pair? rest) (car rest))))
+
+    (define (dired-file-marker file)
+      ;; GNU Emacs's `dired-file-marker' (dired.el:4621): "Return FILE's
+      ;; marker, or nil if unmarked."
+      ;;--------------------------------------------------------------
+      (save-excursion
+        (and (dired-goto-file file)
+             (begin
+               (beginning-of-line)
+               (if (not (char=? #\space (char-after)))
+                   (char-after)
+                   #f)))))
+
     (define (dired-mark-files-in-region start end)
       ;; GNU Emacs's `dired-mark-files-in-region'.
       ;;--------------------------------------------------------------
@@ -953,6 +1831,7 @@ to move; the default is one line."
                     (begin (forward-line 1) (skip (< (point) end)))
                     (set! looping #f))))
             (if (and (not (looking-at-p dired-re-dot))
+                     (not (dired--hidden-p))
                      (dired-get-filename #f #t))
                 (begin (delete-char 1) (insert (*dired-marker-char*))))
             (forward-line 1)
@@ -960,30 +1839,61 @@ to move; the default is one line."
 
     (define-command (dired-mark arg interactive)
       "Mark the file at point in the Dired buffer.
-With a prefix arg, mark files on the next ARG lines."
+If the region is active in Transient Mark mode, mark all files
+in the region if `dired-mark-region' is non-nil.
+Otherwise, with a prefix arg, mark files on the next ARG lines.
+
+If on a subdir headerline, mark all its files except `.' and `..'.
+
+Use \\[dired-unmark-all-files] to remove all marks
+and \\[dired-unmark] on a subdir to remove the marks in
+this subdir."
       (interactive (list (current-prefix-arg) #t))
-      ;; The C's first branch - marking the *region* when
-      ;; `dired-mark-region' says so and the mark is active - is not
-      ;; ported; see the library comment.
-      (parameterize ((*inhibit-read-only* #t))
-        (dired-repeat-over-lines
-         ;; "The C's `(prefix-numeric-value arg)'" - the raw prefix is what
-         ;; the interactive spec hands over (`(list current-prefix-arg
-         ;; t)'), and the *number* is what the walk needs. Passing the raw
-         ;; value straight through made `m', `d' and `u' fail with
-         ;; "Wrong type argument in position 2: #f" whenever no prefix was
-         ;; typed - which is every time - because `(> #f 0)' is not a test
-         ;; the walk can make.
-         (uarg->integer 1 arg)
-         (lambda ()
-           (if (or (not (looking-at-p dired-re-dot))
-                   ;; "Don't skip symlinks to `.', `..', etc."
-                   (save-excursion
-                     (re-search-forward dired-permission-flags-regexp #f #t)
-                     (char=? (char-after (match-beginning 1)) #\l))
-                   (not (equal? (*dired-marker-char*) (*dired-del-marker*))))
-               (begin (delete-char 1)
-                      (insert (*dired-marker-char*))))))))
+      ;; GNU Emacs's `dired-mark' (dired.el:4647). Its second cond
+      ;; branch - `(dired-get-subdir)' marking a whole subdirectory - is
+      ;; left out: it calls `dired-mark-subdir-files', which is
+      ;; dired-aux.el's and not yet ported. Nothing here can create an
+      ;; inserted subdirectory either, so the branch is unreachable until
+      ;; that work lands. The region branch and the plain line walk are
+      ;; the C's.
+      (cond
+       ;; "Mark files in the active region."
+       ((and interactive (*dired-mark-region*)
+             (region-active-p)
+             (> (region-end) (region-beginning)))
+        (save-excursion
+          (let ((beg (region-beginning))
+                (end (region-end)))
+            (dired-mark-files-in-region
+             (begin (goto-char beg) (line-beginning-position))
+             (begin
+               (goto-char end)
+               (if (if (eq? (*dired-mark-region*) 'line)
+                       (not (bolp))
+                       (get-text-property (- (point) 1) 'dired-filename))
+                   (line-end-position)
+                   (line-beginning-position)))))))
+       ;; "Mark the current (or next ARG) files."
+       (else
+        (parameterize ((*inhibit-read-only* #t))
+          (dired-repeat-over-lines
+           ;; "The C's `(prefix-numeric-value arg)'" - the raw prefix is
+           ;; what the interactive spec hands over (`(list
+           ;; current-prefix-arg t)'), and the *number* is what the walk
+           ;; needs. Passing the raw value straight through made `m',
+           ;; `d' and `u' fail with "Wrong type argument in position 2:
+           ;; #f" whenever no prefix was typed - which is every time -
+           ;; because `(> #f 0)' is not a test the walk can make.
+           (uarg->integer 1 arg)
+           (lambda ()
+             (if (or (not (looking-at-p dired-re-dot))
+                     ;; "Don't skip symlinks to `.', `..', etc."
+                     (save-excursion
+                       (re-search-forward dired-permission-flags-regexp #f #t)
+                       (char=? (char-after (match-beginning 1)) #\l))
+                     (not (equal? (*dired-marker-char*) (*dired-del-marker*))))
+                 (begin (delete-char 1)
+                        (insert (*dired-marker-char*))))))))))
 
     (define-command (dired-unmark arg interactive)
       "Unmark the file at point in the Dired buffer."
@@ -998,6 +1908,407 @@ With a prefix arg, mark files on the next ARG lines."
         (dired-mark arg interactive)))
 
     ;;----------------------------------------------------------------
+    (define-command (dired-unmark-backward arg)
+      "In Dired, move up lines and remove marks or deletion flags there.
+Optional prefix ARG says how many lines to unmark/unflag; default
+is one line.
+If the region is active in Transient Mark mode, unmark all files
+in the active region."
+      (interactive (list (uarg->integer 1 (current-prefix-arg))))
+      ;; GNU Emacs's `dired-unmark-backward' (dired.el:4719), whose
+      ;; `(interactive "p")' this tree spells with `uarg->integer'.
+      ;;--------------------------------------------------------------
+      (dired-unmark (- arg) #t))
+
+    (define-command (dired-toggle-marks)
+      "Toggle marks: marked files become unmarked, and vice versa.
+Flagged files (indicated with flags such as `C' and `D', not
+with `*') are not affected, and `.' and `..' are never toggled.
+As always, hidden subdirs are not affected.
+
+In Transient Mark mode, if the mark is active, operate on the contents
+of the region if `dired-mark-region' is non-nil.  Otherwise, operate
+on the whole buffer."
+      (interactive '())
+      ;; GNU Emacs's `dired-toggle-marks' (dired.el:4728). The C's
+      ;; `(apply #'subst-char-in-region (point) (1+ (point)) (if ...))'
+      ;; passes FROM and TO as the two-element list; here they are the
+      ;; two final arguments.
+      ;;--------------------------------------------------------------
+      (save-excursion
+        (parameterize ((*inhibit-read-only* #t))
+          (let ((beg (dired-mark--region-beginning))
+                (end (dired-mark--region-end)))
+            (goto-char beg)
+            (let loop ()
+              (when (< (point) end)
+                (unless (or (dired-between-files)
+                            (looking-at-p dired-re-dot))
+                  (if (char=? #\space (char-after))
+                      (subst-char-in-region (point) (+ 1 (point))
+                                            #\space (*dired-marker-char*))
+                      (subst-char-in-region (point) (+ 1 (point))
+                                            (*dired-marker-char*) #\space)))
+                (forward-line 1)
+                (loop)))))))
+
+    ;;----------------------------------------------------------------
+    ;; Commands to mark or flag files based on their characteristics
+    ;;------------------------------------------------------------------
+    ;; `dired.el:4759-5038'.
+
+    (define dired-regexp-history (make<history> '()))
+    ;; ^ GNU Emacs's `dired-regexp-history' (dired.el:4759): "History
+    ;; list of regular expressions used in Dired commands." A history
+    ;; record here, as every history is, because that is what the prompt
+    ;; adds its answer to.
+
+    (define-command (dired-mark-files-regexp regexp . rest)
+      "Mark all files matching REGEXP for use in later commands.
+A prefix argument means to unmark them instead.
+`.' and `..' are never marked.
+
+If the region is active in Transient Mark mode, mark files
+only in the active region if `dired-mark-region' is non-nil.
+
+REGEXP is an Emacs regexp, not a shell wildcard.  Thus, use `\\.o$' for
+object files--just `.o' will mark more than you might think."
+      (interactive
+       (list (read-regexp
+              (concat (if (current-prefix-arg) "Unmark" "Mark")
+                      " files (regexp): ")
+              ;; "Add more suggestions into the default list" - the
+              ;; current file's name and its extension. `read-regexp`
+              ;; here takes one default rather than Emacs's default
+              ;; *list*, so the first is what the prompt shows; the
+              ;; list is still the shape Emacs builds.
+              (cons #f
+                    (list (dired-get-filename #t #t)
+                          (let ((fn (dired-get-filename #f #t)))
+                            (and fn
+                                 (concat (regexp-quote
+                                          (file-name-extension fn #t))
+                                         "\\'")))))
+              dired-regexp-history)
+             (if (current-prefix-arg) #\space #f)))
+      ;; GNU Emacs's `dired-mark-files-regexp' (dired.el:4767).
+      ;;--------------------------------------------------------------
+      (parameterize ((*dired-marker-char*
+                      (or (and (pair? rest) (car rest))
+                          (*dired-marker-char*))))
+        (dired-mark-if
+         (and (not (looking-at-p dired-re-dot))
+              (not (eolp))              ; empty line
+              (not (dired--hidden-p))
+              (let ((fn (dired-get-filename #t #t)))
+                (and fn (string-match-p regexp fn))))
+         "matching file")))
+
+    (define-command (dired-number-of-marked-files)
+      "Display the number and total size of the marked files."
+      (interactive '())
+      ;; GNU Emacs's `dired-number-of-marked-files' (dired.el:4799). The
+      ;; cl-loop over the files sums `file-attribute-size' of every
+      ;; string entry; the `t' that DISTINGUISH-ONE-MARKED can put in
+      ;; front is not a string and contributes nothing, as the C's
+      ;; `when (stringp file)' does.
+      ;;--------------------------------------------------------------
+      (let* ((files (dired-get-marked-files #f #f #f #t))
+             (nmarked
+              (cond ((null? (cdr files)) 0)
+                    ((and (= (length files) 2) (eq? (car files) #t)) 1)
+                    (else (length files))))
+             (size
+              (let loop ((rest files) (sum 0))
+                (cond ((null? rest) sum)
+                      ((string? (car rest))
+                       (loop (cdr rest)
+                             (+ sum (file-attribute-size
+                                     (file-attributes (car rest))))))
+                      (else (loop (cdr rest) sum))))))
+        (if (= nmarked 0)
+            (message "No marked files")
+            (message "%d marked file%s (%s total size)"
+                     nmarked
+                     (if (= nmarked 1) "" "s")
+                     ((*byte-count-to-string-function*) size)))))
+
+    (define-command (dired-mark-files-containing-regexp regexp . rest)
+      "Mark all files with contents containing REGEXP for use in later commands.
+A prefix argument means to unmark them instead.
+`.' and `..' are never marked.
+
+If the region is active in Transient Mark mode, mark files
+only in the active region if `dired-mark-region' is non-nil.
+
+Note that if a file is visited in an Emacs buffer, and
+`dired-always-read-filesystem' is nil, this command will
+look in the buffer without revisiting the file, so the results might
+be inconsistent with the file on disk if its contents has changed
+since it was last visited."
+      (interactive
+       (list (read-regexp
+              (concat (if (current-prefix-arg) "Unmark" "Mark")
+                      " files containing (regexp): ")
+              #f dired-regexp-history)
+             (if (current-prefix-arg) #\space #f)))
+      ;; GNU Emacs's `dired-mark-files-containing-regexp'
+      ;; (dired.el:4823). Its `when' has a value here - the predicate is
+      ;; read - so it is an `if' with an explicit #f.
+      ;;--------------------------------------------------------------
+      (parameterize ((*dired-marker-char*
+                      (or (and (pair? rest) (car rest))
+                          (*dired-marker-char*))))
+        (dired-mark-if
+         (and (not (looking-at-p dired-re-dot))
+              (not (eolp))              ; empty line
+              (not (dired--hidden-p))
+              (let ((fn (dired-get-filename #f #t)))
+                (if (and fn (file-readable-p fn)
+                         (not (file-directory-p fn)))
+                    (let ((prebuf (get-file-buffer fn)))
+                      (message "Checking %s" fn)
+                      ;; "For now we do it inside emacs. Grep might be
+                      ;; better if there are a lot of files."
+                      (if (and prebuf (not (*dired-always-read-filesystem*)))
+                          (with-current-buffer prebuf
+                            (save-excursion
+                              (goto-char (point-min))
+                              (re-search-forward regexp #f #t)))
+                          (with-temp-buffer
+                            (insert-file-contents fn)
+                            (goto-char (point-min))
+                            (re-search-forward regexp #f #t))))
+                    #f)))
+         "matching file")))
+
+    (define-command (dired-flag-files-regexp regexp)
+      "In Dired, flag all files containing the specified REGEXP for deletion.
+The match is against the non-directory part of the filename.  Use `^'
+  and `$' to anchor matches.  Exclude subdirs by hiding them.
+`.' and `..' are never flagged."
+      (interactive
+       (list (read-regexp "Flag for deletion (regexp): "
+                          #f dired-regexp-history)))
+      ;; GNU Emacs's `dired-flag-files-regexp' (dired.el:4865).
+      ;;--------------------------------------------------------------
+      (dired-mark-files-regexp regexp (*dired-del-marker*)))
+
+    (define-command (dired-mark-symlinks unflag-p)
+      "Mark all symbolic links.
+With prefix argument, unmark or unflag all those files.
+If the region is active in Transient Mark mode, mark files
+only in the active region if `dired-mark-region' is non-nil."
+      (interactive (list (current-prefix-arg)))
+      ;; GNU Emacs's `dired-mark-symlinks' (dired.el:4875).
+      ;;--------------------------------------------------------------
+      (parameterize ((*dired-marker-char*
+                      (if unflag-p #\space (*dired-marker-char*))))
+        (dired-mark-if (looking-at-p dired-re-sym) "symbolic link")))
+
+    (define-command (dired-mark-directories unflag-p)
+      "Mark all directory file lines except `.' and `..'.
+With prefix argument, unmark or unflag all those files.
+If the region is active in Transient Mark mode, mark files
+only in the active region if `dired-mark-region' is non-nil."
+      (interactive (list (current-prefix-arg)))
+      ;; GNU Emacs's `dired-mark-directories' (dired.el:4884).
+      ;;--------------------------------------------------------------
+      (parameterize ((*dired-marker-char*
+                      (if unflag-p #\space (*dired-marker-char*))))
+        (dired-mark-if (and (looking-at-p dired-re-dir)
+                            (not (looking-at-p dired-re-dot)))
+                       "directory file")))
+
+    (define-command (dired-mark-executables unflag-p)
+      "Mark all executable files.
+With prefix argument, unmark or unflag all those files.
+If the region is active in Transient Mark mode, mark files
+only in the active region if `dired-mark-region' is non-nil."
+      (interactive (list (current-prefix-arg)))
+      ;; GNU Emacs's `dired-mark-executables' (dired.el:4895).
+      ;;--------------------------------------------------------------
+      (parameterize ((*dired-marker-char*
+                      (if unflag-p #\space (*dired-marker-char*))))
+        (dired-mark-if (looking-at-p dired-re-exe) "executable file")))
+
+    (define-command (dired-flag-auto-save-files . rest)
+      "Flag for deletion files whose names suggest they are auto save files.
+A prefix argument says to unmark or unflag those files instead.
+If the region is active in Transient Mark mode, flag files
+only in the active region if `dired-mark-region' is non-nil."
+      (interactive (list (current-prefix-arg)))
+      ;; GNU Emacs's `dired-flag-auto-save-files' (dired.el:4907).
+      ;;--------------------------------------------------------------
+      (let ((unflag-p (and (pair? rest) (car rest))))
+        (parameterize ((*dired-marker-char*
+                        (if unflag-p #\space (*dired-del-marker*))))
+          (dired-mark-if
+           ;; "It is less than general to check for # here, but it's the
+           ;; only way this runs fast enough."
+           (and (save-excursion
+                  (end-of-line)
+                  ;; `preceding-char' is #f at the beginning of the
+                  ;; buffer and 0 in Elisp; both are "not #" rather than
+                  ;; a type error, so the test is guarded.
+                  (let ((c (preceding-char)))
+                    (or (and c (char=? c #\#))
+                        ;; "Handle executables in case of -F option."
+                        (and c
+                             (char=? c #\*)
+                             (begin
+                               (forward-char -1)
+                               (let ((c2 (preceding-char)))
+                                 (and c2 (char=? c2 #\#))))))))
+                (not (looking-at-p dired-re-dir))
+                (let ((fn (dired-get-filename #t #t)))
+                  (and fn
+                       (auto-save-file-name-p
+                        (file-name-nondirectory-part fn)))))
+           "auto save file"))))
+
+    (define-custom *dired-garbage-files-regexp*
+      (concat (regexp-opt '(".log" ".toc" ".dvi" ".bak" ".orig" ".rej"
+                           ".aux"))
+              "\\'")
+      "Regular expression to match \"garbage\" files for `dired-flag-garbage-files'."
+      :type 'regexp :group 'dired)
+    ;; ^ GNU Emacs's `dired-garbage-files-regexp' (dired.el:4934), whose
+    ;; default is `regexp-opt' over these seven suffixes.
+
+    (define-command (dired-flag-garbage-files)
+      "Flag for deletion all files that match `dired-garbage-files-regexp'."
+      (interactive '())
+      ;; GNU Emacs's `dired-flag-garbage-files' (dired.el:4944).
+      ;;--------------------------------------------------------------
+      (dired-flag-files-regexp (*dired-garbage-files-regexp*)))
+
+    (define-command (dired-flag-backup-files . rest)
+      "Flag all backup files (names ending with `~') for deletion.
+With prefix argument, unmark or unflag these files.
+If the region is active in Transient Mark mode, flag files
+only in the active region if `dired-mark-region' is non-nil."
+      (interactive (list (current-prefix-arg)))
+      ;; GNU Emacs's `dired-flag-backup-files' (dired.el:4949).
+      ;;--------------------------------------------------------------
+      (let ((unflag-p (and (pair? rest) (car rest))))
+        (parameterize ((*dired-marker-char*
+                        (if unflag-p #\space (*dired-del-marker*))))
+          (dired-mark-if
+           ;; "Don't call backup-file-name-p unless the last character
+           ;; looks like it might be the end of a backup file name."
+           (and (save-excursion
+                  (end-of-line)
+                  ;; "Handle executables in case of -F option." The
+                  ;; `preceding-char' guard is for BOB, where Elisp's is
+                  ;; 0 and this tree's is #f.
+                  (let ((c (preceding-char)))
+                    (when (and c (char=? c #\*))
+                      (forward-char -1)))
+                  (let ((c (preceding-char)))
+                    (and c (char=? c #\~))))
+                (not (looking-at-p dired-re-dir))
+                (let ((fn (dired-get-filename #t #t)))
+                  (and fn (backup-file-name-p fn))))
+           "backup file"))))
+
+    (define-command (dired-change-marks . rest)
+      "Change all OLD marks to NEW marks.
+OLD and NEW are both characters used to mark files."
+      (interactive
+       (let* ((old (begin (message "Change (old mark): ")
+                          (let ((event (read-char-event)))
+                            (and event (integer->char event)))))
+              (new (begin (message "Change %c marks to (new mark): "
+                                   (char->integer old))
+                          (let ((event (read-char-event)))
+                            (and event (integer->char event))))))
+         (list old new)))
+      ;; GNU Emacs's `dired-change-marks' (dired.el:4973). The C's
+      ;; `(read-char)' with `cursor-in-echo-area' is this tree's
+      ;; `read-char-event', which answers the event as an integer; the
+      ;; characters are Scheme characters from here on.
+      ;;--------------------------------------------------------------
+      (let ((old (and (pair? rest) (car rest)))
+            (new (and (pair? rest) (pair? (cdr rest)) (cadr rest))))
+        (for-each (lambda (c)
+                    (if (or (not (char-displayable-p c))
+                            (char=? c #\return))
+                        (user-error "Invalid mark character: `%c'"
+                                    (char->integer c))
+                        #f))
+                  (list new old))
+        (let ((string (format "\n%c" (char->integer old))))
+          (parameterize ((*inhibit-read-only* #t))
+            (save-excursion
+              (goto-char (point-min))
+              (let loop ()
+                (let ((found (search-forward string #f #t)))
+                  (when found
+                    (let ((start (match-beginning 0))
+                          (end (match-end 0)))
+                      (if (if (char=? old #\space)
+                              (save-match-data
+                                (dired-get-filename 'no-dir #t))
+                              #t)
+                          (subst-char-in-region start end old new)
+                          #f))
+                    (loop)))))))))
+
+    ;; dired.el:5005 names `dired-unmark-all-files-query' as the query
+    ;; state `dired-query' keeps across the loop. That is a dynamic
+    ;; variable (`let`-bound by the command), so it is a parameter here.
+    (define *dired-unmark-all-files-query* (make-parameter #f))
+
+    (define-command (dired-unmark-all-marks)
+      "Remove all marks from all files in the Dired buffer."
+      (interactive '())
+      ;; GNU Emacs's `dired-unmark-all-marks' (dired.el:5000).
+      ;;--------------------------------------------------------------
+      (dired-unmark-all-files #\return))
+
+    (define-command (dired-unmark-all-files mark . rest)
+      "Remove a specific mark (or any mark) from every file.
+After this command, type the mark character to remove,
+or type RET to remove all marks.
+With prefix arg, query for each marked file.
+Type \\[help-command] at that time for help."
+      (interactive "cRemove marks (RET means all): \nP")
+      ;; GNU Emacs's `dired-unmark-all-files' (dired.el:5008). MARK is
+      ;; the `c' code's event - an integer - and ARG the raw prefix.
+      ;; `dired-query' is `dired-aux.el''s, placed in `minibuffer.scm'
+      ;; so that this library and dired-aux can both reach it (see that
+      ;; definition); its SYM argument is a parameter here.
+      ;;--------------------------------------------------------------
+      (let* ((arg (and (pair? rest) (car rest)))
+             (mark (if (integer? mark) (integer->char mark) mark)))
+        (save-excursion
+          (let* ((count 0)
+                 (string (format "\n%c" (char->integer mark))))
+            (parameterize ((*inhibit-read-only* #t)
+                           (*case-fold-search* #f)
+                           (*dired-unmark-all-files-query* #f))
+              (goto-char (point-min))
+              (let loop ()
+                (when (if (char=? mark #\return)
+                          (re-search-forward dired-re-mark #f #t)
+                          (search-forward string #f #t))
+                  (if (or (not arg)
+                          (let ((file (dired-get-filename #t #t)))
+                            (and file
+                                 (dired-query
+                                  *dired-unmark-all-files-query*
+                                  "Unmark file `%s'? "
+                                  file))))
+                      (begin
+                        (subst-char-in-region (- (point) 1) (point)
+                                              (preceding-char) #\space)
+                        (set! count (+ count 1)))
+                      #f)
+                  (loop)))
+              (message (if (= count 1) "1 mark removed" "%d marks removed")
+                       count))))))
+
     ;; The commands whose homes are `files.el' and `window.el'
     ;;------------------------------------------------------------------
 
@@ -1094,6 +2405,58 @@ Any other non-nil value is treated as `bounded'."
       "In Dired, visit this file or directory in another window."
       (interactive)
       (dired--find-file find-file-other-window (dired-get-file-for-visit)))
+
+    (define-command (dired-display-file)
+      "In Dired, display this file or directory in another window."
+      (interactive '())
+      ;; GNU Emacs's `dired-display-file' (dired.el:3256).
+      ;;--------------------------------------------------------------
+      (display-buffer (find-file-noselect (dired-get-file-for-visit)) #t))
+
+    (define *dired-goto-subdir-function* (make-parameter #f))
+    ;; ^ `dired-aux.el`'s `dired-goto-subdir` (`:3667`), which
+    ;; `dired-view-file` calls (`dired.el:3243`), and which
+    ;; `dired-subdir-hidden-p` and `dired-revert` need too. dired-aux is
+    ;; above this library, so it arrives through a seam, as
+    ;; `*kill-buffer*`'s siblings do; dired-aux installs it as it loads.
+    ;; A buffer with no inserted subdirectory never needs it - the alist
+    ;; has one entry, so the C's `(cdr dired-subdir-alist)` test is
+    ;; false.
+
+    (define *dired-insert-subdir-function* (make-parameter #f))
+    ;; ^ `dired-aux.el`'s `dired-insert-subdir` (`:3385`).
+    ;; `dired-insert-old-subdirs` is dired.el's and calls it when a
+    ;; revert puts back the subdirectories that were inserted; dired-aux
+    ;; installs it as it loads.
+
+    (define *dired-hide-subdir-function* (make-parameter #f))
+    ;; ^ `dired-aux.el`'s `dired-hide-subdir` (`:3762`).
+    ;; `dired-get-filename` re-hides a subdirectory it unhid to read a
+    ;; name, and `dired-revert` re-hides the ones that were hidden; both
+    ;; are dired.el's, so the function arrives by seam.
+
+    (define *dired-prev-subdir-function* (make-parameter #f))
+    ;; ^ `dired-aux.el`'s `dired-prev-subdir` (`:3654`), which
+    ;; `dired-subdir-min` calls with the C's `(dired-prev-subdir 0 t t)`.
+
+    (define-command (dired-view-file)
+      "In Dired, examine a file in view mode, returning to Dired when done.
+When file is a directory, show it in this buffer if it is inserted.
+Otherwise, display it in another buffer."
+      (interactive '())
+      ;; GNU Emacs's `dired-view-file` (dired.el:3236). Its
+      ;; `(or (and (cdr dired-subdir-alist) (dired-goto-subdir file))
+      ;; (dired file))' is the C's: a directory that is inserted is
+      ;; found in place, and anything else opens a Dired listing.
+      ;;--------------------------------------------------------------
+      (let ((file (dired-get-file-for-visit)))
+        (if (file-directory-p file)
+            (if (and (pair? (cdr (dired-subdir-alist)))
+                     (let ((goto (*dired-goto-subdir-function*)))
+                       (and goto (goto file))))
+                #f
+                (dired file))
+            (view-file file))))
 
     (define-command (dired-find-alternate-file)
       ;; GNU Emacs's `dired-find-alternate-file': "In Dired, visit file or
@@ -1198,6 +2561,18 @@ It is run by the function `dired-initial-position'."
     ;; ^ GNU Emacs's `dired-initial-position-hook' (dired.el): "Hook run
     ;; by `dired-initial-position'."
 
+    (define *dired-switches-alist* (make-parameter '()))
+    (define (dired-switches-alist)
+      ;; GNU Emacs's `dired-switches-alist' (dired.el:642): "Keeps track
+      ;; of which switches to use for inserted subdirectories. This is an
+      ;; alist of the form (SUBDIR . SWITCHES)."
+      ;;--------------------------------------------------------------
+      (buffer-local-value (current-buffer) '*dired-switches-alist*
+                          (*dired-switches-alist*)))
+    (define (set!dired-switches-alist! value)
+      (set-buffer-local-value! (current-buffer) '*dired-switches-alist* value))
+
+
     (define dired-subdir-regexp "^. \\(.+\\)\\(:\\)\n")
     ;; ^ GNU Emacs's `dired-subdir-regexp' (dired.el:646): "Regexp
     ;; matching a maybe hidden subdirectory line in `ls -lR' output.
@@ -1249,50 +2624,186 @@ It is run by the function `dired-initial-position'."
        (cons (cons (dired-normalize-subdir dir) new-marker)
              (dired-subdir-alist))))
 
-    (define (dired-build-subdir-alist . rest)
-      ;; GNU Emacs's `dired-build-subdir-alist' (dired.el:3827): "Build
-      ;; `dired-subdir-alist' by parsing the buffer. Returns the new value
-      ;; of the alist."
+    (define-command (dired-build-subdir-alist . rest)
+      "Build `dired-subdir-alist' by parsing the buffer.
+Returns the new value of the alist.
+If optional arg SWITCHES is non-nil, use its value
+instead of `dired-actual-switches'."
+      ;; GNU Emacs's `dired-build-subdir-alist' (dired.el:3827).
       ;;
-      ;; The C also *edits* each heading, replacing the name with its
-      ;; expansion when a recursive listing gave it a relative one, and
-      ;; marks the absolute part `invisible' for
-      ;; `dired-hide-details-hide-absolute-location'.
-      ;; `dired-insert-directory' writes an absolute name, so the
-      ;; replacement is the same string here and the property belongs to
-      ;; hide-details, which is not ported. `dired-switches-recursive-p' -
-      ;; whose `-R' listings are the only ones with more than one heading,
-      ;; and which is also what the C's ange-ftp arm keys off - is the
-      ;; subdirectory work still to come; so is the `(> count 1)' message.
+      ;; The C binds `buffer-undo-list' to t around the body so the
+      ;; heading rewrites below leave no undo entries; this tree has no
+      ;; per-call undo suppression (`buffer-disable-undo' is per
+      ;; buffer), so that binding is a named departure. What it does
+      ;; carry: the heading is replaced with its expansion (a recursive
+      ;; `ls -R' writes relative names), the absolute part is marked
+      ;; `invisible' for `dired-hide-details-hide-absolute-location',
+      ;; and a `-b' listing's `\n'/`\\' escapes are undone.
       ;;--------------------------------------------------------------
-      (dired-clear-alist)
-      (save-excursion
-        (let ((file-entry-beg-re (string-append dired-re-maybe-mark
-                                                dired-re-inode-size
-                                                dired-re-perms)))
-          (goto-char (point-min))
-          (set!dired-subdir-alist! '())
-          (let loop ()
-            (when (re-search-forward dired-subdir-regexp #f #t)
-              ;; "Avoid taking a file name ending in a colon as a subdir
-              ;; name."
-              (unless (save-excursion
-                        (goto-char (match-beginning 0))
-                        (beginning-of-line)
-                        (looking-at-p file-entry-beg-re))
-                (save-excursion
-                  (goto-char (match-beginning 1))
-                  (let ((new-dir-name (buffer-substring-no-properties
-                                       (point) (match-end 1))))
+      (interactive)
+      (let ((switches (or (and (pair? rest) (car rest))
+                          (dired-actual-switches))))
+        (dired-clear-alist)
+        (save-excursion
+          (let* ((count 0)
+                 ;; "Regexp that describes the beginning of line of a
+                 ;; file/directory entry (as opposed to a subdirectory
+                 ;; heading), including the optional mark, inode, and
+                 ;; size."
+                 (file-entry-beg-re (string-append dired-re-maybe-mark
+                                                   dired-re-inode-size
+                                                   dired-re-perms))
+                 ;; "Used to expand subdirectory names correctly in
+                 ;; recursive ange-ftp listings." There is no ange-ftp
+                 ;; here; the C's test is copied as it stands (a local
+                 ;; directory whose name contains `:' takes the same arm
+                 ;; in Emacs).
+                 (R-ftp-base-dir-regex
+                  (and (dired-switches-recursive-p switches)
+                       (string-match "\\`/.*:\\(/.*\\)" (default-directory))
+                       (string-append "\\`" (match-string 1 (default-directory)))))
+                 (new-dir-name #f))
+            (parameterize ((*inhibit-read-only* #t))
+              (goto-char (point-min))
+              (set!dired-subdir-alist! '())
+              (let loop ()
+                (when (re-search-forward dired-subdir-regexp #f #t)
+                  ;; "Avoid taking a file name ending in a colon as a
+                  ;; subdir name."
+                  (unless (save-excursion
+                            (goto-char (match-beginning 0))
+                            (beginning-of-line)
+                            (looking-at-p file-entry-beg-re))
+                    (save-excursion
+                      (goto-char (match-beginning 1))
+                      (set! new-dir-name
+                            (buffer-substring-no-properties (point)
+                                                            (match-end 1)))
+                      (set! new-dir-name
+                            (save-match-data
+                              (if (and R-ftp-base-dir-regex
+                                       (not (string=? new-dir-name
+                                                      (default-directory)))
+                                       (string-match R-ftp-base-dir-regex
+                                                     new-dir-name))
+                                  (string-append
+                                   (default-directory)
+                                   (substring new-dir-name (match-end 0)))
+                                  (expand-file-name new-dir-name))))
+                      (delete-region (point) (match-end 1))
+                      (let ((new-dir-name-pos (point))
+                            (hideable-location
+                             (and (*dired-hide-details-hide-absolute-location*)
+                                  (not (string-empty-p
+                                        (file-name-nondirectory
+                                         new-dir-name))))))
+                        (insert new-dir-name)
+                        (when hideable-location
+                          (let ((dirpart (file-name-directory new-dir-name)))
+                            (put-text-property
+                             new-dir-name-pos
+                             (+ new-dir-name-pos
+                                (if dirpart (string-length dirpart) 0))
+                             'invisible
+                             'dired-hide-details-absolute-location)))))
+                    (set! count (+ count 1))
+                    ;; "Undo any escaping of newlines and \ by
+                    ;; dired-insert-directory. Convert \"n\" preceded by
+                    ;; odd number of \ to newline, and \\ to \."
+                    (when (and (dired-switches-escape-p switches)
+                               (string-match-p "\\\\" new-dir-name))
+                      (let loop2 ((chars (string->list new-dir-name))
+                                  (temp #f)
+                                  (res ""))
+                        (if (null? chars)
+                            (set! new-dir-name res)
+                            (let ((char (car chars)))
+                              (cond
+                               ((char=? char #\\)
+                                (if temp
+                                    (loop2 (cdr chars) #f
+                                           (string-append res "\\"))
+                                    (loop2 (cdr chars) "\\" res)))
+                               ((and temp (char=? char #\n))
+                                (loop2 (cdr chars) #f
+                                       (string-append res "\n")))
+                               (else
+                                (loop2 (cdr chars) #f
+                                       (string-append res (if temp temp "")
+                                                      (char-to-string char)))))))))
                     (dired-alist-add-1
-                     (expand-file-name new-dir-name)
+                     new-dir-name
                      ;; "Place a sub directory boundary between lines."
                      (save-excursion
                        (goto-char (match-beginning 0))
                        (beginning-of-line)
-                       (point-marker))))))
-              (loop))))
-        (dired-subdir-alist)))
+                       (point-marker))))
+                  (loop)))
+              (if (and (> count 1)
+                       (called-interactively? dired-build-subdir-alist))
+                  (message "Buffer includes %d directories" count))
+              ;; "We don't need to sort it because it is in buffer order
+              ;; per constructionem. Return new alist."
+              (dired-subdir-alist))))))
+
+    (define-command (dired-copy-filename-as-kill . rest)
+      "Copy names of marked (or next ARG) files into the kill ring.
+If there are several names, they will be separated by a space,
+and file names that have spaces or quote characters in them will
+be quoted (with double quotes).  (When there's a single file, no
+quoting is done.)
+
+With a zero prefix arg, use the absolute file name of each marked file.
+With a prefix value 1, use the names relative to the current project root.
+With \\[universal-argument], use the file name relative to the Dired buffer's
+`default-directory'.  (This still may contain slashes if in a subdirectory.)
+
+If on a subdir headerline, use absolute subdirname instead;
+prefix arg and marked files are ignored in this case.
+
+You can then feed the file name(s) to other commands with \\[yank]."
+      (interactive "P")
+      ;; `dired.el:3604'.
+      ;;
+      ;; **The prefix-1 arm is a named gap**: Emacs asks
+      ;; `project-current'/`project-root', which are `project.el`'s, and
+      ;; that library is not ported. The arm signals rather than
+      ;; guessing at a root, as `tab-line`'s project grouping does.
+      ;;
+      ;; Emacs's `(or (ensure-list (dired-get-subdir)) ...)` cannot be
+      ;; an `or` here: `(ensure-list nil)` is the empty list, which is
+      ;; true in Scheme, so a non-subdir line would take the header
+      ;; branch with no files at all.
+      ;;--------------------------------------------------------------
+      (let* ((arg (and (pair? rest) (car rest)))
+             (files
+              (let ((subdir (ensure-list (dired-get-subdir))))
+                (if (pair? subdir)
+                    subdir
+                    (if arg
+                        (cond ((eqv? arg 0)
+                               (dired-get-marked-files))
+                              ((eqv? arg 1)
+                               (error "project.el is not ported, so the project-relative name is not available"))
+                              ((pair? arg)
+                               (dired-get-marked-files #t))
+                              (else
+                               (dired-get-marked-files
+                                'no-dir (prefix-numeric-value arg))))
+                        (dired-get-marked-files 'no-dir)))))
+             (string
+              (if (length= files 1)
+                  (car files)
+                  (mapconcat (lambda (file)
+                               (if (string-match-p "[ \"']" file)
+                                   (format "%S" file)
+                                   file))
+                             files " "))))
+        (unless (string=? string "")
+          (if (eq? (*last-command*) kill-region)
+              (kill-append string #f)
+              (kill-new string))
+          (message "%s" string))))
 
     (define (dired-buffers-for-dir dir . rest)
       ;; GNU Emacs's `dired-buffers-for-dir' (dired.el:3655): "Return a
@@ -1493,6 +3004,35 @@ It is run by the function `dired-initial-position'."
             (dired-insert-directory dir (dired-actual-switches)
                                     file-list (not file-list) #t))))))
 
+    (define (dired-string-replace-match regexp string newtext . rest)
+      "Replace first match of REGEXP in STRING with NEWTEXT.
+If it does not match, nil is returned instead of the new string.
+Optional arg LITERAL means to take NEWTEXT literally.
+Optional arg GLOBAL means to replace all matches."
+      ;; `dired.el:3369'.
+      ;;--------------------------------------------------------------
+      (let ((literal (and (pair? rest) (car rest)))
+            (global (and (pair? rest) (pair? (cdr rest)) (cadr rest))))
+        (if global
+            (let loop ((start 0) (str string) (ret #f))
+              (if (string-match regexp str start)
+                  (let ((from-end (- (length str) (match-end 0))))
+                    (let ((new (replace-match newtext #t literal str)))
+                      (loop (- (length new) from-end) new new)))
+                  ret))
+            (if (not (string-match regexp string 0))
+                #f
+                (replace-match newtext #t literal string)))))
+
+    (define (dired-make-absolute file . rest)
+      ;; GNU Emacs's `dired-make-absolute` (`dired.el:3386`): "Convert
+      ;; FILE (a file name relative to DIR) to an absolute file name."
+      ;; The C concatenates rather than calling `expand-file-name`, so a
+      ;; leading `./` survives and an empty DIR falls back to
+      ;; `default-directory`.
+      ;;--------------------------------------------------------------
+      (concat (or (and (pair? rest) (car rest)) (default-directory)) file))
+
     (define (dired-make-relative file . rest)
       ;; GNU Emacs's `dired-make-relative' (dired.el:3395): "Convert FILE
       ;; (an absolute file name) to a name relative to DIR. If DIR is
@@ -1541,6 +3081,30 @@ It is run by the function `dired-initial-position'."
                         (car elt))
                     (loop (cdr rest) (car elt))))))))
 
+    (define (dired-get-subdir)
+      ;; GNU Emacs's `dired-get-subdir' (dired.el:3773): "Return the
+      ;; subdir name on this line, or nil if not on a headerline." The C
+      ;; looks the line up in the alist, whose entries are
+      ;; `(DIRNAME . STARTMARKER)' - so a line is a headerline exactly
+      ;; when its beginning is the directory's recorded marker.
+      ;;--------------------------------------------------------------
+      (save-excursion
+        (let ((cur-dir (dired-current-directory)))
+          (beginning-of-line)           ; alist stores b-o-l positions
+          (let ((elt (assoc cur-dir (*dired-subdir-alist*))))
+            (and elt
+                 (let ((marker (cdr elt)))
+                   (and (markerp marker)
+                        (= 0 (- (point) (marker-position marker)))
+                        cur-dir)))))))
+
+    (define (dired-get-subdir-max elt)
+      ;; GNU Emacs's `dired-get-subdir-max' (dired.el:3786).
+      ;;--------------------------------------------------------------
+      (save-excursion
+        (goto-char (cdr elt))
+        (dired-subdir-max)))
+
     (define (dired-subdir-index dir)
       ;; GNU Emacs's `dired-subdir-index' (dired.el:3796): "Return an
       ;; index into alist for use with nth for the sake of subdir moving
@@ -1551,7 +3115,7 @@ It is run by the function `dired-initial-position'."
               ((string=? dir (car (car alist))) index)
               (else (loop (cdr alist) (+ index 1))))))
 
-    (define-command (dired-next-subdir arg no-error-if-not-found no-skip)
+    (define-command (dired-next-subdir arg . rest)
       ;; GNU Emacs's `dired-next-subdir' (dired.el:3806): "Go to next
       ;; subdirectory, regardless of level. Use 0 arg to go to this
       ;; directory's header line. NO-SKIP prevents moving to end of
@@ -1562,10 +3126,15 @@ It is run by the function `dired-initial-position'."
       ;; unported; that was wrong. It is these lines, over
       ;; `dired-subdir-alist' and `dired-current-directory', both here
       ;; already, plus `dired-subdir-index' above.
+      ;;
+      ;; The C's two `&optional` args are the rest-parameter spelling
+      ;; every optional here uses: dired-hide-subdir calls it with two.
       ;;--------------------------------------------------------------
       "Go to next subdirectory, regardless of level."
-      (interactive (list (uarg->integer 1 (current-prefix-arg)) #f #f))
-      (let* ((this-dir (dired-current-directory))
+      (interactive (list (uarg->integer 1 (current-prefix-arg))))
+      (let* ((no-error-if-not-found (and (pair? rest) (car rest)))
+             (no-skip (and (pair? rest) (pair? (cdr rest)) (cadr rest)))
+             (this-dir (dired-current-directory))
              (index (- (dired-subdir-index this-dir) arg))
              ;; the C's `(cdr (nth index dired-subdir-alist))'; "nth with
              ;; negative arg does not return nil but the first element",
@@ -1596,6 +3165,111 @@ It is run by the function `dired-initial-position'."
                 (not (dired-next-subdir 1 #t #t)))
             (point-max)
             (point))))
+
+    (define (dired-buffer-more-recently-used-p buffer1 buffer2)
+      ;; GNU Emacs's `dired-buffer-more-recently-used-p' (dired.el:4072):
+      ;; "Return t if BUFFER1 is more recently used than BUFFER2.
+      ;; Considers buffers closer to the car of `buffer-list' to be more
+      ;; recent." "This should be a builtin" - the C's own comment.
+      ;;--------------------------------------------------------------
+      (and (not (equal? buffer1 buffer2))
+           (memq buffer1 (buffer-list))
+           (not (memq buffer1 (memq buffer2 (buffer-list))))))
+
+    (define (dired--filename-with-newline-p)
+      ;; GNU Emacs's `dired--filename-with-newline-p' (dired.el:4079):
+      ;; "Check whether a file name in this Dired buffer has a newline.
+      ;; Return non-nil if at least one file name in this Dired buffer
+      ;; (including any Dired subdirectories in the buffer) contains a
+      ;; newline character (regardless of whether Dired displays the
+      ;; character as a literal newline or as \"\\n\")."
+      ;;
+      ;; The C's `dolist`/`throw` is a named let that stops at the first
+      ;; subdirectory whose listing has one.
+      ;;
+      ;; **Its answer is Emacs's list, and the callers must test it the
+      ;; Elisp way.** A directory with no newline file answers the
+      ;; *empty list*, which is true in Scheme - testing it bare made
+      ;; every Dired listing display the warning, and the appended
+      ;; `*Warnings*' text then reached a renderer edge (see the
+      ;; callers' `pair?' and DEPARTURES.md).
+      ;;--------------------------------------------------------------
+      (if (length> (dired-subdir-alist) 1)
+          (let loop ((rest (dired-subdir-alist)) (res #f))
+            (if (or res (null? rest))
+                res
+                (loop (cdr rest)
+                      (directory-files (car (car rest)) #f "\n"))))
+          (directory-files (default-directory) #f "\n")))
+
+    (define (dired--remove-b-switch)
+      ;; GNU Emacs's `dired--remove-b-switch' (dired.el:4094): "Remove
+      ;; all variants of the `b' switch from `dired-actual-switches'.
+      ;; This removes not only all occurrences of the short form `-b'
+      ;; but also the long forms `--escape' and
+      ;; `--quoting-style=escape'."
+      ;;
+      ;; The C's `(cl-pushnew s switches :test 'equal)` is the
+      ;; membership test and the cons below: the macro's generalized
+      ;; place has no counterpart here, its effect does.
+      ;;--------------------------------------------------------------
+      (let ((switches '()))
+        (for-each
+         (lambda (s)
+           (when (string-match "\\`-[^-]" s)
+             (set! s (remove #\b s)))
+           (unless (or (string=? s "-")
+                       (string-match "escape" s))
+             (unless (member s switches)
+               (set! switches (cons s switches)))))
+         (string-split (dired-actual-switches)))
+        (mapconcat identity (nreverse switches) " ")))
+
+    (define (dired--toggle-b-switch)
+      ;; GNU Emacs's `dired--toggle-b-switch' (dired.el:4109): "Add or
+      ;; remove `b' switch and redisplay Dired buffer. When the current
+      ;; Dired buffer has a file name containing a newline, add the `b'
+      ;; switch to the actual switches if it isn't already among them;
+      ;; otherwise remove the `b' switch unless it is in
+      ;; `dired-listing-switches'. Then redisplay the Dired buffer. When
+      ;; `dired-auto-toggle-b-switch' is non-nil, this function is
+      ;; called from `post-command-hook' in Dired mode buffers."
+      ;;--------------------------------------------------------------
+      (when (eq? (major-mode) 'dired-mode)
+        (if (and (pair? (dired--filename-with-newline-p))
+                 (dired-auto-toggle-b-switch))
+            (unless (dired-switches-escape-p (dired-actual-switches))
+              (set!dired-actual-switches!
+               (concat (dired-actual-switches) " -b"))
+              (dired-revert))
+            (unless (dired-switches-escape-p (*dired-listing-switches*))
+              (when (dired-switches-escape-p (dired-actual-switches))
+                (set!dired-actual-switches! (dired--remove-b-switch))
+                (dired-revert))))))
+
+    (define (dired--display-filename-with-newline-warning dir)
+      ;; GNU Emacs's `dired--display-filename-with-newline-warning'
+      ;; (dired.el:4138): "Display a warning if buffer DIR has a file
+      ;; name with a newline."
+      ;;
+      ;; **The two buttons and the `*Warnings*' tail are not carried.**
+      ;; The buttons are `buttonize'd text in Emacs's `*Warnings*'
+      ;; buffer, and `(schemacs core warnings)` is one `display-warning`
+      ;; that messages the text (its header says so: the buffer,
+      ;; `warning-suppress-types` and the rest are not ported). The
+      ;; message is the C's, with `here` standing where the first
+      ;; button's label would be; the second button's Info target is
+      ;; info.el's and is not ported either.
+      ;;--------------------------------------------------------------
+      (let ((msg "Literal newline in file name.
+This Dired buffer displays a file name containing a literal newline character.
+Executing Dired operations on files displayed this way may fail and signal an
+error.  To avoid this you can temporarily change the display for all Dired
+buffers, so that newlines in file names appear as \"\\n\", by typing `M-:' and
+entering `(setopt dired-auto-toggle-b-switch t)' in the minibuffer.  To change
+the display only for this Dired buffer click or press RETURN `here'.
+See `(emacs) Dired Enter' for other alternatives and more information."))
+        (display-warning 'dired (format-message msg))))
 
     (define (dired-goto-next-file)
       ;; GNU Emacs's `dired-goto-next-file' (dired.el:3935): advance to the
@@ -1687,6 +3361,23 @@ It is run by the function `dired-initial-position'."
               (dired-readin)
               (goto-char (point-min))
               (dired-initial-position dirname)))
+        ;; "Pop up a warning if the Dired listing displays a literal
+        ;; newline and `ls' can take the `b' switch. We do this here in
+        ;; order to get the warning not only when interactively invoking
+        ;; `dired' on a directory, but also e.g. when passing the
+        ;; directory name as a command line argument when starting Emacs
+        ;; from the shell (but inserting subdirs does not call
+        ;; `dired-internal-noselect' so we also have to run this test in
+        ;; `dired-insert-subdir')."
+        (unless (or (dired-auto-toggle-b-switch)
+                    (dired-switches-escape-p (*dired-listing-switches*))
+                    (dired-switches-escape-p (dired-actual-switches)))
+          (when (and (pair? (dired--filename-with-newline-p))
+                     ;; "Can't use `dired-use-ls-dired' because users
+                     ;; could set it to `t' even though their `ls' does
+                     ;; not support \"--dired\"."
+                     (dired--check-use-ls-dired))
+            (dired--display-filename-with-newline-warning buffer)))
         (set-buffer old-buf)
         buffer))
 
@@ -1720,7 +3411,7 @@ It is run by the function `dired-initial-position'."
             (read-file-name (string-append "Dired " str "(directory): ")
                             #f (default-directory) #f)))))
 
-    (define-command (dired dirname switches)
+    (define-command (dired dirname . switches-arg)
       "\"Edit\" directory DIRNAME--delete, rename, print, etc. some files in it.
 Optional second argument SWITCHES specifies the options to be used
 when invoking `insert-directory-program', usually `ls', which produces
@@ -1729,12 +3420,15 @@ Interactively, a prefix argument will cause the command to prompt
 for SWITCHES."
       ;; "Cannot use (interactive \"D\") because of wildcards."
       (interactive (dired-read-dir-and-switches ""))
-      (let ((buf (dired-noselect dirname switches)))
+      ;; Emacs's `&optional switches' in the rest-parameter spelling the
+      ;; tree uses: `(dired DIR)' is valid Emacs and must be valid here.
+      (let* ((switches (and (pair? switches-arg) (car switches-arg)))
+             (buf (dired-noselect dirname switches)))
         (if buf
             (pop-to-buffer-same-window buf)
             (current-buffer))))
 
-    (define-command (dired-from-menubar dirname switches)
+    (define-command (dired-from-menubar dirname . switches-arg)
       ;; GNU Emacs's `dired-from-menubar` (`dired.el:1251`): "Edit an
       ;; existing directory." "This lets clicks on the menu bar invoke
       ;; Dired even if some feature remaps the Dired command to another
@@ -1744,17 +3438,17 @@ for SWITCHES."
       ;;--------------------------------------------------------------
       "Edit an existing directory."
       (interactive (dired-read-dir-and-switches ""))
-      (dired dirname switches))
+      (dired dirname (and (pair? switches-arg) (car switches-arg))))
 
     (define (dired-remember-marks beg end)
       ;; GNU Emacs's `dired-remember-marks' (dired.el:2364): "Return alist
       ;; of files and their marks, from BEG to END."
       ;;
-      ;; Not ported: the C's unhide first - "Must unhide to make this
-      ;; work" - which is `dired-hide-details-mode''s `invisible'
-      ;; machinery. Nothing here hides a line, so there is nothing to
-      ;; unhide.
+      ;; "Must unhide to make this work": a hidden subdirectory's file
+      ;; lines cannot be read while `dired--hidden-p' is true.
       ;;--------------------------------------------------------------
+      (if (dired--find-hidden-pos (point-min) (point-max))
+          (dired--unhide (point-min) (point-max)))
       (let ((alist '()))
         (save-excursion
           (goto-char beg)
@@ -1782,6 +3476,48 @@ for SWITCHES."
                (delete-char 1)
                (insert chr))))
          alist)))
+
+    (define (dired-remember-hidden)
+      ;; GNU Emacs's `dired-remember-hidden' (dired.el:2392): "Return a
+      ;; list of names of subdirs currently hidden." The C's
+      ;; `pcase-dolist` moves point to each recorded position; the walk
+      ;; here does the same (it is called before the revert's own
+      ;; position saving in Emacs, and the C makes no effort to restore
+      ;; it).
+      ;;--------------------------------------------------------------
+      (let ((result '()))
+        (for-each
+         (lambda (pair)
+           (goto-char (cdr pair))
+           (end-of-line)
+           (if (dired--hidden-p)
+               (set! result (cons (car pair) result))))
+         (dired-subdir-alist))
+        result))
+
+    (define (dired-insert-old-subdirs old-subdir-alist)
+      ;; GNU Emacs's `dired-insert-old-subdirs' (dired.el:2402): "Try to
+      ;; insert all subdirs that were displayed before. Do so according
+      ;; to the former subdir alist OLD-SUBDIR-ALIST."
+      ;;
+      ;; A recursive buffer (`R' in the switches) already lists its
+      ;; subdirectories, so there is nothing to insert. The C's
+      ;; `condition-case` catches `error` and nothing else; the `guard`
+      ;; re-raises a quit, which Emacs's would not catch either.
+      ;; `dired-insert-subdir` is dired-aux's, through the seam.
+      ;;--------------------------------------------------------------
+      (if (string-match "R" (dired-actual-switches))
+          #f
+          (let ((insert (*dired-insert-subdir-function*)))
+            (for-each
+             (lambda (elt)
+               (let ((dir (car elt)))
+                 (guard (e ((quit-condition? e) (raise e))
+                           (else #f))
+                   (dired-uncache dir)
+                   (if insert (insert dir)))))
+             old-subdir-alist)
+            #f)))
 
     (define (dired-goto-file-1 file full-name limit)
       ;; GNU Emacs's `dired-goto-file-1' (dired.el:3988): "Advance to the
@@ -1865,16 +3601,36 @@ for SWITCHES."
       ;; is not a command: the C has no `interactive' spec, and `g' is
       ;; bound to `revert-buffer', which is what finds it here.
       ;;
-      ;; Not ported: the saved cursor and window positions, the hidden
-      ;; subdirectories, `dired-uncache', `dired-insert-old-subdirs' and
-      ;; `dired--align-all-files' - the subdirectory and widening work.
+      ;; Not ported: the saved cursor and window positions
+      ;; (`dired-save-positions'/'dired-restore-positions'),
+      ;; `hack-dir-local-variables-non-file-buffer' (dir-locals is not
+      ;; ported) and `dired--align-all-files' - each named where the C
+      ;; has it.
       ;;--------------------------------------------------------------
-      (let ((modflag (buffer-modified-p))
-            ;; marks are saved before the read, and put back after it
-            (mark-alist (dired-remember-marks (point-min) (point-max))))
+      (widen)                           ; "just in case user narrowed"
+      (let* ((modflag (buffer-modified-p))
+             ;; "only after dired-remember-hidden since this unhides":
+             ;; computing the hidden list first reads each header line
+             ;; before `dired-remember-marks' takes the property off.
+             (hidden-subdirs (dired-remember-hidden))
+             (old-subdir-alist (cdr (reverse (dired-subdir-alist))))
+             (mark-alist #f))
+        (goto-char (point-min))
+        (set! mark-alist
+              (dired-remember-marks (point-min) (point-max)))
+        ;; "treat top level dir extra (it may contain wildcards)"
+        (if (not (pair? (dired-directory)))
+            (dired-uncache (dired-directory))
+            (begin
+              (dired-uncache (car (dired-directory)))
+              (for-each (lambda (dir)
+                          (if (file-name-absolute-p dir)
+                              (dired-uncache dir)))
+                        (cdr (dired-directory)))))
         ;; "Run dired-after-readin-hook just once, below."
-        (let ((*dired-after-readin-hook* '()))
-          (dired-readin))
+        (parameterize ((*dired-after-readin-hook* '()))
+          (dired-readin)
+          (dired-insert-old-subdirs old-subdir-alist))
         ;; The C binds `inhibit-read-only' to t around its whole body, and
         ;; `dired-mark-remembered' is what needs it: it puts each mark
         ;; back by deleting and inserting in the buffer, which is
@@ -1886,7 +3642,20 @@ for SWITCHES."
         ;; "... run the hook for the whole buffer, and only after markers
         ;; have been reinserted"
         (run-hooks *dired-after-readin-hook*)
-        (unless modflag (restore-buffer-modified-p #f))))
+        ;; "hide subdirs that were hidden"
+        (save-excursion
+          (for-each (lambda (dir)
+                      (let ((goto (*dired-goto-subdir-function*))
+                            (hide (*dired-hide-subdir-function*)))
+                        (if (and goto (goto dir) hide)
+                            (hide 1))))
+                    hidden-subdirs))
+        (unless modflag (restore-buffer-modified-p #f))
+        ;; Emacs's `dired-revert' answers nil (`restore-buffer-modified-p'
+        ;; is the C's last form and `set-buffer-modified-p' answers nil);
+        ;; the unspecified value this tree's setters answer is true, and
+        ;; a command's value is what a REPL caller sees.
+        #f))
 
     ;;----------------------------------------------------------------
     ;; The mode
@@ -1919,6 +3688,48 @@ for SWITCHES."
         (bind! "d" dired-flag-file-deletion)
         (bind! "<" dired-prev-dirline)
         (bind! "g" revert-buffer)
+        ;; dired-aux's commands (`dired.el:2442'-`:2514`), bound as
+        ;; *symbols*: dired.scm cannot import dired-aux (dired-aux
+        ;; imports this library), so each is resolved through
+        ;; `%command-autoloads`, which loads the library on first use -
+        ;; what Emacs's autoload objects do.
+        (bind! "l" 'dired-do-redisplay)
+        (bind! "M" 'dired-do-chmod)
+        (bind! "G" 'dired-do-chgrp)
+        (bind! "O" 'dired-do-chown)
+        (bind! "T" 'dired-do-touch)
+        ;; The copy/rename/symlink family (`dired.el:2439'-`:2455'), bound
+        ;; as *symbols* like the attribute commands above: they live in
+        ;; dired-aux, `%command-autoloads` names the library, and
+        ;; `dispatch-action` loads it when the key first reaches it.
+        (bind! "C" 'dired-do-copy)
+        (bind! "R" 'dired-do-rename)
+        (bind! "S" 'dired-do-symlink)
+        (bind! "H" 'dired-do-hardlink)
+        (bind! "Y" 'dired-do-relsymlink)
+        (bind! "P" 'dired-do-print)
+        (bind! "Z" 'dired-do-compress)
+        (bind! "c" 'dired-do-compress-to)
+        (bind! "w" dired-copy-filename-as-kill)
+        (bind! "y" 'dired-show-file-type)
+        (bind! "+" 'dired-create-directory)
+        (bind! "." 'dired-clean-directory)
+        (bind! "E" 'dired-do-open)
+        (bind! "X" 'dired-do-shell-command)
+        (bind! "!" 'dired-do-shell-command)
+        (bind! "&" 'dired-do-async-shell-command)
+        ;; The subdirectory machinery (`dired.el:2463'-`:2541'), dired-aux's
+        ;; commands as symbols; `dired-next-subdir' is this library's own
+        ;; and is held as its value.
+        (bind! "C-M-d" 'dired-tree-down)
+        (bind! "C-M-u" 'dired-tree-up)
+        (bind! "C-M-n" dired-next-subdir)
+        (bind! "C-M-p" 'dired-prev-subdir)
+        (bind! "* s" 'dired-mark-subdir-files)
+        (bind! "i" 'dired-maybe-insert-subdir)
+        (bind! "M-G" 'dired-goto-subdir)
+        (bind! "$" 'dired-hide-subdir)
+        (bind! "M-$" 'dired-hide-all)
         ;; RET is the event `control-M' (13) and not `#\return': a
         ;; terminal sends byte 13, and Emacs's keymap has the same key,
         ;; where RET and C-m are one key.
@@ -1926,6 +3737,47 @@ for SWITCHES."
         (bind! "f" dired-find-file)
         (bind! "e" dired-find-file)
         (bind! "q" quit-window)
+        ;; dired.el:2443-2507, the commands added with the mark and
+        ;; display family. `*' and `%' are prefix keys; `define-key'
+        ;; makes the prefixes (`Fdefine_key''s `define_as_prefix').
+        (bind! "#" dired-flag-auto-save-files)
+        (bind! "~" dired-flag-backup-files)
+        (bind! "M-DEL" dired-unmark-all-files)
+        (bind! "M-{" dired-prev-marked-file)
+        (bind! "M-}" dired-next-marked-file)
+        (bind! "t" dired-toggle-marks)
+        (bind! "v" dired-view-file)
+        (bind! "C-o" dired-display-file)
+        (bind! "DEL" dired-unmark-backward)
+        (bind! "* *" dired-mark-executables)
+        (bind! "* /" dired-mark-directories)
+        (bind! "* @" dired-mark-symlinks)
+        (bind! "* %" dired-mark-files-regexp)
+        (bind! "* N" dired-number-of-marked-files)
+        (bind! "* c" dired-change-marks)
+        (bind! "* m" dired-mark)
+        (bind! "* u" dired-unmark)
+        (bind! "* ?" dired-unmark-all-files)
+        (bind! "* !" dired-unmark-all-marks)
+        (bind! "U" dired-unmark-all-marks)
+        (bind! "* DEL" dired-unmark-backward)
+        (bind! "* C-n" dired-next-marked-file)
+        (bind! "* C-p" dired-prev-marked-file)
+        (bind! "* t" dired-toggle-marks)
+        (bind! "% d" dired-flag-files-regexp)
+        (bind! "% g" dired-mark-files-containing-regexp)
+        (bind! "% m" dired-mark-files-regexp)
+        (bind! "% &" dired-flag-garbage-files)
+        ;; The regexp copy/rename/link family and the case changes
+        ;; (`dired.el:2475'-`:2485'); dired-aux's, bound as symbols.
+        (bind! "% u" 'dired-upcase)
+        (bind! "% l" 'dired-downcase)
+        (bind! "% r" 'dired-do-rename-regexp)
+        (bind! "% C" 'dired-do-copy-regexp)
+        (bind! "% H" 'dired-do-hardlink-regexp)
+        (bind! "% R" 'dired-do-rename-regexp)
+        (bind! "% S" 'dired-do-symlink-regexp)
+        (bind! "% Y" 'dired-do-relsymlink-regexp)
         map))
 
     (define dired-mode-map (make-dired-mode-map))
@@ -1945,6 +3797,13 @@ for SWITCHES."
     ;; is CVS's and is not ported.
     (*find-directory-functions* (list dired-noselect))
 
+    (put 'dired-mode 'mode-class 'special)
+    ;; ^ "Identify special modes" (`dired.el:2835`). `dired-mode` is
+    ;; hand-written below (its `&optional dirname switches` signature is
+    ;; not one `define-derived-mode` can give), so it cannot inherit the
+    ;; property from `special-mode` the way the derived modes do; this is
+    ;; the C's own line. `view-mode-enter` reads it to refuse View mode
+    ;; in a Dired buffer.
     (define (dired-mode . rest)
       ;; GNU Emacs's `dired-mode' (dired.el:2840) is a plain function, not
       ;; a `define-derived-mode': its signature is `(&optional dirname
@@ -1975,6 +3834,22 @@ for SWITCHES."
         (set!major-mode 'dired-mode)
         (set!mode-name "Dired")
         (set!buffer-read-only (current-buffer) #t)
+        ;; The C's `(add-to-invisibility-spec '(dired . t))',
+        ;; `(dired-filename-update-invisibility-spec)', and then "Ignore
+        ;; dired-hide-details-* value of invisible text property by
+        ;; default": with the spec still `t', every `invisible' property
+        ;; would hide, including the detail properties
+        ;; `dired-insert-set-properties' writes whether or not the mode
+        ;; is on. The `(dired . t)' entry is a cons here as it is in the
+        ;; C - `(cdr tem)' non-nil makes it hide with an ellipsis.
+        (add-to-invisibility-spec (cons 'dired #t))
+        (dired-filename-update-invisibility-spec)
+        (let ((spec (buffer-local-value (current-buffer)
+                                        'buffer-invisibility-spec #t)))
+          (when (eq? spec #t)
+            (set-buffer-local-value! (current-buffer)
+                                     'buffer-invisibility-spec
+                                     (list #t))))
         ;; "Dired sets `revert-buffer-function' to this function" - which
         ;; is what makes `g' and any `revert-buffer' call read the
         ;; directory again rather than the file's text.
@@ -2025,7 +3900,283 @@ for SWITCHES."
         ;; alist is built. The late turn-on in `dired-readin` is kept
         ;; for now, and can move here the next time this function is
         ;; touched.
+        ;; The C's `(when dired-auto-toggle-b-switch (add-hook
+        ;; 'post-command-hook #'dired--toggle-b-switch nil t))'
+        ;; (`dired.el:2952'): LOCAL t, so only a Dired buffer runs it.
+        (when (dired-auto-toggle-b-switch)
+          (add-hook *post-command-hook* dired--toggle-b-switch #f #t))
         (run-mode-hooks *dired-mode-hook*)))
+
+    ;; GNU Emacs's `dired-hide-details-mode' (dired.el:3412), a
+    ;; `define-minor-mode' there and here. The macro makes the variable,
+    ;; the command and the hook; the body's second half in the C adds and
+    ;; removes an entry on `wdired-mode-hook', which has no target
+    ;; because wdired is not ported - a named gap, not a stub.
+    (define-minor-mode dired-hide-details-mode
+      "Toggle visibility of detailed information in current Dired buffer.
+When this minor mode is enabled, details such as file ownership and
+permissions are hidden from view.
+
+See options: `dired-hide-details-hide-symlink-targets',
+`dired-hide-details-hide-information-lines' and
+`dired-hide-details-hide-absolute-location'."
+      (unless (derived-mode-p '(dired-mode wdired-mode))
+        (error "Not a Dired buffer"))
+      (dired-hide-details-update-invisibility-spec))
+
+    (define (dired-hide-details-update-invisibility-spec)
+      ;; GNU Emacs's `dired-hide-details-update-invisibility-spec'
+      ;; (dired.el:3433).
+      ;;--------------------------------------------------------------
+      (funcall (if (dired-hide-details-mode-variable)
+                   add-to-invisibility-spec
+                   remove-from-invisibility-spec)
+               'dired-hide-details-detail)
+      (funcall (if (and (dired-hide-details-mode-variable)
+                        (*dired-hide-details-hide-information-lines*))
+                   add-to-invisibility-spec
+                   remove-from-invisibility-spec)
+               'dired-hide-details-information)
+      (funcall (if (and (dired-hide-details-mode-variable)
+                        (*dired-hide-details-hide-absolute-location*))
+                   add-to-invisibility-spec
+                   remove-from-invisibility-spec)
+               'dired-hide-details-absolute-location)
+      (funcall (if (and (dired-hide-details-mode-variable)
+                        (*dired-hide-details-hide-symlink-targets*)
+                        (not (derived-mode-p '(wdired-mode))))
+                   add-to-invisibility-spec
+                   remove-from-invisibility-spec)
+               'dired-hide-details-link))
+
+    (define (dired-filename-update-invisibility-spec)
+      "Update `buffer-invisibility-spec' for filenames.
+Specifically, the filename invisibility spec is added in Dired
+buffers and removed in WDired buffers."
+      ;; GNU Emacs's `dired-filename-update-invisibility-spec'
+      ;; (dired.el:3458). WDired is not ported, so the removed arm is
+      ;; unreachable; the test is kept as the C's.
+      (funcall (if (derived-mode-p '(dired-mode))
+                   add-to-invisibility-spec
+                   remove-from-invisibility-spec)
+               (cons 'dired-filename-hide #t)))
+
+    (define (dired--hide start end)
+      ;; GNU Emacs's `dired--hide' (dired.el:3473).
+      ;;
+      ;; "The old code used selective-display which only works at a
+      ;; line-granularity, so it used start and end positions that where
+      ;; approximate (\"anywhere on the line is fine\")." The `invisible'
+      ;; value is the symbol `dired' - `dired--hidden-p' compares `eq' to
+      ;; it, and the hide-details values are different symbols.
+      ;;--------------------------------------------------------------
+      (save-excursion
+        (put-text-property (begin (goto-char start) (line-end-position))
+                           (begin (goto-char end) (line-end-position))
+                           'invisible 'dired)))
+
+    (define (dired--unhide start end)
+      ;; GNU Emacs's `dired--unhide' (dired.el:3482): take the
+      ;; `invisible' property back off, and put the file-line properties
+      ;; back (they went with it).
+      ;;--------------------------------------------------------------
+      (save-excursion
+        (parameterize ((*inhibit-read-only* #t))
+          (remove-list-of-text-properties
+           (begin (goto-char start) (line-end-position))
+           (begin (goto-char end) (line-end-position))
+           '(invisible))
+          (dired-insert-set-properties start end))))
+
+    ;;----------------------------------------------------------------
+    ;; The menus - `dired.el:2577-2786'
+    ;;----------------------------------------------------------------
+    ;; The C's `easy-menu-define' forms, in the file's order, less the
+    ;; items whose commands this tree does not have. Every kept item keeps
+    ;; the C's label, position, `:help' string and callback. A menu whose
+    ;; commands are *all* missing (`dired-mode-regexp-menu') is not
+    ;; defined at all: an empty drop-down is only a dead key.
+    ;;
+    ;; The bar order comes out as Emacs's does, by `define-key''s
+    ;; prepending: Operate, Mark, Regexp, Immediate, Subdir after the
+    ;; global items. Emacs's own order in a Dired buffer is File Edit
+    ;; Options Buffers Tools Operate Mark Regexp Immediate Subdir Help -
+    ;; measured with `menu-bar-keymap'. Options and Tools are the global
+    ;; menus' entries, not Dired's.
+    ;;--------------------------------------------------------------
+    (easy-menu-define dired-mode-subdir-menu dired-mode-map
+      "Subdir menu for Dired mode."
+      '("Subdir"
+        #("Insert This Subdir" dired-maybe-insert-subdir
+         :help "Insert contents of subdirectory"
+         :enable (let ((f (dired-get-filename #f #t)))
+                   (and f (file-directory-p f))))
+        #("Next Dirline" dired-next-dirline
+         :help "Move to previous directory-file line")
+        #("Prev Dirline" dired-prev-dirline
+         :help "Move to next directory-file line")
+        #("Next Subdir" dired-next-subdir
+         :help "Go to next subdirectory header line")
+        #("Prev Subdir" dired-prev-subdir
+         :help "Go to previous subdirectory header line")
+        #("Up Directory" dired-up-directory
+         :help "Edit the parent directory")
+        #("Tree Up" dired-tree-up
+         :help "Go to first subdirectory header up the tree")
+        #("Tree Down" dired-tree-down
+         :help "Go to first subdirectory header down the tree")
+        #("Hide/UnHide Subdir" dired-hide-subdir
+         :help "Hide or unhide current directory listing")
+        #("Hide All" dired-hide-all
+         :help "Hide all subdirectories, leave only header lines")))
+    ;; ^ The C's whole `dired-mode-subdir-menu' (`dired.el:2577'); the
+    ;; commands after `dired` are dired-aux's, bound as symbols. (The two
+    ;; Dirline `:help' strings are the C's own; they are swapped there.)
+
+    (easy-menu-define dired-mode-immediate-menu dired-mode-map
+      "Immediate menu for Dired mode."
+      '("Immediate"
+        #("Create Empty file..." dired-create-empty-file
+         :help "Create an empty file")
+        #("Create Directory..." dired-create-directory
+         :help "Create a directory")
+        #("Find This File" dired-find-file
+         :help "Edit file at cursor")
+        #("Find in Other Window" dired-find-file-other-window
+         :help "Edit file at cursor in other window")
+        #("Display in Other Window" dired-display-file
+         :help "Display file at cursor in other window")
+        #("View This File" dired-view-file
+         :help "Examine file at cursor in read-only mode")
+        "---"
+        #("#Marked Files" dired-number-of-marked-files
+         :help "Display the number and size of the marked files")
+        #("Refresh" revert-buffer
+         :help "Update contents of shown directories")
+        #("Hide Details" dired-hide-details-mode
+         :help "Hide details in buffer"
+         :style toggle
+         :selected (dired-hide-details-mode-variable))
+        #("Display Externally" dired-do-open
+         :help "Display file in external viewer")))
+    ;; ^ Less wdired, the diff and compare family, the
+    ;; isearch-in-filenames pair and the image-dired commands: each
+    ;; waits on a command or a feature this tree does not have
+    ;; (wdired.el, the diff packages, isearch's filename mode and
+    ;; image-dired.el). The two create commands are dired-aux.el's and
+    ;; are reached as symbols, like the Operate menu's.
+    ;;
+    ;; **`:selected` names this tree's accessor, not the variable**: the
+    ;; item's form is evaluated in the ambient module (the user's
+    ;; environment for a menu), where `dired-hide-details-mode-variable`
+    ;; is the generated buffer-local reader - a bare symbol would be an
+    ;; unbound variable there.
+
+    (easy-menu-define dired-mode-regexp-menu dired-mode-map
+      "Regexp menu for Dired mode."
+      '("Regexp"
+        #("Mark Containing..." dired-mark-files-containing-regexp
+         :help "Mark files whose contents matches regexp")
+        #("Mark..." dired-mark-files-regexp
+         :help "Mark files matching regexp for future operations")
+        #("Flag..." dired-flag-files-regexp
+         :help "Flag files matching regexp for deletion")
+        #("Copy..." dired-do-copy-regexp
+         :help "Copy marked files matching regexp")
+        #("Rename..." dired-do-rename-regexp
+         :help "Rename marked files matching regexp")
+        #("Symlink..." dired-do-symlink-regexp
+         :help "Make symbolic links for files matching regexp")
+        #("Relative Symlink..." dired-do-relsymlink-regexp
+         :help "Make relative symbolic links for files matching regexp")
+        #("Hardlink..." dired-do-hardlink-regexp
+         :help "Make hard links for files matching regexp")
+        #("Upcase" dired-upcase
+         :help "Rename marked files to upper-case name")
+        #("Downcase" dired-downcase
+         :help "Rename marked files to lower-case name")))
+    ;; ^ Less the image-dired tag search. The seven commands are
+    ;; dired-aux.el's, bound as symbols like the rest.
+
+    (easy-menu-define dired-mode-mark-menu dired-mode-map
+      "Mark menu for Dired mode."
+      '("Mark"
+        #("Toggle Marks" dired-toggle-marks
+         :help "Mark unmarked files, unmark marked ones")
+        #("Mark" dired-mark
+         :help "Mark current line's file for future operations")
+        #("Unmark" dired-unmark
+         :help "Unmark or unflag current line's file")
+        #("Flag" dired-flag-file-deletion
+         :help "Flag current line's file for deletion")
+        #("Flag Auto-save Files" dired-flag-auto-save-files
+         :help "Flag auto-save files for deletion")
+        #("Flag Backup Files" dired-flag-backup-files
+         :help "Flag all backup files for deletion")
+        #("Flag Garbage Files" dired-flag-garbage-files
+         :help "Flag unneeded files for deletion")
+        #("Mark Executables" dired-mark-executables
+         :help "Mark all executable files")
+        #("Mark Old Backups" dired-clean-directory
+         :help "Flag old numbered backups for deletion")
+        #("Mark Directories" dired-mark-directories
+         :help "Mark all directories except `.' and `..'")
+        #("Mark Symlinks" dired-mark-symlinks
+         :help "Mark all symbolic links")
+        #("Unmark All" dired-unmark-all-marks)
+        #("Change Marks..." dired-change-marks
+         :help "Replace marker with another character")
+        #("Next Marked" dired-next-marked-file
+         :help "Move to next marked file")
+        #("Previous Marked" dired-prev-marked-file
+         :help "Move to previous marked file")))
+    ;; ^ "Mark Old Backups" is `dired-clean-directory`, dired-aux's,
+    ;; bound here as a symbol. "Mark Symlinks" is `:visible (fboundp
+    ;; 'make-symbolic-link)' in the C, and `make-symbolic-link' is now
+    ;; ported, so the C's own rule shows it. The command
+    ;; `dired-mark-symlinks' was already here and `* @' is bound.
+
+    (easy-menu-define dired-mode-operate-menu dired-mode-map
+      "Operate menu for Dired mode."
+      '("Operate"
+        #("Copy to..." dired-do-copy
+         :help "Copy current file or all marked files")
+        #("Rename to..." dired-do-rename
+         :help "Rename current file or move marked files")
+        ("Delete"
+         #("Delete Flagged Files" dired-do-flagged-delete
+          :help "Delete all files flagged for deletion (D)")
+         #("Delete Marked (Not Flagged) Files" dired-do-delete
+          :help "Delete current file or all marked files (excluding flagged files)"))
+        #("Shell Command..." dired-do-shell-command
+         :help "Run a shell command on current or marked files")
+        #("Asynchronous Shell Command..." dired-do-async-shell-command
+         :help "Run a shell command asynchronously on current or marked files")
+        #("Symlink to..." dired-do-symlink
+         :help "Make symbolic links for current or marked files")
+        #("Relative Symlink to..." dired-do-relsymlink
+         :help "Make relative symbolic links for current or marked files")
+        #("Hardlink to..." dired-do-hardlink
+         :help "Make hard links for current or marked files")
+        #("Print..." dired-do-print
+         :help "Ask for print command and print marked files")
+        #("Compress" dired-do-compress
+         :help "Compress/uncompress marked files")
+        #("Change Timestamp..." dired-do-touch
+         :help "Change timestamp of marked files")
+        #("Change Mode..." dired-do-chmod
+         :help "Change mode (attributes) of marked files")
+        #("Change Group..." dired-do-chgrp
+         :help "Change the group of marked files")
+        #("Change Owner..." dired-do-chown
+         :help "Change the owner of marked files")))
+    ;; ^ Less Byte-compile and Load (dired-aux.el's remaining commands,
+    ;; not ported), the search and replace cluster, epa-dired and the
+    ;; image-dired commands. Emacs's `:visible` on the
+    ;; group/owner items is
+    ;; `(not (memq system-type '(ms-dos windows-nt)))`; there is no
+    ;; system-type here and this tree runs on GNU/Linux, so both are
+    ;; always shown, which is Emacs's answer on the same machine.
 
     ;;----------------------------------------------------------------
     (define dired-ls-sorting-switches "SXU")
@@ -2646,7 +4797,11 @@ Any other value means to ask for each directory."
       ;; GNU Emacs's `dired-log-summary' (dired.el:5088): "State a summary
       ;; of a command's failures, in echo area and log buffer."
       ;;--------------------------------------------------------------
-      (if (= 1 (length failures))
+      ;; The C's callers pass nil for "no list of failures"
+      ;; (`dired-do-chxxx` does); Elisp's `(length nil)` is 0, Scheme's
+      ;; `(length #f)` is an error, so the empty list is spelled out.
+      (let ((failures (if failures failures '())))
+        (if (= 1 (length failures))
           (message "%s"
                    (with-current-buffer *dired-log-buffer*
                      (goto-char (point-max))
@@ -2659,7 +4814,7 @@ Any other value means to ask for each directory."
                    string failures))
       ;; "Log a summary describing a bunch of errors."
       (dired-log (string-append "\n" string "\n"))
-      (dired-log #t))
+      (dired-log #t)))
     (define-command (dired-why)
       ;; GNU Emacs's `dired-why' (dired.el:5045): "Pop up a buffer with
       ;; error log output from Dired."
@@ -2871,13 +5026,60 @@ Any other value means to ask for each directory."
                     #f))))))
 
 
+    (define (dired-uncache dir)
+      "Remove directory DIR from any directory cache."
+      ;; GNU Emacs's `dired-uncache` (`dired.el:2415`): only the
+      ;; file-name-handler arm; with no handler registered it does
+      ;; nothing. There is no directory cache in this tree to drop.
+      ;;--------------------------------------------------------------
+      #f)
+
+    (define (dired-post-do-command)
+      "Disable `dired-click-to-select-mode' if enabled..
+This is called after Dired finishes an operation on marked files, and it
+disables `dired-click-to-select-mode' that is automatically enabled
+by the \"hold\" touch-screen gestures."
+      ;; GNU Emacs's `dired-post-do-command' (dired.el:4273).
+      ;; `dired-click-to-select-mode' is not ported (it is a touch-screen
+      ;; feature), so there is nothing for the C's `when' to disable.
+      #f)
+
+    (define-command (dired-do-delete . rest)
+      "Delete all marked (or next ARG) files.
+`dired-recursive-deletes' controls whether deletion of
+non-empty directories is allowed.
+
+When called from Lisp, if ARG is the symbol `marked', delete
+only the marked files, or none if no files are marked."
+      (interactive (list (current-prefix-arg)))
+      ;; GNU Emacs's `dired-do-delete' (dired.el:4281).
+      ;;--------------------------------------------------------------
+      (let ((arg (and (pair? rest) (car rest)))
+            (markers '()))
+        (dired-internal-do-deletions
+         (reverse
+          ;; "this may move point if ARG is an integer"
+          (dired-map-over-marks
+           (cons (dired-get-filename)
+                 (let ((m (point-marker)))
+                   (set! markers (cons m markers))
+                   m))
+           arg))
+         arg #t)
+        (for-each (lambda (m) (set-marker m #f)) markers))
+      (dired-post-do-command))
+
     ;; `x' is `dired-do-flagged-delete', at `(kbd "x")' in dired.el's own
-    ;; map (dired.el:2481). It is bound here rather than in
+    ;; map (dired.el:2481), and `(' is `dired-hide-details-mode'
+    ;; (dired.el:2519). They are bound here rather than in
     ;; `make-dired-mode-map' for the reason the C-x d binding above is at
     ;; the end of the file: `define-key' holds the command's value, and
-    ;; the command is defined further down. Without it `x' was undefined
+    ;; the commands are defined further down. Without it `x' was undefined
     ;; and self-inserted into the read-only listing, which is what the
-    ;; "Buffer is read-only" report was.
+    ;; "Buffer is read-only" report was; the hide-details mode is defined
+    ;; after the map for its place in Emacs's file order, so its binding
+    ;; had to move here for the same reason.
     (define-key dired-mode-map (kbd "x") dired-do-flagged-delete)
+    (define-key dired-mode-map (kbd "(") dired-hide-details-mode)
 
     ))

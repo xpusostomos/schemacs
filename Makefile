@@ -123,6 +123,20 @@ build/schemacs/progmodes/cc-cmds.go: schemacs/progmodes/cc-cmds.scm
 	@mkdir -p $(dir $@)
 	$(GUILE) $(LOADPATH_FLAGS) -c '(compile-file "schemacs/progmodes/cc-cmds.scm" #:output-file "$@" #:optimization-level 1)'
 
+# **process.scm is compiled at -O1 for the same reason.**  Compiled at the
+# default level, `(accept-process-output #f 0.05)' - the WAIT-PROCESS = nil
+# form of the C, "wait for output from any process" - segfaults, while the
+# interpreted and -O1 forms answer normally.  Measured on 3.0.11 with a
+# probe that starts `/bin/sh -c "sleep 0.1; echo done"' and calls
+# `accept-process-output' with nil: -O2 segfaults (status 139), -O1
+# answers; the same probe with an explicit process is fine at every level,
+# which is why the process-tests never saw it.  The editor's own callers
+# pass a process, but the primitive's nil form is Emacs's and is used by
+# `shell-command`'s asynchronous arm once it waits for output.
+build/schemacs/process.go: schemacs/process.scm
+	@mkdir -p $(dir $@)
+	$(GUILE) $(LOADPATH_FLAGS) -c '(compile-file "schemacs/process.scm" #:output-file "$@" #:optimization-level 1)'
+
 # The per-file prerequisites come from Guile's own dependency tool.  They are
 # conservative -- a .go is rebuilt when any module it uses changes, not only
 # when a macro did -- which is the safe direction to be wrong in.  The prelude

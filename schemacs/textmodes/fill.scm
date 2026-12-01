@@ -67,7 +67,7 @@
           ;; `auto-fill-mode`'s buffer slot (`buffer.c:5425`) and the
           ;; function `internal-self-insert` calls
           buffer-auto-fill-function set!buffer-auto-fill-function
-          mark-active transient-mark-mode
+          mark-active transient-mark-mode-value
           fetch-char set-point buffer-beg buffer-z buffer-pt)
     (only (schemacs editfns)
           bobp bolp eobp eolp point point-marker point-min point-max goto-char
@@ -1249,7 +1249,7 @@ If `fill-paragraph-function' is nil, return the `fill-prefix' used for filling."
          (or
           ;; "1. Fill the region if it is active when called
           ;; interactively."
-          (and region (transient-mark-mode) (mark-active)
+          (and region (transient-mark-mode-value) (mark-active)
                (not (eq? (region-beginning) (region-end)))
                (or (fill-region (region-beginning) (region-end) justify) #t))
           ;; "2. Try fill-paragraph-function."

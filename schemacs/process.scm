@@ -99,7 +99,8 @@
     (only (schemacs subr) error-message-string split-string)
     ;; `callproc.c`'s two variables, which `start-process-shell-command`
     ;; needs; the tree has them in the synchronous library.
-    (only (schemacs callproc) shell-file-name shell-command-switch)
+    (only (schemacs callproc) shell-file-name shell-command-switch
+          call-process)
     (only (schemacs fns) concat)
     (only (schemacs core timer) timer-next-delay run-at-time cancel-timer)
     ;; `timer_check' is `keyboard.c''s, and the tree put it where the C
@@ -109,7 +110,7 @@
 
   (export
    make-process start-process start-process-shell-command start-file-process
-   start-file-process-shell-command
+   start-file-process-shell-command process-file
    process-query-on-exit-flag set-process-query-on-exit-flag
    num-processors
    interrupt-process kill-process quit-process stop-process continue-process
@@ -831,6 +832,21 @@
       ;; the call below.
       ;;--------------------------------------------------------------
       (apply start-process name buffer program program-args))
+
+    (define (process-file program . rest)
+      ;; GNU Emacs's `process-file` (`simple.el:5235` in Emacs 32):
+      ;; "Similar to `call-process', but may invoke a file name handler
+      ;; based on `default-directory'."
+      ;;
+      ;; **A placement departure**, as for `start-file-process` below:
+      ;; Emacs 32 has it in `simple.el`, which is above this library
+      ;; here. The handler arm is not carried and has nothing to find -
+      ;; no file-name handler is registered in this tree - and its
+      ;; `file-local-copy` of INFILE therefore never applies; the
+      ;; `(BUFFER STDERR-FILE)` pair's temporary file is managed by
+      ;; `call-process` itself, which already takes that form.
+      ;;--------------------------------------------------------------
+      (apply call-process program rest))
 
     (define (start-file-process-shell-command name buffer command)
       ;; GNU Emacs's `start-file-process-shell-command' (`subr.el:5063'):

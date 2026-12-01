@@ -16,7 +16,7 @@
 ;;-------------------------------------------------------------
 (import
  (scheme base)
- (only (guile) getenv mkdir sort)
+ (only (guile) getenv mkdir sort symlink delete-file string-rindex)
  (only (srfi 64) test-assert test-equal test-begin test-end)
  
  (only (schemacs buffer) buffer-local-value default-directory current-buffer allocate-buffer
@@ -28,7 +28,8 @@
  (only (schemacs frame) *current-frame* new-frame)
  (only (schemacs fileio)
        directory-file-name file-directory-p file-name-case-insensitive-p
-       file-name-directory-part file-name-nondirectory-part)
+       file-name-directory-part file-name-nondirectory-part expand-file-name
+       file-exists-p set-file-times)
  (only (schemacs search) regexp-quote)
  (only (schemacs files)
        *abbreviated-home-dir* *directory-abbrev-alist*
@@ -41,7 +42,15 @@
        hack-local-variables file-local-variables-alist
        set!file-local-variables-alist
        *before-hack-local-variables-hook* *enable-local-variables*
-       *safe-local-variable-values*))
+       *safe-local-variable-values*
+       ;; the backup machinery, symbolic modes and directory copying
+       make-temp-file make-backup-file-name find-backup-file-name
+       version-control kept-old-versions kept-new-versions
+       file-newest-backup file-backup-file-names
+       file-modes-symbolic-to-number file-modes-char-to-who
+       file-modes-rights-to-number default-file-modes
+       file-in-directory-p file-equal-p copy-directory delete-directory)
+ (only (schemacs diredc) file-name-all-completions file-attributes))
 
 (setvbuf (current-output-port) 'none)
 
@@ -439,4 +448,95 @@
             (list "/tmp/x.txt" "x.txt")
             (list (file-local-name "/tmp/x.txt") (file-local-name "x.txt")))
 
+(test-begin "schemacs_editor_files_aux")
+
+;; dired-aux's `files.el' dependencies, every expectation measured on
+;; Emacs 31.1 first. The fixture is a fresh directory under /tmp.
+
+(define aux-root (make-temp-file "schemacs-files-aux" 'dir))
+(define (aux-path name) (expand-file-name name aux-root))
+(define (file-name-nondirectory-prefix name)
+  (let ((slash (string-rindex name #\/)))
+    (if slash (substring name (+ 1 slash) (string-length name)) name)))
+
+(define (aux-file name text)
+  (let ((path (aux-path name)))
+    (call-with-output-file path (lambda (out) (display text out)))
+    path))
+
+(aux-file "foo" "a")
+(aux-file "foo.~1~" "b")
+(aux-file "foo.~2~" "c")
+
+(test-equal "symbolic file modes are the C's arithmetic"
+  '(64 434 0 488)
+  (list (file-modes-symbolic-to-number "u+x" 0)
+        (file-modes-symbolic-to-number "g+w,o-r" #o666)
+        (file-modes-symbolic-to-number "a-rwx" #o777)
+        (file-modes-symbolic-to-number "u=rwx,g=rx,o=" 0)))
+
+(test-assert "default-file-modes is a 0777 mask"
+  (let ((m (default-file-modes)))
+    (and (integer? m) (<= 0 m) (<= m #o777)
+         (= m (logand m #o777)))))
+
+(test-equal "file-in-directory-p answers the C's three cases"
+  (list #t #t #f)
+  (list (file-in-directory-p (aux-path "missing/x") aux-root)
+        (file-in-directory-p aux-root aux-root)
+        (file-in-directory-p "/etc/hostname" aux-root)))
+
+(test-equal "file-equal-p compares the files themselves"
+  (list #t #f)
+  (list (file-equal-p (aux-path "foo") (aux-path "foo"))
+        (file-equal-p (aux-path "foo") (aux-path "foo.~1~"))))
+
+;; The times are set explicitly: two backups made in the same second
+;; have equal mtimes, and then the answer's order is the directory's,
+;; not the sort's.
+(set-file-times (aux-path "foo.~1~") 2000000)
+(set-file-times (aux-path "foo.~2~") 1000000)
+(test-equal "the newest backup is the highest-numbered one first found"
+  (list (aux-path "foo.~1~")
+        (list (aux-path "foo.~1~") (aux-path "foo.~2~")))
+  (list (file-newest-backup (aux-path "foo"))
+        (file-backup-file-names (aux-path "foo"))))
+
+(test-equal "find-backup-file-name asks for the next version"
+  (list (aux-path "foo.~3~"))
+  (find-backup-file-name (aux-path "foo")))
+
+(test-equal "version-control never means the plain `~' name"
+  (list (aux-path "foo~"))
+  (parameterize ((version-control 'never))
+    (find-backup-file-name (aux-path "foo"))))
+
+(test-equal "file-name-all-completions includes every prefix match"
+  '("foo" "foo.~1~" "foo.~2~")
+  (sort (file-name-all-completions "foo" aux-root) string<?))
+
+;; `copy-directory` on a tree with a subdirectory and a symlink - the
+;; answer Emacs 31.1 gives for the same source.
+(let* ((copied (make-temp-file "schemacs-copy-dest" 'dir))
+       (copy (lambda ()
+               (aux-file "sub-b" "ho")
+               (mkdir (aux-path "sub"))
+               (call-with-output-file (aux-path "sub/b.txt")
+                 (lambda (out) (display "ho" out)))
+               (symlink "foo" (aux-path "link"))
+               (copy-directory aux-root (string-append copied "/copy/") #f #t)
+               (let ((base (string-append
+                            copied "/copy/"
+                            (file-name-nondirectory-prefix aux-root))))
+                 (list (file-exists-p (string-append base "/sub/b.txt"))
+                       (car (file-attributes
+                             (string-append base "/link"))))))))
+  (test-equal "copy-directory copies the tree, symlinks included"
+    (list #t "foo")
+    (copy))
+  (delete-directory copied #t))
+
+(delete-directory aux-root #t)
+
+(test-end "schemacs_editor_files_aux")
 (test-end "schemacs_editor_files_wildcards")

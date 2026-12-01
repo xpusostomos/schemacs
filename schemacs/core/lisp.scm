@@ -33,7 +33,7 @@
           define-command current-prefix-arg uarg->integer *last-command-event*
           command-record-named command-api)
     (only (schemacs subr) kbd user-error)
-    (only (schemacs buffer) transient-mark-mode mark-active
+    (only (schemacs buffer) transient-mark-mode-value mark-active
           current-buffer local-variable-p buffer-local-value
           call-with-buffer-local)
     (only (schemacs editfns)
@@ -184,7 +184,7 @@ set ARG sexps from point."
         (cond
          ((and allow-extend
                (or (and (eq? (*last-command*) (*this-command*)) (mark #t))
-                   (and (transient-mark-mode) (mark-active))))
+                   (and (transient-mark-mode-value) (mark-active))))
           (set! arg (if arg (uarg->integer 1 arg)
                         (if (< (mark #t) (point)) -1 1)))
           (set-mark
@@ -483,7 +483,7 @@ to the ARGth following beginning of defun."
       (let ((arg (if (pair? rest) (car rest) #f)))
         (or (not (eq? (*this-command*) beginning-of-defun))
             (eq? (*last-command*) beginning-of-defun)
-            (and (transient-mark-mode) (mark-active))
+            (and (transient-mark-mode-value) (mark-active))
             (push-mark))
         (and (beginning-of-defun-raw arg)
              (begin (beginning-of-line) #t))))
@@ -645,7 +645,7 @@ Negative argument -N means move back to Nth preceding end of defun."
             (begin
               (or (not (eq? (*this-command*) end-of-defun))
                   (eq? (*last-command*) end-of-defun)
-                  (and (transient-mark-mode) (mark-active))
+                  (and (transient-mark-mode-value) (mark-active))
                   (push-mark))
               (if (or (not arg) (= arg 0)) (set! arg 1))
               (let ((pos (point))
@@ -782,7 +782,7 @@ Leave point after the first character."
                       (begin (set! open (list-ref pair 0))
                              (set! close (list-ref pair 1)))))))
         (if (and open close)
-            (if (and (transient-mark-mode) (mark-active))
+            (if (and (transient-mark-mode-value) (mark-active))
                 (begin
                   (save-excursion
                     (goto-char (region-end))

@@ -12,6 +12,10 @@
  (only (schemacs subr)
        *after-change-major-mode-hook* run-hooks)
  (only (schemacs intervals) get)
+ ;; `customize-set-variable` is the caller that must reach a global
+ ;; mode's command through the `:set` property the macro files.
+ (only (schemacs cus-edit) customize-set-variable)
+ (only (schemacs custom) custom-set-minor-mode)
  (only (schemacs core easy-mmode)
        define-minor-mode define-globalized-minor-mode
        easy-mmode-pretty-mode-name)
@@ -293,3 +297,54 @@
                (not (mode-line-window-selected-p))))
 
 (test-end "schemacs_editor_easy_mmode_mode_line")
+
+;;----------------------------------------------------------------
+;; A global mode's `defcustom` `:set` - `easy-mmode.el:305`
+;;----------------------------------------------------------------
+;;
+;; Emacs's macro generates `(defcustom MODE ... :set
+;; #'custom-set-minor-mode)`, so `customize-set-variable` on a mode's
+;; variable *runs the mode* instead of only changing a value. This tree's
+;; symbol is not callable, so the macro files the command under
+;; `custom-set-minor-mode-command` and `custom-set-minor-mode` calls
+;; that. A buffer-local mode gets no `defcustom` in Emacs, and none here.
+
+(test-begin "schemacs_editor_easy_mmode_custom_set")
+
+(define custom-set-effects '())
+
+(define-minor-mode easy-mmode-custom-set-global
+  "A global mode whose body records the value it was given."
+  :global #t
+  (set! custom-set-effects
+        (cons (easy-mmode-custom-set-global-variable) custom-set-effects)))
+
+(define-minor-mode easy-mmode-custom-set-local
+  "A buffer-local mode, which Emacs does not make a defcustom of."
+  (set! custom-set-effects (cons 'local custom-set-effects)))
+
+(test-assert "a global mode's variable carries custom-set-minor-mode"
+             (eq? (get 'easy-mmode-custom-set-global 'custom-set)
+                  custom-set-minor-mode))
+
+(test-assert "a buffer-local mode's does not"
+             (not (get 'easy-mmode-custom-set-local 'custom-set)))
+
+(test-equal "customize-set-variable runs the mode, enabled then disabled"
+            '(#t #f)
+            (begin
+              (customize-set-variable 'easy-mmode-custom-set-global #t)
+              (let ((on (car custom-set-effects)))
+                (customize-set-variable 'easy-mmode-custom-set-global #f)
+                (list on (car custom-set-effects)))))
+
+;; "Normally, this sets the default value of VARIABLE to nil if VALUE is
+;; nil and to t otherwise" - and a variable with no registration falls
+;; back to `custom-set-default`, as an unloaded autoloaded mode does.
+(test-equal "an unregistered variable falls back to the default value"
+            5
+            (begin
+              (custom-set-minor-mode 'easy-mmode-custom-set-unregistered 5)
+              (default-value 'easy-mmode-custom-set-unregistered)))
+
+(test-end "schemacs_editor_easy_mmode_custom_set")

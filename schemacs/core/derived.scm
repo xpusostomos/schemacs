@@ -119,6 +119,19 @@
       (put mode 'derived-mode-parent parent)
       (derived-mode--flush mode))
 
+    (define (derived-mode-copy-mode-class child parent)
+      ;; `define-derived-mode`'s "Identify special modes" step
+      ;; (`derived.el:263`): a child inherits its parent's `mode-class'
+      ;; property, which is how `special-mode` marks dired, Help, the
+      ;; completion list and `*Backtrace*'. It runs where Emacs's
+      ;; expansion runs it - inside the mode function, after the parent
+      ;; has run - because a parent's property can be set after the
+      ;; child's definition.
+      ;;--------------------------------------------------------------
+      (when (and parent (symbol? parent))
+        (let ((class (get parent 'mode-class)))
+          (when class (put child 'mode-class class)))))
+
     (define (derived-mode-add-parents mode extra-parents)
       ;; GNU Emacs's `derived-mode-add-parents' (`subr.el:3141'): "Add
       ;; EXTRA-PARENTS to the parents of MODE. Declares the parents of
@@ -325,8 +338,11 @@
       ;; is where every real use has it (all seven cc modes). Emacs's
       ;; macro walks any leading keyword list; a `syntax-rules` pattern
       ;; cannot, so the other keywords remain unported: the abbrev table
-      ;; argument (`:abbrev-table'), `:group', `:interactive', the
-      ;; `mode-class' property and `derived-mode-make-docstring'.
+      ;; argument (`:abbrev-table'), `:group', `:interactive' and
+      ;; `derived-mode-make-docstring'. The `mode-class' property *is*
+      ;; carried - not as a keyword, but as Emacs's own "Identify
+      ;; special modes" step in the expansion (see
+      ;; `derived-mode-copy-mode-class' below).
       ;;
       ;; The hook is pushed onto `delayed-after-hook-functions` *after*
       ;; the `delay-mode-hooks` body and before `run-mode-hooks`, which
@@ -357,6 +373,7 @@
                     (kill-all-local-variables))
                 (set!major-mode 'child)
                 (set!mode-name name)
+                (derived-mode-copy-mode-class 'child 'parent)
                 (when (and parent (not (keymap-parent map)))
                   (set-keymap-parent map (current-local-map)))
                 (use-local-map map)
@@ -377,6 +394,7 @@
                     (kill-all-local-variables))
                 (set!major-mode 'child)
                 (set!mode-name name)
+                (derived-mode-copy-mode-class 'child 'parent)
                 (when (and parent (not (keymap-parent map)))
                   (set-keymap-parent map (current-local-map)))
                 (use-local-map map)
@@ -398,6 +416,7 @@
                     (kill-all-local-variables))
                 (set!major-mode 'child)
                 (set!mode-name name)
+                (derived-mode-copy-mode-class 'child 'parent)
                 (when (and parent (not (keymap-parent map)))
                   (set-keymap-parent map (current-local-map)))
                 (use-local-map map)
@@ -417,6 +436,7 @@
                     (kill-all-local-variables))
                 (set!major-mode 'child)
                 (set!mode-name name)
+                (derived-mode-copy-mode-class 'child 'parent)
                 (when (and parent (not (keymap-parent map)))
                   (set-keymap-parent map (current-local-map)))
                 (use-local-map map)
@@ -437,6 +457,7 @@
                     (kill-all-local-variables))
                 (set!major-mode 'child)
                 (set!mode-name name)
+                (derived-mode-copy-mode-class 'child 'parent)
                 (when (and parent (not (keymap-parent map)))
                   (set-keymap-parent map (current-local-map)))
                 (use-local-map map)
@@ -454,6 +475,7 @@
                     (kill-all-local-variables))
                 (set!major-mode 'child)
                 (set!mode-name name)
+                (derived-mode-copy-mode-class 'child 'parent)
                 (when (and parent (not (keymap-parent map)))
                   (set-keymap-parent map (current-local-map)))
                 (use-local-map map)
@@ -472,6 +494,7 @@
                     (kill-all-local-variables))
                 (set!major-mode 'child)
                 (set!mode-name name)
+                (derived-mode-copy-mode-class 'child 'parent)
                 (when (and parent (not (keymap-parent map)))
                   (set-keymap-parent map (current-local-map)))
                 (use-local-map map)
@@ -490,6 +513,7 @@
                     (kill-all-local-variables))
                 (set!major-mode 'child)
                 (set!mode-name name)
+                (derived-mode-copy-mode-class 'child 'parent)
                 (when (and parent (not (keymap-parent map)))
                   (set-keymap-parent map (current-local-map)))
                 (use-local-map map)

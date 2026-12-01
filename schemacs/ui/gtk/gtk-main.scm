@@ -50,6 +50,9 @@
     ;; Help mode installs `*help-mode-function*`, which is what puts
     ;; `*Help*` in `help-mode`; `C-h b` is bound by `help.scm`.
     (only (schemacs help-mode))
+    ;; `debug.el` is preloaded in Emacs and sets `debugger` to `debug` as
+    ;; it loads (`loadup.el:569`); loading this library is that line.
+    (only (schemacs core debug))
     ;; `describe-function`/`-variable`, whose commands `C-h f`/`-v` are
     ;; bound by that library, and the seam `describe-key` calls.
     (only (schemacs help-fns))

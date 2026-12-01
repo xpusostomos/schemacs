@@ -20,8 +20,8 @@
  (only (schemacs buffer) allocate-buffer with-current-buffer current-buffer
        set-point buffer-z text-editor-undo-list)
  (only (schemacs editfns)
-       buffer-substring-no-properties delete-region insert point point-max point-min
-)
+       buffer-substring-no-properties delete-region goto-char insert point
+       point-max point-min)
  
  (only (schemacs simple) primitive-undo)
  (only (srfi 64) test-assert test-equal test-begin test-end)
@@ -247,6 +247,29 @@
           (to (make-marker)))
       (with-current-buffer ed (set-marker to from))
       (marker-position to))))
+
+;; **Moving a marker to another buffer takes it off the old buffer's
+;; chain.** `set_marker_internal` opens with `unchain_marker`; without
+;; it the marker keeps its place in the buffer it left, and that
+;; buffer's edits move it. Measured on Emacs: (2 t) - the marker stays
+;; at 2 in B while "ZZ" goes into A. The version without the unchain
+;; answered (4 t) and, in the editor, a window's point marker moved to
+;; `*Warnings*` was pushed past that buffer's end by an insert into
+;; `*scratch*`, killing the redisplay.
+(test-equal '(2 #t "ZZabcdef")
+  (let ((a (allocate-buffer))
+        (b (allocate-buffer)))
+    (with-current-buffer a (insert "abcdef"))
+    (with-current-buffer b (insert "xy"))
+    (let ((m (build-marker a 4)))
+      (set-marker m 2 b)
+      (with-current-buffer a
+        (goto-char 1)
+        (insert "ZZ"))
+      (list (marker-position m)
+            (eq? (marker-buffer m) b)
+            (with-current-buffer a (buffer-substring-no-properties
+                                    (point-min) (point-max)))))))
 
 ;; Pointing a marker nowhere takes it out of the buffer's chain, and its
 ;; last position is still answerable.

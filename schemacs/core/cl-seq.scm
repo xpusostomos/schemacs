@@ -5,7 +5,10 @@
   ;; `c-filter-ops' (`cc-langs.el:214') and the `c--*' helpers in
   ;; `cc-defs.el' (`c--set-difference', `c--intersection',
   ;; `c--delete-duplicates'): `cl-set-difference', `cl-intersection',
-  ;; `cl-delete-duplicates' and the `cl-member' they are built on.
+  ;; `cl-delete-duplicates' and the `cl-member' they are built on; and
+  ;; the three `dired-aux.el' searches its compression rules with,
+  ;; `cl-find', `cl-find-if' and the `cl-position' `cl-find' is
+  ;; defined over.
   ;;
   ;; **Which of these Emacs actually calls.** `cc-defs.el''s macros
   ;; test `(fboundp 'set-difference)'; measured on Emacs 31.1 with
@@ -48,9 +51,13 @@
   ;; Scheme quoted list need not be mutable, and no caller in the tree
   ;; observes the mutation.
 
-  (import (scheme base))
+  (import (scheme base)
+          ;; `length' and `elt' are `fns.c`'s, and `cl--position`'s
+          ;; non-list arm reads a sequence through them.
+          (only (schemacs fns) elt %length nthcdr))
 
-  (export cl-member cl-set-difference cl-intersection cl-delete-duplicates)
+  (export cl-member cl-set-difference cl-intersection cl-delete-duplicates
+          cl-position cl-find cl-find-if)
 
   (begin
 
@@ -234,5 +241,71 @@
         (cond ((null? rest) #f)
               ((%cl-check-test keys item (car rest)) #t)
               (else (loop (cdr rest))))))
+
+    (define (%cl-position keys item seq start end from-end)
+      ;; `cl--position' (`cl-seq.el'): "Find the first occurrence of
+      ;; ITEM in SEQ." The C reads the `cl-*' keyword variables the
+      ;; caller's `cl--parsing-keywords' bound; here the parsed keys
+      ;; travel as the first argument, as `%cl-delete-duplicates-
+      ;; present?' above takes them.
+      ;;
+      ;; The list arm stops at the *last* match under `:from-end' - the
+      ;; C's loop condition `(or (null res) from-end)' - which is why
+      ;; `res' is overwritten rather than returned on sight.
+      ;;--------------------------------------------------------------
+      (if (pair? seq)
+          (let loop ((p (nthcdr start seq)) (i start) (res #f))
+            (if (and (pair? p)
+                     (or (not end) (< i end))
+                     (or (not res) from-end))
+                (loop (cdr p) (+ i 1)
+                      (if (%cl-check-test keys item (car p)) i res))
+                res))
+          (begin
+            (unless end (set! end (%length seq)))
+            (if from-end
+                (let loop ((e (- end 1)))
+                  (cond ((< e start) #f)
+                        ((%cl-check-test keys item (elt seq e)) e)
+                        (else (loop (- e 1)))))
+                (let loop ((s start))
+                  (cond ((>= s end) #f)
+                        ((%cl-check-test keys item (elt seq s)) s)
+                        (else (loop (+ s 1)))))))))
+
+    (define (cl-position item seq . cl-keys)
+      ;; GNU Emacs's `cl-position' (`cl-seq.el'): "Find the first
+      ;; occurrence of ITEM in SEQ. Return the index of the matching
+      ;; item, or nil if not found."
+      ;;--------------------------------------------------------------
+      (let ((keys (%cl-parse-keywords
+                   cl-keys
+                   '(:test :test-not :key :if :if-not :start :end :from-end))))
+        (%cl-position keys item seq
+                      (or (cl-sequence-keys-start keys) 0)
+                      (cl-sequence-keys-end keys)
+                      (cl-sequence-keys-from-end keys))))
+
+    (define (cl-find item seq . cl-keys)
+      ;; GNU Emacs's `cl-find' (`cl-seq.el:520'): "Find the first
+      ;; occurrence of ITEM in SEQ. Return the matching ITEM, or nil if
+      ;; not found."
+      ;;
+      ;; The answer is the element at the index `cl-position' found;
+      ;; index 0 is a real index, so the `and' is Scheme's #f test, as
+      ;; in the C's own `(and pos (elt seq pos))'.
+      ;;--------------------------------------------------------------
+      (let ((pos (apply cl-position item seq cl-keys)))
+        (and pos (elt seq pos))))
+
+    (define (cl-find-if pred list . cl-keys)
+      ;; GNU Emacs's `cl-find-if' (`cl-seq.el:530'): "Find the first
+      ;; item satisfying PREDICATE in SEQ."
+      ;;
+      ;; Emacs passes `#'funcall' as the test, which calls PREDICATE
+      ;; with the element; a Scheme procedure is applicable, so the
+      ;; equivalent test is this lambda (`eval.scm''s funcall rule).
+      ;;--------------------------------------------------------------
+      (apply cl-find pred list ':test (lambda (f x) (f x)) cl-keys))
 
     ))

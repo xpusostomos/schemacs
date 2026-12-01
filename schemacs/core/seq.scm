@@ -19,7 +19,7 @@
           (only (guile) sort))
 
   (export seq-filter seq-remove seq-find seq-some seq-contains-p seq-union
-          seq-uniq seq-difference
+          seq-uniq seq-difference seq-reduce seq-every-p
           seq-sort seq-sort-by seq-position seq-keep seq-subseq seq-take
           seq-drop seq-group-by seq-do-indexed seq-copy seq-length)
 
@@ -65,6 +65,31 @@
         (cond ((null? rest) #f)
               ((pred (car rest)) => (lambda (value) value))
               (else (loop (cdr rest))))))
+
+    (define (seq-reduce function sequence initial-value)
+      ;; GNU Emacs's `seq-reduce` (seq.el): "Reduce the function FUNCTION
+      ;; across SEQUENCE. Return the result of calling FUNCTION with
+      ;; INITIAL-VALUE and the first element of SEQUENCE, then calling
+      ;; FUNCTION with that result and the second element of SEQUENCE,
+      ;; then with that result and the third element of SEQUENCE, etc.
+      ;; If SEQUENCE is empty, return INITIAL-VALUE."
+      ;;--------------------------------------------------------------
+      (let loop ((rest sequence) (acc initial-value))
+        (if (null? rest)
+            acc
+            (loop (cdr rest) (function acc (car rest))))))
+
+    (define (seq-every-p pred sequence)
+      ;; GNU Emacs's `seq-every-p` (seq.el): "Return non-nil if (funcall
+      ;; PRED elt) is non-nil for all ELT in SEQUENCE." The C throws out
+      ;; of its walk on the first failure; the named loop is the same
+      ;; answer. It answers `#t` for "all", so a caller that reads the
+      ;; answer as Elisp nil-vs-t gets Emacs's shape.
+      ;;--------------------------------------------------------------
+      (let loop ((rest sequence))
+        (cond ((null? rest) #t)
+              ((pred (car rest)) (loop (cdr rest)))
+              (else #f))))
 
     ;;--------------------------------------------------------------
     ;; The rest of what the tab line asks for. Emacs's are

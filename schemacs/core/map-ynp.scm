@@ -185,7 +185,7 @@
                      (substitute-command-keys
                       (format "%s(\\`y', \\`n', \\`!', \\`.', \\`q', %sor \\`%s') "
                               prompt user-keys (help-key)))))
-                (read-from-minibuffer full-prompt #f remap
+                (read-from-minibuffer full-prompt #f remap #f
                                       (or y-or-n-p-history-variable #t) #f)
                 ;; "Show the answer to the question."
                 (message "%s%s" full-prompt (key-description chars))
@@ -391,7 +391,7 @@ variable."
                 (string-downcase
                  (if short
                      (string (read-char-from-minibuffer prompt))
-                     (read-from-minibuffer prompt #f #f #f #f))))
+                     (read-from-minibuffer prompt #f #f #f #f #f))))
           (if (assoc answer answers-without-help)
               answer
               (begin

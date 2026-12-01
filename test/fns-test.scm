@@ -21,6 +21,7 @@
  (only (schemacs textprop) get-text-property put-text-property)
  (only (schemacs simple) count-lines)
  (only (ice-9 exceptions) exception-message)
+ (only (schemacs subr) error-message-string string-prefix-p)
  )
 
 ;; fns.c's tests: the three string comparisons.
@@ -410,3 +411,31 @@
             #t
             (guard (e (#t #t)) (string-search "a" "abc" 4) #f))
 (test-end "schemacs_editor_fns_string_search")
+
+(test-begin "schemacs_editor_fns_length_equal")
+;; `length=' and `symbol-name' are `fns.c''s (`:226', `:1160'); the
+;; expectations are Emacs 31.1's own.
+
+(test-equal "length= is true for the exact length of any sequence"
+  '(#t #t #t)
+  (list (length= '(1 2 3) 3)
+        (length= "abc" 3)
+        (length= (vector 1 2 3) 3)))
+(test-equal "and false for any other length, or a negative one"
+  '(#f #f #f #f)
+  (list (length= '(1 2) 3)
+        (length= '(1 2 3 4) 3)
+        (length= "abc" -1)
+        (length= "ab" 3)))
+(test-assert "a non-fixnum length signals"
+  (guard (e (#t (string-prefix-p "Wrong type argument"
+                                 (error-message-string e))))
+    (length= '(1) "1") #f))
+(test-equal "symbol-name answers the symbol's name"
+  '("foo" "nil" "1+")
+  (list (symbol-name 'foo) (symbol-name 'nil) (symbol-name '1+)))
+(test-assert "symbol-name of a non-symbol signals"
+  (guard (e (#t (string-prefix-p "Wrong type argument"
+                                 (error-message-string e))))
+    (symbol-name "x") #f))
+(test-end "schemacs_editor_fns_length_equal")

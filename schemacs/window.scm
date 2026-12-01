@@ -49,7 +49,8 @@
     ;; `exact->inexact`/`inexact->exact` are Guile's: the resize engine
     ;; keeps the normal sizes as floats, as the C's `w->normal_lines` and
     ;; `w->normal_cols` are.
-    (only (guile) make-hash-table hashq-ref hashq-set! exact->inexact inexact->exact)
+    (only (guile) make-hash-table hashq-ref hashq-set! exact->inexact inexact->exact
+          caddr cdddr)
     (only (ice-9 control) let/ec)
     ;; `switch-to-prev-buffer-skip-regexp` is matched against a buffer
     ;; name: `search.c`'s `string-match`.
@@ -94,6 +95,7 @@
           window-parent
           window-stacked? set-window-combination-axis!
           window-body-width window-body-height window-top window-width
+          window-box-width window-box-height
           window-internal?
           ;; The raw cell and pixel setters: `resize_frame_windows`
           ;; writes the minibuffer window's two views separately, as the
@@ -181,7 +183,7 @@
           bury-buffer default-directory erase-buffer
           get-buffer-create
           kill-all-local-variables %kill-buffer other-buffer
-          *scratch-buffer-name*
+          *scratch-buffer-name* *other-buffer-scratch-function*
           set-buffer
           set!buffer-default-directory set!buffer-file-name set!buffer-read-only
           set-buffer-modified-p
@@ -208,10 +210,22 @@
     ;; it as the Lisp does.
     (only (schemacs data) /=)
     (only (schemacs subr) assq-delete-all delq kbd run-hooks user-error nth
-          with-temp-buffer)
+          with-temp-buffer ignore-errors cdr-safe)
+    ;; `window--display-buffer`'s `body-function` fills a read-only
+    ;; special buffer with modification hooks off, as `window.el:7802`
+    ;; binds them.
+    (only (schemacs insdel) *inhibit-modification-hooks*)
     ;; `temp-buffer-window-show' puts point at the beginning of the
     ;; buffer it is about to show, which `goto-char' is.
-    (only (schemacs editfns) goto-char point-min)
+    (only (schemacs editfns) buffer-size char-before goto-char
+          narrow-to-region point-max point-min save-excursion
+          save-restriction widen)
+    ;; `count-screen-lines` measures with `vertical-motion` and asks
+    ;; whether the window truncates; indentc is below this library and
+    ;; does not import it.
+    (only (schemacs indentc) current-column vertical-motion
+          window-truncates-lines? window-full-width?
+          *truncate-partial-width-windows*)
     )
 
   (export
@@ -266,13 +280,14 @@
    with-current-buffer-window
    with-selected-window save-selected-window save-window-excursion
    window-position
-   window-hscroll
+   window-hscroll count-screen-lines
    set-window-hscroll!
    scroll-left
    scroll-right
    ;; The size arithmetic - `window.el`'s half of the size chapter.
    window-safe-min-height window-safe-min-width window-resize-pixelwise
    *window-combination-resize* *window-combination-limit*
+   scroll-error-top-bottom
    window-normalize-window adjust-window-trailing-edge window-at-side-p one-window-p
    window-resize-pixelwise window-valid-p frame-char-size
    window-safe-min-pixel-height window-min-pixel-height
@@ -292,7 +307,8 @@
    window--resize-child-windows-skip-p
    window--resize-siblings window--resize-this-window
    window--resize-mini-window window-resize window-resize-no-error
-   window-full-height-p window-right-sibling window-left-sibling
+   window-full-height-p truncated-partial-width-window-p
+   window-right-sibling window-left-sibling
    split-window-no-error window-deletable-p frame-deletable-p
    delete-window-internal recombine-windows
    walk-window-subtree window--check
@@ -1241,7 +1257,90 @@ narrower, explicitly specify the SIZE argument of that function."
               (set-window-dedicated-p window (*display-buffer-mark-dedicated*)))))
           (when (memq type '(window frame tab))
             (set-window-prev-buffers window '()))
-          window)))
+          ;; `body-function` (`window.el:7800`): a function the display
+          ;; action runs to fill the window *after* it is shown. The
+          ;; completion list's `display-buffer-at-bottom` action is its
+          ;; one caller here; `inhibit-read-only` and
+          ;; `inhibit-modification-hooks` are bound because the function
+          ;; writes a read-only buffer.
+          (let ((body-function (cdr-safe (assq 'body-function alist))))
+            (when (procedure? body-function)
+              (parameterize ((*inhibit-read-only* #t)
+                             (*inhibit-modification-hooks* #t))
+                (body-function window))))
+          ;; **The `window-height`/`window-width` entries of ALIST**, the
+          ;; part of `window--display-buffer` that resizes the window the
+          ;; action chose (`window.el:7807-7930`). This is how
+          ;; `warning--display-buffer` sizes a `*Warnings*` window to ten
+          ;; lines: `(window-height . (lambda (window)
+          ;; (fit-window-to-buffer window 10)))`.
+          ;;
+          ;; **The `frame` arms are not carried** - they need
+          ;; `frame-text-width`/`-height`, which this tree does not have,
+          ;; and this `display-buffer` never creates a frame. The
+          ;; `window` arms are Emacs's, with PIXELWISE body sizes taken
+          ;; from the window's box in pixels.
+          ;;
+          ;; `resize-temp-buffer-window-inhibit`, which the C sets in
+          ;; every arm, belongs to `temp-buffer-resize-mode` and is not
+          ;; ported; there is no reader for it here.
+          (let* ((frame (window-frame window))
+                 (quit-restore (window-parameter window 'quit-restore))
+                 (window-height (assq 'window-height alist))
+                 (height (and window-height (cdr window-height)))
+                 (window-width (assq 'window-width alist))
+                 (width (and window-width (cdr window-width))))
+            (when (or (eq? type 'window)
+                      (and (pair? quit-restore)
+                           (eq? (car quit-restore) 'same)
+                           (eq? (nth 1 quit-restore) 'window)))
+              ;; Adjust HEIGHT of WINDOW if asked for.
+              (cond
+               ((not height) #f)
+               ((number? height)
+                (let* ((new-height
+                        (if (integer? height)
+                            height
+                            (round (* (window-total-height
+                                       (frame-root-window window))
+                                      height))))
+                       (delta (- new-height (window-total-height window))))
+                  (when (and (window--resizable-p window delta #f 'safe)
+                             (window-combined-p window))
+                    (window-resize window delta #f 'safe))))
+               ((and (pair? height) (eq? (car height) 'body-lines))
+                (let* ((delta (- (* (frame-char-height frame) (cdr height))
+                                 (window-box-height window))))
+                  (and (window--resizable-p window delta #f 'safe
+                                            #f #f #f #t)
+                       (window-combined-p window)
+                       (window-resize window delta #f 'safe #t))))
+               ((procedure? height)
+                (ignore-errors (height window))))
+              ;; Adjust WIDTH of WINDOW if asked for.
+              (cond
+               ((not width) #f)
+               ((number? width)
+                (let* ((new-width
+                        (if (integer? width)
+                            width
+                            (round (* (window-total-width
+                                       (frame-root-window window))
+                                      width))))
+                       (delta (- new-width (window-total-width window))))
+                  (when (and (window--resizable-p window delta #t 'safe)
+                             (window-combined-p window #t))
+                    (window-resize window delta #t 'safe))))
+               ((and (pair? width) (eq? (car width) 'body-lines))
+                (let* ((delta (- (* (frame-char-width frame) (cdr width))
+                                 (window-box-width window))))
+                  (and (window--resizable-p window delta #t 'safe
+                                            #f #f #f #t)
+                       (window-combined-p window #t)
+                       (window-resize window delta #t 'safe #t))))
+               ((procedure? width)
+                (ignore-errors (width window)))))
+          window))))
 
     (define *display-buffer-mark-dedicated* (make-parameter #f))
     ;; ^ GNU Emacs's `display-buffer-mark-dedicated' (`window.el:8022'):
@@ -2940,11 +3039,14 @@ non-nil and bury it otherwise."
       :version "31.1"
       :group 'windows)
 
-    (define *quit-window-hook* (make-parameter '()))
-    ;; ^ GNU Emacs's `quit-window-hook` (`window.el:5533'): "Hook run
-    ;; before performing any other actions in the `quit-window'
-    ;; command." A parameter, like every other hook here, so `add-hook`
-    ;; can reach it.
+    (define-custom *quit-window-hook* '()
+      "Hook run before performing any other actions in the `quit-window' command."
+      :type 'hook
+      :version "27.1"
+      :group 'windows)
+    ;; ^ GNU Emacs's `quit-window-hook` (`window.el:5344'). A
+    ;; `define-custom` like every other user option here, and a
+    ;; parameter like every other hook, so `add-hook` can reach it.
 
     (define-custom *quit-restore-window-no-switch* #f
       "Non-nil means `quit-restore-window' preferably won't switch buffers.
@@ -3051,6 +3153,57 @@ windows on from the selected one; a negative COUNT goes the other way."
           (set!%window-hscroll window h))
         (set!%window-suspend-auto-hscroll? window #t)
         h))
+
+    (define (count-screen-lines . args)
+      ;; GNU Emacs's `count-screen-lines' (window.el:9866): "Return the
+      ;; number of screen lines in the region. ... If region ends with a
+      ;; newline, ignore it unless optional third argument
+      ;; COUNT-FINAL-NEWLINE is non-nil. ... Like `vertical-motion',
+      ;; `count-screen-lines' always uses the current buffer, regardless
+      ;; of which buffer is displayed in WINDOW."
+      ;;
+      ;; `truncated-partial-width-window-p' is not ported as its own
+      ;; function; `window-truncates-lines?' is this tree's one answer to
+      ;; the same question (`init_iterator`'s four tests). WINDOW
+      ;; defaults to the selected one, as in the C.
+      ;;--------------------------------------------------------------
+      (let* ((beg (and (pair? args) (car args)))
+             (end (and (pair? args) (pair? (cdr args)) (cadr args)))
+             (count-final-newline
+              (and (pair? args) (pair? (cdr args)) (pair? (cddr args))
+                   (caddr args)))
+             (window (or (and (pair? args) (pair? (cdr args))
+                              (pair? (cddr args)) (pair? (cdddr args))
+                              (car (cdddr args)))
+                         (selected-window))))
+        (if (not beg) (set! beg (point-min)))
+        (if (not end) (set! end (point-max)))
+        (if (= beg end)
+            0
+            (let* ((start (min beg end))
+                   (finish (max beg end))
+                   ;; "When END is invisible because lines are truncated
+                   ;; in WINDOW, `vertical-motion' returns a number that
+                   ;; is 1 larger than it should. We need to fix that."
+                   (end-invisible-p
+                    (and (window-truncates-lines? window)
+                         (save-excursion
+                           (goto-char finish)
+                           (> (- (current-column) (window-hscroll window))
+                              (window-body-width window)))))
+                   (count 0))
+              (save-excursion
+                (save-restriction
+                  (widen)
+                  (narrow-to-region
+                   start
+                   (if (and (not count-final-newline)
+                            (eqv? #\newline (char-before finish)))
+                       (- finish 1)
+                       finish))
+                  (goto-char start)
+                  (set! count (vertical-motion (buffer-size) window))
+                  (if end-invisible-p count (+ count 1))))))))
 
     (define-command (scroll-left arg set-minimum)
       "Scroll selected window display ARG columns left.
@@ -5134,6 +5287,30 @@ column narrower."
             (= (window-pixel-height window)
                (window-pixel-height (frame-root-window (window-frame window)))))))
 
+    (define (truncated-partial-width-window-p . args)
+      ;; GNU Emacs's `truncated-partial-width-window-p` (`window.el:11308'):
+      ;; "Return non-nil if lines in WINDOW are specifically truncated due
+      ;; to its width. ... Return nil if WINDOW is not a partial-width
+      ;; window (regardless of the value of `truncate-lines'). Otherwise,
+      ;; consult the value of `truncate-partial-width-windows' for the
+      ;; buffer shown in WINDOW."
+      ;;
+      ;; **A placement departure**: the function's neighbours in
+      ;; `window.el` are `mouse-autoselect-window` and the process-window
+      ;; size machinery, neither of which is ported; it sits here, beside
+      ;; the other full-size predicates, where `window-full-width?`
+      ;; (indentc's, `init_iterator`'s test) is what it asks.
+      ;;--------------------------------------------------------------
+      (let ((window (window-normalize-window (window--opt args 0) #t)))
+        (unless (window-full-width? window)
+          (let ((t-p-w-w
+                 (buffer-local-value (window-buffer window)
+                                     'truncate-partial-width-windows
+                                     (*truncate-partial-width-windows*))))
+            (if (exact-integer? t-p-w-w)
+                (< (window-total-width window) t-p-w-w)
+                t-p-w-w)))))
+
     (define (window-at-side-p . args)
       ;; GNU Emacs's `window-at-side-p` (`window.el:2276`): "Return t if
       ;; WINDOW is at SIDE of its containing frame. ... SIDE can be any
@@ -5909,5 +6086,29 @@ column narrower."
     ;; pixels through the same resize engine.
     (*window--resize-root-window-vertically-function*
      window--resize-root-window-vertically)
-    
+
+    ;; `other-buffer`'s scratch fallback. GNU Emacs's `Fother_buffer`
+    ;; calls the Lisp function `get-scratch-buffer-create`, whose port is
+    ;; `startup.scm`'s; `buffer.scm` is below this library, so it asks
+    ;; through its own seam and this chains to the one above. Until
+    ;; `startup.scm` loads, a bare `*scratch*` is made, which is what the
+    ;; C would do with no function to call.
+    (*other-buffer-scratch-function*
+     (lambda ()
+       (if (*get-scratch-buffer-create-function*)
+           ((*get-scratch-buffer-create-function*))
+           (get-buffer-create *scratch-buffer-name*))))
+
+    (define-custom scroll-error-top-bottom #f
+      "Move point to top/bottom of buffer before signaling a scrolling error.
+A value of nil means just signal an error if no more scrolling possible.
+A value of t means point moves to the beginning or the end of the buffer
+\(depending on scrolling direction) when no more scrolling possible.
+When point is already on that position, then signal an error."
+      :type 'boolean :group 'windows :version "24.1")
+    ;; ^ GNU Emacs's `scroll-error-top-bottom' (`window.el:10956'). The
+    ;; scroll commands' use of it is not carried here; View mode's
+    ;; `view-really-at-end` reads it (`view.el:701`) and that is the
+    ;; reader this option has today.
+
     ))

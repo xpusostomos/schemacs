@@ -55,12 +55,12 @@
     ;; and `hash-map->list' is how the registry is walked now that it is a
     ;; hash table rather than a list.
     (only (guile) hash-map->list)
-    (only (schemacs keymap) define-key *default-keymap*)
+    (only (schemacs keymap) define-key make-sparse-keymap *default-keymap*)
     ;; The keymap constructor is `keymap` in `(schemacs keymap)`.
     (only (schemacs keymap) keymap)
     ;; `kbd' is `subr.el''s: a key description to the vector of events
     ;; a `define-key' takes.
-    (only (schemacs subr) kbd)
+    (only (schemacs subr) kbd menu-bar-separator)
     ;; The seam `mode-line-change-eol` (the clickable EOL mnemonic) calls
     ;; `set-buffer-file-coding-system` through - the renderer is below
     ;; this library and cannot import it.
@@ -71,6 +71,7 @@
 
   (export
    mule-keymap
+   mule-menu-keymap set-coding-system-map
    *coding-system-history* coding-system-alist
    read-coding-system read-non-nil-coding-system
    read-buffer-file-coding-system
@@ -306,6 +307,45 @@ For a list of possible values of CODING-SYSTEM, use \\[list-coding-systems]."
     ;; `files.sld'; that one is retired too, into `ctl-x-4-map' - the
     ;; submap `subr.el' makes for the `C-x 4' prefix.
     (define-key *default-keymap* (kbd "C-x RET") mule-keymap)
+
+    ;;----------------------------------------------------------------
+    ;; The two Mule menus - `mule-cmds.el:73`, `:117`
+    ;;----------------------------------------------------------------
+
+    (define set-coding-system-map
+      ;; GNU Emacs's `set-coding-system-map` (`mule-cmds.el:73`), less the
+      ;; file-name, keyboard, terminal, selection and subprocess entries -
+      ;; see the file header - and the separators that grouped them.
+      (let ((map (make-sparse-keymap "Set Coding System")))
+        ;; The C's definition order (`mule-cmds.el:103-114`), and so its
+        ;; display order reversed: For Next Command, --, For Saving This
+        ;; Buffer, For Reverting This File Now.
+        (define-key map (kbd "<revert-buffer-with-coding-system>")
+          '(menu-item "For Reverting This File Now"
+                      revert-buffer-with-coding-system
+                      :enable (buffer-file-name (current-buffer))
+                      :help "Revisit this file immediately using specified coding system"))
+        (define-key map (kbd "<set-buffer-file-coding-system>")
+          '(menu-item "For Saving This Buffer" set-buffer-file-coding-system
+                      :help "How to encode this buffer when saved"))
+        (define-key map (kbd "<separator-1>") menu-bar-separator)
+        (define-key map (kbd "<universal-coding-system-argument>")
+          '(menu-item "For Next Command" universal-coding-system-argument
+                      :help "Coding system to be used by next command"))
+        map))
+
+    (define mule-menu-keymap
+      ;; GNU Emacs's `mule-menu-keymap` (`mule-cmds.el:117`), less the
+      ;; mule-diag/character-set/input-method/language-environment entries,
+      ;; the sample text and the input-method group - see the file header.
+      (let ((map (make-sparse-keymap "Mule (Multilingual Environment)")))
+        (define-key map (kbd "<describe-coding-system>")
+          '(menu-item "Describe Coding System..." describe-coding-system))
+        (define-key map (kbd "<separator-coding-system>") menu-bar-separator)
+        (define-key map (kbd "<set-various-coding-system>")
+          `(menu-item "Set Coding Systems" ,set-coding-system-map))
+        map))
+
 
     (*read-coding-system-function*
      (lambda (prompt)

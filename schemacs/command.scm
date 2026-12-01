@@ -1105,7 +1105,79 @@
         ;; the library must be loaded (M-x run-groovy does it) before
         ;; the keys appear - named in that library's header.
         ("run-groovy" . (schemacs external groovy-modes inf-groovy))
-        ("inferior-groovy-mode" . (schemacs external groovy-modes inf-groovy))))
+        ("inferior-groovy-mode" . (schemacs external groovy-modes inf-groovy))
+        ;; `view.el`'s `;;;###autoload` cookies (`view.el:86`, `:194`,
+        ;; `:201`, `:217`, `:242`, `:265`, `:294`, `:325`, `:352`,
+        ;; `:474`, `:550`): the six viewers, the mode and its two entry
+        ;; points. `dired-view-file` imports `view-file` directly, but
+        ;; M-x must find the others in a fresh editor, as Emacs's
+        ;; autoload objects let it.
+        ("view-file" . (schemacs view))
+        ("view-file-other-window" . (schemacs view))
+        ("view-file-other-frame" . (schemacs view))
+        ("view-buffer" . (schemacs view))
+        ("view-buffer-other-window" . (schemacs view))
+        ("view-buffer-other-frame" . (schemacs view))
+        ("view-mode" . (schemacs view))
+        ("view-mode-enter" . (schemacs view))
+        ("View-exit-and-edit" . (schemacs view))
+        ;; `lpr.el`'s four `;;;###autoload` commands (`lpr.el:148`,
+        ;; `:158`, `:177`, `:188`). `dired-do-print` imports the
+        ;; variables it needs, but M-x must find these in a fresh
+        ;; editor, as Emacs's autoload objects let it.
+        ("lpr-buffer" . (schemacs lpr))
+        ("print-buffer" . (schemacs lpr))
+        ("lpr-region" . (schemacs lpr))
+        ("print-region" . (schemacs lpr))
+        ;; `dired-aux.el`'s `;;;###autoload` commands. `dired-mode-map`
+        ;; names them as *symbols* (dired-aux imports dired, so dired
+        ;; cannot import it back), and the Operate menu's items do too -
+        ;; the autoload table is what resolves them, as Emacs's obarray
+        ;; holds the autoload objects.
+        ("dired-do-redisplay" . (schemacs dired-aux))
+        ("dired-do-chmod" . (schemacs dired-aux))
+        ("dired-do-chgrp" . (schemacs dired-aux))
+        ("dired-do-chown" . (schemacs dired-aux))
+        ("dired-do-touch" . (schemacs dired-aux))
+        ("dired-reset-subdir-switches" . (schemacs dired-aux))
+        ("dired-goto-subdir" . (schemacs dired-aux))
+        ("dired-clean-directory" . (schemacs dired-aux))
+        ("dired-do-shell-command" . (schemacs dired-aux))
+        ("dired-do-async-shell-command" . (schemacs dired-aux))
+        ("dired-do-open" . (schemacs dired-aux))
+        ("dired-do-print" . (schemacs dired-aux))
+        ("dired-do-compress" . (schemacs dired-aux))
+        ("dired-do-compress-to" . (schemacs dired-aux))
+        ("dired-show-file-type" . (schemacs dired-aux))
+        ;; The copy/rename/symlink cluster (`dired-aux.el:2239-3380') -
+        ;; all `;;;###autoload' in Emacs, all bound as symbols by dired.
+        ("dired-do-copy" . (schemacs dired-aux))
+        ("dired-do-rename" . (schemacs dired-aux))
+        ("dired-do-symlink" . (schemacs dired-aux))
+        ("dired-do-hardlink" . (schemacs dired-aux))
+        ("dired-do-relsymlink" . (schemacs dired-aux))
+        ("dired-do-copy-regexp" . (schemacs dired-aux))
+        ("dired-do-rename-regexp" . (schemacs dired-aux))
+        ("dired-do-symlink-regexp" . (schemacs dired-aux))
+        ("dired-do-hardlink-regexp" . (schemacs dired-aux))
+        ("dired-do-relsymlink-regexp" . (schemacs dired-aux))
+        ("dired-upcase" . (schemacs dired-aux))
+        ("dired-downcase" . (schemacs dired-aux))
+        ("dired-create-directory" . (schemacs dired-aux))
+        ("dired-create-empty-file" . (schemacs dired-aux))
+        ("dired-make-relative-symlink" . (schemacs dired-aux))
+        ;; The subdirectory machinery (`dired-aux.el:3347-3806'), all
+        ;; `;;;###autoload' in Emacs and bound as symbols by dired.
+        ("dired-maybe-insert-subdir" . (schemacs dired-aux))
+        ("dired-insert-subdir" . (schemacs dired-aux))
+        ("dired-kill-tree" . (schemacs dired-aux))
+        ("dired-prev-subdir" . (schemacs dired-aux))
+        ("dired-mark-subdir-files" . (schemacs dired-aux))
+        ("dired-kill-subdir" . (schemacs dired-aux))
+        ("dired-tree-up" . (schemacs dired-aux))
+        ("dired-tree-down" . (schemacs dired-aux))
+        ("dired-hide-subdir" . (schemacs dired-aux))
+        ("dired-hide-all" . (schemacs dired-aux))))
 
     (define %autoloading-command #f)
     ;; ^ A re-entrancy guard: loading a command's library resolves that

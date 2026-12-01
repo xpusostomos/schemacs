@@ -68,7 +68,12 @@
     (only (schemacs intervals) make-buffer-string)
     
     ;; `logior' is Guile's: the bitset is three bit flags.
-    (only (guile) logior)
+    (only (guile) cdddr logior)
+    ;; `format-prompt' applies FORMAT-ARGS with Emacs's `format'
+    ;; (`minibuffer.el:5518') - the `%s' directives, not Guile's `~a' -
+    ;; so editfns' `format' arrives under another name: `format' itself
+    ;; is Guile's here (`minibuffer-default-clause' uses it).
+    (rename (only (schemacs editfns) format) (format %emacs-format))
     ;; The `*Completions*' buffer is filled with the `face' text property
     ;; and shown in a window. (`keymap' above is `(schemacs keymap)''s,
     ;; which the completion map is built with - this library's `km:' names
@@ -97,7 +102,10 @@
           *buffer-list* buffer-name bufferp other-buffer set-point allocate-buffer buffer-beg buffer-z buffer-pt set!buffer-read-only
           ;; `choose-completion-string` refuses to insert into a dead
           ;; destination buffer (`simple.el:10588`).
-          buffer-live-p)
+          buffer-live-p
+          ;; `shell-command--async`'s buffer-conflict actions and
+          ;; `shell-command--same-buffer-confirm`'s rename
+          generate-new-buffer rename-buffer)
     ;; `getcwd' is Guile's, for a buffer that has no `default-directory'.
     (only (guile) getcwd)
     ;; The environment `M-:' evaluates in (`%eval-expression-environment') -
@@ -107,16 +115,18 @@
     ;; `(scheme eval)''s `eval' is the evaluator `eval-expression' runs,
     ;; and Guile's stack is where its `*Backtrace*' frames come from.
     (scheme eval)
-    (only (guile) current-module display-backtrace make-stack)
+    (only (guile) current-module)
     ;; `read' is `(scheme read)''s, not `(scheme base)''s - the trap
     ;; `(scheme write)''s `display' is in, one library over.
     (only (scheme read) read)
-    (only (scheme write) display write)
+    (only (scheme write) write)
     (only (schemacs window)
           ;; how `switch-to-buffer` reads its buffer name - see
           ;; `read-buffer-to-switch` below
           *read-buffer-to-switch*
-          delete-window get-buffer-window pop-to-buffer
+          count-screen-lines display-buffer get-buffer-window
+          get-buffer-window-list save-window-excursion
+          delete-window pop-to-buffer
           quit-window
           split-main-window-below switch-to-buffer-other-window
           window-live-p window-min-height with-selected-window
@@ -135,7 +145,7 @@
     ;; re-exports the one name. The search primitives are `search.c''s,
     ;; which have their own library now (`zap-to-char' walks with them).
     (only (schemacs editfns)
-          buffer-substring buffer-substring-no-properties
+          bolp buffer-size buffer-substring buffer-substring-no-properties
           char-after char-before delete-region eolp forward-line goto-char
           insert mark-marker
           ;; `choose-completion-string` reads the text from
@@ -144,16 +154,20 @@
           line-end-position
           line-number-at-pos message point point-max point-min
           save-excursion
+          ;; `dired-query`'s prompt is `format-message`'d with the
+          ;; arguments its caller passes (`dired-aux.el:1920`).
+          format-message
           ;; `goto-line`'s restriction handling (`simple.el:1690`)
           save-restriction widen buffer-narrowed-p
           ;; `goto-line-relative` is `narrow-map`'s `g`
           ;; (`bindings.el:1214`).
           narrow-map
           text-editor-cursor-column text-editor-cursor-line)
-    (only (schemacs fns) %count-lines)
+    (only (schemacs fns) %count-lines concat string-search compare-strings)
     ;; `forward-char' is `cmds.c''s and lives in `(schemacs cmds)'.
-    (only (schemacs cmds) forward-char)
-    (only (schemacs search) search-backward search-forward string-match)
+    (only (schemacs cmds) backward-char forward-char)
+    (only (schemacs search) match-beginning search-backward search-forward
+          string-match)
     ;; `current-column' is indent.c's, which this library is the first
     ;; user of - `set-fill-column''s bare-C-u case reads it.
     ;; `line-next-start' and `window-line-rows-at' are what
@@ -176,7 +190,8 @@
        ;; the two the minibuffer's arrow keys run, and the goal column
        ;; they reset - see `next-line-or-history-element`
        next-line previous-line *temporary-goal-column*
-       kill-region push-mark region-active-p
+       kill-region push-mark region-active-p exchange-point-and-mark
+       shell-command-buffer-name shell-command-buffer-name-async
        *this-command* *last-command*
        ;; the two scroll commands the repeated TAB runs, through
        ;; `with-selected-window` as Emacs runs them
@@ -200,7 +215,14 @@
     ;; `call-process-shell-command` (`subr.el`, placed in callproc.scm
     ;; where `call-process` lives); `shell-command`'s synchronous arm
     ;; runs it.
-    (only (schemacs callproc) call-process-shell-command)
+    (only (schemacs callproc) call-process-region call-process-shell-command
+          call-shell-region shell-command-switch shell-file-name)
+    ;; `shell-command-sentinel` names the process's command, status and
+    ;; buffer; the async arm starts one.
+    (only (schemacs process)
+          get-buffer-process kill-process process-buffer process-command
+          process-status set-process-filter set-process-sentinel
+          start-process-shell-command *process-environment*)
     ;; `shell-command`'s remote-file check: `fileio.c`'s two name
     ;; helpers.  **`files.el` is not importable here** (it is above this
     ;; library), so its `make-temp-file`, `abbreviate-file-name` and
@@ -224,6 +246,7 @@
     (only (schemacs marker) marker-position set-marker)
     (only (schemacs frame)
           *current-frame* *echo-area-buffer* *minibuffer*
+          *max-mini-window-height* *resize-mini-windows*
           *set-message-function* *clear-message-function* *minibuf-0*
           echo-area-message-buffer
           frame-height select-window selected-window set!frame-message
@@ -255,7 +278,11 @@
     ;; `completion-list-candidate-at-point` tests `(/= pt (point-max))`
     ;; as Emacs's does; `/=` is `(schemacs data)`'s.
     (only (schemacs data) /=)
-    (only (schemacs subr) apply-partially error-message-string user-error
+    ;; `eval-expression--debug` calls the `debugger` variable directly
+    ;; (`simple.el:2135`); `(schemacs core debug)` installs `debug` in it.
+    (only (schemacs eval) *debugger*)
+    (only (schemacs subr) apply-partially assq-delete-all
+          error-message-string last user-error
           ;; `choose-completion`'s EVENT is the posn of the click or key;
           ;; these are `subr.el`'s accessors.
           event-start posn-window posn-point
@@ -280,6 +307,9 @@
           ;; `completion--in-region-1` asks whether the repeated key was
           ;; S-TAB; `this-command-keys` is how it knows.
           *this-command-keys*
+          ;; `dired-query`'s help-form branch: the key `help-char`
+          ;; describes, and the form the caller bound for it.
+          help-char *help-form*
           ;; `choose-completion`'s interactive form is
           ;; `(list last-nonmenu-event current-prefix-arg)`
           ;; (`simple.el:10585`); a keyboard event's position is the
@@ -301,7 +331,7 @@
     ;; The global map `minibuffer-local-map' is built from, and the local
     ;; map it becomes while it is read.
     (only (schemacs keymap)
-          define-key *current-keymap* *default-keymap*)
+          define-key *current-keymap* *default-keymap* key-description)
     ;; `fringe-query-style` prompts through `completing-read`; the
     ;; fringe library is below the minibuffer, so it asks through this
     ;; seam and the installer at the end of the file supplies it.
@@ -338,6 +368,7 @@
    confirm-nonexistent-file-or-buffer
    *confirm-nonexistent-file-or-buffer*
    internal-complete-buffer internal-complete-buffer-except
+   assoc-string
    complete-with-action completion-table-with-predicate
    minibuffer-with-setup-hook
    minibuffer--bitset
@@ -396,7 +427,6 @@ read-number-history
    ;; `minibuffer-local-map` with one of its own and keep them -
    ;; `rmc.scm`'s choice map is the second such caller.
    minibuffer-local-bindings minibuffer-map-from-bindings
-   debugger-quit debugger-mode-map
    *eval-expression-print-maximum-character* *eval-expression-debug-on-error*
    read-expression-history
    set-fill-column
@@ -424,9 +454,19 @@ read-number-history
    next-line-or-history-element
    previous-history-element
    previous-line-or-history-element
-   read-char-from-minibuffer read-char-choice
+   read-char-from-minibuffer read-char-choice dired-query
    read-from-minibuffer exit-minibuffer
    read-string read-shell-command
+   ;; the commands themselves (`simple.el`, placed here because they
+   ;; prompt) and the parts of Emacs's shell section that need the
+   ;; display/window layer
+   shell-command async-shell-command shell-command-on-region
+   display-message-or-buffer max-mini-window-lines
+   shell-command-sentinel shell-command-set-point-after-cmd
+   *shell-command-dont-erase-buffer* *async-shell-command-buffer*
+   *async-shell-command-display-buffer* *async-shell-command-width*
+   *comint-term-environment-function*
+   *shell-command-process-filter-function*
    read-command read-variable read-minibuffer eval-minibuffer
    custom-variable-history
    ;; the history record itself, for the libraries that hold their own
@@ -705,22 +745,27 @@ read-number-history
     ;; variable, as the C's counter is; the wrapper below binds it with
     ;; a `dynamic-wind` so a quit unwinds it too.
 
-    (define (read-minibuffer-1 prompt initial keymap history default)
+    (define (read-minibuffer-1 prompt initial keymap read-flag history default)
       ;; The body of `read-from-minibuffer', with the prompt depth
       ;; bound around it. Emacs increments `minibuf_level` in
       ;; `read_minibuf` (`minibuf.c:667`) and `minibuffer_unwind`
       ;; decrements it; the `dynamic-wind` is the unwind, and putting it
       ;; around the *whole* body means an error while the prompt is
       ;; being built cannot leak the depth.
+      ;;
+      ;; READ is spelled READ-FLAG: a Scheme parameter called `read`
+      ;; would hide the reader this applies after the prompt returns
+      ;; (`minibuffer-message`'s TEXT is the same rule).
       ;;--------------------------------------------------------------
       (let ((depth (+ %minibuffer-depth 1)))
         (dynamic-wind
           (lambda () (set! %minibuffer-depth depth))
           (lambda () (%read-minibuffer-1 depth prompt initial keymap
-                                         history default))
+                                         read-flag history default))
           (lambda () (set! %minibuffer-depth (- depth 1))))))
 
-    (define (%read-minibuffer-1 depth prompt initial keymap history default)
+    (define (%read-minibuffer-1 depth prompt initial keymap read-flag
+                                history default)
       ;; The body of `read-from-minibuffer'.
       ;;
       ;; INITIAL is the string to put in the minibuffer before reading -
@@ -949,19 +994,58 @@ read-number-history
                   ;; `minibuffer-quit-recursive-edit')
                   (result)
                   (let* ((typed (minibuffer-contents mb))
-                         ;; an empty answer takes the default, as
-                         ;; `completing-read' does
-                         (answer (if (and (= 0 (string-length typed)) default)
-                                     default
-                                     typed)))
+                         ;; **The empty answer is the empty string, not
+                         ;; the default.** The C returns what the
+                         ;; minibuffer holds (`minibuf.c:949`); DEFAULT
+                         ;; is used only for the history string and for
+                         ;; READ. Callers that want a default on RET do
+                         ;; their own comparison - `completing-read` and
+                         ;; `dired-guess-shell-command` do exactly that.
+                         ;; Until 2026-11-30 this substituted DEFAULT, so
+                         ;; `(read-from-minibuffer "x" nil nil nil nil
+                         ;; "abc")` with RET answered "abc" where Emacs
+                         ;; answers "".
+                         (histstring
+                          (cond ((> (string-length typed) 0) typed)
+                                ((string? default) default)
+                                ;; "If DEFAULT is a list, the first
+                                ;; element is used."
+                                ((and (pair? default) (string? (car default)))
+                                 (car default))
+                                (else #f))))
                     (when (and (*history-add-new-input*)
-                               (< 0 (string-length answer)))
+                               histstring
+                               (< 0 (string-length histstring)))
                       (let ((h (minibuffer-history-of mb)))
                         ;; "If HIST is t, history is not recorded."
                         (when (history? h)
                           (set!history-entries
-                           h (cons answer (history-entries h))))))
-                    answer))))
+                           h (cons histstring (history-entries h))))))
+                    ;; "If Lisp form desired instead of string, parse it."
+                    ;; The C's `string_to_object` (`minibuf.c:269`): an
+                    ;; empty answer reads DEFAULT when that (or its first
+                    ;; element) is a string, and anything else is read as
+                    ;; one object by this tree's reader - the Scheme
+                    ;; reader, the same departure `eval-expression`
+                    ;; carries. Trailing non-whitespace is the C's
+                    ;; "Trailing garbage following expression".
+                    (if read-flag
+                        (let ((s (cond ((> (string-length typed) 0) typed)
+                                       ((string? default) default)
+                                       ((and (pair? default)
+                                             (string? (car default)))
+                                        (car default))
+                                       (else typed))))
+                          (let* ((port (open-input-string s))
+                                 (object (read port)))
+                            (let loop ()
+                              (let ((c (peek-char port)))
+                                (unless (eof-object? c)
+                                  (if (memv c '(#\space #\tab #\newline))
+                                      (begin (read-char port) (loop))
+                                      (error "Trailing garbage following expression")))))
+                            object))
+                        typed)))))
              ;; the unwind: the minibuffer window goes back to the buffer
              ;; it was showing, and the window this prompt began in is the
              ;; selected one again, whatever the prompt's own commands -
@@ -973,20 +1057,37 @@ read-number-history
                  (select-window entry-window))))))))
 
     (define read-from-minibuffer
-      ;; GNU Emacs's `read-from-minibuffer'. Of its arguments this takes
-      ;; PROMPT, INITIAL-INPUT, KEYMAP, HISTORY and DEFAULT; `read'
-      ;; (reading the text as a Lisp object rather than as a string) and
-      ;; INHERIT-INPUT-METHOD are not implemented.
+      ;; GNU Emacs's `read-from-minibuffer' (`minibuf.c:1334`):
+      ;;
+      ;;   (read-from-minibuffer PROMPT &optional INITIAL KEYMAP READ
+      ;;                         HIST DEFAULT INHERIT-INPUT-METHOD)
+      ;;
+      ;; READ makes the answer a Lisp object read from the typed text
+      ;; rather than the text itself (`string_to_object`,
+      ;; `minibuf.c:988`). INHERIT-INPUT-METHOD is not implemented -
+      ;; there is no input method in this tree - so the seventh argument
+      ;; is accepted and ignored.
+      ;;
+      ;; **The argument order was the departure.** This library used to
+      ;; take HISTORY fourth and DEFAULT fifth, dropping READ, so an
+      ;; Emacs-shaped caller - `dired-mark-read-string` passes
+      ;; `(INITIAL nil nil nil DEFAULT)` - was one argument past the end.
+      ;; It is Emacs's own order now, and every caller in the tree was
+      ;; moved with it.
       ;;--------------------------------------------------------------
       (case-lambda
-       ((prompt) (read-minibuffer-1 prompt #f #f #f #f))
-       ((prompt initial) (read-minibuffer-1 prompt initial #f #f #f))
+       ((prompt) (read-minibuffer-1 prompt #f #f #f #f #f))
+       ((prompt initial) (read-minibuffer-1 prompt initial #f #f #f #f))
        ((prompt initial keymap)
-        (read-minibuffer-1 prompt initial keymap #f #f))
-       ((prompt initial keymap history)
-        (read-minibuffer-1 prompt initial keymap history #f))
-       ((prompt initial keymap history default)
-        (read-minibuffer-1 prompt initial keymap history default))))
+        (read-minibuffer-1 prompt initial keymap #f #f #f))
+       ((prompt initial keymap read)
+        (read-minibuffer-1 prompt initial keymap read #f #f))
+       ((prompt initial keymap read history)
+        (read-minibuffer-1 prompt initial keymap read history #f))
+       ((prompt initial keymap read history default)
+        (read-minibuffer-1 prompt initial keymap read history default))
+       ((prompt initial keymap read history default inherit-input-method)
+        (read-minibuffer-1 prompt initial keymap read history default))))
 
     (define-command (exit-minibuffer)
       ;; Leave the minibuffer, accepting what has been typed: GNU Emacs's
@@ -1551,6 +1652,46 @@ previous element of the minibuffer history in the minibuffer."
         (error "Called `read-char-choice' without valid char choices"))
       (read-char-from-minibuffer prompt chars))
 
+    (define (dired-query sym prompt . args)
+      ;; GNU Emacs's `dired-query' (`dired-aux.el:1902'): "Format PROMPT
+      ;; with ARGS, query user, and store the result in SYM. ..."
+      ;;
+      ;; **A named placement departure**: it is dired-aux.el's, but
+      ;; `dired.el' itself calls it (`dired-unmark-all-files',
+      ;; dired.el:5030) and dired-aux is *above* dired here - dired-aux
+      ;; imports dired - so it lives in this library, below both, with
+      ;; the other prompting function `read-char-choice' it stands on.
+      ;; SYM is a *parameter* where Emacs holds a symbol and reads it
+      ;; with `symbol-value' and writes it with `set': a Scheme binding
+      ;; has no `symbol-value', so the caller passes the variable.
+      ;;--------------------------------------------------------------
+      (let ((char (sym)))
+        (cond ((eqv? char #\!)
+               #t)                      ; accept, and don't ask again
+              ((memv char (list #\q (integer->char 27)))
+               #f)                      ; skip, and don't ask again
+              (else                     ; no previous answer - ask now
+               (let ((prompt
+                      (string-append
+                       (apply format-message prompt args)
+                       (if (*help-form*)
+                           ;; `(help-key)` is `help.el`'s, and help.scm is
+                           ;; above this library; its body is this one
+                           ;; call (`help.el:58').
+                           (format #f " [Type yn!q or ~a] "
+                                   (key-description (vector help-char)))
+                           " [Type y, n, q or !] "))))
+                 (let ((char (read-char-choice
+                              prompt
+                              (list #\y #\space #\n (integer->char 127)
+                                    #\! #\q (integer->char 27)))))
+                   ;; The C's `(set sym (setq char ...))' stores the
+                   ;; answer; a parameter's setter is a call, and its
+                   ;; value is the old one, so the store is its own
+                   ;; statement.
+                   (sym char)
+                   (if (memv char (list #\y #\space #\!)) #t #f)))))))
+
     (define *extended-command-history* (make<history> '()))
     ;; ^ GNU Emacs's `extended-command-history': the names `M-x' has
     ;; read, which `completing-read' offers as its history.
@@ -1658,7 +1799,7 @@ previous element of the minibuffer history in the minibuffer."
                yes-or-no-prompt)))
         (let loop ()
           (let ((answer (string-downcase
-                         (read-from-minibuffer full-prompt #f #f
+                         (read-from-minibuffer full-prompt #f #f #f
                                                yes-or-no-p-history #f))))
             (cond
              ((string=? answer "yes") #t)
@@ -2370,6 +2511,31 @@ updated for subsequent attempts to complete."
        (else
         (test-completion string (*buffer-list*) predicate))))
 
+    (define (assoc-string key list . case-fold-arg)
+      ;; GNU Emacs's `assoc-string' (`minibuf.c:2204'): "Like `assoc' but
+      ;; specifically for strings (and symbols)."
+      ;;
+      ;; The C's loop takes the car of a cons element or the element
+      ;; itself, converts symbols to their names, skips anything that is
+      ;; then not a string, and compares with `compare-strings' - so a
+      ;; CASE-FOLD argument is `compare-strings''s IGNORE-CASE.
+      ;;--------------------------------------------------------------
+      (let ((key (if (symbol? key) (symbol->string key) key))
+            (case-fold (and (pair? case-fold-arg) (car case-fold-arg))))
+        (let loop ((tail list))
+          (cond
+           ((not (pair? tail)) #f)
+           (else
+            (let* ((elt (car tail))
+                   (thiscar (if (pair? elt) (car elt) elt))
+                   (thiscar (cond ((symbol? thiscar) (symbol->string thiscar))
+                                  ((string? thiscar) thiscar)
+                                  (else #f))))
+              (if (and thiscar
+                       (eq? #t (compare-strings thiscar 0 #f key 0 #f case-fold)))
+                  elt
+                  (loop (cdr tail)))))))))
+
     (define (completion-table-with-predicate table pred1 strict
                                              string pred2 action)
       ;; GNU Emacs's `completion-table-with-predicate' (`minibuffer.el:467'):
@@ -2593,7 +2759,7 @@ This affects commands like `switch-to-buffer' and `find-file'."
       (let ((initial (list-ref-or args 0 #f))
             (history (list-ref-or args 1 #f))
             (default (list-ref-or args 2 #f)))
-        (read-from-minibuffer prompt initial #f history default)))
+        (read-from-minibuffer prompt initial #f #f history default)))
 
     (define (completing-read prompt collection . args)
       ;; GNU Emacs's `completing-read': read a string in the minibuffer,
@@ -2630,20 +2796,30 @@ This affects commands like `switch-to-buffer' and `find-file'."
                        ;; `completion--complete-and-exit' needs.
                        (*minibuffer-completion-confirm*
                         (if (eq? require-match #t) #f require-match)))
-          (read-from-minibuffer
-           prompt initial
-           ;; The map to read it with. GNU Emacs layers
-           ;; `minibuffer-local-filename-completion-map' over the base
-           ;; map when `minibuffer-completing-file-name' is set, which
-           ;; `read-file-name' does - and its one job is to take SPC
-           ;; away from `minibuffer-complete-word', so that a file name
-           ;; may have a space in it. A nil binding in the layered map
-           ;; overrides the parent map it is composed with, which is
-           ;; documented in `make-composed-keymap'.
-           (completion--map-for (if require-match
-                                    minibuffer-local-must-match-map
-                                    minibuffer-local-completion-map))
-           history default))))
+          (let ((result
+                 (read-from-minibuffer
+                  prompt initial
+                  ;; The map to read it with. GNU Emacs layers
+                  ;; `minibuffer-local-filename-completion-map' over the base
+                  ;; map when `minibuffer-completing-file-name' is set, which
+                  ;; `read-file-name' does - and its one job is to take SPC
+                  ;; away from `minibuffer-complete-word', so that a file name
+                  ;; may have a space in it. A nil binding in the layered map
+                  ;; overrides the parent map it is composed with, which is
+                  ;; documented in `make-composed-keymap'.
+                  (completion--map-for (if require-match
+                                           minibuffer-local-must-match-map
+                                           minibuffer-local-completion-map))
+                  #f history default)))
+            ;; GNU Emacs's `completing-read-default` (`minibuffer.el:5252`):
+            ;; an empty answer IS the default, because the minibuffer's
+            ;; empty-exit path just exits. The substitution is here and
+            ;; not in `read-from-minibuffer`, which answers the text as
+            ;; typed (measured on Emacs 31.1) - the two were conflated
+            ;; before the shell pass separated them.
+            (if (and (equal? result "") default)
+                (if (pair? default) (car default) default)
+                result)))))
 	
     (define *minibuffer-completing-file-name* (make-parameter #f))
     ;; ^ GNU Emacs's `minibuffer-completing-file-name': whether the
@@ -4119,9 +4295,13 @@ This variable is used by the `format-prompt' function."
                            (substring format-string (+ at 2)
                                       (string-length format-string))))))
 
-    (define (format-prompt prompt default)
+    (define (format-prompt prompt default . format-args)
       ;; GNU Emacs's `format-prompt' (minibuffer.el:5498): "Format PROMPT
-      ;; with DEFAULT according to `minibuffer-default-prompt-format'."
+      ;; with DEFAULT according to `minibuffer-default-prompt-format'.
+      ;; If FORMAT-ARGS is nil, PROMPT is used as a plain string.  If
+      ;; FORMAT-ARGS is non-nil, PROMPT is used as a format control
+      ;; string, and FORMAT-ARGS are the arguments to be substituted into
+      ;; it."
       ;;
       ;; Two things about the shape are Emacs's and were both missing
       ;; here. The prompt is closed with ": " whether or not it has a
@@ -4133,10 +4313,20 @@ This variable is used by the `format-prompt' function."
       ;; A DEFAULT that is an empty string names nothing and gets no
       ;; clause; a list names its first element; anything else names
       ;; itself.
+      ;;
+      ;; **Not carried: `substitute-command-keys` on PROMPT and on
+      ;; `minibuffer-default-prompt-format`** (`minibuffer.el:5517`).
+      ;; It is `help.scm`'s and that library is above this one - a
+      ;; pre-existing departure, so a `\[key]` in a prompt shows as
+      ;; itself. FORMAT-ARGS is the C's `(apply #'format ...)`, and
+      ;; `dired-do-chxxx`'s "Change %s of %%s to" is its first caller:
+      ;; the `%%s` is left for `dired-mark-read-string` to fill.
       ;;--------------------------------------------------------------
       (let ((default (if (null? default) #f default)))
         (string-append
-         prompt
+         (if (null? format-args)
+             prompt
+             (apply %emacs-format prompt format-args))
          (if (and default
                   (or (not (string? default))
                       (> (string-length default) 0)))
@@ -4212,7 +4402,7 @@ This variable is used by the `format-prompt' function."
                            (else (scan (cdr rest))))))))
         (let loop ()
           (let ((n (string->number
-                    (read-from-minibuffer prompt #f #f hist minibuffer-default))))
+                    (read-from-minibuffer prompt #f #f #f hist minibuffer-default))))
             (if (number? n)
                 n
                 (begin
@@ -4611,126 +4801,53 @@ If nil, don't change the value of `debug-on-error'."
                  (cons (char-downcase (cadr cs)) (cons #\~ out))))
           (else (loop (cdr cs) (cons (car cs) out)))))))
 
-    (define (%eval-expression-backtrace condition stack)
-      ;; GNU Emacs's `*Backtrace*' (`debug.el:212'): the buffer is
-      ;; `*Backtrace*', and `debugger--insert-header''s `error' case
-      ;; (`:412') is
-      ;;
-      ;;     Debugger entered--Lisp error: <the error>
-      ;;
-      ;; followed by the frames. The frames are the *runtime's* - Emacs
-      ;; asks its own backtrace machinery, and this asks Guile's
-      ;; `make-stack', which is why the port is possible at all: the
-      ;; debugger does not invent them.
-      ;;
-      ;; One word differs, and it is the departure above showing through:
-      ;; Emacs says "Lisp error" because its evaluator is Lisp.
-      ;;--------------------------------------------------------------
-      (let ((buffer (get-buffer-create "*Backtrace*"))
-            (frames (call-with-port (open-output-string)
-                      (lambda (port)
-                        (if stack
-                            (display-backtrace stack port)
-                            (display "no stack captured\n" port))
-                        (get-output-string port)))))
-        (with-current-buffer buffer
-          (erase-buffer)
-          (insert "Debugger entered--Scheme error: ")
-          (insert (%condition-message condition))
-          (insert "\n")
-          (insert frames)
-          ;; The mode, which is what makes the buffer what it is: GNU
-          ;; Emacs's `debugger-mode' (`debug.el:624') derives from
-          ;; `backtrace-mode' (`backtrace.el:830') derives from
-          ;; `special-mode' (`simple.el:589'), and `special-mode' is what
-          ;; sets `buffer-read-only' and gives the buffer its map.
-          (special-mode)
-          (set!mode-name "Debugger")
-          (use-local-map debugger-mode-map)
-          ;; "Place point on \"stack frame 0\"" (`debug.el:372'):
-          ;;
-          ;;     (goto-char (point-min))
-          ;;     (search-forward ":" (line-end-position) t)
-          ;;     (when (and (< (point) (line-end-position))
-          ;;                (= (char-after) ?\s))
-          ;;       (forward-char))
-          ;;
-          ;; The header's line, which is what makes the buffer open showing
-          ;; *why* it is there rather than its last frame - the backtrace
-          ;; is longer than the window, and point left at the end of the
-          ;; insertion would have shown the bottom of it.
-          (goto-char (buffer-beg buffer))
-          (search-forward ":" (line-end-position) #t)
-          ;; `(char-after)' defaults to point in Emacs; this tree's takes
-          ;; the position it is asked about, so point is passed.
-          (when (and (< (point) (line-end-position))
-                     (let ((c (char-after (point))))
-                       (and c (char=? c #\space))))
-            ;; `(forward-char)' with no argument, which is Emacs's own
-            ;; call and its `(&optional N)' default of 1 - see the note
-            ;; on `move_point' in `cmds.sld' for what that cost.
-            (forward-char)))
-        ;; `pop-to-buffer' and not `display-buffer'. Emacs shows the
-        ;; debugger's buffer *and selects its window* (`debug.el:270'),
-        ;; which is why a backtrace has the focus the moment it appears;
-        ;; `display-buffer' shows it in some other window and leaves point
-        ;; where it was, so the buffer is on screen and the keyboard is not
-        ;; talking to it.
-        (pop-to-buffer buffer)))
+    (define %eval-expression-escape (list 'eval-expression-escape))
+    ;; ^ The private marker, like `keyboard.scm`'s `%debugger-escape`: it
+    ;; tells a normal return from a condition escaping the handler's
+    ;; `call/cc`.
 
     (define (%eval-expression-run exp)
-      ;; Evaluate EXP, and on an error fill and show `*Backtrace*' - GNU
-      ;; Emacs's `handler-bind ((error #'eval-expression--debug))'
-      ;; (`simple.el:2177'), whose default `debugger' is `debug'.
+      ;; Evaluate EXP, and on an error enter the debugger unless
+      ;; `eval-expression-debug-on-error` is nil - GNU Emacs's
+      ;; `handler-bind ((error #'eval-expression--debug))'
+      ;; (`simple.el:2177`). `eval-expression--debug` calls the
+      ;; `debugger` variable *directly* (`simple.el:2135`), which is why
+      ;; this is not `debug-on-error`'s decision: an error in M-: enters
+      ;; the debugger even when `debug-on-error` is nil.
       ;;
       ;; The stack is taken *before* the unwinding, and that is the whole
       ;; trick: `with-exception-handler' calls its handler on the raising
-      ;; stack, which is where `make-stack' can still see the frames, and
-      ;; the continuation escapes with the condition so the header can
-      ;; name it. A `guard' would have unwound first and had no frames to
-      ;; show.
+      ;; stack, which is where `debug` takes the frames from; returning
+      ;; from the handler is invalid for a non-continuable `raise`, so
+      ;; the continuation escapes with the condition and it is raised
+      ;; again here, which the command loop's handler reports exactly as
+      ;; it did before. `debug`'s own `debugger--last-error` check is
+      ;; what keeps that second signal from entering the debugger again
+      ;; when `debug-on-error` is also set.
       ;;--------------------------------------------------------------
-      (let ((stack #f)
-            (failed #f))
-        (let ((value (call/cc
-                      (lambda (escape)
-                        (with-exception-handler
-                         (lambda (e)
-                           (set! stack (make-stack #t))
-                           (set! failed #t)
-                           (escape e))
-                         (lambda () (eval exp (%eval-expression-environment))))))))
-          (if failed
-              (begin (%eval-expression-backtrace value stack) #f)
-              value))))
-
-    (define-command (debugger-quit)
-      ;; GNU Emacs's `debugger-quit' (`debug.el:773'): "Quit debugging and
-      ;; return to the top level." Emacs's body is
-      ;;
-      ;;     (if (= (recursion-depth) 0) (quit-window) (top-level))
-      ;;
-      ;; and there is no recursive edit to return from here, so it is
-      ;; `quit-window' - which is also what `special-mode-map''s own `q'
-      ;; would do, this binding being the debugger's refinement of it.
-      "Quit debugging and return to the top level."
-      (interactive)
-      (quit-window))
-
-    (define debugger-mode-map
-      ;; GNU Emacs's `debugger-mode-map' (`debug.el:574'). Of its keys only
-      ;; `q' is carried: `c', `d', `j', `r' and `u' are the stepper's, and
-      ;; there is no debugger here to step - the port fills the buffer and
-      ;; hands the keyboard back.
-      ;;
-      ;; Its parent is `special-mode-map', as Emacs's is, so the buffer
-      ;; gets `q' from here and whatever else the mode binds.
-      ;;--------------------------------------------------------------
-      (let ((map (minibuffer-map-from-bindings
-                  '*debugger-mode-map*
-                  (list (cons (kbd "q") debugger-quit)))))
-        (km:set-keymap-parent map special-mode-map)
-        map))
+      (if (not (*eval-expression-debug-on-error*))
+          (eval exp (%eval-expression-environment))
+          (let ((escaped
+                 (call/cc
+                  (lambda (escape)
+                    (with-exception-handler
+                     (lambda (e)
+                       (let* ((debugger (*debugger*))
+                              (outcome (and debugger (debugger 'error e))))
+                         (escape (list %eval-expression-escape outcome e))))
+                     (lambda () (eval exp (%eval-expression-environment))))))))
+            (if (and (pair? escaped)
+                     (eq? (car escaped) %eval-expression-escape))
+                (let ((outcome (cadr escaped))
+                      (e (caddr escaped)))
+                  ;; `debugger-quit` answers `'quit`; the error is then
+                  ;; discarded, which is Emacs's top-level. Anything else
+                  ;; - including a debugger that was not loaded at all -
+                  ;; re-raises it to the command loop, as `c` does.
+                  (if (eq? outcome 'quit)
+                      #f
+                      (raise e)))
+                escaped))))
 
     (define-command (read--expression-try-read)
       ;; GNU Emacs's `read--expression-try-read' (`simple.el:2083'): "Try
@@ -4832,7 +4949,7 @@ Exit the minibuffer if successful, else report the error to the user."
       ;;--------------------------------------------------------------
       (let* ((text (read-from-minibuffer
                     prompt (if (pair? args) (car args) #f)
-                    minibuffer-local-map #f 'minibuffer-history))
+                    minibuffer-local-map #f minibuffer-history))
              (port (open-input-string text)))
         (let ((form (read port)))
           (unless (eof-object? (read port))
@@ -4862,7 +4979,7 @@ Exit the minibuffer if successful, else report the error to the user."
       ;; override, so RET exits as usual and the read happens after.
       ;;--------------------------------------------------------------
       (let* ((text (read-from-minibuffer prompt #f read--expression-map
-                                         read-expression-history))
+                                         #f read-expression-history))
              (port (open-input-string text)))
         (let ((form (read port)))
           ;; "Since `read' does not signal the "Trailing garbage following
@@ -4967,15 +5084,18 @@ else is Emacs's - the `Eval: ' prompt, the result echoed, and a
     ;;------------------------------------------------------------------
     ;; "Executing external commands" - the part of `simple.el`'s
     ;; shell-command section that PROMPTS, which is why it lives here
-    ;; (the `goto-line` placement rule).  The synchronous
-    ;; output-to-current-buffer path is ported whole - it is what
-    ;; `shell-command-to-string` runs - and the two other arms are named
-    ;; gaps: the separate-buffer path is `shell-command-on-region`, and
-    ;; the asynchronous one is built on `start-process` (process.c),
-    ;; which this tree does not have yet.  `shell-command-to-string`
-    ;; itself is `simple.scm`'s, and reaches the command through
+    ;; (the `goto-line` placement rule); the neighbouring helpers that
+    ;; need the display/window layer (`display-message-or-buffer`,
+    ;; `shell-command-set-point-after-cmd`, the sentinel) live here for
+    ;; the same layering reason.  `shell-command-to-string` itself is
+    ;; `simple.scm`'s, and reaches the command through
     ;; `*shell-command-function*`, installed at the end of this
-    ;; section.
+    ;; section. Named gaps: ERROR-BUFFER still needs `format-insert-file`
+    ;; (format.el, unported), `set-buffer-major-mode` in
+    ;; `shell-command-on-region` is files.el's (above this library), and
+    ;; Shell mode is not ported, so an async output buffer keeps its
+    ;; major mode and the deferred-display advice is replaced by an
+    ;; immediate display.
     ;;------------------------------------------------------------------
 
     (define-custom *shell-command-dont-erase-buffer* #f
@@ -5019,6 +5139,187 @@ else is Emacs's - the `Eval: ' prompt, the result echoed, and a
             (set! shell-command-saved-pos
                   (cons (cons (current-buffer) pos) shell-command-saved-pos))))))
 
+    (define (shell-command-set-point-after-cmd . args)
+      ;; GNU Emacs's `shell-command-set-point-after-cmd`
+      ;; (`simple.el:4532`): "Set point in BUFFER after command
+      ;; complete. ... Set point to the `cdr' of the element in
+      ;; `shell-command-saved-pos' whose `car' is BUFFER."
+      ;;--------------------------------------------------------------
+      (let ((buffer (and (pair? args) (car args))))
+        (when (*shell-command-dont-erase-buffer*)
+          (let* ((sym (*shell-command-dont-erase-buffer*))
+                 (buf (or buffer (current-buffer)))
+                 (cell (assq buf shell-command-saved-pos))
+                 (pos (and cell (cdr cell))))
+            (set! shell-command-saved-pos
+                  (assq-delete-all buf shell-command-saved-pos))
+            (when (buffer-live-p buf)
+              (let ((win (car (get-buffer-window-list buf)))
+                    (pmax (with-current-buffer buf (point-max))))
+                ;; "The first time we run a command in a freshly created
+                ;; buffer we have not saved positions yet; advance to
+                ;; `point-max', so that successive commands know where to
+                ;; start."
+                (unless (and pos (memq sym '(save-point beg-last-out
+                                                          end-last-out)))
+                  (set! pos pmax))
+                (if win
+                    (set-window-point! win pos)
+                    (begin
+                      (when pos
+                        (with-current-buffer buf (goto-char pos)))
+                      (save-window-excursion
+                        (let ((win (display-buffer
+                                    buf '(#f (inhibit-switch-frame . #t)))))
+                          (set-window-point! win pos)))))))))))
+
+    (define (shell-command-sentinel process signal)
+      ;; GNU Emacs's `shell-command-sentinel' (`simple.el:4969`): "We
+      ;; have a sentinel to prevent insertion of a termination message
+      ;; in the buffer itself, and to set the point in the buffer when
+      ;; `shell-command-dont-erase-buffer' is non-nil."
+      ;;
+      ;; The C's `process-get 'remote-command' arm is not carried - there
+      ;; are no remote processes here - so the command named is the
+      ;; process's own.
+      ;;--------------------------------------------------------------
+      (when (memq (process-status process) '(exit signal))
+        (shell-command-set-point-after-cmd (process-buffer process))
+        (message "%s: %s."
+                 (car (last (process-command process)))
+                 (substring signal 0 (- (string-length signal) 1)))))
+
+    (define-custom *async-shell-command-buffer* 'confirm-new-buffer
+      "What to do when the output buffer is used by another shell command.
+This option specifies how to resolve the conflict where a new command
+wants to direct its output to the buffer whose name is stored
+in `shell-command-buffer-name-async', but that buffer is already
+taken by another running shell command.
+
+The value `confirm-kill-process' is used to ask for confirmation before
+killing the already running process and running a new process
+in the same buffer, `confirm-new-buffer' for confirmation before running
+the command in a new buffer with a name other than the default buffer name,
+`new-buffer' for doing the same without confirmation,
+`confirm-rename-buffer' for confirmation before renaming the existing
+output buffer and running a new command in the default buffer,
+`rename-buffer' for doing the same without confirmation."
+      :type '(choice (const :tag "Confirm killing of running command"
+                            confirm-kill-process)
+                     (const :tag "Confirm creation of a new buffer"
+                            confirm-new-buffer)
+                     (const :tag "Create a new buffer"
+                            new-buffer)
+                     (const :tag "Confirm renaming of existing buffer"
+                            confirm-rename-buffer)
+                     (const :tag "Rename the existing buffer"
+                            rename-buffer))
+      :group 'shell
+      :version "24.3")
+
+    (define-custom *async-shell-command-display-buffer* #t
+      "Whether to display the command buffer immediately.
+If t, display the buffer immediately; if nil, wait until there
+is output."
+      :type 'boolean
+      :group 'shell
+      :version "26.1")
+
+    (define (shell-command--same-buffer-confirm action)
+      ;; GNU Emacs's `shell-command--same-buffer-confirm'
+      ;; (`simple.el:4852`): the C binds `help-form` and asks; the
+      ;; parameter is this tree's spelling of that binding.
+      ;;--------------------------------------------------------------
+      (let ((help-form-text
+             (%emacs-format
+              "There's a command already running in the default buffer,
+so we can't start a new one in the same one.
+
+Answering \"yes\" will %s.
+
+Answering \"no\" will exit without doing anything, and won't
+start the new command.
+
+Also see the `async-shell-command-buffer' variable."
+              (string-downcase action))))
+        (parameterize ((*help-form* help-form-text))
+          (unless (yes-or-no-p
+                   (%emacs-format
+                    "A command is running in the default buffer.  %s? "
+                    action))
+            (error "Shell command in progress")))))
+
+    (define (max-mini-window-lines . args)
+      ;; GNU Emacs's `max-mini-window-lines' (`simple.el:4895`):
+      ;; "Compute maximum number of lines for echo area in FRAME. As
+      ;; defined by `max-mini-window-height'. ... Result may be a
+      ;; floating-point number, i.e. include a fractional number of
+      ;; lines."
+      ;;--------------------------------------------------------------
+      (let* ((frame (or (and (pair? args) (car args)) (*current-frame*)))
+             (height (*max-mini-window-height*)))
+        (cond ((and (number? height) (inexact? height))
+               (* (frame-height frame) height))
+              ((integer? height) height)
+              (else 1))))
+
+    (define (display-message-or-buffer text . args)
+      ;; GNU Emacs's `display-message-or-buffer' (`simple.el:4903`):
+      ;; "Display MESSAGE in the echo area if possible, otherwise in a
+      ;; pop-up buffer. ... Returns either the string shown in the echo
+      ;; area, or when a pop-up buffer is used, the window used to
+      ;; display it."
+      ;;
+      ;; TEXT is Emacs's MESSAGE: a Scheme parameter called `message`
+      ;; would hide the function this calls (`minibuffer-message`'s
+      ;; precedence). FORMAT.EL is not ported, so a buffer's contents
+      ;; are not format-decoded first - nothing here passes one.
+      ;;--------------------------------------------------------------
+      (let ((buffer-name-arg (and (pair? args) (car args)))
+            (action (and (pair? args) (pair? (cdr args)) (cadr args)))
+            (frame-arg (and (pair? args) (pair? (cdr args))
+                            (pair? (cddr args)) (caddr args))))
+        (cond
+         ;; "Trivial case where we can use the echo area."
+         ((and (string? text) (not (string-search "\n" text)))
+          (message "%s" text))
+         ((and (string? text)
+               (= (string-search "\n" text) (- (string-length text) 1)))
+          (message "%s" (substring text 0 (- (string-length text) 1))))
+         (else
+          ;; "General case."
+          (with-current-buffer
+              (if (bufferp text)
+                  text
+                  (get-buffer-create (or buffer-name-arg "*Message*")))
+            (unless (bufferp text)
+              (erase-buffer)
+              (insert text))
+            (let ((lines
+                   (if (= (buffer-size) 0)
+                       0
+                       (count-screen-lines #f #f #f
+                                           (frame-minibuffer-window
+                                            (*current-frame*))))))
+              (cond ((= lines 0))
+                    ((and (or (<= lines 1)
+                              (<= lines
+                                  (if (*resize-mini-windows*)
+                                      (max-mini-window-lines)
+                                      1)))
+                          ;; "Don't use the echo area if the output buffer
+                          ;; is already displayed in the selected frame."
+                          (not (get-buffer-window (current-buffer))))
+                     ;; "Echo area."
+                     (goto-char (point-max))
+                     (when (bolp)
+                       (backward-char 1))
+                     (message "%s" (buffer-substring (point-min) (point))))
+                    (else
+                     ;; "Buffer."
+                     (goto-char (point-min))
+                     (display-buffer (current-buffer) action frame-arg)))))))))
+
     (define shell-command-history (make<history> '()))
     ;; `shell-command-history` (`simple.el:4352`): "History list for
     ;; `shell-command`."
@@ -5058,6 +5359,7 @@ else is Emacs's - the `Eval: ' prompt, the result echoed, and a
              (default (and (pair? args) (car args))))
         (read-from-minibuffer prompt initial
                               minibuffer-local-shell-command-map
+                              #f
                               (or hist shell-command-history)
                               default)))
 
@@ -5070,11 +5372,8 @@ Interactively, prompt for COMMAND in the minibuffer.
 If COMMAND ends in `&', execute it asynchronously.  Otherwise
 COMMAND is executed synchronously.
 
-**Not carried yet**: the asynchronous arm (it is built on
-`start-process`, which needs the process layer), and the
-separate-output-buffer arm (it is `shell-command-on-region`, which is
-not ported).  The synchronous output-to-current-buffer arm is Emacs's
-whole, and it is the one `shell-command-to-string` runs."
+The asynchronous and separate-output-buffer arms are
+`async-shell-command`'s and `shell-command-on-region`'s, as in the C."
       (interactive
        ;; **Two named gaps in this spec**: Emacs abbreviates the
        ;; directory in the prompt (`abbreviate-file-name`) and offers
@@ -5133,8 +5432,310 @@ whole, and it is the one `shell-command-to-string` runs."
                              pos)))
                 ;; Output goes in a separate buffer.
                 (if (string-match "[ \t]*&[ \t]*\\'" command)
-                    (error "shell-command: asynchronous commands need start-process (the process layer is not ported)")
-                    (error "shell-command: a separate output buffer needs shell-command-on-region (not ported)")))))))
+                    (shell-command--async command output-buffer error-buffer)
+                    (shell-command-on-region (point) (point) command
+                                             output-buffer #f error-buffer)))))))
+
+    (define-custom *async-shell-command-width* #f
+      "Number of display columns available for asynchronous shell command output.
+If nil, use the shell default number (usually 80 columns).
+If a positive integer, tell the shell to use that number of columns for
+command output."
+      :type '(choice (const :tag "Use system limit" nil)
+                     (integer :tag "Fixed width" :value 80))
+      :group 'shell
+      :version "27.1")
+
+    (define *comint-term-environment-function* (make-parameter #f))
+    ;; ^ `comint-term-environment' (`comint.el'), which the C's async arm
+    ;; reaches with `(require 'shell)` -> `comint`. comint is above this
+    ;; library (it imports it), so it arrives through a seam, as the
+    ;; completion display does; comint installs it as it loads. Nil means
+    ;; no terminal environment - the answers are then the process's own,
+    ;; and TERM is simply not forced for the child.
+
+    (define *shell-command-process-filter-function* (make-parameter #f))
+    ;; ^ `comint-output-filter', which the C gives the async process "for
+    ;; proper handling of carriage motion". Same seam reason; nil means
+    ;; the process keeps its default filter, which inserts the output.
+
+    (define (shell-command--async command output-buffer error-buffer)
+      ;; The asynchronous arm of GNU Emacs's `shell-command'
+      ;; (`simple.el:4758'): "Command ending with ampersand means
+      ;; asynchronous." ERROR-BUFFER is ignored, as the C's docstring
+      ;; says it is.
+      ;;
+      ;; Named gaps: `(require 'shell)` and `(funcall
+      ;; async-shell-command-mode)` - Shell mode is not ported, so the
+      ;; output buffer keeps its existing major mode; the two
+      ;; `kill-local-variable` calls on `shell-file-name`/
+      ;; `shell-command-switch`, which are plain variables here, not
+      ;; buffer-locals; and the `add-function`-based deferred display,
+      ;; which is not ported - the buffer is displayed immediately even
+      ;; when `async-shell-command-display-buffer` is nil.
+      ;;--------------------------------------------------------------
+      (let* ((_ (or (not output-buffer)
+                    (bufferp output-buffer)
+                    (string? output-buffer)
+                    (error "Asynchronous shell commands cannot output to current buffer")))
+             ;; "Remove the ampersand and test if the command is not empty
+             ;; before creating a new buffer."
+             (command (substring command 0 (match-beginning 0)))
+             (_ (or (not (string=? command ""))
+                    (error "Empty asynchronous command")))
+             (buffer (get-buffer-create
+                      (or output-buffer shell-command-buffer-name-async)))
+             (bname (buffer-name buffer))
+             (proc (get-buffer-process buffer))
+             (directory (default-directory)))
+        ;; "Ask the user what to do with already running process."
+        (when proc
+          (cond
+           ((eq? (*async-shell-command-buffer*) 'confirm-kill-process)
+            ;; "If will kill a process, query first."
+            (shell-command--same-buffer-confirm "Kill it")
+            (kill-process proc))
+           ((eq? (*async-shell-command-buffer*) 'confirm-new-buffer)
+            ;; "If will create a new buffer, query first."
+            (shell-command--same-buffer-confirm "Use a new buffer")
+            (set! buffer (generate-new-buffer bname)))
+           ((eq? (*async-shell-command-buffer*) 'new-buffer)
+            ;; "It will create a new buffer."
+            (set! buffer (generate-new-buffer bname)))
+           ((eq? (*async-shell-command-buffer*) 'confirm-rename-buffer)
+            ;; "If will rename the buffer, query first."
+            (shell-command--same-buffer-confirm "Rename it")
+            (with-current-buffer buffer
+              (rename-buffer (buffer-name (current-buffer)) #t))
+            (set! buffer (get-buffer-create bname)))
+           ((eq? (*async-shell-command-buffer*) 'rename-buffer)
+            ;; "It will rename the buffer."
+            (with-current-buffer buffer
+              (rename-buffer (buffer-name (current-buffer)) #t))
+            (set! buffer (get-buffer-create bname)))))
+        (with-current-buffer buffer
+          (shell-command-save-pos-or-erase)
+          (set!buffer-default-directory (current-buffer) directory)
+          (let* ((width (*async-shell-command-width*))
+                 (term (or (and (*comint-term-environment-function*)
+                                ((*comint-term-environment-function*)))
+                           '()))
+                 (env (append
+                       (if (and (exact-integer? width) (>= width 0))
+                           (list (%emacs-format "COLUMNS=%d" width))
+                           '())
+                       term
+                       (*process-environment*))))
+            (parameterize ((*process-environment* env))
+              (set! proc
+                    (start-process-shell-command "Shell" buffer command))))
+          (set-buffer-local-value! (current-buffer) 'mode-line-process
+                                   '(":%s"))
+          (set-buffer-local-value!
+           (current-buffer) 'revert-buffer-function
+           (lambda rest (shell-command--async command buffer error-buffer)))
+          (set-process-sentinel proc shell-command-sentinel)
+          (let ((filter (*shell-command-process-filter-function*)))
+            (when filter
+              (set-process-filter proc filter)))
+          (display-buffer buffer '(#f (allow-no-window . #t))))
+        proc))
+
+    (define-command (async-shell-command command . rest)
+      "Execute string COMMAND asynchronously in background.
+
+Like `shell-command', but adds `&' at the end of COMMAND
+to execute it asynchronously.
+
+The output appears in OUTPUT-BUFFER, which could be a buffer or
+the name of a buffer, and defaults to `shell-command-buffer-name-async'
+if nil or omitted.
+
+You can customize `async-shell-command-buffer' to specify what to do
+when the buffer specified by `shell-command-buffer-name-async' is
+already taken by another running shell command.
+
+Optional argument ERROR-BUFFER is for backward compatibility; it
+is ignored, and error output of the async command is always
+mingled with its regular output."
+      (interactive
+       ;; The C's initial-contents (the visited file's relative name) is
+       ;; `files.el`'s, above this library, and is a named gap in
+       ;; `shell-command`'s spec too.
+       (list
+        (read-shell-command
+         (if (*shell-command-prompt-show-cwd*)
+             (%emacs-format "Async shell command in `%s': "
+                            (default-directory))
+             "Async shell command: ")
+         #f #f)
+        #f
+        (*shell-command-default-error-buffer*)))
+      (let ((output-buffer (and (pair? rest) (car rest)))
+            (error-buffer (and (pair? rest) (pair? (cdr rest)) (cadr rest))))
+        (unless (string-match "&[ \t]*\\'" command)
+          (set! command (concat command " &")))
+        (shell-command command output-buffer error-buffer)))
+
+    (define-command (shell-command-on-region start end command . rest)
+      "Execute string COMMAND in inferior shell with region as input.
+Normally display output (if any) in temp buffer specified
+by `shell-command-buffer-name'; prefix arg means replace the region
+with it.  Return the exit code of COMMAND.
+
+To specify a coding system for converting non-ASCII characters
+in the input and output to the shell command, use \\[universal-coding-system-argument]
+before this command.  By default, the input (from the current buffer)
+is encoded using coding-system specified by `process-coding-system-alist',
+falling back to `default-process-coding-system' if no match for COMMAND
+is found in `process-coding-system-alist'.
+
+If the command generates output, the output may be displayed
+in the echo area or in a buffer.
+If the output is short enough to display in the echo area
+\\(determined by the variable `max-mini-window-height' if
+`resize-mini-windows' is non-nil), it is shown there.
+Otherwise it is displayed in the buffer named by `shell-command-buffer-name'.
+The output is available in that buffer in both cases.
+
+If there is output and an error, a message about the error
+appears at the end of the output.
+
+If the optional fourth argument OUTPUT-BUFFER is non-nil,
+that says to put the output in some other buffer.
+If OUTPUT-BUFFER is a buffer or buffer name, put the output there.
+If OUTPUT-BUFFER is not a buffer and not nil,
+insert output in the current buffer.
+In either case, the output is inserted after point (leaving mark after it).
+
+If REPLACE, the optional fifth argument, is non-nil, replace the
+region with the output.
+The optional sixth arg ERROR-BUFFER, if non-nil, is a buffer or
+buffer name to which to direct the command's standard error output.
+The optional seventh arg DISPLAY-ERROR-BUFFER, if non-nil, means to
+display the error buffer if there were any errors.
+REGION-NONCONTIGUOUS-P is ignored and meant for internal use only."
+      (interactive
+       (let ((string #f))
+         (unless (mark)
+           (user-error "The mark is not set now, so there is no region"))
+         ;; "Do this before calling region-beginning and region-end, in
+         ;; case subprocess output relocates them while we are in the
+         ;; minibuffer."
+         (set! string (read-shell-command "Shell command on region: "))
+         (list (region-beginning) (region-end) string
+               (current-prefix-arg) (current-prefix-arg)
+               (*shell-command-default-error-buffer*) #t #f)))
+      (let ((output-buffer (and (pair? rest) (car rest)))
+            (replace (and (pair? rest) (pair? (cdr rest)) (cadr rest)))
+            (error-buffer (and (pair? rest) (pair? (cdr rest))
+                               (pair? (cddr rest)) (caddr rest)))
+            (display-error-buffer (and (pair? rest) (pair? (cdr rest))
+                                       (pair? (cddr rest))
+                                       (pair? (cdddr rest))
+                                       (car (cdddr rest))))
+            (exit-status #f))
+        (when error-buffer
+          (error "shell-command-on-region: an error buffer needs format-insert-file (format.el is not ported)"))
+        ;; The C's `region-noncontiguous-p` arm is not carried:
+        ;; rectangular regions and `region-extract-function` are not
+        ;; ported, and the interactive spec always passes nil here.
+        (if (or replace
+                (and output-buffer
+                     (not (or (bufferp output-buffer)
+                              (string? output-buffer)))))
+            ;; "Replace specified region with output from command."
+            (let ((swap (and replace (< start end))))
+              ;; "Don't muck with mark unless REPLACE says we should."
+              (goto-char start)
+              (when (and replace (not (eq? replace 'no-mark)))
+                (push-mark (point) 'nomsg))
+              (set! exit-status
+                    (call-shell-region start end command replace #t))
+              ;; "Don't muck with mark unless REPLACE says we should."
+              (when (and replace swap (not (eq? replace 'no-mark)))
+                (exchange-point-and-mark)))
+            ;; "No prefix argument: put the output in a temp buffer,
+            ;; replacing its entire contents."
+            (let ((buffer (get-buffer-create
+                           (or output-buffer shell-command-buffer-name))))
+              ;; `set-buffer-major-mode` is files.el's, above this
+              ;; library; the output buffer keeps its mode (named gap).
+              (dynamic-wind
+               (lambda () #f)
+               (lambda ()
+                 (if (and (eq? buffer (current-buffer))
+                          (or (not (*shell-command-dont-erase-buffer*))
+                              (eq? (*shell-command-dont-erase-buffer*)
+                                   'erase))
+                          (and (not (eq? buffer
+                                          (get-buffer
+                                           shell-command-buffer-name)))
+                               (not (region-active-p))))
+                     ;; "If the input is the same buffer as the output,
+                     ;; delete everything but the specified region, then
+                     ;; replace that region with the output."
+                     (begin
+                       (set!buffer-read-only buffer #f)
+                       (delete-region (max start end) (point-max))
+                       (delete-region (point-min) (min start end))
+                       (set! exit-status
+                             (call-process-region
+                              (point-min) (point-max) shell-file-name
+                              #t #t #f shell-command-switch command)))
+                     ;; "Clear the output buffer, then run the command
+                     ;; with output there."
+                     (begin
+                       (let ((directory (default-directory)))
+                         (with-current-buffer buffer
+                           (unless output-buffer
+                             (set!buffer-default-directory
+                              (current-buffer) directory))
+                           (shell-command-save-pos-or-erase)))
+                       (set! exit-status
+                             (call-shell-region start end command #f
+                                                buffer)))))
+               (lambda ()
+                 ;; "Report the output."
+                 (with-current-buffer buffer
+                   (set-buffer-local-value!
+                    (current-buffer) 'revert-buffer-function
+                    (lambda rest (shell-command command)))
+                   (set-buffer-local-value!
+                    (current-buffer) 'mode-line-process
+                    (cond ((not exit-status) " - Error")
+                          ((string? exit-status)
+                           (%emacs-format " - Signal [%s]" exit-status))
+                          ((not (equal? 0 exit-status))
+                           (%emacs-format " - Exit [%d]" exit-status))
+                          (else #f)))
+                   (if (> (point-max) (point-min))
+                       ;; "There's some output, display it."
+                       (begin
+                         (display-message-or-buffer (current-buffer))
+                         (shell-command-set-point-after-cmd buffer))
+                       ;; "No output; error?"
+                       (let ((output "no output"))
+                         (cond ((not exit-status)
+                                (message "(Shell command failed with error)"))
+                               ((equal? 0 exit-status)
+                                (message "(Shell command succeeded with %s)"
+                                         output))
+                               ((string? exit-status)
+                                (message "(Shell command killed by signal %s)"
+                                         exit-status))
+                               (else
+                                (message
+                                 "(Shell command failed with code %d and %s)"
+                                 exit-status output))))))))))
+        exit-status))
+
+    ;; `bindings.el:1264`-`:1266`'s three keys. Their commands name this
+    ;; library's prompting half, so the bindings live here, after the
+    ;; definitions (a binding is a value).
+    (define-key *default-keymap* (kbd "M-!") shell-command)
+    (define-key *default-keymap* (kbd "M-|") shell-command-on-region)
+    (define-key *default-keymap* (kbd "M-&") async-shell-command)
 
     ;; `shell-command-to-string` (`simple.scm`) calls through here.
     (*shell-command-function* shell-command)

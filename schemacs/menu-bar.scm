@@ -12,35 +12,43 @@
   ;; order, same labels, same `:help` strings - so that adding one later
   ;; is a line, not a rewrite.
   ;;
-  ;; **Not here yet, and what each waits for:**
+  ;; **All six menus are here**: File, Edit, Options, Buffers, Tools and
+  ;; Help, in `menu-bar.el`'s own definition and display orders. What
+  ;; each leaves out is listed; the omission is always a command this
+  ;; tree does not have, never an item left for later.
   ;;
-  ;;   File: Print (ps-print), Close Tab / New Tab (tab-bar), Undelete
-  ;;     Frame (frame.c's deleted-frame ring), New Frame on Monitor /
-  ;;     Display Server (frame parameters, the display server),
-  ;;     Recover Crashed Session (auto-save), Open ... In Project
-  ;;     (project.el), Open File... as `menu-find-file-existing'
-  ;;     (`find-file-existing' is `(find-file FILENAME t)', which this
-  ;;     tree's `find-file' has no second argument for yet - the entry
-  ;;     uses `find-file').
+  ;;   File: "Print" is the two `lpr.el` entries; the four PostScript
+  ;;     ones (ps-print), Undelete Frame (frame.c's deleted-frame ring),
+  ;;     New Frame on Monitor/Display Server, Recover Crashed Session
+  ;;     (auto-save) and the project entries (project.el) are not here.
   ;;
-  ;;   Edit: Fill (fill.el), Bookmarks (bookmark.el), Go To
-  ;;     (menu-bar-goto-menu: imenu, tags), Search (menu-bar-search-menu:
-  ;;     the nonincremental search commands and the search ring),
-  ;;     Paste from Kill Menu (`yank-menu', which needs a menu built from
-  ;;     a list at click time), Clear (`delete-active-region').
+  ;;   Edit: "Go To" is Goto Line, Goto Beginning and Goto End - the
+  ;;     xref and tags items are not ported - and "Fill" is here.
+  ;;     Bookmarks, the nonincremental Search submenu, "Paste from Kill
+  ;;     Menu" (needs a menu built from a list at click time) and
+  ;;     "Clear" (`delete-active-region') are not.
   ;;
-  ;;   Options, Buffers, Tools, Help: not here at all. Buffers needs
-  ;;     `frame-or-buffer-changed-p' (and `next-buffer'/`previous-buffer',
-  ;;     which are window.c's buffer history) before its menu can be
-  ;;     rebuilt by a hook; Options needs `menu-bar-make-toggle' and the
-  ;;     `:button (:toggle . VAR)' machinery; Help names mostly commands
-  ;;     from help.el.
+  ;;   Options: the Show/Hide submenu carries the toggles this tree has
+  ;;     (Tool Bar/Tab Bar/Menu Bar, Tooltips, Scroll Bar, Fringe, Window
+  ;;     Tab Line, Size/Line/Column indication), the Line Wrapping
+  ;;     submenu its three commands, the Multilingual Environment the
+  ;;     coding-system commands. Customize (the UI is not ported), Save
+  ;;     Options (no custom-file writer), Packages, the font panel, the
+  ;;     debugger toggles (no `debug-on-error`), CUA, uniquify,
+  ;;     save-place/desktop, Battery/Time, Speedbar/Outlines, line
+  ;;     numbers and Window Divider are not.
   ;;
-  ;; `menu-bar-mode' is not here either: it sets the frame parameter
-  ;; `menu-bar-lines' on every frame, and this tree has no frame
-  ;; parameters. The bar is therefore always on, showing whatever
-  ;; `[menu-bar]' holds, which is what a frame with `menu-bar-lines' 1
-  ;; shows.
+  ;;   Tools: Compile and the Shell Commands submenu; grep, project,
+  ;;     gdb, spell, ediff and vc are not ported.
+  ;;
+  ;;   Help: the Describe submenu (buffer modes, key, command,
+  ;;     function, variable, face, bindings, coding system). The manuals,
+  ;;     tutorials, apropos and bug reporting need Info, mail and
+  ;;     apropos, which are not ported.
+  ;;
+  ;; `menu-bar-mode` and `menu-bar-lines` are here: the mode sets the
+  ;; frame parameter on every frame, and a frame with no parameter shows
+  ;; the bar (`%frame-menu-bar-lines`).
   ;;--------------------------------------------------------------
 
   (import
@@ -71,7 +79,10 @@
     ;; The Buffers menu rebuilds its keymap in place, so the clearing is
     ;; here: `hash-clear!` is Guile's, and the order list is the keymap's
     ;; own export.
-    (only (guile) caddr format filter hash-clear! sort)
+    ;; `syntax-case` and `datum->syntax` build `menu-bar-make-mm-toggle`'s
+    ;; quoted item with the *caller's* symbol, as `easy-mmode`'s macros do.
+    (only (guile) caddr datum->syntax format filter hash-clear! sort
+          syntax syntax->datum syntax-case)
     ;; the debug guard's report, and `display` (not `(scheme base)`'s)
     (only (scheme write) display)
     (only (schemacs character) kbd)
@@ -88,6 +99,8 @@
     ;; The Edit menu's commands.
     (only (schemacs simple)
           kill-region kill-ring-save yank undo undo-redo mark-whole-buffer
+          ;; The line-wrapping commands' bodies.
+          visual-line-mode toggle-truncate-lines
           ;; The undo state its `:enable` expressions read: Emacs's
           ;; `undo--last-change-was-undo-p`, `last-command` and the kill
           ;; ring's `or` arm.
@@ -98,7 +111,20 @@
           keyboard-quit next-line previous-line insert-newline
           right-char left-char)
     (only (schemacs cmds) forward-char backward-char)
-    (only (schemacs isearch) isearch-forward isearch-backward)
+    (only (schemacs isearch) isearch-forward isearch-backward
+          isearch-forward-regexp isearch-backward-regexp
+          isearch-forward-word isearch-forward-symbol
+          isearch-update-ring search-ring regexp-search-ring
+          ;; The nonincremental searches run `isearch-search-fun-default`
+          ;; with `search-default-mode` as the mode, exactly as the C's
+          ;; two `let`s do.
+          search-default-mode isearch-search-fun-default
+          isearch-regexp isearch-regexp-function
+          ;; The Default Search Options submenu's modes.
+          word-search-regexp isearch-symbol-regexp)
+    ;; The Search submenu's four nonincremental searches.
+    (only (schemacs search) search-forward search-backward
+          re-search-forward re-search-backward)
     (only (schemacs replace)
           query-replace query-replace-regexp replace-string)
     ;; "Execute Command" is callint.c's prompt, and the prompt is the
@@ -139,19 +165,38 @@
     (only (schemacs buffer)
           buffer-list buffer-local-value buffer-name current-buffer
           buffer-read-only? buffer-modified-p buffer-file-name
+          ;; The line-wrapping wrappers write `word-wrap` and read
+          ;; `truncate-lines` through the buffer's slots - `simple.el`'s
+          ;; `setq` of the C variables.
+          set-buffer-local-value! buffer-truncate-lines
           ;; Emacs's `buffer-undo-list`, which the Undo and Redo items'
           ;; `:enable` expressions read.
-          text-editor-undo-list)
+          text-editor-undo-list
+          ;; `toggle-case-fold-search` toggles buffer.c's
+          ;; `case-fold-search`.
+          *case-fold-search*)
     ;; The Paste item asks whether anything owns the clipboard -
     ;; `select.el`'s question, over the display's own answer.
     (only (schemacs select) gui-backend-selection-exists-p)
     ;; The menu lists frames as well as buffers, which is what
     ;; `frame-or-buffer-changed-p` compares.
-    (only (schemacs frame) frame-list frame-name)
-    ;; The hook that rebuilds the Buffers menu, `xdisp.c`'s.
+    (only (schemacs frame) frame-list frame-name
+          ;; `menu-bar-frame-for-menubar` and its three callers: the
+          ;; frame whose bar is being built, its live/visible test and
+          ;; its selected window's minibuffer test.
+          frame-type? frame-parameter frame-selected-window frame-visible-p
+          window-minibuffer-p)
+    ;; The hook that rebuilds the Buffers menu, `xdisp.c`'s, and the
+    ;; frame the bar is being built for.
     (only (schemacs xdisp)
-          *menu-bar-update-hook* menu-item-width posn-at-x-y
-          redisplay-frames!)
+          *menu-bar-update-hook* *menu-updating-frame*
+          menu-item-width posn-at-x-y redisplay-frames!
+          ;; The toggle commands' `(force-mode-line-update t)`
+          ;; (`menu-bar.el:757`), which redraws the tick.
+          force-mode-line-update)
+    ;; The debugger toggles' variables - `eval.c`'s DEFVARs, `cus-start.el`'s
+    ;; custom entries.
+    (only (schemacs eval) debug-on-error debug-on-quit)
     ;; `menu-bar-mode` sets the parameter on every frame, and rewrites
     ;; `default-frame-alist` when it is there.
     (only (schemacs frame)
@@ -165,6 +210,11 @@
     (only (schemacs marker) marker-position)
     ;; "Menu Bar mode disabled ..." - `message` is `editfns.c`'s.
     (only (schemacs editfns) message)
+    ;; The Show/Hide entries set their variables the way Customize does,
+    ;; which is the only route that runs a `define-custom`'s `:set`.
+    (only (schemacs cus-edit) customize-set-variable)
+    ;; "Multilingual Environment" is `mule-cmds.el`'s menu.
+    (only (schemacs international mule-cmds) mule-menu-keymap)
     ;; The two seams `mouse.scm` leaves for this library: the popup a
     ;; mode-line menu is shown with, and the Edit menu the major-mode
     ;; menu falls back to. Imported here - and not `menu-bar` there -
@@ -175,9 +225,44 @@
 
   (export
    menu-bar-separator
-   menu-bar-file-menu menu-bar-edit-menu
+   menu-bar-file-menu menu-bar-edit-menu menu-bar-print-menu
+   menu-bar-goto-menu menu-bar-options-menu menu-bar-tools-menu
+   menu-bar-help-menu menu-bar-describe-menu
+   menu-bar-line-wrapping-menu menu-bar-showhide-menu
+   menu-bar-showhide-scroll-bar-menu menu-bar-showhide-fringe-menu
+   menu-bar-showhide-tool-bar-menu menu-bar-shell-commands-menu
+   ;; The small predicates and the Show/Hide commands
+   ;; (`menu-bar.el:1000-1460`, `:2204-2235`).
+   menu-bar-frame-for-menubar menu-bar-positive-p
+   menu-bar-menu-frame-live-and-visible-p menu-bar-non-minibuffer-window-p
+   toggle-menu-bar-mode-from-frame
+   menu-bar--visual-line-mode-enable menu-bar--toggle-truncate-long-lines
+   menu-bar--wrap-long-lines-window-edge
+   menu-bar-no-scroll-bar menu-bar-left-scroll-bar menu-bar-right-scroll-bar
+   menu-bar-showhide-fringe-menu-customize-disable
+   menu-bar-showhide-fringe-menu-customize-left
+   menu-bar-showhide-fringe-menu-customize-right
+   menu-bar-showhide-fringe-menu-customize-reset
+   menu-bar-set-tool-bar-position
+   menu-bar-showhide-tool-bar-menu-customize-disable
+   menu-bar-showhide-tool-bar-menu-customize-enable-left
+   menu-bar-showhide-tool-bar-menu-customize-enable-right
+   menu-bar-showhide-tool-bar-menu-customize-enable-top
+   menu-bar-showhide-tool-bar-menu-customize-enable-bottom
    menu-find-file-existing
-   menu-bar-i-search-menu menu-bar-replace-menu
+   menu-bar-i-search-menu menu-bar-replace-menu menu-bar-search-menu
+   ;; The Options menu's Default Search Options submenu and the commands
+   ;; its items run (`menu-bar.el:1484`).
+   menu-bar-search-options-menu
+   menu-bar-search-literal menu-bar-search-regexp
+   menu-bar-search-words menu-bar-search-symbols
+   toggle-case-fold-search
+   ;; The debugger toggles (`menu-bar.el:1578`-`:1587`).
+   toggle-debug-on-error toggle-debug-on-quit
+   menu-bar-last-search-type
+   nonincremental-search-forward nonincremental-search-backward
+   nonincremental-re-search-forward nonincremental-re-search-backward
+   nonincremental-repeat-search-forward nonincremental-repeat-search-backward
    kill-this-buffer kill-this-buffer-enabled-p
    delete-frame-enabled-p
    *menu-bar-close-window*
@@ -208,9 +293,9 @@
                   (make-sparse-keymap "menu-bar")))
 
     ;; "Force Help item to come last, after the major mode's own items."
-    ;; The Help menu is not ported yet; the variable is still set to what
-    ;; `menu-bar.el` sets, because it is `keyboard.c`'s and something else
-    ;; reading the bar (a user's own Help menu) expects it.
+    ;; `menu-bar-keymap` is where this is applied (`seq-position` over
+    ;; the list), which is how the bar reads File Edit Options Buffers
+    ;; Tools Help although Help is defined last and `define-key` prepends.
     (set! *menu-bar-final-items* '(help-menu))
 
 
@@ -237,9 +322,8 @@ in the tool bar will close the current window where possible."
       ;; signalling "Attempt to delete the sole visible or iconified
       ;; frame" when clicked.
       ;;
-      ;; `frame-visible-p` is not ported - nothing here iconifies a frame,
-      ;; so every live frame is visible and the count is the list's
-      ;; length.
+      ;; `frame-visible-p` answers true for every live frame here -
+      ;; nothing iconifies - so the count is the list's length.
       ;;--------------------------------------------------------------
       (> (length (*frame-list*)) 1))
 
@@ -279,6 +363,739 @@ to invoke a similar command with `M-x', use `kill-current-buffer'."
             (error "This command must be called from a menu or a tool bar"))))
 
     ;;----------------------------------------------------------------
+    ;; `menu-bar-make-mm-toggle` - `menu-bar.el:715`
+    ;;----------------------------------------------------------------
+
+    (define-syntax menu-bar-make-mm-toggle
+      ;; GNU Emacs's `menu-bar-make-mm-toggle` (`menu-bar.el:715`): "Make a
+      ;; menu-item for a global minor mode toggle. FNAME is the minor mode's
+      ;; name (variable and function). DOC is the text to use for the menu
+      ;; entry. HELP is the text to use for the tooltip. PROPS are
+      ;; additional properties."
+      ;;
+      ;; The macro builds a *quoted* menu item: FNAME is the command symbol,
+      ;; and the `:button` expression is `(and (default-boundp 'FNAME)
+      ;; (default-value 'FNAME))`, which `parse_menu_item` evaluates when
+      ;; the bar is built. The symbol has to come from the call site's
+      ;; identifier (`syntax->datum`), not from a template - a template's
+      ;; `fname` would be the *procedure* of that name, which is always
+      ;; true and would tick every toggle on.
+      ;;
+      ;; **The tree's `default-boundp`/`default-value` pair is exact for a
+      ;; `define-minor-mode` `:global` mode**: the macro stores the mode's
+      ;; state with `set-default` (`easy-mmode.scm`), so both answer. A
+      ;; hand-written mode whose state is a parameter (`blink-cursor-mode`,
+      ;; `scroll-bar-mode`) is written out by hand instead.
+      ;;--------------------------------------------------------------
+      (lambda (stx)
+        (define (item fname doc help props)
+          (let ((sym (syntax->datum fname)))
+            (list 'quote
+                  (append (list 'menu-item (syntax->datum doc) sym)
+                          props
+                          (list ':help (syntax->datum help)
+                                ':button
+                                (list ':toggle 'and
+                                      (list 'default-boundp (list 'quote sym))
+                                      (list 'default-value
+                                            (list 'quote sym))))))))
+        (syntax-case stx ()
+          ((_ fname doc help)
+           (datum->syntax stx (item #'fname #'doc #'help '())))
+          ((_ fname doc help (prop ...))
+           (datum->syntax stx
+                          (item #'fname #'doc #'help
+                                (syntax->datum #'(prop ...))))))))
+
+    ;;----------------------------------------------------------------
+    ;; The small predicates `menu-bar.el` defines - `:1139`-`:1150`
+    ;;----------------------------------------------------------------
+
+    (define (menu-bar-frame-for-menubar)
+      "Return the frame suitable for updating the menu bar."
+      ;; `menu-bar.el:1139`. `menu-updating-frame` is `xdisp.c`'s variable,
+      ;; set to the frame whose bar is being built; here it is the
+      ;; parameter `*menu-updating-frame*`, bound by the redisplay and by
+      ;; the Gtk front end around the item build.
+      (or (and (frame-type? (*menu-updating-frame*)) (*menu-updating-frame*))
+          (selected-frame)))
+
+    (define (menu-bar-positive-p val)
+      "Return non-nil if VAL is a positive number."
+      ;; `menu-bar.el:1145`.
+      (and (number? val) (> val 0)))
+
+    (define (menu-bar-menu-frame-live-and-visible-p)
+      "Return non-nil if the menu frame is alive and visible."
+      ;; `menu-bar.el:2211`. This tree iconifies nothing, so
+      ;; `frame-visible-p` is true for every live frame; the test is still
+      ;; the C's two questions.
+      (let ((menu-frame (menu-bar-frame-for-menubar)))
+        (and (frame-live-p menu-frame)
+             (frame-visible-p menu-frame))))
+
+    (define (menu-bar-non-minibuffer-window-p)
+      "Return non-nil if the menu frame's selected window is no minibuffer window."
+      ;; `menu-bar.el:2222`.
+      (let ((menu-frame (menu-bar-frame-for-menubar)))
+        (and (frame-live-p menu-frame)
+             (not (window-minibuffer-p (frame-selected-window menu-frame))))))
+
+    ;;----------------------------------------------------------------
+    ;; `toggle-menu-bar-mode-from-frame` - `menu-bar.el:2663`
+    ;;----------------------------------------------------------------
+
+    (define-command (toggle-menu-bar-mode-from-frame . args)
+      "Toggle display of the menu bar.
+See `menu-bar-mode' for more information."
+      ;; GNU Emacs's `toggle-menu-bar-mode-from-frame`
+      ;; (`menu-bar.el:2663`): the Show/Hide menu's Menu Bar item, so the
+      ;; toggle reflects the *current frame's* `menu-bar-lines`.
+      (interactive (list (or (current-prefix-arg) 'toggle)))
+      (let ((arg (if (pair? args) (car args) #f)))
+        (if (eq? arg 'toggle)
+            (menu-bar-mode
+             (if (menu-bar-positive-p
+                  (frame-parameter (menu-bar-frame-for-menubar)
+                                   'menu-bar-lines))
+                 0 1))
+            (menu-bar-mode arg))))
+
+    ;;----------------------------------------------------------------
+    ;; The line-wrapping helpers - `menu-bar.el:1420`-`:1450`
+    ;;----------------------------------------------------------------
+
+    (define-command (menu-bar--visual-line-mode-enable)
+      "Enable visual line mode."
+      ;; `menu-bar.el:1420`. `visual-line-mode` is a Lisp-1 command here,
+      ;; so its value is the buffer slot, as `define-minor-mode`'s own
+      ;; body reads it.
+      (interactive)
+      (unless (buffer-local-value (current-buffer) 'visual-line-mode #f)
+        (visual-line-mode 1))
+      (message "Visual-Line mode enabled"))
+
+    (define-command (menu-bar--toggle-truncate-long-lines)
+      "Toggle long lines mode."
+      ;; `menu-bar.el:1427`.
+      (interactive)
+      (when (buffer-local-value (current-buffer) 'visual-line-mode #f)
+        (visual-line-mode -1))
+      (set-buffer-local-value! (current-buffer) 'word-wrap #f)
+      (toggle-truncate-lines 1))
+
+    (define-command (menu-bar--wrap-long-lines-window-edge)
+      "Wrap long lines at window edge."
+      ;; `menu-bar.el:1434`.
+      (interactive)
+      (when (buffer-local-value (current-buffer) 'visual-line-mode #f)
+        (visual-line-mode -1))
+      (set-buffer-local-value! (current-buffer) 'word-wrap #f)
+      (if (buffer-truncate-lines (current-buffer))
+          (toggle-truncate-lines -1)))
+
+    ;;----------------------------------------------------------------
+    ;; The Print menu - `menu-bar.el:33`
+    ;;----------------------------------------------------------------
+
+    (define menu-bar-print-menu
+      ;; GNU Emacs's `menu-bar-print-menu` (`menu-bar.el:33`), less the
+      ;; four PostScript entries: `ps-print` is not ported.
+      (let ((menu (make-sparse-keymap "Print")))
+        (define-key menu (kbd "<print-region>")
+          '(menu-item "Print Region" print-region
+                      :enable (mark-active)
+                      :help "Print region between mark and current position"))
+        (define-key menu (kbd "<print-buffer>")
+          '(menu-item "Print Buffer" print-buffer
+                      :enable (menu-bar-menu-frame-live-and-visible-p)
+                      :help "Print current buffer with page headings"))
+        menu))
+
+    ;;----------------------------------------------------------------
+    ;; The Go To menu - `menu-bar.el:437`
+    ;;----------------------------------------------------------------
+
+    (define menu-bar-goto-menu
+      ;; GNU Emacs's `menu-bar-goto-menu` (`menu-bar.el:437`), less the
+      ;; xref and tags entries (no xref, and `visit-tags-table` is
+      ;; `etags`'s) and "Goto Buffer Position..." (`goto-char` is not a
+      ;; command here).
+      (let ((menu (make-sparse-keymap "Go To")))
+        ;; The C's definition order (`:475-485`), and so its display
+        ;; order reversed: Goto Line..., Goto Beginning, Goto End.
+        (define-key menu (kbd "<end-of-buf>")
+          '(menu-item "Goto End of Buffer" end-of-buffer))
+        (define-key menu (kbd "<beg-of-buf>")
+          '(menu-item "Goto Beginning of Buffer" beginning-of-buffer))
+        (define-key menu (kbd "<go-to-line>")
+          '(menu-item "Goto Line..." goto-line
+                      :help "Read a line number and go to that line"))
+        menu))
+
+    ;;----------------------------------------------------------------
+    ;; Scroll Bar / Fringe / Tool Bar show/hide - `menu-bar.el:1000`-`:1289`
+    ;;----------------------------------------------------------------
+
+    (define-command (menu-bar-no-scroll-bar)
+      "Turn off scroll bars."
+      ;; `menu-bar.el:1096`. The variable's `:set` (scroll-bar.scm's
+      ;; `define-custom`) is what `customize-set-variable` reaches.
+      (interactive)
+      (customize-set-variable 'scroll-bar-mode #f))
+
+    (define-command (menu-bar-left-scroll-bar)
+      "Display scroll bars on the left of each window."
+      ;; `menu-bar.el:1104`.
+      (interactive)
+      (customize-set-variable 'scroll-bar-mode 'left))
+
+    (define-command (menu-bar-right-scroll-bar)
+      "Display scroll bars on the right of each window."
+      ;; `menu-bar.el:1098`.
+      (interactive)
+      (customize-set-variable 'scroll-bar-mode 'right))
+
+    (define menu-bar-showhide-scroll-bar-menu
+      ;; GNU Emacs's `menu-bar-showhide-scroll-bar-menu`
+      ;; (`menu-bar.el:1106`), less "Horizontal": there is no
+      ;; horizontal scroll bar here.
+      (let ((menu (make-sparse-keymap "Scroll Bar")))
+        ;; The C's definition order (`:1120-1133`), and so its display
+        ;; order reversed: None, On the Left, On the Right.
+        (define-key menu (kbd "<right>")
+          '(menu-item "On the Right" menu-bar-right-scroll-bar
+                      :help "Scroll bar on the right side"
+                      :visible (display-graphic-p)
+                      :button (:radio and (*scroll-bar-mode*)
+                                      (eq (frame-parameter #f
+                                                           'vertical-scroll-bars)
+                                          'right))))
+        (define-key menu (kbd "<left>")
+          '(menu-item "On the Left" menu-bar-left-scroll-bar
+                      :help "Scroll bar on the left side"
+                      :visible (display-graphic-p)
+                      :button (:radio and (*scroll-bar-mode*)
+                                      (eq (frame-parameter #f
+                                                           'vertical-scroll-bars)
+                                          'left))))
+        (define-key menu (kbd "<none>")
+          '(menu-item "No Vertical Scroll Bar" menu-bar-no-scroll-bar
+                      :help "Turn off vertical scroll bar"
+                      :visible (display-graphic-p)
+                      :button (:radio eq (*scroll-bar-mode*) #f)))
+        menu))
+
+    (define-command (menu-bar-showhide-fringe-menu-customize-disable)
+      "Do not display window fringes."
+      ;; `menu-bar.el:1037`.
+      (interactive)
+      (customize-set-variable 'fringe-mode 0))
+
+    (define-command (menu-bar-showhide-fringe-menu-customize-left)
+      "Display fringes only on the left of each window."
+      ;; `menu-bar.el:1031`. The tree's nil in a fringe style is `#f`
+      ;; (`fringe.scm`'s style table), not the symbol `nil`.
+      (interactive)
+      (customize-set-variable 'fringe-mode '(#f . 0)))
+
+    (define-command (menu-bar-showhide-fringe-menu-customize-right)
+      "Display fringes only on the right of each window."
+      ;; `menu-bar.el:1025`.
+      (interactive)
+      (customize-set-variable 'fringe-mode '(0 . #f)))
+
+    (define-command (menu-bar-showhide-fringe-menu-customize-reset)
+      "Reset the fringe mode: display fringes on both sides of a window."
+      ;; `menu-bar.el:1020`.
+      (interactive)
+      (customize-set-variable 'fringe-mode #f))
+
+    (define menu-bar-showhide-fringe-menu
+      ;; GNU Emacs's `menu-bar-showhide-fringe-menu`
+      ;; (`menu-bar.el:1043`), less "Customize Fringe" (`customize-variable`
+      ;; needs the Customize UI), the "Buffer Boundaries" submenu and
+      ;; "Empty Line Indicators" - the first needs `toggle-indicate-empty-lines`
+      ;; and the redisplay's boundary indicators, which are not ported.
+      (let ((menu (make-sparse-keymap "Fringe")))
+        ;; The C's definition order (`:1068-1082`), and so its display
+        ;; order reversed: None, On the Left, On the Right, Default.
+        (define-key menu (kbd "<default>")
+          '(menu-item "Default" menu-bar-showhide-fringe-menu-customize-reset
+                      :help "Default width fringe on both left and right side"
+                      :visible (display-graphic-p)
+                      :button (:radio eq (fringe-mode-value) #f)))
+        (define-key menu (kbd "<right>")
+          '(menu-item "On the Right" menu-bar-showhide-fringe-menu-customize-right
+                      :help "Fringe only on the right side"
+                      :visible (display-graphic-p)
+                      :button (:radio equal (fringe-mode-value) '(0 . #f))))
+        (define-key menu (kbd "<left>")
+          '(menu-item "On the Left" menu-bar-showhide-fringe-menu-customize-left
+                      :help "Fringe only on the left side"
+                      :visible (display-graphic-p)
+                      :button (:radio equal (fringe-mode-value) '(#f . 0))))
+        (define-key menu (kbd "<none>")
+          '(menu-item "None" menu-bar-showhide-fringe-menu-customize-disable
+                      :help "Turn off fringe"
+                      :visible (display-graphic-p)
+                      :button (:radio eq (fringe-mode-value) 0)))
+        menu))
+
+    (define (menu-bar-set-tool-bar-position position)
+      ;; `menu-bar.el:1150`.
+      (customize-set-variable 'tool-bar-mode #t)
+      (customize-set-variable 'tool-bar-position position))
+
+    (define-command (menu-bar-showhide-tool-bar-menu-customize-disable)
+      "Do not display tool bars."
+      ;; `menu-bar.el:1153`.
+      (interactive)
+      (customize-set-variable 'tool-bar-mode #f))
+
+    (define-command (menu-bar-showhide-tool-bar-menu-customize-enable-left)
+      "Display tool bars on the left side."
+      ;; `menu-bar.el:1157`.
+      (interactive)
+      (menu-bar-set-tool-bar-position 'left))
+
+    (define-command (menu-bar-showhide-tool-bar-menu-customize-enable-right)
+      "Display tool bars on the right side."
+      ;; `menu-bar.el:1161`.
+      (interactive)
+      (menu-bar-set-tool-bar-position 'right))
+
+    (define-command (menu-bar-showhide-tool-bar-menu-customize-enable-top)
+      "Display tool bars on the top side."
+      ;; `menu-bar.el:1165`.
+      (interactive)
+      (menu-bar-set-tool-bar-position 'top))
+
+    (define-command (menu-bar-showhide-tool-bar-menu-customize-enable-bottom)
+      "Display tool bars on the bottom side."
+      ;; `menu-bar.el:1169`.
+      (interactive)
+      (menu-bar-set-tool-bar-position 'bottom))
+
+    (define menu-bar-showhide-tool-bar-menu
+      ;; GNU Emacs's `menu-bar-showhide-tool-bar-menu`
+      ;; (`menu-bar.el:1175`), the `move-toolbar` branch. The radio test
+      ;; reads this tree's `tool-bar-mode-variable`, since `tool-bar-mode`
+      ;; is the command; `tool-bar-position` is a define-custom
+      ;; (`*tool-bar-position*`) whose frame parameter the setter maintains.
+      (let ((menu (make-sparse-keymap "Tool Bar")))
+        (define-key menu (kbd "<showhide-tool-bar-left>")
+          '(menu-item "On the Left"
+                      menu-bar-showhide-tool-bar-menu-customize-enable-left
+                      :help "Tool bar at the left side"
+                      :visible (display-graphic-p)
+                      :button (:radio and (tool-bar-mode-variable)
+                                      (eq (frame-parameter
+                                           (menu-bar-frame-for-menubar)
+                                           'tool-bar-position)
+                                          'left))))
+        (define-key menu (kbd "<showhide-tool-bar-right>")
+          '(menu-item "On the Right"
+                      menu-bar-showhide-tool-bar-menu-customize-enable-right
+                      :help "Tool bar at the right side"
+                      :visible (display-graphic-p)
+                      :button (:radio and (tool-bar-mode-variable)
+                                      (eq (frame-parameter
+                                           (menu-bar-frame-for-menubar)
+                                           'tool-bar-position)
+                                          'right))))
+        (define-key menu (kbd "<showhide-tool-bar-bottom>")
+          '(menu-item "On the Bottom"
+                      menu-bar-showhide-tool-bar-menu-customize-enable-bottom
+                      :help "Tool bar at the bottom"
+                      :visible (display-graphic-p)
+                      :button (:radio and (tool-bar-mode-variable)
+                                      (eq (frame-parameter
+                                           (menu-bar-frame-for-menubar)
+                                           'tool-bar-position)
+                                          'bottom))))
+        (define-key menu (kbd "<showhide-tool-bar-top>")
+          '(menu-item "On the Top"
+                      menu-bar-showhide-tool-bar-menu-customize-enable-top
+                      :help "Tool bar at the top"
+                      :visible (display-graphic-p)
+                      :button (:radio and (tool-bar-mode-variable)
+                                      (eq (frame-parameter
+                                           (menu-bar-frame-for-menubar)
+                                           'tool-bar-position)
+                                          'top))))
+        (define-key menu (kbd "<showhide-tool-bar-none>")
+          '(menu-item "None"
+                      menu-bar-showhide-tool-bar-menu-customize-disable
+                      :help "Turn tool bar off"
+                      :visible (display-graphic-p)
+                      :button (:radio eq (tool-bar-mode-variable) #f)))
+        menu))
+
+    ;;----------------------------------------------------------------
+    ;; The Show/Hide menu - `menu-bar.el:1303`
+    ;;----------------------------------------------------------------
+
+    (define menu-bar-showhide-menu
+      ;; GNU Emacs's `menu-bar-showhide-menu` (`menu-bar.el:1303`), less
+      ;; the display-line-numbers submenu, Battery, Time, Speedbar,
+      ;; Outlines, Window Divider and Context Menus - see the header.
+      (let ((menu (make-sparse-keymap "Show/Hide")))
+        ;; The C's definition order (`menu-bar.el:1305-1399`), and so its
+        ;; display order reversed: Tool Bar, Tab Bar, Menu Bar, Tooltips,
+        ;; Scroll Bar, Fringe, Window Tab Line, --, Size Indication,
+        ;; Line Numbers, Column Numbers.
+        (define-key menu (kbd "<column-number-mode>")
+          (menu-bar-make-mm-toggle column-number-mode
+                                   "Column Numbers in Mode Line"
+                                   "Show the current column number in the mode line"))
+        (define-key menu (kbd "<line-number-mode>")
+          (menu-bar-make-mm-toggle line-number-mode
+                                   "Line Numbers in Mode Line"
+                                   "Show the current line number in the mode line"))
+        (define-key menu (kbd "<size-indication-mode>")
+          (menu-bar-make-mm-toggle size-indication-mode
+                                   "Size Indication"
+                                   "Show the size of the buffer in the mode line"))
+        (define-key menu (kbd "<linecolumn-separator>") menu-bar-separator)
+        (define-key menu (kbd "<showhide-tab-line-mode>")
+          '(menu-item "Window Tab Line" global-tab-line-mode
+                      :help "Turn window-local tab-lines on/off"
+                      :visible (command-record-named "global-tab-line-mode")
+                      :button (:toggle . (default-value
+                                          'global-tab-line-mode))))
+        (define-key menu (kbd "<showhide-fringe>")
+          `(menu-item "Fringe" ,menu-bar-showhide-fringe-menu
+                      :visible (display-graphic-p)))
+        (define-key menu (kbd "<showhide-scroll-bar>")
+          `(menu-item "Scroll Bar" ,menu-bar-showhide-scroll-bar-menu
+                      :visible (display-graphic-p)))
+        (define-key menu (kbd "<showhide-tooltip-mode>")
+          '(menu-item "Tooltips" tooltip-mode
+                      :help "Turn tooltips on/off"
+                      :visible (and (display-graphic-p) (procedure? x-show-tip))
+                      :button (:toggle and (default-boundp 'tooltip-mode)
+                                      (default-value 'tooltip-mode))))
+        (define-key menu (kbd "<menu-bar-mode>")
+          '(menu-item "Menu Bar" toggle-menu-bar-mode-from-frame
+                      :help "Turn menu bar on/off"
+                      :button (:toggle menu-bar-positive-p
+                                       (frame-parameter
+                                        (menu-bar-frame-for-menubar)
+                                        'menu-bar-lines))))
+        (define-key menu (kbd "<showhide-tab-bar>")
+          '(menu-item "Tab Bar" toggle-tab-bar-mode-from-frame
+                      :help "Turn tab bar on/off"
+                      :button (:toggle menu-bar-positive-p
+                                       (frame-parameter
+                                        (menu-bar-frame-for-menubar)
+                                        'tab-bar-lines))))
+        (define-key menu (kbd "<showhide-tool-bar>")
+          `(menu-item "Tool Bar" ,menu-bar-showhide-tool-bar-menu
+                      :visible (display-graphic-p)))
+        menu))
+
+    ;;----------------------------------------------------------------
+    ;; The Options menu - `menu-bar.el:1529`
+    ;;----------------------------------------------------------------
+
+    (define menu-bar-line-wrapping-menu
+      ;; GNU Emacs's `menu-bar-line-wrapping-menu`
+      ;; (`menu-bar.el:1452`), less "Visual Wrap Prefix mode"
+      ;; (`visual-wrap-prefix-mode` is not ported). `truncate-lines` and
+      ;; `word-wrap` are read and written through this tree's buffer-local
+      ;; accessors; `truncated-partial-width-window-p` is `window.scm`'s.
+      (let ((menu (make-sparse-keymap "Line Wrapping")))
+        (define-key menu (kbd "<word-wrap>")
+          '(menu-item "Word Wrap (Visual Line mode)"
+                      menu-bar--visual-line-mode-enable
+                      :help "Wrap long lines at word boundaries"
+                      :button (:radio and
+                                      (not (buffer-truncate-lines
+                                            (current-buffer)))
+                                      (not (truncated-partial-width-window-p))
+                                      (buffer-word-wrap (current-buffer)))
+                      :visible (menu-bar-menu-frame-live-and-visible-p)))
+        (define-key menu (kbd "<truncate>")
+          '(menu-item "Truncate Long Lines"
+                      menu-bar--toggle-truncate-long-lines
+                      :help "Truncate long lines at window edge"
+                      :button (:radio or (buffer-truncate-lines
+                                          (current-buffer))
+                                      (truncated-partial-width-window-p))
+                      :visible (menu-bar-menu-frame-live-and-visible-p)
+                      :enable (not (truncated-partial-width-window-p))))
+        (define-key menu (kbd "<window-wrap>")
+          '(menu-item "Wrap at Window Edge"
+                      menu-bar--wrap-long-lines-window-edge
+                      :help "Wrap long lines at window edge"
+                      :button (:radio and
+                                      (not (buffer-truncate-lines
+                                            (current-buffer)))
+                                      (not (truncated-partial-width-window-p))
+                                      (not (buffer-word-wrap
+                                            (current-buffer))))
+                      :visible (menu-bar-menu-frame-live-and-visible-p)
+                      :enable (not (truncated-partial-width-window-p))))
+        menu))
+
+    ;; GNU Emacs's `menu-bar-search-options-menu` (`menu-bar.el:1484`)
+    ;; and the commands its items run. **The mode-setting items are named
+    ;; commands here where Emacs writes anonymous lambdas**: a Scheme menu
+    ;; item holds a command, not a form. The other difference is
+    ;; "Fold Characters", which is not carried - `char-fold.el` is not
+    ;; ported.
+    ;;
+    ;; The `:button` forms are evaluated when the bar is built, in the
+    ;; ambient user module (`schemacs/imports.scm`), which is why they
+    ;; call the `search-default-mode` *parameter* and name the two
+    ;; functions from `imports.scm`.
+    ;;--------------------------------------------------------------
+
+    (define-command (menu-bar-search-literal)
+      "Enable literal search."
+      (interactive)
+      (search-default-mode #f)
+      (message "Literal search enabled"))
+
+    (define-command (menu-bar-search-regexp)
+      "Enable regular-expression search."
+      (interactive)
+      (search-default-mode #t)
+      (message "Regular-expression search enabled"))
+
+    (define-command (menu-bar-search-words)
+      "Enable whole-word search."
+      (interactive)
+      (search-default-mode word-search-regexp)
+      (message "Whole word search enabled"))
+
+    (define-command (menu-bar-search-symbols)
+      "Enable whole-symbol search."
+      (interactive)
+      (search-default-mode isearch-symbol-regexp)
+      (message "Whole symbol search enabled"))
+
+    (define-command (toggle-case-fold-search . rest)
+      "Toggle whether to ignore letter-case in search commands.
+In an interactive call, record this option as a candidate for saving
+by \"Save Options\" in Custom buffers."
+      (interactive (list (current-prefix-arg)))
+      (let ((new (not (*case-fold-search*))))
+        (*case-fold-search* new)
+        (message "Case-Insensitive Search %s"
+                 (if new "enabled globally" "disabled globally"))))
+
+    (define menu-bar-search-options-menu
+      (let ((menu (make-sparse-keymap "Search Options")))
+        (define-key menu (kbd "<isearch-symbol-regexp>")
+          '(menu-item "Whole Symbols" menu-bar-search-symbols
+                      :help "Enable whole symbol search"
+                      :button (:radio . (eq? (search-default-mode)
+                                             isearch-symbol-regexp))))
+        (define-key menu (kbd "<word-search-regexp>")
+          '(menu-item "Whole Words" menu-bar-search-words
+                      :help "Enable whole word search"
+                      :button (:radio . (eq? (search-default-mode)
+                                             word-search-regexp))))
+        (define-key menu (kbd "<regexp-search>")
+          '(menu-item "Regular Expression" menu-bar-search-regexp
+                      :help "Enable regular-expression search"
+                      :button (:radio . (eq? (search-default-mode) #t))))
+        (define-key menu (kbd "<regular-search>")
+          '(menu-item "Literal Search" menu-bar-search-literal
+                      :help "Disable special search modes"
+                      :button (:radio . (not (search-default-mode)))))
+        (define-key menu (kbd "<custom-separator>") menu-bar-separator)
+        (define-key menu (kbd "<case-fold-search>")
+          '(menu-item "Ignore Case" toggle-case-fold-search
+                      :help "Ignore letter-case in search commands"
+                      :button (:toggle . (*case-fold-search*))))
+        menu))
+
+    ;; GNU Emacs's `menu-bar-make-toggle-command` (`menu-bar.el:738`)
+    ;; makes these two as a side effect of defining the Options menu
+    ;; (`:1578`-`:1587`). The macro sets its variable through
+    ;; `set-default`, and a `define-custom` parameter is not reachable
+    ;; that way here, so the two generated commands are written out.
+    ;; What the macro also generates - `customize-mark-as-set` when
+    ;; called interactively - is not carried: that function is not
+    ;; ported (`easy-mmode.scm` names the same gap).
+    ;;--------------------------------------------------------------
+
+    (define-command (toggle-debug-on-quit . rest)
+      "Toggle whether to enter Lisp debugger when C-g is pressed.
+In an interactive call, record this option as a candidate for saving
+by \"Save Options\" in Custom buffers."
+      (interactive (list (current-prefix-arg)))
+      (let* ((value (debug-on-quit))
+             (off (or (not value) (null? value))))
+        (debug-on-quit (if off #t #f))
+        (message "Debug on Quit %s"
+                 (if off "enabled globally" "disabled globally"))
+        (force-mode-line-update #t)))
+
+    (define-command (toggle-debug-on-error . rest)
+      "Toggle whether to enter Lisp debugger when an error is signaled.
+In an interactive call, record this option as a candidate for saving
+by \"Save Options\" in Custom buffers."
+      (interactive (list (current-prefix-arg)))
+      ;; The C's setter is `(not (default-value variable))`: a list value
+      ;; - "enter for these conditions" - toggles to nil, not to t.
+      (let* ((value (debug-on-error))
+             (off (or (not value) (null? value))))
+        (debug-on-error (if off #t #f))
+        (message "Debug on Error %s"
+                 (if off "enabled globally" "disabled globally"))
+        (force-mode-line-update #t)))
+
+    (define menu-bar-options-menu
+      ;; GNU Emacs's `menu-bar-options-menu` (`menu-bar.el:1529`), less
+      ;; Customize, Packages, Save Options, the font entries,
+      ;; desktop/save-place/uniquify and CUA - see the header. The
+      ;; definition order is the C's, so the reversed display order is
+      ;; the C's too.
+      (let ((menu (make-sparse-keymap "Options")))
+        (define-key menu (kbd "<showhide>")
+          `(menu-item "Show/Hide" ,menu-bar-showhide-menu))
+        (define-key menu (kbd "<showhide-separator>") menu-bar-separator)
+        (define-key menu (kbd "<mule>")
+          `(menu-item "Multilingual Environment" ,mule-menu-keymap))
+        (define-key menu (kbd "<mule-separator>") menu-bar-separator)
+        (define-key menu (kbd "<debug-on-quit>")
+          '(menu-item "Enter Debugger on Quit/C-g" toggle-debug-on-quit
+                      :help "Enter Lisp debugger when C-g is pressed"
+                      :button (:toggle . (debug-on-quit))))
+        (define-key menu (kbd "<debug-on-error>")
+          ;; `(and (default-boundp 'debug-on-error)
+          ;; (default-value 'debug-on-error))` is Emacs's tick; a
+          ;; `define-custom` parameter is read by calling it, and a
+          ;; `nil` value here can also be the empty list, which is true
+          ;; in Scheme and unticked in Emacs.
+          '(menu-item "Enter Debugger on Error" toggle-debug-on-error
+                      :help "Enter Lisp debugger when an error is signaled"
+                      :button (:toggle . (let ((value (debug-on-error)))
+                                           (and value (not (null? value)))))))
+        (define-key menu (kbd "<debugger-separator>") menu-bar-separator)
+        (define-key menu (kbd "<blink-cursor-mode>")
+          ;; `blink-cursor-mode` is this tree's hand-written command over
+          ;; the parameter `*blink-cursor-mode*` (`frame.scm`), so the
+          ;; toggle reads the parameter; `menu-bar-make-mm-toggle`'s
+          ;; `default-boundp` pair would answer "off" for ever.
+          '(menu-item "Blink Cursor" blink-cursor-mode
+                      :help "Whether the cursor blinks (Blink Cursor mode)"
+                      :button (:toggle . (*blink-cursor-mode*))))
+        (define-key menu (kbd "<cursor-separator>") menu-bar-separator)
+        (define-key menu (kbd "<search-options>")
+          `(menu-item "Default Search Options"
+                      ,menu-bar-search-options-menu))
+        (define-key menu (kbd "<line-wrapping>")
+          `(menu-item "Line Wrapping in This Buffer"
+                      ,menu-bar-line-wrapping-menu))
+        (define-key menu (kbd "<highlight-separator>") menu-bar-separator)
+        (define-key menu (kbd "<highlight-paren-mode>")
+          (menu-bar-make-mm-toggle
+           show-paren-mode
+           "Highlight Matching Parentheses"
+           "Highlight matching/mismatched parentheses at cursor (Show Paren mode)"))
+        (define-key menu (kbd "<transient-mark-mode>")
+          ;; `transient-mark-mode` is a `define-minor-mode` over the
+          ;; buffer-local reader `transient-mark-mode-value`; the C's
+          ;; `:enable (not cua-mode)` is true here (no CUA).
+          '(menu-item "Highlight Active Region" transient-mark-mode
+                      :help "Make text in active region stand out in color (Transient Mark mode)"
+                      :enable #t
+                      :button (:toggle . (transient-mark-mode-value))))
+        menu))
+
+
+    ;;----------------------------------------------------------------
+    ;; The Shell Commands and Tools menus - `menu-bar.el:1785`, `:1677`
+    ;;----------------------------------------------------------------
+
+    (define menu-bar-shell-commands-menu
+      ;; GNU Emacs's `menu-bar-shell-commands-menu` (`menu-bar.el:1785`),
+      ;; less "Run Shell" (the `shell` command is not ported) and the
+      ;; project entry.
+      (let ((menu (make-sparse-keymap "Shell Commands")))
+        ;; The C's definition order (`menu-bar.el:1795-1806`), and so its
+        ;; display order reversed: Shell Command..., Shell Command on
+        ;; Region..., Async Shell Command...
+        (define-key menu (kbd "<async-shell-command>")
+          '(menu-item "Async Shell Command..." async-shell-command
+                      :help "Invoke a shell command asynchronously in background"))
+        (define-key menu (kbd "<shell-on-region>")
+          '(menu-item "Shell Command on Region..." shell-command-on-region
+                      :enable (mark-active)
+                      :help "Pass marked region to a shell command"))
+        (define-key menu (kbd "<shell>")
+          '(menu-item "Shell Command..." shell-command
+                      :help "Invoke a shell command and catch its output"))
+        menu))
+
+    (define menu-bar-tools-menu
+      ;; GNU Emacs's `menu-bar-tools-menu` (`menu-bar.el:1677`), less the
+      ;; grep, project, gdb, spell, ediff, vc, mail, calendar and games
+      ;; entries - see the header.
+      (let ((menu (make-sparse-keymap "Tools")))
+        (define-key menu (kbd "<compile>")
+          '(menu-item "Compile..." compile
+                      :help "Invoke compiler or Make in current buffer's directory, view errors"))
+        (define-key menu (kbd "<shell-commands>")
+          `(menu-item "Shell Commands" ,menu-bar-shell-commands-menu))
+        menu))
+
+    ;;----------------------------------------------------------------
+    ;; The Describe and Help menus - `menu-bar.el:1959`, `:2126`
+    ;;----------------------------------------------------------------
+
+    (define menu-bar-describe-menu
+      ;; GNU Emacs's `menu-bar-describe-menu` (`menu-bar.el:1959`), less
+      ;; the Mule status/input-method/language-environment entries, the
+      ;; display-table, package, shortdoc and lossage entries - see the
+      ;; header.
+      (let ((menu (make-sparse-keymap "Describe")))
+        ;; The C's definition order (`menu-bar.el:1961-2014`), and so its
+        ;; display order reversed: Describe Buffer Modes, Describe Key...,
+        ;; Describe Command..., Describe Function..., Describe Variable...,
+        ;; Describe Face..., List Key Bindings, --, Describe Coding
+        ;; System...
+        (define-key menu (kbd "<describe-coding-system>")
+          '(menu-item "Describe Coding System..." describe-coding-system))
+        (define-key menu (kbd "<separator-desc-mule>") menu-bar-separator)
+        (define-key menu (kbd "<list-keybindings>")
+          '(menu-item "List Key Bindings" describe-bindings
+                      :help "Display all current key bindings (keyboard shortcuts)"))
+        (define-key menu (kbd "<describe-face>")
+          '(menu-item "Describe Face..." describe-face
+                      :help "Display the properties of a face"))
+        (define-key menu (kbd "<describe-variable>")
+          '(menu-item "Describe Variable..." describe-variable
+                      :help "Display documentation of variable/option"))
+        (define-key menu (kbd "<describe-function>")
+          '(menu-item "Describe Function..." describe-function
+                      :help "Display documentation of function/command"))
+        (define-key menu (kbd "<describe-command>")
+          '(menu-item "Describe Command..." describe-command
+                      :help "Display documentation of command"))
+        (define-key menu (kbd "<describe-key-1>")
+          '(menu-item "Describe Key or Mouse Operation..." describe-key
+                      :help "Display documentation of command bound to a key, a click, or a menu-item"))
+        (define-key menu (kbd "<describe-mode>")
+          '(menu-item "Describe Buffer Modes" describe-mode
+                      :help "Describe this buffer's major and minor mode"))
+        menu))
+
+    (define menu-bar-help-menu
+      ;; GNU Emacs's `menu-bar-help-menu` (`menu-bar.el:2126`), less the
+      ;; manual/tutorial/FAQ/bug-report entries (Info and mail are not
+      ;; ported) and "Search Documentation" (apropos is not ported).
+      (let ((menu (make-sparse-keymap "Help")))
+        (define-key menu (kbd "<describe>")
+          `(menu-item "Describe" ,menu-bar-describe-menu))
+        menu))
+
+    ;;----------------------------------------------------------------
     ;; The File menu
     ;;----------------------------------------------------------------
 
@@ -296,6 +1113,26 @@ to invoke a similar command with `M-x', use `kill-current-buffer'."
                       :help "Save unsaved buffers, then exit"))
 
         (define-key menu (kbd "<separator-exit>") menu-bar-separator)
+
+        ;; "Print" (`menu-bar.el:103`), then the tab entries
+        ;; (`:107-113`) in the C's definition order, which puts Print
+        ;; last in the display.
+        (define-key menu (kbd "<print>")
+          `(menu-item "Print" ,menu-bar-print-menu))
+
+        (define-key menu (kbd "<separator-print>") menu-bar-separator)
+
+        (define-key menu (kbd "<close-tab>")
+          '(menu-item "Close Tab" tab-close
+                      :visible (command-record-named "tab-close")
+                      :help "Close currently selected tab"))
+
+        (define-key menu (kbd "<make-tab>")
+          '(menu-item "New Tab" tab-new
+                      :visible (command-record-named "tab-new")
+                      :help "Open a new tab"))
+
+        (define-key menu (kbd "<separator-tab>") menu-bar-separator)
 
         (define-key menu (kbd "<delete-this-frame>")
           '(menu-item "Delete Frame" delete-frame
@@ -404,12 +1241,26 @@ to invoke a similar command with `M-x', use `kill-current-buffer'."
     ;;----------------------------------------------------------------
 
     (define menu-bar-i-search-menu
-      ;; GNU Emacs's `menu-bar-i-search-menu` (`menu-bar.el:331`), less
-      ;; the regexp and symbol/word searches: `isearch-forward-regexp`,
-      ;; `isearch-backward-regexp`, `isearch-forward-word` and the two
-      ;; symbol searches are not ported to `isearch.scm` yet.
+      ;; GNU Emacs's `menu-bar-i-search-menu` (`menu-bar.el:331`), in the
+      ;; C's source order - which is the display order backwards, since
+      ;; `define-key` prepends. Less `isearch-forward-symbol-at-point`:
+      ;; it needs `find-tag-default-bounds` (`etags.el`), which is not
+      ;; ported, and M-n's `isearch-yank-symbol-or-char` is what the
+      ;; search's own keys reach instead.
       ;;--------------------------------------------------------------
       (let ((menu (make-sparse-keymap "Incremental Search")))
+        (define-key menu (kbd "<isearch-forward-symbol>")
+          '(menu-item "Forward Symbol..." isearch-forward-symbol
+                      :help "Search forward for a symbol as you type it"))
+        (define-key menu (kbd "<isearch-forward-word>")
+          '(menu-item "Forward Word..." isearch-forward-word
+                      :help "Search forward for a word as you type it"))
+        (define-key menu (kbd "<isearch-backward-regexp>")
+          '(menu-item "Backward Regexp..." isearch-backward-regexp
+                      :help "Search backwards for a regular expression as you type it"))
+        (define-key menu (kbd "<isearch-forward-regexp>")
+          '(menu-item "Forward Regexp..." isearch-forward-regexp
+                      :help "Search forward for a regular expression as you type it"))
         (define-key menu (kbd "<isearch-backward>")
           '(menu-item "Backward String..." isearch-backward
                       :help "Search backwards for a string as you type it"))
@@ -435,15 +1286,158 @@ to invoke a similar command with `M-x', use `kill-current-buffer'."
         menu))
 
     ;;----------------------------------------------------------------
+    ;; The Edit menu's Search sub-menu - `menu-bar.el:265-406`
+    ;;----------------------------------------------------------------
+    ;;
+    ;; Emacs's nonincremental searches: read a string or regexp and
+    ;; search for it once, recording it on the same rings `C-s` uses so
+    ;; that Repeat Forward or `C-s C-s` finds it again. The commands are
+    ;; `menu-bar.el`'s own (they are menu-only; no key is bound to them),
+    ;; and so is `menu-bar-last-search-type`.
+
+    (define menu-bar-last-search-type #f)
+    ;; ^ GNU Emacs's `menu-bar-last-search-type` (`menu-bar.el:265`):
+    ;; "Type of last non-incremental search command called from the
+    ;; menu." A plain variable, as the C's is; `'string` or `'regexp`.
+
+    (define-command (nonincremental-search-forward . rest)
+      "Read a string and search for it nonincrementally."
+      (interactive "sSearch for string: ")
+      (let ((string (if (pair? rest) (car rest) #f))
+            (backward (if (and (pair? rest) (pair? (cdr rest)))
+                          (cadr rest)
+                          #f)))
+        (set! menu-bar-last-search-type 'string)
+        ;; "Ideally, this whole command would be equivalent to `C-s
+        ;; RET`." The C `let`-binds `isearch-forward`,
+        ;; `isearch-regexp-function` (to `search-default-mode`) and
+        ;; `isearch-regexp` nil, then calls
+        ;; `isearch-search-fun-default`; since the search's two mode
+        ;; variables are plain globals here (Emacs `defvar`s them too),
+        ;; they are set and put back around the call instead of
+        ;; `let`-bound - the same extent, since nothing else runs in it.
+        (let ((direction (if backward 'backward 'forward))
+              (old-regexp isearch-regexp)
+              (old-function isearch-regexp-function))
+          (dynamic-wind
+           (lambda ()
+             (set! isearch-regexp #f)
+             (set! isearch-regexp-function (search-default-mode)))
+           (lambda ()
+             (let ((search (isearch-search-fun-default direction #f)))
+               (if (or (not string) (equal? string ""))
+                   (search (car search-ring))
+                   (begin
+                     (isearch-update-ring string #f)
+                     (search string)))))
+           (lambda ()
+             (set! isearch-regexp old-regexp)
+             (set! isearch-regexp-function old-function))))))
+
+    (define-command (nonincremental-search-backward string)
+      "Read a string and search backward for it nonincrementally."
+      (interactive "sSearch backwards for string: ")
+      (nonincremental-search-forward string 'backward))
+
+    (define-command (nonincremental-re-search-forward string)
+      "Read a regular expression and search for it nonincrementally."
+      (interactive "sSearch for regexp: ")
+      (set! menu-bar-last-search-type 'regexp)
+      (if (equal? string "")
+          (re-search-forward (car regexp-search-ring))
+          (begin
+            (isearch-update-ring string #t)
+            (re-search-forward string))))
+
+    (define-command (nonincremental-re-search-backward string)
+      "Read a regular expression and search backward for it nonincrementally."
+      (interactive "sSearch for regexp: ")
+      (set! menu-bar-last-search-type 'regexp)
+      (if (equal? string "")
+          (re-search-backward (car regexp-search-ring))
+          (begin
+            (isearch-update-ring string #t)
+            (re-search-backward string))))
+
+    (define-command (nonincremental-repeat-search-forward)
+      "Search forward for the previous search string or regexp."
+      (interactive)
+      (cond
+       ((and (eq? menu-bar-last-search-type 'string) (pair? search-ring))
+        (nonincremental-search-forward ""))
+       ((and (eq? menu-bar-last-search-type 'regexp)
+             (pair? regexp-search-ring))
+        (re-search-forward (car regexp-search-ring)))
+       (else
+        (error "No previous search"))))
+
+    (define-command (nonincremental-repeat-search-backward)
+      "Search backward for the previous search string or regexp."
+      (interactive)
+      (cond
+       ((and (eq? menu-bar-last-search-type 'string) (pair? search-ring))
+        (nonincremental-search-backward ""))
+       ((and (eq? menu-bar-last-search-type 'regexp)
+             (pair? regexp-search-ring))
+        (re-search-backward (car regexp-search-ring)))
+       (else
+        (error "No previous search"))))
+
+    (define menu-bar-search-menu
+      ;; GNU Emacs's `menu-bar-search-menu` (`menu-bar.el:356`), less the
+      ;; tags and project entries (`tags-search`, `fileloop-continue`,
+      ;; `project-find-regexp`) - `etags`, `xref` and `project.el` are
+      ;; not ported. The definition order is the C's, so the display
+      ;; order comes out Emacs's: String Forward..., String Backwards...,
+      ;; Regexp Forward..., Regexp Backwards..., --, Repeat Forward,
+      ;; Repeat Backwards.
+      ;;--------------------------------------------------------------
+      (let ((menu (make-sparse-keymap "Search")))
+        (define-key menu (kbd "<repeat-search-back>")
+          '(menu-item "Repeat Backwards"
+                      nonincremental-repeat-search-backward
+                      :enable (or (and (eq? menu-bar-last-search-type 'string)
+                                       (pair? search-ring))
+                                  (and (eq? menu-bar-last-search-type 'regexp)
+                                       (pair? regexp-search-ring)))
+                      :help "Repeat last search backwards"))
+        (define-key menu (kbd "<repeat-search-fwd>")
+          '(menu-item "Repeat Forward"
+                      nonincremental-repeat-search-forward
+                      :enable (or (and (eq? menu-bar-last-search-type 'string)
+                                       (pair? search-ring))
+                                  (and (eq? menu-bar-last-search-type 'regexp)
+                                       (pair? regexp-search-ring)))
+                      :help "Repeat last search forward"))
+        (define-key menu (kbd "<separator-repeat-search>")
+          menu-bar-separator)
+        (define-key menu (kbd "<re-search-backward>")
+          '(menu-item "Regexp Backwards..."
+                      nonincremental-re-search-backward
+                      :help "Search backwards for a regular expression"))
+        (define-key menu (kbd "<re-search-forward>")
+          '(menu-item "Regexp Forward..."
+                      nonincremental-re-search-forward
+                      :help "Search forward for a regular expression"))
+        (define-key menu (kbd "<search-backward>")
+          '(menu-item "String Backwards..."
+                      nonincremental-search-backward
+                      :help "Search backwards for a string"))
+        (define-key menu (kbd "<search-forward>")
+          '(menu-item "String Forward..." nonincremental-search-forward
+                      :help "Search forward for a string"))
+        menu))
+
+    ;;----------------------------------------------------------------
     ;; The Edit menu
     ;;----------------------------------------------------------------
 
     (define menu-bar-edit-menu
-      ;; GNU Emacs's `menu-bar-edit-menu` (`menu-bar.el:497`), less Fill,
-      ;; Bookmarks, Go To and Search - see the header - and with the
-      ;; `:keys` properties dropped, because they are functions that
-      ;; return a `\\[command]` description, and `help-echo-substitute-
-      ;; command-keys` is the identity here (`keyboard.scm` says why).
+      ;; GNU Emacs's `menu-bar-edit-menu` (`menu-bar.el:497`), less
+      ;; Bookmarks and Clear (and with the `:keys` properties dropped,
+      ;; because they are functions that return a `\\[command]`
+      ;; description, and `help-echo-substitute-command-keys` is the
+      ;; identity here - `keyboard.scm` says why).
       ;;
       ;; The C's `:enable` tests are kept where this tree spells them
       ;; with the same meaning: `mark-active` is `(mark-active)`,
@@ -456,11 +1450,28 @@ to invoke a similar command with `M-x', use `kill-current-buffer'."
                       :enable #t
                       :help "Read a command name, its arguments, then call it."))
 
+        ;; "Fill" (`menu-bar.el:509`).
+        (define-key menu (kbd "<fill>")
+          '(menu-item "Fill" fill-region
+                      :enable (and (mark-active)
+                                   (not (buffer-read-only?
+                                         (current-buffer))))
+                      :help "Fill text in region to fit between left and right margin"))
+
+        ;; "Go To" (`menu-bar.el:522`).
+        (define-key menu (kbd "<goto>")
+          `(menu-item "Go To" ,menu-bar-goto-menu))
+
         (define-key menu (kbd "<replace>")
           `(menu-item "Replace" ,menu-bar-replace-menu))
 
         (define-key menu (kbd "<i-search>")
           `(menu-item "Incremental Search" ,menu-bar-i-search-menu))
+
+        (define-key menu (kbd "<search>")
+          `(menu-item "Search" ,menu-bar-search-menu))
+
+        (define-key menu (kbd "<separator-search>") menu-bar-separator)
 
         (define-key menu (kbd "<mark-whole-buffer>")
           '(menu-item "Select All" mark-whole-buffer
@@ -905,19 +1916,24 @@ created in the future."
     ;; `access_keymap` unwraps for the key sequence beneath it.
     ;; **In `menu-bar.el`'s own definition order**: it binds tools, then
     ;; buffer, options, edit, file and help-menu, and `define-key`
-    ;; prepends - so the bar shows them reversed, Help last and Tools
-    ;; first. With three of the six, defined buffer, edit, file, the bar
-    ;; reads File, Edit, Buffers, which is where those three sit in the
-    ;; full bar.
+    ;; prepends. `menu-bar-final-items` (`(help-menu)`) then moves the
+    ;; Help menu to the end of the display, which is why the bar reads
+    ;; File Edit Options Buffers Tools Help.
     ;;
     ;; `[menu-bar buffer]` holds the *map*, which `menu-bar-update-buffers`
     ;; rebuilds in place - so this binding is made once.
+    (define-key *default-keymap* (kbd "<menu-bar> <tools>")
+                (cons "Tools" menu-bar-tools-menu))
     (define-key *default-keymap* (kbd "<menu-bar> <buffer>")
                 (cons "Buffers" global-buffers-menu-map))
+    (define-key *default-keymap* (kbd "<menu-bar> <options>")
+                (cons "Options" menu-bar-options-menu))
     (define-key *default-keymap* (kbd "<menu-bar> <edit>")
                 (cons "Edit" menu-bar-edit-menu))
     (define-key *default-keymap* (kbd "<menu-bar> <file>")
                 (cons "File" menu-bar-file-menu))
+    (define-key *default-keymap* (kbd "<menu-bar> <help-menu>")
+                (cons "Help" menu-bar-help-menu))
     ;; The hook that rebuilds it, where `menu-bar.el` puts it.
     ;;
     ;; **The parameter is *called*, not `set!`** - `set!` would replace
@@ -1128,8 +2144,14 @@ created in the future."
                       def))
                     (else (loop (cdr maps)))))))
         (let ((map (make-sparse-keymap)))
+          ;; ENTRY is `(POS KEY . BINDING)`: the key is the *car of the
+          ;; cdr*, and the keymap the cddr. With no Help menu bound this
+          ;; loop never ran and `(vector (cdr entry))` - a vector holding
+          ;; the whole `(KEY "Help" . MAP)` list - was never noticed; the
+          ;; Help menu is bound now, and `define-key` refused the list as
+          ;; a key ("Two bases given in one event").
           (for-each (lambda (entry)
-                      (define-key map (vector (cdr entry)) (cddr entry)))
+                      (define-key map (vector (car (cdr entry))) (cddr entry)))
                     (sort menu-end (lambda (a b) (> (car a) (car b)))))
           (for-each (lambda (entry)
                       (define-key map (vector (car entry)) (cdr entry)))

@@ -67,11 +67,20 @@
     ;; `char-alt' is the event model's, in `character.sld': the lowest
     ;; of the six modifier bits, `lisp.h''s `CHAR_ALT', which is the
     ;; boundary between a plain character event and a modified one.
-    (only (schemacs subr) char-alt add-to-history)
+    (only (schemacs subr) char-alt add-to-history
+          ;; `split-string` is what `word-search-regexp` splits the words
+          ;; with (Emacs's is in subr.el), and `error-message-string`
+          ;; renders the regexp engine's complaint for `isearch-error`.
+          split-string error-message-string)
+    ;; `mapconcat` joins the quoted words back with the separator regexp
+    ;; - `fns.c`'s, and `word-search-regexp`'s own dependency.
+    (only (schemacs fns) mapconcat)
+    ;; `string-prefix?` is SRFI-13's; `(scheme base)` does not export it.
+    (only (srfi srfi-13) string-prefix?)
     ;; The search ring's strings carry their case folding as a text
     ;; property - Emacs's `isearch-string-propertize' - so `propertize'
     ;; (editfns.c) and the two readers are isearch.el's own dependencies.
-    (only (schemacs editfns) propertize)
+    (only (schemacs editfns) propertize goto-char save-excursion)
     (only (schemacs textprop) get-text-property text-properties-at)
     ;; `search-ring-max' is a defcustom, and `define-custom' is how this
     ;; tree declares one.
@@ -88,12 +97,18 @@
     ;; calls it and cannot import `editfns.scm` (2026-10-13).
     (only (schemacs intervals) make-buffer-string)
     
-    ;; The literal search is `search.c`'s and is `search.scm`'s now -
-    ;; moved out of the engine on 2026-10-12, so both of its consumers
-    ;; read it from the library that mirrors the file it belongs to.
+    ;; The searches now go through `search.c`'s regexp primitives, as
+    ;; Emacs's `isearch-search-fun-default` does for BOTH modes (the
+    ;; literal one searches `(regexp-quote string)`): `re-search-forward`
+    ;; and `re-search-backward` move point and set the match data, which
+    ;; is what the highlight and `isearch-other-end` read.
+    ;; `string-search-forward` stays: it is the fast literal string
+    ;; search of `minibuffer-lazy-highlight-setup`'s path? No - the lazy
+    ;; highlight reads through `string-match` below, so it is gone.
     (only (schemacs search)
-          string-search-forward
-          text-editor-search-backward text-editor-search-forward)
+          re-search-forward re-search-backward regexp-quote looking-at
+          string-match string-match-p match-beginning match-end
+          save-match-data)
     ;; `minibuffer-lazy-highlight-setup' is isearch.el's and needs the
     ;; minibuffer it watches; no library imports isearch, so it can be
     ;; imported here.
@@ -111,7 +126,12 @@
          ;; is the same condition, spelled the way `push-mark` spells it.
          *echo-area-buffer*
           )
-    (only (schemacs command) call-interactively define-command)
+    (only (schemacs command) call-interactively define-command
+          quit-condition?
+          ;; The commands' `(interactive (list (current-prefix-arg)))`:
+          ;; a prefix makes C-s a regexp search and C-M-s a literal one,
+          ;; as Emacs's "P" specs do.
+          current-prefix-arg)
     ;; `isearch-describe-mode` is `(describe-function 'isearch-forward)`.
     (only (schemacs help-fns) describe-function)
     (only (schemacs simple)
@@ -133,7 +153,7 @@
     (only (schemacs buffer)
           current-buffer delete-overlay make-overlay move-overlay overlay-put
           ;; the two `isearch-done` reads for its mark block
-          transient-mark-mode mark-active
+          transient-mark-mode-value mark-active
           ;; `FETCH_CHAR` (`buffer.h`) - the raw read of a named
           ;; buffer. It has no Lisp name, and it was the engine's
           ;; until 2026-10-13.
@@ -142,18 +162,37 @@
           ;; `setq-local`, `local-variable-p` and
           ;; `kill-local-variable` (`isearch.el:1309`, `:1507`).
           set-buffer-local-value! buffer-local-value
-          local-variable-p kill-local-variable with-current-buffer)
+          local-variable-p kill-local-variable with-current-buffer
+          ;; `search.c` binds `case-fold-search` around every search; the
+          ;; variable is buffer.c's, and the regexp engine reads it.
+          *case-fold-search*)
     )
 
   (export
-   *search-upper-case* isearch-no-upper-case-p
-   *search-case-fold?* *search-pattern* isearch isearch-backward isearch-find
+   *search-upper-case* isearch-no-upper-case-p search-default-mode
+   *search-case-fold?* *search-pattern* isearch isearch-backward
    isearch-forward isearch-message isearch-pop-state isearch-pop-to-success
    isearch-repeat isearch-search! isearch-word-at-point
+   ;; The search step as `isearch-repeat` runs it: from point, no backup.
+   ;; Exported for the tests that pin where a search leaves point.
+   isearch-search-from-point isearch-search-from-point!
+   ;; The search mode and its commands: C-M-s/C-M-r, the word and symbol
+   ;; commands, and the toggles the search's own key loop runs.
+   isearch-forward-regexp isearch-backward-regexp
+   isearch-forward-word isearch-forward-symbol
+   word-search-regexp isearch-symbol-regexp
+   isearch-toggle-regexp isearch-toggle-word isearch-toggle-symbol
+   isearch-toggle-case-fold
+   ;; The pattern a search runs - Emacs's `isearch-search-fun-default` -
+   ;; exported for the tests that pin the mode's regexp.
+   isearch-search-fun-default isearch-search-regexp isearch-search-string
+   isearch--describe-regexp-mode
    ;; The search ring (`isearch.el:253'), and the reason `C-s C-s`
    ;; searches for the last search: a variable a session can read, as
    ;; Emacs's is.
    search-ring search-ring-yank-pointer *search-ring-max*
+   regexp-search-ring regexp-search-ring-yank-pointer
+   *regexp-search-ring-max*
    isearch-error isearch-update-ring isearch-ring-adjust1
    minibuffer-lazy-highlight-setup
    ;; the highlighting, which `replace.sld' runs for query-replace
@@ -170,7 +209,8 @@
    ;; `isearch-query-replace` (in `replace.scm`, which imports this
    ;; library) reads all of it.
    isearch-string isearch-success isearch-case-fold-search
-   isearch-other-end isearch-regexp isearch-string-propertize
+   isearch-other-end isearch-regexp isearch-regexp-function
+   isearch-string-propertize
    )
 
   (begin
@@ -220,6 +260,10 @@
                     (if wrapped? "wrapped " "")
                     (if (and (not success?) (not case-fold?))
                         "case-sensitive " "")
+                    ;; "regexp " for a regexp search, "word "/"symbol "
+                    ;; for those modes, "" for the default - GNU Emacs's
+                    ;; `isearch--describe-regexp-mode` in the prefix.
+                    (isearch--describe-regexp-mode isearch-regexp-function)
                     (if forward? "I-search" "I-search backward")
                     ": "
                     pattern
@@ -233,67 +277,330 @@
         (string-append (string-upcase (substring text 0 1))
                        (substring text 1))))
 
-    (define (isearch-find ed pattern direction case-fold? step?)
-      ;; Where the search for PATTERN should leave point, or #f when it
-      ;; is not found. When STEP? the search starts one character on in
-      ;; DIRECTION, which is how a repeated search finds the next match
-      ;; instead of the one it is already on (mg's isearch moves a
-      ;; character before each repeat).
+    ;;----------------------------------------------------------------
+    ;; The search function - `isearch-search-fun-default` and what it
+    ;; searches for (`isearch.el:3653`), with `word-search-regexp`
+    ;; (`:2217`) and `isearch-symbol-regexp` (`:2344`) under it
+    ;;----------------------------------------------------------------
+    ;;
+    ;; GNU Emacs has ONE search path for both modes: `isearch-regexp`
+    ;; picks the pattern and `isearch-regexp-function` (word, symbol)
+    ;; rewrites it; a literal search searches `(regexp-quote string)`.
+    ;; This tree used to have a separate literal engine and could not
+    ;; do regexp searches at all.
+    ;;
+    ;; **A departure, named**: Emacs's `isearch-search-fun-default`
+    ;; reads `isearch-forward` and `this-command` (through
+    ;; `isearch--lax-regexp-function-p`); the first is not a variable
+    ;; here (its name is the command C-s runs) and the second is not a
+    ;; symbol at typing time, so the direction and the lax test are
+    ;; arguments. Everything else - the cond that chooses the pattern,
+    ;; the search-spaces-regexp binding (not carried: the variable does
+    ;; not exist in this tree), the re-search call - is the C's.
+
+    (define (word-search-regexp string lax)
+      ;; GNU Emacs's `word-search-regexp` (`isearch.el:2217`):
+      ;; "Return a regexp which matches words, ignoring punctuation."
       ;;--------------------------------------------------------------
-      (let* ((forward? (eq? direction 'forward))
-             (bound (buffer-z ed))
-             (point (buffer-pt ed))
-             (len (string-length pattern))
-             (start (if step?
-                        (if forward? (+ point 1) (- point 1))
-                        point)))
-        (and (<= (buffer-beg ed) start bound)
-             (let ((from (if forward?
-                             (max (buffer-beg ed) (- start len))
-                             (min bound (+ start len)))))
-               (if forward?
-                   (text-editor-search-forward
-                    ed pattern from case-fold?)
-                   (text-editor-search-backward
-                    ed pattern from case-fold?))))))
+      (cond
+       ((equal? string "") "")
+       ((string-match-p "\\`\\W+\\'" string) "\\W+")
+       (else
+        (string-append
+         (if (string-match-p "\\`\\W" string) "\\W+" "\\<")
+         (mapconcat regexp-quote (split-string string "\\W+" #t) "\\W+")
+         (if (string-match-p "\\W\\'" string) "\\W+"
+             (if lax "" "\\>"))))))
+
+    (define (isearch-symbol-regexp string lax)
+      ;; GNU Emacs's `isearch-symbol-regexp` (`isearch.el:2344`): "Return
+      ;; a regexp which matches STRING as a symbol."
+      ;;--------------------------------------------------------------
+      (let ((not-word-symbol-re
+             ;; "This regexp matches all syntaxes except word and symbol
+             ;; syntax." (`\\s$` is the C's own spelling here.)
+             "\\(?:\\s-\\|\\s.\\|\\s(\\|\\s)\\|\\s\"\\|\\s\\\\|\\s/\\|\\s$\\|\\s'\\|\\s<\\|\\s>\\|\\s!\\|\\s|\\)+"))
+        (cond
+         ((equal? string "") "")
+         ((string-match-p (string-append "\\`" not-word-symbol-re "\\'")
+                           string)
+          not-word-symbol-re)
+         (else
+          (string-append
+           (if (string-match-p (string-append "\\`" not-word-symbol-re)
+                               string)
+               not-word-symbol-re
+               "\\_<")
+           (mapconcat regexp-quote
+                      (split-string string not-word-symbol-re #t)
+                      not-word-symbol-re)
+           (if (string-match-p (string-append not-word-symbol-re "\\'")
+                               string)
+               not-word-symbol-re
+               (if lax "" "\\_>")))))))
+
+    (define (isearch--regexp-function-prefix regexp-function)
+      ;; The `isearch-message-prefix` symbol property Emacs's
+      ;; `isearch-define-mode-toggle` puts on the function it defines
+      ;; (`isearch.el:2123`). This tree's functions are procedures, not
+      ;; symbols with properties, so the two the macro defines are named
+      ;; here; a user's own function has no description, as an Emacs one
+      ;; without the property has none.
+      ;;--------------------------------------------------------------
+      (cond ((eq? regexp-function word-search-regexp) "word ")
+            ((eq? regexp-function isearch-symbol-regexp) "symbol ")
+            (else "")))
+
+    (define (isearch--describe-regexp-mode regexp-function . rest)
+      ;; GNU Emacs's `isearch--describe-regexp-mode` (`isearch.el:3496`):
+      ;; "Make a string for describing REGEXP-FUNCTION." Answers "" for
+      ;; the default mode, the mode's own prefix otherwise.
+      ;;--------------------------------------------------------------
+      (let ((space-before (and (pair? rest) (car rest)))
+            ;; `search-default-mode` is a `define-custom` parameter; the
+            ;; value is a call, not the parameter object.
+            (default (search-default-mode)))
+        (let* ((rf (if (eq? regexp-function #t)
+                       word-search-regexp
+                       regexp-function))
+               (description
+                (cond
+                 ;; 1. The default search mode, so no description - but
+                 ;; not while the default search is failing.
+                 ((and (or (and default (equal? default rf))
+                           (and (eq? default #t)
+                                (eq? default isearch-regexp)))
+                       (or isearch-success (not (or rf isearch-regexp))))
+                  "")
+                 ;; 2. The `isearch-message-prefix` property's value.
+                 (rf (isearch--regexp-function-prefix rf))
+                 ;; 3. Else if `isearch-regexp', "regexp ".
+                 (isearch-regexp "regexp ")
+                 ;; 4. Else if in literal mode and the default is not.
+                 ((procedure? default) "literal ")
+                 ;; 5. Nothing.
+                 (else ""))))
+          (if (and space-before
+                   (< 0 (string-length description))
+                   (char=? (string-ref description
+                                      (- (string-length description) 1))
+                           #\space))
+              (string-append
+               " " (substring description 0
+                              (- (string-length description) 1)))
+              description))))
+
+    (define (isearch-search-regexp string lax)
+      ;; The pattern `isearch-search-fun-default` searches for:
+      ;; `isearch-regexp-function`'s rewrite, else `isearch-regexp`
+      ;; itself, else the quoted literal.
+      ;;--------------------------------------------------------------
+      (cond
+       (isearch-regexp-function
+        (if (procedure? isearch-regexp-function)
+            (isearch-regexp-function string lax)
+            (word-search-regexp string lax)))
+       (isearch-regexp string)
+       (else (regexp-quote string))))
+
+    (define (isearch-search-fun-default direction lax)
+      ;; GNU Emacs's `isearch-search-fun-default` (`isearch.el:3653`):
+      ;; "Return default functions to use for the search." The returned
+      ;; procedure takes STRING BOUND NOERROR, as the C's does - BOUND
+      ;; and NOERROR optional, because `nonincremental-search-forward`
+      ;; calls it with the string alone.
+      ;;--------------------------------------------------------------
+      (lambda (string . rest)
+        (let ((bound (and (pair? rest) (car rest)))
+              (noerror (and (pair? rest) (pair? (cdr rest)) (cadr rest))))
+          (let ((regexp (isearch-search-regexp string (and (not bound) lax))))
+            (when (and isearch-regexp-function (not bound) lax)
+              (set! isearch-adjusted 'lax))
+            ((if (eq? direction 'forward) re-search-forward re-search-backward)
+             regexp bound noerror)))))
+
+    (define (isearch-search-string direction string bound noerror lax
+                                   case-fold?)
+      ;; GNU Emacs's `isearch-search-string` (`isearch.el:3682`): "Search
+      ;; for the first occurrence of STRING or its translation... If
+      ;; found, move point to the end of the occurrence, update the match
+      ;; data, and return point." The search runs inside
+      ;; `save-excursion` so a failure leaves point where it was, while
+      ;; the match data of a success survives the restore - the C's own
+      ;; two steps. `translation-table-for-input` is not carried (there
+      ;; is no such variable here).
+      ;;--------------------------------------------------------------
+      (let ((pos1 (save-excursion
+                    (parameterize ((*case-fold-search* case-fold?))
+                      ((isearch-search-fun-default direction lax)
+                       string bound noerror)))))
+        (if pos1
+            (begin
+              (goto-char pos1)
+              pos1)
+            ;; Emacs answers nil here; a `when` would answer the
+            ;; *unspecified* value, which is true, and the caller's
+            ;; success test would believe it.
+            #f)))
+
+    (define (isearch-error-message ex)
+      ;; The `isearch-error` a failed search leaves. GNU Emacs's
+      ;; `isearch-search` condition-case splits its handlers: an
+      ;; `invalid-regexp` whose message starts "Premature " or
+      ;; "Unmatched " (an unfinished regexp being typed) reads
+      ;; "incomplete input", and anything else shows its own text. The
+      ;; engine here raises `(error "Invalid regexp: ~s" message)`, so
+      ;; the wrapper is stripped first.
+      ;;--------------------------------------------------------------
+      (let ((msg (error-message-string ex)))
+        (if (string-prefix? "Invalid regexp: " msg)
+            (let ((inner (substring msg (string-length "Invalid regexp: "))))
+              (when (string-prefix? "\"" inner)
+                (set! inner (substring inner 1)))
+              (when (and (< 0 (string-length inner))
+                         (char=? (string-ref inner
+                                             (- (string-length inner) 1))
+                                 #\"))
+                (set! inner (substring inner 0
+                                       (- (string-length inner) 1))))
+              (set! msg inner))
+            #f)
+        (cond
+         ((or (string-prefix? "Unmatched" msg)
+              (string-prefix? "Premature" msg))
+          "incomplete input")
+         (else msg))))
+
+    (define (isearch-effective-case-fold string)
+      ;; Emacs's two lines at the top of `isearch-search`
+      ;; (`isearch.el:3737`): while `isearch-case-fold-search` is exactly
+      ;; `t` and `search-upper-case` is on, an upper-case character in
+      ;; the search string - REGEXP characters count too - forces an
+      ;; exact-case search. A toggle stores the symbol `yes` instead,
+      ;; which is true but not `t`, and so is not recomputed.
+      ;;--------------------------------------------------------------
+      (if (and (eq? isearch-case-fold-search #t) (*search-upper-case*))
+          (isearch-no-upper-case-p string isearch-regexp)
+          isearch-case-fold-search))
+
+    (define (isearch-search-core ed direction here lax)
+      ;; GNU Emacs's `isearch-search` (`isearch.el:3731`): "Do the search
+      ;; with the current search string." HERE is the point to restore
+      ;; on failure - Emacs takes it from the top state
+      ;; (`isearch--state-point`), which is where the search stood before
+      ;; this attempt. The `isearch-filter-predicate` retry loop is not
+      ;; carried: there is no filter predicate in this tree.
+      ;;--------------------------------------------------------------
+      (set! isearch-error #f)
+      ;; The search functions read the current buffer (`re-search-forward`
+      ;; is buffer.c's); ED is the editor the search runs in, so it is made
+      ;; current here, as Emacs's isearch runs in the selected window's
+      ;; buffer already.
+      (with-current-buffer ed
+        (let ((fold (isearch-effective-case-fold isearch-string)))
+          (set! isearch-case-fold-search fold)
+          (let ((found
+                 (guard (ex
+                         ((quit-condition? ex) (raise ex))
+                         (else
+                          (set! isearch-error (isearch-error-message ex))
+                          (goto-char here)
+                          #f))
+                   (isearch-search-string direction isearch-string #f #t
+                                          lax fold))))
+            (set! isearch-just-started #f)
+            (set! isearch-success (and found #t))
+            (if found
+                (begin
+                  (set! isearch-match-start (match-beginning 0))
+                  (set! isearch-match-end (match-end 0))
+                  (set! isearch-other-end
+                        (if (eq? direction 'forward)
+                            isearch-match-start
+                            isearch-match-end))
+                  #t)
+                (begin
+                  (goto-char here)
+                  #f))))))
+
+    (define (isearch-search-and-update ed pattern direction case-fold? lax)
+      ;; GNU Emacs's `isearch-search-and-update` (`isearch.el:2873`):
+      ;; what a key that extends the search string runs. Answers the new
+      ;; success. The C's outer `when` - `(or isearch-success
+      ;; isearch-regexp ...)` - is the gate for a *failing literal*
+      ;; search: no character added to a literal can make it match, so it
+      ;; is not re-run.
+      ;;--------------------------------------------------------------
+      (set! isearch-string pattern)
+      (set! isearch-case-fold-search case-fold?)
+      (let ((here (buffer-pt ed)))
+        (if (not (or isearch-success isearch-regexp))
+            isearch-success
+            ;; "In reverse search, adding stuff at the end may cause
+            ;; zero or many more chars to be matched, in the string
+            ;; following point. Allow all those possibilities without
+            ;; moving point as long as the match does not extend past
+            ;; search origin."
+            (let ((end (and (not (eq? direction 'forward))
+                            (not isearch-adjusted)
+                            (with-current-buffer ed
+                              (guard (ex
+                                      ((quit-condition? ex) (raise ex))
+                                      (else #f))
+                                (parameterize
+                                    ((*case-fold-search*
+                                      (isearch-effective-case-fold
+                                       pattern)))
+                                  (and (looking-at (isearch-search-regexp
+                                                    pattern #t))
+                                       (match-end 0))))))))
+              (if (and end
+                       (<= end (min isearch-opoint isearch-barrier)))
+                  (begin
+                    (set! isearch-success #t)
+                    (set! isearch-error #f)
+                    (set! isearch-match-start (match-beginning 0))
+                    (set! isearch-match-end end)
+                    (set! isearch-other-end end)
+                    (when (and (eq? isearch-case-fold-search #t)
+                               (*search-upper-case*))
+                      (set! isearch-case-fold-search
+                            (isearch-no-upper-case-p pattern isearch-regexp)))
+                    #t)
+                  (begin
+                    ;; "Do the following before moving point."
+                    (when (and isearch-other-end (not isearch-adjusted))
+                      (goto-char
+                       (if (eq? direction 'forward)
+                           isearch-other-end
+                           (min isearch-opoint isearch-barrier
+                                (+ 1 isearch-other-end)))))
+                    (isearch-search-core ed direction here lax)))))))
 
     (define (isearch-search! ed pattern direction case-fold?)
-      ;; Run the search for PATTERN and move point to the match, the way
-      ;; GNU Emacs's `isearch-search' does on every keystroke that
-      ;; changes the search string. Reports whether it was found; when it
-      ;; was not, point is left where it was.
+      ;; `isearch-search-and-update` with the lax rule of the typed path:
+      ;; a character typed - or a word yanked in - makes a word search
+      ;; lax at its end, which is what `isearch--lax-regexp-function-p`
+      ;; says when `this-command` is `isearch-printing-char` or
+      ;; `isearch-yank-flag` is set. Both are the same call here.
       ;;--------------------------------------------------------------
-      (let ((found (isearch-find ed pattern direction case-fold? #f)))
-        (when found (set-point ed found))
-        (and found #t)))
+      (isearch-search-and-update ed pattern direction case-fold? #t))
 
     (define (isearch-search-from-point ed pattern direction case-fold?)
       ;; The search a *repeat* runs, from point itself - GNU Emacs's
       ;; `isearch-search` launched from `isearch-repeat`, which searches
-      ;; from the barrier, not from the start of the match being retried.
-      ;;
-      ;; **`isearch-find` backs up by the pattern's length, and that is
-      ;; wrong here.** The backup is the rule a *typed* character needs -
-      ;; extend the pattern and retry it where the current match began -
-      ;; but a repeated search has no match to retry, so from a match's
-      ;; end the backup re-finds that same match: `C-s C-s` for "111"
-      ;; with point after the first one stayed on the first one instead
-      ;; of moving to the second.
+      ;; from the barrier, not from the start of the match being
+      ;; retried. No backup: a repeated search has no match to retry.
       ;;--------------------------------------------------------------
-      (if (eq? direction 'forward)
-          (text-editor-search-forward ed pattern (buffer-pt ed) case-fold?)
-          (text-editor-search-backward ed pattern (buffer-pt ed) case-fold?)))
+      (set! isearch-string pattern)
+      (set! isearch-case-fold-search case-fold?)
+      (isearch-search-core ed direction (buffer-pt ed) #f))
 
     (define (isearch-search-from-point! ed pattern direction case-fold?)
       ;; `isearch-search-from-point` with `isearch-search!`'s contract:
-      ;; move point to the match and answer whether there was one. The
-      ;; ring commands use this one - passing the *position* on as the
-      ;; search's success flag left point where it was, and the match
-      ;; found but not gone to.
+      ;; move point to the match and answer whether there was one.
       ;;--------------------------------------------------------------
-      (let ((found (isearch-search-from-point ed pattern direction case-fold?)))
-        (when found (set-point ed found))
-        (and found #t)))
+      (isearch-search-from-point ed pattern direction case-fold?))
 
     (define *search-case-fold?*
       ;; Whether the search in progress folds case, GNU Emacs's
@@ -324,6 +631,27 @@ If this value is `not-yanks', text yanked into the search string
 in Isearch mode is always downcased."
       :type '(choice (const :tag "off" nil) (const not-yanks) (other :tag "on" t)))
 
+    (define-custom search-default-mode #f
+      ;; GNU Emacs's `search-default-mode` (`isearch.el:277`). The
+      ;; toggle macro appends this defcustom's type at load time in
+      ;; Emacs; the `:type` here names the three the search itself can
+      ;; be, as the C's own comment describes.
+      ;;--------------------------------------------------------------
+      "Default mode to use when starting isearch.
+Value is nil, t, or a function.
+
+If nil, default to literal searches (note that `case-fold-search'
+and `isearch-lax-whitespace' may still be applied).
+If t, default to regexp searches (as if typing M-r during isearch).
+
+If a function, use that function as an `isearch-regexp-function'.
+Example functions (and the keys to toggle them during isearch)
+are `word-search-regexp', `isearch-symbol-regexp', and
+`char-fold-to-regexp'."
+      :type '(choice (const :tag "Literal search" nil)
+                     (const :tag "Regexp search" t)
+                     (function :tag "Other")))
+
     ;;----------------------------------------------------------------
     ;; The search ring
     ;;
@@ -345,21 +673,48 @@ in Isearch mode is always downcased."
       "Maximum length of search ring before oldest elements are thrown away."
       :type 'integer)
 
+    (define regexp-search-ring '())
+    ;; ^ `(defvar regexp-search-ring nil)`: "List of regular expression
+    ;; search string sequences."
+
+    (define regexp-search-ring-yank-pointer #f)
+    ;; ^ `(defvar regexp-search-ring-yank-pointer nil)`: "Index in
+    ;; `regexp-search-ring' of last string reused. It is nil if none
+    ;; yet."
+
+    (define-custom *regexp-search-ring-max* 16
+      "Maximum length of regexp search ring before oldest elements are thrown away."
+      :type 'integer)
+
     (define isearch-error #f)
     ;; ^ `(defvar isearch-error nil)`: why the search cannot run, shown in
     ;; brackets after the search string. `C-s C-s` with an empty ring is
     ;; the one this file raises.
 
-    (define (isearch-string-propertize string case-fold?)
+    (define (isearch-string-propertize string . properties-arg)
       ;; GNU Emacs's `isearch-string-propertize' (`isearch.el:1572'):
-      ;; "Add isearch properties to the isearch string." That property
-      ;; is how the folding a search was made with travels with the
-      ;; string into the ring and back out when it is reused.
+      ;; "Add isearch properties to the isearch string." Those
+      ;; properties are how the folding - and the search mode - a search
+      ;; was made with travel with the string into the ring and back out
+      ;; when it is reused.
       ;;
-      ;; The C also records `isearch-regexp-function'; there is one
-      ;; search mode here, so there is nothing to record.
+      ;; PROPERTIES is an explicit plist when the caller has one, and
+      ;; otherwise the `isearch-case-fold-search` and
+      ;; `isearch-regexp-function` globals, exactly as the C builds
+      ;; them. The tree's earlier signature took the folding as its one
+      ;; argument; Emacs's takes it from the variable, which is what
+      ;; every caller here passes anyway.
       ;;--------------------------------------------------------------
-      (propertize string 'isearch-case-fold-search case-fold?))
+      (let ((properties (if (pair? properties-arg) (car properties-arg) #f)))
+        (unless properties
+          (set! properties
+                (list 'isearch-case-fold-search isearch-case-fold-search))
+          (unless isearch-regexp
+            (set! properties
+                  (append properties
+                          (list 'isearch-regexp-function
+                                isearch-regexp-function)))))
+        (apply propertize string properties)))
 
     (define (isearch-string-case-fold string)
       ;; The folding recorded on a ring string, or #f when it carries
@@ -370,9 +725,10 @@ in Isearch mode is always downcased."
       (and (memq 'isearch-case-fold-search (text-properties-at 0 string))
            (get-text-property 0 'isearch-case-fold-search string)))
 
-    (define (isearch-update-ring string case-fold?)
-      ;; GNU Emacs's `isearch-update-ring': "Add STRING to the beginning
-      ;; of the search ring."
+    (define (isearch-update-ring string . rest)
+      ;; GNU Emacs's `isearch-update-ring' (`isearch.el:1562'): "Add
+      ;; STRING to the beginning of the search ring. REGEXP if non-nil
+      ;; says use the regexp search ring."
       ;;
       ;; The C binds `history-delete-duplicates' to t around
       ;; `add-to-history' and passes KEEP-ALL: an older copy of the same
@@ -380,12 +736,19 @@ in Isearch mode is always downcased."
       ;; ring's car would still be recorded - the caller has already
       ;; refused the empty case.
       ;;--------------------------------------------------------------
-      (parameterize ((*history-delete-duplicates* #t))
-        (set! search-ring
-              (add-to-history search-ring
-                              (isearch-string-propertize string case-fold?)
-                              (*search-ring-max*)
-                              #t))))
+      (let ((regexp (if (pair? rest) (car rest) #f)))
+        (parameterize ((*history-delete-duplicates* #t))
+          (if regexp
+              (set! regexp-search-ring
+                    (add-to-history regexp-search-ring
+                                    (isearch-string-propertize string)
+                                    (*regexp-search-ring-max*)
+                                    #t))
+              (set! search-ring
+                    (add-to-history search-ring
+                                    (isearch-string-propertize string)
+                                    (*search-ring-max*)
+                                    #t))))))
 
     (define (isearch-ring-adjust1 advance)
       ;; GNU Emacs's `isearch-ring-adjust1' (`isearch.el:3395'): move the
@@ -514,7 +877,7 @@ If this is nil, extra highlighting can be \"manually\" removed with
         (overlay-put overlay 'face 'lazy-highlight)
         overlay))
 
-    (define (isearch-lazy-highlight-search text pattern from case-fold?)
+    (define (isearch-lazy-highlight-search text regexp from case-fold?)
       ;; GNU Emacs's `isearch-lazy-highlight-search': "Search ahead for the
       ;; next or previous match, for lazy highlighting. Attempt to do the
       ;; search exactly the way the pending Isearch would."
@@ -523,17 +886,21 @@ If this is nil, extra highlighting can be \"manually\" removed with
       ;; search itself uses, so a regexp search highlights regexp matches.
       ;; Here the caller has already copied out the window - one copy for
       ;; the whole pass, see `isearch-lazy-highlight-update' - and this
-      ;; searches that. The rule is the engine's own literal one, which is
-      ;; what `isearch-find' runs, and searching the window's text rather
-      ;; than one row's is what lets a match spanning a line break be
-      ;; highlighted.
+      ;; searches that with `string-match`, the same regexp engine over a
+      ;; string (`search.c:442`). REGEXP is the pattern the search itself
+      ;; would use, built by `isearch-search-regexp` or, on the
+      ;; minibuffer's path, quoted/not by its REGEXP argument. Searching
+      ;; the window's text rather than one row's is what lets a match
+      ;; spanning a line break be highlighted.
       ;;
-      ;; The answer is the index of the match, or #f. The caller knows the
-      ;; pattern's length, and the search answers where point would go.
+      ;; The answer is the match's start index in TEXT, or #f; the match
+      ;; data it leaves is TEXT's, zero-based.
       ;;--------------------------------------------------------------
-      (string-search-forward text pattern from case-fold?))
+      (parameterize ((*case-fold-search* case-fold?))
+        (string-match regexp text from)))
 
-    (define (isearch-lazy-highlight-update ed window pattern case-fold?)
+    (define (isearch-lazy-highlight-update ed window pattern case-fold?
+                                           search-regexp)
       ;; GNU Emacs's `isearch-lazy-highlight-update': every match of the
       ;; search string in the window is highlighted.
       ;;
@@ -561,31 +928,23 @@ If this is nil, extra highlighting can be \"manually\" removed with
                  (eq? (window-buffer window) ed))
         (let* ((limit (min (window-end window) (buffer-z ed)))
                (start (min (window-start window) limit))
-               (len (string-length pattern))
                (text (make-buffer-string ed start limit))
                (end (string-length text)))
           (let loop ((at 0))
-            (let ((found (isearch-lazy-highlight-search text pattern at case-fold?)))
+            (let ((found (isearch-lazy-highlight-search
+                          text search-regexp at case-fold?)))
               ;; a match running past the end of the window is not one of
               ;; the window's matches, which is what a bounded search means
-              (when (and found (<= (+ found len) end))
-                (isearch-lazy-highlight-match (+ start found)
-                                              (+ start found len))
-                ;; the pattern is at least one character, so this advances
-                (loop (+ found len))))))))
-
-    (define (isearch-match-bounds ed pattern direction)
-      ;; Where the match the search is on begins and ends, in engine
-      ;; indexes. Point sits at the match's far end - past it searching
-      ;; forward, at its start searching backward (`isearch-search-string':
-      ;; "If found, move point to the end of the occurrence") - so the
-      ;; other end is the pattern's length away.
-      ;;--------------------------------------------------------------
-      (let ((point (buffer-pt ed))
-            (len (string-length pattern)))
-        (if (eq? direction 'forward)
-            (cons (- point len) point)
-            (cons point (+ point len)))))
+              (if (not found)
+                  #f
+                  (let ((mbeg (match-beginning 0))
+                        (mend (match-end 0)))
+                    (when (<= mend end)
+                      (isearch-lazy-highlight-match (+ start mbeg)
+                                                    (+ start mend))
+                      ;; an empty match must not make the pass loop on one
+                      ;; position (Emacs advances past it the same way)
+                      (loop (if (= mbeg mend) (+ mend 1) mend))))))))))
 
     (define (isearch-no-upper-case-p string regexp-flag)
       ;; GNU Emacs's `isearch-no-upper-case-p' (isearch.el:3945):
@@ -637,7 +996,7 @@ If this is nil, extra highlighting can be \"manually\" removed with
        ((and (< key char-alt) (>= key 32)) (integer->char key))
        (else #f)))
 
-    (define (isearch-done-ring! pattern case-fold?)
+    (define (isearch-done-ring! pattern)
       ;; The tail of GNU Emacs's `isearch-done` (`isearch.el:1531`):
       ;;
       ;;   (if (and (> (length isearch-string) 0) (not nopush))
@@ -649,7 +1008,7 @@ If this is nil, extra highlighting can be \"manually\" removed with
       ;; so each of them records what it searched for.
       ;;--------------------------------------------------------------
       (when (< 0 (string-length pattern))
-        (isearch-update-ring pattern case-fold?)))
+        (isearch-update-ring pattern isearch-regexp)))
 
     ;;----------------------------------------------------------------
     ;; The search's tool bar - `isearch.el:800-855`, `:1309`, `:1507`
@@ -713,21 +1072,67 @@ If this is nil, extra highlighting can be \"manually\" removed with
     ;; it shares its name with the command C-s runs, which a Lisp-1 keeps
     ;; in one place, and nothing in `isearch-query-replace` reads the
     ;; direction - its BACKWARD comes from the prefix argument.
-    (define isearch-case-fold-search #t)
-    ;; ^ `isearch-case-fold-search' (`:862`): the current folding.
+    (define isearch-case-fold-search #f)
+    ;; ^ `isearch-case-fold-search' (`isearch.el:931'): the current
+    ;; folding. Emacs's `defvar` default is **nil** - a search sets it as
+    ;; it runs (`search-upper-case`'s rules), and a command that records
+    ;; a search *outside* an isearch - the menu's nonincremental searches
+    ;; - records this nil. It was #t here, which only differed on that
+    ;; path: the ring string would say the search folded when Emacs's
+    ;; says it did not, and `C-s C-s` would then fold differently from
+    ;; Emacs.
     (define isearch-other-end #f)
     ;; ^ `isearch-other-end' (`:863`): "The end of the last match
     ;; opposite to point" - so that `isearch-query-replace` can put point
     ;; at the beginning of what matched.
     (define isearch-regexp #f)
-    ;; ^ `isearch-regexp' (`:866`). Always nil here: this search is the
-    ;; literal one (`isearch-find` over `search.scm`); Emacs's regexp
-    ;; isearch is not ported.
+    ;; ^ `isearch-regexp` (`:866`): whether the search string is a
+    ;; regexp. `isearch-toggle-regexp` (M-r) flips it, and
+    ;; `isearch-search-regexp` is the one reader that chooses a pattern
+    ;; with it.
+    (define isearch-regexp-function #f)
+    ;; ^ `isearch-regexp-function` (`:867`): nil for a plain search, or
+    ;; the function that rewrites the string into a regexp -
+    ;; `word-search-regexp` (M-s w) and `isearch-symbol-regexp` (M-s _)
+    ;; here. Emacs can also hold the symbol `t` for "words"; the toggles
+    ;; store the procedure itself, and `isearch--describe-regexp-mode`
+    ;; accepts both spellings.
+    (define isearch-barrier #f)
+    ;; ^ `isearch-barrier` (`:868`): "Position of the start of the
+    ;; current search, for Regexp" - set by `isearch-repeat`, and the
+    ;; bound the backward extension in `isearch-search-and-update`
+    ;; must not pass.
+    (define isearch-opoint #f)
+    ;; ^ `isearch-opoint` (`:846`): where the search started. The
+    ;; command keeps its own local of the same name; this is the one the
+    ;; search functions read (Emacs has only the global).
+    (define isearch-adjusted #f)
+    ;; ^ `isearch-adjusted` (`:869`): `lax' while a word search's end is
+    ;; allowed to be mid-word, `toggle' just after a mode toggle. When it
+    ;; is non-nil the retry from the previous match's other end is
+    ;; suppressed, which is what `isearch-search-and-update` tests.
+    (define isearch-just-started #f)
+    ;; ^ `isearch-just-started` (`isearch.el:app`): set when a search
+    ;; starts and cleared by `isearch-search`; a repeat at the very first
+    ;; empty match does not advance past it.
+    (define isearch-match-start #f)
+    (define isearch-match-end #f)
+    ;; ^ The last successful search's bounds. Emacs keeps this in
+    ;; `isearch-match-data` (`isearch.el:864`); the renderer here wants
+    ;; the two positions, and a failed search leaves them alone as
+    ;; Emacs's match data is left alone.
     (set! isearch-string isearch-string)
     (set! isearch-success isearch-success)
     (set! isearch-case-fold-search isearch-case-fold-search)
     (set! isearch-other-end isearch-other-end)
     (set! isearch-regexp isearch-regexp)
+    (set! isearch-regexp-function isearch-regexp-function)
+    (set! isearch-barrier isearch-barrier)
+    (set! isearch-opoint isearch-opoint)
+    (set! isearch-adjusted isearch-adjusted)
+    (set! isearch-just-started isearch-just-started)
+    (set! isearch-match-start isearch-match-start)
+    (set! isearch-match-end isearch-match-end)
 
     (define (isearch-tool-bar-image image-name)
       ;; GNU Emacs's `isearch-tool-bar-image` (`isearch.el:803`):
@@ -827,7 +1232,7 @@ If this is nil, extra highlighting can be \"manually\" removed with
       ;; saved" message, as `(> (minibuffer-depth) 0)` does.
       ;;--------------------------------------------------------------
       (unless nopush
-        (isearch-done-ring! isearch-string isearch-case-fold-search))
+        (isearch-done-ring! isearch-string))
       (*search-pattern* #f)
       (isearch-dehighlight)
       (lazy-highlight-cleanup #t)
@@ -849,17 +1254,24 @@ If this is nil, extra highlighting can be \"manually\" removed with
       ;; Neither of those is `(scheme base)`'s - they are Guile core
       ;; bindings, and a library here imports only what it names.
       (if (not (= (buffer-pt ed) opoint))
-          (or (and (transient-mark-mode) (mark-active))
+          (or (and (transient-mark-mode-value) (mark-active))
               (begin
                 (push-mark opoint #t)
                 (or edit (*echo-area-buffer*)
                     (set!frame-message
                      frame "Mark saved where search started"))))))
 
-    (define (isearch forward?)
+    (define (isearch forward? regexp? regexp-function)
       ;; The incremental search itself: read a key, act on it, search
       ;; again, and keep going until a key ends the search. Returns
       ;; nothing; point and the mark are left as the search left them.
+      ;;
+      ;; REGEXP? and REGEXP-FUNCTION are GNU Emacs's `isearch-regexp' and
+      ;; `isearch-regexp-function' as `isearch-mode` receives them: a
+      ;; regexp search (C-M-s), a word search (M-s w, the function
+      ;; `word-search-regexp`) or a symbol search (M-s _, the function
+      ;; `isearch-symbol-regexp`). `search-default-mode` is folded in here
+      ;; exactly as `isearch-mode` does (`isearch.el:1262`).
       ;;--------------------------------------------------------------
       (let* ((frame (*current-frame*))
              (ed (current-editor))
@@ -867,6 +1279,30 @@ If this is nil, extra highlighting can be \"manually\" removed with
              ;; the one the search is being watched in
              (window (frame-selected-window frame))
              (opoint (buffer-pt ed)))
+        ;; `isearch-regexp (or regexp (and (not regexp-function) (eq
+        ;; search-default-mode t)))` and
+        ;; `isearch-regexp-function (or regexp-function (and (functionp
+        ;; search-default-mode) (not regexp) search-default-mode))`.
+        (let* ((default (search-default-mode))
+               (regexp? (or regexp?
+                            (and (not regexp-function)
+                                 (eq? default #t)))))
+          (set! isearch-regexp-function
+                (or regexp-function
+                    (and (procedure? default)
+                         (not regexp?)
+                         default)))
+          (set! isearch-regexp regexp?))
+        (set! isearch-adjusted #f)
+        (set! isearch-opoint opoint)
+        (set! isearch-barrier opoint)
+        ;; `isearch-mode`'s init sets it nil (`isearch.el:1293`); without
+        ;; it the first typed character would "back up" to a match the
+        ;; *previous* search left behind.
+        (set! isearch-other-end #f)
+        (set! isearch-just-started #t)
+        (set! isearch-match-start #f)
+        (set! isearch-match-end #f)
         ;; GNU Emacs's `isearch-mode` (`isearch.el:1309`): "If a local
         ;; value of `tool-bar-map` exists, save it, then set the
         ;; buffer-local value to the isearch map." The swap is a
@@ -899,9 +1335,11 @@ If this is nil, extra highlighting can be \"manually\" removed with
                    (states '())
                    (success? #t)
                    (wrapped? #f)
-                   ;; a search folds case until an upper-case letter is
-                   ;; typed into it (Emacs's `search-upper-case')
-                   (case-fold? #t)
+                   ;; "isearch-case-fold-search case-fold-search" - the
+                   ;; buffer's own starting value, as `isearch-mode` sets.
+                   ;; From there an upper-case letter typed into the
+                   ;; search turns folding off (`search-upper-case`).
+                   (case-fold? (*case-fold-search*))
                    ;; whether to draw before waiting for the next key
                    (redraw? #t))
           (*search-pattern* (and (< 0 (string-length pattern)) pattern))
@@ -922,19 +1360,33 @@ If this is nil, extra highlighting can be \"manually\" removed with
           ;; `isearch-lazy-highlight-new-loop', run on the key rather than
           ;; on an idle timer, there being no timer to hang it on and only
           ;; a screenful of work to do.
-          (if success?
-              (let ((match (isearch-match-bounds ed pattern direction)))
+          (if (and success? isearch-match-start isearch-match-end)
+              (begin
                 ;; "The end of the last match opposite to point"
                 ;; (`isearch-other-end'): the match's beginning when the
-                ;; search goes forward, its end when it goes back.
+                ;; search goes forward, its end when it goes back - set by
+                ;; the search itself, and republished here for the tool
+                ;; bar and `isearch-query-replace`.
                 (set! isearch-other-end
-                      (if (eq? direction 'forward) (car match) (cdr match)))
-                (isearch-highlight (car match) (cdr match)))
+                      (if (eq? direction 'forward)
+                          isearch-match-start
+                          isearch-match-end))
+                (isearch-highlight isearch-match-start isearch-match-end))
               ;; a failing search leaves the last highlight where it was,
               ;; as `isearch-search' leaves the overlay alone when it
               ;; finds nothing
               #f)
-          (isearch-lazy-highlight-update ed window pattern case-fold?)
+          (isearch-lazy-highlight-update
+           ed window pattern case-fold?
+           (isearch-search-regexp pattern #f))
+          ;; `isearch-update` ends with `(setq isearch-adjusted nil
+          ;; isearch-yank-flag nil)` (`isearch.el:1449`): the "pending"
+          ;; state lasts one command only, so the *next* typed character
+          ;; retries from the previous match's other end again. Without
+          ;; this a mode toggled with M-r would suppress the retry for
+          ;; the rest of the search, and a regexp typed after the toggle
+          ;; could never grow past its first character.
+          (set! isearch-adjusted #f)
           (set!frame-message
            frame
            (isearch-message pattern direction success? wrapped? case-fold?
@@ -1023,6 +1475,34 @@ If this is nil, extra highlighting can be \"manually\" removed with
              ((eq? key 'isearch-occur)
               (call-interactively 'isearch-occur)
               (loop pattern direction states success? wrapped? case-fold? #t))
+             ;; ---- the search-mode toggles ----
+             ;; `isearch-toggle-regexp` is M-r, and `isearch-toggle-case-fold`
+             ;; is M-c (`isearch.el:606`, `:641`); the `M-s` prefix
+             ;; (`isearch.el:642`) carries `w`, `_`, `r` and `c` for the
+             ;; four toggles. **Compared as key *events***: `(kbd "M-r")`
+             ;; is a one-event vector, so the event is its element - the
+             ;; mistake `M-p` made for months (see the ring branch above).
+             ((eqv? key (vector-ref (kbd "M-r") 0))
+              (isearch-toggle-regexp)
+              (loop pattern direction states isearch-success #f
+                    isearch-case-fold-search #t))
+             ((eqv? key (vector-ref (kbd "M-c") 0))
+              (isearch-toggle-case-fold)
+              (loop pattern direction states isearch-success #f
+                    isearch-case-fold-search #t))
+             ((eqv? key (vector-ref (kbd "M-s") 0))
+              (let* ((next (isearch-read-key))
+                     (w (vector-ref (kbd "M-s w") 1))
+                     (under (vector-ref (kbd "M-s _") 1))
+                     (r (vector-ref (kbd "M-s r") 1))
+                     (c (vector-ref (kbd "M-s c") 1)))
+                (cond ((eqv? next w) (isearch-toggle-word))
+                      ((eqv? next under) (isearch-toggle-symbol))
+                      ((eqv? next r) (isearch-toggle-regexp))
+                      ((eqv? next c) (isearch-toggle-case-fold))
+                      (else #f))
+                (loop pattern direction states isearch-success #f
+                      isearch-case-fold-search #t)))
              ;; ---- keys that end the search ----
              ((eqv? code 13)                                 ; isearch-exit
               (isearch-done ed opoint frame #f #f))
@@ -1111,7 +1591,7 @@ If this is nil, extra highlighting can be \"manually\" removed with
                       (cons (list pattern (buffer-pt ed) success?)
                             states)
                       (isearch-search! ed new direction case-fold?)
-                      #f case-fold? #t)))
+                      #f isearch-case-fold-search #t)))
              ((eqv? code 25)                                 ; C-y
               ;; `isearch-yank-kill`: "the latest kill joins the search
               ;; string" - Emacs's `(isearch-yank-string (current-kill 0))',
@@ -1122,7 +1602,7 @@ If this is nil, extra highlighting can be \"manually\" removed with
                       (cons (list pattern (buffer-pt ed) success?)
                             states)
                       (isearch-search! ed new direction case-fold?)
-                      #f case-fold? #t)))
+                      #f isearch-case-fold-search #t)))
              ;; isearch-printing-char: the character joins the search
              ;; string. C-j and TAB count as characters to search for, as
              ;; they do in Emacs's isearch keymap - `isearch-printing-char'
@@ -1139,7 +1619,7 @@ If this is nil, extra highlighting can be \"manually\" removed with
                       (cons (list pattern (buffer-pt ed) success?)
                             states)
                       (isearch-search! ed new direction fold?)
-                      #f fold? #t)))
+                      #f isearch-case-fold-search #t)))
              ;; a control key the search does not use ends it and gives the
              ;; key back to the command loop: GNU Emacs's
              ;; `isearch-other-control-char' exits the search
@@ -1231,6 +1711,15 @@ If this is nil, extra highlighting can be \"manually\" removed with
       ;; direction does not change: a C-s that turns a backward search
       ;; around just turns it.
       ;;
+      ;; The rest is the C's order: a direction change goes to the other
+      ;; end of the match (so a C-r after a forward match searches back
+      ;; from the match's start, not from its end), then the barrier is
+      ;; set - "For subsequent \\| if regexp" - and then either the
+      ;; empty-string answer, the wrap to the buffer's edge after a
+      ;; failed repeat, the one-character advance past an empty match, or
+      ;; the search from point. Point is moved by the search itself;
+      ;; `isearch-search-from-point` answers only whether it found one.
+      ;;
       ;; Returns (pattern states success? wrapped? case-fold?) - the
       ;; folding comes back because a ring string carries the folding it
       ;; was searched with.
@@ -1238,50 +1727,87 @@ If this is nil, extra highlighting can be \"manually\" removed with
       (let* ((turning? (not (eq? direction new-direction)))
              (forward? (eq? new-direction 'forward))
              (here (buffer-pt ed)))
-        (if (and (not turning?) (equal? pattern ""))
-            (let ((entry (isearch-ring-adjust1 #f)))
-              (if (not entry)
-                  (begin
-                    (set! isearch-error "No previous search string")
-                    (list pattern states #f wrapped? case-fold?))
-                  (let* ((string (car entry))
-                         (fold? (if (cdr entry) (cdr entry) case-fold?))
-                         (found (isearch-search-from-point
-                                 ed string new-direction fold?)))
-                    (set! isearch-error #f)
+        (set! isearch-string pattern)
+        (set! isearch-case-fold-search case-fold?)
+        (cond
+         ((and (not turning?) (equal? pattern ""))
+          (let ((entry (isearch-ring-adjust1 #f)))
+            (if (not entry)
+                (begin
+                  ;; "If search string is empty, use last one." With no
+                  ;; ring entry Emacs sets the error and falls on to the
+                  ;; C's closing `(if (equal isearch-string "")
+                  ;; (setq isearch-success t))` - the string is still
+                  ;; empty, so the search stays *successful*. Answering
+                  ;; failure here would trip the outer gate in
+                  ;; `isearch-search-and-update` and every later typed
+                  ;; character would stop searching at all.
+                  (set! isearch-error "No previous search string")
+                  (list pattern states #t wrapped? case-fold?))
+                (let* ((string (car entry))
+                       (fold? (if (cdr entry) (cdr entry) case-fold?))
+                       (found (isearch-search-from-point
+                               ed string new-direction fold?)))
+                  (set! isearch-error (if found #f isearch-error))
+                  (if found
+                      (list string
+                            (cons (list pattern here success?) states)
+                            #t #f fold?)
+                      (list string states #f wrapped? fold?))))))
+         (else
+          (when turning?
+            (when isearch-other-end
+              (goto-char isearch-other-end))
+            (set! isearch-success #t))
+          (set! isearch-barrier (buffer-pt ed))
+          (if (equal? pattern "")
+              ;; "If search string is empty, ..." - after a direction
+              ;; change the C answers success without searching.
+              (begin
+                (set! isearch-success #t)
+                (list pattern
+                      (cons (list pattern here success?) states)
+                      #t #f case-fold?))
+              (let ((edge (and success?
+                               (= (buffer-pt ed) isearch-other-end)
+                               (not isearch-just-started)
+                               (if forward?
+                                   (= (buffer-pt ed) (buffer-z ed))
+                                   (= (buffer-pt ed) (buffer-beg ed))))))
+                (cond
+                 (edge
+                  ;; "If there's nowhere to advance to, fail (and wrap
+                  ;; next time)."
+                  (set! isearch-success #f)
+                  (set! isearch-error #f)
+                  (list pattern states #f wrapped? case-fold?))
+                 (else
+                  (when (and success?
+                             (= (buffer-pt ed) isearch-other-end)
+                             (not isearch-just-started))
+                    ;; "If repeating a search that found an empty string,
+                    ;; ensure we advance."
+                    (goto-char (if forward?
+                                   (+ (buffer-pt ed) 1)
+                                   (- (buffer-pt ed) 1))))
+                  (unless success?
+                    ;; "Set isearch-wrapped before calling
+                    ;; isearch-wrap-function" - `isearch-wrap-pause' is t,
+                    ;; so a failed repeat wraps here.
+                    (goto-char (if forward? (buffer-beg ed) (buffer-z ed))))
+                  (let ((found (isearch-search-from-point
+                                ed pattern new-direction case-fold?)))
+                    (set! isearch-error (if found #f isearch-error))
                     (if found
-                        (begin
-                          (set-point ed found)
-                          (list string
-                                (cons (list pattern here success?) states)
-                                #t #f fold?))
-                        (list string states #f wrapped? fold?)))))
-            (let ((found (cond
-                          (turning?
-                           (isearch-find ed pattern new-direction
-                                         case-fold? #f))
-                          (success?
-                           (isearch-find ed pattern new-direction
-                                         case-fold? #t))
-                          (else
-                           ;; the search was failing, so this repeat wraps
-                           (set-point
-                            ed (if forward?
-                                   (buffer-beg ed)
-                                   (buffer-z ed)))
-                           (isearch-find ed pattern new-direction
-                                         case-fold? #f)))))
-              (if found
-                  (begin
-                    (set-point ed found)
-                    (list pattern
-                          (cons (list pattern here success?) states)
-                          #t
-                          ;; the wrap is reported for the search that
-                          ;; wrapped, not for the next match found after it
-                          (if (or turning? success?) #f #t)
-                          case-fold?))
-                  (list pattern states #f wrapped? case-fold?))))))
+                        (list pattern
+                              (cons (list pattern here success?) states)
+                              #t
+                              ;; the wrap is reported for the search that
+                              ;; wrapped, not for the next match found
+                              ;; after it
+                              (if (or turning? success?) #f #t)
+                              case-fold?)
+                        (list pattern states #f wrapped? case-fold?)))))))))))
 
     (define (isearch-read-key)
       ;; The search's own read of one key - GNU Emacs's `read_char`,
@@ -1347,19 +1873,112 @@ If this is nil, extra highlighting can be \"manually\" removed with
                   (list->string (reverse acc))))))
          (else (string c)))))
 
-    (define-command (isearch-forward)
-      "Search forward incrementally (bound to C-s)."
-      (interactive)
-      (isearch #t))
+    ;;----------------------------------------------------------------
+    ;; The search-mode toggles - `isearch-define-mode-toggle`'s four
+    ;; (`isearch.el:2123`), as procedures rather than commands: they run
+    ;; from the search's own key loop.
+    ;;----------------------------------------------------------------
+    ;;
+    ;; Each sets `isearch-regexp-function` (or `isearch-regexp`) and then
+    ;; the macro's own two lines - `(setq isearch-success t
+    ;; isearch-adjusted 'toggle)` - so that the next key typed searches
+    ;; from point rather than retrying the old match. The macro also
+    ;; `put`s an `isearch-message-prefix` property on the function and
+    ;; extends `search-default-mode`'s Custom type; the first is the
+    ;; table in `isearch--regexp-function-prefix`, the second belongs to
+    ;; Customize (not ported).
+    ;;
+    ;; `isearch-toggle-case-fold` prints a momentary "case
+    ;; insensitive"/"case sensitive" message in Emacs
+    ;; (`isearch--momentary-message`, which `sit-for`s a second). There
+    ;; is no sit-for here, so the change shows in the prefix's
+    ;; "case-sensitive " word instead until the string turns folding off.
 
-    (define-command (isearch-backward)
-      "Search backward incrementally (bound to C-r)."
-      (interactive)
-      (isearch #f))
+    (define (isearch-toggle-regexp)
+      ;; "Toggle regexp searching on or off."
+      (set! isearch-regexp (not isearch-regexp))
+      (when isearch-regexp
+        (set! isearch-regexp-function #f))
+      (set! isearch-success #t)
+      (set! isearch-adjusted 'toggle))
 
-    ;; The keys GNU Emacs binds the search to, beside the commands.
+    (define (isearch-toggle-word)
+      ;; "Toggle word searching on or off." - "Turning on word search
+      ;; turns off regexp mode."
+      (set! isearch-regexp-function
+            (if (eq? isearch-regexp-function word-search-regexp)
+                #f
+                word-search-regexp))
+      (set! isearch-regexp #f)
+      (set! isearch-success #t)
+      (set! isearch-adjusted 'toggle))
+
+    (define (isearch-toggle-symbol)
+      ;; "Toggle symbol searching on or off."
+      (set! isearch-regexp-function
+            (if (eq? isearch-regexp-function isearch-symbol-regexp)
+                #f
+                isearch-symbol-regexp))
+      (set! isearch-regexp #f)
+      (set! isearch-success #t)
+      (set! isearch-adjusted 'toggle))
+
+    (define (isearch-toggle-case-fold)
+      ;; "Toggle case sensitivity on or off during incremental search."
+      ;; The C stores the symbol `yes`, not `t`, so that
+      ;; `isearch-effective-case-fold`'s `(eq ... t)` test does not
+      ;; recompute it from the string's characters.
+      (set! isearch-case-fold-search
+            (if isearch-case-fold-search #f 'yes))
+      (set! isearch-success #t)
+      (set! isearch-adjusted 'toggle))
+
+    (define-command (isearch-forward . rest)
+      "Do incremental search forward.
+With a prefix argument, do a regular expression search instead.
+See the command `isearch-forward' for more information."
+      (interactive (list (current-prefix-arg)))
+      (isearch #t (and (pair? rest) (car rest) #t) #f))
+
+    (define-command (isearch-backward . rest)
+      "Do incremental search backward.
+With a prefix argument, do a regular expression search instead."
+      (interactive (list (current-prefix-arg)))
+      (isearch #f (and (pair? rest) (car rest) #t) #f))
+
+    (define-command (isearch-forward-regexp . rest)
+      "Do incremental search forward for regular expression.
+With a prefix argument, do a regular string search instead.
+Like ordinary incremental search except that your input is treated
+as a regexp."
+      (interactive (list (current-prefix-arg)))
+      (isearch #t (not (and (pair? rest) (car rest))) #f))
+
+    (define-command (isearch-backward-regexp . rest)
+      "Do incremental search backward for regular expression.
+With a prefix argument, do a regular string search instead."
+      (interactive (list (current-prefix-arg)))
+      (isearch #f (not (and (pair? rest) (car rest))) #f))
+
+    (define-command (isearch-forward-word . rest)
+      "Do incremental search forward for a sequence of words.
+With a prefix argument, do a regular string search instead."
+      (interactive (list (current-prefix-arg)))
+      (isearch #t #f (if (and (pair? rest) (car rest))
+                         #f
+                         word-search-regexp)))
+
+    (define-command (isearch-forward-symbol . rest)
+      "Do incremental search forward for a symbol."
+      (interactive (list (current-prefix-arg)))
+      (isearch #t #f isearch-symbol-regexp))
+
+    ;; The keys GNU Emacs binds the searches to, beside the commands: C-s
+    ;; and C-r, and their regexp forms C-M-s and C-M-r.
     (define-key *default-keymap* (kbd "C-s") isearch-forward)
     (define-key *default-keymap* (kbd "C-r") isearch-backward)
+    (define-key *default-keymap* (kbd "C-M-s") isearch-forward-regexp)
+    (define-key *default-keymap* (kbd "C-M-r") isearch-backward-regexp)
 
     (define (minibuffer-lazy-highlight-setup highlight cleanup transform
                                              regexp case-fold)
@@ -1409,8 +2028,10 @@ If this is nil, extra highlighting can be \"manually\" removed with
                 ;; of any buffer, and `minibuffer-contents' has nothing to
                 ;; answer with once the minibuffer is gone.
                 (when (minibufferp)
-                  (isearch-lazy-highlight-update
-                   buffer window (transform (minibuffer-contents)) case-fold)
+                  (let ((pattern (transform (minibuffer-contents))))
+                    (isearch-lazy-highlight-update
+                     buffer window pattern case-fold
+                     (if regexp pattern (regexp-quote pattern))))
                   (render! (*current-frame*))))
               (define (after-change beg end old-length)
                 (update!))

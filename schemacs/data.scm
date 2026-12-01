@@ -27,6 +27,11 @@
           buffer-local-value set-buffer-local-value! current-buffer)
     ;; `aref`'s char-table arm - `CHAR_TABLE_REF` (`char_table_ref`).
     (only (schemacs chartab) char-table? char-table-ref char-table-set)
+    ;; `custom-set-default`'s plain-variable arm: this library owns
+    ;; `set-default` and `custom.scm` sits below it, so the writer is
+    ;; installed here as `data.scm` loads (the seam's comment says why
+    ;; the import runs this way).
+    (only (schemacs custom) set-set-default-function!)
     )
 
   (export
@@ -561,4 +566,8 @@
               (if (>= pos len) count (loop (+ pos 1) (+ count 1)))
               count))))
 
-    ))
+      ;; Install `custom-set-default`'s writer (`custom.el`'s
+      ;; `set-default-toplevel-value`, here `set-default`).
+      (set-set-default-function! set-default)
+      )
+)

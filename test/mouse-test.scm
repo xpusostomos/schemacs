@@ -83,7 +83,8 @@
        *mouse-1-click-follows-link*
        mouse-minibuffer-check posn-set-point
        mouse-on-link-p mouse--down-1-maybe-follows-link
-       mouse--click-1-maybe-follows-link)
+       mouse--click-1-maybe-follows-link
+       mouse-key? mouse-event-p)
  ;; `follow-link` is a text property, and the click that follows it reads
  ;; it with `get-char-property`.
  (only (schemacs textprop) put-text-property remove-text-properties
@@ -1088,5 +1089,38 @@
         (list (eq? (selected-window) top)
               (buffer-name (car (buffer-list))))))))
 (test-end "schemacs_editor_mouse_click_records")
+
+;; ------------------------------------------------------------------
+;; `mouse-event-p` (`subr.el:1888') and `mouse-key?'
+;;
+;; Emacs's answer is `(memq (event-basic-type object) '(mouse-1 mouse-2
+;; mouse-3 mouse-movement))' - the *basic* type, so a `down-' or `drag-'
+;; event and a `(mouse-1 POSN)' list both answer true, and
+;; `mouse-movement` is on the C's list. The answer is the `memq` *tail*,
+;; not `t` - measured on Emacs 31.1: `(mouse-1 ...)`, `(mouse-1 ...)`,
+;; `(mouse-3 ...)`, `(mouse-1 ...)`, `(mouse-movement)`, nil.
+
+(test-equal "mouse-event-p asks the basic type"
+  (list '(mouse-1 mouse-2 mouse-3 mouse-movement)
+        '(mouse-1 mouse-2 mouse-3 mouse-movement)
+        '(mouse-3 mouse-movement)
+        '(mouse-1 mouse-2 mouse-3 mouse-movement)
+        '(mouse-movement)
+        #f)
+  (list (mouse-event-p 'mouse-1)
+        (mouse-event-p 'down-mouse-1)
+        (mouse-event-p 'drag-mouse-3)
+        (mouse-event-p '(mouse-1 (nil 1 (0 . 0) 0)))
+        (mouse-event-p 'mouse-movement)
+        (mouse-event-p #\a)))
+
+(test-equal "mouse-key? names the buttons this front end makes"
+  (list '(mouse-1 mouse-2 mouse-3 down-mouse-1 down-mouse-2 down-mouse-3
+          drag-mouse-1 drag-mouse-2 drag-mouse-3)
+        '(drag-mouse-2 drag-mouse-3)
+        #f)
+  (list (mouse-key? 'mouse-1)
+        (mouse-key? 'drag-mouse-2)
+        (mouse-key? 'mouse-movement)))
 
 (test-end "schemacs_editor_mouse")

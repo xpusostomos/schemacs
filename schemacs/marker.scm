@@ -269,6 +269,21 @@
                 (let ((charpos (cond ((integer? position) position)
                                      ((markerp position) (%marker-charpos position))
                                      (else (error "Invalid position" position)))))
+                  ;; **`unchain_marker (marker)' before the attach** - the
+                  ;; C's line in `set_marker_internal`'s default case. A
+                  ;; marker lives on exactly ONE buffer's chain, and the
+                  ;; re-attach below used to leave the old entry in the
+                  ;; old buffer's table: the marker then had two owners,
+                  ;; and an edit in the buffer it had *left* moved a
+                  ;; position that belonged to the new one. Measured: a
+                  ;; window's point marker moved to `*Warnings*` by
+                  ;; `set-marker` was pushed from 508 to 655 - past that
+                  ;; buffer's 579-character end - by the `*scratch*`
+                  ;; startup message's insert, and the next redisplay
+                  ;; asked for the line start at 655 and killed the
+                  ;; editor with `buffer-text-ref` out of range.
+                  (unless (eq? b (marker-buffer marker))
+                    (unchain-marker marker))
                   (set!marker-buffer marker b)
                   (set!%marker-charpos marker (%clip-to-bounds b charpos
                                                               restricted))

@@ -112,8 +112,16 @@
                (if has-body #`(begin #,@#'body) #'#f))
               (else
                (let ((lastvar (datum->syntax stx (car (car (reverse vars))))))
+                 ;; **The test is `!NILP`, not Scheme truth**: Elisp's nil
+                 ;; is `#f` *and* `'()` here, and `'()` is true in
+                 ;; Scheme. `warnings.el`'s `(when-let* ((new (cdr
+                 ;; (assq ...)))) ...)` is the caller that stated the
+                 ;; rule - a nil CDR must not run the body.
                  (if has-body
-                     #`(let* #,bvars (if #,lastvar (begin #,@#'body) #f))
+                     #`(let* #,bvars
+                         (if (or (not #,lastvar) (null? #,lastvar))
+                             #f
+                             (begin #,@#'body)))
                      #`(let* #,bvars #f))))))))))
 
     (define-syntax and-let*
@@ -130,8 +138,12 @@
                (if has-body #`(begin #,@#'body) #'#t))
               (else
                (let ((lastvar (datum->syntax stx (car (car (reverse vars))))))
+                 ;; The Elisp `!NILP` test, as in `when-let*` above.
                  (if has-body
-                     #`(let* #,bvars (and #,lastvar #,@#'body))
+                     #`(let* #,bvars
+                         (if (or (not #,lastvar) (null? #,lastvar))
+                             #f
+                             (and #,lastvar #,@#'body)))
                      #`(let* #,bvars #,lastvar))))))))))
     ;;----------------------------------------------------------------
     ;; `string-limit` (`subr-x.el:178')

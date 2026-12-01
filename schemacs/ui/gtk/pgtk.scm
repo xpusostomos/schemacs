@@ -104,7 +104,7 @@
           ;; front-end work is: the loop is Gtk's, not ours.
           main main-quit
           modifier-type->number widget:get-allocated-width
-          widget:get-allocated-height
+          widget:get-allocated-height widget:get-preferred-width
           event:get-state event:get-keyval keyval-to-unicode
           ;; where a button event happened - `pgtk-event-cell' -
           ;; which was used there without being imported, so the
@@ -130,6 +130,7 @@
           ;;----------------------------------------------------------------
           <GtkBox> <GtkMenuBar> <GtkMenu> <GtkMenuItem> <GtkCheckMenuItem>
           <GtkRadioMenuItem> <GtkSeparatorMenuItem> <GtkLabel>
+          <GtkViewport>
           ;; The overlay that lets a scroll bar sit above the drawing
           ;; area, and the scroll bar's own widgets - `gtkutil.c`'s
           ;; `xg_create_scroll_bar`/`xg_finish_scroll_bar_creation`.
@@ -354,6 +355,9 @@
           ;; The two hooks `set_frame_menubar` runs before it recomputes
           ;; the bar.
           *activate-menubar-hook* *menu-bar-update-hook*
+          ;; `menu-updating-frame`, which `set_frame_menubar` sets before
+          ;; it builds the items (`pgtkmenu.c:246`).
+          *menu-updating-frame*
           ;; `Ftool_bar_get_system_style`, which decides whether a button
           ;; shows an image, a label or both (`update_frame_tool_bar`),
           ;; and the seam this front end fills with the desktop's own
@@ -496,6 +500,11 @@
    ;; `menu_items' index was built as. Exported for the tests that pin
    ;; the rule without a window.
    pgtk-menubar-widgets pgtk-menubar-widget-at
+   ;; The bar's and its menus' stylesheet, as the string the provider is
+   ;; loaded from. Exported so a test can hold the rules' *shape* - the
+   ;; child-combinator scoping is what keeps an open submenu's labels out
+   ;; of its parent item's inversion (see `pgtk-menubar-css-text`).
+   pgtk-menubar-css-text
    ;; The current frame written to a PNG: how a windowed editor is
    ;; checked without a pair of eyes on it.
    pgtk-write-screenshot!
@@ -1260,6 +1269,17 @@
       ;; Whether the bar is currently taken down. An empty bar is hidden
       ;; once and then left alone; see `pgtk-set-frame-menubar`.
       (menubar-hidden #:init-value #f #:accessor pgtk-menubar-hidden?)
+      ;; **The bar's clipping wrapper** - the host compensation for
+      ;; GtkMenuBar's allocation assertion, GNU Emacs's ordering having
+      ;; been tried and being insufficient on a compositor that can force
+      ;; a window below its own minimum (see `pgtk-open-window`).
+      ;; GtkViewport gives its child `MAX (allocation, child minimum)`,
+      ;; so a narrow window leaves the bar allocated its own width and
+      ;; the viewport clips it - the pixels a direct child of the box
+      ;; would show too - while a wide one stretches it to the frame.
+      ;; Held here because a guile-gi proxy that is collected destroys
+      ;; its widget (see `pgtk-hold-widget!`).
+      (menubar-viewport #:init-value #f #:accessor pgtk-menubar-viewport)
       ;; **The bar's theme**: the CSS provider that colours it and its
       ;; submenus, and the `(FOREGROUND . BACKGROUND)' it was last given,
       ;; so it is re-loaded only when the mode line's colours change. See
@@ -4264,10 +4284,30 @@
        "menu.schemacs-menu menuitem:hover,"
        " menu.schemacs-menu menuitem:selected {"
        " background-color: " fg "; color: " bg "; }\n"
-       "menu.schemacs-menu menuitem:hover label,"
-       " menu.schemacs-menu menuitem:selected label,"
-       " menu.schemacs-menu menuitem:hover accelerator,"
-       " menu.schemacs-menu menuitem:selected accelerator {"
+       ;; **The inverted ink is for the hovered item's OWN labels, and
+       ;; the child combinator is what says so.** A submenu is a child
+       ;; widget of the item that opens it, so the descendant form
+       ;; (`menuitem:selected label') also matched every label inside
+       ;; the open submenu: opening Edit -> Search painted Search's own
+       ;; items `bg' on `bg' - invisible until the pointer moved onto
+       ;; one, whose hover background is `fg'. That was the "sub-sub
+       ;; menus are invisible" report, and it is the same leak as the
+       ;; bar's, one level down. `>' matches the item's direct label
+       ;; (the `set-label' spelling) or its box's labels (the
+       ;; `make_widget_for_menu_item' spelling) and nothing deeper.
+       ;;
+       ;; **GTK 3.24's parser accepts the child combinator**, though an
+       ;; earlier note here claimed it did not. Measured on this build:
+       ;; these selectors load with no parse error, and a two-level
+       ;; control with a selected parent item shows the parent's label
+       ;; in `bg' and the nested labels still `fg'; the descendant form
+       ;; paints the nested labels `bg' as well.
+       "menu.schemacs-menu menuitem:hover > label,"
+       " menu.schemacs-menu menuitem:selected > label,"
+       " menu.schemacs-menu menuitem:hover > accelerator,"
+       " menu.schemacs-menu menuitem:selected > accelerator,"
+       " menu.schemacs-menu menuitem:hover > box > label,"
+       " menu.schemacs-menu menuitem:selected > box > label {"
        " color: " bg "; }\n"
        "menu.schemacs-menu separator { background-color: " fg "; }\n"
        ;; **The tool bar**, which is a toolkit widget the redisplay
@@ -4378,6 +4418,7 @@
              (win (make <GtkWindow>))
              (vbox (make <GtkBox>))
              (bar (make <GtkMenuBar>))
+             (bar-viewport (make <GtkViewport>))
              ;; **The edit widget's parent is a container the scroll bars
              ;; can be children of.** GNU Emacs's frame is
              ;; `GtkWindow > GtkBox > GtkFixed` (`gtkutil.c:1670`), and a
@@ -4396,6 +4437,7 @@
         (set! (pgtk-vbox d) vbox)
         (set! (pgtk-overlay d) overlay)
         (set! (pgtk-menubar d) bar)
+        (set! (pgtk-menubar-viewport d) bar-viewport)
         ;; The two providers the scroll bars' colours come from
         ;; (`pgtkfns.c:1326`). They are made once per frame and loaded
         ;; again when the `scroll-bar` face changes; until then they are
@@ -4427,10 +4469,42 @@
         ;; alone. The bar's size request is `1 x -1` for the reason the C
         ;; gives: a width of 1 keeps an empty bar from forcing a small
         ;; frame wider, and -1 takes its natural height.
+        ;;
+        ;; **The bar goes in a viewport, and that is not cosmetic.**
+        ;; GtkMenuBar's allocate (`gtkmenubar.c:547`, 3.24.52) computes
+        ;; the sum of its items' minimum widths and calls
+        ;; `gtk_distribute_natural_allocation` with
+        ;; `allocation->width - sum`; below zero that function
+        ;; `g_return_if_fail`s, which is the
+        ;; `Gtk-CRITICAL ... extra_space >= 0` that aborts the editor
+        ;; under `G_DEBUG=fatal-criticals`. A window narrower than the
+        ;; menus reaches that state whenever the compositor forces the
+        ;; size - a Hyprland tile is the measured case - because Gtk
+        ;; cannot refuse a compositor's configure.
+        ;;
+        ;; It is not a departure of ours that GNU Emacs hides: Emacs 31.1
+        ;; itself aborts with the identical message for a 20-column frame
+        ;; showing Dired, measured under `G_DEBUG=fatal-criticals`.
+        ;; Emacs's `EmacsMenuBar` (`gtkutil.c:86-184`) only overrides the
+        ;; preferred *minimum width* to 0 so that a long bar cannot enlarge
+        ;; a small frame; the allocate above is still GtkMenuBar's. But
+        ;; Emacs does clip the menus past the frame edge, and so does this:
+        ;; a GtkViewport gives its child `MAX (allocation, child minimum)`
+        ;; - measured: a viewport allocated 248 pixels gives a 500-pixel
+        ;; bar 500 pixels and clips it - so the bar is never allocated
+        ;; less than its own items, and what the user sees is the same
+        ;; clipped row Emacs draws.
+        ;;
+        ;; The price is named in DEPARTURES.md: the viewport's own minimum
+        ;; is the bar's, so the frame's Gtk minimum width includes the
+        ;; menus; Emacs's zero-minimum bar lets a *respectful* compositor
+        ;; shrink the frame further. A compositor that forces it anyway
+        ;; gets the clipped bar here and the critical in Emacs.
         (orientable:set-orientation vbox
                                    (symbol->enum <GtkOrientation> 'vertical))
         (widget:set-size-request bar 1 -1)
-        (box:pack-start vbox bar #f #f 0)
+        (container:add bar-viewport bar)
+        (box:pack-start vbox bar-viewport #f #f 0)
         ;; The overlay fills the box, and the drawing area is its main
         ;; child - the equivalent of Emacs's `wfixed` filling the box.
         (box:pack-start vbox overlay #t #t 0)
@@ -4619,7 +4693,9 @@
         ;; window ends up a different size the editor should draw it
         ;; again at the size it really is.
         (connect win (make <signal> #:name "map-event")
-                 (lambda (w e) (pgtk-enqueue! d 'resize) #f))
+                 (lambda (w e)
+                   (pgtk-enqueue! d 'resize)
+                   #f))
         ;; The window's focus, which the editor asks about twice: a
         ;; blinking cursor only blinks while the frame is focused - GNU
         ;; Emacs's `blink-cursor--should-blink' wants "any focused
@@ -6240,7 +6316,8 @@
           ;; be guarded by its own cheap test.
           (run-hooks (*activate-menubar-hook*))
           (run-hooks (*menu-bar-update-hook*))
-          (let ((items (menu-bar-items)))
+          (let ((items (parameterize ((*menu-updating-frame* (pgtk-frame-for d)))
+                         (menu-bar-items))))
             (cond
              ((null? items)
               ;; **An empty bar is taken down once, not rebuilt.** The C

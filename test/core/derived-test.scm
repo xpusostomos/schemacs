@@ -12,6 +12,7 @@
  (only (schemacs keymap) keymap-index keymap-lookup)
  (only (schemacs buffer) current-local-map allocate-buffer bufferp buffer-pt buffer-beg buffer-z text-editor-buffer-name set!text-editor-buffer-name text-editor-file-name set!text-editor-file-name buffer-modified-p set-buffer-modified-p buffer-read-only? set!buffer-read-only text-editor-text-props set!text-editor-text-props *inhibit-read-only* *buffer-visited-file-modtime-function* buffer-modified-tick buffer-chars-modified-tick text-editor-cache-long-scans set!text-editor-cache-long-scans show-text-editor text-editor-undo-list set!text-editor-undo-list)
  (only (schemacs keymap) define-key)
+ (only (schemacs symbol-props) get)
  (only (srfi 64) test-assert test-equal test-begin test-end)
  )
 
@@ -120,6 +121,19 @@
 (define-derived-mode (child-mode special-mode "Child" child-mode-map
                                   child-mode-hook))
 (define-key child-mode-map (list #\c) 'child-key)
+
+;; `derived.el`'s "Identify special modes" step (`derived.el:263`): a
+;; child inherits its parent's `mode-class' property. Emacs copies it
+;; inside the mode function - after the parent has run - so it is there
+;; once the mode is invoked, not when it is defined.
+(test-equal "a derived mode inherits its parent's mode-class"
+  (list 'special #f 'special)
+  (in-buffer
+   (lambda ()
+     (let ((before (get 'child-mode 'mode-class)))
+       (child-mode)
+       (list (get 'special-mode 'mode-class) before
+             (get 'child-mode 'mode-class))))))
 
 (test-assert "a derived mode's keymap has the parent's as its parent"
   (in-buffer

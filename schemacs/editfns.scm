@@ -21,6 +21,9 @@
     ;; `define-custom' - the C variables `cus-start.el' makes
     ;; customizable (see the declaration below).
     (only (schemacs custom) define-custom)
+    ;; `message` is what the progress reporters display through
+    ;; (`subr.scm` is below this library and cannot call it).
+    (only (schemacs subr) *progress-reporter-message-function*)
     ;; The printer `%s' and `%S' substitute - print.c's `princ-to-string'
     ;; and `prin1-to-string'. `print.scm' is below this library and does
     ;; not import it.
@@ -134,12 +137,12 @@
     (only (schemacs search)
           scan-newline-from-point
           find-newline find-before-next-newline)
-    ;; `mark-active' and `transient-mark-mode' are `buffer.c''s
+    ;; `mark-active' and `transient-mark-mode-value' are `buffer.c''s
     ;; variables, and `mark-even-if-inactive' is `callint.c''s, which is
     ;; where `region_limit' reads them from - the same three the C's
     ;; `region_limit' reads.
     (only (schemacs buffer)
-          mark-active transient-mark-mode
+          mark-active transient-mark-mode-value
           ;; `structure buffer''s own `mark' slot, which `mark-marker'
           ;; below hands out as the marker it is (`editfns.c:265').
           %mark-marker)
@@ -339,7 +342,7 @@ point-marker
       ;; The C clips the answer to the buffer's narrowing; nothing is
       ;; narrowed here, so there is nothing to clip to.
       ;;--------------------------------------------------------------
-      (when (and (transient-mark-mode)
+      (when (and (transient-mark-mode-value)
                  (not (*mark-even-if-inactive*))
                  (not (mark-active)))
         (error "The mark is not active now"))
@@ -2829,6 +2832,10 @@ argument.  To gain access to other portions of the buffer, use
             (unless (*inhibit-message*)
               ((*message-function*) text))
             text)))
+
+    ;; `make-progress-reporter` reports through this: its echo-area
+    ;; half is `subr.el`'s and this library is the one with `message`.
+    (*progress-reporter-message-function* message)
 
     (define (message-clear)
       ;; The `message1 (0)' arm of `Fmessage' (editfns.c:3229): take any

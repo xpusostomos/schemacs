@@ -4,7 +4,8 @@
 
 (import (scheme base) (scheme write)
         (only (srfi 64) test-assert test-equal test-begin test-end)
-        (only (schemacs core seq) seq-filter seq-remove seq-find)
+        (only (schemacs core seq) seq-filter seq-remove seq-find
+              seq-reduce seq-every-p)
         (only (schemacs subr)
               split-string replace-regexp-in-string shell-quote-argument
               string-trim string-trim-left string-trim-right)
@@ -24,6 +25,20 @@
 ;; the ambiguity its own docstring names: a found `#f` is not "not found"
 (test-equal #f (seq-find (lambda (x) (eq? x #f)) '(1 #f 3) 'none))
 (test-equal '() (seq-filter odd? '()))
+
+;; seq-reduce and seq-every-p, measured on Emacs 31.1 (`(require 'seq)`):
+;; `(6 (3 2 1) 42 t nil t)` for the calls below.
+(test-equal "seq-reduce threads the accumulator left to right"
+  '(6 (3 2 1) 42)
+  (list (seq-reduce (lambda (a b) (+ a b)) '(1 2 3) 0)
+        (seq-reduce (lambda (a b) (cons b a)) '(1 2 3) '())
+        (seq-reduce (lambda (a b) (+ a b)) '() 42)))
+
+(test-equal "seq-every-p is `#t` for all and for the empty list"
+  (list #t #f #t)
+  (list (seq-every-p (lambda (x) (= 0 (logand x 1))) '(2 4 6))
+        (seq-every-p (lambda (x) (= 0 (logand x 1))) '(2 3))
+        (seq-every-p (lambda (x) #t) '())))
 
 ;;------------------------------------------------------------------
 ;; subr.el - string-trim

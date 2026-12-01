@@ -68,11 +68,14 @@
   ;; Customize buffers themselves (`customize-*', `cus-edit.el', the widget
   ;; library) and `cus-theme.el''s theme *editor*; `setopt'
   ;; (`custom-set-variables' is the theme half's, so `setopt' is the
-  ;; spelling apart); `custom-initialize-delay' and
-  ;; `custom-initialize-after-file-load' (both exist for the dump and for
-  ;; `after-load-functions', neither of which this tree has); and the
-  ;; Customize buffers themselves (`cus-edit.el`) - `defgroup` and its
-  ;; group machinery ARE here (`custom-declare-group`,
+  ;; spelling apart); and `custom-initialize-after-file-load' (it exists
+  ;; for `after-load-functions', which this tree has not). **The delay
+  ;; half IS here** - `custom-delayed-init-variables' and
+  ;; `custom-initialize-delay' - because the same ordering problem a
+  ;; dumped Emacs has appears without a dump: a `:set' that runs the
+  ;; mode's *command* needs the command to exist, and a variable declared
+  ;; in a low library is declared long before `simple.el` runs. `defgroup`
+  ;; and its group machinery ARE here (`custom-declare-group`,
   ;; `custom-group-of-mode`), and `defface` is faces.scm's; the UI that
   ;; reads the group tree is what waits on the widget library.
 
@@ -94,7 +97,10 @@
    define-custom
    custom-declare-variable
    custom-initialize-default custom-initialize-set custom-initialize-reset
-   custom-initialize-changed
+   custom-initialize-changed custom-initialize-delay
+   custom-reevaluate-setting *custom-delayed-init-variables*
+   custom-set-default custom-set-minor-mode
+   set-set-default-function!
    custom-add-to-group custom-add-option custom-add-frequent-value
    custom-add-version custom-add-package-version custom-add-load
    custom-add-link custom-add-dependencies
@@ -165,7 +171,7 @@
       ;;--------------------------------------------------------------
       (let ((loads (get symbol 'custom-loads)))
         (unless (member load (or loads '()))
-          (put symbol 'custom-loads (cons load loads)))))
+          (put symbol 'custom-loads (cons load (or loads '()))))))
 
     (define (custom-add-option symbol option)
       ;; GNU Emacs's `custom-add-option': "To the variable SYMBOL add
@@ -173,7 +179,7 @@
       ;;--------------------------------------------------------------
       (let ((options (get symbol 'custom-options)))
         (unless (member option (or options '()))
-          (put symbol 'custom-options (cons option options)))))
+          (put symbol 'custom-options (cons option (or options '()))))))
 
     (define custom-add-frequent-value custom-add-option)
     ;; ^ GNU Emacs's `(defalias 'custom-add-frequent-value
@@ -186,7 +192,7 @@
       ;;--------------------------------------------------------------
       (let ((links (get symbol 'custom-links)))
         (unless (member widget (or links '()))
-          (put symbol 'custom-links (cons widget links)))))
+          (put symbol 'custom-links (cons widget (or links '()))))))
 
     (define (custom-add-dependencies symbol value)
       ;; GNU Emacs's `custom-add-dependencies': "To the custom option
@@ -435,18 +441,17 @@
     ;;--------------------------------------------------------------
     ;;
     ;; Emacs has five of these and a declaration picks one with
-    ;; `:initialize'; the default is `custom-initialize-reset'. Three are
-    ;; here. The two that are not - `custom-initialize-delay' and
-    ;; `custom-initialize-after-file-load' - exist so that a *preloaded*
-    ;; file's variables are initialized in the run-time context rather than
-    ;; at dump time, and this tree has no dump and no
-    ;; `after-load-functions' to hang them on.
+    ;; `:initialize'; the default is `custom-initialize-reset'. Four are
+    ;; here, the delay one included - see its comment for why a tree with
+    ;; no dump still needs it. The one that is not,
+    ;; `custom-initialize-after-file-load', exists for
+    ;; `after-load-functions', which this tree has not.
     ;;
     ;; **The saved value is what makes them differ.** Each one asks, in its
     ;; own order, for (a) the value the variable has now, (b) the value the
     ;; user saved for it (`saved-value'), or (c) the standard. Nothing in
     ;; this tree writes `saved-value' yet - there is no `setopt' and no
-    ;; Customize buffer - so (b) is always absent and the three agree; they
+    ;; Customize buffer - so (b) is always absent and the four agree; they
     ;; are written out in their own shapes anyway, because the day one of
     ;; them is reachable is the day the difference matters.
 
@@ -502,6 +507,184 @@
           ((or (get symbol 'custom-set) (custom--setter symbol))
            symbol
            (standard))))
+
+    (define *custom-delayed-init-variables* (make-parameter '()))
+    ;; ^ GNU Emacs's `custom-delayed-init-variables' (`custom.el:123'):
+    ;; "List of variables whose initialization is pending until startup.
+    ;; Once this list has been processed, this var is set to a non-list
+    ;; value." A parameter here, as this file's other process-global
+    ;; registries are: `custom.scm` and `startup.scm` are two libraries,
+    ;; and a parameter is the one spelling both can read and write.
+
+    (define (custom-initialize-delay symbol standard)
+      ;; GNU Emacs's `custom-initialize-delay' (`custom.el:127'): "Delay
+      ;; initialization of SYMBOL to the next Emacs start. This is used in
+      ;; files that are preloaded (or for autoloaded variables), so that
+      ;; the initialization is done in the run-time context rather than
+      ;; the build-time context. This also has the side-effect that the
+      ;; (delayed) initialization is performed with the :set function."
+      ;;
+      ;; Emacs's `internal--define-uninitialized-variable' call is not
+      ;; carried: it exists to keep `boundp' false until the delay is
+      ;; over, and a `define-custom' variable is its parameter from the
+      ;; moment it is made.
+      ;;
+      ;; **This tree has the same ordering problem a dumped Emacs has**,
+      ;; which is why the initializer is needed even though nothing is
+      ;; preloaded: a declaration that runs before the commands its `:set'
+      ;; calls exists would run the fallback instead. `transient-mark-mode'
+      ;; is the case - `cus-start.el' declares it with this initializer and
+      ;; `:set custom-set-minor-mode', which runs the mode's *command*, and
+      ;; the command is `simple.el''s, defined long after `buffer.c''s
+      ;; variable. The list is processed at `command-line'
+      ;; (`startup.el:1479'), before the init file is read, by
+      ;; `startup.scm'.
+      ;;--------------------------------------------------------------
+      (if (list? (*custom-delayed-init-variables*))
+          (unless (memq symbol (*custom-delayed-init-variables*))
+            (*custom-delayed-init-variables*
+             (cons symbol (*custom-delayed-init-variables*))))
+          ;; "In case this is called after startup, there is no 'later' to
+          ;; which to delay it, so initialize it 'normally' (bug#47072)."
+          (custom-initialize-reset symbol standard)))
+
+    (define (custom-reevaluate-setting symbol)
+      ;; GNU Emacs's `custom-reevaluate-setting' (`custom.el:851'):
+      ;; "Reset the value of SYMBOL by re-evaluating its saved or standard
+      ;; value. Use the :set function to do so. This is useful for
+      ;; customizable options that are defined before their standard value
+      ;; can really be computed. E.g. dumped variables whose default
+      ;; depends on run-time information."
+      ;;
+      ;; "For `custom-initialize-delay', however, it is documented that
+      ;; 'the (delayed) initialization is performed with the :set
+      ;; function'." - so the `:set' is always called, even though the
+      ;; variable is already bound; that is what makes
+      ;; `custom-set-minor-mode' run the mode at startup.
+      ;;
+      ;; A placement departure: Emacs has this further down the file,
+      ;; beside the theme machinery, which is `theme.scm' here - so it
+      ;; sits with the initializers it is called beside. The `saved-value'
+      ;; arm is written for a Customize buffer, which is not ported: no
+      ;; `saved-value' is ever written here, so the standard is the answer.
+      ;;--------------------------------------------------------------
+      ((or (get symbol 'custom-set) (custom--setter symbol))
+       symbol
+       (let ((saved (get symbol 'saved-value)))
+         (if saved ((car saved)) (custom--standard-value symbol)))))
+
+    (define *set-default-function* #f)
+    ;; ^ The seam `custom-set-default`'s plain-variable arm writes
+    ;; through: `data.c`'s `set-default`, installed by `data.scm`.
+    ;; A plain variable (a capability installed once), not a parameter -
+    ;; nothing `let`-binds it, and it must be the same value in every
+    ;; thread.
+
+    (define (set-set-default-function! function)
+      ;; Install the writer above. Called by `data.scm` as it loads.
+      ;;--------------------------------------------------------------
+      (set! *set-default-function* function))
+
+    (define (custom-set-default variable value)
+      ;; GNU Emacs's `custom-set-default' (`custom.el:759`): "Default
+      ;; :set function for a customizable variable. Normally, this sets
+      ;; the default value of VARIABLE to VALUE, but if
+      ;; `custom-local-buffer' is non-nil, this sets the local binding in
+      ;; that buffer instead."
+      ;;
+      ;; **The `custom-local-buffer' arm is not carried**: it exists for
+      ;; the Customize buffer, which is not ported (cus-edit.scm is
+      ;; partial), and nothing here can bind it. The default arm is the
+      ;; C's `set-default-toplevel-value', spelled with the writer
+      ;; `define-custom' recorded for the binding - which calls the
+      ;; parameter, this tree's way of setting a default.
+      ;;--------------------------------------------------------------
+      ;; The writer `define-custom` recorded (`custom-writer`).
+      ;; `custom--setter` is not used here: it raises for a plain
+      ;; variable, and this arm exists for exactly the plain variable
+      ;; Emacs sets with `set-default-toplevel-value`.
+      (let ((writer (get variable 'custom-writer)))
+        (if writer
+            (writer variable value)
+            ;; **The plain-variable arm is Emacs's
+            ;; `set-default-toplevel-value`.** It was missing, so
+            ;; `custom-set-default` on a symbol that no `define-custom`
+            ;; declared did nothing at all; Emacs sets the symbol's
+            ;; default value whether or not it was ever customized.
+            ;;
+            ;; `set-default` arrives through a seam: it is `data.c`'s,
+            ;; and `data.scm` sits above `buffer`, which sits above
+            ;; `character`, which imports this library - so importing
+            ;; `data` here would close a cycle (measured: "no code for
+            ;; module (schemacs custom)"). `data.scm` installs the
+            ;; writer as it loads.
+            ;; **A plain variable, so it is read bare** - `(*x*)` is
+            ;; how a *parameter* is read, and writing that here called
+            ;; the installed writer with no arguments (measured: "Wrong
+            ;; number of arguments to #<procedure set-default (a b)>").
+            (if *set-default-function*
+                (*set-default-function* variable value)
+                #f))))
+
+    (define (%custom-bare-name symbol)
+      ;; The Emacs spelling of a `define-custom` variable's name: this
+      ;; tree's parameters carry an asterisk at each end (AGENTS.md's
+      ;; convention), and the code a `:set' reaches - a minor mode's
+      ;; command and the registration `define-minor-mode` files it
+      ;; under - uses the bare name the Emacs source writes. `#f` when
+      ;; the symbol is not starred.
+      ;;--------------------------------------------------------------
+      (let* ((s (symbol->string symbol))
+             (n (string-length s)))
+        (if (and (> n 2)
+                 (char=? (string-ref s 0) #\*)
+                 (char=? (string-ref s (- n 1)) #\*))
+            (string->symbol (substring s 1 (- n 1)))
+            #f)))
+
+    (define (custom-set-minor-mode variable value)
+      ;; GNU Emacs's `custom-set-minor-mode` (`custom.el:769`): ":set
+      ;; function for minor mode variables. Normally, this sets the
+      ;; default value of VARIABLE to nil if VALUE is nil and to t
+      ;; otherwise, but if `custom-local-buffer' is non-nil, this sets the
+      ;; local binding in that buffer instead."
+      ;;
+      ;; **The mode's command is registered, not looked up.** Emacs
+      ;; `funcall`s the mode's *symbol*, which in a Lisp-2 is also the
+      ;; command; a Scheme symbol is not callable, so `define-minor-mode`
+      ;; files the command it just defined under the
+      ;; `custom-set-minor-mode-command` property (`easy-mmode.scm`),
+      ;; keyed by the mode's symbol. That is the same hop Emacs makes
+      ;; through the obarray, made explicit.
+      ;;
+      ;; A variable with no registration falls back to
+      ;; `custom-set-default`. Emacs reaches its fallback for an
+      ;; *autoloaded* mode that is not loaded yet; the tree's equivalent
+      ;; is a variable that no `define-minor-mode` generated.
+      ;;
+      ;; **The registration is under the mode's *bare* name**, and
+      ;; VARIABLE may carry this tree's stars: `define-custom *x*` records
+      ;; the custom variable under the starred spelling (the convention
+      ;; AGENTS.md gives), while `define-minor-mode transient-mark-mode`
+      ;; files the command under the name Emacs uses. So the lookup tries
+      ;; the symbol it was given and then the star-stripped spelling -
+      ;; the same two-spelling rule `mode-line-symbol-value` reads a
+      ;; customizable variable with, from the other side. A user's
+      ;; `(customize-set-variable '*x* v)' and the declaration's own
+      ;; `:set', which is handed the starred symbol, both reach the mode.
+      ;;
+      ;; **The `custom-local-buffer' arm is not carried**, for the reason
+      ;; `custom-set-default` gives: it exists for the Customize buffer,
+      ;; which is not ported.
+      ;;--------------------------------------------------------------
+      (let ((command (or (get variable 'custom-set-minor-mode-command)
+                         (let ((bare (%custom-bare-name variable)))
+                           (and bare
+                                (get bare
+                                     'custom-set-minor-mode-command))))))
+        (if command
+            (command (if (or (not value) (null? value)) 0 1))
+            (custom-set-default variable value))))
 
     ;;--------------------------------------------------------------
     ;; The hook and the switch

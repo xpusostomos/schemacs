@@ -70,6 +70,12 @@
     ;; `default-value` and `set-default` are what a `:global` mode's state
     ;; is stored in - `data.c`'s, as `buffer-local-value` is `buffer.c`'s.
     (only (schemacs data) default-value set-default default-boundp)
+    ;; "unless set (setq set '(:set #'custom-set-minor-mode))"
+    ;; (`easy-mmode.el:305`): a global mode's `defcustom` gets this :set
+    ;; function, and `customize-set-variable` calls it. It reaches the
+    ;; mode's command through a property this macro files, because a
+    ;; Scheme symbol is not callable.
+    (only (schemacs custom) custom-set-minor-mode)
     (only (schemacs editfns) current-message message)
     (only (schemacs command)
           called-interactively? current-prefix-arg define-command
@@ -500,6 +506,24 @@
                        ;; tree's hooks are.
                        (define #,hook-id (make-parameter '()))
                        #,command
+                       ;; **A global mode's `defcustom` `:set`**
+                       ;; (`easy-mmode.el:305`, `:336`). Emacs's
+                       ;; `defcustom` names `custom-set-minor-mode`,
+                       ;; which `funcall`s the mode's symbol; here the
+                       ;; symbol is not callable, so the command is filed
+                       ;; under this property for `custom-set-minor-mode`
+                       ;; to call. Non-global modes get no `defcustom` in
+                       ;; Emacs either (`easy-mmode.el`'s `defvar-local`
+                       ;; branch), so this is `:global` only.
+                       #,@(if globalp
+                              (list #`(put #,quoted-mode 'custom-set
+                                           custom-set-minor-mode))
+                              '())
+                       #,@(if globalp
+                              (list #`(put #,quoted-mode
+                                           'custom-set-minor-mode-command
+                                           (lambda (n) (#,mode-id n))))
+                              '())
                        ;; `(add-minor-mode ',modevar ',lighter ...)' -
                        ;; the lighter goes into `minor-mode-alist', where
                        ;; the mode line reads it.

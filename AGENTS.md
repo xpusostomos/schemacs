@@ -134,6 +134,19 @@ no argument to receive it, so no amount of parameter-passing reaches the
 reader. `fluid-let` is deleted (2026-11-07): it was a second spelling of
 `parameterize` for plain variables, and nothing used it.
 
+**No unibyte strings or unibyte buffers, ever (settled 2026-12-01).**
+GNU Emacs has two string representations - unibyte (a string of bytes)
+and multibyte (a string of characters) - and two kinds of buffer. This
+tree has one of each: strings are Unicode and a buffer stores code
+points. Raw bytes appear as eight-bit characters (`0x3FFF00 + byte`,
+Emacs's own `BYTE8_TO_CHAR`) inside a buffer, and as bytevectors where
+a sequence of bytes is the data. The unibyte representation is not to
+be ported: it exists in Emacs to carry raw bytes, and a bytevector is
+the honest type for that here. Code reaching an Emacs branch that
+differs only in the unibyte case takes the character branch; where
+that changes observable behaviour, the departure goes in DEPARTURES.md
+with the reason (see `printify-region`, 2026-12-01).
+
 You need to be aware of the range of differences between elisp and scheme.
 t in elisp is #t in scheme. nil in elisp might be '() or #f depending
 on the circumstances.
@@ -20370,6 +20383,13 @@ free of menu and keyboard imports.
   `#e6e4d9` on `#e6e4d9`. Panel, items and separators painted; the text
   vanished. GTK 3.24 rejects the child combinator here (`menuitem >
   label` is "Expected a valid selector"), hence the class.
+  *(Corrected 2026-12-01: that measurement was wrong. A provider loaded
+  with `menu.schemacs-menu menuitem:selected > label` and `... > box >
+  label` parses with no error on this build and matches exactly the
+  selected item's own labels; the child combinator is now what scopes
+  the menus' inversion rules - see "The sub-sub menus were the child
+  combinator, one level down" at the end of this file. The class is
+  still what scopes the bar's own label.)*
   `menu.schemacs-menu` also clears `background-image` (hardening for a
   theme whose menu has a gradient; no pixel change under Breeze-Dark).
 - **The colour oracles could not see it, because the poison was on the
@@ -20418,3 +20438,1483 @@ second, and its File menu draws 1100 dark ink pixels on the
 `(230 228 217)` background (darkest `(16 15 15)`) - measured by
 `gtk_widget_draw`ing the open popup into a cairo surface, which is the
 paint-level check the colour-only probe could not make.
+
+# The Dired menus, and what they prove about the bar (2026-11-30)
+
+The five `easy-menu-define' forms of `dired.el:2577-2786' are in
+`schemacs/dired.scm`, right after `dired-mode': Subdir, Immediate, Mark
+and Operate, with the C's labels, order, `:help` strings and callbacks,
+less the items whose commands this tree does not have. The Regexp menu
+is not defined at all, because every command it names is in
+dired-aux.el or image-dired.el - an empty drop-down is only a dead key.
+The comment above each form lists what was left out and why.
+
+Only eleven of the menus' commands exist here: `dired-next-dirline`,
+`dired-prev-dirline`, `dired-next-subdir`, `dired-up-directory`,
+`dired-find-file`, `dired-find-file-other-window`, `revert-buffer`,
+`dired-mark`, `dired-unmark`, `dired-flag-file-deletion` and
+`dired-do-flagged-delete`. Everything else those menus name is in
+dired-aux.el, wdired.el, image-dired.el or epa-dired.el.
+
+## The bar order is Emacs's, measured
+
+Emacs 31.1 in a Dired buffer answers, via `menu-bar-keymap`, the order
+File Edit Options Buffers Tools **Operate Mark Regexp Immediate Subdir**
+Help. This tree's bar in Dired is File Edit Buffers **Operate Mark
+Immediate Subdir** - the four menus append after the global items, and
+the order inside them is Emacs's, because the bar keymap prepends per
+definition and the definitions are in dired.el's source order.
+
+## Verified live on Gtk (broadway), through the real widget tree
+
+`(dired DIR)` and then the built menu bar's children labels are
+`("File" "Edit" "Buffers" "Operate" "Mark" "Immediate" "Subdir")`;
+switching to `*scratch*` rebuilds the bar to `("File" "Edit"
+"Buffers")`; switching back restores the four. That round trip is the
+menubar cache's group/ pool machinery doing its job, which is why the
+Dired menus were worth doing now.
+
+## Two traps worth carrying
+
+* **`[...]` is not a vector literal in Guile - `[` and `]` are
+  parentheses.** An `easy-menu-define` item must be `#("Label" COMMAND
+  :help "...")`. Written with `[...]` it reads as a *list*, easymenu
+  takes it for a submenu, and the library dies at load with "Invalid
+  menu item in easymenu" - the first version of these menus did exactly
+  that. (Menu-bar.scm never hit it because it writes `(menu-item ...)`
+  lists, not easy-menu vectors.)
+* **A bar item's key is the downcased menu name** (`operate`, not
+  `Operate`) - `easy-menu-do-define` interns it that way, matching
+  Emacs, and Emacs's own `menu-bar-keymap` listing shows `operate`. The
+  items *inside* keep the case of their labels (`Mark`, `Unmark`), and
+  a label that is not a symbol is keyed by the whole name as a symbol,
+  so the Delete submenu's leaf is
+  `(string->symbol "Delete Flagged Files")`.
+
+## Tests
+
+`test/dired-mode-test.scm`'s menu group (10 assertions; the file 23 ->
+33): the bar names and their order, their absence in a non-Dired
+buffer, each menu's labels and command symbols, the Immediate
+separator, the nested Delete submenu, the two `lookup-key` paths a
+click's modal lookup uses (`[menu-bar mark Mark]`,
+`[menu-bar operate Delete "Delete Flagged Files"]`), and the Mark
+item's command actually marking a line when run through
+`call-interactively`.
+
+## A departure found while driving it, and fixed
+
+`(dired "DIR")` from the back door raised "Wrong number of arguments":
+`dired` and `dired-from-menubar` took SWITCHES as required, where Emacs
+has `&optional switches`. Both now use the tree's rest-parameter
+spelling (`dirname . switches-arg`), as `dired-other-window` already
+did; `(dired DIR)` and `(dired DIR SWITCHES)` both work and the dired
+suite still passes.
+
+## Still not carried (the menus' omissions, item by item)
+
+Subdir: insert-subdir/maybe-insert-subdir, prev-subdir, tree-up/down,
+hide-subdir/all. Immediate: wdired, create file/directory, display/
+view-file, the diff/compare family, isearch-in-filenames, #Marked
+Files, Hide Details, the image-dired commands. Mark: Toggle Marks, the
+flag-* bulk commands, Mark Executables/Directories/Symlinks, Unmark
+All, Change Marks, next/previous marked. Operate: copy/rename, the
+rest of the Delete submenu, the shell commands, links, print,
+compile/load, touch/chmod/chgrp/chown, search/replace, epa-dired, the
+image-dired commands. Regexp: the whole menu (dired-aux.el and
+image-dired.el).
+
+The full suite battery passes on the settled tree (exit 0).
+
+# Handoff — the Dired menus, part 2: the dired.el command tranche (2026-11-30)
+
+The approved "all of dired-aux + dired.el" work began here. This first
+tranche ports the eighteen `dired.el` commands the menus were missing
+(`dired-view-file` is the nineteenth and is blocked on view.el — see
+below), their mark machinery, and `dired-hide-details-mode`; the menus
+now carry every item whose command exists, and the two new seams
+dired-aux will need are in place (a parameter-valued `dired-query` in
+minibuffer.scm and `*help-form*` in keyboard.scm). DEPARTURES.md's
+2026-11-30 section has every departure and the measured tables.
+
+## State
+
+* `test/dired-mode-test.scm` is **44 passes** (was 33). The new groups
+  are the mark family, the flag-by-name commands, change/unmark-all,
+  next/previous marked, the count message, `dired-do-delete`,
+  hide-details, and the updated menu expectations. Functional
+  expectations were measured on Emacs 31.1 with the same fixture first;
+  the fixture is `/tmp/schemacs-dired-char-tests`, made by
+  `char-fixture!` (files, an executable, a symlink, an auto-save, a
+  backup and a `.log`).
+* The editor's `C-x d` map now binds `#`, `~`, `M-DEL`, `M-{`/`M-}`,
+  `t`, `C-o`, `(`, `DEL`, and the `*` and `%` prefix maps
+  (`dired.el:2443-2507`), and bar order in Dired is Operate Mark Regexp
+  Immediate Subdir — Emacs's, less its Options/Tools which are global.
+* The Mark menu is complete except Mark Old Backups
+  (`dired-clean-directory`, dired-aux's) and Mark Symlinks (the C's
+  `:visible (fboundp 'make-symbolic-link)`, and `make-symbolic-link` is
+  not ported). Immediate has Display in Other Window, #Marked Files and
+  Hide Details; "View This File" waits on view.el. Regexp exists with
+  its three mark/flag commands; Operate has both Delete entries.
+
+## Two traps this tranche paid for
+
+1. **A command defined after `make-dired-mode-map` cannot be bound in
+   it.** `dired-hide-details-mode` is defined after the map for its
+   place in Emacs's file order, so `(bind! "(" ...)` resolved the name
+   as an unbound variable at load (define-library evaluated the map).
+   The binding is at the end of the file beside `x`, for the same reason
+   the file already gives there.
+2. **`dired--hidden-p` still had the old zero-based interval `-1`.** It
+   raised `Args out of range (0)` at point-min the first time a command
+   reached it (the mark predicates do). Fixed at the primitive; the
+   mark tests now exercise it. This was invisible because nothing had
+   ever called it.
+
+## What is next, in the approved order
+
+**`dired-aux.el`** (4,138 lines), in its own library
+`schemacs/dired-aux.scm`, in the file's order. The shared machinery
+first: `dired-query` is already in minibuffer.scm (both libraries can
+reach it); then `dired-bunch-files`, `dired-run-shell-command`,
+`dired-shell-command`, `dired-create-files`/`dired-do-create-files`,
+`dired-mark-read-file-name`/`-string`, `dired-read-shell-command`,
+`dired-shell-stuff-it` and the `dired-do-*` commands. The 18 new
+commands export the helpers dired-aux will call (`dired-mark-if`, the
+region helpers, `dired-get-subdir`, `dired-file-marker`, the mark
+commands); `schemacs/dired-aux.scm` must be added to `loadup.scm`,
+`build.scm`/`Makefile`, and `tools/gen-imports.scm` run again.
+
+`make-symbolic-link` (fileio.c) comes with dired-aux's symlink
+commands; Guile's core `symlink` is available, and `readlink`/`lstat`
+are already imported in fileio.scm. When it lands, add the Mark menu's
+`Mark Symlinks` item back (the C's `:visible` becomes true).
+
+`view.el` **is** ported now (2026-11-30, `schemacs/view.scm`) -
+`dired-view-file` and the Immediate menu's View This File came with it.
+The dired-aux tranche below still stands, and its `dired-goto-subdir`
+is what `dired-view-file`'s inserted-subdirectory arm reaches through
+`*dired-goto-subdir-function*`; see the handoff at the end of this
+file.
+
+A cc-mode rule applies to this work too: right-size verification for a
+dired-only change is `test/dired-mode-test.scm` plus
+`test/loadup-test.scm` and `test/menu-bar-menus-test.scm`; the full
+suite battery is for the shared primitives. This tranche touched
+`files.scm`, `keyboard.scm` and `minibuffer.scm`, so the full battery
+was run: **126 suites, exit 0** on the settled tree, and
+`python3 tools/pty-check.py dired` is 1/1. `imports.scm` was
+regenerated (153 libraries, 6534 names) and compiled.
+
+# Handoff - view.el, and Dired's View This File (2026-11-30)
+
+Chris: "implement view.el and finish it." `schemacs/view.scm` is
+`lisp/view.el` whole, and `dired-view-file` - the nineteenth and last
+of the dired.el commands the menus were missing - is wired, with the
+`v` key and the Immediate menu's item. DEPARTURES.md's 2026-11-30
+"view.el" section has the C and every departure; this is what the next
+session needs.
+
+## What landed
+
+- `schemacs/view.scm` (NEW): the mode, its map and all of its commands
+  (scroll, search, goto, the exit family), the five defcustoms, the
+  buffer-local pairs, `kill-buffer-if-not-modified`, and the three
+  seams `read-only-mode` calls (`*view-mode-active-function*`,
+  `*view-mode-enter-function*`, `*view-exit-and-edit-function*`,
+  installed at load). Its header lists the four named omissions:
+  register keys, `window-line-height`, `pop-up-windows`/`-frames`, and
+  the Helper blurb.
+- `schemacs/simple.scm`: `what-line`; `read-only-mode` is Emacs's
+  `define-minor-mode` now (`:variable buffer-read-only`, the
+  `read-only-mode--state` save, both `view-read-only` branches);
+  `view-read-only` define-custom + `view-read-only-p` live here (a
+  placement departure, noted in the file); the three seams.
+- `schemacs/window.scm`: `scroll-error-top-bottom`.
+- `schemacs/dired.scm`: `dired-view-file`, `v`, the menu item; the
+  inserted-subdirectory arm goes through `*dired-goto-subdir-function*`
+  (unset until dired-aux, so the C's `(dired file)` arm is taken).
+- `schemacs/command.scm`: the View commands in `%command-autoloads`
+  (M-x finds them before the library loads), `schemacs/loadup.scm`
+  lists the library, `imports.scm` regenerated.
+
+## The thing that had to be ported underneath: `mode-class`
+
+View mode refuses a `special` major mode, and `read-only-mode`'s second
+branch has the same guard - neither could fire here because the
+`mode-class` symbol property did not exist anywhere:
+
+- `define-derived-mode` now copies the parent's property inside the
+  mode function, after the parent runs (`derived.el:263`,
+  `derived-mode-copy-mode-class`). It is absent before the mode first
+  runs, as in Emacs - a test pins exactly that.
+- `(put 'special-mode 'mode-class 'special)` is in `simple.scm`
+  (`simple.el:592`); `dired-mode` (`dired.el:2835`) and `comint-mode`
+  (`comint.el:703`) carry Emacs's own put because they are
+  hand-written / derive `fundamental-mode`. `occur-mode` already had
+  its own.
+
+Measured on Emacs 31.1 first: `view-buffer` on a special buffer prints
+"Not using View mode because the major mode is special" and leaves
+`view-mode` nil; `(read-only-mode 1)` with `view-read-only` t there
+answers `(t nil)`. Both are in `test/view-test.scm`.
+
+## A pre-existing crash the defgroup found
+
+`custom.scm`'s three list-adders consed onto Emacs's nil without
+normalizing it, so the *second* `:link` on a defgroup built an improper
+list and `member` raised "car: expecting pair: #f". `defgroup view`
+(two `:link`s) is the first code that reached it. Fixed at the three
+sites with `(or existing '())`; `test/custom-test.scm` stays 35.
+
+## Departure worth knowing, not fixed
+
+The View entry message shows "M-x help-command" where Emacs shows
+"C-h": this tree binds the help keys flat (`C-h b`, ...) and has no
+`help-command` (Emacs's `(fset 'help-command help-map)` plus a `C-h`
+binding to that symbol). `substitute-command-keys` is behaving
+faithfully; the keymap is the departure. It belongs to the
+C-h-as-prefix-command work, not to View.
+
+## Verification
+
+`test/view-test.scm` (NEW, 18), `test/core/derived-test.scm` 36,
+`test/dired-mode-test.scm` 46, `test/simple-test.scm` 34,
+`test/custom-test.scm` 35; full suite and pty batteries as reported
+below. `tools/pty-check.py` gained **`view`** (119 checks now): `v` in
+Dired shows the file with the " View" lighter and a read-only mode
+line, and `q` returns to the listing. The check was seen failing with
+the `v` binding removed (the editor stayed on `*scratch*`).
+
+The full suite battery on this tree: **127 suites, exit 0**;
+`tools/pty-check.py` run alone afterwards: **119/119, exit 0**, the new
+`view` check among them.
+
+## Next: dired-aux.el, unchanged
+
+The approved order continues with `schemacs/dired-aux.scm` (4,138
+lines) in the file's order: `dired-bunch-files`, the shell-command
+helpers, `dired-create-files`/`dired-do-create-files`, the
+`dired-mark-read-*` readers, then the `dired-do-*` commands. Install
+`*dired-goto-subdir-function*` there (`dired-goto-subdir`,
+`dired-aux.el:3667`), and add `make-symbolic-link` (fileio.c; Guile's
+`symlink` is available) with the Mark menu's "Mark Symlinks" item (the
+C's `:visible (fboundp 'make-symbolic-link)`). Add the library to
+`loadup.scm` and regenerate `imports.scm`.
+
+Right-sized verification for a dired-only change: dired tests +
+`loadup-test` + `menu-bar-menus-test` + `pty-check dired view`; this
+pass touched `simple.scm`, `core/derived.scm` and `comint.scm`, which
+is why the full battery was run.
+
+# Handoff - dired-aux begins: the C layer under it (2026-11-30)
+
+"Keep going" after view.el meant the approved dired-aux tranche. Its
+first step is the layer `dired-aux.el` stands on; **no part of
+`dired-aux.el` itself is ported yet**, and this handoff says exactly
+what is and what the next session starts with. DEPARTURES.md's
+"dired-aux foundation" section has the C line for everything here.
+
+## Landed (each in its Emacs file)
+
+- `fileio.c`: `make-symbolic-link`, `add-name-to-file` (with
+  `expand_cp_target` and the non-interactive "File already exists"
+  error), `set-file-times`, `file-newer-than-file-p`, and the Emacs
+  spellings `file-name-nondirectory`/`file-name-directory`.
+- `process.scm`: `process-file` (a placement departure; Emacs 32 has it
+  in `simple.el`).
+- `subr.scm`: the progress reporters (`subr.el:7120`-`:7300`), with the
+  echo-area message through a seam that `editfns.scm` installs.
+- `diredc.scm`: `system-users`, `system-groups`.
+- Tests: `fileio-test` 74, `process-test` 33, `subr-test` 127.
+
+**The Guile trap to know**: system errors are `throw`s, not exception
+objects. `guard` does not catch them (the process aborts); use
+`catch 'system-error` and read the errno from the fifth element of
+`args`. `%system-error-errno` in `fileio.scm` is the pattern.
+
+## What dired-aux needs before its own first tranche
+
+**Update, same day, second pass: this list is worked through and the
+first slice of `dired-aux.el` landed - see the handoff at the end of
+this file. The list is kept for the shape of the dependency.**
+
+1. `files.scm` from `files.el`: `file-in-directory-p`;
+   `copy-directory`; the backup-name cluster
+   (`make-backup-file-name`, `make-backup-file-name-1`,
+   `find-backup-file-name`, `file-newest-backup`,
+   `file-backup-file-names`); `file-modes-symbolic-to-number` with
+   `file-modes-char-to-who`/`-right`/`file-modes-rights-to-number`/
+   `default-file-modes`.
+2. `file-name-all-completions` (`dired.c`): the tree's completion table
+   is separate and does not provide it, and
+   `file-backup-file-names` calls it. Either port the dired.c function
+   (its ignore rules and `completion-regexp-list` included) or record a
+   named substitution.
+3. `dired.el` pieces: `dired-switches-alist`, `dired-subdir-regexp`,
+   `dired-subdir-hidden-p`, `dired-subdir-min` - the last two call
+   `dired-goto-subdir`/`dired-prev-subdir`, which are dired-aux's, so
+   they need the seam pattern (`*dired-goto-subdir-function*`).
+4. Then `schemacs/dired-aux.scm` in the file's order, in the tranches
+   DEPARTURES.md lists. The first useful one is the shell/bunch/mark
+   machinery plus the chmod family, then `dired-create-files` and the
+   copy/rename/symlink commands (which also unlock the Operate menu),
+   then relist/add-entry, subdirs, and the rest.
+
+**Bindings**: dired-aux's commands should be bound in `dired-mode-map`
+as *symbols* (Emacs's own shape), with `%command-autoloads` entries
+naming `(schemacs dired-aux)` - `dispatch-action` resolves a symbol
+through `command-record-named`, which consults that table and loads the
+library, exactly as Emacs's autoload does. That avoids the
+dired -> dired-aux import cycle.
+
+## Verification owed
+
+The full suite battery was run on this foundation (see below); the pty
+battery must be run alone afterwards. `imports.scm` is regenerated
+(154 libraries, 6619 names).
+
+## Full battery result
+
+**127 suites, exit 0**; `tools/pty-check.py` **119/119, exit 0**, run
+alone on the settled tree.
+
+# Handoff - dired-aux's dependencies done, and the machinery landed
+# (2026-11-30, second pass)
+
+Continuing "keep going" into dired-aux: the `files.el` dependency
+layer is ported and tested, and the first slice of `dired-aux.el`
+itself - the machinery, in the file's order - is in and loaded. No
+dired-aux *command* is bound yet; that is the next tranche.
+
+## Landed
+
+- `files.scm`: the backup-name cluster
+  (`make-backup-file-name`/`-1`/`-default-function`,
+  `find-backup-file-name`, `file-newest-backup`,
+  `file-backup-file-names`), `file-equal-p`, `file-in-directory-p`,
+  `copy-directory`, the symbolic-mode cluster, and their defcustoms.
+- `diredc.scm`: `file-name-all-completions` (dired.c).
+- `fns.scm`: `substring-no-properties` (fns.c:1610).
+- `minibuffer.scm`: `shell-command` exported.
+- `dired.scm`: `dired-uncache`.
+- **`schemacs/dired-aux.scm` (NEW)**: the `*`/`?` substitution
+  helpers, `dired-bunch-files`, `dired-mark-read-string`, the shell
+  command machinery (`dired-shell-stuff-it`, `dired-run-shell-command`,
+  `dired-check-process`, `dired-shell-command`) and
+  `dired-create-files-failures`. In `loadup.scm`; `imports.scm`
+  regenerated (155 libraries, 6668 names).
+- `test/dired-aux-test.scm` (8) in the runner; `files-test` 64.
+
+## The four traps this pass paid for (all in new code)
+
+1. **A parameter in a `let` binding is not dynamically bound.** The
+   backup-version-start parameter must be `parameterize`d, or the reader
+   applies the number the binding holds - and a broad guard turns it
+   into a silently wrong answer (`foo~` instead of `foo.~3~`).
+2. **`(unless mismatch ...)` in value position is true** - `#f` must be
+   written out. This made `/etc/hostname` "inside" every directory.
+3. **`nreverse`, not `reverse`, where the C restores reused conses** -
+   `reverse` leaves the caller's list truncated to its first element.
+4. **`(string-ref s 0)` raises on `""`** where Elisp's
+   `(string-to-char s)` is 0.
+
+## Resume: the next dired-aux tranches, in order
+
+1. **`dired-read-shell-command` and the guess tables**
+   (`dired-guess-shell-alist-default`/`-optional`/`-user`,
+   `dired-guess-shell-command`, `shell-command-guess`). The mailcap
+   (`shell-command-guess-mailcap`) and xdg (`-xdg`) arms need
+   `mailcap.el`/`xdg.el`, which are not ported; they are the seams.
+   With that, `dired-do-shell-command` and
+   `dired-do-async-shell-command` become commands - the `!` and `&`
+   keys and the Operate menu's Shell Command items.
+2. **The chmod family** (`dired-do-chxxx`, `dired-do-chmod`,
+   `dired-do-chgrp`, `dired-do-chown`, `dired-do-touch`). They call
+   `dired-do-redisplay`, which needs `dired-update-file-line` and the
+   add/relist entry machinery from `dired-aux.el:1997`-`:2238` - so
+   port that block first; it also completes `dired-relist-entry` and
+   the `dired-add-file`/`-remove-file` commands the subdir and
+   create-files tranches need.
+3. **`dired-create-files` and `dired-do-create-files`**, the dwim
+   target family, `dired-do-copy`/`-rename`/`-symlink`/`-hardlink` and
+   their regexp variants, `dired-create-directory`/`-empty-file`, and
+   `dired-upcase`/`-downcase`. The vc arms go through a
+   `*vc-rename-file-function*` seam (vc is not ported); `dired-rename-
+   file` otherwise is the C's.
+4. Then the subdir machinery, compress, byte-compile/load, the
+   isearch/search/replace cluster (xref excluded by the approved
+   scope), the diff family (`vc/diff.el` plus a diff-mode seam) and
+   `dired-show-file-type`.
+5. **Bindings**: bind the landed commands in `dired-mode-map` as
+   *symbols*, with `%command-autoloads` entries naming
+   `(schemacs dired-aux)` - `dispatch-action` resolves a symbol through
+   `command-record-named`, which loads the library on first use. Add
+   the menu items that become real, and `dired-switches-alist`/
+   `dired-subdir-regexp` (dired.el) before the subdir tranche.
+
+## Verification
+
+The full suite battery on the settled tree: **128 suites, exit 0**
+(`dired-aux-test` 8, `files-test` 64, `loadup-test` 16). **The pty
+battery is owed**: its run was stopped by the system for memory
+pressure (not a test failure) and has not been redone - run it alone
+when the machine is free. A running editor keeps the code it started
+with - restart before looking.
+
+# Handoff - dired-aux: the attribute commands and the relist block
+# (2026-11-30)
+
+Continuing the approved dired-aux tranche. `schemacs/dired-aux.scm` now
+has the chmod family (`dired-do-chxxx` through `dired-do-touch`) and the
+whole relist/add-entry block (`dired-do-redisplay`,
+`dired-reset-subdir-switches`, `dired-update-file-line`,
+`dired-add-file`, `dired-add-entry`, `dired-after-subdir-garbage`,
+`dired-remove-file`, `dired-relist-file`, `dired-relist-entry`) plus
+`dired-goto-subdir`; `dired.scm` gained `dired-align-file` (called from
+`dired-insert-directory`'s file-list arm), `dired-switches-alist`,
+`dired-subdir-switches`, `dired-chown-program`, `dired-touch-program`,
+the four attribute menu items and the `l`/`M`/`G`/`O`/`T` bindings.
+`%command-autoloads` names the commands so a symbol binding loads the
+library on first use - verified end to end by pressing `M` through
+`dispatch-input-event`.
+
+## The primitive work this dragged in - read it before touching prompts
+
+- **`read-from-minibuffer` is Emacs's seven-argument function now**
+  (`PROMPT INITIAL KEYMAP READ HIST DEFAULT INHERIT`); it used to drop
+  READ and take HISTORY fourth, and every caller in the tree was moved.
+  **A new call that passes history or default must include the READ slot**
+  (`#f` unless you want an object read). `dired-mark-read-string`'s touch
+  arm was the caller that exposed the old order (arity error);
+  `read--expression` and the tab-bar prompts were silently in the wrong
+  slots and are fixed.
+- `format-prompt` takes FORMAT-ARGS (`(format-prompt "Change %s of %%s
+  to" "now" "Timestamp")`), applied with Emacs's `format` imported as
+  `%emacs-format`.
+- `progress-reporter-echo-area` used `(inexact? state)` where Emacs's
+  `pcase` arm is a *predicate*; `(inexact? 'done)` raises, so every
+  `progress-reporter-done` with the default hook died. Guarded.
+- `dired-check-process` needed the C's `default-directory` binding in
+  its error buffer: the marked files are *relative* names, and without
+  it `touch` created a stray file in the editor's starting directory.
+- `dired-log-summary` accepts nil failures (Emacs's `(length nil)` is 0).
+- `dired-revert` answers nil, as Emacs does.
+
+## What is next, in the approved order
+
+1. **`dired-read-shell-command` and the guess tables**
+   (`dired-guess-shell-alist-default`/`-optional`/`-user`,
+   `dired-guess-shell-command`, `shell-command-guess`), then
+   `dired-do-shell-command`/`-async` and the `!`/`&` keys. The mailcap
+   and xdg arms are seams (`shell-command-guess-mailcap`/`-xdg` are not
+   ported).
+2. **`dired-create-files` and `dired-do-create-files`**, the dwim-target
+   family, copy/rename/symlink/hardlink and their regexp variants,
+   `dired-create-directory`/`-empty-file`, upcase/downcase, and the vc
+   arm behind a `*vc-rename-file-function*` seam. This unlocks the
+   Operate menu's copy/rename/link items and `dired-do-redisplay`'s
+   `dired-do-chxxx` relatives.
+3. **Subdirectories** (`dired-insert-subdir` and friends): install
+   `*dired-insert-subdir-function*` (`dired-aux.scm`) when it lands, and
+   port `dired-switches-alist` writers (the C's subdir arm is the
+   reader). `dired-subdir-switches` is already a define-custom.
+4. Then compress, byte-compile/load, the isearch/search/replace cluster
+   (xref excluded), the diff family (`vc/diff.el` plus a diff-mode
+   seam), `dired-show-file-type`, and the remaining menu items.
+5. **Bindings**: dired-aux's commands are bound as *symbols*; add each
+   new command the same way plus a `%command-autoloads` entry, so
+   `dired.scm` never imports dired-aux back.
+
+## Verification owed
+
+`test/dired-aux-test.scm` is 15 (every expectation measured on Emacs
+31.1 with `ls-lisp` forced, where the listing shape matters), and the
+full suite battery is **128 suites, exit 0**. `imports.scm` is
+regenerated (155 libraries, 6692 names) and compiled. **The pty battery
+is still owed** - the earlier run was stopped for system memory
+pressure; when it is next run, add checks for `l` (redisplay) and `M`
+(chmod) in Dired, which are the first symbol-bound dired-aux commands.
+A running editor keeps the code it started with - restart before
+looking.
+
+# Handoff - the shell-command subsystem, dired's shell commands and the
+# guess tables (2026-11-30)
+
+The approved dired-aux tranche's next block was the copy/rename
+cluster, but it stood on `simple.el`'s shell commands and `dired-aux`'s
+guess machinery, which did not exist. Chris chose "Both, shell
+first", and both are now in. **The full suite battery is exit 0** (no
+failures, no DID NOT RUN). **The pty battery is owed and was not run** -
+report it as owed; do not start it unless asked (the machine has been
+low on memory).
+
+## What landed
+
+**The shell-command subsystem** (`schemacs/minibuffer.scm` mostly):
+`shell-command-on-region`, `async-shell-command`, the async process
+handler `shell-command--async`, `shell-command-sentinel`,
+`shell-command-set-point-after-cmd`, `display-message-or-buffer`,
+`max-mini-window-lines`, the three `async-shell-command-*` defcustoms,
+and `M-!`/`M-|`/`M-&`. Under them: `call-shell-region`
+(`callproc.scm`, a named placement), `count-screen-lines`
+(`window.scm`), and the `*comint-term-environment-function*` /
+`*shell-command-process-filter-function*` seams (`comint.scm` installs
+them as it loads). See DEPARTURES.md's "The shell-command subsystem"
+for the two semantic rules and the `process.scm` `-O1` rule.
+
+**Dired's shell commands and guess tables**
+(`schemacs/dired-aux.scm`, `dired-aux.el:676-1512`): the numerical-backup
+cleaner, `dired-read-shell-command`, `dired-do-shell-command` and its
+async twin, the whole guess data and `dired-guess-*`, the five
+`shell-command-guess*` functions, `shell-command-do-open` and
+`dired-do-open`. `schemacs/dired.scm` has the five guess defcustoms,
+the `.`/`E`/`X`/`!`/`&` bindings as *symbols* (with four new
+`%command-autoloads` entries), and the Mark/Operate/Immediate menu
+items. `schemacs/mouse.scm` gained `mouse-event-p`, and
+`mouse-set-point`'s PROMOTE-TO-REGION is optional now (it was a
+required second argument, so `(mouse-set-point event)` was an arity
+error). `schemacs/core/seq.scm` gained `seq-reduce`/`seq-every-p`.
+
+**`other-buffer`'s scratch fallback** is now Emacs's: it calls
+`get-scratch-buffer-create` through the
+`*other-buffer-scratch-function*` seam (`window.scm` chains it to
+`*get-scratch-buffer-create-function*`), not `get-buffer-create`
+directly. The load-time `dired-guess-shell-gnutar` probe is what
+exposed it - see DEPARTURES.md's "`other-buffer`'s scratch".
+
+## Bugs this pass found, worth remembering
+
+- **`'()` is true in a cond test**: `dired-do-shell-command`'s
+  confirmation walk ran `dired--no-subst-confirm` on no positions. Use
+  `pair?`.
+- **A `parameterize` must cover everything the C's `let*` covers**:
+  `dired-collect-file-versions` bound `backup-extract-version-start`
+  around only the completion call, so every version was 0 and
+  `dired-clean-directory` flagged every backup.
+- **`read-from-minibuffer` returns the typed text; `completing-read`
+  applies DEFAULT** (the C's last two lines, `minibuffer.el:5252`).
+  They were conflated before; separating them broke `C-x k` RET until
+  the substitution was put where Emacs has it.
+- **`(mouse-set-point event)` with no PROMOTE-TO-REGION** is valid
+  Emacs; optional arguments are rest parameters in this tree.
+
+## State and the next step
+
+`schemacs/imports.scm` is regenerated (155 libraries, 6741 names) and
+compiled; the touched libraries compile cleanly. `test/dired-aux-test.scm`
+is 21, `test/dired-mode-test.scm` 46, `test/mouse-test.scm` 90,
+`test/simple-test.scm` 38 (the shell-command group is there),
+`test/core/seq-test.scm` 25, `test/startup-test.scm` 17.
+
+**A running editor keeps the code it started with** - restart before
+looking at any of it.
+
+The approved order continues with **the copy/rename cluster**:
+`dired-create-files` and `dired-do-create-files`, the dwim-target
+family, `dired-do-copy`/`-rename`/`-symlink`/`-hardlink` and their
+regexp variants, `dired-create-directory`/`-empty-file`,
+`dired-upcase`/`-downcase` (the vc rename arm goes through a
+`*vc-rename-file-function*` seam, as vc is not ported), then the
+subdirectory machinery (installing `*dired-insert-subdir-function*`),
+compress/byte-compile/load, the search/replace cluster, and the diff
+family.
+
+## The Gtk critical: found in the core, fixed with a viewport
+
+Chris reproduced `gtk_distribute_natural_allocation: assertion
+'extra_space >= 0' failed` with `G_DEBUG=fatal-criticals bin/se -w .`
+and left a core. Symbolized, it is
+`gtk_menu_bar_allocate` -> `gtk_distribute_natural_allocation`, with
+the window's content and the bar allocated **475 px** and the bar's
+minimum **497 px** - the clipped menu. The first fix hid the bar and
+asked the window to grow with a 2 s timeout; on a compositor that
+refuses to widen a tile the timeout put the bar back into the narrow
+window and crashed identically. **Emacs 31.1 has the same critical** -
+measured under broadway with a 20-column frame and Dired, it aborts
+under `G_DEBUG=fatal-criticals` with the identical message; its
+`EmacsMenuBar` only forces the bar's minimum width to 0 so the frame
+can be narrow, and GtkMenuBar's allocate still asserts below its items.
+
+**Fixed with a GtkViewport**: the bar is packed into a viewport, which
+gives its child `MAX (allocation, child minimum)` and clips. A narrow
+window leaves the bar at its own width and clips the menus past the
+edge (the pixels Emacs shows, without the assertion); a wide one
+stretches the bar to the frame. Measured: direct bar in a forced
+300 px window dumps core, viewport-wrapped gives the bar its 500 px
+minimum in a 248 px viewport with no critical; live in the editor,
+Dired menus up, toplevel forced to 300 px, read back window 300 /
+viewport 300 / bar 497 / visible, zero criticals, editor alive. The
+hide/fit/timeout machinery is gone. Named departure: the viewport's
+minimum is the bar's, so this frame's Gtk minimum width includes the
+menus where Emacs's does not. See DEPARTURES.md. Retest with a
+crowded workspace and `G_DEBUG=fatal-criticals`.
+
+# dired menu work: the copy/rename/symlink cluster (2026-11-30)
+
+Chris's "keep going with the dired menu work" reached the commands the
+Operate/Immediate/Regexp menus were still missing. `schemacs/dired-aux.scm`
+now carries `dired-aux.el:2239`-`:3380` in the file's order -
+`dired-handle-overwrite`/`dired-copy-file`/`dired-copy-file-recursive`,
+the destination-dir options, `dired-rename-file` and its subdir
+renaming, `dired-create-files`/`dired-do-create-files`, the dwim-target
+family, `dired-create-directory`/`-empty-file`, the five
+copy/rename/symlink/hardlink/relsymlink commands, their regexp
+variants, and `dired-upcase`/`dired-downcase`. dired's keymap has
+`C R S H Y +` and the `%` regexp/case keys; the Operate menu leads with
+Copy/Rename and has the three link commands, Immediate has the two
+create commands, and Regexp has the seven. Every command is bound as a
+*symbol* with a `%command-autoloads` entry, the dired-aux pattern the
+attribute commands already used.
+
+## Tests
+
+`test/dired-aux-test.scm` is 35 (14 new: the copy/file/dir/rename
+bodies, `dired-create-directory` and `-empty-file` adding their listing
+entry, the relative symlink's target `../../tex/bin/foo` measured on
+Emacs 31.1, and the commands driven through scripted prompts - copy
+marks `C`, rename keeps the mark, symlink `Y`, hardlink `H`, upcase and
+the two regexp variants with `y`). `dired-mode-test.scm` is 46 with the
+Immediate and Regexp menu expectations updated. `loadup` 16, `window`
+22, `files` 29+..., `minibuffer` 12.
+
+## Three primitives this tranche fixed under itself
+
+1. **`file-in-directory-p` was a `when` in value position**, so with
+   DIR not a directory it answered the unspecified value - true - and
+   `dired-create-files`' subdirectory check refused *every* ordinary
+   copy with "Cannot copy X into its subdirectory Y". It is an `if`
+   with `#f` now. Any predicate ported from a `when` is suspect.
+2. **`read-file-name`'s DEFAULT-FILENAME may be a list** (the
+   docstring's "the first string is the default"); dired passes
+   `dired-dwim-target-defaults`'s whole list.
+3. **`write-region`'s MUSTBENEW `excl`** was not carried, so
+   `make-empty-file` (files.el) had no safe open. The arm opens with
+   `O_EXCL` through `open-fdes`; `make-empty-file` is in files.scm and
+   is a `define-command` (its `interactive` spec needed the macro -
+   a plain define left `interactive` unbound at run time).
+
+Also ported: `assoc-string` (minibuf.c - a C function in Emacs 31, in
+minibuffer.scm), `copy-file`'s KEEP-TIME (seconds via `utime`; this is
+what makes `dired-copy-preserve-time` real), and `window-use-time` /
+`next-window` / `window-list-1` (window.c; the dwim-target family
+needs them; the use time is a weak table beside the window and is
+bumped in `select-window` inside the NORECORD test).
+
+## Two traps in the port with the parens intact
+
+- **`dired-do-create-files`' prompt format is `"%s %%s %s: "`** - the
+  middle `%%s` is a literal `%s` for `dired-mark-read-file-name`'s own
+  `format`. Written `"%s %s %s: "` it is "Not enough arguments for
+  format string" from the first command.
+- **A function with an `(interactive ...)` must be a
+  `define-command`**: `dired-make-relative-symlink` was a plain
+  `define` and the compiler warned only "possibly unbound variable
+  `interactive`".
+
+## Next
+
+The subdirectory machinery is the rest of dired-aux's top half
+(`dired-insert-subdir` and friends, `:3400` onward): it installs
+`*dired-insert-subdir-function*`, which dired's `i` awaits, and needs
+`dired-subdir-hidden-p`, `dired-initial-position` and the
+`dired-switches-alist` writers. Then print, compress, byte-compile/
+load, the search/replace cluster and the diff family. The regexp menu's
+"Mark From Image Tag" and the Immediate menu's wdired/diff items stay
+out with the packages they name.
+
+**The pty battery remains owed and was not run in this pass.**
+
+# Handoff — dired-aux: the subdirectory machinery (2026-11-30)
+
+The block the previous handoff named is in: `dired-aux.el:3347-3806`
+whole, plus the `dired.el` half it stands on. `i`, `$`, `M-$`, the tree
+motions, `dired-goto-subdir` and `dired-mark-subdir-files` work through
+the real command loop, `dired-revert` puts inserted subdirectories back
+and re-hides the hidden ones, and the Subdir menu is Emacs's whole list.
+
+## What is where
+
+- `schemacs/dired-aux.scm` — the block, in Emacs's order, with
+  `dired-goto-subdir` moved out of its placement position into its own
+  (`:3667`) and the placement note deleted. `dired-split` is carried and
+  `make-obsolete`'d as the C's `declare` does.
+- `schemacs/dired.scm` — dired.el's half: the hiding primitives
+  (`dired--find-hidden-pos`, `-hide`, `-unhide`, `dired-unhide-subdir`,
+  `dired-subdir-hidden-p`, `dired-subdir-min`),
+  `dired-get-subdir-max`, the full `dired-build-subdir-alist` (heading
+  rewrite, hide-details absolute location, `-b` unescaping, the count
+  message), `dired-remember-hidden`/`dired-insert-old-subdirs`,
+  `dired-remember-marks`' unhide-first, `dired-get-filename`'s hidden
+  dance, `dired-revert`'s hidden/old-subdir halves, the
+  literal-newline/`b`-switch family (`dired--filename-with-newline-p`,
+  `dired--remove-b-switch`, `dired--toggle-b-switch`,
+  `dired--set-auto-toggle-b-switch`, the warning), `dired-use-ls-dired`,
+  `dired-switches-recursive-p`, `dired--check-use-ls-dired`, and
+  `dired-mode`'s auto-toggle hook.
+- New seams, all declared in dired.scm and installed at the end of
+  dired-aux.scm as it loads: `*dired-insert-subdir-function*`,
+  `*dired-hide-subdir-function*`, `*dired-prev-subdir-function*`
+  (beside the existing `*dired-goto-subdir-function*`). They exist
+  because dired.el's own callers are *below* dired-aux:
+  `dired-insert-old-subdirs` inserts, `dired-get-filename` and
+  `dired-revert` hide, `dired-subdir-min` calls `dired-prev-subdir`.
+- Keymap: `C-M-d`/`C-M-u`/`C-M-n`/`C-M-p`, `* s`, `i`, `M-G`, `$`,
+  `M-$`; dired-aux's commands as *symbols* with ten new
+  `%command-autoloads` entries. Subdir menu: Emacs's ten items.
+
+## Primitives added
+
+`fns.scm`: `mapc` (`fns.c:3570`), `length>` (`fns.c:211` — its list arm
+counts down from LENGTH + 1, so it stops early by construction).
+`subr.scm`: `string-split` as a plain alias of `split-string`. Do **not**
+add the `(set! string-split string-split)` mutability marker: it made
+every compiled client warn "possibly unbound". `custom.scm`:
+`custom-set-default` (`custom.el:759`, its `custom-local-buffer` arm
+named as not carried).
+
+## Traps this pass paid for
+
+1. **`dired-auto-toggle-b-switch` is a parameter; read it as
+   `(dired-auto-toggle-b-switch)`.** Written bare it is a procedure,
+   always true, and `and` ran on to `(car (car '()))` in
+   `dired-insert-subdir`. Five sites had it. This is the
+   parameters-set-by-calling rule, and the failure was a `car of '()`
+   three frames away.
+2. **A `define-custom`'s `:set` value must be bound before the
+   define-custom form runs** — the keyword expressions are evaluated at
+   declaration. `dired--set-auto-toggle-b-switch` therefore sits
+   immediately before its defcustom, not where the C has it.
+3. **`dired-mode` needs `(add-to-invisibility-spec '(dired . t))` in the
+   buffer's spec before `dired-hide-subdir` can hide anything** — it was
+   already there, but the first pty failure looked like a renderer bug.
+   `text-prop-means-invisible` answered 2 (ellipsis) correctly; the
+   state was right the whole time.
+4. **A pty hide check must read the final screen, not the transcript.**
+   "inner.txt" is in the transcript from the moment `i` inserts it, so
+   asserting its absence over the whole stream passes with hiding
+   broken — and the first version of the check failed on a working
+   editor for the mirror-image reason (it asserted presence there). The
+   check now uses `screen_of`, the newest full repaint.
+5. **Emacs's `&optional` is a rest parameter here.** `define-command`
+   procedures are strict: `(dired-hide-subdir 1)` calls
+   `dired-next-subdir` with two args and `M-x dired-kill-subdir` with
+   none, and both were arity errors until the commands took `. rest`.
+6. **A C `let` of `buffer-read-only` is
+   `parameterize ((*inhibit-read-only* #t))`**, and the extent matters:
+   `dired-insert-subdir`'s insert/delete/property writes all need it, or
+   the first `insert` raises "Buffer is read-only".
+7. **`read-string` cannot be imported from the minibuffer here** —
+   `(scheme base)` wins. The switches prompts use
+   `read-from-minibuffer`, which is the same call for this prompt.
+
+## Tests
+
+`test/dired-mode-test.scm` 64 (was 46): twelve subdirectory assertions,
+every expectation measured on Emacs 31.1 where one exists (the switches
+table, `dired-tree-lessp`, `dired--remove-b-switch`, the push-mark rule).
+`test/dired-aux-test.scm` 35 unchanged. `tools/pty-check.py`'s `dired`
+now drives `i`, `$`, `$` (1/1 passes). Targeted suites run serially on a
+fresh cache: loadup 16, custom 35, fns 50, subr 127, command 79,
+dired-mode 64, dired-aux 35 — all green. `imports.scm` regenerated and
+compiled; `gen-imports --check` clean.
+
+**The full suite battery and the pty battery are still owed** (the full
+battery was stopped for system memory pressure earlier and is not to be
+restarted on the assistant's initiative; the targeted runs above are
+what was done instead). Run both alone when the machine is free.
+
+## Next
+
+The rest of `dired-aux.el`: print (`dired-do-print`, needs lpr
+switches and a process), compress (`dired-do-compress`, the suffix
+tables), byte-compile/load, the search/replace cluster
+(`dired-do-isearch`, `dired-do-search`, `dired-do-query-replace-regexp`,
+`dired-do-find-regexp` — xref is excluded by the approved scope) and the
+diff family (`dired-diff`, `dired-backup-diff`,
+`dired-compare-directories`, behind `vc/diff.el` seams). Then
+`dired-show-file-type`, `dired-copy-filename-as-kill`, and the
+`dired-do-kill-lines`/`dired-sort-toggle-or-edit` keys that are named as
+missing in the map's comment.
+
+# Handoff - warnings.el, lpr, and Dired's Print (2026-12-01)
+
+This session finished the warnings.el port that the crashed session had
+left, and took the next Dired menu item - Print - with the libraries it
+stands on. DEPARTURES.md's three sections of 2026-11-30/12-01 have the
+departures and the two bug write-ups in full; this is what the next
+session needs.
+
+## What landed
+
+- **`schemacs/core/warnings.scm`** is `warnings.el` whole:
+  `display-warning` (both arms - the `*Warnings*` buffer with its
+  suppress buttons and the batch `message`), `lwarn`, `warn`, the
+  levels, the suppression lists, the series/fill machinery,
+  `warnings-suppress` and its `define-icon`, and the delayed-warnings
+  queue. `test/core/warnings-test.scm` (17) pins Emacs 31.1's own
+  answers and is in the runner.
+- The delayed machinery lives in `warnings.scm` (Emacs has it in
+  `subr.el`; the display needs this library, which is above `subr`),
+  and `startup.scm` sets `after-init-time` and runs
+  `delayed-warnings-hook` at `startup.el:1717-1721`'s place.
+  `after-init-time`/`daemonp` are `dispnew.scm`'s - a plain variable
+  and a constant `#f`.
+- **`schemacs/lpr.scm`** is `lpr.el` whole (the POSIX arms;
+  `lpr-windows-system`/`lpr-lp-system` are `#f`), with the four
+  commands in `%command-autoloads`. `schemacs/tabify.scm` is
+  `tabify.el` whole (`untabify`, `tabify`, `tabify-regexp`), because
+  `print-region-1` untabifies a spool copy.
+- **`dired-do-print`** (`dired-aux.el:628') is in `dired-aux.scm` in
+  Emacs's order, the Operate menu's "Print..." is in `dired.scm`,
+  `P` is bound as a symbol, and `dired-do-print` has an autoload
+  entry. The pty `dired` check presses `P`, waits for
+  `Print hello.txt with: ` (the prompt run; the INITIAL "lpr" is a
+  separate face run, so the WAIT text stops before it) and C-g's.
+- Primitives: `ignore-errors` and `flatten-tree` (`subr.scm`),
+  `make-obsolete-variable`/`define-obsolete-variable-alias`
+  (`core/byte-run.scm`), `frame-pixel-height`/`-width` (`frame.scm`),
+  `window-text-pixel-size`/`fit-window-to-buffer` and the
+  `window--display-buffer` action-list arms (the xdisp/window split
+  is a named placement), `warning-*` under `custom.scm`'s getter
+  convention.
+- `schemacs/loadup.scm` lists `(schemacs lpr)` and
+  `(schemacs tabify)`; `imports.scm` is regenerated (157 libraries,
+  6926 names) and compiled; `tools/run-suites.py` runs `lpr-test` and
+  `tabify-test`.
+
+## The two bugs this pass found, both worth keeping
+
+1. **`dired--filename-with-newline-p` returns the C's list**, and
+   three callers tested it bare - `'()` is true in Scheme, so every
+   Dired listing displayed the literal-newline warning. The callers
+   now use `pair?`. When you port a C function whose answer is
+   "non-nil", every caller's test is part of the port.
+2. **`set_marker_internal` did not unchain a marker from its old
+   buffer's chain before re-attaching it** - the C's
+   `unchain_marker (marker)`. A window's point marker moved to
+   `*Warnings*` stayed on `*scratch*`'s chain, the scratch startup
+   message's insert pushed it past the Warnings buffer's end, and the
+   mode line's `%z` killed the editor in `buffer-text-ref`. Fixed in
+   `marker.scm`; `test/marker-test.scm`'s regression row is Emacs's
+   `(2 #t "ZZabcdef")` and was seen failing without the fix. It is a
+   shared primitive - a chain every edit walks - so the full suites
+   and the pty battery were run on it. **A warning now really
+   displays, so this path is reachable in normal use.**
+
+## One test needed updating, not the code
+
+`test/external/omarchy/omarchy-test.scm` counted
+`*message-log-function*` calls for "warns exactly once" - it was
+written against the old `display-warning` stand-in, which routed every
+warning through `message`. Real Emacs's interactive `display-warning`
+writes to `*Warnings*` and never messages; only the batch arm does.
+The test now binds `noninteractive` `#t` (the arm a batch Emacs takes)
+and still expects one message. When a test goes red under a truer
+port, check which of the two it was pinning. DEPARTURES.md has the
+measurement.
+
+## Still missing from the Dired menus
+
+Compress (`dired-do-compress`, the suffix tables), Byte-compile and
+Load (bytecomp is not ported), the search/replace cluster
+(`dired-do-isearch` needs multi-isearch, `dired-do-search`'s
+`isearch-search-fun-in-text-property`, `Q` needs
+`dired-do-find-regexp-and-replace`'s xref), and the diff family
+(`vc/diff.el` plus a diff-mode seam: `dired-diff`, `dired-backup-diff`,
+`dired-compare-directories`). `dired-show-file-type` (after a
+`file` command) and `dired-copy-filename-as-kill` (a string prompt, so
+minibuffer) are small and unblocked.
+
+# Handoff - Dired's `w`, `y` and the compression family (2026-12-01)
+
+Continuing the Dired menu work after Print, these are in: `w`
+(`dired-copy-filename-as-kill`, dired.el), `y`
+(`dired-show-file-type`, dired-aux.el), and the compression family
+(`Z`/`c`, `dired-do-compress`/`-to` and everything under them).
+DEPARTURES.md's section of this date has every departure and why; this
+is what the next session needs.
+
+## What landed
+
+- **`schemacs/format-spec.scm`** (new) - `lisp/format-spec.el` whole:
+  `format-spec` (flags, width, precision, %% collapsing,
+  IGNORE-MISSING, SPLIT, function values, text properties through
+  `insert`/`insert-and-inherit`) and `format-spec-make`. The procedure
+  is `%emacs-format` inside the library, so the `FORMAT` parameter can
+  keep Emacs's name - a Lisp-1 cannot have both (the `%gformat`
+  precedent).
+- **`rx`**: a character-literal arm in `rx--translate` (Emacs's rx
+  chars are fixnums; ours are character objects). `format-spec.el`'s
+  `(group ?. (+ digit))` is the first ported use.
+- **`fns.scm`**: `symbol-name` (`fns.c:1160`) and `length=`
+  (`fns.c:226` - a C function, not subr.el). **`core/cl-seq.scm`**:
+  `cl-position`, `cl-find` and `cl-find-if`, which the compression
+  rules are searched with. **A string's elements are character codes**
+  (`(elt "abc" 1)` is 98, as Emacs's `aref` is), so a string search
+  passes integer codes where Emacs writes `?a`; the tests pin that.
+- **`dired-copy-filename-as-kill`** with `w`: no prefix is the name
+  without its directory; 0 is absolute; 1 is project-relative (a named
+  gap - project.el is not ported); C-u is relative to
+  `default-directory`; a number is that many names. Several names are
+  joined by a space, and a name with a space or quote is quoted with
+  `%S`; a single name is never quoted. The kill follows
+  `last-command` = `kill-region` into `kill-append`.
+- **`dired-show-file-type`** with `y`: runs `file --` (with a prefix,
+  `file -L --` for a symlink's target) and messages what it says.
+- **Compression**: `dired-compress`, `dired-compress-file`,
+  `dired-do-compress-to`, `dired-do-compress`,
+  `dired-compress-file-suffixes` (defvar), the two `-default-suffix`
+  defcustoms, `dired-compress-file-alist` and
+  `dired-compress-files-alist` (defvars), `dired-mark-confirm` and
+  `dired-map-over-marks-check`. `Z`/`c` are bound as symbols with
+  `%command-autoloads` entries, and the Operate menu has "Compress"
+  after "Print".
+- **Wiring**: `(schemacs format-spec)` in `loadup.scm`; `imports.scm`
+  regenerated (158 libraries, 6948 names) and compiled;
+  `test/format-spec-test.scm` in `tools/run-suites.py`; the pty
+  `dired` check gained `w` and `Z`.
+
+## The six `%s` error templates
+
+`dired-aux.scm` had six `(error "... %s ...")` messages - the
+copy-into-subdirectory guard, three subdir lookups, the two
+target-directory ones - and this tree's reporter formats an error only
+when the template contains `~`, so the irritants were dropped and the
+`%s` shown literally. They are `~a` now. When adding one: `message`
+formats Emacs-style `%`, `error` is Guile's `~a`.
+
+## Tests and numbers
+
+- `test/format-spec-test.scm` (new, 19): the substitutions, every flag,
+  width and precision row, IGNORE-MISSING (including the "only nil,
+  ignore and delete collapse %%" rule), SPLIT, a function value, both
+  text-property arms, `format-spec-make` and its error.
+- `test/dired-aux-test.scm` 43 (+7): gzip/uncompress round trip, a
+  directory tarred, `dired-do-compress` replacing and restoring the
+  line through a real Dired buffer, `dired-do-compress-to` making the
+  archive after a scripted prompt, and `dired-show-file-type` plain and
+  through a symlink. Every expectation was measured on Emacs 31.1 with
+  the same fixture first.
+- `test/dired-mode-test.scm` 74 (+7): the Operate menu's Compress item,
+  the `Z`/`c`/`y`/`w` bindings, and `w`'s seven answers (no prefix,
+  0/C-u/number, marks, quoting, single name).
+- `cl-seq-test` 28 (+7) and `fns-test` 42+8+5 (+5): the new primitives,
+  Emacs's answers.
+- `tools/pty-check.py dired` passes 1/1 with the two new key checks.
+
+## Still missing from the Dired menus
+
+Byte-compile and Load (no byte compiler), the search/replace cluster
+(multi-isearch/xref), and the diff family (`dired-diff`,
+`dired-backup-diff`, `dired-compare-directories` and the `=` key) - it
+waits on `diff.el`/`vc/diff.el`, which are not ported.
+
+# Handoff - the menus filled out from existing functionality (2026-12-01)
+
+Chris: *"have a look at what features we've implemented already but are
+missing from the menus ... Have a look at what easy wins we can have in
+filling out the menus from existing functionality"*, then *"ok start
+work"*. The bar now has Emacs's six menus - **File Edit Options Buffers
+Tools Help** - with every item whose command exists in this tree.
+DEPARTURES.md's 2026-12-01 section has the C for each rule and every
+departure; this is what the next session needs.
+
+## What landed, per menu
+
+- **File**: Print... and its separator; New Tab / Close Tab (visible
+  through `command-record-named`). The rest of Emacs's File menu
+  (ps-print, Undelete Frame, the monitor/display-server frames,
+  Recover Session, the project entries) is not ported and is listed in
+  `menu-bar.scm`'s header.
+- **Edit**: Fill and Go To submenus (line/column, buffer start/end);
+  Emacs's Edit menu less bookmarks, nonincremental search,
+  paste-from-kill-menu and Clear.
+- **Options**: Show/Hide (Tool Bar, Tab Bar, Menu Bar with their
+  `toggle-*-from-frame` commands, Tooltips, Scroll Bar, Fringe, Window
+  Tab Line, line/column/size indication); Line Wrapping (truncate,
+  word wrap, visual-line-mode, the three half-screen wrappers); the
+  Multilingual Environment submenu (the coding-system menu from
+  `mule-cmds.scm`); Blink Cursor, Transient Mark, Highlight
+  Parentheses. Not ported: Customize/Save Options/packages/fonts, the
+  debugger/CUA/uniquify/desktop toggles, line numbers, window divider,
+  Battery/Time, Speedbar/Outlines, context menus.
+- **Tools**: Compile, and Shell Commands (Shell Command,
+  Async Shell Command, Shell Command on Region). grep/project/gdb/
+  spell/ediff/vc are not ported.
+- **Help**: the Describe submenu (bindings, key, function, variable,
+  symbol, syntax, minor mode, mode) plus the existing entries; the
+  manuals/tutorials need Info, apropos needs apropos.
+- **No Help tool-bar button**: Emacs's `tool-bar-setup` has it
+  commented out; the audit's "maybe a Help toolbar too" resolves to
+  "Emacs doesn't have one".
+
+## The machinery behind it
+
+`menu-bar.scm` gained `menu-bar-make-mm-toggle` (a `syntax-case` macro
+building the quoted item), `menu-bar-frame-for-menubar` and its three
+companions, `toggle-menu-bar-mode-from-frame`, the line-wrapping
+wrappers, the scroll/fringe/tool-bar showhide commands and every menu
+construction. `simple.scm` has `transient-mark-mode` as a
+`define-minor-mode` command over `*transient-mark-mode*`, and
+`transient-mark-mode-value` is the buffer's read of it (a Lisp-1
+collision only - an internal helper name, not a departure); later the
+same day the value itself became a `define-custom` - see the next
+handoff. `window.scm`
+has `truncated-partial-width-window-p`. `tab-bar.scm` has
+`toggle-tab-bar-mode-from-frame`. `custom.scm` has
+`custom-set-minor-mode`, and `custom-set-default` routes a
+non-customizable symbol through `set-default` via a seam `data.scm`
+installs. `define-minor-mode` files `custom-set`/`custom-set-minor-mode-command`
+for `:global` modes, so `customize-set-variable` on a mode runs it.
+`xdisp.scm` has `*menu-updating-frame*`, bound by both front ends
+around the menu item build. `frame-parameters` reports the real
+`tab-bar-lines`.
+
+## Before touching a menu item
+
+**The forms are evaluated in the ambient user module** (`(schemacs
+imports)`), and `menu-item-eval-property`'s guard turns an unbound name
+into nil - so a misspelt expression hides the item or its tick with no
+error. Every variable must be the tree's reader: `(mark-active)`,
+`(buffer-read-only? (current-buffer))`, `(buffer-truncate-lines
+(current-buffer))`, `(fringe-mode-value)`, `(tool-bar-mode-variable)`,
+`(transient-mark-mode-value)`, `(*scroll-bar-mode*)`,
+`(*blink-cursor-mode*)`, `(default-value 'MODE)` for a `:global` minor
+mode, `(command-record-named "NAME")` for `fboundp`,
+`(procedure? x-show-tip)`. When an item silently vanishes, print
+`(menu-item-eval-property ITEM)` at the back door first.
+
+**Definition order is display order, reversed** - `define-key` prepends
+on both sides, so transcribing Emacs's *source* order is what makes the
+items come out right way up. The bar order comes from
+`menu-bar-final-items`, which now works (`menu-bar-keymap` had a latent
+`(vector (cdr entry))` bug, unreachable until Help was bound; fixed).
+
+## Verification
+
+- Whole tree compiles (the only refusal is the pre-existing
+  `test/core/pcase-test.scm`).
+- Full suite battery: **132 suites, exit 0**, no failures, no
+  DID NOT RUN. `menu-bar-menus-test.scm` is 19 (the six-menu bar list,
+  the new item lookups, the mm-toggle shape and expression, the
+  transient-mark toggle, and the ambient-env imports the new forms
+  need); `easy-mmode-test.scm` is 39 (the new
+  `custom_set` group).
+- `tools/pty-check.py options-menu c-menu dired view`: **4/4**. The new
+  `options-menu` check drives F10, Right x2 (to Options), Down x9 to
+  Show/Hide, RET, RET on Tab Bar, and asserts the tab bar appears; the
+  `c-menu` check's Right count moved from 3 to 5 because the bar grew.
+- `tools/gen-imports.scm --check` clean (158 libraries, 6990 names);
+  `imports.scm` regenerated **and compiled** - a stale `imports.go`
+  makes the editor interpret it at startup (the 2026-11-23 rule).
+- **The full pty battery was not run** (it runs alone and on request).
+  Options-menu, c-menu, dired and view were the four affected checks.
+
+**A running editor keeps the code it started with** - restart before
+looking at any of the menus.
+
+# `transient-mark-mode` is a defcustom now (2026-12-01)
+
+Chris: *"shouldn't it be a define-custom?"* - yes. `cus-start.el:165`
+declares it as one:
+
+```elisp
+(transient-mark-mode editing-basics boolean nil
+  :standard (not noninteractive)
+  :initialize custom-initialize-delay
+  :set custom-set-minor-mode)
+```
+
+and `*transient-mark-mode*` in `buffer.scm` was a bare
+`(make-parameter #t)` with a comment *quoting* that entry - a miss of
+the 2026-11-22 cus-start sweep. It is a `define-custom` now, with
+Emacs's docstring, `:type 'boolean`, `:group 'editing-basics` and both
+keywords.
+
+- **The value is the parameter.** `transient-mark-mode-value` is only
+  the buffer-local read - the slot `activate-mark`/`mouse-set-region-1`
+  write, else the parameter - so its name stays; it is an internal
+  helper name, not a departure, and `fringe-mode-value` stays for the
+  same reason.
+- **`custom-initialize-delay` and `custom-reevaluate-setting` are
+  ported** (`custom.el:123`, `:851`), with `command-line`'s block
+  (`startup.el:1479-1484`) at `startup.scm`'s boot, before the init
+  file. Without the delay the declaration would run its `:set` before
+  `simple.el` defines the mode; with it, startup runs the mode command,
+  so `C-h m` lists Transient Mark mode as a global minor mode, as in
+  Emacs. `buffer.scm`, `custom.scm` and `startup.scm` changed.
+- **`custom-set-minor-mode` resolves the star-stripped name**: the
+  custom variable is `*transient-mark-mode*` and `define-minor-mode`
+  files the command under `transient-mark-mode`.
+- Two internal arms are not carried and are named in the source, not in
+  DEPARTURES because neither is observable here: Emacs's
+  `internal--define-uninitialized-variable` (there is no `boundp`; the
+  parameter is bound from the declaration) and the `(not
+  noninteractive)` standard, which is the constant `#t` in an editor
+  with no batch mode.
+
+Tests: `test/custom-test.scm` 43 (a new `custom_delayed_init` group,
+8 - the queue, the declaration-time silence, `custom-reevaluate-setting`
+running the `:set` with the standard, the post-startup immediate arm,
+the real option's `custom-variable-p` and `:set`, and the star-stripped
+command lookup). Full suite battery **132/132, exit 0**; pty `scratch
+options-menu imports` **3/3**; the tree compiles (only the known
+`test/core/pcase-test.scm`).
+
+# The Describe menu's Command and Face (2026-12-01)
+
+Continuing the menu work: `Help → Describe` gained **Describe Command...**
+(`describe-command`, `help-fns.el:345`) and its command lookup, and
+**Describe Face...** (`describe-face`, `help-fns.el:1830`) with the two
+`faces.el` readers it prompts with (`read-face-name`, `face-at-point`),
+the `help-fns-describe-face-functions` hook and its two built-in
+functions, and `face-list-p`. DEPARTURES.md's section of this date has
+the gaps; this is what the next session needs.
+
+## What landed, and where
+
+- `schemacs/help-fns.scm`: `describe-command`; `face-list-p`,
+  `face-at-point`, `read-face-name`, `*face-name-history*` (placement
+  departures from `faces.el` - they need `get-char-property` and
+  `completing-read`, both above `faces.scm`);
+  `describe-variable-custom-version-info`, `*help-fns-describe-face-functions*`,
+  `help-fns--run-describe-functions`, `help-fns--face-custom-version-info`,
+  `help-fns--face-attributes`, `describe-face`; the two `add-hook`s.
+- `schemacs/menu-bar.scm`: the two Describe items in Emacs's source
+  order; the Display order is now mode, key, command, function,
+  variable, face, bindings, --, coding system.
+- `schemacs/help.scm`: **`help--window-setup` binds `standard-output` to
+  the help buffer and returns the body's value** - two Emacs behaviours
+  the port had missed. Before the fix, a help function printing with
+  `princ`/`terpri` wrote to the echo area, and every describe command's
+  return value was `#f` where Emacs returns its buffer's text.
+
+## The bugs this pass paid for
+
+1. **`face-list-p nil` must be true** (`(listp nil)` is true in Elisp):
+   the port's first test used `(not x)` and `'()` is true in Scheme, so
+   the nil arm answered `#f` where Emacs answers `t`.
+2. **`completing-read`'s argument order**: `(PROMPT COLLECTION
+   PREDICATE REQUIRE-MATCH INITIAL HISTORY DEFAULT)`. `read-face-name`
+   passed `#t #f` where the signature wants PREDICATE then
+   REQUIRE-MATCH and then a *fourth* slot INITIAL - so the history
+   record landed in INITIAL and `read-from-minibuffer` raised "Wrong
+   type argument (#<<history> ...>)". The command then did nothing and
+   the next keys went into the buffer; a pty check that waits for the
+   prompt is what caught it.
+3. **The undefined-face path signals in Emacs too**, measured:
+   `(describe-face 'no-such-face)` prints "Face: ... undefined face."
+   and then signals `(error "Invalid face" ...)` from
+   `help-fns--face-attributes`' `face-attribute`, because Emacs runs the
+   describe functions after the `if` for every symbol. The port copies
+   that shape rather than "fixing" it.
+
+## Verification
+
+`test/help-test.scm` 57 (a new `schemacs_editor_help_describe` group of
+7: the sample and documentation, the right-aligned attribute table,
+the sample's `font-lock-face`, a list of faces, the undefined-face
+signal with its printed line first, `describe-command` equal to
+`describe-function`, and `face-list-p`'s five rows - all measured on
+Emacs 31.1 first). `test/menu-bar-menus-test.scm` 21 (the submenu's
+display order and the two lookups). `test/loadup-test.scm` 16.
+
+Full suite battery **132/132, exit 0** (run after the code landed; the
+`completing-read` fix came afterwards, and the affected suites - help,
+menu-bar-menus, loadup - were re-run green on it). Tree compiles (only
+the known `pcase-test.scm`). `imports.scm` regenerated and compiled
+(158 libraries, 7004 names). pty **`describe-face c-menu options-menu
+help-describe metahelp`: 5/5**, run alone; the new `describe-face`
+check was seen failing with the `completing-read` bug reinstated and
+passing after it, both measured.
+
+## What the Describe menu still omits
+
+Emacs's entries this tree has no commands for (each named in
+`menu-bar.scm`'s header): "Show All of Mule Status" (`mule-diag`),
+"Describe Input Method" and "Describe Language Environment" (no
+quail/language environments), "Describe Display Table", "Describe
+Package", "Function Group Overview" (`shortdoc`), "Show Recent Inputs"
+(`view-lossage` needs a keystroke log) and "Describe Coding System
+(Briefly)" (`describe-current-coding-system-briefly` needs the
+keyboard/terminal/process coding systems, partially unported).
+
+**A running editor keeps the code it started with** - restart before
+looking at the menu.
+
+# The Edit menu's Search submenu (2026-12-01)
+
+The menu filling-out continues: **Edit → Search** is in with Emacs's
+six nonincremental search commands, and the regexp search ring they need.
+DEPARTURES.md's section of this date has the departures; this is what
+the next session needs.
+
+## What landed
+
+- `schemacs/isearch.scm`: `regexp-search-ring`,
+  `regexp-search-ring-yank-pointer`, `*regexp-search-ring-max*` (16),
+  `isearch-regexp-function` (nil; the variable Emacs's
+  `isearch-string-propertize` records); **`isearch-update-ring` is
+  `(STRING &optional REGEXP)` now** and **`isearch-string-propertize`
+  takes Emacs's optional PROPERTIES plist**, reading the globals when it
+  is absent; and **`isearch-case-fold-search`'s default is nil**, as
+  Emacs's `defvar` is - it was `#t`, which only showed on the
+  nonincremental path.
+- `schemacs/menu-bar.scm`: `menu-bar-last-search-type`, the six
+  commands (`nonincremental-search-forward`/`-backward`,
+  `-re-search-forward`/`-backward`, `-repeat-search-forward`/
+  `-backward`) and `menu-bar-search-menu`; the Edit menu carries
+  `<search>` and its separator in the C's source order, so display order
+  is Select All, --, Search, Incremental Search, Replace, Go To, Fill,
+  Execute Command.
+- `schemacs/replace.scm`: the `isearch-string-propertize` call is the
+  C's one-argument call now.
+- `imports.scm` regenerated and compiled (158 libraries, 7016 names).
+
+## The tty menu's selection rule, worth keeping
+
+A pty check that walks a menu with Down presses depends on this, and the
+first version of the new check got it wrong:
+
+- **A top-level menu opens with *nothing* selected**, so the first Down
+  selects its first item: item N takes N downs.
+- **A submenu opens with its first item selected**, so item N takes N-1
+  downs.
+
+That is why Describe Face (the Describe submenu's sixth item) took five
+downs while Edit → Search (the Edit menu's seventh selectable item) took
+seven. The first attempt used six and ran Select All, which put point at
+1; the WAIT then timed out and its marker text ("...waiting for
+b'Search for string'") made a naive `"Search for string" in out` test
+pass - the documented marker trap. The check now asserts the mode line
+("L2"), which only a real search produces.
+
+## Verification
+
+- `test/menu-bar-menus-test.scm` 26 (a new
+  `schemacs_editor_menu_bar_search` group of 5: the submenu's display
+  order, the six item lookups, Repeat's signal with nothing to repeat,
+  its `:enable` false-then-true, and the whole measured flow).
+- Full suite battery **132/132, exit 0**; tree compiles (only the known
+  `pcase-test.scm`).
+- pty **`search-menu describe-face c-menu options-menu isearch-ring`:
+  5/5**, run alone. The new `search-menu` check was seen failing with
+  the search call removed (`All L1`, the buffer unmodified) and passing
+  after restoring it.
+
+## Still missing from the Edit menu
+
+"Clear" (`delete-active-region` is `delsel.el`'s, and that package is
+not ported) and "Paste from Kill Menu" (`yank-menu` and
+`menu-bar-update-yank-menu` - the menu is built from the kill ring at
+build time, and its old-style `(STRING . (NAME . CMD))` entries are not
+carried by this tree's menu parser).
+
+**A running editor keeps the code it started with** - restart before
+looking at the menu.
+
+# The sub-sub menus were the child combinator, one level down
+# (2026-12-01)
+
+Chris: *"The sub-sub menus are invisible... at least until you hover
+them. I think whatever fixes you did before to make submenus visible,
+aren't getting applied to sub sub menus."*  The 2026-11-29 fix scoped
+the **bar's** inversion rules with the `schemacs-bar-label` class, but
+the **menus'** inversion was still
+
+    menu.schemacs-menu menuitem:hover label,
+    menu.schemacs-menu menuitem:selected label, ... { color: BG; }
+
+a descendant rule.  A submenu is a child *widget* of the item that
+opens it, so a selected parent item (its submenu open) matched every
+label inside that submenu; at (0,2,2) it beat the menu's own label
+rule (0,1,2) and painted the submenu's text BG on BG.  Hovering an
+item gives it the FG background, hence "invisible until you hover".
+First-level menus were safe because their selected ancestor is the bar
+item, whose label is class-scoped.
+
+## What to know before touching the menubar CSS
+
+- **The child combinator works here.**  The 2026-11-29 note claiming
+  GTK 3.24 rejects `menuitem > label` is wrong and is corrected in
+  place; a provider loaded with `menu.schemacs-menu menuitem:selected
+  > label` and `... > box > label` parses with no error, and the
+  menus' inversion rules use exactly that now (one selector per
+  spelling of an item's labels: `set-label` gives a direct label
+  child, `make_widget_for_menu_item` gives a box with two labels).
+- **The measuring trap is the ancestor again.**  Reading the label in
+  the NORMAL state, or reading classes, says everything is fine: the
+  menus carry `schemacs-menu` and their labels are FG.  The poison
+  only appears when the item that owns the submenu is `:selected`.
+  Force it with `gtk_widget_set_state_flags(item, 4, 0)` through
+  `(system foreign)` and read `gtk_style_context_get_color` on the
+  label; the theme is `(pgtk-menubar-theme d)`'s `(fg . bg)`.
+  Measured with Chris's theme: old provider, selected → nested label
+  `(0.137 0.216 0.169)` (the background); fixed → `(0.945 0.914
+  0.824)` (the foreground), with the selected item's own label BG.
+- **The regression test pins the stylesheet's shape**:
+  `pgtk-test.scm`'s `schemacs_pgtk_menu_css` group (4) checks the
+  child-combinator selectors are present, no descendant label
+  inversion remains, and the bar's class rules are intact;
+  `pgtk-menubar-css-text` is exported for it.  Its predicates were run
+  against the old rule and fail.  `pgtk-test` is 225 passes.
+
+The PyGObject control (two nested menus, our CSS) and the live REPL
+measurement are in DEPARTURES.md's section of this date.
+
+# Handoff - regexp isearch (2026-12-01)
+
+`schemacs/isearch.scm` now has Emacs's one search path for all modes:
+`isearch-search-fun-default`, `word-search-regexp`,
+`isearch-symbol-regexp`, `search-default-mode`, the toggles, and the
+commands C-M-s/C-M-r/M-s w/M-s _/M-r/M-c.  The Edit menu's Incremental
+Search submenu is Emacs's (less symbol-at-point) and the Options menu
+has Default Search Options.  DEPARTURES.md's section of this date has
+the algorithm and every departure; this is what the next session needs.
+
+## The four facts that make it work, and break in unexpected ways
+
+1. **`isearch-update` clears `isearch-adjusted` at the end of every
+   command** (`(setq isearch-adjusted nil isearch-yank-flag nil)`,
+   `isearch.el:1449`).  The toggle's "pending" state lasts exactly one
+   command.  This port's loop clears it at the top of each iteration
+   (after the search/update of the previous key).  Without it a pattern
+   typed after M-r can never grow past its first character - each
+   extension searched from the match's *end* instead of retrying from
+   its start - which is how the bug looked.
+2. **The retry from `isearch-other-end` is the whole of "extend the
+   match"** (`isearch-search-and-update`, `:2909`): point goes back to
+   the previous match's beginning (forward) before the new search.  A
+   literal search could fake it by backing up the pattern's length; a
+   regexp cannot.
+3. **`isearch-other-end` (and `isearch-match-start`/`-end`) must be
+   reset at search start**, as `isearch-mode` does.  Otherwise the first
+   typed character of a search backs up to a match the *previous* search
+   left behind, and a search fails for no visible reason.
+4. **`search-default-mode` is a `define-custom` parameter**: read the
+   value with `(search-default-mode)`.  `(procedure? search-default-mode)`
+   is true for the parameter itself and made every prompt say "Literal
+   I-search".
+
+## Scoring a search against Emacs without a terminal
+
+`execute-kbd-macro` is not a valid driver: a macro that leaves isearch
+running has no events left, and the search unwinds.  Drive the Lisp
+functions instead, which is what the port implements:
+
+    (setq isearch-mode " Isearch" isearch-forward t isearch-string ""
+          isearch-success t isearch-error nil isearch-case-fold-search t
+          isearch-regexp nil isearch-regexp-function nil
+          isearch-opoint (point) isearch-barrier (point)
+          isearch-just-started t isearch-adjusted nil isearch-yank-flag nil)
+    (isearch-push-state)
+    ;; then per character: concat it onto isearch-string and call
+    ;; (isearch-search-and-update); toggles between characters.
+    (isearch-toggle-regexp)  ; note: it calls `(unless isearch-mode
+                             ; (isearch-mode t))', so isearch-mode must be
+                             ; truthy or it starts a recursive search
+
+Run it in a `with-temp-buffer` whose buffer is in a window
+(`(set-window-buffer (selected-window) (current-buffer))`), or
+`isearch-update`'s redisplay side raises "move-to-window-line called
+from unrelated buffer".
+
+## What changed outside isearch.scm
+
+- **`replace-highlight` takes REGEXP-FLAG** (now the sixth argument) and
+  passes the search regexp to `isearch-lazy-highlight-update`, whose
+  fifth argument is new; both `perform-replace` call sites pass it.
+  `pgtk-test.scm`'s direct calls pass `(regexp-quote pattern)`.
+- **The nonincremental menu searches call `isearch-search-fun-default`**
+  with `search-default-mode` folded in (`menu-bar.el:299`), instead of
+  the literal primitive.  They save/set/restore `isearch-regexp` and
+  `isearch-regexp-function` (plain globals) because Emacs `let`-binds
+  them.
+- The new menu commands (`menu-bar-search-literal` and friends,
+  `toggle-case-fold-search`) are exported from `menu-bar.scm`, so
+  `tools/gen-imports.scm` must be run after adding more (imports.scm is
+  7038 names now).
+
+## Tests
+
+- `tty-editor-test.scm`'s isearch group: the function-level rows are
+  Emacs-measured, and the scripted searches - M-r, M-s w, M-c,
+  C-M-s-driven `isearch-forward-regexp` - press the real key events
+  through the search's loop.  A scripted search's buffer
+  `"alpha 888 beta\n"` puts `beta` at 11..14, so a match ends at point
+  15, not 11.
+- `tools/pty-check.py isearch-regexp` drives C-M-s (ESC C-s), M-r and
+  M-s w; it was seen failing with the C-M-s binding removed.
+- The full suite battery and the pty battery were run on the settled
+  tree (counts in the commit-less handoff: the suites in
+  /tmp/full-suites.out; the pty battery runs alone).
+
+# Handoff — the Lisp debugger, reduced (2026-12-01)
+
+`debug-on-error` and `debug-on-quit` work end to end: an unhandled error
+or quit offers itself to the debugger before the command loop reports
+it, `*Backtrace*` fills from Guile's stack, and `c`/`q` leave it.
+DEPARTURES.md's 2026-12-01 section has the C line each rule came from,
+the condition-name adaptation and every named gap; this is what the next
+session needs.
+
+## Where it is
+
+- `schemacs/eval.scm` — the variables (`inhibit-debugger`,
+  `debug-on-error`, `debug-ignored-errors`, `debug-on-quit`,
+  `debug-on-signal`, `debugger`, `debugger-may-continue`),
+  `signal-quit-p`, `wants-debugger`, `skip-debugger`,
+  `maybe-call-debugger` — `eval.c`'s.
+- `schemacs/core/debug.scm` (new) — `debug.el`: `debug`, `*Backtrace*`,
+  `debugger-mode` (from `special-mode`, not `backtrace-mode`), `c`/`q`,
+  `debugger--last-error`, and the load-time `(*debugger* debug)` that is
+  `loadup.el:569`.
+- `schemacs/keyboard.scm` — `with-debugger` (exported), and
+  `run-command-guarded`, which is `run-command` + the debugger offer +
+  the echo-area report. `dispatch-action`'s two guards and the
+  command-loop iteration all go through them.
+- `schemacs/menu-bar.scm` — `toggle-debug-on-error`/`-quit` (written out
+  because `menu-bar-make-toggle-command`'s `set-default` cannot reach a
+  `define-custom` parameter) and the two Options items in Emacs's order.
+- `schemacs/minibuffer.scm` — `%eval-expression-run` calls the
+  `debugger` variable directly, as `simple.el:2135` does; its private
+  `%eval-expression-backtrace` is gone.
+- Both front ends import `(schemacs core debug)` for its load-time
+  effect.
+
+## The trap that cost the session
+
+`debug`'s first guard read `*inhibit-redisplay*` **without calling it**.
+A parameter object is true, so `debug` returned `debugger-value` on every
+call and the debugger never opened — and the unit test that existed for
+that arm ("does nothing while a redisplay is inhibited") passed
+*vacuously*. What found it was the end-to-end `tty-editor-test` group
+(and the pty check): assert a positive path next to every "does
+nothing" arm.
+
+## What is not carried
+
+The stepper (`d`/`j`/`b`/`u`/`r`), evaluating in a frame (`e`/`R`),
+`debug-on-entry`, watchpoints, the batch-mode stderr dump,
+`debugger-print-function`/`debugger-stack-frame-as-list`, and
+`debugger-mode`'s kill-buffer hook — each needs the evaluator's frames to
+be walkable or resumable, which Guile's are not. `q` returns from the
+point of the signal rather than restarting the top-level loop, so the
+command's dispatch tail still runs. `debug-on-signal` is carried but
+cannot act: a condition an inner `guard` handled never reaches the hook.
+
+## Tests
+
+- `test/core/debug-test.scm` (23) — every decision, the protocol, the
+  header, the mode and the map.
+- `test/apps/tty-editor-test.scm` 389 — the `schemacs_ncurses_editor_debugger`
+  group: `c` and `q` are real scripted key events through the debugger's
+  recursive edit, with the buffer's mode and contents asserted.
+- `tools/pty-check.py` — `debug-on-error` (ignored end-of-buffer stays
+  out; `eval-region`'s error opens `*Backtrace*`; `c` reports it; `q`
+  discards it) and `debug-on-quit` (C-g opens it saying Quit).
+- `imports.scm` regenerated and compiled (159 libraries); the full suite
+  and pty batteries are reported in `/tmp/full-suites.out` and the pty
+  run's output.

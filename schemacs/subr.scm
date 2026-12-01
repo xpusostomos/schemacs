@@ -13,13 +13,19 @@
     ;; when the caller does not give one.
     (only (schemacs minibuf)
           *history-delete-duplicates* *history-length*)
+    ;; `ignore-errors` must not catch a quit - Emacs's `condition-case`
+    ;; never does - so it re-raises one through `quit-condition?`, the
+    ;; condition type `command.scm` defines. That library imports only
+    ;; `intervals`, so this is not a cycle.
+    (only (schemacs command) quit-condition?)
     ;; `delete' is Guile's - R7RS has no list `delete' - and `logand' is
     ;; `key-parse''s control-character folding.
     ;; `logior' and `lognot' are the event model's bit arithmetic, beside
     ;; the `logand' `key-parse' already folds control characters with, and
     ;; `filter' orders a symbol event's modifiers.
     (only (guile) delete filter string-contains format catch string-index hashv-ref
-          caddr cdddr make-hash-table hash-ref hash-set! parameter?)
+          caddr cdddr cadddr cddddr make-hash-table hash-ref hash-set!
+          parameter?)
     ;; a condition that is not an error object is read through these
     (only (ice-9 exceptions) exception-message)
     ;; `char-downcase' is `event-basic-type''s.
@@ -70,6 +76,9 @@
     (only (schemacs syntax)
           standard-syntax-table scan-error? scan-error-string
           skip-syntax-backward)
+    ;; The progress reporters' clock: `float-time` and `time-less-p` are
+    ;; `timefns.c`'s, and that library imports nothing of the editor.
+    (only (schemacs timefns) float-time time-less-p)
     (only (schemacs search)
           string-match string-match-p match-beginning match-end match-string
           replace-match match-data--translate save-match-data
@@ -120,7 +129,8 @@
    add-to-history add-to-list
    ;; string/list helpers `subr.el`'s, for the external packages and
    ;; anything else written in Emacs's idiom
-   split-string replace-regexp-in-string shell-quote-argument
+   split-string string-split replace-regexp-in-string subst-char-in-string
+   shell-quote-argument
    string-trim string-trim-left string-trim-right
    intern intern-soft error-message-string
    merge-ordered-lists
@@ -147,6 +157,13 @@
    make-syntax-table
    string-to-list drop-while all member-if any number-sequence
    minusp forward-symbol
+   make-progress-reporter progress-reporter-make progress-reporter-update
+   progress-reporter-force-update progress-reporter-done
+   progress-reporter-text progress-reporter-context
+   progress-reporter-do-update progress-reporter-echo-area
+   progress-reporter--pulse-characters
+   *progress-reporter-update-functions*
+   *progress-reporter-message-function*
    string-suffix-p string-equal-ignore-case member-ignore-case
    menu-bar-separator
    assoc-default
@@ -173,6 +190,8 @@
    *use-dialog-box-override*
    delay-mode-hooks
    ignore
+   ignore-errors
+   flatten-tree
    run-hooks
    run-mode-hooks
    add-hook
@@ -366,6 +385,25 @@
                     (loop))))
               (reverse lines)))))
 
+    (define (subst-char-in-string fromchar tochar string . rest)
+      "Replace FROMCHAR with TOCHAR in STRING each time it occurs.
+Unless optional argument INPLACE is non-nil, return a new string."
+      ;; `subr.el:6137`. The multibyte/property-preserving fast path is
+      ;; not carried (this tree's strings are all multibyte and the
+      ;; callers here pass ASCII); the C's simple loop answers the same
+      ;; characters either way.
+      ;;--------------------------------------------------------------
+      (let ((inplace (and (pair? rest) (car rest)))
+            (newstr (if (and (pair? rest) (car rest))
+                        string
+                        (string-copy string))))
+        (let loop ((i (- (string-length newstr) 1)))
+          (when (>= i 0)
+            (when (char=? (string-ref newstr i) fromchar)
+              (string-set! newstr i tochar))
+            (loop (- i 1))))
+        newstr))
+
     (define (string-replace from-string to-string in-string)
       ;; GNU Emacs's `string-replace' (subr.el:6157): "Replace FROM-STRING
       ;; with TO-STRING in IN-STRING each time it occurs."
@@ -483,6 +521,13 @@
                     (if (or keep-empty (not (string=? item "")))
                         (reverse (cons item acc))
                         (reverse acc)))))))))
+
+    (define string-split split-string)
+    ;; ^ `(defalias 'string-split #'split-string)' (`subr.el:6098'), the
+    ;; Emacs 31 name. A plain alias, not a `define-alias`: `string-split`
+    ;; is not a command (the rule `any` above carries). No
+    ;; self-assignment: the alias is never reassigned, and marking it
+    ;; mutable made every compiled client warn "possibly unbound".
 
     (define (replace-regexp-in-string regexp rep string . args)
       ;; GNU Emacs's `replace-regexp-in-string` (`subr.el`): "Replace all
@@ -750,6 +795,11 @@
                          (lambda () (error-object-irritants err))
                          (lambda a '()))))
         (cond
+         ;; `(quit)' is an error symbol whose `error-conditions' message
+         ;; is "Quit" (`keyboard.c:13227`); this tree's quit is the
+         ;; `<quit-condition>` record, and the debugger's `*Backtrace*'
+         ;; header and `debug-ignored-errors` both ask for its text.
+         ((quit-condition? err) "Quit")
          ;; `xsignal3 (Qscan_error, ...)' - `syntax.scm''s record; its
          ;; message is already the rendered text.
          ((scan-error? err) (scan-error-string err))
@@ -1633,6 +1683,53 @@
       ;;--------------------------------------------------------------
       #f)
 
+    (define-syntax ignore-errors
+      ;; GNU Emacs's `ignore-errors' (`subr.el:453'): "Execute BODY, and
+      ;; return true if an error occurs." It is `(condition-case nil
+      ;; (progn BODY) (error nil))' - a catch of *errors* only, so a
+      ;; quit is not caught (Emacs's `condition-case` never catches a
+      ;; `quit`), and the answer on failure is nil.
+      ;;
+      ;; `window--display-buffer`'s function-valued `window-height` arm
+      ;; is the first caller: `(ignore-errors (funcall size window))` is
+      ;; how a resize callback that signals is made harmless, as
+      ;; `fit-window-to-buffer` is allowed to be on a window it cannot
+      ;; resize.
+      ;;--------------------------------------------------------------
+      (syntax-rules ()
+        ((_ body ...)
+         (guard (condition ((quit-condition? condition) (raise condition))
+                           (else #f))
+           body ...))))
+
+    (define (flatten-tree tree)
+      ;; GNU Emacs's `flatten-tree' (`subr.el:6198`): "Return a
+      ;; \"flattened\" copy of TREE. In other words, return a list of the
+      ;; non-nil terminal nodes, or leaves, of the tree of cons cells
+      ;; rooted at TREE.  Leaves in the returned list are in the same
+      ;; order as in TREE."
+      ;;
+      ;; `lpr-eval-switch` asks it of `lpr-switches` - a user may write
+      ;; `("-o" (some-list))` - and it is `subr.el`'s, so it lives here.
+      ;; The C's nil test is Elisp's: `'()` is a leaf that is dropped,
+      ;; and this tree's `#f` with it.
+      ;;--------------------------------------------------------------
+      (let loop ((tree tree) (elems '()))
+        (cond
+         ((pair? tree)
+          (let inner ((elem (car tree)) (tree (cdr tree)))
+            (cond
+             ((pair? elem)
+              (inner (car elem) (cons (cdr elem) tree)))
+             ((or (not elem) (null? elem))
+              (loop tree elems))
+             (else
+              (loop tree (cons elem elems))))))
+         ((or (not tree) (null? tree))
+          (reverse elems))
+         (else
+          (reverse (cons tree elems))))))
+
     (define (assoc-delete-all key alist . rest)
       ;; GNU Emacs's `assoc-delete-all' (`subr.el:1066'): "Delete from
       ;; ALIST all elements whose car is KEY. Compare keys with TEST.
@@ -2172,6 +2269,186 @@ backwards ARG times if negative."
                           (skip-syntax-backward "w_")))
                   (loop (+ arg 1)))
                 #f))))
+
+    ;;----------------------------------------------------------------
+    ;; Progress reporters (`subr.el:7120`-`:7300`)
+    ;;------------------------------------------------------------------
+    ;;
+    ;; Two seams, because this library is below the echo area's. The
+    ;; message itself goes through
+    ;; `*progress-reporter-message-function*`, installed by
+    ;; `editfns.scm` as its `message`; and the `async` context's
+    ;; `current-message` check is not carried - `current-message` lives
+    ;; above here, and no caller in this tree passes a context. The
+    ;; pulsing arm's `message-log-max` binding is not carried either:
+    ;; the tree's echo-area messages are not logged from here.
+    ;;--------------------------------------------------------------
+
+    (define *progress-reporter-message-function*
+      (make-parameter (lambda (text) #f)))
+
+    (define (progress-reporter-text reporter)
+      "Return REPORTER's text."
+      (vector-ref (cdr reporter) 3))
+
+    (define (progress-reporter-context reporter)
+      "Return REPORTER's context."
+      (vector-ref (cdr reporter) 7))
+
+    (define progress-reporter--pulse-characters
+      (vector "-" "\\" "|" "/"))
+
+    (define (progress-reporter-echo-area reporter state update-text)
+      "Progress reporter echo area update function."
+      (let ((text (progress-reporter-text reporter)))
+        (set! update-text (if update-text
+                              (string-append " " update-text)
+                              ""))
+        (cond
+         ;; Emacs's `(pred floatp)': a *predicate* test, which is false
+         ;; for `done' - `(inexact? 'done)` raises in Scheme, so the
+         ;; number test has to come first.
+         ((and (number? state) (inexact? state))
+          (if (> state 0)
+              ((*progress-reporter-message-function*)
+               (string-append text
+                              (number->string
+                               (exact (truncate (* state 100.0))))
+                              "%" update-text))
+              ((*progress-reporter-message-function*)
+               (string-append text update-text))))
+         ((integer? state)
+          ((*progress-reporter-message-function*)
+           (string-append
+            text " "
+            (vector-ref progress-reporter--pulse-characters
+                        (modulo state
+                                (vector-length
+                                 progress-reporter--pulse-characters)))
+            update-text)))
+         ((eq? state 'done)
+          ((*progress-reporter-message-function*)
+           (string-append text "done"))))))
+
+    (define *progress-reporter-update-functions*
+      (make-parameter (list progress-reporter-echo-area)))
+
+    (define (progress-reporter-do-update reporter value . rest)
+      (let* ((update-text (and (pair? rest) (car rest)))
+             (parameters (cdr reporter))
+             (update-time (vector-ref parameters 0))
+             (min-value (vector-ref parameters 1))
+             (max-value (vector-ref parameters 2))
+             (enough-time-passed
+              ;; See if enough time has passed since the last update.
+              (or (not update-time)
+                  (when (time-less-p update-time #f)
+                    ;; Calculate time for the next update.
+                    (vector-set! parameters 0
+                                 (+ update-time (vector-ref parameters 5)))
+                    #t))))
+        (cond
+         ((and min-value max-value)
+          ;; Numerical indicator.
+          (let* ((one-percent (/ (- max-value min-value) 100.0))
+                 ;; Emacs`s `truncate` answers an *integer*, so the
+                 ;; reporter's state stays exact where Emacs's does.
+                 (percentage (if (= max-value min-value)
+                                 0
+                                 (exact (truncate (/ (- value min-value)
+                                                     one-percent))))))
+            ;; "Calculate NEXT-UPDATE-VALUE. If we are not printing
+            ;; message because not enough time has passed, use 1 instead
+            ;; of MIN-CHANGE."
+            (set-car! reporter
+                       (min (+ min-value
+                               (* (+ percentage
+                                     (if enough-time-passed
+                                         (vector-ref parameters 4)
+                                         1))
+                                  one-percent))
+                            max-value))
+            (when (integer? value)
+              (set-car! reporter (exact (ceiling (car reporter)))))
+            (when enough-time-passed
+              (run-hook-with-args *progress-reporter-update-functions*
+                                  reporter
+                                  (/ percentage 100.0)
+                                  update-text))))
+         ;; Pulsing indicator.
+         (enough-time-passed
+          (let ((index (+ 1 (car reporter))))
+            (set-car! reporter index)
+            (run-hook-with-args *progress-reporter-update-functions*
+                                reporter
+                                index
+                                (or update-text value)))))))
+
+    (define (progress-reporter-update reporter . rest)
+      "Report progress of an operation, by default, in the echo area."
+      (let ((value (and (pair? rest) (car rest)))
+            (update-text (and (pair? rest) (pair? (cdr rest)) (cadr rest))))
+        (when (or (not (number? value))
+                  (>= value (car reporter)))
+          (progress-reporter-do-update reporter value update-text))))
+
+    (define (make-progress-reporter message . rest)
+      "Return progress reporter object for use with `progress-reporter-update'."
+      (let* ((min-value (and (pair? rest) (car rest)))
+             (max-value (and (pair? rest) (pair? (cdr rest)) (cadr rest)))
+             (current-value (and (pair? rest) (pair? (cdr rest))
+                                 (pair? (cddr rest)) (caddr rest)))
+             (min-change (and (pair? rest) (pair? (cdr rest))
+                              (pair? (cddr rest)) (pair? (cdddr rest))
+                              (cadddr rest)))
+             (min-time (and (pair? rest) (pair? (cdr rest))
+                            (pair? (cddr rest)) (pair? (cdddr rest))
+                            (pair? (cddddr rest)) (car (cddddr rest))))
+             (context (and (pair? rest) (pair? (cdr rest))
+                           (pair? (cddr rest)) (pair? (cdddr rest))
+                           (pair? (cddddr rest)) (pair? (cdr (cddddr rest)))
+                           (cadr (cddddr rest))))
+             ;; "MESSAGE shown ... with a status indicator appended":
+             ;; a message ending in an alphanumeric gets "...".
+             (message (if (string-match "[[:alnum:]]\\'" message)
+                          (string-append message "...")
+                          message))
+             (min-time (or min-time 0.2))
+             (reporter (cons (or min-value 0)
+                             (vector (if (>= min-time 0.02)
+                                         (float-time)
+                                         #f)
+                                     min-value
+                                     max-value
+                                     message
+                                     (if min-change (max (min min-change 50) 1) 1)
+                                     min-time
+                                     ;; Unused (formerly SUFFIX).
+                                     #f
+                                     context))))
+        ;; Force a call to `message' now.
+        (progress-reporter-update reporter (or current-value min-value))
+        reporter))
+
+    (define progress-reporter-make make-progress-reporter)
+
+    (define (progress-reporter-force-update reporter . rest)
+      "Report progress of an operation in the echo area unconditionally."
+      (let ((value (and (pair? rest) (car rest)))
+            (new-message (and (pair? rest) (pair? (cdr rest)) (cadr rest)))
+            (update-text (and (pair? rest) (pair? (cdr rest))
+                              (pair? (cddr rest)) (caddr rest)))
+            (parameters (cdr reporter)))
+        (when new-message
+          (vector-set! parameters 3 new-message))
+        (when (vector-ref parameters 0)
+          (vector-set! parameters 0 (float-time)))
+        (progress-reporter-do-update reporter value update-text)))
+
+    (define (progress-reporter-done reporter)
+      "Print reporter's message followed by word \"done\" in echo area."
+      (run-hook-with-args *progress-reporter-update-functions*
+                          reporter 'done #f))
 
     ;;----------------------------------------------------------------
     ;; The hook runner, into the library that needs it

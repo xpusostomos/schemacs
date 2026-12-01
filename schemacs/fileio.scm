@@ -65,12 +65,17 @@
     (only (guile)
           R_OK W_OK X_OK F_OK
           access? chmod delete-file getenv getpwnam lstat mkdir readlink rmdir
-          stat stat:mode stat:type stat:mtime stat:mtimensec stat:size
+          stat stat:mode stat:type stat:mtime stat:mtimensec stat:size stat:atime
           ;; `make-temp-file-internal` (`fileio.c:771`): the fd and
           ;; random-name primitives the C reaches through `gen_tempname`.
           open-fdes close-fdes seed->random-state random getpid
           get-internal-real-time system-error-errno O_WRONLY O_CREAT O_EXCL
-          logxor call-with-output-file)
+          logxor call-with-output-file
+          ;; `make-symbolic-link`, `add-name-to-file` and
+          ;; `set-file-times` (`fileio.c:2911`, `:2855`, `:3745`): the
+          ;; three syscalls and the condition that tells a system error's
+          ;; errno apart.
+          symlink link utime EEXIST ENOSYS catch)
     ;; `substitute-env-vars' is `env.el''s, and is what
     ;; `substitute-in-file-name' below substitutes the variables with.
     (only (schemacs env) substitute-env-vars)
@@ -131,7 +136,10 @@
    find-file-name-handler
    make-directory-internal
    rename-file
-   set-file-modes
+   make-symbolic-link add-name-to-file
+   set-file-modes set-file-times
+   file-newer-than-file-p
+   file-name-nondirectory file-name-directory
    ;; The visited file's modification time, which `fileio.c` owns - it is
    ;; what tells a buffer whether its file has moved, and what the
    ;; `(t . TIME)' undo entry records.
@@ -1116,23 +1124,190 @@
       ;;
       ;; "This function always sets the file modes of the output file to
       ;; match the input file", which `copy-file' does by itself. The
-      ;; C's optional OK-IF-ALREADY-EXISTS and KEEP-TIME are taken and
-      ;; not honoured: there are no file times to keep here, and the
-      ;; overwrite question is the caller's.
+      ;; C's optional OK-IF-ALREADY-EXISTS is the caller's question here;
+      ;; KEEP-TIME is honoured with `utime` at whole-second resolution -
+      ;; Guile has no `utimens` - and a failure to set the time is silent
+      ;; where the C signals `file-date-error` (`dired-copy-file-recursive`
+      ;; is that error's only catcher; see DEPARTURES.md).
       ;;--------------------------------------------------------------
-      (let ((newname (if (and (< 0 (string-length newname))
-                               (char=? #\/ (string-ref newname
-                                                       (- (string-length newname) 1))))
-                         (string-append newname
-                                        (let loop ((i (- (string-length file) 1)))
-                                          (if (or (< i 0)
-                                                  (char=? #\/ (string-ref file i)))
-                                              (substring file (+ i 1) (string-length file))
-                                              (loop (- i 1)))))
-                         newname)))
-        (%copy-file (expand-file-name file) (expand-file-name newname))))
+      (let ((keep (and (pair? rest) (pair? (cdr rest)) (cadr rest))))
+        (let* ((file (expand-file-name file))
+               (newname (expand-file-name
+                         (if (and (< 0 (string-length newname))
+                                  (char=? #\/ (string-ref newname
+                                                          (- (string-length newname) 1))))
+                             (string-append newname
+                                            (let loop ((i (- (string-length file) 1)))
+                                              (if (or (< i 0)
+                                                      (char=? #\/ (string-ref file i)))
+                                                  (substring file (+ i 1) (string-length file))
+                                                  (loop (- i 1)))))
+                             newname))))
+          (%copy-file file newname)
+          (when keep
+            (let ((st (stat file)))
+              (guard (e (#t #f))
+                (utime newname (stat:atime st) (stat:mtime st)))))
+          #f)))
 
-    
+    ;;----------------------------------------------------------------
+    ;; Links, file times and freshness
+    ;;------------------------------------------------------------------
+
+    (define (%expand-cp-target file newname)
+      ;; GNU Emacs's `expand_cp_target` (`fileio.c:723`): "If NEWNAME is
+      ;; a directory name, expand the non-directory part of FILE under
+      ;; it; otherwise expand NEWNAME against the default directory."
+      ;; `make-symbolic-link` and `add-name-to-file` open with it, as
+      ;; `copy-file` and `rename-file` do in the C.
+      ;;--------------------------------------------------------------
+      (if (directory-name-p newname)
+          (expand-file-name (file-name-nondirectory-part file) newname)
+          (expand-file-name newname)))
+
+    (define (%system-error-errno thunk)
+      ;; Run THUNK, answering `(cons #t RESULT)' on success and
+      ;; `(cons #f ERRNO)' when the operating system refuses.
+      ;;
+      ;; **Guile's system errors are `throw's, not exception objects**:
+      ;; measured, `guard` does not catch them at all and aborts the
+      ;; process, while `catch 'system-error' receives
+      ;; `(system-error SUBR MESSAGE ARGS (ERRNO))' - so the errno is the
+      ;; car of the fifth element. That is the door the two link
+      ;; primitives below use to tell EEXIST from a real failure.
+      ;;--------------------------------------------------------------
+      (catch 'system-error
+        (lambda () (cons #t (thunk)))
+        (lambda args (cons #f (car (list-ref args 4))))))
+
+    (define (%file-already-exists newname)
+      ;; `barf_or_query_if_file_exists`' non-interactive arm
+      ;; (`fileio.c:2214`): a directory is the C's `file-error` "File is
+      ;; a directory"; anything else is `file-already-exists`, whose
+      ;; message `error-message-string` renders as "File already exists:
+      ;; NAME".
+      ;;--------------------------------------------------------------
+      (if (file-directory-p newname)
+          (error "File is a directory: ~a" newname)
+          (error "File already exists: ~a" newname)))
+
+    (define (make-symbolic-link target linkname . rest)
+      ;; GNU Emacs's `make-symbolic-link` (`fileio.c:2911`): "Make a
+      ;; symbolic link to TARGET, named LINKNAME. If LINKNAME is a
+      ;; directory name, make a like-named symbolic link under LINKNAME.
+      ;; Signal a `file-already-exists` error if a file LINKNAME already
+      ;; exists unless optional third argument OK-IF-ALREADY-EXISTS is
+      ;; non-nil."
+      ;;
+      ;; An *integer* third argument asks the user in Emacs; that arm is
+      ;; not carried (`y-or-n-p` is the minibuffer's and this library is
+      ;; below it), so an integer is treated as any other non-nil - the
+      ;; same departure `rename-file` above documents. The interactive
+      ;; `~`-expansion of TARGET for that arm is carried anyway.
+      ;;--------------------------------------------------------------
+      (let* ((ok (and (pair? rest) (car rest)))
+             (target (if (and (number? ok) (> (string-length target) 0)
+                              (char=? #\~ (string-ref target 0)))
+                         (expand-file-name target)
+                         target))
+             (linkname (%expand-cp-target target linkname))
+             (answer (%system-error-errno
+                      (lambda () (symlink target linkname)))))
+        (cond
+         ((car answer) #f)
+         ((= EEXIST (cdr answer))
+          (if (not ok)
+              (%file-already-exists linkname)
+              (begin
+                (guard (e (#t #f)) (delete-file linkname))
+                (let ((retry (%system-error-errno
+                              (lambda () (symlink target linkname)))))
+                  (unless (car retry)
+                    (error "Making symbolic link: ~a ~a"
+                           target linkname)))
+                #f)))
+         ((= ENOSYS (cdr answer))
+          (error "Symbolic links are not supported"))
+         (else
+          (error "Making symbolic link: ~a ~a" target linkname)))))
+
+    (define (add-name-to-file file newname . rest)
+      ;; GNU Emacs's `add-name-to-file` (`fileio.c:2855`): "Give FILE
+      ;; additional name NEWNAME. Both args must be strings. If NEWNAME
+      ;; is a directory name, give FILE a like-named new name under
+      ;; NEWNAME." The integer OK-IF-ALREADY-EXISTS arm is the same
+      ;; departure as `make-symbolic-link`'s.
+      ;;--------------------------------------------------------------
+      (let* ((ok (and (pair? rest) (car rest)))
+             (file (expand-file-name file))
+             (newname (%expand-cp-target file newname))
+             (answer (%system-error-errno
+                      (lambda () (link file newname)))))
+        (cond
+         ((car answer) #f)
+         ((= EEXIST (cdr answer))
+          (if (not ok)
+              (%file-already-exists newname)
+              (begin
+                (guard (e (#t #f)) (delete-file newname))
+                (let ((retry (%system-error-errno
+                              (lambda () (link file newname)))))
+                  (unless (car retry)
+                    (error "Adding new name: ~a ~a" file newname)))
+                #f)))
+         (else
+          (error "Adding new name: ~a ~a" file newname)))))
+
+    (define (set-file-times filename . rest)
+      ;; GNU Emacs's `set-file-times` (`fileio.c:3745`): "Set times of
+      ;; file FILENAME to TIMESTAMP. ... Set both access and modification
+      ;; times. Return t on success, else nil. Use the current time if
+      ;; TIMESTAMP is nil." The optional `nofollow` FLAG is not carried:
+      ;; Guile has `utime` and no `lutime`, so a symbolic link's own
+      ;; times cannot be set - a named departure.
+      ;;--------------------------------------------------------------
+      (let* ((timestamp (and (pair? rest) (car rest)))
+             (time (lisp-time-arguments timestamp))
+             (seconds (car time)))
+        (guard (e (#t #f))
+          (utime (expand-file-name filename) seconds seconds)
+          #t)))
+
+    (define (file-newer-than-file-p file1 file2)
+      ;; GNU Emacs's `file-newer-than-file-p` (`fileio.c:3797`): "Return
+      ;; t if file FILE1 is newer than file FILE2. If FILE1 does not
+      ;; exist, the return value is nil; if FILE2 does not exist, the
+      ;; return value is t. For existing files, this compares their
+      ;; last-modified times." Measured on Emacs 31.1; its own docstring
+      ;; and that measurement agree, and they are what this answers.
+      ;;--------------------------------------------------------------
+      (let ((name1 (expand-file-name file1))
+            (name2 (expand-file-name file2)))
+        (cond
+         ((not (file-exists-p name1)) #f)
+         ((not (file-exists-p name2)) #t)
+         (else
+          (let ((s1 (stat name1))
+                (s2 (stat name2)))
+            (or (> (stat:mtime s1) (stat:mtime s2))
+                (and (= (stat:mtime s1) (stat:mtime s2))
+                     (> (stat:mtimensec s1) (stat:mtimensec s2)))))))))
+
+    (define (file-name-nondirectory name)
+      ;; GNU Emacs's `file-name-nondirectory`: the part after the last
+      ;; slash. `file-name-nondirectory-part` is the same function under
+      ;; the name the listings use; this is the Emacs spelling.
+      ;;--------------------------------------------------------------
+      (file-name-nondirectory-part name))
+
+    (define (file-name-directory name)
+      ;; GNU Emacs's `file-name-directory`: "Return nil if FILENAME does
+      ;; not include a directory" - which is the one difference from
+      ;; `file-name-directory-part` (that helper answers "").
+      ;;--------------------------------------------------------------
+      (let ((part (file-name-directory-part name)))
+        (if (string=? part "") #f part)))
+
 
     ;;----------------------------------------------------------------
     ;; Finding a file through a list of directories

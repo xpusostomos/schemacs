@@ -63,9 +63,16 @@
        quoted-insert
        ;; The signal handler and the wake a `select`-based front end
        ;; gives it - see "the quit is a key here" below.
-       handle-interrupt *signal-wake-function*)
+       handle-interrupt *signal-wake-function*
+       ;; `signal_or_quit`'s debugger offer, which the group at the end
+       ;; of this file drives end to end.
+       with-debugger)
  ;; The cursor's type, which `xdisp.sld' resolves from the buffer's
  ;; `cursor-type' - the tests below are its rule, not the drawing of it.
+ ;; The debugger's own option (`eval.c`'s), and its library, which is
+ ;; what installs `*debugger*` - see the group at the end of this file.
+ (only (schemacs eval) debug-on-error)
+ (only (schemacs core debug) debugger-mode-map)
  (only (schemacs xdisp)
        *truncate-partial-width-windows* get-window-cursor-type face->attribute
        line-display-rows render! window-truncates-lines? scroll-to-cursor!
@@ -95,7 +102,7 @@
        ;; used - the dialog group below.
        dired-read-dir-and-switches)
  (only (schemacs marker) marker-position set-marker)
- (only (schemacs buffer) buffer-name major-mode
+ (only (schemacs buffer) buffer-name major-mode get-buffer mode-name
        local-variable-p buffer-local-value
        with-current-buffer
        ;; `message-overlay-text` reads the overlay `minibuffer-message`
@@ -112,7 +119,7 @@
        Buffer-menu-execute Buffer-menu-redraw! list-buffers-noselect)
  ;; the test's own mark helper walks the lines, so it needs the two line
  ;; primitives
- (only (schemacs editfns) eobp forward-line)
+ (only (schemacs editfns) eobp forward-line buffer-string)
  ;; the marks are text now, so the tests read and write them the way a
  ;; command does
  (only (schemacs core tabulated-list)
@@ -245,8 +252,16 @@
        set-goal-column
        *next-error-highlight*)
  (only (schemacs isearch)
-       *search-case-fold?* *search-pattern* isearch-find isearch-message
-       isearch-forward isearch-string isearch-success isearch-other-end)
+       *search-case-fold?* *search-pattern*
+       ;; The search step, as Emacs's `isearch-search` performs it: point
+       ;; is moved to the match and the answer is whether there was one.
+       isearch-search-from-point! isearch-search-regexp
+       word-search-regexp isearch-symbol-regexp
+       isearch--describe-regexp-mode
+       isearch-message
+       isearch-forward isearch-forward-regexp
+       isearch-string isearch-success isearch-other-end
+       isearch-case-fold-search isearch-regexp isearch-regexp-function)
  ;; `menu-bar-mode` sets a frame parameter on every frame; loading the
  ;; library also puts the standard menus in the global map, which nothing
  ;; in this suite reads.
@@ -1070,37 +1085,188 @@
         (isearch-message "a" 'forward #t #t #t 5 0)))
 
 ;; The search step, against "alpha beta gamma\nbeta delta\n" (the two
-;; "beta"s are at 6..10 and 17..21).
+;; "beta"s are at 7..10 and 18..21): forward searches leave point past the
+;; match, backward ones at the match's start. The step is Emacs's
+;; `isearch-search`, so a repeated search simply searches again from
+;; point - the next match is the one after the match's end.
 (define (isearch-buffer)
   (let ((ed (allocate-buffer)))
     (with-current-buffer ed (insert "alpha beta gamma\nbeta delta\n"))
     ed))
 
-;; Forward searches leave point past the match; backward ones leave it at
-;; the match's start.
+;; The two search-mode globals are plain variables (Emacs `defvar`s them),
+;; so a test binds them the way the search's own toggles do - set, run,
+;; put back.
+(define (with-search-mode regexp regexp-function thunk)
+  (let ((old-regexp isearch-regexp)
+        (old-function isearch-regexp-function))
+    (dynamic-wind
+     (lambda ()
+       (set! isearch-regexp regexp)
+       (set! isearch-regexp-function regexp-function))
+     thunk
+     (lambda ()
+       (set! isearch-regexp old-regexp)
+       (set! isearch-regexp-function old-function)))))
+
 (test-equal '(11 22 7)
   (let ((ed (isearch-buffer)))
     (set-point ed 1)
-    (let ((first (isearch-find ed "beta" 'forward #f #f)))
-      (set-point ed first)
-      (let ((second (isearch-find ed "beta" 'forward #f #t)))
+    (isearch-search-from-point! ed "beta" 'forward #f)
+    (let ((first (buffer-pt ed)))
+      (isearch-search-from-point! ed "beta" 'forward #f)
+      (let ((second (buffer-pt ed)))
         (set-point ed 17)
-        (list first second (isearch-find ed "beta" 'backward #f #f))))))
+        (isearch-search-from-point! ed "beta" 'backward #f)
+        (list first second (buffer-pt ed))))))
 
 ;; A failing search reports nothing and leaves the caller's point alone.
-(test-equal #f (isearch-find (isearch-buffer) "zzz" 'forward #f #f))
-
-;; An empty search string searches for nothing at all.
-(test-equal #f (isearch-find (isearch-buffer) "" 'forward #f #f))
-
-;; Whether the search folds case is the caller's to decide - the
-;; argument is Emacs's `case-fold-search', the right way round - and the
-;; incremental search turns it off when an upper-case letter is typed in.
-(test-equal '(11 #f)
+(test-equal '(#f 1)
   (let ((ed (isearch-buffer)))
     (set-point ed 1)
-    (list (isearch-find ed "BETA" 'forward #t #f)
-          (isearch-find ed "BETA" 'forward #f #f))))
+    (list (isearch-search-from-point! ed "zzz" 'forward #f)
+          (buffer-pt ed))))
+
+;; An empty pattern matches the empty string at point, as
+;; `(re-search-forward (regexp-quote ""))' does. The incremental search
+;; never runs it - `isearch-repeat` answers success without searching when
+;; the string is empty.
+(test-equal '(#t 1)
+  (let ((ed (isearch-buffer)))
+    (set-point ed 1)
+    (list (isearch-search-from-point! ed "" 'forward #f)
+          (buffer-pt ed))))
+
+;; Whether the search folds case is the caller's to decide - the argument
+;; is Emacs's `case-fold-search', the right way round - and Emacs's
+;; `isearch-search` then applies `search-upper-case`: an upper-case
+;; character in the string turns folding off, *unless* the folding was
+;; set by a toggle, which stores the symbol `yes` rather than `t`
+;; (`isearch.el:3737`). All three rows are Emacs 31.1's.
+(test-equal '(11 #f 11)
+  (let ((ed (isearch-buffer)))
+    (set-point ed 1)
+    (let ((folded (begin (isearch-search-from-point! ed "beta" 'forward #t)
+                         (buffer-pt ed))))
+      (set-point ed 1)
+      (let ((forced (isearch-search-from-point! ed "BETA" 'forward #t)))
+        (set-point ed 1)
+        (let ((toggled (begin (isearch-search-from-point!
+                               ed "BETA" 'forward 'yes)
+                              (buffer-pt ed))))
+          (list folded forced toggled))))))
+
+;; The regexp mode is a *pattern*, not a different search: the same
+;; machinery, handed a regexp. These two rows are Emacs 31.1's answers on
+;; the same buffer.
+(test-equal '(11 22 #f)
+  (let ((ed (isearch-buffer)))
+    (set-point ed 1)
+    (with-search-mode #t #f
+      (lambda ()
+        (isearch-search-from-point! ed "b.ta" 'forward #f)
+        (let ((first (buffer-pt ed)))
+          (isearch-search-from-point! ed "b.ta" 'forward #f)
+          (list first (buffer-pt ed)
+                (isearch-search-from-point! ed "B.TA" 'forward #f)))))))
+
+;; `word-search-regexp` ignores punctuation between the words, and
+;; `isearch-search-regexp` is what turns the search string into it.
+(test-equal '(#t 17)
+  (let ((ed (isearch-buffer)))
+    (set-point ed 1)
+    (with-search-mode #f word-search-regexp
+      (lambda ()
+        (let ((found (isearch-search-from-point!
+                      ed "beta gamma" 'forward #f)))
+          (list found (buffer-pt ed)))))))
+
+(test-equal "Regexp I-search: b.ta"
+  (with-search-mode #t #f
+    (lambda ()
+      (isearch-message "b.ta" 'forward #t #f #t 10 0))))
+(test-equal "Word I-search: beta"
+  (with-search-mode #f word-search-regexp
+    (lambda ()
+      (isearch-message "beta" 'forward #t #f #t 10 0))))
+
+;; The mode toggles, driven by the keys the search's own loop reads. M-r
+;; is `isearch-toggle-regexp` and M-s w `isearch-toggle-word`; the search
+;; then continues with the new mode, and the globals Emacs leaves behind
+;; say which mode is in force. The expected points and flags are Emacs
+;; 31.1's for the same keys.
+(test-equal '(15 #t)
+  (let* ((ed (allocate-buffer))
+         (frame (test-frame ed)))
+    (parameterize ((*current-frame* frame) (*current-buffer* ed)
+                   (*echo-area-buffer* #f)
+                   (*unread-command-events* '())
+                   (*search-pattern* #f) (*search-case-fold?* #t))
+      (with-current-buffer ed (insert "alpha 888 beta\n"))
+      (set-point ed 1)
+      (set! (test-display-script *test-display*)
+            (list (vector-ref (kbd "M-r") 0)
+                  #\b #\. #\t #\a 'return))
+      (isearch-forward)
+      (list (buffer-pt ed) isearch-regexp))))
+
+;; M-s w: the word mode. The pattern was already found literally, and
+;; the toggle does not search again - Emacs only sets the mode and the
+;; "pending" state - so point is where the literal match left it.
+(test-equal '(#f #t 15)
+  (let* ((ed (allocate-buffer))
+         (frame (test-frame ed)))
+    (parameterize ((*current-frame* frame) (*current-buffer* ed)
+                   (*echo-area-buffer* #f)
+                   (*unread-command-events* '())
+                   (*search-pattern* #f) (*search-case-fold?* #t))
+      (with-current-buffer ed (insert "alpha 888 beta\n"))
+      (set-point ed 1)
+      (set! (test-display-script *test-display*)
+            (list #\b #\e #\t #\a
+                  (vector-ref (kbd "M-s") 0) #\w 'return))
+      (isearch-forward)
+      (list isearch-regexp (eq? isearch-regexp-function word-search-regexp)
+            (buffer-pt ed)))))
+
+;; M-c is `isearch-toggle-case-fold`: from `t' one press makes it nil,
+;; and a second makes it the symbol `yes' - the C's own value, which
+;; keeps `search-upper-case' from recomputing it (`isearch.el:3737`).
+(test-equal '(#f yes)
+  (let* ((ed (allocate-buffer))
+         (frame (test-frame ed)))
+    (parameterize ((*current-frame* frame) (*current-buffer* ed)
+                   (*echo-area-buffer* #f)
+                   (*unread-command-events* '())
+                   (*search-pattern* #f) (*search-case-fold?* #t))
+      (with-current-buffer ed (insert "alpha 888 beta\n"))
+      (set-point ed 1)
+      (set! (test-display-script *test-display*)
+            (list #\b (vector-ref (kbd "M-c") 0) 'return))
+      (isearch-forward)
+      (let ((once isearch-case-fold-search))
+        (set-point ed 1)
+        (set! (test-display-script *test-display*)
+              (list #\b (vector-ref (kbd "M-c") 0)
+                    (vector-ref (kbd "M-c") 0) 'return))
+        (isearch-forward)
+        (list once isearch-case-fold-search)))))
+
+;; The regexp command is a real command on C-M-s, and it starts the
+;; search in regexp mode.
+(test-equal '(#t 15)
+  (let* ((ed (allocate-buffer))
+         (frame (test-frame ed)))
+    (parameterize ((*current-frame* frame) (*current-buffer* ed)
+                   (*echo-area-buffer* #f)
+                   (*unread-command-events* '())
+                   (*search-pattern* #f) (*search-case-fold?* #t))
+      (with-current-buffer ed (insert "alpha 888 beta\n"))
+      (set-point ed 1)
+      (set! (test-display-script *test-display*)
+            (list #\b #\. #\t #\a 'return))
+      (isearch-forward-regexp)
+      (list isearch-regexp (buffer-pt ed)))))
 
 ;; **A window system's Return is the *symbol* `return`.** `dispatch-key`
 ;; translates it through `function-key-map` (Return is 13, TAB is 9), but
@@ -6128,3 +6294,64 @@
            (window-end w)))))
 
 (test-end "schemacs_ncurses_editor_pos_visible")
+
+;;----------------------------------------------------------------
+;; The debugger, through the command loop's error hook
+;;----------------------------------------------------------------
+;;
+;; `with-debugger` is the tree's spelling of `signal_or_quit`'s
+;; `maybe_call_debugger` call (`eval.c:2043`), and `debug` - the real one,
+;; with its `*Backtrace*` buffer and recursive edit - is entered from it.
+;; The debugger's own keys are read through the scripted display, so `c`
+;; and `q` are real key events, and what this pins is the entry, the
+;; buffer and the two ways out. `test/core/debug-test.scm` pins the
+;; decisions; neither would see the other's bugs.
+
+(define (debugger-run keys)
+  ;; Raise inside `with-debugger` with KEYS scripted for the debugger, and
+  ;; answer (RESULT MODE-NAME READ-ONLY CONTENTS): RESULT is the error the
+  ;; guard caught, or #f when `q` discarded it; the rest is the
+  ;; `*Backtrace*` buffer as the debugger left it.
+  ;;--------------------------------------------------------------
+  (let* ((ed (allocate-buffer))
+         (frame (test-frame ed)))
+    (parameterize ((*current-frame* frame)
+                   (*current-buffer* #f)
+                   (*buffer-list* '())
+                   (*echo-area-buffer* #f)
+                   (*last-command* #f)
+                   (debug-on-error #t))
+      (with-current-buffer ed (insert "hello"))
+      (set!test-display-script *test-display* keys)
+      (let ((result (guard (e (else e))
+                      (with-debugger (lambda () (error "Debug probe"))))))
+        (let ((b (get-buffer "*Backtrace*")))
+          (list result
+                (and b (with-current-buffer b
+                         (list (mode-name)
+                               (buffer-read-only? (current-buffer))
+                               (buffer-string))))))))))
+
+(test-begin "schemacs_ncurses_editor_debugger")
+
+(test-assert "the debugger's c continues, and the error is re-raised"
+  (let ((r (debugger-run (list #\c))))
+    (and (not (eq? (car r) #f))
+         (let ((b (cadr r)))
+           (and b
+                (string=? (car b) "Debugger")
+                (cadr b)
+                (and (string-contains (caddr b)
+                                      "Debugger entered--Scheme error: Debug probe")
+                     #t))))))
+
+(test-assert "the debugger's q discards the error and keeps its buffer"
+  (let ((r (debugger-run (list #\q))))
+    (and (eq? (car r) #f)
+         (let ((b (cadr r)))
+           (and b
+                (string=? (car b) "Debugger")
+                (string-contains (caddr b) "Debug probe"))))))
+
+(test-end "schemacs_ncurses_editor_debugger")
+

@@ -10,8 +10,10 @@
  (only (srfi srfi-13) string-contains string-prefix?)
  (only (schemacs buffer) get-buffer-create set-buffer current-buffer
        buffer-name buffer-local-value default-directory)
- (only (schemacs editfns) insert point point-min point-max buffer-string)
- (only (schemacs files) expand-file-name)
+ (only (schemacs editfns) insert point point-min point-max buffer-string
+       goto-char)
+ (only (schemacs files) expand-file-name make-temp-file)
+ (only (schemacs fileio) file-exists-p)
  (only (schemacs marker) marker-position)
  (schemacs process))
 
@@ -184,5 +186,30 @@
   (wait-process p)
   (test-assert "the child's stdin is a terminal"
                (string-contains (buffer-text b) "TTY")))
+
+;; ------------------------------------------------------------------
+;; `process-file` (`simple.el:5235` in Emacs 32; a named placement
+;; departure in `process.scm`). Locally it is `call-process` with the
+;; file-name-handler arm absent, and the C-style `(BUFFER STDERR-FILE)`
+;; destination pair it manages.
+
+(test-equal "process-file answers the exit status and writes the output"
+  '(3 "hi\n")
+  (let ((b (get-buffer-create " *process-file-out*")))
+    (let ((status (process-file "/bin/sh" #f b #f
+                                "-c" "echo hi; exit 3")))
+      (set-buffer b)
+      (goto-char (point-min))
+      (list status (buffer-string)))))
+
+(test-equal "process-file's error output goes to the named file"
+  '(0 #t)
+  (let* ((b (get-buffer-create " *process-file-err*"))
+         (err (make-temp-file "process-file-err"))
+         (status (process-file "/bin/sh" #f (list b err) #f
+                               "-c" "echo oops >&2; echo out")))
+    (set-buffer b)
+    (goto-char (point-min))
+    (list status (file-exists-p err))))
 
 (test-end "schemacs_process")

@@ -1446,13 +1446,119 @@ def check_c_menu():
             problems.append("the menu bar has no C menu: %r" % (rows[0],))
         if not all(n in names for n in ("File", "Edit")):
             problems.append("the global menus are missing: %r" % (rows[0],))
-    # F10 opens File; three rights reach the C menu, which is last because
-    # the buffer's map contributes after the global ones.
-    screen = screen_of(drive([b"\x1b[21~", b"\x1bOC", b"\x1bOC", b"\x1bOC"],
+    # F10 opens File; five rights reach the C menu: Edit, Options,
+    # Buffers and Tools sit between them, and the buffer's map
+    # contributes C after the global menus. (`menu-bar-final-items`
+    # keeps Help last of all.) The count is the bar's, so it moves when
+    # the bar gains a menu - the row above is the check that the global
+    # menus are there.
+    screen = screen_of(drive([b"\x1b[21~", b"\x1bOC", b"\x1bOC", b"\x1bOC",
+                              b"\x1bOC", b"\x1bOC"],
                              path, config=MENUBAR_CONFIG_HOME))
     if "Comment Out Region" not in screen:
         problems.append("the C menu did not drop down: %r"
                         % screen.split("\n")[-4:])
+    return problems
+
+
+def check_options_menu():
+    """The Options menu toggles a mode through the real tty menu.
+
+    F10 opens File; two rights reach Options; thirteen downs reach its
+    last item, Show/Hide, whose first *visible* item on a terminal is Tab
+    Bar (Tool Bar is hidden by `:visible (display-graphic-p)`). RET opens
+    the submenu and RET again activates Tab Bar, which puts the tab bar
+    row on the screen - a change only the menu could have made. The
+    counts are the menu's, so they move when an item is added ahead of
+    Show/Hide (thirteen is: the mark/paren pair, Line Wrapping, Default
+    Search Options, Blink Cursor, the debugger pair, Multilingual and
+    Show/Hide itself); the assertion is the row, not the path.
+    """
+    path = "/tmp/pty-check-options.txt"
+    open(path, "w").write("hello\n")
+    F10, RIGHT, DOWN, RET = b"\x1b[21~", b"\x1bOC", b"\x1bOB", b"\r"
+    problems = []
+    before = screen_of(drive([], path, config=MENUBAR_CONFIG_HOME))
+    rows = before.split("\n")
+    if any("pty-check-options.tx|" in row for row in rows):
+        problems.append("the tab bar was already showing: %r" % rows[:3])
+    keys = [F10, RIGHT, RIGHT] + [DOWN] * 13 + [RET, RET]
+    after = screen_of(drive(keys, path, config=MENUBAR_CONFIG_HOME))
+    rows = after.split("\n")
+    if not any("pty-check-options.tx|" in row for row in rows[:3]):
+        problems.append("the Tab Bar toggle did not put the bar up: %r"
+                        % rows[:4])
+    if not any("hello" in row for row in rows[:4]):
+        problems.append("the buffer's text moved off the top: %r" % rows[:4])
+    if "Options" not in rows[0]:
+        problems.append("the menu bar itself is gone: %r" % rows[0])
+    return problems
+
+
+def check_search_menu():
+    """Edit -> Search -> String Forward... searches nonincrementally.
+
+    F10 opens the bar at File, Right reaches Edit, seven downs land on
+    Search (its seventh selectable item: a top-level menu opens with
+    *nothing* selected, so the first Down takes the first item - a
+    submenu, by contrast, opens with its first item selected). RET opens
+    the submenu, and a second RET runs
+    `nonincremental-search-forward`. The prompt reads a string, RET
+    searches it, and the mode line must say L2 - "beta" occurs only on
+    the second line. What only this path exercises: the menu item's
+    dispatch, the command's `s` interactive spec, and that the search
+    records itself on `search-ring` (Repeat would need it).
+    """
+    path = "/tmp/pty-check-search-menu.txt"
+    open(path, "w").write("alpha\nbeta alpha\n")
+    F10, RIGHT, DOWN, RET = b"\x1b[21~", b"\x1bOC", b"\x1bOB", b"\r"
+    problems = []
+    keys = ([F10, RIGHT] + [DOWN] * 7 + [RET, RET,
+            WAIT(b"Search for string"), b"beta", RET])
+    out = drive(keys, path, config=MENUBAR_CONFIG_HOME)
+    rows = screen_of(out).split("\n")
+    if "Search for string" not in out:
+        problems.append("the string prompt never appeared")
+    elif not any("L2" in row for row in rows):
+        problems.append("the search did not move point to the second line: %r"
+                        % rows[-4:])
+    return problems
+
+
+def check_describe_face():
+    """The Help menu's Describe Face... runs `describe-face` end to end.
+
+    F10 opens the bar at File; five rights reach Help (whose one item is
+    Describe), Down selects it and RET opens the submenu, and five downs
+    land on "Describe Face..." - the sixth item of the Describe menu (and
+    the item order is pinned in `menu-bar-menus-test.scm`). The prompt
+    then reads a face through `read-face-name`, and *Help* must show the
+    sample and the attribute table - output only `describe-face` draws.
+
+    What this covers that the unit tests cannot: the menu item's
+    dispatch, the interactive spec (the `read-face-name` prompt and its
+    completion), and `help--window-setup`'s `standard-output` binding,
+    all through the real command loop. It was seen failing with the
+    `completing-read` argument order wrong - the prompt never appeared
+    and the typed keys went into the file.
+    """
+    path = "/tmp/pty-check-describe-face.txt"
+    open(path, "w").write("hello\n")
+    F10, RIGHT, DOWN, RET = b"\x1b[21~", b"\x1bOC", b"\x1bOB", b"\r"
+    problems = []
+    keys = ([F10] + [RIGHT] * 5 + [DOWN, RET] + [DOWN] * 5 + [RET,
+            WAIT(b"Describe face"), b"bold", RET])
+    out = screen_of(drive(keys, path, config=MENUBAR_CONFIG_HOME))
+    rows = out.split("\n")
+    if not any("Face: bold (sample)" in row for row in rows):
+        problems.append("the Help window does not describe the face: %r"
+                        % rows[-8:])
+    elif not any("Documentation:" in row for row in rows):
+        problems.append("the face's documentation is missing: %r" % rows[-8:])
+    elif not any("Family: unspecified" in row for row in rows):
+        problems.append("the attribute table is missing: %r" % rows[-8:])
+    if not any("*Help*" in row for row in rows):
+        problems.append("no Help window is showing: %r" % rows[-6:])
     return problems
 
 
@@ -1721,6 +1827,44 @@ def check_isearch_ring():
     if "is undefined" in out:
         return ["C-s M-p ended the search and ran an undefined M-p: the " + \
                 "ESC prefix is not being folded into a meta event"]
+    return []
+
+
+def check_isearch_regexp():
+    """C-M-s starts a regexp search, and M-r / M-s w switch modes.
+
+    GNU Emacs's `isearch-forward-regexp` (C-M-s) searches the string as a
+    regexp (`isearch-regexp`), `isearch-toggle-regexp` (M-r and M-s r)
+    switches a running search, and `isearch-toggle-word` (M-s w) switches
+    to word mode. The prompt's prefix (`isearch--describe-regexp-mode`)
+    names the mode in force, and a regexp match leaves point after what
+    the regexp matched - `8+` matches all three 8s and ends at column 9.
+
+    On a terminal C-M-s is ESC followed by C-s, which the command loop
+    folds into one meta event; M-r and M-s are ESC and the character,
+    which the *search* folds itself (`isearch-read-key`).
+    """
+    path = "/tmp/pty-check-regexp.txt"
+    open(path, "w").write("alpha 888 beta\n")
+    out = drive([ESC + C_s, b"8", b"+", WAIT(b"Regexp I-search: 8+"), RET,
+                 WAIT(b"(1,9)")], path)
+    if "gave up waiting" in out:
+        return ["C-M-s did not start a regexp search, or the match did " +
+                "not end at column 9 (screen %r)" % out[-300:]]
+    # M-r switches a literal search to regexp mode; the prompt changes at
+    # once and no new match is needed for it.
+    out = drive([C_s, b"8", b"8", b"8", WAIT(b"I-search: 888"),
+                 ESC + b"r", WAIT(b"Regexp I-search: 888"), RET], path)
+    if "gave up waiting" in out:
+        return ["M-r did not toggle the search to regexp mode " +
+                "(screen %r)" % out[-300:]]
+    # M-s w is the word mode; the C's prefix is "word ", capitalised with
+    # the rest of the prompt.
+    out = drive([C_s, b"b", b"e", b"t", b"a", WAIT(b"I-search: beta"),
+                 ESC + b"s", b"w", WAIT(b"Word I-search: beta"), RET], path)
+    if "gave up waiting" in out:
+        return ["M-s w did not toggle the search to word mode " +
+                "(screen %r)" % out[-300:]]
     return []
 
 
@@ -3173,6 +3317,118 @@ os.makedirs(os.path.join(MENUBAR_CONFIG_HOME, 'schemacs'), exist_ok=True)
 open(os.path.join(MENUBAR_CONFIG_HOME, 'schemacs', 'init.scm'), 'w').write(
     '(import (schemacs startup))\n'
     '(inhibit-startup-screen #t)\n')
+
+
+DEBUG_CONFIG_HOME = tempfile.mkdtemp(prefix='schemacs-debug-config-')
+os.makedirs(os.path.join(DEBUG_CONFIG_HOME, 'schemacs'), exist_ok=True)
+open(os.path.join(DEBUG_CONFIG_HOME, 'schemacs', 'init.scm'), 'w').write(
+    '(import (schemacs startup))\n'
+    '(import (schemacs eval))\n'
+    '(inhibit-startup-screen #t)\n'
+    '(debug-on-error #t)\n')
+
+DEBUG_QUIT_CONFIG_HOME = tempfile.mkdtemp(prefix='schemacs-debug-quit-config-')
+os.makedirs(os.path.join(DEBUG_QUIT_CONFIG_HOME, 'schemacs'), exist_ok=True)
+open(os.path.join(DEBUG_QUIT_CONFIG_HOME, 'schemacs', 'init.scm'), 'w').write(
+    '(import (schemacs startup))\n'
+    '(import (schemacs eval))\n'
+    '(inhibit-startup-screen #t)\n'
+    '(debug-on-quit #t)\n')
+
+
+def check_debug_on_error():
+    """`debug-on-error` opens the debugger from a command error.
+
+    GNU Emacs's `signal_or_quit` hands an unhandled error to the debugger
+    before its own `error` handler reports it (`eval.c:2043-2061`), which
+    is where `schemacs/keyboard.scm`'s `with-debugger` sits. The init
+    file turns `debug-on-error` on; the buffer is a Scheme expression, so
+    `eval-region` over it is a command that raises.
+
+    What only the real key path shows: the default `debug-ignored-errors`
+    really keeps an ordinary motion error out of the debugger; an
+    ordinary error really opens `*Backtrace*' with the mode line saying
+    (Debugger); `c` lets the error on to the echo area, and `q` discards
+    it and closes the window - Emacs's top-level, through this tree's
+    exit protocol.
+    """
+    path = "/tmp/pty-check-debug.txt"
+    open(path, "w").write("(car (quote ()))\n")
+    problems = []
+    C_x_h = C_x + b"h"
+    # `C-f` at the end of the buffer signals end-of-buffer, which the
+    # default `debug-ignored-errors` names - no debugger may appear.
+    out = drive([C_x + C_f, path.encode(), RET, C_x_h, C_f], path,
+                config=DEBUG_CONFIG_HOME)
+    if "Debugger entered" in out:
+        problems.append("C-f at the end of the buffer entered the debugger; "
+                        "`debug-ignored-errors` names end-of-buffer")
+    # An unhandled command error enters the debugger. `eval-region` has
+    # no handler of its own (`lread.c:2420`), and the region is selected
+    # with C-x h.
+    keys = [C_x + C_f, path.encode(), RET, C_x_h, ESC, b"x",
+            b"eval-region", RET, WAIT(b"Debugger entered"), b"c"]
+    out = drive(keys, path, config=DEBUG_CONFIG_HOME)
+    if "Debugger entered--Scheme error:" not in out:
+        problems.append("eval-region's error did not open *Backtrace* "
+                        "(screen %r)" % screen_of(out)[:300])
+    if "(Debugger)" not in out:
+        problems.append("*Backtrace* mode line does not say (Debugger) "
+                        "(screen %r)" % screen_of(out)[:300])
+    # `c` continues, and the error reaches the command loop's reporter.
+    if "Wrong type" not in screen_of(out):
+        problems.append("`c` did not let the error reach the echo area "
+                        "(screen %r)" % screen_of(out)[:300])
+    if "*Backtrace*" in screen_of(out):
+        problems.append("`c` left the debugger's window up")
+    # `q` quits to the top level: the error is discarded, the window is
+    # gone, and the editor is alive (C-f still moves).
+    keys = [C_x + C_f, path.encode(), RET, C_x_h, ESC, b"x",
+            b"eval-region", RET, WAIT(b"Debugger entered"), b"q", C_f]
+    out = drive(keys, path, config=DEBUG_CONFIG_HOME)
+    final = screen_of(out)
+    if "*Backtrace*" in final:
+        problems.append("`q` in the debugger did not close its window "
+                        "(screen %r)" % final[:300])
+    if "Wrong type" in final:
+        problems.append("`q` let the error be reported; it should go to "
+                        "the top level (screen %r)" % final[:300])
+    if "pty-check-debug.tx" not in final:
+        problems.append("the editor left the buffer after `q` "
+                        "(screen %r)" % final[:300])
+    return problems
+
+
+def check_debug_on_quit():
+    """`debug-on-quit` opens the debugger for C-g.
+
+    A C-g is the key `keyboard-quit` is bound to, and it signals quit;
+    `signal_or_quit` then asks `maybe_call_debugger`, whose quit branch is
+    `debug-on-quit` alone (`eval.c:2225`). The header names the quit the
+    way `error-message-string` renders it - Emacs prints the error object
+    `(quit)`, this tree's record has no printer, so the header shows the
+    message; `q` then goes to the top level, leaving the editor alive.
+
+    The init file sets `debug-on-quit`; `q` is sent through the
+    recursive edit and a `C-f` after it proves the loop still runs.
+    """
+    path = "/tmp/pty-check-debug-quit.txt"
+    open(path, "w").write("hello\n")
+    problems = []
+    keys = [C_x + C_f, path.encode(), RET,
+            b"\x07", WAIT(b"Debugger entered"), b"q", C_f]
+    out = drive(keys, path, config=DEBUG_QUIT_CONFIG_HOME)
+    if "Debugger entered--Scheme error: Quit" not in out:
+        problems.append("C-g with `debug-on-quit` did not open the debugger "
+                        "saying Quit (screen %r)" % screen_of(out)[:300])
+    final = screen_of(out)
+    if "*Backtrace*" in final:
+        problems.append("`q` in the quit debugger did not close its window "
+                        "(screen %r)" % final[:300])
+    if "pty-check-debug-quit" not in final:
+        problems.append("the editor left the buffer after `q` "
+                        "(screen %r)" % final[:300])
+    return problems
 
 
 def check_splash():
@@ -5900,6 +6156,10 @@ def check_dired():
         out.write("hi\n")
     with open(_os.path.join(d, "second.txt"), "w") as out:
         out.write("ho\n")
+    # a subdirectory with a file in it, for the insertion/hiding keys below
+    _os.makedirs(_os.path.join(d, "subdir"), exist_ok=True)
+    with open(_os.path.join(d, "subdir", "inner.txt"), "w") as out:
+        out.write("in\n")
     problems = []
     import re as _re
 
@@ -5985,6 +6245,70 @@ def check_dired():
                         "Wrong type argument in position 2: #f")
     if "read-only" in out:
         problems.append("a Dired marking key was refused as read-only")
+
+    # And the subdirectory machinery's keys, which are bound as *symbols*
+    # and reach dired-aux through the command autoload table. The listing
+    # is header, `.`, `..`, hello.txt, second.txt, subdir, and
+    # `dired-initial-position' leaves point on the first nontrivial file,
+    # so two `n's reach the subdirectory line.
+    # The insertion is a presence check on the whole transcript, but the
+    # hiding is an *absence* check - and "inner.txt" was drawn when it
+    # was inserted, so the transcript is the wrong place to look. The
+    # newest full repaint is (`screen_of`, the reader the completion
+    # checks use).
+    out = plain(drive([b"n", b"n", b"i"], d))
+    if "inner.txt" not in out:
+        problems.append("`i' on a subdirectory did not insert its listing")
+    if "/subdir:" not in out:
+        problems.append("the inserted subdirectory has no header line")
+    # `dired-hide-subdir' hides the body and leaves the header
+    screen = screen_of(drive([b"n", b"n", b"i", b"$"], d))
+    if "inner.txt" in screen:
+        problems.append("`$' did not hide the subdirectory's listing")
+    if "subdir:" not in screen:
+        problems.append("`$' hid the subdirectory header too")
+    # and pressing it again at the same header brings the body back
+    screen = screen_of(drive([b"n", b"n", b"i", b"$", b"$"], d))
+    if "inner.txt" not in screen:
+        problems.append("a second `$' did not unhide the subdirectory")
+    # The print command: `P' is a *symbol* binding like the subdirectory
+    # keys, resolved through the command autoload table into dired-aux's
+    # `dired-do-print'. Its prompt's INITIAL is the command line built
+    # from `lpr-command' and `lpr-switches` - "lpr" with no switches -
+    # and `dired-mark-prompt' names the file point is on. **WAIT reads
+    # the raw stream, and a face run splits the prompt from the
+    # initial input** (the prompt carries `minibuffer-prompt`, the
+    # "lpr" after it the default face), so the wait is for the prompt
+    # half alone; `Quit' after the C-g is what proves the prompt was
+    # live. The WAIT text is inside what this check asserts, so the
+    # marker check below is what keeps it from passing on its own
+    # timeout.
+    out = plain(drive([b"P", WAIT(b"Print hello.txt with: "), C_g], d))
+    if "gave up waiting" in out:
+        problems.append("`P' in Dired did not reach dired-do-print: %r"
+                        % out[-300:])
+    elif "Quit" not in out:
+        problems.append("C-g did not leave the print prompt")
+
+    # `w' is dired.el's own command, bound as the procedure: it copies
+    # the name at point into the kill ring and echoes it. One unmarked
+    # file is copied unquoted, so the echo is the name alone.
+    out = plain(drive([b"w"], d))
+    if "hello.txt" not in out:
+        problems.append("`w' did not echo the file name it copied")
+
+    # `Z' is `dired-do-compress', a symbol binding reachable through the
+    # command autoload table. With nothing marked it asks the
+    # confirmation question, whose prompt names the operation and the
+    # file from point; C-g abandons it. The WAIT text is inside what
+    # this check asserts, so the marker test keeps a timed-out wait
+    # from passing on its own.
+    out = plain(drive([b"Z", WAIT(b"Compress or uncompress"), C_g], d))
+    if "gave up waiting" in out:
+        problems.append("`Z' in Dired did not reach dired-do-compress: %r"
+                        % out[-300:])
+    elif "Quit" not in out:
+        problems.append("C-g did not leave the compress prompt")
     return problems
 
 
@@ -6017,6 +6341,59 @@ def check_dired_delete():
         problems.append("`d' then `x' did not delete the flagged file")
     if not _os.path.exists(_os.path.join(d, "keep.txt")):
         problems.append("`x' deleted a file that was not flagged")
+    return problems
+
+
+def check_view():
+    """`v' in Dired examines the file in View mode; `q' returns to Dired.
+
+    `dired-view-file' (`dired.el') hands the file to `view-file'
+    (`view.el'), which shows it read-only with View mode on.  The mode
+    line then carries the " View" lighter and `%` for the read-only
+    state, which is what a terminal draws; `q' is `View-quit', which
+    leaves View mode and shows the window's previous buffer - the Dired
+    listing - again.  The listing and the file share one window, so the
+    file's text, the mode line and the listing's header are what tell
+    the two states apart.
+    """
+    import os as _os
+    import re as _re
+
+    def plain(text):
+        return _re.sub(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\(B|\x1b.", "", text)
+
+    d = "/tmp/pty-check-view"
+    _os.makedirs(d, exist_ok=True)
+    with open(_os.path.join(d, "notes.txt"), "w") as f:
+        f.write("VIEWED-CONTENT\n")
+    problems = []
+    # The editor starts on the directory, so point is on notes.txt
+    # (`..' sorts first) and no prompt is in the way.
+    out = plain(screen_of(drive([b"v", WAIT(b"VIEWED-CONTENT")], d)))
+    if "VIEWED-CONTENT" not in out:
+        problems.append("`v' in Dired did not show the file: %r"
+                        % out.split("\n")[-4:])
+    mode_line = [r for r in out.split("\n") if "notes.txt" in r]
+    if not any("(Text" in r for r in mode_line):
+        problems.append("the mode line does not name the major mode of the "
+                        "viewed buffer: %r" % mode_line)
+    if not any(" View" in r for r in mode_line):
+        problems.append("the mode line does not carry View mode's lighter: "
+                        "%r" % mode_line)
+    if not any("%" in r for r in mode_line):
+        problems.append("the mode line does not mark the viewed buffer "
+                        "read-only: %r" % mode_line)
+    # `q' is View-quit.  The wait is for the *Dired* mode line, because
+    # the file's own name is on the screen being replaced - waiting for
+    # "notes.txt" would match the view screen and prove nothing.
+    out = plain(screen_of(drive([b"v", WAIT(b"VIEWED-CONTENT"), b"q",
+                                 WAIT(b"Dired by name")], d)))
+    if "Dired by name" not in out:
+        problems.append("`q' did not return to the Dired buffer: %r"
+                        % out.split("\n")[-4:])
+    mode_line = [r for r in out.split("\n") if "Dired by name" in r]
+    if any(" View" in r for r in mode_line):
+        problems.append("`q' left View mode on: %r" % mode_line)
     return problems
 
 
@@ -6436,12 +6813,14 @@ def check_tty_menu():
     # cursor, so a down arrow at the bottom ran the last item - which on
     # the File menu is Quit, so the editor exited as well.
     #
-    # The File menu is 18 entries, so 17 downs sit on the last and the
-    # 18th wraps to "Visit New File...". RET then prompts.
-    screen = screen_of(drive([b"\x1b[21~"] + [b"\x1bOB"] * 18 + [b"\r"],
+    # The File menu is 23 entries, so 22 downs sit on the last and the
+    # 23rd wraps to "Visit New File...". RET then prompts. (The menu grew
+    # with Print, New Tab and Close Tab after this check was first
+    # calibrated; the count is the menu's, like the Options one above.)
+    screen = screen_of(drive([b"\x1b[21~"] + [b"\x1bOB"] * 23 + [b"\r"],
                              None, config=MENUBAR_CONFIG_HOME))
     if "Find file: " not in screen:
-        problems.append("18 down arrows did not wrap back to the top of "
+        problems.append("23 down arrows did not wrap back to the top of "
                         "the File menu: %r" % (screen.split("\n")[-3:],))
 
     # ...and the other way: one up from the top wraps to the bottom
@@ -6590,6 +6969,7 @@ CHECKS = {
     "insert-file": check_insert_file,
     "dired": check_dired,
     "dired-delete": check_dired_delete,
+    "view": check_view,
     "find-file-read-only": check_find_file_read_only,
     "find-alternate-file": check_find_alternate_file,
     "revert-buffer": check_revert_buffer,
@@ -6609,6 +6989,8 @@ CHECKS = {
     "minibuffer-grows": check_minibuffer_grows,
     "pagedown": check_pagedown,
     "eval-expression": check_eval_expression,
+    "debug-on-error": check_debug_on_error,
+    "debug-on-quit": check_debug_on_quit,
     "eval-region": check_eval_region,
     "special-mode-keys": check_special_mode_keys,
     "scroll": check_scroll,
@@ -6633,11 +7015,15 @@ CHECKS = {
     "cd": check_cd,
     "isearch-highlight": check_isearch_highlight,
     "isearch-ring": check_isearch_ring,
+    "isearch-regexp": check_isearch_regexp,
     "font-lock-scheme": check_font_lock_scheme,
     "c-mode": check_c_mode,
     "c-mode-eof-comment": check_c_mode_eof_comment,
     "c-mode-space": check_c_mode_space,
     "c-menu": check_c_menu,
+    "options-menu": check_options_menu,
+    "describe-face": check_describe_face,
+    "search-menu": check_search_menu,
     "groovy-mode": check_groovy_mode,
     "process-output": check_process_output,
     "objc-mode": check_objc_mode,

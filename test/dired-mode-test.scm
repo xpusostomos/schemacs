@@ -1,7 +1,7 @@
 (import
  (scheme base)
  (scheme char)
- (only (guile) delete-file mkdir rmdir setvbuf string-contains)
+ (only (guile) chmod delete-file mkdir rmdir setvbuf string-contains symlink)
  
  (only (schemacs buffer) with-current-buffer allocate-buffer)
  (only (schemacs editfns)
@@ -14,13 +14,23 @@
  (only (schemacs buffer) *inhibit-read-only*)
  (only (schemacs files) *find-file-run-dired* find-file-noselect
        revert-buffer insert-directory)
- (only (schemacs fileio) file-exists-p)
+ (only (schemacs fileio) file-exists-p file-name-as-directory expand-file-name)
  (only (schemacs font-core) font-lock-mode)
  (only (schemacs font-lock) font-lock-ensure)
  (schemacs frame)
  (only (schemacs search) regexp-quote re-search-forward)
  (only (schemacs indent) indent-rigidly)
- (only (schemacs simple) beginning-of-line)
+ (only (schemacs simple) *kill-ring* *last-command* beginning-of-line mark)
+ (only (schemacs command) call-interactively)
+ (only (schemacs subr) error-message-string kbd)
+ ;; the subdirectory machinery's commands, called directly by the tests
+ ;; below (dired itself names them as symbols and the autoload table
+ ;; resolves them at a keypress).
+ (schemacs dired-aux)
+ (only (schemacs view) view-mode-variable View-exit)
+ (only (schemacs keyboard) menu-bar-items)
+ (only (schemacs keymap) keymapp lookup-key map-keymap)
+ (only (schemacs symbol-props) get)
  (schemacs textprop)
  )
 
@@ -384,6 +394,16 @@
 ;; gives a `.txt', which is text-mode (`text-mode.sld'); this expected
 ;; fundamental-mode while the tree had no text mode, and Emacs 31.1
 ;; answers `text-mode' for the same file
+;; `dired-mode` is hand-written here (its `&optional dirname switches`
+;; signature is not one `define-derived-mode` gives), so it carries the
+;; C's own `(put 'dired-mode 'mode-class 'special)` (`dired.el:2835`).
+;; `view-mode-enter` reads it to refuse View mode in a Dired buffer.
+(test-equal "dired-mode is a special mode"
+  'special
+  (let ((buffer (find-file-noselect root)))
+    (set-buffer buffer)
+    (get (major-mode) 'mode-class)))
+
 (test-equal (list 'text-mode "a.txt")
   (let ((buffer (find-file-noselect (string-append root "/a.txt"))))
     (set-buffer buffer)
@@ -511,5 +531,609 @@
         (dired-unmark #f #t)
         (font-lock-ensure)
         (list marked flagged (name-face))))))
+
+;; ------------------------------------------------------------------
+;; the menus - `easy-menu-define' on the mode's own keymap
+
+;; dired.el defines five menus on `dired-mode-map', and they reach the
+;; menu bar through the buffer's own keymap - the path the widget cache
+;; builds its groups from. Every expectation here is Emacs 31.1's own,
+;; measured with `menu-bar-keymap' in a Dired buffer: its bar order is
+;; File Edit Options Buffers Tools Operate Mark Regexp Immediate Subdir
+;; Help, and the four below are the menus this tree has.
+;;
+;; The bar item's key is the *downcased* menu name (`operate'), which is
+;; what `easy-menu-do-define' interns; the items inside keep the case
+;; their labels give them (`Mark'), and an item whose label is not a
+;; symbol is keyed by the whole name as a symbol - the Delete submenu's
+;; leaf is `(string->symbol "Delete Flagged Files")'.
+
+(define (bar-names)
+  (map (lambda (quad) (cadr quad)) (menu-bar-items)))
+
+(define (bar-menu name)
+  ;; The keymap the bar item named NAME shows, or #f.
+  (let loop ((rest (menu-bar-items)))
+    (cond ((null? rest) #f)
+          ((and (string? (cadr (car rest)))
+                (string=? (cadr (car rest)) name))
+           (let ((def (car (caddr (car rest)))))
+             (and (keymapp def) def)))
+          (else (loop (cdr rest))))))
+
+(define (menu-entries menu)
+  ;; `(LABEL . DEF)' for every item of MENU, in the keymap's order; a
+  ;; separator (`("--")') has no label and is skipped.
+  (let ((acc '()))
+    (map-keymap (lambda (key value)
+                  (when (and (pair? value) (eq? (car value) 'menu-item))
+                    (set! acc
+                          (append acc (list (cons (cadr value) (caddr value)))))))
+                menu)
+    acc))
+
+(test-equal "Dired's menus are on the bar, in Emacs's order"
+  '("Operate" "Mark" "Regexp" "Immediate" "Subdir")
+  (with-current-buffer (listing) (bar-names)))
+
+(test-equal "and they are the Dired buffer's, not the global bar's"
+  '()
+  (with-current-buffer (find-file-noselect (string-append root "/a.txt"))
+    (let loop ((names (bar-names)) (dired '()))
+      (cond ((null? names) (reverse dired))
+            ((member (car names)
+                     '("Operate" "Mark" "Regexp" "Immediate" "Subdir"))
+             (loop (cdr names) (cons (car names) dired)))
+            (else (loop (cdr names) dired))))))
+
+(test-equal "the Mark menu is Emacs's"
+  '(("Toggle Marks" . dired-toggle-marks)
+    ("Mark" . dired-mark)
+    ("Unmark" . dired-unmark)
+    ("Flag" . dired-flag-file-deletion)
+    ("Flag Auto-save Files" . dired-flag-auto-save-files)
+    ("Flag Backup Files" . dired-flag-backup-files)
+    ("Flag Garbage Files" . dired-flag-garbage-files)
+    ("Mark Executables" . dired-mark-executables)
+    ("Mark Old Backups" . dired-clean-directory)
+    ("Mark Directories" . dired-mark-directories)
+    ("Mark Symlinks" . dired-mark-symlinks)
+    ("Unmark All" . dired-unmark-all-marks)
+    ("Change Marks..." . dired-change-marks)
+    ("Next Marked" . dired-next-marked-file)
+    ("Previous Marked" . dired-prev-marked-file))
+  (with-current-buffer (listing) (menu-entries (bar-menu "Mark"))))
+
+(test-equal "the Regexp menu holds the commands that are ported"
+  '(("Mark Containing..." . dired-mark-files-containing-regexp)
+    ("Mark..." . dired-mark-files-regexp)
+    ("Flag..." . dired-flag-files-regexp)
+    ("Copy..." . dired-do-copy-regexp)
+    ("Rename..." . dired-do-rename-regexp)
+    ("Symlink..." . dired-do-symlink-regexp)
+    ("Relative Symlink..." . dired-do-relsymlink-regexp)
+    ("Hardlink..." . dired-do-hardlink-regexp)
+    ("Upcase" . dired-upcase)
+    ("Downcase" . dired-downcase))
+  (with-current-buffer (listing) (menu-entries (bar-menu "Regexp"))))
+
+(test-equal "the Subdir menu keeps the C's labels and order"
+  ;; `dired.el:2577`'s whole list, insertion and hiding included with the
+  ;; subdirectory tranche (2026-11-30).
+  '("Insert This Subdir" "Next Dirline" "Prev Dirline" "Next Subdir"
+    "Prev Subdir" "Up Directory" "Tree Up" "Tree Down"
+    "Hide/UnHide Subdir" "Hide All")
+  (with-current-buffer (listing)
+    (map car (menu-entries (bar-menu "Subdir")))))
+
+(test-equal "the Subdir menu's commands are Emacs's"
+  '(("Insert This Subdir" . dired-maybe-insert-subdir)
+    ("Next Dirline" . dired-next-dirline)
+    ("Prev Dirline" . dired-prev-dirline)
+    ("Next Subdir" . dired-next-subdir)
+    ("Prev Subdir" . dired-prev-subdir)
+    ("Up Directory" . dired-up-directory)
+    ("Tree Up" . dired-tree-up)
+    ("Tree Down" . dired-tree-down)
+    ("Hide/UnHide Subdir" . dired-hide-subdir)
+    ("Hide All" . dired-hide-all))
+  (with-current-buffer (listing)
+    (map (lambda (e) (cons (car e) (cdr e)))
+         (menu-entries (bar-menu "Subdir")))))
+
+(test-equal "the Immediate menu's commands"
+  '(("Create Empty file..." . dired-create-empty-file)
+    ("Create Directory..." . dired-create-directory)
+    ("Find This File" . dired-find-file)
+    ("Find in Other Window" . dired-find-file-other-window)
+    ("Display in Other Window" . dired-display-file)
+    ("View This File" . dired-view-file)
+    ("#Marked Files" . dired-number-of-marked-files)
+    ("Refresh" . revert-buffer)
+    ("Hide Details" . dired-hide-details-mode)
+    ("Display Externally" . dired-do-open))
+  (with-current-buffer (listing) (menu-entries (bar-menu "Immediate"))))
+
+(test-assert "the Immediate menu keeps the C's separator"
+  (let ((seen #f))
+    (with-current-buffer (listing)
+      (map-keymap (lambda (key value)
+                    (when (equal? value '("--")) (set! seen #t)))
+                  (bar-menu "Immediate")))
+    seen))
+
+(test-equal "the Operate menu leads with Copy and Rename and has the link commands"
+  '(("Copy to..." . dired-do-copy)
+    ("Rename to..." . dired-do-rename)
+    ("Delete" . submenu)
+    ("Shell Command..." . dired-do-shell-command)
+    ("Asynchronous Shell Command..." . dired-do-async-shell-command)
+    ("Symlink to..." . dired-do-symlink)
+    ("Relative Symlink to..." . dired-do-relsymlink)
+    ("Hardlink to..." . dired-do-hardlink)
+    ("Print..." . dired-do-print)
+    ("Compress" . dired-do-compress)
+    ("Change Timestamp..." . dired-do-touch)
+    ("Change Mode..." . dired-do-chmod)
+    ("Change Group..." . dired-do-chgrp)
+    ("Change Owner..." . dired-do-chown))
+  (with-current-buffer (listing)
+    (map (lambda (e)
+           (cons (car e) (if (symbol? (cdr e)) (cdr e) 'submenu)))
+         (menu-entries (bar-menu "Operate")))))
+
+(test-equal "an Operate item resolves through the buffer's keymap"
+  'dired-do-copy
+  (lookup-key dired-mode-map
+              (vector 'menu-bar 'operate (string->symbol "Copy to..."))))
+
+;; `P' is Emacs's key for `dired-do-print' (`dired.el:2449'), bound as
+;; the *symbol* like the other dired-aux commands; the autoload table
+;; resolves it when a key first reaches it (`tools/pty-check.py`'s
+;; `dired' check presses it).
+(test-equal "P is bound to the print command"
+  'dired-do-print
+  (lookup-key dired-mode-map (kbd "P")))
+
+;; `Z' and `c' are the compression commands and `y' the `file(1)' one
+;; (`dired.el:2456', `:2457', `:2527'), bound as symbols like the other
+;; dired-aux commands; `w' is dired.el's own command, bound as the
+;; procedure the way this file binds its own commands.
+(test-equal "Z, c and y are the compression and file-type commands"
+  (list 'dired-do-compress 'dired-do-compress-to 'dired-show-file-type)
+  (list (lookup-key dired-mode-map (kbd "Z"))
+        (lookup-key dired-mode-map (kbd "c"))
+        (lookup-key dired-mode-map (kbd "y"))))
+
+(test-assert "w is bound to dired-copy-filename-as-kill"
+  (eq? (lookup-key dired-mode-map (kbd "w")) dired-copy-filename-as-kill))
+
+(test-equal "the Operate menu's Delete submenu holds the two commands ported"
+  '(("Delete Flagged Files" . dired-do-flagged-delete)
+    ("Delete Marked (Not Flagged) Files" . dired-do-delete))
+  (with-current-buffer (listing)
+    (let ((delete #f))
+      (map-keymap (lambda (key value)
+                    (when (and (pair? value) (eq? (car value) 'menu-item)
+                               (string=? (cadr value) "Delete"))
+                      (set! delete (caddr value))))
+                  (bar-menu "Operate"))
+      (and (keymapp delete) (menu-entries delete)))))
+
+(test-equal "a bar item resolves through the buffer's keymap, as a click looks it up"
+  'dired-mark
+  (lookup-key dired-mode-map (vector 'menu-bar 'mark 'Mark)))
+
+(test-equal "and so does a nested one"
+  'dired-do-flagged-delete
+  (lookup-key dired-mode-map
+              (vector 'menu-bar 'operate 'Delete
+                      (string->symbol "Delete Flagged Files"))))
+
+(test-equal "the Mark item's command is runnable and marks the line"
+  (list (expand-file-name "a.txt" root))
+  (with-current-buffer (listing)
+    (goto-file-line "a.txt")
+    ;; The command the menu item names, run through the interactive
+    ;; machinery the command loop uses for it.
+    (call-interactively 'dired-mark)
+    (dired-get-marked-files)))
+
+;; ------------------------------------------------------------------
+;; the mark commands that came with the menus (2026-11-30)
+;;
+;; Every expectation below is what `emacs -Q --batch' answers for the
+;; same fixture and the same calls - measured with
+;; `/tmp/diredcheck.el' and `/tmp/diredcheck2.el' before this group was
+;; written. The mark is read from the first column of the line the name
+;; is on, which is what `dired-marker-char' writes.
+
+(define char-root "/tmp/schemacs-dired-char-tests")
+
+(define (char-fixture!)
+  (for-each (lambda (name)
+              (guard (e (#t #f)) (delete-file (string-append char-root name))))
+            (list "/a.txt" "/b.txt" "/run" "/link" "/#auto#" "/a.txt~"
+                  "/x.log"))
+  (guard (e (#t #f)) (delete-file (string-append char-root "/sub/c.txt")))
+  (guard (e (#t #f)) (rmdir (string-append char-root "/sub")))
+  (guard (e (#t #f)) (rmdir char-root))
+  (guard (e (#t #f)) (mkdir char-root))
+  (guard (e (#t #f)) (mkdir (string-append char-root "/sub")))
+  (for-each (lambda (name)
+              (call-with-output-file (string-append char-root name)
+                (lambda (p) (display "x" p))))
+            (list "/a.txt" "/b.txt" "/sub/c.txt" "/#auto#" "/a.txt~"
+                  "/x.log"))
+  (call-with-output-file (string-append char-root "/run")
+    (lambda (p) (display "x" p)))
+  (chmod (string-append char-root "/run") #o755)
+  (symlink "a.txt" (string-append char-root "/link")))
+
+(define (char-listing)
+  (for-each %kill-buffer (dired-buffers-for-dir char-root))
+  (let ((b (dired-noselect (string-append char-root "/"))))
+    (set-buffer b)
+    (goto-char (point-min))
+    b))
+
+(define (mark-char name)
+  ;; The mark character on NAME's line, or #f.
+  (goto-char (point-min))
+  (let loop ()
+    (cond ((eobp) #f)
+          ((equal? (dired-get-filename 'no-dir #t) name)
+           (beginning-of-line)
+           (char-after))
+          (else (forward-line 1) (loop)))))
+
+(test-equal "dired-mark-files-regexp marks the matching names only"
+  (list #\* #\space)
+  (begin
+    (char-fixture!)
+    (with-current-buffer (char-listing)
+      (dired-mark-files-regexp "b\\.txt")
+      (list (mark-char "b.txt") (mark-char "a.txt")))))
+
+(test-equal "dired-toggle-marks inverts the unmarked files and leaves flags"
+  (list #\* #\space #\*)
+  (begin
+    (char-fixture!)
+    (with-current-buffer (char-listing)
+      (dired-mark-files-regexp "b\\.txt")
+      (dired-toggle-marks)
+      (list (mark-char "a.txt") (mark-char "b.txt") (mark-char "sub")))))
+
+(test-equal "dired-mark-executables / -directories / -symlinks"
+  (list #\* #\* #\* #\space)
+  (begin
+    (char-fixture!)
+    (with-current-buffer (char-listing)
+      (dired-mark-executables #f)
+      (let ((run (mark-char "run")))
+        (dired-unmark-all-marks)
+        (dired-mark-directories #f)
+        (let ((sub (mark-char "sub")))
+          (dired-unmark-all-marks)
+          (dired-mark-symlinks #f)
+          (let ((link (mark-char "link"))
+                (plain (mark-char "a.txt")))
+            (list run sub link plain)))))))
+
+(test-equal "the flag-by-name commands flag the three name classes"
+  (list #\D #\D #\D)
+  (begin
+    (char-fixture!)
+    (with-current-buffer (char-listing)
+      (dired-flag-auto-save-files #f)
+      (let ((auto (mark-char "#auto#")))
+        (dired-unmark-all-marks)
+        (dired-flag-backup-files #f)
+        (let ((backup (mark-char "a.txt~")))
+          (dired-unmark-all-marks)
+          (dired-flag-garbage-files)
+          (list auto backup (mark-char "x.log")))))))
+
+(test-equal "dired-change-marks turns one mark character into another"
+  (list #\X #\space)
+  (begin
+    (char-fixture!)
+    (with-current-buffer (char-listing)
+      (dired-mark-files-regexp "a\\.txt")
+      (dired-change-marks #\* #\X)
+      (list (mark-char "a.txt") (mark-char "b.txt")))))
+
+(test-equal "dired-unmark-all-marks clears every mark"
+  (list #\space #\space #\space)
+  (begin
+    (char-fixture!)
+    (with-current-buffer (char-listing)
+      (dired-mark-files-regexp "a\\.txt")
+      (dired-mark-directories #f)
+      (dired-unmark-all-marks)
+      (list (mark-char "a.txt") (mark-char "b.txt") (mark-char "sub")))))
+
+(test-equal "dired-next-marked-file walks the marked lines, then says so"
+  (list "a.txt" "b.txt" "No next marked file")
+  (begin
+    (char-fixture!)
+    (with-current-buffer (char-listing)
+      ;; anchored: `a\\.txt' alone also matches `a.txt~' (measured on
+      ;; Emacs, and the reason the flag fixture has that name)
+      (dired-mark-files-regexp "a\\.txt\\'")
+      (dired-mark-files-regexp "b\\.txt\\'")
+      (goto-char (point-min))
+      (dired-next-marked-file 1)
+      (let ((first (dired-get-filename 'no-dir #t)))
+        (dired-next-marked-file 1)
+        (let ((second (dired-get-filename 'no-dir #t)))
+          (list first second
+                (guard (e (#t (error-message-string e)))
+                  (dired-next-marked-file 1))))))))
+
+(test-equal "dired-number-of-marked-files reports the count"
+  #t
+  (begin
+    (char-fixture!)
+    (with-current-buffer (char-listing)
+      (dired-mark-files-regexp "a\\.txt\\'")
+      (dired-mark-files-regexp "b\\.txt\\'")
+      (dired-number-of-marked-files)
+      (let ((msg (frame-message (*current-frame*))))
+        (and (string? msg) (string-contains msg "2 marked files") #t)))))
+
+(test-equal "dired-do-delete removes the marked file from disk and listing"
+  (list #f #f)
+  (begin
+    (char-fixture!)
+    (with-current-buffer (char-listing)
+      (dired-mark-files-regexp "x\\.log")
+      (parameterize ((*dired-no-confirm* #t)
+                     (*dired-deletion-confirmer* (lambda (prompt) #t)))
+        (dired-do-delete #f))
+      (list (file-exists-p (string-append char-root "/x.log"))
+            (mark-char "x.log")))))
+
+(test-equal "dired-hide-details-mode manages the invisibility spec and property"
+  (list #t #t (cons 'dired-hide-details-detail #t) #f)
+  (begin
+    (char-fixture!)
+    (with-current-buffer (char-listing)
+      (dired-hide-details-mode 1)
+      (let* ((on (dired-hide-details-mode-variable))
+             (spec (buffer-local-value (current-buffer)
+                                       'buffer-invisibility-spec #t))
+             (has-detail (and (pair? (memq 'dired-hide-details-detail spec))
+                              (cons 'dired-hide-details-detail #t))))
+        (goto-file-line "a.txt")
+        (let ((props (get-text-property (+ 1 (line-beginning-position))
+                                        'invisible)))
+          (dired-hide-details-mode -1)
+          (let ((spec2 (buffer-local-value (current-buffer)
+                                           'buffer-invisibility-spec #t)))
+            (list on
+                  (if (eq? props 'dired-hide-details-detail) #t #f)
+                  has-detail
+                  (if (memq 'dired-hide-details-detail spec2) #t #f))))))))
+
+(test-equal "dired-view-file examines the file in View mode, read-only"
+  (list #t #t)
+  (with-current-buffer (listing)
+    (goto-file-line "a.txt")
+    (dired-view-file)
+    (let ((answer (list (view-mode-variable)
+                        (buffer-read-only? (current-buffer)))))
+      (View-exit)
+      answer)))
+
+;; ------------------------------------------------------------------
+;; the subdirectory machinery (dired-aux.el:3347-3806, dired.el's half)
+
+(define (sub-dir) (string-append root "/sub/"))
+
+(define (insert-sub!)
+  ;; Insert the fixture's `sub' subdirectory into the current listing.
+  (goto-file-line "sub")
+  (dired-maybe-insert-subdir (sub-dir)))
+
+(test-assert "inserting a subdirectory lists it and records it in the alist"
+  (with-current-buffer (listing)
+    (insert-sub!)
+    (and (assoc (sub-dir) (dired-subdir-alist))
+         (save-excursion
+           (goto-char (point-min))
+           (re-search-forward (string-append "  " root "/sub:") #f #t))
+         ;; `dired-goto-subdir' answers end of header line
+         (= (dired-goto-subdir (sub-dir)) (line-end-position))
+         ;; and `dired-prev-subdir' 0 answers the header's start
+         (= (dired-prev-subdir 0 #t #t) (line-beginning-position)))))
+
+(test-assert "dired-maybe-insert-subdir pushes the mark where point was"
+  (with-current-buffer (listing)
+    (let ((before (goto-file-line "sub")))
+      (dired-maybe-insert-subdir (sub-dir))
+      (= (mark #t) before))))
+
+(test-equal "hiding a subdirectory, reading a name in it, unhiding"
+  (list #t #t #f)
+  (with-current-buffer (listing)
+    (insert-sub!)
+    (dired-goto-subdir (sub-dir))
+    (dired-hide-subdir 1)
+    (let* ((hidden (dired-subdir-hidden-p (sub-dir)))
+           (name (save-excursion
+                   (goto-file-line "c.txt")
+                   (dired-get-filename))))
+      (dired-goto-subdir (sub-dir))
+      (dired-hide-subdir 1)              ; unhide again
+      (list hidden
+            (equal? name (string-append (sub-dir) "c.txt"))
+            (dired-subdir-hidden-p (sub-dir))))))
+
+(test-assert "dired-tree-down and dired-tree-up move between the headers"
+  (with-current-buffer (listing)
+    (insert-sub!)
+    (goto-char (point-min))
+    (dired-tree-down)
+    (let ((at-sub (equal? (dired-current-directory) (sub-dir))))
+      (dired-tree-up 1)
+      (list at-sub (equal? (dired-current-directory)
+                           (file-name-as-directory root))))))
+
+(test-assert "dired-hide-all hides every body and unhides them"
+  (with-current-buffer (listing)
+    (insert-sub!)
+    (dired-hide-all #f)
+    (let ((hidden (dired--find-hidden-pos (point-min) (point-max))))
+      (dired-hide-all #f)
+      (list (if hidden #t #f)
+            (dired--find-hidden-pos (point-min) (point-max))))))
+
+(test-assert "dired-kill-subdir removes the listing and the alist entry"
+  (with-current-buffer (listing)
+    (insert-sub!)
+    (dired-goto-subdir (sub-dir))
+    (dired-kill-subdir)
+    (list (assoc (sub-dir) (dired-subdir-alist))
+          (save-excursion
+            (goto-char (point-min))
+            (re-search-forward (string-append "  " root "/sub:") #f #t)))))
+
+(test-assert "killing the top level directory is refused"
+  (with-current-buffer (listing)
+    (goto-char (point-min))
+    (guard (e (#t #t))
+      (dired-kill-subdir)
+      #f)))
+
+(test-assert "a revert keeps an inserted subdirectory"
+  (with-current-buffer (listing)
+    (insert-sub!)
+    (revert-buffer)
+    (if (assoc (sub-dir) (dired-subdir-alist)) #t #f)))
+
+(test-assert "dired-mark-subdir-files marks only the subdirectory's files"
+  (with-current-buffer (listing)
+    (insert-sub!)
+    (dired-goto-subdir (sub-dir))
+    (dired-mark-subdir-files)
+    (let ((sub-mark (save-excursion
+                      (goto-file-line "c.txt")
+                      (char-after (line-beginning-position))))
+          (top-mark (save-excursion
+                      (goto-file-line "a.txt")
+                      (char-after (line-beginning-position)))))
+      (list (char=? sub-mark #\*) (char=? top-mark #\space)))))
+
+(test-equal "the subdirectory keys are bound to Emacs's commands"
+  (list 'dired-maybe-insert-subdir 'dired-hide-subdir 'dired-hide-all
+        'dired-tree-up 'dired-tree-down 'dired-prev-subdir
+        'dired-mark-subdir-files 'dired-goto-subdir)
+  (map (lambda (key) (lookup-key dired-mode-map (kbd key)))
+       '("i" "$" "M-$" "C-M-u" "C-M-d" "C-M-p" "* s" "M-G")))
+
+(test-assert "C-M-n is the library's own dired-next-subdir"
+  (eq? (lookup-key dired-mode-map (kbd "C-M-n")) dired-next-subdir))
+
+;; The switches helpers the newline machinery reads, against the answers
+;; `emacs -Q --batch' gives for the same strings.
+(test-equal "dired-switches-recursive-p and -escape-p"
+  '(#t #f #t #f #t #f)
+  (map (lambda (x) (if x #t #f))
+       (list (dired-switches-recursive-p "-alR")
+             (dired-switches-recursive-p "-al")
+             (dired-switches-escape-p "-alb")
+             (dired-switches-escape-p "-al")
+             (dired-switches-escape-p "--escape")
+             (dired-switches-escape-p "--block-size=1k"))))
+
+(test-equal "dired-tree-lessp is ls -lR order"
+  '(#t #t #f #f #f)
+  (map (lambda (x) (if x #t #f))
+       (list (dired-tree-lessp "/usr/" "/usr/bin")
+             (dired-tree-lessp "/usr/a/" "/usr/b/")
+             (dired-tree-lessp "/usr/bin" "/usr/")
+             (dired-tree-lessp "/a/b/" "/a/b/")
+             (dired-tree-lessp "/z/" "/a/"))))
+
+(test-assert "dired--remove-b-switch drops -b and --escape"
+  (with-current-buffer (listing "-al -b --escape")
+    (equal? (dired--remove-b-switch) "-al")))
+
+(test-assert "dired--check-use-ls-dired asks ls itself"
+  (if (dired--check-use-ls-dired) #t #f))
+
+;; ------------------------------------------------------------------
+;; `dired-copy-filename-as-kill' (`dired.el:3604')
+;;
+;; Emacs 31.1 with `ls-lisp' forced (this tree's listing) answers the
+;; same calls on the same fixture. The two names with a quote and a
+;; space exist only for this group and are removed again below; no test
+;; after this one reads the listing.
+
+(for-each (lambda (pair)
+            (call-with-output-file (string-append root "/" (car pair))
+              (lambda (p) (display (cdr pair) p))))
+          '(("quo'te.txt" . "q") ("with space.txt" . "w")))
+
+(define (kill-copy thunk)
+  (parameterize ((*kill-ring* '()) (*last-command* #f))
+    (thunk)
+    (car (*kill-ring*))))
+
+(test-equal "w copies the name without its directory"
+  "a.txt"
+  (kill-copy (lambda ()
+               (listing)
+               (goto-file-line "a.txt")
+               (dired-copy-filename-as-kill))))
+
+(test-equal "a zero prefix takes the absolute name"
+  (string-append root "/a.txt")
+  (kill-copy (lambda ()
+               (listing)
+               (goto-file-line "a.txt")
+               (dired-copy-filename-as-kill 0))))
+
+(test-equal "a numeric prefix takes that many names"
+  "a.txt b.txt"
+  (kill-copy (lambda ()
+               (listing)
+               (goto-file-line "a.txt")
+               (dired-copy-filename-as-kill 2))))
+
+(test-equal "C-u takes the names relative to `default-directory'"
+  "a.txt"
+  (kill-copy (lambda ()
+               (listing)
+               (goto-file-line "a.txt")
+               (dired-copy-filename-as-kill (list 4)))))
+
+(test-equal "several marked names are joined by a space"
+  "a.txt b.txt"
+  (kill-copy (lambda ()
+               (listing)
+               (goto-file-line "a.txt") (call-interactively 'dired-mark)
+               (goto-file-line "b.txt") (call-interactively 'dired-mark)
+               (dired-copy-filename-as-kill))))
+
+(test-equal "names with spaces or quotes are quoted, the others not"
+  "\"quo'te.txt\" \"with space.txt\""
+  (kill-copy (lambda ()
+               (listing)
+               (goto-file-line "quo'te.txt") (call-interactively 'dired-mark)
+               (goto-file-line "with space.txt") (call-interactively 'dired-mark)
+               (dired-copy-filename-as-kill))))
+
+(test-equal "a single name is never quoted"
+  "with space.txt"
+  (kill-copy (lambda ()
+               (listing)
+               (goto-file-line "with space.txt")
+               (dired-copy-filename-as-kill))))
+
+(for-each (lambda (name)
+            (guard (e (#t #f)) (delete-file (string-append root "/" name))))
+          '("quo'te.txt" "with space.txt"))
 
 (test-end "schemacs_editor_dired_mode")

@@ -14,6 +14,8 @@
  (only (schemacs theme) custom-theme-recalc-variable)
  (only (schemacs custom)
        define-custom custom-declare-variable custom-initialize-set
+       custom-initialize-delay custom-reevaluate-setting
+       *custom-delayed-init-variables* custom-set-minor-mode
        custom-add-option custom-add-dependencies custom-handle-keyword
        custom-variable-p custom--standard-value defgroup
        custom-declare-group custom-group-of-mode
@@ -380,3 +382,68 @@
             (custom-group-of-mode 'sx-group-mode))
 
 (test-end "schemacs_editor_custom")
+
+;;-------------------------------------------------------------
+;; Delayed initialization - `custom.el:123-145`, `:851`
+;;-------------------------------------------------------------
+;;
+;; `cus-start.el` declares `transient-mark-mode` with
+;; `:initialize custom-initialize-delay` and `:set custom-set-minor-mode`:
+;; the mode's command is `simple.el`'s, defined long after the library
+;; that declares the variable, so the declaration only queues the symbol
+;; and `command-line` runs the `:set` once every library is loaded. This
+;; tree has the same ordering problem without a dump, which is why the
+;; delayed half is carried at all (see `custom.scm`).
+;;
+;; The throwaway option below pins the machinery; the two real-variable
+;; assertions pin the `cus-start.el` declaration itself.
+
+(test-begin "schemacs_editor_custom_delayed_init")
+
+(define sx-delayed-set-calls '())
+(define-custom *sx-delayed* 5
+  "A test option for the delayed initializer."
+  :type 'integer
+  :group 'editing
+  :initialize custom-initialize-delay
+  :set (lambda (symbol value)
+         (set! sx-delayed-set-calls (cons value sx-delayed-set-calls))))
+
+(test-assert "a delayed declaration queues its variable"
+  (pair? (memq '*sx-delayed* (*custom-delayed-init-variables*))))
+(test-equal "and does not run its :set at declaration"
+  '()
+  sx-delayed-set-calls)
+
+(custom-reevaluate-setting '*sx-delayed*)
+(test-equal "custom-reevaluate-setting runs the :set with the standard value"
+  '(5)
+  sx-delayed-set-calls)
+
+(test-assert "after startup a later delay initializes immediately"
+  (parameterize ((*custom-delayed-init-variables* #t))
+    (set! sx-delayed-set-calls '())
+    (custom-initialize-delay '*sx-delayed* (lambda () 5))
+    (pair? sx-delayed-set-calls)))
+
+(test-assert "transient-mark-mode is a user option, as cus-start.el says"
+  (custom-variable-p '*transient-mark-mode*))
+(test-assert "and its :set is custom-set-minor-mode"
+  (eq? (get '*transient-mark-mode* 'custom-set) custom-set-minor-mode))
+
+;; `define-minor-mode` files the command under the *bare* mode name, and
+;; a `define-custom` variable carries the tree's stars - so the setter
+;; strips them. (Any real global minor mode would do; this one is a
+;; registration on a symbol no mode claims, so nothing else is involved.)
+(define sx-minor-log #f)
+(put 'sx-minor-mode 'custom-set-minor-mode-command
+     (lambda (n) (set! sx-minor-log n)))
+
+(test-equal "custom-set-minor-mode finds a mode's command under the bare name"
+  1
+  (begin (custom-set-minor-mode '*sx-minor-mode* #t) sx-minor-log))
+(test-equal "and turns it off with 0"
+  0
+  (begin (custom-set-minor-mode '*sx-minor-mode* #f) sx-minor-log))
+
+(test-end "schemacs_editor_custom_delayed_init")

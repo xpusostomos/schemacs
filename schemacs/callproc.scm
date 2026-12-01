@@ -42,6 +42,7 @@
           (only (schemacs fns) identity mapconcat))
 
   (export call-process call-process-region call-process-shell-command
+          call-shell-region
           shell-file-name shell-command-switch)
 
   (begin
@@ -155,6 +156,24 @@
                       infile buffer display
                       shell-command-switch
                       (mapconcat identity (cons command more) " "))))
+
+    (define (call-shell-region start end command . rest)
+      ;; GNU Emacs's `call-shell-region' (`subr.el:5116'): "Send text
+      ;; from START to END as input to an inferior shell running
+      ;; COMMAND.  Delete the text if fourth arg DELETE is non-nil. ...
+      ;; Otherwise it waits for COMMAND to terminate and returns a
+      ;; numeric exit status or a signal description string."
+      ;;
+      ;; Emacs's home for it is `subr.el', which is *below* this library
+      ;; and cannot call `call-process-region' - the same placement
+      ;; departure `call-process-shell-command' above carries. It is the
+      ;; C's one call: `call_process_region' with the shell's program and
+      ;; switch.
+      ;;--------------------------------------------------------------
+      (let ((delete (and (pair? rest) (car rest)))
+            (buffer (and (pair? rest) (pair? (cdr rest)) (cadr rest))))
+        (call-process-region start end shell-file-name delete buffer #f
+                             shell-command-switch command)))
 
     (define shell-file-name
       ;; GNU Emacs's `shell-file-name' (`callproc.c`'s DEFVAR_LISP):

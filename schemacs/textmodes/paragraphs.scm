@@ -65,11 +65,11 @@
           kill-region mark set-mark push-mark
           *page-delimiter* page-delimiter set!page-delimiter
           *use-hard-newlines*)
-    ;; the mark-active and transient-mark-mode of the extend branch are
+    ;; the mark-active and transient-mark-mode-value of the extend branch are
     ;; `buffer.c''s variables, beside `*last-command*' which is
     ;; simple.sld's (the command loop binds it there)
     (only (schemacs buffer)
-          current-buffer mark-active transient-mark-mode
+          current-buffer mark-active transient-mark-mode-value
           buffer-beg buffer-z buffer-pt
           buffer-local-value set-buffer-local-value!)
     (only (schemacs simple) *last-command*)
@@ -550,7 +550,7 @@ it marks the next ARG paragraphs after the ones already marked."
       ;; integer".
       (if (and allow-extend
                (or (and (eq? (*last-command*) mark-paragraph) (mark #t))
-                   (and (transient-mark-mode) (mark-active))))
+                   (and (transient-mark-mode-value) (mark-active))))
           ;; extend: the mark is where the last one ended.
           (set-mark
            (save-excursion

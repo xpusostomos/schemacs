@@ -163,8 +163,9 @@
    display-graphic-p display-popup-menus-p *tty-menu-open-use-tmm*
    frame-name
    ;; frame.c's pixel geometry, which `text-scale-min-amount' and
-   ;; `text-scale-max-amount' (`face-remap.el') are bounded by.
-   frame-char-height frame-char-width
+   ;; `text-scale-max-amount' (`face-remap.el') are bounded by, and which
+   ;; `window-text-pixel-size`'s Y/X limits read.
+   frame-char-height frame-char-width frame-pixel-height frame-pixel-width
    frame-set-background-mode
    face-set-after-frame-default
    display-pixel-width display-pixel-height
@@ -423,6 +424,7 @@
    window-height
    window-left
    window-list
+   window-list-1 next-window window-use-time
    window-point
    window-right-border? window-pixel-edges
    window-top
@@ -908,6 +910,171 @@
                             (frame-minibuffer-window (*current-frame*))))
            (let ((b (window-buffer window)))
              (and b (eq? b (*echo-area-buffer*))))))
+
+    ;;----------------------------------------------------------------
+    ;; The cyclic ordering of windows - `next-window`, `window-list-1`
+    ;; and the use times behind `dired-dwim-target-recent'
+    ;; (`window.c:2941'-`:3112', `:767')
+    ;;------------------------------------------------------------------
+    ;;
+    ;; `window-list` above gives one frame's windows in canonical order
+    ;; (the body's leaves depth-first, then the minibuffer window, which
+    ;; is the root's `next' sibling in Emacs). These walk *all* frames'
+    ;; windows, as `window_list ()` does, and filter them the way
+    ;; `candidate_window_p` does.
+
+    (define window-use-time-table (make-weak-key-hash-table))
+    ;; ^ Each window's `w->use_time', beside the window rather than in
+    ;; the record for the reason `window-cursor-table` gives: adding a
+    ;; field would change a record every library makes windows with.
+
+    (define window-select-counter 0)
+    ;; ^ Emacs's `window_select_count` (`window.c:506'): the counter
+    ;; `Fselect_window` bumps when the selection is recorded.
+
+    (define (window-use-time . args)
+      ;; GNU Emacs's `window-use-time` (`window.c:767'): "Return the use
+      ;; time of window WINDOW." WINDOW must specify a live window and
+      ;; defaults to the selected one.
+      ;;--------------------------------------------------------------
+      (let ((window (if (pair? args) (car args) (selected-window))))
+        (hashq-ref window-use-time-table window 0)))
+
+    (define (%window-note-used! window)
+      ;; `Fselect_window`'s `w->use_time = ++window_select_count`
+      ;; (`window.c:581'), run where NORECORD is nil.
+      ;;--------------------------------------------------------------
+      (set! window-select-counter (+ window-select-counter 1))
+      (hashq-set! window-use-time-table window window-select-counter))
+
+    (define (%window-list-all)
+      ;; Emacs's `window_list ()`: every live window on every frame, in
+      ;; `Vframe_list` order. `(window-list frame #t)` is the per-frame
+      ;; piece, and this tree never iconifies a frame, so every live
+      ;; frame is a candidate for the ALL-FRAMES `visible`/0 cases.
+      ;;--------------------------------------------------------------
+      (apply append (map (lambda (frame) (window-list frame #t)) (*frame-list*))))
+
+    (define (%candidate-window-p window owindow minibuf all-frames)
+      ;; GNU Emacs's `candidate_window_p` (`window.c:2743'): "Value is
+      ;; true if WINDOW satisfies the constraints given by OWINDOW,
+      ;; MINIBUF and ALL-FRAMES."
+      ;;
+      ;; **Departures, each for a thing this tree does not model**: the
+      ;; `FRAME_TERMINAL` comparison is always true (one terminal), and
+      ;; the minibuffer-buffer test of the ALL-FRAMES-is-a-window arm is
+      ;; not carried - `minibufferp` is above this library and this arm
+      ;; is only reached with the frame's own minibuffer window.
+      ;;--------------------------------------------------------------
+      (let ((frame (window-frame window)))
+        (cond
+         ((not (window-buffer window)) #f)
+         ((and (window-minibuffer-p window)
+               (or (eq? minibuf 'lambda)
+                   (and (window-type? minibuf) (not (eq? minibuf window)))))
+          #f)
+         ((eq? all-frames #t) #t)
+         ((not all-frames)
+          (eq? frame (window-frame owindow)))
+         ((eq? all-frames 'visible) #t)
+         ((and (integer? all-frames) (= all-frames 0)) #t)
+         ((window-type? all-frames) (eq? frame (window-frame all-frames)))
+         ((frame? all-frames) (eq? all-frames frame))
+         (else #t))))
+
+    (define (%decode-next-window-args window minibuf all-frames)
+      ;; GNU Emacs's `decode_next_window_args` (`window.c:2857'): settle
+      ;; WINDOW, then turn MINIBUF into `t', the minibuffer window, or
+      ;; `lambda' (none), and ALL-FRAMES into `t', `visible', 0, a frame,
+      ;; or nil (WINDOW's frame, plus the shared minibuffer window when
+      ;; MINIBUF counts).
+      ;;--------------------------------------------------------------
+      (let* ((window (or window (selected-window)))
+             (frame (window-frame window))
+             (miniwin (let ((w (and frame (frame-minibuffer-window frame))))
+                        (and w (window-live-p w) w))))
+        (let ((minibuf
+               (cond
+                ((and miniwin (not minibuf))
+                 (if (minibuffer-window-active-p miniwin) miniwin 'lambda))
+                ((eq? minibuf #t) #t)
+                (else 'lambda))))
+          (let ((all-frames
+                 (cond ((not all-frames)
+                        (if (and miniwin (not (eq? minibuf 'lambda)))
+                            miniwin
+                            #f))
+                       ((eq? all-frames 'visible) 'visible)
+                       ((and (integer? all-frames) (= all-frames 0)) 0)
+                       ((frame? all-frames) all-frames)
+                       ((eq? all-frames #t) #t)
+                       ;; "Anything else means consider all windows on
+                       ;; WINDOW's frame and no others."
+                       (else #f))))
+            (list window minibuf all-frames)))))
+
+    (define (next-window . args)
+      ;; GNU Emacs's `next-window` (`window.c:2941'): "Return live window
+      ;; after WINDOW in the cyclic ordering of windows."
+      ;;
+      ;; The C finds WINDOW in `window_list ()`, scans forward for a
+      ;; candidate, and failing that scans from the start up to WINDOW -
+      ;; the cycle. If no window is a candidate it answers WINDOW.
+      ;;--------------------------------------------------------------
+      (let* ((decoded (%decode-next-window-args
+                       (%opt args 0) (%opt args 1) (%opt args 2)))
+             (window (car decoded))
+             (minibuf (cadr decoded))
+             (all-frames (caddr decoded)))
+        (if (and (frame? all-frames)
+                 (not (eq? all-frames (window-frame window))))
+            ;; "If ALL_FRAMES is a frame, and WINDOW isn't on that frame,
+            ;; just return the first window on the frame."
+            (car (window-list all-frames #f))
+            (let* ((all (%window-list-all))
+                   (after (let ((tail (memq window all)))
+                            (and tail (cdr tail))))
+                   (found
+                    (let loop ((rest after))
+                      (cond ((null? rest) #f)
+                            ((%candidate-window-p (car rest) window
+                                                  minibuf all-frames)
+                             (car rest))
+                            (else (loop (cdr rest)))))))
+              (or found
+                  (let loop ((rest all))
+                    (cond ((null? rest) #f)
+                          ((eq? (car rest) window) #f)
+                          ((%candidate-window-p (car rest) window
+                                                minibuf all-frames)
+                           (car rest))
+                          (else (loop (cdr rest)))))
+                  window)))))
+
+    (define (window-list-1 . args)
+      ;; GNU Emacs's `window-list-1` (`window.c:3079'): "Return a list of
+      ;; all live windows." WINDOW specifies the first window to list and
+      ;; defaults to the selected one; if it is not among the candidates
+      ;; the list begins with whichever window comes first.
+      ;;--------------------------------------------------------------
+      (let* ((decoded (%decode-next-window-args
+                       (%opt args 0) (%opt args 1) (%opt args 2)))
+             (window (car decoded))
+             (minibuf (cadr decoded))
+             (all-frames (caddr decoded))
+             (candidates
+              (let loop ((rest (%window-list-all)) (acc '()))
+                (cond ((null? rest) (reverse acc))
+                      ((%candidate-window-p (car rest) window minibuf all-frames)
+                       (loop (cdr rest) (cons (car rest) acc)))
+                      (else (loop (cdr rest) acc))))))
+        ;; "Rotate the list to start with WINDOW."
+        (let loop ((rest candidates) (before '()))
+          (cond ((null? rest) candidates)
+                ((eq? (car rest) window)
+                 (append rest (reverse before)))
+                (else (loop (cdr rest) (cons (car rest) before)))))))
+
 
     (define (window-point window)
       ;; The character index point is at in WINDOW: GNU Emacs's
@@ -2442,7 +2609,13 @@ process:
               (set! alist (store-in-alist alist 'buried-buffer-list '()))
               (set! alist (store-in-alist alist 'menu-bar-lines
                                           (%frame-menu-bar-lines frame)))
-              (set! alist (store-in-alist alist 'tab-bar-lines 0))
+              ;; The frame's *field*, as `frame_get_param_value` answers
+              ;; `TAB_BAR_LINES` (`frame.c:4443`). It was the constant 0,
+              ;; which made `(frame-parameter f 'tab-bar-lines)` say "no
+              ;; tab bar" whatever the mode and frame said - and the
+              ;; Show/Hide menu's Tab Bar item reads it for its tick.
+              (set! alist (store-in-alist alist 'tab-bar-lines
+                                          (%frame-tab-bar-lines frame)))
               (set! alist (store-in-alist alist 'tool-bar-lines
                                           (%frame-tool-bar-lines frame)))
               ;; `FRAME_LEFT_FRINGE_WIDTH`/`FRAME_RIGHT_FRINGE_WIDTH`
@@ -3435,6 +3608,31 @@ This is currently supported only on xterm."
         (if display
             (car (screen-size display))
             1)))
+
+    (define (frame-pixel-height . args)
+      ;; GNU Emacs's `frame-pixel-height` (`frame.c:4327`): "Return
+      ;; height of FRAME in pixels." It is `FRAME_PIXEL_HEIGHT`, the
+      ;; frame's *outer* size - menu bar, tool bar and echo area
+      ;; included - which `window-text-pixel-size`'s Y-LIMIT reads
+      ;; (`window.el:10396`). A display's allocation is that size; a
+      ;; frame with no display object is its row count, each row a
+      ;; pixel, as `frame-char-height` documents for a terminal.
+      ;;--------------------------------------------------------------
+      (let* ((frame (or (and (pair? args) (car args)) (*current-frame*)))
+             (display (frame-output frame)))
+        (if display
+            (cdr (screen-size display))
+            (frame-height frame))))
+
+    (define (frame-pixel-width . args)
+      ;; GNU Emacs's `frame-pixel-width` (`frame.c:4314`), the same
+      ;; question across the frame.
+      ;;--------------------------------------------------------------
+      (let* ((frame (or (and (pair? args) (car args)) (*current-frame*)))
+             (display (frame-output frame)))
+        (if display
+            (car (screen-size display))
+            (frame-width frame))))
 
     (define (display-rows-cols display)
       ;; The display's size in character units, as `(ROWS . COLUMNS)': its
@@ -4743,7 +4941,11 @@ first (leftmost) menu-bar item; you can select other items by typing
         ;; window's own, not the echo-area stand-in above.
         (unless norecord
           (let ((buffer (window-buffer window)))
-            (when buffer (record-buffer! buffer))))
+            (when buffer (record-buffer! buffer)))
+          ;; ... and that this window is the most recently used, which is
+          ;; the C's `w->use_time = ++window_select_count`
+          ;; (`window.c:581'), inside the same NORECORD test.
+          (%window-note-used! window))
         ;; **The menu bar is the current buffer's, so selecting a window
         ;; has to say so.** The C's `select_window` reaches the same place
         ;; by a stronger route - `redisplay_other_windows ()` (`window.c`)

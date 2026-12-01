@@ -27,7 +27,7 @@
     ;; `caddr' is `(scheme cxr)'s. The mode line's evaluator uses both, and
     ;; neither is missed until a mode line is drawn.
     (only (scheme write) display)
-    (only (scheme cxr) caddr cadddr)
+    (only (scheme cxr) caddr cadddr cddddr)
     ;; `filter' and `sort' order the overlay strings at a position, as
     ;; `load_overlay_strings' does with qsort.
     ;; `inexact->exact' is `posn-at-x-y''s: a mouse event's
@@ -111,6 +111,10 @@
          text-editor-cursor-column
          text-editor-get-end-of-line
          text-editor-get-start-of-line
+         ;; `window-text-pixel-size` asks whether a measured text ends its
+         ;; line (`char-after` at the cut) and reads the walk inside
+         ;; `save-excursion`.
+         char-after char-before save-excursion
          ;; `message_dolog` keeps the log buffer's point in a *marker*, so
          ;; that it follows the text it was on when the oldest lines are
          ;; trimmed off the front.
@@ -147,6 +151,14 @@
          ;; `string-pixel-width` measures in the frame's cells, and the
          ;; scroll bar's rectangle is in pixels of both axes
          frame-char-width frame-char-height
+         ;; `window-text-pixel-size` and `fit-window-to-buffer`: the
+         ;; frame's pixel extents for the limits, and the window boxes,
+         ;; scroll bar, divider and mode/tab line heights it adds up.
+         frame-pixel-height frame-pixel-width
+         window-box-width window-box-height window-right-fringe-width
+         window-scroll-bar-height window-bottom-divider-width
+         window-wants-tab-line window-wants-mode-line window-tab-line-height
+         window-combined-p window-size
          ;; `FRAME_MENU_BAR_LINES (f)` - whether this frame draws a bar -
          ;; and `f->menu_bar_vector`, where `display_menu_bar` records the
          ;; column it drew each item at.
@@ -285,6 +297,7 @@
           rows-above rows-row-of-column %row-of-position %row-beginning
           line-texts-offsets
           *line-measure-function* *line-unit-width-function*
+          *line-reserve-width* *line-unit-width*
           *line-reserve-width-function*
           %call-with-line-measure
           vertical-motion line-next-start window-start)
@@ -428,6 +441,14 @@
     ;; ("can this window's mode line be dragged?"), and `window.scm`
     ;; holds it for the same reason the mouse commands reach it there.
     (only (schemacs window) run-window-change-functions window-at-side-p
+          ;; `fit-window-to-buffer` sizes through the same resize engine
+          ;; the window tree uses: `window.el`'s functions live below
+          ;; this library and are imported here for it.
+          window-normalize-window window-size-fixed-p window-min-size
+          window-max-delta window-resize-no-error window-preserve-size
+          window-safe-min-pixel-height window-safe-min-pixel-width
+          window-safe-min-height window-safe-min-width
+          window-min-height window-min-width window-resize-pixelwise
           ;; every mode-line command acts on the window that was clicked:
           ;; `(with-selected-window (posn-window (event-start event)) ...)`
           with-selected-window
@@ -487,7 +508,7 @@
    ;; `menu_bar_items` as a seam (`keyboard.scm` installs it), the
    ;; recursion guard, and the terminal's bar: `update_menu_bar` builds
    ;; the items and `display_menu_bar` draws the row.
-   *menu-bar-items-function* *inhibit-menubar-update*
+   *menu-bar-items-function* *inhibit-menubar-update* *menu-updating-frame*
    *tab-bar-items-function* *tab-bar-keymap-function*
    ;; The tool bar's two seams and its item update (`update_tool_bar`).
    *tool-bar-items-function* *tool-bar-keymap-function* update-tool-bar
@@ -594,6 +615,14 @@
    posn-at-point event--posn-at-point
    window-line-rows
    window-line-slices
+   ;; `xdisp.c`'s `window-text-pixel-size` and `window.el`'s
+   ;; `fit-window-to-buffer` with the two font-height readers under it -
+   ;; placed here, not in `window.scm`, because they measure through the
+   ;; faces and `window.scm` is below this library (see the section at
+   ;; the end of the file).
+   window-text-pixel-size fit-window-to-buffer
+   window-default-font-height window-default-line-height
+   fit-window-to-buffer-horizontally
    posn-at-x-y buffer-posn-from-coords
    ;; the mouse face: `note_mouse_highlight`, `mouse-highlight`, and the
    ;; two the renderer's face walk splits on (`*drawing-window*` is the
@@ -8368,6 +8397,17 @@ buffer size, the line number and the column number."
     ;; happen when, for instance, an `activate-menubar-hook` causes a
     ;; redisplay."
 
+    (define *menu-updating-frame* (make-parameter #f))
+    ;; ^ GNU Emacs's `menu-updating-frame` (`xdisp.c:39131`, a
+    ;; `DEFVAR_LISP`): "The frame for which the menu bar is being
+    ;; computed." The C sets it before it calls `menu_bar_items` and
+    ;; leaves it (the toolkit's `set_frame_menubar` sets it again); here
+    ;; it is a parameter bound around that build, which is the same
+    ;; extent for every reader. `menu-bar-frame-for-menubar`
+    ;; (`menu-bar.el`) asks it first, so a frame whose bar is being built
+    ;; while it is not the selected one still answers its own
+    ;; `:visible`/`:button` questions.
+
     (define (update-menu-bar frame)
       ;; GNU Emacs's `update_menu_bar` (`xdisp.c:14422'): recompute the
       ;; frame's menu bar items before the frame is drawn.
@@ -8397,7 +8437,8 @@ buffer size, the line number and the column number."
                  (or (windows-or-buffers-changed?)
                      (update-mode-lines?)
                      (= 0 (frame-menu-bar-items-used frame))))
-        (parameterize ((*inhibit-menubar-update* #t))
+        (parameterize ((*inhibit-menubar-update* #t)
+                       (*menu-updating-frame* frame))
           (run-hooks (*activate-menubar-hook*))
           (run-hooks (*menu-bar-update-hook*))
           (let* ((items ((*menu-bar-items-function*)))
@@ -9037,5 +9078,420 @@ buffer size, the line number and the column number."
     ;; as `subr.el` does, and the window it needs is here. Installed at
     ;; load; a caller outside a running display keeps the old #f.
     (*event--posn-at-point-function* event--posn-at-point)
+
+    ;;----------------------------------------------------------------
+    ;; `window-text-pixel-size' (`xdisp.c:12081') and
+    ;; `fit-window-to-buffer' (`window.el:10330')
+    ;;----------------------------------------------------------------
+    ;;
+    ;; **Placement departure.** The DEFUN is `xdisp.c`'s and the Lisp
+    ;; function is `window.el`'s; both are here, because
+    ;; `fit-window-to-buffer` measures through the display's faces and
+    ;; `xdisp.scm` is the lowest library that has them - `window.scm` is
+    ;; below this one and a library cannot call upward (the rule
+    ;; AGENTS.md states for state in the wrong library). Emacs's
+    ;; `window.el` can call the C function because every Lisp file lives
+    ;; in one obarray.
+    ;;
+    ;; **The measure is this renderer's layout walk, not the C's display
+    ;; iterator.** `window_text_pixel_size` moves a `struct it` over the
+    ;; text and reads its ascent and descent; this walks the same lines
+    ;; through `line-texts-rows` and `row-metrics` - the walk the
+    ;; redisplay draws from - so the answer is what a redisplay of the
+    ;; window would produce. The C's cons form of FROM (a vertical pixel
+    ;; offset into the line) is not carried: its car is used and the
+    ;; offset is ignored, named here.
+
+    (define-custom fit-window-to-buffer-horizontally #f
+      "Non-nil means `fit-window-to-buffer' can resize windows horizontally.
+If this is nil, `fit-window-to-buffer' never resizes windows
+horizontally.  If this is `only', it can resize windows
+horizontally only.  Any other value means `fit-window-to-buffer'
+can resize windows in both dimensions."
+      :type 'boolean
+      :version "24.4"
+      :group 'help)
+    ;; ^ GNU Emacs's `fit-window-to-buffer-horizontally'
+    ;; (`window.el:9959'), a defcustom and so a parameter here.
+
+    (define (window-default-font-height . rest)
+      ;; GNU Emacs's `window-default-font-height` (`window.el:9927`):
+      ;; "Return height in pixels of WINDOW's default face font. The
+      ;; return value accounts for any remapping of the default face
+      ;; font on WINDOW's frame."
+      ;;
+      ;; Emacs asks `(face-font 'default frame)` and `font-info`'s height
+      ;; slot; a frame here has one cell height, which is what that
+      ;; slot answers when the frame's font is the default face's - the
+      ;; `display-multi-font-p` branch it guards is a frame whose font
+      ;; parameter names another font, which this tree does not have. A
+      ;; buffer's `text-scale-mode` remapping is deliberately not part of
+      ;; the frame's answer (it is the *buffer's* default face).
+      ;;--------------------------------------------------------------
+      (let* ((window (window-normalize-window
+                      (and (pair? rest) (car rest)) #t))
+             (frame (window-frame window)))
+        (frame-char-height frame)))
+
+    (define (window-default-line-height . rest)
+      ;; GNU Emacs's `window-default-line-height` (`window.el:9945`):
+      ;; "Return height in pixels of a text line in WINDOW, including
+      ;; any line spacing defined for WINDOW's buffer or frame."
+      ;;
+      ;; **`line-spacing` is not carried**: this renderer lays rows out
+      ;; at their glyphs' height and has no line-spacing pass (the tree
+      ;; has no `line-spacing` variable), so the spacing term is zero and
+      ;; the answer is the font height - which is Emacs's answer for a
+      ;; buffer and frame that set no spacing.
+      ;;--------------------------------------------------------------
+      (window-default-font-height (and (pair? rest) (car rest))))
+
+    (define (%wtps-nonempty-line-start ed)
+      ;; FROM = t: "the minimum accessible position that starts a
+      ;; non-empty line" (`xdisp.c:12090`). An empty line is one whose
+      ;; first character is a newline, or one that starts at Z.
+      ;;--------------------------------------------------------------
+      (let ((beg (buffer-beg ed)) (z (buffer-z ed)))
+        (let loop ((p beg))
+          (if (and (< p z) (char=? (char-after p) #\newline))
+              (loop (+ p 1))
+              p))))
+
+    (define (%wtps-nonempty-line-end ed)
+      ;; TO = t: "the maximum accessible position that ends a non-empty
+      ;; line". Walk back over the newlines that terminate empty lines;
+      ;; the first non-newline character's line end is the answer - the
+      ;; position of that line's newline, or Z for an unterminated last
+      ;; line.
+      ;;--------------------------------------------------------------
+      (let ((beg (buffer-beg ed)))
+        (let loop ((p (buffer-z ed)))
+          (if (and (> p beg) (char=? (char-before p) #\newline))
+              (loop (- p 1))
+              p))))
+
+    (define (%wtps-mode-lines-height frame window mode-lines)
+      ;; The height in pixels of the mode line and the tab line, as
+      ;; MODE-LINES asks for them (`xdisp.c:12042-12075`): t means
+      ;; whichever are shown, `mode-line` or `tab-line` names one. The
+      ;; header line is not carried - this tree draws none.
+      ;;
+      ;; A mode line here is one frame line high, and the tab line is
+      ;; `window-tab-line-height` rows of them.
+      ;;--------------------------------------------------------------
+      (let ((char-height (frame-char-height frame)))
+        (+ (if (and (or (eq? mode-lines #t) (eq? mode-lines 'tab-line))
+                    (window-wants-tab-line window))
+               (* (window-tab-line-height window) char-height)
+               0)
+           (if (and (or (eq? mode-lines #t) (eq? mode-lines 'mode-line))
+                    (window-wants-mode-line window))
+               char-height
+               0))))
+
+    (define (window-text-pixel-size window . rest)
+      ;; GNU Emacs's `window-text-pixel-size` (`xdisp.c:12081`): "Return
+      ;; the dimensions of the text of WINDOW's buffer in pixels. ...
+      ;; The return value is a cons of the maximum pixel-width of any
+      ;; text line and the pixel-height of all the text lines in the
+      ;; accessible portion of buffer text."
+      ;;
+      ;; WINDOW defaults to the selected one. FROM defaults to the
+      ;; minimum accessible position (t stands for the first position
+      ;; that starts a non-empty line), TO to the maximum (t stands for
+      ;; the last position that ends a non-empty line). X-LIMIT caps the
+      ;; width - nil is the window body's pixel width and t means no
+      ;; cap. Y-LIMIT caps the height, nil meaning none. MODE-LINES nil,
+      ;; t, `mode-line` or `tab-line` add those lines' heights.
+      ;; IGNORE-LINE-AT-END says not to count the screen row that holds
+      ;; TO.
+      ;;
+      ;; **The vertical limit stops the walk.** The C's `move_it_to`
+      ;; stops at `max_y`; the loop below stops once the accumulated
+      ;; height passes Y-LIMIT, so a tall buffer is not walked in full.
+      ;;--------------------------------------------------------------
+      (let* ((window (window-normalize-window window #t))
+             (from (and (pair? rest) (car rest)))
+             (to (and (pair? rest) (pair? (cdr rest)) (cadr rest)))
+             (x-limit (and (pair? rest) (pair? (cdr rest))
+                           (pair? (cddr rest)) (caddr rest)))
+             (y-limit (and (pair? rest) (pair? (cdr rest))
+                           (pair? (cddr rest)) (pair? (cdddr rest))
+                           (cadddr rest)))
+             (mode-lines (and (pair? rest) (pair? (cdr rest))
+                              (pair? (cddr rest)) (pair? (cdddr rest))
+                              (pair? (cddddr rest)) (list-ref rest 4)))
+             (ignore-line-at-end (and (pair? rest) (pair? (cdr rest))
+                                      (pair? (cddr rest))
+                                      (pair? (cdddr rest))
+                                      (pair? (cddddr rest))
+                                      (pair? (cdr (cddddr rest)))
+                                      (list-ref rest 5)))
+             (ed (window-buffer window))
+             (frame (window-frame window))
+             (start (cond ((not from) (buffer-beg ed))
+                          ((eq? from #t) (%wtps-nonempty-line-start ed))
+                          ((pair? from) (car from))
+                          (else from)))
+             (end (cond ((not to) (buffer-z ed))
+                        ((eq? to #t) (%wtps-nonempty-line-end ed))
+                        (else to)))
+             (max-x (cond ((eq? x-limit #t) (expt 2 30))
+                          ((number? x-limit) x-limit)
+                          (else (window-box-width window))))
+             (max-y (if (number? y-limit) y-limit (expt 2 30)))
+             (mode-height (%wtps-mode-lines-height frame window mode-lines)))
+        (if (>= start end)
+            (cons 0 mode-height)
+            (let ((max-w 0) (height 0) (last-row-height 0))
+              (with-current-buffer ed
+                ;; `row-metrics` reads the faces through
+                ;; `current-display`, which a redisplay binds; a caller
+                ;; outside one (a command) still needs the window's own
+                ;; display object.
+                (parameterize ((current-display
+                                (or (frame-output frame)
+                                    (current-display))))
+                  (let loop ((pos start))
+                    (if (or (not pos) (>= pos end) (> height max-y))
+                        #f
+                        (let* ((raw-texts (line-display-texts ed pos))
+                               (limit (min end (buffer-z ed)))
+                               (n (min (vector-length raw-texts)
+                                       (- limit pos)))
+                               (texts (if (= n (vector-length raw-texts))
+                                          raw-texts
+                                          (vector-copy raw-texts 0 n)))
+                               ;; Does the measured text end its line? A
+                               ;; row that does carries `display_line`'s
+                               ;; appended newline glyph (`append_space_for_newline`),
+                               ;; whose face is the newline's - or, at Z,
+                               ;; the buffer's remapped default. A cut
+                               ;; through the middle of a line has no
+                               ;; newline to count.
+                               (line-ends? (or (>= (+ pos n) (buffer-z ed))
+                                               (char=? (char-after (+ pos n))
+                                                       #\newline))))
+                          (%call-with-line-measure
+                           window ed pos texts
+                           (lambda ()
+                             (let* ((wraps? (window-wraps? window))
+                                    (word-wrap (buffer-word-wrap ed))
+                                    (reserve (if (zero?
+                                                  (window-right-fringe-width
+                                                   window))
+                                                 (or (*line-reserve-width*)
+                                                     (*line-unit-width*))
+                                                 0))
+                                    (slices (line-texts-rows
+                                             texts max-x wraps? word-wrap
+                                             reserve)))
+                               (set! max-w
+                                     (max max-w
+                                          (min (line-texts-width texts)
+                                               max-x)))
+                               (let rows ((rest slices))
+                                 (when (pair? rest)
+                                   (let* ((slice (car rest))
+                                          (m (row-metrics
+                                              ed (+ pos (car slice))
+                                              (- (cdr slice) (car slice))
+                                              (and line-ends?
+                                                   (null? (cdr rest))))))
+                                     (set! height (+ height (cdr m)))
+                                     (set! last-row-height (cdr m))
+                                     (rows (cdr rest))))))))
+                          (loop (line-next-start ed pos)))))))
+              (when (and ignore-line-at-end (> height 0))
+                (set! height (max 0 (- height last-row-height))))
+              (cons max-w
+                    (+ (min height max-y) mode-height))))))
+
+    (define-command (fit-window-to-buffer . rest)
+      "Adjust size of WINDOW to display its buffer's contents exactly.
+WINDOW must be a live window and defaults to the selected one.
+
+If WINDOW is part of a vertical combination, adjust WINDOW's
+height.  The new height is calculated from the actual height of
+the accessible portion of its buffer.  The optional argument
+MAX-HEIGHT specifies a maximum height and defaults to the height
+of WINDOW's frame.  The optional argument MIN-HEIGHT specifies a
+minimum height and defaults to `window-min-height'.  Both
+MAX-HEIGHT and MIN-HEIGHT are specified in lines and include mode
+and header line and a bottom divider, if any.
+
+If WINDOW is part of a horizontal combination and the value of
+the option `fit-window-to-buffer-horizontally' is non-nil, adjust
+WINDOW's width.  The new width of WINDOW is calculated from the
+maximum length of its buffer's lines that follow the current
+start position of WINDOW.  The optional argument MAX-WIDTH
+specifies a maximum width and defaults to the width of WINDOW's
+frame.  The optional argument MIN-WIDTH specifies a minimum width
+and defaults to `window-min-width'.  Both MAX-WIDTH and MIN-WIDTH
+are specified in columns and include fringes, margins, a
+scrollbar and a vertical divider, if any.
+
+Optional argument PRESERVE-SIZE non-nil means to preserve the
+size of WINDOW (see `window-preserve-size').
+
+Fit pixelwise if the option `window-resize-pixelwise' is non-nil.
+If WINDOW is its frame's root window and the option
+`fit-frame-to-buffer' is non-nil, call `fit-frame-to-buffer' to
+adjust the frame's size.
+
+Note that even if this function makes WINDOW large enough to show
+_all_ parts of its buffer you might not see the first part when
+WINDOW was scrolled.  If WINDOW is resized horizontally, you will
+not see the top of its buffer unless WINDOW starts at its minimum
+accessible position."
+      ;; `window.el:10330'. **The frame-root branch is not carried**:
+      ;; `fit-frame-to-buffer` (the variable and the function) is not
+      ;; ported, so a root window is left alone; the branch cannot arise
+      ;; from `warning--display-buffer`, whose window is always a split.
+      ;;--------------------------------------------------------------
+      (interactive '())
+      (let* ((window (window-normalize-window (and (pair? rest) (car rest)) #t))
+             (max-height (and (pair? rest) (pair? (cdr rest)) (cadr rest)))
+             (min-height (and (pair? rest) (pair? (cdr rest))
+                              (pair? (cddr rest)) (caddr rest)))
+             (max-width (and (pair? rest) (pair? (cdr rest))
+                             (pair? (cddr rest)) (pair? (cdddr rest))
+                             (cadddr rest)))
+             (min-width (and (pair? rest) (pair? (cdr rest))
+                             (pair? (cddr rest)) (pair? (cdddr rest))
+                             (pair? (cddddr rest)) (list-ref rest 4)))
+             (preserve-size (and (pair? rest) (pair? (cdr rest))
+                                 (pair? (cddr rest)) (pair? (cdddr rest))
+                                 (pair? (cddddr rest))
+                                 (pair? (cdr (cddddr rest)))
+                                 (list-ref rest 5))))
+        (if (eq? window (frame-root-window window))
+            #f
+            (let* ((pixelwise window-resize-pixelwise)
+                   (frame (window-frame window))
+                   (char-height (frame-char-height frame)))
+              (cond
+               ;; If WINDOW is vertically combined, try to resize it
+               ;; vertically.
+               ((and (not (eq? (fit-window-to-buffer-horizontally) 'only))
+                     (not (window-size-fixed-p window 'preserved))
+                     (window-combined-p window))
+                (let* ((line-height (window-default-line-height window))
+                       (total-height (window-size window #f pixelwise))
+                       (min-height
+                        ;; Sanitize MIN-HEIGHT.
+                        (if (number? min-height)
+                            ;; Can't get smaller than
+                            ;; `window-safe-min-height'.
+                            (max (if pixelwise
+                                     (* line-height min-height)
+                                     min-height)
+                                 (if pixelwise
+                                     (window-safe-min-pixel-height window)
+                                     window-safe-min-height))
+                            ;; Preserve header and mode line if present.
+                            (max (if pixelwise
+                                     (* line-height (window-min-height))
+                                     (window-min-height))
+                                 (window-min-size window #f window
+                                                  pixelwise))))
+                       (max-height
+                        ;; Sanitize MAX-HEIGHT.
+                        (if (number? max-height)
+                            (min (+ total-height
+                                    (window-max-delta window #f window #f
+                                                      #t #f pixelwise))
+                                 (if pixelwise
+                                     (* line-height max-height)
+                                     (quotient (* line-height max-height)
+                                               line-height)))
+                            (+ total-height
+                               (window-max-delta window #f window #f
+                                                 #t #f pixelwise))))
+                       (height (+ (cdr (window-text-pixel-size
+                                        window #f #t #f
+                                        (frame-pixel-height frame) #t))
+                                  (window-scroll-bar-height window)
+                                  (window-bottom-divider-width window))))
+                  ;; Vertically we always want to fit the entire buffer.
+                  ;; WINDOW's height can't get larger than its frame's
+                  ;; pixel height. Its width remains fixed.
+                  ;; Round height.
+                  (unless pixelwise
+                    (set! height
+                          (quotient (+ height char-height -1) char-height)))
+                  (set! height (max min-height (min max-height height)))
+                  (unless (= height total-height)
+                    (window-preserve-size window)
+                    (window-resize-no-error
+                     window (- height total-height) #f window pixelwise)
+                    (when preserve-size
+                      (window-preserve-size window #f #t)))))
+               ;; If WINDOW is horizontally combined, try to resize it
+               ;; horizontally.
+               ((and (fit-window-to-buffer-horizontally)
+                     (not (window-size-fixed-p window #t 'preserved))
+                     (window-combined-p window #t))
+                (let* ((char-width (frame-char-width frame))
+                       (total-width (window-size window #t pixelwise))
+                       (min-width
+                        ;; Sanitize MIN-WIDTH.
+                        (if (number? min-width)
+                            ;; Can't get smaller than
+                            ;; `window-safe-min-width'.
+                            (max (if pixelwise
+                                     (* char-width min-width)
+                                     min-width)
+                                 (if pixelwise
+                                     (window-safe-min-pixel-width window)
+                                     window-safe-min-width))
+                            ;; Preserve fringes, margins, scrollbars if
+                            ;; present.
+                            (max (if pixelwise
+                                     (* char-width (window-min-width))
+                                     (window-min-width))
+                                 (window-min-size window #f window
+                                                  pixelwise))))
+                       (max-width
+                        ;; Sanitize MAX-WIDTH.
+                        (if (number? max-width)
+                            (min (+ total-width
+                                    (window-max-delta window #t window #f
+                                                      #t #f pixelwise))
+                                 (if pixelwise
+                                     (* char-width max-width)
+                                     max-width))
+                            (+ total-width
+                               (window-max-delta window #t window #f
+                                                 #t #f pixelwise))))
+                       ;; When fitting horizontally, assume that WINDOW's
+                       ;; start position remains unaltered. WINDOW can't
+                       ;; get wider than its frame's pixel width, its
+                       ;; height remains unaltered.
+                       (width (+ (car (window-text-pixel-size
+                                       window (window-start window) #f
+                                       (frame-pixel-width
+                                        (window-frame window))
+                                       ;; Add one line-height to assure
+                                       ;; that we're on the safe side.
+                                       (* (if pixelwise
+                                              (window-box-height window)
+                                              (window-body-height window))
+                                          (if pixelwise 1 char-height))))
+                                 (- (* total-width
+                                       (if pixelwise 1 char-width))
+                                    (if pixelwise
+                                        (window-box-width window)
+                                        (window-body-width window))))))
+                  (unless pixelwise
+                    (set! width
+                          (quotient (+ width char-width -1) char-width)))
+                  (set! width (max min-width (min max-width width)))
+                  (unless (= width total-width)
+                    (window-preserve-size window #t)
+                    (window-resize-no-error
+                     window (- width total-width) #t window pixelwise)
+                    (when preserve-size
+                      (window-preserve-size window #t #t))))))))))
 
     ))

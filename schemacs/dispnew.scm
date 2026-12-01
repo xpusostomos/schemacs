@@ -112,6 +112,11 @@
    ;; the three variables the C's `ring_bell` reads.
    ding beep ring-bell-function visible-bell noninteractive
    executing-kbd-macro display-ring-bell
+   ;; `emacs.c`'s two process facts `warnings.el` reads, beside
+   ;; `noninteractive` (also emacs.c's) and for the same reason: a
+   ;; library below `startup.scm` needs them and this is the lowest
+   ;; library that already owns an emacs.c variable.
+   after-init-time daemonp
    ;; the selections, which `select' reads and writes through
    get-selection
    set-selection!
@@ -288,6 +293,35 @@
     ;; This tree is an editor, so the value is #f; a batch caller sets
     ;; it. It lives here because `ding` is the function that reads it
     ;; in this library.
+    (define after-init-time #f)
+    ;; ^ GNU Emacs's `after-init-time` (`emacs.c:3581'): "Value of
+    ;; `current-time' before Emacs reads the first file. ... nil means
+    ;; Emacs is still starting up, or it never will start up at all."
+    ;; `startup.el:1717' sets it, just before the init and delayed
+    ;; warnings hooks, and `warnings.el' reads it to decide whether a
+    ;; warning is displayed at once or delayed to the end of startup.
+    ;; Here because `warnings.scm' is below `startup.scm' and a value
+    ;; only one library sets and one reads belongs in the lower one.
+    ;;
+    ;; **The self-assignment is the mutability marker** the menu-bar
+    ;; variables needed: Guile's compiler treats a top-level binding the
+    ;; defining module never assigns as a constant and folds its reads,
+    ;; and `startup.scm` assigns this one from another module.
+    (set! after-init-time after-init-time)
+    (define (daemonp)
+      ;; GNU Emacs's `daemonp` (`emacs.c:3398`): "Return non-nil if the
+      ;; current Emacs is a daemon." This tree has no `--daemon` mode:
+      ;; it is started attached to a terminal or a window and exits with
+      ;; it, so the answer is always nil. Named rather than faked - an
+      ;; external package that branches on it takes the non-daemon
+      ;; branch, which is the true one here.
+      ;;
+      ;; Moved down from `startup.scm`, where it sat beside `system-type`
+      ;; because `emacs.c` has no mirror: `warnings.scm` reads it and
+      ;; `startup.scm` is above that library. `startup.scm` imports and
+      ;; re-exports it, so its importers are unchanged.
+      ;;--------------------------------------------------------------
+      #f)
     (define executing-kbd-macro #f)
     ;; ^ GNU Emacs's `executing-kbd-macro` (`macros.c'), read by
     ;; `bitch_at_user`. Keyboard macros are not ported; the variable is
