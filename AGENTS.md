@@ -22186,3 +22186,94 @@ filling the frame" in one line.
 A running editor keeps the code it started with, and `se` in `~/.local`
 is still the Dec 1 snapshot: `make -j8 all && make install
 PREFIX=$HOME/.local` and restart before judging this fix.
+
+# The launcher auto-compiles, and `install-local` ships `.go`
+# (2026-12-02)
+
+Chris: *"no-auto-compile is brain dead and should be removed, but also the
+default install-local should compile them too."* The two are one change,
+because each falsified the other's premise.
+
+## What changed
+
+- `bin/se`'s shebang no longer passes `--no-auto-compile`. The flag did
+  not stop Guile *loading* compiled files - it stopped it *compiling*
+  them, so a library with no fresh `.go` was read as source and run
+  interpreted, permanently. The tree measured that at 79 ms against 22
+  ms for a redisplay and ~245 ms against ~14 ms a keystroke (the
+  2026-11-09 handoff, "The editor was running interpreted"), and after a
+  source-only reinstall it printed "source file ... newer than compiled"
+  for every module and still ran them interpreted. With the flag gone, a
+  stale `.go` is *recompiled* instead of noted.
+- `install-local` is `install` into `~/.local`. It gains
+  `LOCALCCACHEDIR` (`$(LOCALPREFIX)/lib/guile/$(EFFVER)/site-ccache`),
+  depends on `all`, clears the installed source and ccache trees, copies
+  `build/schemacs` *after* the sources (so the `.go` mtimes are newer),
+  drops `*-tests.go` from the copy, and `uninstall-local` removes the
+  site ccache too. The old comment - "A local install carries no .go:
+  Guile compiles into the user's own cache the first time it loads a
+  module" - was written independently of the launcher and was true only
+  with auto-compilation enabled, which the launcher had disabled. That
+  contradiction is what produced the flood of notes after `make
+  install-local`.
+
+## Verified
+
+- `make -j8 all && make install-local`: 225 `.go` installed, 0
+  `*-tests.go`, and every one of the 221 installed `.scm` that has a
+  `.go` has one at least as new (0 older).
+- The installed `se`, in a pty: the first start after an install
+  auto-compiles the launcher script itself and `schemacs/main.scm` into
+  the user's cache (Guile's "auto-compilation is enabled" note plus two
+  compile lines, printed *before* any `se` code can run); the second
+  start is silent - 0 notes, 0 compile lines.
+- A checkout with a stale cache pays the same cost once per changed
+  library, not per start. `tools/pty-check.py scratch` failed on the
+  cold checkout with Guile's note as the screen; one long editor start
+  compiled 28 modules (and the editor drew), after which `scratch`
+  passes **1/1 in 2 s** and `imports` and `c-menu` pass **2/2**. The pty
+  harness uses the real user cache - it isolates only `XDG_CONFIG_HOME`
+  - so the warm-up is shared by every check.
+
+## The `-O1` rule now applies to the cache as well
+
+Guile's auto-compile uses `default-optimization-level` = 2
+(`system/base/compile.scm:45`), and the warm checkout start did
+auto-compile `schemacs/progmodes/cc-cmds.scm` at that level. That is the
+one file the Makefile compiles at `-O1` on purpose (Guile 3.0.11
+miscompiles `c-append-backslashes-forward` there; `process.scm` has the
+same rule for `accept-process-output`'s nil form). Installed trees are
+safe - `install` and `install-local` ship the Makefile's `-O1` objects -
+but a developer editing either file in a checkout gets an `-O2` cache
+entry and can meet the segfault. Put the entry in at the same level:
+
+    SITE=${XDG_DATA_HOME:-$HOME/.local/share}/guile/site/3.0
+    FB=$(guile -q -c '(display %compile-fallback-path)')
+    guile -L . -L "$SITE" -c "(compile-file \"$PWD/schemacs/progmodes/cc-cmds.scm\" #:output-file \"$FB$PWD/schemacs/progmodes/cc-cmds.scm.go\" #:optimization-level 1)"
+
+(`compile-file` with no `#:output-file` chooses the same fallback path;
+the explicit form does not depend on that default.) Both files were
+recompiled this way on this machine after the first warm start.
+
+## A pre-existing wart the copy exposes
+
+`build/schemacs` is never pruned, so `.go` files for renamed sources
+survive there and both installs copy them. The four present are
+`schemacs/editor/{characters,data,env,timer}.go`, left by the
+2026-11-23 layout rename; nothing imports those module names, so they
+are inert. A prune step (remove a copied `.go` with no installed
+source) would fix it for both targets; not done here.
+
+## Superseded
+
+Earlier handoffs' "`bin/se` passes `--no-auto-compile`" (2026-11-09,
+2026-11-18) and the Makefile's old "A local install carries no .go"
+describe the state before this change. The `--no-auto-compile` in
+`tools/run-suites.py` and the compile recipes is deliberate and
+unchanged: a suite must not write the shared cache while it runs.
+
+The full suite battery was not run (no `.scm` library changed), and the
+pty battery was not run in full; the three checks above are the
+right-sized ones for a launcher/install change. The installed `~/.local`
+tree was refreshed with `make install-local` and is no longer the Dec 1
+snapshot.

@@ -1,4 +1,4 @@
-#!/usr/bin/env -S GUILE_WARN_DEPRECATED=no guile --no-auto-compile
+#!/usr/bin/env -S GUILE_WARN_DEPRECATED=no guile
 !#
 ;;--------------------------
 ;; se - the schemacs editor
@@ -32,6 +32,17 @@
 ;; Scheme because the guile-ncurses bindings emit a deprecation warning as
 ;; they are *compiled*, which is before any top-level form here would run
 ;; - and that warning garbles the first screen paint.
+;;
+;; **Auto-compilation is deliberately NOT disabled.** It was, with
+;; `--no-auto-compile', and that flag stops Guile *compiling* but not
+;; *loading*: a library with no fresh `.go' was read as source and run
+;; interpreted, for ever. Measured in this tree, that is 79 ms against 22
+;; ms for a redisplay and ~245 ms against ~14 ms per keystroke - and an
+;; installed tree whose `.go' files predated its sources printed "source
+;; file ... newer than compiled" on every module and still ran them
+;; interpreted. `make install-local' ships `.go' files now, so an install
+;; starts compiled; a checkout compiles what it must into the user's
+;; auto-compile cache on first load (`make clean-cache' clears it).
 ;;
 ;; Usage is `schemacs/main.scm''s:
 ;;

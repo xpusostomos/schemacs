@@ -10,7 +10,7 @@
 #   make                    compile every module into build/
 #   make test               run the test suites
 #   make install            into $(PREFIX), default /usr/local, with .go files
-#   make install-local      into ~/.local, sources only (Guile compiles on use)
+#   make install-local      into ~/.local, with .go files
 #   make uninstall          remove what install put there
 #   make install-omarchy-hooks  this user's Omarchy theme/font hooks
 #   make clean              remove build/
@@ -43,11 +43,12 @@ CCACHEDIR ?= $(PREFIX)/lib/guile/$(EFFVER)/site-ccache
 # look in a directory Guile never writes to.
 CACHEHOME ?= $(if $(XDG_CACHE_HOME),$(XDG_CACHE_HOME),$(HOME)/.cache)
 
-LOCALPREFIX  ?= $(HOME)/.local
-LOCALBINDIR  ?= $(LOCALPREFIX)/bin
-LOCALMANDIR  ?= $(LOCALPREFIX)/share/man
-LOCALMAN1DIR ?= $(LOCALMANDIR)/man1
-LOCALSITEDIR ?= $(LOCALPREFIX)/share/guile/site/$(EFFVER)
+LOCALPREFIX    ?= $(HOME)/.local
+LOCALBINDIR    ?= $(LOCALPREFIX)/bin
+LOCALMANDIR    ?= $(LOCALPREFIX)/share/man
+LOCALMAN1DIR   ?= $(LOCALMANDIR)/man1
+LOCALSITEDIR   ?= $(LOCALPREFIX)/share/guile/site/$(EFFVER)
+LOCALCCACHEDIR ?= $(LOCALPREFIX)/lib/guile/$(EFFVER)/site-ccache
 
 # --- the manual pages --------------------------------------------------------
 # Nroff sources in man/, installed as they stand.  man-db reads an uncompressed
@@ -164,13 +165,25 @@ install: all
 	install -m 755 bin/se $(DESTDIR)$(BINDIR)/se
 	for f in $(MANPAGES); do install -D -m 644 $$f $(DESTDIR)$(MAN1DIR)/$$(basename $$f); done
 
-# A local install carries no .go: Guile compiles into the user's own cache the
-# first time it loads a module.  Slower once, then the same as an install, and
-# it survives a Guile upgrade without anyone recompiling anything.
-install-local:
-	install -d $(LOCALSITEDIR) $(LOCALBINDIR) $(LOCALMAN1DIR)
+# A local install is the same install as the system one, into ~/.local: sources
+# and their .go files.  It used to carry sources only, on the theory that
+# Guile would compile them into the user's own auto-compile cache on first
+# load - but `se' passed `--no-auto-compile', so nothing ever compiled them
+# and the editor ran interpreted; after a source-only reinstall it also
+# printed "source file ... newer than compiled" for every module.  The .go
+# files are copied AFTER the sources so their mtimes are newer, exactly as
+# `install' does it.  (`cp -r' without -p stamps them with the current time,
+# which is what makes that ordering matter.)
+install-local: all
+	install -d $(LOCALSITEDIR) $(LOCALCCACHEDIR) $(LOCALBINDIR) $(LOCALMAN1DIR)
 	rm -rf $(LOCALSITEDIR)/schemacs
+	rm -rf $(LOCALCCACHEDIR)/schemacs
 	for f in $(SOURCES); do install -D -m 644 $$f $(LOCALSITEDIR)/$$f; done
+	cp -r build/schemacs $(LOCALCCACHEDIR)/
+	@# The tests' .go files are compiled (`make' checks them by compiling) but
+	@# not shipped - see SOURCES. Removed from the COPY and not from build/, so
+	@# that a later `make' has nothing to redo.
+	find $(LOCALCCACHEDIR) -name '*-tests.go' -delete
 	install -m 755 bin/se $(LOCALBINDIR)/se
 	for f in $(MANPAGES); do install -D -m 644 $$f $(LOCALMAN1DIR)/$$(basename $$f); done
 
@@ -213,13 +226,14 @@ uninstall:
 	rm -f  $(DESTDIR)$(BINDIR)/se
 	for f in $(MANPAGES); do rm -f $(DESTDIR)$(MAN1DIR)/$$(basename $$f); done
 
-# A local install ships no .go: Guile compiles those sources into the user's
-# OWN cache the first time it loads them.  That cache is keyed by the absolute
-# source path, so the entries for this tree sit under a directory named after
-# it -- and they are ours to remove, not just the sources.  (Guarded: an empty
-# LOCALSITEDIR would otherwise make the pattern match every cached tree.)
+# A local install ships its own .go files now, so the site ccache is removed
+# with the sources.  The user's auto-compile cache is still keyed by the
+# installed source path -- entries there are left by any earlier source-only
+# install, and they are ours to remove too.  (Guarded: an empty LOCALSITEDIR
+# would otherwise make the pattern match every cached tree.)
 uninstall-local:
 	rm -rf $(LOCALSITEDIR)/schemacs
+	rm -rf $(LOCALCCACHEDIR)/schemacs
 	rm -f  $(LOCALBINDIR)/se
 	for f in $(MANPAGES); do rm -f $(LOCALMAN1DIR)/$$(basename $$f); done
 	@if [ -n "$(LOCALSITEDIR)" ]; then \
