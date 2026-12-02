@@ -35,7 +35,8 @@
   ;; See FACES-PLAN.txt for the plan this library is a step of.
 
   (import
-    (only (schemacs custom) define-custom)
+    (only (schemacs custom) define-custom
+          custom-handle-all-keywords *custom-declare-variable-hook*)
     (scheme base)
     (scheme char)
     ;; `(inexact->exact (truncate ...))' for a relative `:height' resolved
@@ -985,10 +986,10 @@ e.g. (mapc \\='frame-set-background-mode (frame-list))."
         (face-spec-recalc face)
         face))
 
-    (define (custom-declare-face face spec docstring)
+    (define (custom-declare-face face spec docstring . attrs)
       ;; GNU Emacs's `custom-declare-face' (`cus-face.el:32'), which
       ;; `defface' expands into: define the face, record its defface spec
-      ;; and its documentation, and realize it.
+      ;; and its documentation, handle its keywords, and realize it.
       ;;
       ;; **"Realize" means against a *frame*, and a `defface' the
       ;; libraries run while they load has none yet.** `face-spec-set'
@@ -1004,19 +1005,32 @@ e.g. (mapc \\='frame-set-background-mode (frame-list))."
       ;; own initialization recalcs every face when the display opens
       ;; (`initialize-pgtk-faces!', `initialize-display-faces!'), which
       ;; is what a real `frame-list' would have pointed at.
+      ;;
+      ;; **ATTRS are the `defface' keywords** - `:group', `:version',
+      ;; `:package-version' - which `custom-handle-all-keywords' records
+      ;; on the face symbol, as the C does. Emacs's `unless' guard is
+      ;; kept: a face that already has a defface spec (a library loaded
+      ;; twice) keeps the first declaration's spec, docstring and
+      ;; keywords.
       ;;--------------------------------------------------------------
-      (make-face face)
-      (*face-specs* (cons (cons face spec) (*face-specs*)))
-      (*face-documentation* (cons (cons face docstring) (*face-documentation*)))
-      (face-spec-recalc face)
+      (when (and docstring (not (string? docstring)))
+        (error "Invalid (or missing) doc string ~a" docstring))
+      (unless (face-defface-spec face)
+        (make-face face)
+        (face-spec-set face spec 'face-defface-spec)
+        (when docstring
+          (*face-documentation*
+           (cons (cons face docstring) (*face-documentation*))))
+        (custom-handle-all-keywords face attrs 'custom-face)
+        (for-each (lambda (hook) (hook)) (*custom-declare-variable-hook*)))
       face)
 
-    (define (defface face spec docstring)
+    (define (defface face spec docstring . attrs)
       ;; GNU Emacs's `defface'. Emacs's is a macro, because the spec is
       ;; quoted Elisp that has to survive compilation; a spec here is
       ;; already data, so this is the function the macro expands to.
       ;;--------------------------------------------------------------
-      (custom-declare-face face spec docstring))
+      (apply custom-declare-face face spec docstring attrs))
 
     ;;----------------------------------------------------------------
     ;; The standard faces

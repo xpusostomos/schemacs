@@ -52,18 +52,21 @@
   ;; observes the mutation.
 
   (import (scheme base)
+          ;; `list-head' is `cl-remove''s `:count' selection - R7RS has
+          ;; `list-tail' but no counterpart for the front of a list.
+          (only (guile) list-head)
           ;; `length' and `elt' are `fns.c`'s, and `cl--position`'s
           ;; non-list arm reads a sequence through them.
           (only (schemacs fns) elt %length nthcdr))
 
   (export cl-member cl-set-difference cl-intersection cl-delete-duplicates
-          cl-position cl-find cl-find-if)
+          cl-position cl-find cl-find-if cl-every cl-remove cl-remove-if)
 
   (begin
 
     (define-record-type <cl-sequence-keys>
       (%make-cl-sequence-keys test test-not key if-proc if-not start end
-                              from-end)
+                              from-end count)
       cl-sequence-keys?
       (test cl-sequence-keys-test)
       (test-not cl-sequence-keys-test-not)
@@ -72,7 +75,8 @@
       (if-not cl-sequence-keys-if-not)
       (start cl-sequence-keys-start)
       (end cl-sequence-keys-end)
-      (from-end cl-sequence-keys-from-end))
+      (from-end cl-sequence-keys-from-end)
+      (count cl-sequence-keys-count))
 
     (define (%cl-parse-keywords keys allowed)
       ;; `cl--parsing-keywords' (`cl-seq.el:50') for the keys these four
@@ -83,10 +87,10 @@
       (let loop ((rest keys)
                  (test #f) (test-not #f) (key #f)
                  (if-proc #f) (if-not #f)
-                 (start #f) (end #f) (from-end #f))
+                 (start #f) (end #f) (from-end #f) (count #f))
         (if (null? rest)
             (%make-cl-sequence-keys test test-not key if-proc if-not
-                                    start end from-end)
+                                    start end from-end count)
             (let ((k (car rest)))
               (unless (memq k allowed)
                 (error "Bad keyword argument ~a" k))
@@ -95,21 +99,23 @@
               (let ((v (cadr rest)))
                 (case k
                   ((:test) (loop (cddr rest) v test-not key if-proc if-not
-                                 start end from-end))
+                                 start end from-end count))
                   ((:test-not) (loop (cddr rest) v #t key if-proc if-not
-                                     start end from-end))
+                                     start end from-end count))
                   ((:key) (loop (cddr rest) test test-not v if-proc if-not
-                                start end from-end))
+                                start end from-end count))
                   ((:if) (loop (cddr rest) test test-not key v if-not
-                               start end from-end))
+                               start end from-end count))
                   ((:if-not) (loop (cddr rest) test test-not key v #t
-                                   start end from-end))
+                                   start end from-end count))
                   ((:start) (loop (cddr rest) test test-not key if-proc
-                                  if-not v end from-end))
+                                  if-not v end from-end count))
                   ((:end) (loop (cddr rest) test test-not key if-proc
-                                if-not start v from-end))
+                                if-not start v from-end count))
                   ((:from-end) (loop (cddr rest) test test-not key if-proc
-                                     if-not start end v))))))))
+                                     if-not start end v count))
+                  ((:count) (loop (cddr rest) test test-not key if-proc
+                                  if-not start end from-end v))))))))
 
     (define (%cl-check-key keys x)
       ;; `cl--check-key' (`cl-seq.el:80'): the `:key' function applied.
@@ -307,5 +313,87 @@
       ;; equivalent test is this lambda (`eval.scm''s funcall rule).
       ;;--------------------------------------------------------------
       (apply cl-find pred list ':test (lambda (f x) (f x)) cl-keys))
+
+    (define (cl-every pred seq . rest)
+      ;; GNU Emacs's `cl-every' (`cl-extra.el:227'): "Return true if
+      ;; PREDICATE is true of every element of SEQ or SEQs."
+      ;;
+      ;; Emacs's multiple-sequence arm goes through `cl-map'; this
+      ;; library does not carry `cl-map', so the sequences are walked in
+      ;; step here and the walk ends with the shortest - which is where
+      ;; `cl-map''s does. `wid-edit.el' is the caller that needs this
+      ;; function at all.
+      ;;--------------------------------------------------------------
+      (if (null? rest)
+          (if (pair? seq)
+              (let loop ((s seq))
+                (cond ((null? s) #t)
+                      ((pred (car s)) (loop (cdr s)))
+                      (else #f)))
+              (let loop ((i 0) (n (%length seq)))
+                (cond ((>= i n) #t)
+                      ((pred (elt seq i)) (loop (+ i 1) n))
+                      (else #f))))
+          (let loop ((seqs (cons seq rest)))
+            (cond ((memq '() seqs) #t)
+                  ((apply pred (map car seqs)) (loop (map cdr seqs)))
+                  (else #f)))))
+
+    (define (cl-remove item seq . cl-keys)
+      ;; GNU Emacs's `cl-remove' (`cl-seq.el:229'): "Remove all
+      ;; occurrences of ITEM in SEQ. This is a non-destructive function;
+      ;; it makes a copy of SEQ if necessary to avoid corrupting the
+      ;; original SEQ."
+      ;;
+      ;; The list arm, answering a new list where Emacs may share
+      ;; structure - the same departure `cl-delete-duplicates' above
+      ;; carries. The keywords are the ones the C documents for it:
+      ;; `:test', `:test-not', `:key', `:if', `:if-not', `:count',
+      ;; `:from-end', `:start' and `:end'. A `:count' removes the first
+      ;; COUNT matches in the region, or with `:from-end' the last
+      ;; COUNT; everything outside `[START, END)' is kept.
+      ;;--------------------------------------------------------------
+      (unless (list? seq)
+        (error "`cl-remove' here takes a list, not ~a" seq))
+      (let ((keys (%cl-parse-keywords cl-keys
+                                      '(:test :test-not :key :if :if-not
+                                        :count :from-end :start :end))))
+        (let* ((len (length seq))
+               (count (or (cl-sequence-keys-count keys) len))
+               (start (or (cl-sequence-keys-start keys) 0))
+               (end (or (cl-sequence-keys-end keys) len)))
+          (if (<= count 0)
+              seq
+              (let* ((matches
+                      (let loop ((i start) (rest (nthcdr start seq))
+                                 (acc '()))
+                        (if (or (null? rest) (>= i end))
+                            (reverse acc)
+                            (loop (+ i 1) (cdr rest)
+                                  (if (%cl-check-test keys item (car rest))
+                                      (cons i acc)
+                                      acc)))))
+                     (chosen (if (cl-sequence-keys-from-end keys)
+                                 (list-tail matches
+                                            (max 0 (- (length matches)
+                                                      count)))
+                                 (list-head matches
+                                            (min count (length matches))))))
+                (let loop ((i 0) (rest seq) (out '()))
+                  (cond ((null? rest) (reverse out))
+                        ((and (pair? chosen) (= i (car chosen)))
+                         (loop (+ i 1) (cdr rest) out))
+                        (else
+                         (loop (+ i 1) (cdr rest)
+                               (cons (car rest) out))))))))))
+
+    (define (cl-remove-if pred seq . cl-keys)
+      ;; GNU Emacs's `cl-remove-if' (`cl-seq.el:277'): "Remove all items
+      ;; satisfying PREDICATE in SEQ." The C is one `apply' of
+      ;; `cl-remove' with `:test #'funcall'; a Scheme procedure is
+      ;; applicable, so the equivalent test is this lambda (the
+      ;; `cl-find-if' rule above).
+      ;;--------------------------------------------------------------
+      (apply cl-remove pred seq ':test (lambda (f x) (f x)) cl-keys))
 
     ))

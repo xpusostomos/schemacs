@@ -104,7 +104,7 @@
    custom-add-to-group custom-add-option custom-add-frequent-value
    custom-add-version custom-add-package-version custom-add-load
    custom-add-link custom-add-dependencies
-   custom-handle-keyword
+   custom-handle-keyword custom-handle-all-keywords
    defgroup custom-declare-group custom-group-of-mode
    custom-variable-p custom-variable-names
    custom--standard-value custom--standard-value-p
@@ -362,6 +362,37 @@
        ((eq? keyword ':tag) (put symbol 'custom-tag value))
        ((eq? keyword ':set-after) (custom-add-dependencies symbol value))
        (else (error "Unknown keyword ~a" keyword))))
+
+    (define (custom-handle-all-keywords symbol args type)
+      ;; GNU Emacs's `custom-handle-all-keywords' (`custom.el:590'):
+      ;; "For customization option SYMBOL, handle keyword arguments
+      ;; ARGS. Third argument TYPE is the custom option type."
+      ;;
+      ;; This is what a declaration with keywords calls last:
+      ;; `custom-declare-variable' for a `defcustom' and
+      ;; `custom-declare-face' (`cus-face.el:42') for a `defface'. Its
+      ;; first clause is Emacs's implicit group - a declaration that
+      ;; names no `:group' joins the group being declared, when there is
+      ;; one.
+      ;;
+      ;; Emacs binds `(value (car args))' before testing that ARGS is
+      ;; non-empty, which is safe there because `(car nil)' is nil; here
+      ;; the test comes first, since `(car '())' raises. The printed
+      ;; error is the C's either way.
+      ;;--------------------------------------------------------------
+      (unless (memq ':group args)
+        (let ((cg (custom-current-group)))
+          (when cg (custom-add-to-group cg symbol type))))
+      (let loop ((rest args))
+        (unless (null? rest)
+          (let ((arg (car rest))
+                (rest (cdr rest)))
+            (unless (symbol? arg)
+              (error "Junk in args ~a" rest))
+            (unless (pair? rest)
+              (error "Keyword ~a is missing an argument" arg))
+            (custom-handle-keyword symbol arg (car rest) type)
+            (loop (cdr rest))))))
 
     ;;--------------------------------------------------------------
     ;; The variable a symbol names
