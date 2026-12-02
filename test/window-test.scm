@@ -8,12 +8,17 @@
  (only (schemacs test-display) <test-display>)
  (only (schemacs frame)
        *current-frame* *current-buffer* *default-frame-alist*
-       new-frame frame-selected-window
-       frame-change-stamp frame-window-change
+       new-frame new-frame-on frame-selected-window
+       frame-change-stamp frame-window-change change-frame-size
+       frame-root-window
+       window-pixel-width window-pixel-height
+       set-window-pixel-width!
        set-window-buffer! select-window select-frame
        selected-frame selected-window
        window-buffer window-parent window-combination-axis window-combined-p
        window-width window-left window-height window-list
+       window-normal-size frame-minibuffer-window grow-mini-window
+       delete-frame
        resize-frame-windows!)
  (only (schemacs window)
        split-window split-window-below delete-window delete-other-windows
@@ -71,6 +76,7 @@
   hook-calls)
 
 (test-begin "schemacs_editor_window")
+
 
 ;; A split is a window change.
 (test-equal 1
@@ -353,4 +359,91 @@
     (select-frame fb)
     (test-equal "select-frame records the frame's buffer"
       "frame-record-b" (buffer-name (car (buffer-list))))))
+
+;; **A split copies the orthogonal axis to the pixel.**
+;; `Fsplit_window_internal`'s "Directly assign orthogonal coordinates and
+;; sizes" (`window.c:5615`): after a vertical split both children have
+;; OLD's exact `pixel_width`, and after a horizontal one both have OLD's
+;; `pixel_height` - not the size their column or line count implies.
+;;
+;; **A frame's inner size is not always a whole number of columns.** A
+;; 725-pixel-wide frame at 9-pixel columns is 80 columns and five pixels
+;; over; a window made from the column count alone is 720. Measured on a
+;; Gtk frame, that five-pixel disagreement was enough to break every
+;; later *horizontal* resize: `window_resize_check` requires an
+;; ortho-combination's children to match their parent, they did not, and
+;; `resize_frame_windows`' "play safe" arm dropped the whole resize - the
+;; frame got wider and its windows stayed put, leaving the right half of
+;; the screen blank. Emacs never sees that tree, because it assigns the
+;; pixels here.
+;;
+;; **Last in the file and deleted afterwards**: the extra frame's pending
+;; window change would otherwise be counted by every
+;; `run_window_change_functions` test above.
+(test-equal '(725 725 900 900)
+  (let* ((d (make <test-display> #:columns 80 #:rows 24
+                  #:column-width 9 #:line-height 20))
+         (frame (new-frame-on d (get-buffer-create "ortho") 24 80)))
+    (parameterize ((*current-frame* frame) (*current-buffer* #f))
+      (let* ((root (frame-root-window frame))
+             (wins (begin
+                     (set-window-pixel-width! root 725)
+                     (split-window root 10 #f)
+                     (window-list frame))))
+        (let ((split (map window-pixel-width wins)))
+          (change-frame-size frame 100 20 #f #f)
+          (let ((answer (append split (map window-pixel-width
+                                           (window-list frame)))))
+            (delete-frame frame)
+            answer))))))
 (test-end "schemacs_window_select_record")
+
+;;--------------------------------------------------------------------
+;; A proportional resize must not store its temporary working factors as
+;; the children's normal sizes.
+;;
+;; `window--resize-child-windows' computes, per child, `size /
+;; parent-total - old-normal' as a scratch value while it distributes
+;; DELTA, and then clears it: "Reset new normal size fields so
+;; `window-resize-apply' won't use them" (`window.el:3274'). The port's
+;; loops bound `best-window' with a named `let', shadowing the variable
+;; the reset tests, so the reset never ran and the scratch values were
+;; applied as the real normal sizes - collapsing the shares to ~0.
+;;
+;; The minibuffer takes this path whenever the window above it cannot
+;; give the prompt a row (it is already at its minimum), which is what a
+;; split editor in a tall, narrow frame looks like. The next frame
+;; resize then has no shares to distribute by, `window_resize_check'
+;; fails, and the window tree stops filling the frame - the body windows
+;; stay their old size with blank space below them.
+;;
+;; The numbers here are the shape of the report: after a prompt's grow
+;; and shrink the shares were `(0.0 0.0 -5.5e-17)' and the next frame
+;; grow could no longer tile the windows.
+;;--------------------------------------------------------------------
+(test-begin "schemacs_window_resize_normals")
+(let* ((d (make <test-display> #:columns 80 #:rows 20
+                #:column-width 9 #:line-height 20))
+       (frame (new-frame-on d (get-buffer-create "normals") 20 80)))
+  (parameterize ((*current-frame* frame) (*current-buffer* #f))
+    ;; Three windows: 8 rows, 7 rows, and one at the four-row minimum,
+    ;; so the minibuffer's growth cannot take its rows from the bottom
+    ;; window alone and the proportional path runs.
+    (split-window-below 8 (frame-selected-window frame))
+    (let ((lower (cadr (window-list frame #f))))
+      (select-window lower #f)
+      (split-window-below 7 lower))
+    (let* ((before (map (lambda (w) (window-normal-size w #f))
+                        (window-list frame #f)))
+           (mini (frame-minibuffer-window frame)))
+      (grow-mini-window mini 2)
+      (grow-mini-window mini -2)
+      (test-equal "a prompt's grow and shrink keep the children's normal sizes"
+        before
+        (map (lambda (w) (window-normal-size w #f))
+             (window-list frame #f)))
+      (test-equal "and the windows still fill the root"
+        (window-pixel-height (frame-root-window frame))
+        (apply + (map window-pixel-height (window-list frame #f)))))
+    (delete-frame frame)))
+(test-end "schemacs_window_resize_normals")

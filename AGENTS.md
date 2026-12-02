@@ -21918,3 +21918,271 @@ cannot act: a condition an inner `guard` handled never reaches the hook.
 - `imports.scm` regenerated and compiled (159 libraries); the full suite
   and pty batteries are reported in `/tmp/full-suites.out` and the pty
   run's output.
+
+# Handoff - the wrap after a resize, the click, and a start inside a
+# wrapped line (2026-12-01)
+
+Chris, from using the Gtk editor: a file in a narrow, tall window did
+not re-wrap at the new edge (no continuation gutter, no scroll bars, and
+the cursor vanished when moved right), clicks took about two seconds
+again, and - after the wrap was fixed - a cursor moved along a wrapped
+line still disappeared below the window. DEPARTURES.md's section of this
+date has the C each rule was taken from; this is what the next session
+needs.
+
+## The three faults
+
+1. **`window-full-width?` compared columns, where Emacs compares pixel
+   widths against the frame's root window** (`window.h:701`).
+   `window--pixel-to-total` rounds column counts, so after a resize to a
+   non-whole-column pixel width a full-width window reports one column
+   more than its frame; the column test called it partial-width,
+   `window-truncates-lines?` truncated its lines, and nothing wrapped.
+   Fixed in `indentc.scm`; the regression test is
+   `tty-editor-test.scm`'s "a column count past the frame's is still
+   full width".
+2. **The menu/tool-bar cache rebuilt everything on a click, three ways**
+   - the built `menu_items` slots hold the evaluated `:toggle` value
+   *raw* (`keyboard.c:9708`; `digest_single_submenu` does the `!NILP`),
+   so a symbol or `'()` change defeated the toggle-only classification;
+   `(not (not x))` treated `'()` as true where Emacs's `!NILP` is
+   false; and `container:get-children` returns fresh proxies, so `eq?`
+   list comparison always said "changed". `%menu-flag-set?`
+   (`menu.scm`) and the pointer-comparing `pgtk-same-widget-list?`
+   (`pgtk.scm`) are the fixes; a click's redisplay went from ~1.4 s to
+   ~0.2 s with no widget rebuilds.
+3. **A window's start can be a screen row inside a wrapped line.** The
+   recentring walked whole buffer lines and snapped to their beginnings;
+   Emacs's `move_it_vertically_backward` walks `body/2` *screen rows*
+   and leaves `w->start` mid-line, `start_at_line_beg` nil
+   (`xdisp.c:21451`), the first row a continuation row. Measured on
+   Emacs 31.1 at 33 columns: `(window-start)` 341 with point 501.
+   `recenter-window-on-cursor!` now takes the point and walks rows;
+   `build-row!` grew `continuation-start?`; `scroll-to-cursor!`'s
+   visibility walk, `cursor-screen-position`, `%pos-visible-geometry`,
+   `posn-at-point`'s fallback and `window-move-screen-lines` are all
+   fragment- and row-aware. `window-layout-start` (xdisp.scm) is the
+   rule: **anything reading `(window-start)` must not assume a line
+   beginning**; lay the line out from the start itself, as
+   `line-display-texts`/`%window-line-slices` already do.
+
+## Tests and state
+
+- `tty-editor-test.scm` 391: the mid-line recentring group (two
+  2000-character lines, point 22 rows into the second). Seen failing
+  on the old walk with `(#t #f #f #f)` and, at column 1800, with `#f` -
+  the cursor off the screen.
+- `menubar-cache-test.scm` 30: the raw-flag-value table.
+- Live through the back door (terminal editor, file above the splash):
+  `(goto-char 3802)` leaves point 3802, `window-start` 3345 (mid-line),
+  `start-at-line-beg` #f, cursor at row 5 of 10; `(goto-char 1)` puts it
+  back.
+- The display suites (window, window-state, scroll-bar, mouse, pgtk,
+  mode-line, tab-line, tab-bar) all pass, and the full suite battery on
+  the settled tree is **133 suites, exit 0**. A Gtk editor under
+  broadway shows the *same* rule as the terminal one - point 3802,
+  `window-start` 3484 mid-line, cursor row 4 of 8 - and a screenshot
+  pair proves the left fringe's continuation arrow is on the first
+  row of a mid-line start and moves to row 1 after a reset. **The pty
+  battery was not run**: it is owed, and runs alone on request.
+- **A running editor keeps the code it started with** - restart before
+  looking. The installed `se` is a snapshot: `make install
+  PREFIX=$HOME/.local` before judging a user-visible fix.
+
+# Handoff - the window resize and the popup's pixels (2026-12-02)
+
+Chris reported two things from the Gtk editor in one message: a
+frame that was split top/bottom, then widened, left both windows at
+their old width with the right half of the screen blank (it *had*
+resized vertically); and a menu opened from a mode-line item popped up
+at the far right of the screen, far from the click. Both are fixed,
+both were C departures, and each has a regression test.
+
+## The resize: a split must copy the old window's orthogonal **pixels**
+
+`%split-window-install!` (`schemacs/window.scm`) gave the new window's
+pixel fields by deriving them from its cell rectangle. `C-x 2` on a
+420-pixel-wide frame (46 columns at 9 pixels, 6 over) therefore made
+children of 420 and **414** pixels. `window_resize_check` requires a
+vertical combination's children each to match the parent's width
+(`window.c:4726`), so on the next width change both of
+`resize_frame_windows`' attempts failed, neither `window_resize_apply`
+ran, and the root kept its old width while the frame had grown - the
+blank right half. The C copies OLD's exact `pixel_left`/`pixel_width`
+(vertical split) or `pixel_top`/`pixel_height` (horizontal split) -
+"Directly assign orthogonal coordinates and sizes",
+`window.c:5622` - which is what the port does now, with the exact
+setters so the cells derive from the pixels.
+
+- Regression test: `test/window-test.scm`'s `schemacs_window_select_record`
+  group - root 725 pixels wide, split below, `change-frame-size` to 100
+  columns; `(725 725 900 900)`, seen failing pre-fix with
+  `(725 720 725 720)`.
+- Verified live under broadway: 420-pixel frame splits 420/420; a
+  synthetic resize to 1400x400 leaves both windows 1400.
+- **Measurement caveat**: with the menu/tool bars on, Gtk clamps the
+  toplevel's minimum width (381 px measured), so a synthetic resize
+  below that is invisible. The live check ran with both bars off. That
+  is Gtk's own minimum, not a departure.
+
+## The popup: click posns are window-relative, menus add pixel origins
+
+Two seams, both drifted in opposite directions:
+
+1. `posn-at-x-y` (`schemacs/xdisp.scm`) stored **frame-absolute**
+   coordinates where `make_lispy_position` stores them relative to the
+   *part's own corner* (`keyboard.c:5901`): the text area's corner for
+   a text click, the window's corner for the mode/tab line, scroll bar
+   and border, the box top for fringes and margins. `x_popup_menu_1`
+   then added the window's origin again - the menu jumped by the
+   window's offset.
+2. The Gtk `menu-show` method multiplied x/y by the cell size
+   (`cell-x`/`cell-y`) as if posns were still cells. On a 9-pixel
+   column a click at x=500 asked Gtk for x=4500 - past the frame edge,
+   where it appears at the far right of the screen.
+
+Fixed at both seams: `posn-at-x-y` stores the C's window-relative
+pixels; the Gtk method passes pixels straight to
+`gtk_menu_popup_at_rect` as `pgtkmenu.c` does; `x-popup-menu-1` adds
+`window-box-left`/`window-box-top` for a buffer position (the C's
+`FIXNUMP (tem2)` arm) and `window-pixel-left`/`window-pixel-top`
+otherwise. The current-mouse-position branch uses
+`mouse-pixel-position` (the raw hook answer, pixels), not
+`mouse-position` (cells).
+
+**`posn-area` is nil on the text area** - the posn's second element is
+then the *buffer position* (`subr.el`'s `posn-area` docstring). The
+new test originally asserted `(number? (posn-area text))` and failed
+correctly: the right accessor is `posn-point`, and the popup's origin
+choice tests the raw element.
+
+Tests: `test/mode-line-test.scm`'s new
+`schemacs_editor_mode_line_menu_position` group (a recording
+`menu-show`) pins the window-relative posn and the exact frame pixel
+the menu is shown at for a mode-line and a text click;
+`test/ui/gtk/pgtk-test.scm`'s `posn-at-point` expectation subtracts
+`window-box-left`, since a posn's x is text-area-relative by the C's
+own contract.
+
+## Named departure found while checking the origins
+
+`FRAME_INTERNAL_BORDER_WIDTH` (`frame.h:1621`) - the `internal-border-width`
+frame parameter, a band Emacs paints inside the frame - is not modelled
+here (no field, no painting, no `frame-parameters` entry, no
+`internal-border` face). It defaults to **0** on an ordinary PGTK frame
+(`pgtkfns.c:1430`), so every pixel expression this pass touched is
+identical; only a user who sets the parameter sees the difference. The
+C and what a port would take are in DEPARTURES.md.
+
+## State
+
+Affected suites re-run green on the settled tree: window 33,
+window-state 65, scroll-bar 73, pgtk 225, mouse 90, menu-bar-menus 34,
+tab-bar 54, tab-line 38, tty-editor 391, mode-line 98. **Full suite
+battery: 133 suites, exit 0** (7,499 assertions, no failures and no
+DID NOT RUN). **The pty battery was not run** - it is owed and runs
+alone on request.
+
+`/tmp/headtree` was a throwaway `git worktree` used for the A/B against
+HEAD; remove it with `git worktree remove /tmp/headtree` if it is still
+listed. A running editor keeps the code it started with - restart
+before looking. The installed `se` is a snapshot:
+`make -j8 all && make install PREFIX=$HOME/.local` before judging a
+user-visible fix.
+
+## The empty-first-line font-lock crash (2026-12-02, after the resize work)
+
+Chris pasted a font-lock backtrace ending `(char=? #f #\\)`, from
+`c-font-lock-objc-methods` -> `c-find-decl-spots`. The "completely
+inside a macro" arm is `(progn (backward-char) (eq (char-before) ?\\))`
+in Emacs (`cc-engine.el:6603`) - nil-safe - and the port compared with
+`char=?`, which signals. A buffer whose first line is empty takes
+`forward-line` to position 2 with `bolp`, `backward-char` to position
+1, and `char-before` is nil; font-locking the empty first line
+(`cfd-limit` 2) crashed every time. It is `eq?` now, the tree's
+spelling of Elisp's `eq` for characters. The other two `char=?` sites
+in `cc-engine.scm` were audited: their Emacs originals are `(/=` and
+`(=`, integer comparisons that signal on nil in Emacs too.
+
+A/B on a HEAD worktree reproduces the user's exact error; the fixed
+tree scans it. Regression: `cc-engine-test.scm`'s `find_decl` group
+(636 passes). All cc suites green (cc-mode 181, cc-fonts 62, cc-cmds
+122, loadup 16); `cc-engine.scm` compiles warning-free. The pty
+battery remains owed and was not run.
+
+# Handoff - the prompt that stopped the window tree filling the frame
+# (2026-12-02)
+
+Chris: from the bottom window of a split in a tall, narrow Gtk frame,
+`C-x C-f` to open a file left the body windows squeezed up with a large
+empty area below them, "the minibuffer expanding to 3/4 of the screen";
+intermittent, and "when it opens it" - after the prompt. The state dump
+(which he captured with the back door) settled it: the minibuffer was
+not grown at all. The **root's children no longer filled the root** -
+260+260 px in a 720-px root - and their normal sizes were **0.0 and
+-5.5e-17**. The blank area was the part of the frame the window tree had
+stopped covering.
+
+## The bug
+
+`window--resize-child-windows` (`window.el:3108`) stores a *scratch*
+factor in each child's `new_normal` while it distributes DELTA, then
+clears it - "Reset new normal size fields so `window-resize-apply' won't
+use them to apply new sizes" (`window.el:3272`) - and the static
+`window_resize_apply` writes a normal only when it is a NUMBER
+(`window.c:4826`), so the old shares survive a proportional resize.
+The port's shrink/enlarge loops bound `best-window` with a named `let`,
+**shadowing** the `let*`'s `best-window` that the reset block tests. The
+outer stayed `#f`, the reset (and its recursive child resize) never ran,
+and the scratch factors were later applied as the children's real
+normal sizes - collapsing the shares to ~0. Every later frame resize
+then distributed by ~0, `window_resize_check` failed, and the resize was
+dropped: the frame grows, the tree does not.
+
+The trigger is the minibuffer. A prompt grows through
+`window--resize-root-window-vertically` with TRAIL `before` and EDGE at
+the root's bottom; the adjacent fast arm needs the window above the
+mini to be `window-sizable-p` for the **whole** delta, so it is skipped
+whenever that window cannot give all the rows - at `window-min-height`,
+or when a long, wrapping prompt needs more rows than it can spare,
+which is exactly a narrow frame. Then the **proportional** arm runs.
+Growing the prompt stores scratch conses (not numbers, harmless);
+shrinking it back stores scratch numbers, which were applied. That is
+why it was intermittent: with the bottom window tall enough the adjacent
+arm keeps the shares correct.
+
+## The fix
+
+`window--resize-child-windows` mutates the outer `best-window`,
+`best-value`, `best-delta` and `delta` as Emacs's `setq` does; the scans
+are the only named loops. `window--resize-siblings` and
+`window--resize-child-windows-normal` were audited and are faithful -
+this is the shadowed-binding hazard in its named-`let` spelling, so if
+another ported loop binds a variable that a later block reads, check it.
+
+## Evidence
+
+- Headless A/B, three windows (8 rows, 7 rows, one at the 4-row
+  minimum), `grow-mini-window` 2 then -2: pre-fix `(0.0 0.0 -2.8e-17)`;
+  fixed `(0.4444 0.3889 0.1667)`, unchanged, windows filling the root.
+- Live under broadway with **Chris's own init** (tab bar, tab line,
+  omarchy theme), frame 466x872, bottom window at its minimum: the cycle
+  leaves the shares 0.9024/0.0976, and growing the frame to 466x1132
+  leaves root 1092 = 992+100 with the mini at 1112 - the tree fills the
+  frame.
+- `test/window-test.scm`'s `schemacs_window_resize_normals` (2) pins it
+  and fails on pre-fix HEAD. `tools/window-resize-fuzz.scm` is 0
+  failures; the display suites (window, window-state, scroll-bar, mouse,
+  mode-line, tab-bar, tab-line, tty-editor, pgtk) are green; the full
+  battery is **133 suites, exit 0** (7,502 assertions, no failures and
+  no DID NOT RUN).
+
+**The lesson for the next report like this**: the user's words said
+"minibuffer", and the dump said otherwise - the minibuffer was one row
+and the *window tree* had stopped covering the frame. Ask for the dump
+early; it separates "the mini really grew" from "the tree stopped
+filling the frame" in one line.
+
+A running editor keeps the code it started with, and `se` in `~/.local`
+is still the Dec 1 snapshot: `make -j8 all && make install
+PREFIX=$HOME/.local` and restart before judging this fix.

@@ -233,6 +233,7 @@
     %lowercasep
     %mark-marker
     %marker-charpos
+    %menu-flag-set?
     %mode-function
     %nested?
     %nonexistent-modtime-nsecs

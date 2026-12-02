@@ -2907,8 +2907,12 @@
     (test-equal "a click inside the second glyph is position 2"
       2 (cadr (xd:posn-at-x-y (+ (glyph-row-x row) w0 5)
                               (+ (glyph-row-y row) 2) frame)))
+    ;; **A posn's x/y are relative to the text area**, as
+    ;; `make_lispy_position` stores them for a text click
+    ;; (`keyboard.c:5909`), so the glyph's own advance is measured from
+    ;; the box's left edge.
     (test-equal "posn-at-point's x is the first glyph's own advance"
-      (+ (glyph-row-x row) w0)
+      (- (+ (glyph-row-x row) w0) (fr:window-box-left w))
       (car (caddr (xd:posn-at-point 2 w))))
     (test-equal "pos-visible's X is the tall first glyph's advance"
       w0

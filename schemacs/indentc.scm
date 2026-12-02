@@ -47,9 +47,10 @@
     ;; The window and frame accessors the row layout measures with:
     ;; `xdisp.c`'s `init_iterator' reads the same fields.
     (only (schemacs frame)
-          %window-hscroll %window-start frame-width selected-window
+          %window-hscroll %window-start frame-root-window frame-width
+          selected-window
           window-body-width window-buffer window-frame window-width
-          window-box-width
+          window-box-width window-pixel-width
           window-left-fringe-width window-right-fringe-width
           ;; `window-start` answers the redisplay's marker (`w->start`).
           ;; It was defined in this library until the window-state pass;
@@ -646,23 +647,35 @@
     ;; where Emacs reads it, and `init_iterator' is `xdisp.c'.
 
     (define (window-full-width? window)
-      ;; Whether WINDOW spans the whole frame: GNU Emacs's
-      ;; `WINDOW_FULL_WIDTH_P'. This editor's windows are tiled the same
-      ;; way, so a window is full width when it is as wide as the frame.
+      ;; Whether WINDOW spans the whole frame horizontally: GNU Emacs's
+      ;; `WINDOW_FULL_WIDTH_P' (`window.h:701').
       ;;
-      ;; **The window's own frame**, not the selected one: the C is
+      ;; **Pixels, and against the frame's root window.** The C is
       ;;
       ;;   WINDOW_PIXEL_WIDTH (W)
       ;;    == WINDOW_PIXEL_WIDTH (FRAME_ROOT_WINDOW (WINDOW_XFRAME (W)))
       ;;
-      ;; (`window.h:701'). It read `(*current-frame*)' while `render!'
-      ;; bound that to the frame being drawn, which made the two the same
-      ;; thing by accident; with the binding gone they are not, and a
-      ;; window in a second frame has to be measured against its own.
+      ;; and it has to be: `window--pixel-to-total' rounds a window's
+      ;; *column* count (`window.el:2816' - "this can make windows
+      ;; appear _larger_ than the containing frame (line/column-wise)
+      ;; because the latter's sizes are not (yet) rounded"), so after a
+      ;; resize to a pixel width that is not a whole number of columns
+      ;; the root's children are 37 columns in a 36-column frame. A
+      ;; column test then calls a full-width window partial-width, and
+      ;; `window-truncates-lines?' truncates its lines instead of
+      ;; wrapping them - the whole window behaving as if it were a
+      ;; split - until something resizes it again.
+      ;;
+      ;; **The window's own frame**, not the selected one: it read
+      ;; `(*current-frame*)' while `render!' bound that to the frame
+      ;; being drawn, which made the two the same thing by accident;
+      ;; with the binding gone they are not, and a window in a second
+      ;; frame has to be measured against its own.
       ;;--------------------------------------------------------------
       (let ((frame (window-frame window)))
         (and frame
-             (= (window-width window) (frame-width frame)))))
+             (= (window-pixel-width window)
+                (window-pixel-width (frame-root-window frame))))))
 
     (define (window-truncates-lines? window . args)
       ;; Whether WINDOW cuts long lines off instead of continuing them:

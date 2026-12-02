@@ -439,6 +439,8 @@
           menu-items-item-equiv-key menu-items-item-definition
           menu-items-item-type menu-items-item-selected menu-items-item-help
           menu-items-item-length
+          ;; The C's `!NILP` for a raw enable/selected slot.
+          %menu-flag-set?
           MENU-KEYMAPS MENU-FOR-CLICK
           init-menu-items finish-menu-items
           parse-single-submenu digest-single-submenu update-submenu-strings
@@ -5268,6 +5270,27 @@
           (set! (pgtk-toolbar-height d) 0)
           (widget:hide tb))))
 
+    (define (pgtk-same-widget-list? a b)
+      ;; Whether two lists of widget proxies wrap the same GObjects, in
+      ;; the same order.
+      ;;
+      ;; **`eq?` cannot answer it.** `container:get-children` builds a
+      ;; *fresh proxy* for every child on every call - measured: two
+      ;; calls, thirteen buttons, `eq?` false for all thirteen - so a
+      ;; bar that already shows exactly these widgets looked different
+      ;; every time, and every apply removed and re-inserted all of
+      ;; them: 13 `container:remove` + 13 `toolbar:insert` crossings, a
+      ;; click's whole menu-bar-and-tool-bar refill, measured at ~0.6 s.
+      ;; The proxies' `value` slots are the pointers guile-gi hands the
+      ;; C functions, and those are the same object's address.
+      ;;--------------------------------------------------------------
+      (and (= (length a) (length b))
+           (let loop ((a a) (b b))
+             (or (null? a)
+                 (and (= (pointer-address (slot-ref (car a) 'value))
+                         (pointer-address (slot-ref (car b) 'value)))
+                      (loop (cdr a) (cdr b)))))))
+
     (define (pgtk-toolbar-set-children! tb widgets)
       ;; Put WIDGETS in the toolbar, in order - the `set-children' half of
       ;; `(schemacs ui gtk toolbar-cache)`'s builder. A bar that already
@@ -5284,11 +5307,7 @@
       ;; button whose item moved, and this cache need not.
       ;;--------------------------------------------------------------
       (let ((current (container:get-children tb)))
-        (unless (and (= (length current) (length widgets))
-                     (let loop ((a current) (b widgets))
-                       (cond ((null? a) #t)
-                             ((eq? (car a) (car b)) (loop (cdr a) (cdr b)))
-                             (else #f))))
+        (unless (pgtk-same-widget-list? current widgets)
           (for-each (lambda (w) (container:remove tb w)) current)
           (for-each (lambda (w) (toolbar:insert tb w -1)) widgets))))
 
@@ -5574,7 +5593,7 @@
                        (selected (vector-ref items
                                              (+ i menu-items-item-selected)))
                        (help (vector-ref items (+ i menu-items-item-help)))
-                       (wv (make-widget-value item-name #f (not (not enable))
+                       (wv (make-widget-value item-name #f (%menu-flag-set? enable)
                                               (and (string? help) help))))
                   (if prev-wv
                       (set!widget-value-next prev-wv wv)
@@ -5591,7 +5610,7 @@
                             ((eq? type ':toggle) 'toggle)
                             ((eq? type ':radio) 'radio)
                             (else (error "bad button type" type))))
-                  (set!widget-value-selected! wv (not (not selected)))
+                  (set!widget-value-selected! wv (%menu-flag-set? selected))
                   (set! prev-wv wv)
                   (loop (+ i menu-items-item-length))))))))
         ;; "Deal with the title, if it is non-nil."
@@ -5772,14 +5791,17 @@
       ;; GNU Emacs's `terminal->menu_show_hook` for a Gtk frame:
       ;; `pgtk_menu_show` (`pgtkmenu.c:588`).
       ;;
-      ;; **X and Y arrive in cells and Gtk wants pixels.** The display
-      ;; interface's coordinates are the renderer's - one per cell - and
-      ;; `gtk_menu_popup_at_rect` places its rectangle in *pixels*, so a
-      ;; menu asked for at the mode line went to the top-left of the
-      ;; screen (40 cells asked as 40 pixels). The cell-to-pixel mapping
-      ;; is the same `cell-x`/`cell-y` the renderer draws with.
+      ;; **X and Y arrive in pixels, as `x_popup_menu_1` computes
+      ;; them** (`menu.c:1260`: the posn's pixel offsets plus the
+      ;; window's pixel edges), and `gtk_menu_popup_at_rect` places its
+      ;; rectangle in pixels on the frame's GdkWindow. **No conversion
+      ;; here.** This used `cell-x`/`cell-y` when the renderer's posns
+      ;; were cells; since `posn-at-x-y` was made pixel-based they are
+      ;; pixels, and multiplying by the cell size again put a mode-line
+      ;; menu a factor of `FRAME_COLUMN_WIDTH` too far right and a
+      ;; factor of `FRAME_LINE_HEIGHT` too low.
       ;;--------------------------------------------------------------
-      (pgtk-menu-show d frame (cell-x x) (cell-y y) flags title))
+      (pgtk-menu-show d frame x y flags title))
 
     (define (pgtk-menu-selection! d call-data)
       ;; xmenu.c's `menubar_selection_callback` (`:794`): the clicked
@@ -6135,12 +6157,7 @@
          ;; bar-set-children
          (lambda (bar widgets)
            (let ((current (container:get-children bar)))
-             (unless
-                 (and (= (length current) (length widgets))
-                      (let loop ((a current) (b widgets))
-                        (cond ((null? a) #t)
-                              ((eq? (car a) (car b)) (loop (cdr a) (cdr b)))
-                              (else #f))))
+             (unless (pgtk-same-widget-list? current widgets)
                (for-each (lambda (w) (container:remove bar w)) current)
                (for-each (lambda (w) (menu-shell:append bar w))
                          widgets)))))))

@@ -235,6 +235,11 @@
          ;; display begins, where its last glyph was, and the line-number
          ;; cache `%l' counts from
          %window-start set-window-start! set-window-point!
+         ;; `w->start_at_line_beg`: whether that start is a line
+         ;; beginning. A window whose start is a *screen row* inside a
+         ;; wrapped line has an `start_at_line_beg` of nil, and the
+         ;; first row then draws the left continuation bitmap.
+         window-start-at-line-beg
          ;; `w->force_start`: set by `set-window-start!`, honoured and
          ;; cleared by `scroll-to-cursor!` (`xdisp.c:20746`).
          window-force-start? set-window-force-start?!
@@ -687,7 +692,7 @@
     ;; screen column zero - see `line-display-rows'.
     ;;------------------------------------------------------------------
 
-    (define (recenter-window-on-cursor! window ed cursor-start vheight)
+    (define (recenter-window-on-cursor! window ed point-pos vheight)
       ;; Put WINDOW's start half a window's height *backward* from its
       ;; point - GNU Emacs's `recenter:' label (`xdisp.c:21150') at the
       ;; default settings, which is where every window whose point has
@@ -728,19 +733,58 @@
       ;; past the top of the window the window starts at the beginning of
       ;; point's own line instead - "If cursor did not appear assume that
       ;; the middle of the window is in the first line of the window."
+      ;; The guard is the `(>= n vheight)' arm below; a window tall enough
+      ;; to centre in cannot reach it, and a one-row window always does.
+      ;;
+      ;; **The walk is by screen *rows*, and the start it produces can be
+      ;; part-way into a wrapped line.** `move_it_vertically_backward`
+      ;; backs up `nlines = max (1, dy / line height)` *screen lines*
+      ;; (`xdisp.c:11290' - "Move iterator IT backward by a specified
+      ;; y-distance"), which for a wrapped line are the line's own rows,
+      ;; and the start it leaves is wherever that row begins. `w->start`
+      ;; is then set from the iterator's character position
+      ;; (`:21298') and `w->start_at_line_beg` is computed from the
+      ;; character *before* it (`:21451') - nil for a row start inside a
+      ;; line. Measured on Emacs 31.1: 500 `C-f` along 307-character
+      ;; lines in a 33-column terminal leaves `(window-start)' at 341,
+      ;; the second screen row of the second line (its line starts at
+      ;; 309), with point 501 five rows below it.
+      ;;
+      ;; Walking whole *lines* - which this did - cannot put a cursor that
+      ;; is more than half a window's rows into one line back on screen:
+      ;; every step back was the whole line, the start stuck at the line
+      ;; beginning, and the cursor stayed below the window for ever. The
+      ;; walk here is `vertical-motion`'s (`indentc.scm`), row by row
+      ;; through the slices of each line, and the start it answers is
+      ;; `%row-beginning` - a position `%window-start-set!` records with
+      ;; `start-at-line-beg` nil, so the first row draws the left
+      ;; continuation bitmap (`start_display`, `xdisp.c:3864`).
       ;;--------------------------------------------------------------
-      (let loop ((back (quotient vheight 2)) (rows 0) (pos cursor-start))
-        (if (or (<= back 0) (= pos (buffer-beg ed)))
-            (%window-start-set!
-             window (if (>= rows vheight) cursor-start pos))
-            (let* ((above (text-editor-get-start-of-line ed (- pos 1)))
-                   (tall (window-line-rows-at window above)))
-              (loop (- back tall) (+ rows tall) above)))))
+      (let* ((pt (max (buffer-beg ed) (min point-pos (buffer-z ed))))
+             (n (max 1 (quotient vheight 2)))
+             (line-start (text-editor-get-start-of-line ed pt))
+             (slices (window-line-slices-at window line-start))
+             (k (%row-of-position window line-start (- pt line-start))))
+        (%window-start-set!
+         window
+         (if (>= n vheight)
+             line-start
+             (let loop ((line line-start) (rows slices) (row k) (left n))
+               (cond
+                ((<= left 0) (%row-beginning line rows row))
+                ((> row 0) (loop line rows (- row 1) (- left 1)))
+                ((= line (buffer-beg ed)) (buffer-beg ed))
+                (else
+                 (let* ((prev (text-editor-get-start-of-line ed (- line 1)))
+                        (prev-slices (window-line-slices-at window prev)))
+                   (loop prev prev-slices
+                         (max 0 (- (length prev-slices) 1))
+                         (- left 1))))))))))
 
     (define (window-move-screen-lines window pos n)
       ;; POS moved N *screen rows* in WINDOW - negative toward the
-      ;; beginning, positive toward the end - snapping to line starts as
-      ;; Emacs's `move_it_vertically`/`move_it_vertically_backward` do.
+      ;; beginning, positive toward the end - as Emacs's
+      ;; `move_it_vertically`/`move_it_vertically_backward` do.
       ;;
       ;; **A screen row, not a line.** A wrapped line is several rows,
       ;; and `scroll-down-command` counting *lines* overshot by the
@@ -749,34 +793,48 @@
       ;; `scroll-to-cursor!` put the window straight back, so the view
       ;; stuck. Measured, 300-character lines in an 80-column terminal:
       ;; `window-start` 5863, 5554, then 5554 for ever.
+      ;;
+      ;; **The answer is a screen-row start, which may be part-way into a
+      ;; line.** `move_it_vertically` stops on the row it reaches, not on
+      ;; a line beginning, so a page scroll through wrapped lines leaves
+      ;; the window started mid-line - and POS, the position it moves
+      ;; from, may itself be one, because the recentring walk
+      ;; (`recenter-window-on-cursor!`) produces them. The walk is
+      ;; `vertical-motion`'s (`indentc.scm`): within a line the rows are
+      ;; its slices, and a row's position is `%row-beginning`.
+      ;;
+      ;; The old walk stepped whole *lines* and snapped back to their
+      ;; starts; from a mid-line start it then counted the rows of the
+      ;; line the start was in as if the start were its beginning, so a
+      ;; page move from a recentred start went the wrong distance.
       ;;--------------------------------------------------------------
-      (let ((ed (window-buffer window)))
+      (let* ((ed (window-buffer window))
+             (line (text-editor-get-start-of-line ed pos))
+             (slices (window-line-slices-at window line))
+             (k (%row-of-position window line (- pos line))))
         (if (<= n 0)
-            (let loop ((pos pos) (left (- n)))
-              (if (or (<= left 0) (= pos (buffer-beg ed)))
-                  pos
-                  ;; The line before POS: POS is a line beginning, so its
-                  ;; predecessor's start is the start of the line holding
-                  ;; POS - 1 (the newline that ended it). **Stepping
-                  ;; twice, to POS's line and then to the one before it,
-                  ;; made every backward move two lines for one** - the
-                  ;; scroll path `scroll-down-command`, `M-v` and the
-                  ;; scroll bar all share; measured here as a six-line
-                  ;; page landing twelve lines up.
-                  (let ((prev (if (= pos (buffer-beg ed))
-                                  pos
-                                  (text-editor-get-start-of-line ed (- pos 1)))))
-                    (if (= prev pos)
-                        pos
-                        (loop prev (- left (window-line-rows-at window prev)))))))
-            (let loop ((pos pos) (left n))
-              (if (or (<= left 0) (= pos (buffer-z ed)))
-                  pos
-                  (let* ((end (text-editor-get-end-of-line ed pos))
-                         (next (if (< end (buffer-z ed)) (+ end 1) end)))
-                    (if (= next pos)
-                        pos
-                        (loop next (- left (window-line-rows-at window pos))))))))))
+            (let loop ((line line) (slices slices) (row k) (left (- n)))
+              (cond
+               ((<= left 0) (%row-beginning line slices row))
+               ((> row 0) (loop line slices (- row 1) (- left 1)))
+               ((= line (buffer-beg ed)) (buffer-beg ed))
+               (else
+                (let* ((prev (text-editor-get-start-of-line ed (- line 1)))
+                       (prev-slices (window-line-slices-at window prev)))
+                  (loop prev prev-slices
+                        (max 0 (- (length prev-slices) 1))
+                        (- left 1))))))
+            (let loop ((line line) (slices slices) (row k) (left n))
+              (cond
+               ((<= left 0) (%row-beginning line slices row))
+               ((< row (- (length slices) 1))
+                (loop line slices (+ row 1) (- left 1)))
+               (else
+                (let ((next (line-next-start ed line)))
+                  (if next
+                      (loop next (window-line-slices-at window next)
+                            0 (- left 1))
+                      (buffer-z ed)))))))))
 
     (define (window-scroll window n)
       ;; GNU Emacs's `window_scroll` (`window.c`) as the two commands use
@@ -895,10 +953,11 @@
       ;; "Visible" means the cursor's *screen row*, not its buffer line:
       ;; a wrapped line is several rows tall, so a window whose start is
       ;; a line has to be able to say that the cursor's line begins above
-      ;; it and the cursor's own row does not. A window's start is always
-      ;; a line beginning - Emacs's `start_at_line_beg', which is what
-      ;; ordinary scrolling gives - so the start is a line and its rows
-      ;; follow from it.
+      ;; it and the cursor's own row does not. **A window's start need not
+      ;; be a line beginning**: recentring inside a wrapped line puts it
+      ;; on a screen-row start part-way along a line (`start_at_line_beg`
+      ;; nil - see `recenter-window-on-cursor!`), and the cursor may be on
+      ;; that same line below the start. The walk below handles both.
       ;;
       ;; When point is not visible the answer is
       ;; `recenter-window-on-cursor!', in *either* direction - which is
@@ -967,8 +1026,7 @@
                     ;; Emacs 31.1 the same case answers `(window-start)` 1
                     ;; with the output on screen; here it was `point-max`
                     ;; and the rows were blank.
-                    (recenter-window-on-cursor!
-                     window ed (text-editor-get-start-of-line ed pt) vheight)
+                    (recenter-window-on-cursor! window ed pt vheight)
                     (max (buffer-beg ed)
                          (min (window-start window) (buffer-z ed))))
                   raw-start)))
@@ -1014,10 +1072,21 @@
             #t
             (let ((cursor-start (text-editor-get-start-of-line ed pt)))
               (cond
+               ((< pt start)
+                ;; point is above the window's first row
+                (recenter-window-on-cursor! window ed pt vheight))
                ((< cursor-start start)
-                ;; point's line begins above the window, so point is not
-                ;; visible
-                (recenter-window-on-cursor! window ed cursor-start vheight))
+                ;; **The window begins part-way into the cursor's line** -
+                ;; a recentred start inside a wrapped line. The cursor is
+                ;; below the start on that same line, so the fragment laid
+                ;; out from the start says which row it is on; there are
+                ;; no rows above it. `%row-of-position` and not
+                ;; `rows-row-of-column`: a cursor on the line's newline is
+                ;; at the end of the text, which is its *last* row, and
+                ;; `rows-row-of-column` answers 0 past the end.
+                (let ((k (%row-of-position window start (- pt start))))
+                  (when (>= k vheight)
+                    (recenter-window-on-cursor! window ed pt vheight))))
                (else
                 ;; walk down from the start to the cursor's line, counting
                 ;; rows
@@ -1025,18 +1094,16 @@
                   (cond
                    ((>= used vheight)
                     ;; the cursor's line has fallen off the bottom
-                    (recenter-window-on-cursor! window ed cursor-start
-                                                vheight))
+                    (recenter-window-on-cursor! window ed pt vheight))
                    ((= pos cursor-start)
                     ;; the cursor's line: visible only if its own row is
-                    (let ((k (rows-row-of-column
-                              (window-line-slices-at window pos)
-                              (- pt cursor-start))))
+                    ;; (`%row-of-position`: a point on the newline of a
+                    ;; wrapped line is on its last row)
+                    (let ((k (%row-of-position window pos (- pt cursor-start))))
                       (when (>= (+ used k) vheight)
                         ;; its row is below the window, so point is not
                         ;; visible
-                        (recenter-window-on-cursor! window ed cursor-start
-                                                    vheight))))
+                        (recenter-window-on-cursor! window ed pt vheight))))
                    (else
                     (let ((next (line-next-start ed pos)))
                       ;; visible as it stands, or the walk ran past the end
@@ -4079,6 +4146,24 @@ buffer size, the line number and the column number."
                              #f)
                             (else (loop (+ i 1))))))))))
 
+    (define (window-layout-start window line-start)
+      ;; Where WINDOW's layout of the line beginning at LINE-START
+      ;; begins: the line's own beginning, unless the window begins
+      ;; part-way into that line - a start inside a wrapped line, which
+      ;; the recentring walk (`recenter-window-on-cursor!`) produces and
+      ;; `%window-start-set!` records with `start_at_line_beg` nil - in
+      ;; which case it is the window's start. Emacs's `start_display`
+      ;; (`xdisp.c:3864`) makes the same distinction: a window start
+      ;; that is not a line beginning lays the line out from that
+      ;; position, and the first row carries the continuation width.
+      ;;
+      ;; The character before the start must be the line's newline for a
+      ;; *previous* line to be the cursor's: LINE-START is the cursor's
+      ;; own line, so any start greater than it is inside that same line.
+      ;;--------------------------------------------------------------
+      (let ((start (window-start window)))
+        (if (< line-start start) start line-start)))
+
     (define (cursor-screen-position window)
       ;; Where on the screen WINDOW's point belongs, as a pair, or #f
       ;; when it is scrolled out of view. In frame coordinates: the
@@ -4102,10 +4187,17 @@ buffer size, the line number and the column number."
       (let* ((ed (window-buffer window))
              (pt (window-point window))
              (line-start (text-editor-get-start-of-line ed pt))
-             (column (- pt line-start))
-             (line-string (line-string-at ed line-start))
-             (texts (line-display-texts ed line-start))
-             (rows (window-line-slices-at window line-start))
+             ;; **The window may begin part-way into this line.** Its
+             ;; start is then a screen-row start inside the line, and
+             ;; what the cursor is placed against is the fragment laid
+             ;; out from that start - the same fragment the row walk in
+             ;; `display-window!` builds. Laying the whole line out and
+             ;; counting rows from the line's own beginning would add
+             ;; the rows that are scrolled above the window.
+             (layout-start (window-layout-start window line-start))
+             (column (- pt layout-start))
+             (texts (line-display-texts ed layout-start))
+             (rows (window-line-slices-at window layout-start))
              (width (window-box-width window))
              (vheight (window-body-height window))
              ;; The cursor's own row is not its line's row: a wrapped
@@ -4114,14 +4206,24 @@ buffer size, the line number and the column number."
              ;; rows before the one the cursor's column falls on. The
              ;; count above comes from the glyph matrix when it can answer
              ;; (see `rows-above-in-window`), which is what makes moving
-             ;; point cost a cursor rather than a window.
-             (screen-row (+ (or (rows-above-in-window window line-start)
-                                (rows-above window line-start))
-                            (rows-row-of-column rows column)))
+             ;; point cost a cursor rather than a window. A fragment's
+             ;; rows have nothing above them.
+             ;; `%row-of-position`'s rule over the slices already in hand:
+             ;; a column at or past the end of the text is on its last
+             ;; row (a cursor on the newline).
+             (k (let loop ((rest rows) (n 0))
+                  (cond ((null? rest) (max 0 (- n 1)))
+                        ((< column (cdr (car rest))) n)
+                        (else (loop (cdr rest) (+ n 1))))))
+             (screen-row (+ (if (= layout-start line-start)
+                                (or (rows-above-in-window window line-start)
+                                    (rows-above window line-start))
+                                0)
+                            k))
              ;; The column within its *row*: a continuation row starts at
              ;; screen column zero, so the cursor's display column is
              ;; measured from where its row begins, not the line.
-             (row-start (car (list-ref rows (rows-row-of-column rows column))))
+             (row-start (car (list-ref rows k)))
              (unit (car (display-cell-size (current-display))))
              ;; **The cursor's x is pixels** (`w->cursor.x`), measured
              ;; with the same per-face advances the row was laid out
@@ -4129,7 +4231,7 @@ buffer size, the line number and the column number."
              ;; own start, and - on an hscrolled line - the hscroll.
              (column-units
               (%call-with-line-measure
-               window ed line-start texts
+               window ed layout-start texts
                (lambda ()
                  (let* ((len (vector-length texts))
                         (offsets (list->vector
@@ -4274,19 +4376,22 @@ buffer size, the line number and the column number."
       ;;--------------------------------------------------------------
       (let* ((ed (window-buffer window))
              (line-start (text-editor-get-start-of-line ed pos))
-             (column (- pos line-start))
-             (texts (line-display-texts ed line-start))
-             (slices (%window-line-slices window texts line-start)))
+             ;; a window start inside this line - see the same binding in
+             ;; `cursor-screen-position`
+             (layout-start (window-layout-start window line-start))
+             (column (- pos layout-start))
+             (texts (line-display-texts ed layout-start))
+             (slices (%window-line-slices window texts layout-start)))
         (if (null? slices)
             #f
-            (let* ((k (%row-of-position window line-start column))
+            (let* ((k (%row-of-position window layout-start column))
                    (slice (and (< k (length slices))
                                (list-ref slices k))))
               (if (not slice)
                   #f
                   (let* ((from (car slice))
                          (to (cdr slice))
-                         (metrics (row-metrics ed (+ line-start from)
+                         (metrics (row-metrics ed (+ layout-start from)
                                                (- to from)
                                                (= k (- (length slices) 1))))
                          (base-row (rows-above-in-window window line-start))
@@ -4538,14 +4643,17 @@ buffer size, the line number and the column number."
                    (posn-at-x-y (cdr coords) (car coords)
                                 (window-frame window))
                    (let* ((line-start (text-editor-get-start-of-line ed pos))
-                    (column (- pos line-start))
-                    (rows (window-line-slices-at window line-start))
-                    (k (rows-row-of-column rows column))
-                    (texts (line-display-texts ed line-start))
+                    (layout-start (window-layout-start window line-start))
+                    (column (- pos layout-start))
+                    (rows (window-line-slices-at window layout-start))
+                    (k (%row-of-position window layout-start column))
+                    (texts (line-display-texts ed layout-start))
                     (row-start (car (list-ref rows k)))
                     (width (window-box-width window))
-                    (screen-row (+ (or (rows-above-in-window window line-start)
-                                       (rows-above window line-start))
+                    (screen-row (+ (if (= layout-start line-start)
+                                       (or (rows-above-in-window window line-start)
+                                           (rows-above window line-start))
+                                       0)
                                    k))
                     (vheight (window-body-height window)))
                (and (>= screen-row 0) (< screen-row vheight)
@@ -5105,7 +5213,7 @@ buffer size, the line number and the column number."
 
     (define (build-row! ed row texts from to x0 y width
                         line-start more? truncated? row-width fill-width
-                        metrics)
+                        metrics continuation-start?)
       ;; Fill ROW from one screen row of a line: `display_line`.
       ;;
       ;; The row keeps the glyphs, the geometry it was drawn at, the two
@@ -5186,8 +5294,14 @@ buffer size, the line number and the column number."
         (set-glyph-row-continued! row more?)
         ;; `MATRIX_ROW_CONTINUATION_LINE_P` (`dispextern.h:1300`): the
         ;; row starts part-way into its line, so the left fringe draws
-        ;; the continuation bitmap.
-        (set-glyph-row-continuation-line! row (> from 0))
+        ;; the continuation bitmap. The window's *first* row counts when
+        ;; the window start is inside a line (`start_at_line_beg` nil,
+        ;; `start_display`'s `continuation_lines_width > 0`,
+        ;; `xdisp.c:3864-3876`) - the window begins part-way into the
+        ;; line even though the row begins at a screen row.
+        (set-glyph-row-continuation-line! row
+                                          (or (> from 0)
+                                              (and continuation-start? #t)))
         (set-glyph-row-truncated-on-right! row truncated?)
         (set-glyph-row-displays-text! row #t)
         (set-glyph-row-ends-at-zv! row #f)
@@ -5534,7 +5648,12 @@ buffer size, the line number and the column number."
                                         (build-row! ed slot texts (car slice) (cdr slice)
                                                     row-x yy row-width line-start
                                                     continued? truncated?
-                                                    0 fill-width metrics)))
+                                                    0 fill-width metrics
+                                                    ;; is this the window's
+                                                    ;; first row, in a line
+                                                    ;; that began above it?
+                                                    (and (not (window-start-at-line-beg window))
+                                                         (= line-start (window-start window))))))
                                     (rloop (cdr rest) (+ k 1)
                                            (+ yy (cdr metrics)) (+ r 1)))))))
                       ;; **`w->window_end_pos` is recorded here, as the
@@ -7672,6 +7791,16 @@ buffer size, the line number and the column number."
                        (< y-pixel (+ w-top-px w-height-px))
                        (>= x-pixel w-left-px)
                        (< x-pixel (+ w-left-px w-width-px)))
+                  ;; **The posn stores coordinates RELATIVE to the
+                  ;; window**, which is what `make_lispy_position` does
+                  ;; (`keyboard.c:5896`: "Pixel coordinates relative to
+                  ;; the window corner") and what `x_popup_menu_1` adds
+                  ;; the window's pixel edges back to; a text-area click
+                  ;; is relative to the text area's own corner
+                  ;; (`:5909`). Storing the frame pixels instead makes
+                  ;; every reader that adds an origin count them twice -
+                  ;; a mode-line menu opened a whole cell-size away from
+                  ;; the click.
                   (cond
                    ;; **`ON_VERTICAL_BORDER`: a line row's grabbable edge.**
                    ;; `coordinates_in_window` tests the mode, header and
@@ -7699,7 +7828,8 @@ buffer size, the line number and the column number."
                                (and (eq? side 'left)
                                     (not (window-leftmost? w))
                                     (= column left)))))
-                    (list w 'vertical-line (cons x y) 0))
+                    (list w 'vertical-line
+                          (cons (- x-pixel w-left-px) (- y-pixel w-top-px)) 0))
                    ;; **The tab line.** GNU Emacs's `coordinates_in_window`
                    ;; tests `WINDOW_WANTS_TAB_LINE_P` before the mode line
                    ;; and answers `(WINDOW tab-line (X . Y) TIME OBJECT)`,
@@ -7725,9 +7855,13 @@ buffer size, the line number and the column number."
                            (pos (- column left)))
                       (if (and line (string? line)
                                (>= pos 0) (< pos (string-length line)))
-                          (list w 'tab-line (cons x y) 0
+                          (list w 'tab-line
+                                (cons (- x-pixel w-left-px)
+                                      (- y-pixel w-top-px)) 0
                                 (%tab-line-string-at line pos))
-                          (list w 'tab-line (cons x y) 0))))
+                          (list w 'tab-line
+                                (cons (- x-pixel w-left-px)
+                                      (- y-pixel w-top-px)) 0))))
                    ((and (>= y-pixel (+ (window-box-top w)
                                         (window-box-height w)))
                          (< y-pixel (+ w-top-px w-height-px))
@@ -7757,8 +7891,13 @@ buffer size, the line number and the column number."
                            (pos (- column left)))
                       (if (and line (string? line)
                                (>= pos 0) (< pos (string-length line)))
-                          (list w 'mode-line (cons x y) 0 (cons line pos))
-                          (list w 'mode-line (cons x y) 0))))
+                          (list w 'mode-line
+                                (cons (- x-pixel w-left-px)
+                                      (- y-pixel w-top-px)) 0
+                                (cons line pos))
+                          (list w 'mode-line
+                                (cons (- x-pixel w-left-px)
+                                      (- y-pixel w-top-px)) 0))))
                    ;; **The scroll bar columns answer the bar only below
                    ;; the lines above.** `coordinates_in_window` tests
                    ;; the mode line and tab line *first*
@@ -7772,7 +7911,9 @@ buffer size, the line number and the column number."
                    ((and (> bar-px 0)
                          (>= x-pixel bar-left)
                          (< x-pixel (+ bar-left bar-px)))
-                    (list w 'vertical-scroll-bar (cons x y) 0))
+                    (list w 'vertical-scroll-bar
+                          (cons (- x-pixel w-left-px) (- y-pixel w-top-px))
+                          0))
                    ;; **A text row's border column.** With no scroll
                    ;; bars the vertical border is the window's last
                    ;; column, and `coordinates_in_window` answers
@@ -7790,20 +7931,28 @@ buffer size, the line number and the column number."
                                      (- (+ w-left-px w-width-px) 1))))
                            (and (>= x-pixel border-x)
                                 (< x-pixel (+ border-x 1)))))
-                    (list w 'vertical-line (cons x y) 0))
+                    (list w 'vertical-line
+                          (cons (- x-pixel w-left-px) (- y-pixel w-top-px))
+                          0))
                    ;; **The fringes.** `coordinates_in_window`
                    ;; answers `ON_LEFT_FRINGE`/`ON_RIGHT_FRINGE` for the
                    ;; gutter pixels (`window.c:1465`), before the text
                    ;; area's own mapping. They are pixels, not columns:
                    ;; an 8-pixel fringe is narrower than a zoomed cell.
                    ((< x-pixel (window-box-left w))
-                    (list w 'left-fringe (cons x y) 0))
+                    (list w 'left-fringe
+                          (cons (- x-pixel w-left-px)
+                                (- y-pixel (window-box-top w))) 0))
                    ((>= x-pixel (+ (window-box-left w)
                                    (window-box-width w)))
-                    (list w 'right-fringe (cons x y) 0))
+                    (list w 'right-fringe
+                          (cons (- x-pixel w-left-px)
+                                (- y-pixel (window-box-top w))) 0))
                    (else
                     (list w (%buffer-posn-from-pixels w y-pixel x-pixel)
-                          (cons x y) 0)))
+                          (cons (- x-pixel (window-box-left w))
+                                (- y-pixel (window-box-top w)))
+                          0)))
                   (loop (cdr rest)))))))))
 
     ;;----------------------------------------------------------------

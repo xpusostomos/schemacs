@@ -13180,7 +13180,12 @@
                      (bolp)             ; "forward-line has funny behavior at eob."
                      (>= (point) (*cfd-limit*))
                      (begin (backward-char)
-                            (char=? (char-before) #\\))))
+                            ;; Emacs's `(eq (char-before) ?\\)': nil-safe.
+                            ;; `char=?' would signal on the `#f' at
+                            ;; `point-min' - a buffer whose first line is
+                            ;; empty reaches `backward-char' onto
+                            ;; position 1 and crashed font-lock here.
+                            (eq? (char-before) #\\))))
               ;; "(Maybe) completely inside a macro.  Only need to trig
               ;; the (< cfd-continue-pos cfd-start-pos) case below to make
               ;; it set things up."

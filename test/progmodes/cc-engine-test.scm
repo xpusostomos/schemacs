@@ -2088,6 +2088,24 @@
    (test-equal "a range that does not start at a comment starter is returned"
                (cons 6 12) (c-collect-line-comments (cons 6 12)))))
 
+;; **A buffer whose first line is empty reaches the "inside a macro"
+;; arm with `(char-before)' nil.** Emacs compares with `eq'
+;; (`cc-engine.el:6603'), which is nil-safe; the port compared with
+;; `char=?', which signals - the crash font-lock reported as
+;; `(char=? #f #\\)' when the region was the empty first line
+;; (`c-find-decl-spots' with LIMIT 2). The bug is in the shared
+;; `c-find-decl-spots', so a c-mode buffer reaches it as the
+;; Objective-C matcher did.
+(cfd-buffer "\nint x;"
+ (lambda ()
+   (goto-char (point-min))
+   (test-equal "an empty first line is scanned without an error"
+               'ok
+               (begin
+                 (c-find-decl-spots 2 (c-lang-const c-decl-start-re c) #f
+                                    (lambda (match-pos in-macro top-level) #f))
+                 'ok))))
+
 (cfd-buffer "foo bar"
  (lambda ()
    (c-clear-found-types)

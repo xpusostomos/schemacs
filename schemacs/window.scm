@@ -672,7 +672,39 @@ narrower, explicitly specify the SIZE argument of that function."
       ;; split axis; the other siblings are untouched, which is what the
       ;; C's `window_resize_apply` computes when
       ;; `window-combination-resize` is nil.
+      ;;
+      ;; **"Directly assign orthogonal coordinates and sizes."**
+      ;; (`window.c:5622'.) The C gives NEW the OLD window's exact
+      ;; pixel rectangle *across* the split axis - `pixel_left` and
+      ;; `pixel_width` for a vertical split, `pixel_top` and
+      ;; `pixel_height` for a horizontal one - before
+      ;; `window_resize_apply` resizes only along that axis:
+      ;;
+      ;;   if (horflag)
+      ;;     { n->pixel_top = o->pixel_top; n->pixel_height = o->pixel_height; }
+      ;;   else
+      ;;     { n->pixel_left = o->pixel_left; n->pixel_width = o->pixel_width; }
+      ;;
+      ;; **The pixels, not the cells.** NEW is made from OLD's cell
+      ;; rectangle, and a frame's inner size is not always a whole
+      ;; number of columns or lines: a 420-pixel-wide frame at 9-pixel
+      ;; columns is 46 columns and 6 pixels over, so a window made from
+      ;; `total_cols' alone is 414 pixels wide. Measured on a Gtk frame:
+      ;; after `C-x 2' at that width the two children were 420 and 414,
+      ;; `window_resize_check`'s "every child must match its parent"
+      ;; then failed on the first *horizontal* frame resize, and
+      ;; `resize_frame_windows`' "play safe" arm dropped the whole
+      ;; resize - the frame got wider and its windows did not, leaving
+      ;; the right half of the screen blank. Emacs never sees that tree
+      ;; because it assigns the pixels here.
       ;;--------------------------------------------------------------
+      (if horizontal
+          (begin
+            (set-window-pixel-top! new p-top)
+            (set-window-pixel-height! new p-height))
+          (begin
+            (set-window-pixel-left! new p-left)
+            (set-window-pixel-width! new p-width)))
       (let* ((parent (window-parent window))
              ;; "OLD is ortho-combined": the parent divided its children
              ;; along the other axis, so the two cannot be siblings.
@@ -4591,7 +4623,7 @@ by this function.  This happens in an interactive call."
                (char-size (or char-size
                               (and window-resize-pixelwise 1)
                               (frame-char-size window horizontal)))
-               (best-window #f))
+               (best-window #f) (best-value #f) (best-delta #f))
           (let* ((sub (let loop ((w first))
                         (if (and (window-next-sibling w)
                                  (or (and (eq? trail 'before)
@@ -4664,67 +4696,59 @@ by this function.  This happens in an interactive call."
                 (cond
                  ((< delta 0)
                   ;; "Shrink windows by delta."
-                  (let loop ((best-window #t) (delta delta))
-                    (if (and best-window (not (= delta 0)))
-                        (let inner ((sub last) (bw #f) (bv #f))
-                          (cond
-                           ((not sub)
-                            (set! best-window bw)
-                            (if bw
-                                (begin
-                                  (let ((best-delta (min (car (window-new-normal bw))
-                                                         char-size (- delta))))
-                                    (set! delta (+ delta best-delta))
-                                    (set-window-new-pixel bw (- best-delta) #t)
-                                    (set-window-new-normal
-                                     bw
-                                     (if (= (car (window-new-normal bw)) best-delta)
-                                         'skip
-                                         (cons (- (car (window-new-normal bw)) best-delta)
-                                               (- (/ (exact->inexact (window-new-pixel bw))
-                                                     parent-total)
-                                                  (window-normal-size bw horizontal))))))
-                                  (loop bw delta))
-                                #f))
-                           (else
-                            (let ((nbw bw) (nbv bv))
-                              (when (and (pair? (window-new-normal sub))
-                                         (not (<= (car (window-new-normal sub)) 0))
-                                         (or (not bv)
-                                             (> (cdr (window-new-normal sub)) bv)))
-                                (set! nbw sub)
-                                (set! nbv (cdr (window-new-normal sub))))
-                              (inner (window-prev-sibling sub) nbw nbv)))))
-                        #f)))
+                  (set! best-window #t)
+                  (let while ()
+                    (when (and best-window (not (= delta 0)))
+                      (set! best-window #f)
+                      (set! best-value #f)
+                      (let inner ((sub last))
+                        (when sub
+                          (when (and (pair? (window-new-normal sub))
+                                     (not (<= (car (window-new-normal sub)) 0))
+                                     (or (not best-value)
+                                         (> (cdr (window-new-normal sub)) best-value)))
+                            (set! best-window sub)
+                            (set! best-value (cdr (window-new-normal sub))))
+                          (inner (window-prev-sibling sub))))
+                      (when best-window
+                        (set! best-delta (min (car (window-new-normal best-window))
+                                              char-size (- delta)))
+                        (set! delta (+ delta best-delta))
+                        (set-window-new-pixel best-window (- best-delta) #t)
+                        (set-window-new-normal
+                         best-window
+                         (if (= (car (window-new-normal best-window)) best-delta)
+                             'skip
+                             (cons (- (car (window-new-normal best-window)) best-delta)
+                                   (- (/ (exact->inexact (window-new-pixel best-window))
+                                         parent-total)
+                                      (window-normal-size best-window horizontal))))))
+                      (while))))
                  ((> delta 0)
                   ;; "Enlarge windows by delta."
-                  (let loop ((best-window #t) (delta delta))
-                    (if (and best-window (not (= delta 0)))
-                        (let inner ((sub last) (bw #f) (bv #f))
-                          (cond
-                           ((not sub)
-                            (set! best-window bw)
-                            (if bw
-                                (begin
-                                  (let ((best-delta (min delta char-size)))
-                                    (set! delta (- delta best-delta))
-                                    (set-window-new-pixel bw best-delta #t)
-                                    (set-window-new-normal
-                                     bw
-                                     (- (/ (exact->inexact (window-new-pixel bw))
-                                           parent-total)
-                                        (window-normal-size bw horizontal))))
-                                  (loop bw delta))
-                                #f))
-                           (else
-                            (let ((nbw bw) (nbv bv))
-                              (when (and (number? (window-new-normal sub))
-                                         (or (not bv)
-                                             (< (window-new-normal sub) bv)))
-                                (set! nbw sub)
-                                (set! nbv (window-new-normal sub)))
-                              (inner (window-prev-sibling sub) nbw nbv)))))
-                        #f))))
+                  (set! best-window #t)
+                  (let while ()
+                    (when (and best-window (not (= delta 0)))
+                      (set! best-window #f)
+                      (set! best-value #f)
+                      (let inner ((sub last))
+                        (when sub
+                          (when (and (number? (window-new-normal sub))
+                                     (or (not best-value)
+                                         (< (window-new-normal sub) best-value)))
+                            (set! best-window sub)
+                            (set! best-value (window-new-normal sub)))
+                          (inner (window-prev-sibling sub))))
+                      (when best-window
+                        (set! best-delta (min delta char-size))
+                        (set! delta (- delta best-delta))
+                        (set-window-new-pixel best-window best-delta #t)
+                        (set-window-new-normal
+                         best-window
+                         (- (/ (exact->inexact (window-new-pixel best-window))
+                               parent-total)
+                            (window-normal-size best-window horizontal))))
+                      (while)))))
 
                 (when best-window
                   (let loop ((sub last))

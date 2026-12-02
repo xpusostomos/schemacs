@@ -42,8 +42,12 @@
                 event-start posn-window posn-area posn-x-y nth)
           (only (schemacs frame)
                 display-graphic-p frame? frame-live-p frame-output
-                mouse-position selected-window window-frame window-left
-                window-top window-type?)
+                mouse-position mouse-pixel-position selected-window
+                window-frame window-left window-top window-type?
+                ;; the position decode's pixel origins - see
+                ;; `x-popup-menu-1`
+                window-box-left window-box-top
+                window-pixel-left window-pixel-top)
           ;; The `hide` property of a menu's prompt - see
           ;; `x-popup-menu-1`.
           (only (schemacs textprop) get-text-property)
@@ -87,6 +91,9 @@
    menu-items-item-equiv-key menu-items-item-definition
    menu-items-item-type menu-items-item-selected menu-items-item-help
    menu-items-item-length
+   ;; Whether a raw enable/selected value means "set" to a widget -
+   ;; the C's `!NILP`, which this tree has to spell out.
+   %menu-flag-set?
    ;; What a click means: the key sequence the selected item stands for.
    find-and-call-menu-selection
    ;; `x-popup-menu` and its decoder - `menu.c:1111`, `:1433`.
@@ -109,6 +116,25 @@
     (define menu-items-item-selected 6)
     (define menu-items-item-help 7)
     (define menu-items-item-length 8)
+
+    (define (%menu-flag-set? value)
+      ;; Whether a raw `menu_items' enable/selected value is "set" for
+      ;; the widget - GNU Emacs's `!NILP` on the slot
+      ;; (`menu.c`'s `wv->enabled = !NILP (enable)` /
+      ;; `wv->selected = !NILP (selected)`).
+      ;;
+      ;; **The raw value is not the widget's state.** `parse_menu_item`
+      ;; stores the *evaluated* `:toggle`/`:enable` form in the slot
+      ;; without coercing it (`keyboard.c:9708`), so a toggle that
+      ;; answers a list - "Highlight Active Region" after a mouse click
+      ;; leaves `(only . t)` in transient-mark-mode - is a ticked box
+      ;; on screen, and `t` and `(only . t)` are the same state. And
+      ;; this tree's nil is *two* objects: `'()` is nil too, so
+      ;; `(not (not x))`, which only tests `#f`, would show a
+      ;; `'()`-valued flag as set. `(schemacs data)`'s `%nil?` is the
+      ;; same test, unexported; this is the menu layer's copy.
+      ;;------------------------------------------------------------
+      (not (or (not value) (null? value))))
 
     (define-record-type <menu-state>
       (make-menu-state items allocated used n-panes submenu-depth inuse)
@@ -465,7 +491,7 @@
                                              (+ i menu-items-item-selected)))
                        (help (vector-ref (menu-items)
                                          (+ i menu-items-item-help)))
-                       (wv (make-widget-value #f #f (not (not enable))
+                       (wv (make-widget-value #f #f (%menu-flag-set? enable)
                                               (and (string? help) help))))
                   (if prev-wv
                       (set!widget-value-next prev-wv wv)
@@ -480,7 +506,7 @@
                             ((eq? type ':radio) 'radio)
                             ((eq? type ':toggle) 'toggle)
                             (else (error "bad button type" type))))
-                  (set!widget-value-selected! wv (not (not selected)))
+                  (set!widget-value-selected! wv (%menu-flag-set? selected))
                   (set! prev-wv wv)
                   (loop (+ i menu-items-item-length))))))))
         ;; One "menu item" that was really a button comes back alone.
@@ -618,8 +644,16 @@
     (define (menu-position-decode position)
       ;; The first half of `x_popup_menu_1` (`menu.c:1130'): "Decode the
       ;; first argument: find the window and the coordinates." Answers
-      ;; `(values WINDOW X Y FLAGS)` - WINDOW a window or a frame, X and
-      ;; Y the offsets from its own top left.
+      ;; `(values WINDOW X Y FLAGS AREA)` - WINDOW a window or a frame, X
+      ;; and Y the offsets from its own top left, and AREA the posn's
+      ;; part-of-window (the C's `tem2') or #f.
+      ;;
+      ;; **X and Y are PIXELS**, which is what a posn carries
+      ;; (`posn-x-y`'s docstring: "X and Y are given in pixels") and what
+      ;; `x_popup_menu_1` adds to the window's pixel edges. The
+      ;; current-position branch reads `mouse-pixel-position`, the raw
+      ;; terminal-hook answer the C uses there - `mouse-position` divides
+      ;; it into character cells (`Fmouse_position`, `frame.c:3296').
       ;;
       ;; **A posn whose part-of-window is `tab-bar` means "the current
       ;; mouse position"** (`menu.c:1135', `(EQ (XCAR (XCDR position)),
@@ -649,11 +683,11 @@
               (or (memq head '(menu-bar tab-bar tool-bar))
                   (eq? (%car-safe (%cdr-safe position)) 'tab-bar))))
         ;; "Use the mouse's current position." The C asks the terminal's
-        ;; mouse_position_hook; `mouse-position` is the Lisp-level same
-        ;; call. A mouseless terminal answers `(FRAME #f . #f)` and the
-        ;; C's fallback for that is x=0, y=0.
-        (let ((mp (mouse-position)))
-          (values (car mp) (or (cadr mp) 0) (or (cddr mp) 0) 0)))
+        ;; mouse_position_hook, whose answer is pixels; a mouseless
+        ;; terminal answers `(FRAME #f . #f)` and the C's fallback for
+        ;; that is x=0, y=0.
+        (let ((mp (mouse-pixel-position)))
+          (values (car mp) (or (cadr mp) 0) (or (cddr mp) 0) 0 #f)))
        ;; `<(XOFFSET YOFFSET) WINDOW>` - the form
        ;; `popup-menu-normalize-position` produces. The C's test is
        ;; `CONSP (Fcar (position))`: a *list* in the car is the offset
@@ -668,7 +702,9 @@
           (values (if (pair? (cdr position)) (cadr position) #f)
                   (car xy)
                   (car (cdr xy))
-                  0)))
+                  0
+                  ;; the C's `tem2` stays nil on this form
+                  #f)))
        (else
         ;; An event, or the position `popup-menu` builds for a menu-bar
         ;; item - `(MENU-SYMBOL (FRAME (menu-bar) (X . Y) 0))` - read
@@ -700,9 +736,10 @@
           ;; mouse position." (`menu.c:1150') - which is also the
           ;; `(menu-bar)` position popup-menu builds for F10.
           (if (not xy)
-              (let ((mp (mouse-position)))
-                (values (car mp) (or (cadr mp) 0) (or (cddr mp) 0) flags))
-              (values window (%car-safe xy) (%cdr-safe xy) flags))))))
+              (let ((mp (mouse-pixel-position)))
+                (values (car mp) (or (cadr mp) 0) (or (cddr mp) 0)
+                        flags area))
+              (values window (%car-safe xy) (%cdr-safe xy) flags area))))))
 
     (define (x-popup-menu-1 position menu)
       ;; GNU Emacs's `x_popup_menu_1` (`menu.c:1111`).
@@ -711,19 +748,46 @@
           #f
           (call-with-values
               (lambda () (menu-position-decode position))
-            (lambda (window x y flags)
+            (lambda (window x y flags area)
               (let* ((frame (cond ((frame? window) window)
                                   ((window-type? window)
                                    (window-frame window))
                                   (else
                                    (error "Wrong type argument: windowp"
                                           window))))
-                     ;; "Clicks in the text area ... are relative to the
-                     ;; top-left edge of the text area" (`:1242'). A
-                     ;; terminal's text area begins at the window's own
-                     ;; left and top.
-                     (xpos (if (frame? window) 0 (window-left window)))
-                     (ypos (if (frame? window) 0 (window-top window))))
+                     ;; **The origin is in PIXELS**, as the C's is
+                     ;; (`menu.c:1231-1256'):
+                     ;;
+                     ;;   if (FRAMEP (window)) { xpos = 0; ypos = 0; }
+                     ;;   else if (WINDOWP (window))
+                     ;;     if (FIXNUMP (tem2))
+                     ;;       { /* text area */ xpos = window_box_left (...);
+                     ;;         ypos = WINDOW_TOP_EDGE_Y + tab + header; }
+                     ;;     else
+                     ;;       { xpos = WINDOW_LEFT_EDGE_X (win);
+                     ;;         ypos = WINDOW_TOP_EDGE_Y (win); }
+                     ;;
+                     ;; "Clicks in the text area, where TEM2 is a buffer
+                     ;; position, are relative to the top-left edge of
+                     ;; the text area, see keyboard.c:make_lispy_position."
+                     ;; Everything else - the mode line, a scroll bar, the
+                     ;; menu bar - is relative to the window's own pixel
+                     ;; edge. `window-box-left' and `window-box-top' are
+                     ;; `window_box_left' and the box top in pixels; the
+                     ;; tab and header lines are inside the box top here,
+                     ;; as `window_box' has them.
+                     (xpos (cond ((frame? window) 0)
+                                 ((number? area) (window-box-left window))
+                                 (else (window-pixel-left window))))
+                     (ypos (cond ((frame? window) 0)
+                                 ;; text, and the fringe/margin areas
+                                 ;; whose Y the C makes relative to the
+                                 ;; text area too (`keyboard.c:5957`)
+                                 ((or (number? area)
+                                      (memq area '(left-fringe right-fringe
+                                                   left-margin right-margin)))
+                                  (window-box-top window))
+                                 (else (window-pixel-top window)))))
                 (if (not (frame-live-p frame))
                     #f
                     (let* ((xpos (+ xpos x))

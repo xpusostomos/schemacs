@@ -36,7 +36,7 @@
                menubar-state-children
                menubar-child-widget menubar-child-boxes
                menubar-child-widgets
-               menubar-slice-toggle-only?)
+               menubar-slice-toggle-only? menubar-toggle-changes)
          mc:))
 
 (setvbuf (current-output-port) 'none)
@@ -392,5 +392,49 @@
   (apply-world cache bar world-b)
   (test-equal "a radio submenu reordered renders like a fresh build"
     (fresh-render world-b) (render-bar bar)))
+
+;;----------------------------------------------------------------------
+;; A flag's raw value is not its widget state
+;;----------------------------------------------------------------------
+;; `parse_menu_item` stores the *evaluated* `:toggle` form in the
+;; SELECTED slot (`keyboard.c:9708`) without coercing it, and
+;; `digest_single_submenu` turns it into the widget's tick with
+;; `(not (not selected))`. Emacs really does put a non-boolean there:
+;; "Highlight Active Region" answers `t` on one build and `(only . t)`
+;; after a mouse click sets the buffer's transient-mark-mode, and both
+;; draw a checked box. A click used to reconcile the whole Options menu
+;; for it - 120 Gtk widgets, a second and a half - because the cache
+;; compared the raw values and demanded booleans.
+
+(define (one-item-slice enable selected)
+  ;; The `menu_items' slice of one bar entry holding one item: a pane
+  ;; marker of three slots, then the item's eight.
+  (vector #t "" #f "Item" enable #f #f 'def 'toggle selected ""))
+
+(test-equal "a non-boolean flag value that is still true is not a change"
+  '(#t ())
+  (list (mc:menubar-slice-toggle-only?
+         (one-item-slice #t #t) (one-item-slice #t '(only . #t)))
+        (mc:menubar-toggle-changes
+         (one-item-slice #t #t) (one-item-slice #t '(only . #t)))))
+
+(test-equal "a flag whose truthiness moves is patched, as a boolean"
+  '((9 selected . #f) (4 enable . #t))
+  (list (car (mc:menubar-toggle-changes
+              (one-item-slice #t #t) (one-item-slice #t #f)))
+        (car (mc:menubar-toggle-changes
+              (one-item-slice #f #t) (one-item-slice '(only . #f) #t)))))
+
+(test-equal "a flag slot moving between false spellings is no change"
+  '(#t ())
+  (list (mc:menubar-slice-toggle-only?
+         (one-item-slice #f #t) (one-item-slice '() #t))
+        (mc:menubar-toggle-changes
+         (one-item-slice #f #t) (one-item-slice '() #t))))
+
+(test-equal "a non-flag slot moving is still a contents change"
+  #f
+  (mc:menubar-slice-toggle-only?
+   (one-item-slice #t #t) (vector #t "" #f "Other" #t #f #f 'def 'toggle #t "")))
 
 (test-end "schemacs_menubar_cache")

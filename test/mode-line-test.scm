@@ -21,11 +21,16 @@
  (only (oop goops) make define-class define-method)
  (prefix (only (schemacs test-display) <test-display>) stub:)
  (only (schemacs test-display) test-display-glyphs)
- (only (schemacs dispnew) current-display draw-box!)
+ (only (schemacs dispnew) current-display draw-box! menu-show line-height)
  (only (schemacs frame)
        *current-frame* *default-frame-alist* new-frame frame-selected-window
        window-last-mode-line window-top window-height window-buffer
+       window-pixel-left window-pixel-top window-pixel-height
+       window-box-left window-box-top window-list
        set-window-buffer! frame-message frame-keymap-state selected-window)
+ ;; `x-popup-menu` is the C's whole decode-and-show, which the mode-line
+ ;; menu position group drives directly - see `menu.c:1111`.
+ (only (schemacs menu) x-popup-menu)
  (only (schemacs window) split-window)
  (only (schemacs buffer)
        *current-buffer* allocate-buffer with-current-buffer set-point
@@ -58,8 +63,8 @@
        mode-line-coding-system-describe mode-line-coding-system-set
        *describe-coding-system-function*
        *set-buffer-file-coding-system-command*)
- (only (schemacs subr) event-start posn-string posn-area posn-window
-       *minor-mode-alist*)
+ (only (schemacs subr) event-start posn-string posn-area posn-point
+       posn-window posn-x-y *minor-mode-alist*)
  (only (schemacs textprop) get-text-property)
  (only (schemacs keyboard) *last-read-event* dispatch-key
        *overriding-terminal-local-map*)
@@ -881,5 +886,74 @@
                      ran)))))
 
 (test-end "schemacs_editor_mode_line_coding")
+
+;;--------------------------------------------------------------------
+;; A click's posn is window-relative; a menu's origin is its window's edge
+;;
+;; `make_lispy_position` stores a click's coordinates *relative to the
+;; window* - the text area's corner for a text click, the window's own
+;; corner for a mode-line one (`keyboard.c:5896`-`:5957`) - and
+;; `x_popup_menu_1` adds the window's *pixel* edges back when it places
+;; the menu (`menu.c:1231`-`:1270`). Two units, one on each side.
+;;
+;; **Getting either side wrong moves a menu away from the click**: a
+;; frame-absolute posn plus an origin adds the window's offset twice,
+;; and a cell-based display-side conversion multiplies the whole by the
+;; cell size - the Gtk front end's menu opened a screen-width away from
+;; the mode-line item that was clicked before `posn-at-x-y` and
+;; `menu-show` agreed on pixels.
+;;--------------------------------------------------------------------
+(test-begin "schemacs_editor_mode_line_menu_position")
+
+(define *menu-show-calls* '())
+
+;; The display's `menu-show` records where it is asked to draw and shows
+;; nothing - the same call the Gtk and tty methods receive.
+(define-method (menu-show (d <box-test-display>) frame x y flags title)
+  (set! *menu-show-calls* (cons (cons x y) *menu-show-calls*))
+  #f)
+
+(let* ((f (frame-of "abc")))
+  (parameterize ((*current-frame* f))
+    (split-window (frame-selected-window f) 10 #f)
+    (let* ((lower (cadr (window-list f)))
+           ;; the lower window's last row is its mode line
+           (ml-x (+ (window-pixel-left lower) 5))
+           (ml-y (- (+ (window-pixel-top lower) (window-pixel-height lower))
+                    (line-height (current-display))))
+           (ml (posn-at-x-y ml-x ml-y f))
+           ;; and a text row below it is the text area
+           (tx (+ (window-box-left lower) 3))
+           (ty (+ (window-box-top lower) 1))
+           (text (posn-at-x-y tx ty f)))
+      (test-equal "a mode-line click's posn area is mode-line"
+        'mode-line (posn-area ml))
+      (test-equal "and its position is relative to its window's corner"
+        (cons (- ml-x (window-pixel-left lower))
+              (- ml-y (window-pixel-top lower)))
+        (posn-x-y ml))
+      (set! *menu-show-calls* '())
+      (x-popup-menu (list 'down-mouse-1 ml) '("T" ("Pane" ("Item" . ignore))))
+      (test-equal "the menu is shown at the frame pixel that was clicked"
+        (cons ml-x ml-y) (car *menu-show-calls*))
+      ;; **A text click's posn carries the buffer position where a
+      ;; non-text click carries an area symbol** (`posn-point' answers
+      ;; it; `posn-area' is nil on the text area, by its own docstring).
+      ;; That is the C's `FIXNUMP (tem2)' arm, and it is what makes the
+      ;; popup add the text area's corner rather than the window's.
+      (test-assert "a text click's posn carries a buffer position"
+        (number? (posn-point text)))
+      (test-assert "and its area is nil, the text area"
+        (not (posn-area text)))
+      (test-equal "and its position is relative to the text area's corner"
+        (cons (- tx (window-box-left lower))
+              (- ty (window-box-top lower)))
+        (posn-x-y text))
+      (set! *menu-show-calls* '())
+      (x-popup-menu (list 'down-mouse-1 text) '("T" ("Pane" ("Item" . ignore))))
+      (test-equal "and its menu is shown at the frame pixel clicked"
+        (cons tx ty) (car *menu-show-calls*)))))
+
+(test-end "schemacs_editor_mode_line_menu_position")
 
 (test-end "schemacs_editor_mode_line")

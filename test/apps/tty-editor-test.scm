@@ -29,10 +29,14 @@
        select-window window-frame
        delete-frame delete-other-frames other-frame make-frame
        set-window-buffer! set!window-width
+       set!%window-width set-window-pixel-width! window-pixel-width
+       frame-root-window
        window-internal?
        window-list
        set!window-height set!window-width
        set-window-point! window-body-height window-body-width
+       ;; the recentring group's mid-line start reads these
+       window-body-top window-start-at-line-beg
        window-buffer window-edges frame-minibuffer-window
        window-height window-point window-right-border? window-top
        ;; the region's overlay lives in a window parameter
@@ -76,7 +80,10 @@
  (only (schemacs xdisp)
        *truncate-partial-width-windows* get-window-cursor-type face->attribute
        line-display-rows render! window-truncates-lines? scroll-to-cursor!
-       window-start window-end pos-visible-in-window-p)
+       window-start window-end pos-visible-in-window-p
+       ;; the recentring group below: the cursor's screen position and the
+       ;; row-accurate mover a scroll uses
+       cursor-screen-position window-move-screen-lines)
  ;; The dispatch asks the display what a raw event means, and this is the
  ;; display it asks: a terminal object with no curses behind it, which is
  ;; all the character events these tests feed ever need (only an extended
@@ -273,6 +280,7 @@
        set-window-hscroll!
        split-window
        switch-to-buffer)
+ (only (schemacs indentc) window-full-width?)
  (only (schemacs xdisp)
        *mode-line-format* cursor-screen-position format-mode-line
        line-display-width
@@ -4517,31 +4525,61 @@
 ;; `truncate-partial-width-windows' decides it: nil lets it wrap, t
 ;; truncates every partial-width window, and an integer truncates one
 ;; narrower than that many columns.
-(test-equal #t
+;;
+;; **The window is made partial the way Emacs makes one, by splitting
+;; the frame.** `window-full-width-p` compares the window's *pixel*
+;; width with the frame's root window's (`window.el:2111`, and
+;; `WINDOW_FULL_WIDTH_P` is the same comparison), so a root window
+;; narrowed with `set!window-width` is still the root and still full
+;; width - a state `set-window-total-width` on the root cannot produce
+;; either. A split gives a window narrower than the root in pixels,
+;; which is what the three cases below are about.
+(define (partial-window-truncates width ptw)
+  (let* ((ed (allocate-buffer))
+         (frame (new-frame ed 24 80))
+         (window (frame-selected-window frame)))
+    (parameterize ((*current-frame* frame)
+                   (*truncate-partial-width-windows* ptw))
+      (split-window window width #t)
+      ;; the left window is the one split off at WIDTH columns; the
+      ;; right one takes the rest
+      (window-truncates-lines? (car (window-list frame))))))
+
+(test-equal #t (partial-window-truncates 40 #t))
+(test-equal #f (partial-window-truncates 40 #f))
+;; the integer is a *width*: a window wider than it still wraps
+(test-equal #f (partial-window-truncates 60 50))
+
+;; **Full width is a pixel question.** `WINDOW_FULL_WIDTH_P`
+;; (`window.h:701`) compares the window's pixel width with the frame's
+;; *root window*; `window-full-width-p` (`window.el:2111`) is the same
+;; test. It was a column comparison here, and that broke every line of
+;; a frame resized to a width that is not a whole number of columns:
+;; `window--pixel-to-total` rounds a window's column count to the
+;; nearest (`window.el:2816`, "this can make windows appear _larger_
+;; than the containing frame (line/column-wise) because the latter's
+;; sizes are not (yet) rounded"), so the root's children came out one
+;; column wider than the frame and every window was treated as a
+;; partial-width one - lines truncated instead of wrapping, no
+;; continuation fringe, no scroll bar.
+;;
+;; The test fabricates the same disagreement directly, since the test
+;; display's cell is one pixel: the window's pixels span the frame
+;; while its column count is one past it.
+(test-equal "a column count past the frame's is still full width"
+  '(#t #f)
   (let* ((ed (allocate-buffer))
          (frame (new-frame ed 24 80))
          (window (frame-selected-window frame)))
     (parameterize ((*current-frame* frame)
                    (*truncate-partial-width-windows* #t))
-      (set!window-width window 40)
-      (window-truncates-lines? window))))
-(test-equal #f
-  (let* ((ed (allocate-buffer))
-         (frame (new-frame ed 24 80))
-         (window (frame-selected-window frame)))
-    (parameterize ((*current-frame* frame)
-                   (*truncate-partial-width-windows* #f))
-      (set!window-width window 40)
-      (window-truncates-lines? window))))
-;; the integer is a *width*: a window wider than it still wraps
-(test-equal #f
-  (let* ((ed (allocate-buffer))
-         (frame (new-frame ed 24 80))
-         (window (frame-selected-window frame)))
-    (parameterize ((*current-frame* frame)
-                   (*truncate-partial-width-windows* 50))
-      (set!window-width window 60)
-      (window-truncates-lines? window))))
+      (split-window window 40 #t)
+      (let ((left (car (window-list frame))))
+        (set-window-pixel-width! left
+                                 (window-pixel-width (frame-root-window frame)))
+        (set!%window-width left 81)
+        (list (window-full-width? left)
+              (window-truncates-lines? left))))))
 
 (test-end "schemacs_editor_line_wrap")
 
@@ -4639,6 +4677,58 @@
                                    (window-start w))))
           (list (= start (- here half))
                 (> start start-before)))))))
+
+;; ...and a cursor that leaves the bottom *inside a wrapped line*, which
+;; is the case whole-line recentring could not fix.
+;;
+;; `move_it_vertically_backward` (`xdisp.c:11276`) backs up
+;; `nlines = max (1, dy / default_line_pixel_height)`
+;; (`:11290`) *screen lines*, and it stops on the screen-row start it
+;; reaches - part-way into a wrapped line when the line is taller than
+;; that. `w->start` is set from the iterator's character position and
+;; `w->start_at_line_beg` is computed from the character before it
+;; (`:21451`), so Emacs 31.1 on a 33-column terminal with 307-character
+;; lines answers `(window-start)` 341 after 500 `C-f` - the second
+;; screen row of the second line, whose line starts at 309 - with point
+;; 501. Walking whole lines left the start at the line's own beginning,
+;; so a cursor more than half a window's rows into one line stayed below
+;; the window for ever.
+;;
+;; The rule asserted here: after the redisplay, the cursor is on the
+;; screen at row `body/2` from the top (the recentre rule), the start is
+;; *not* a line beginning (the half-way point fell inside a line), and
+;; the row-accurate mover walks back from point to exactly that start.
+;; Two lines of 2000 characters so that one line is taller than the whole
+;; window. Under the old whole-line walk the start could only be the
+;; line's own beginning, which put point 22 rows down in a 22-row window:
+;; the cursor was off the screen and no amount of redisplay moved it - the
+;; report this test is for.
+(test-equal '(#t #t #t #t)
+  (let* ((ed (allocate-buffer))
+         (frame (test-frame ed)))
+    (parameterize ((*current-frame* frame) (*current-buffer* #f)
+                   (*this-command* #f) (*last-command* #f))
+      (with-current-buffer ed
+        (insert (make-string 2000 #\a))
+        (insert "\n")
+        (insert (make-string 2000 #\a))
+        (insert "\n"))
+      (set-window-buffer! (frame-selected-window frame) ed)
+      (let* ((w (frame-selected-window frame))
+             (half (quotient (window-body-height w) 2))
+             ;; line 2 starts at 2002; column 1800 is twenty-two screen
+             ;; rows into it - as far below the window's bottom as the
+             ;; window is tall
+             (point-pos (+ 2002 1800)))
+        (set-point ed point-pos)
+        (scroll-to-cursor! w)
+        (let ((at (cursor-screen-position w))
+              (start (window-start w)))
+          (list (pair? at)
+                (= (car at) (+ (window-body-top w) half))
+                (not (window-start-at-line-beg w))
+                (= start (window-move-screen-lines w (buffer-pt ed)
+                                                   (- half)))))))))
 
 (test-end "schemacs_ncurses_editor_recenter")
 

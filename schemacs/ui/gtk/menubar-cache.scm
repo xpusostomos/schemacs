@@ -56,7 +56,9 @@
           widget-value-selected?
           menu-items-item-enable menu-items-item-definition
           menu-items-item-selected menu-items-pane-length
-          menu-items-item-length)
+          menu-items-item-length
+          ;; The C's `!NILP` for a raw enable/selected slot.
+          %menu-flag-set?)
     (only (schemacs keyboard) menu-separator-name?)
     ;; The bar-level cache and the child planner this library and the tool
     ;; bar's cache both stand on (`widget-cache.scm').
@@ -198,10 +200,27 @@
                                         'selected)
                                   acc)))))))))
 
+    ;; **The raw value is not the widget's state.** `parse_menu_item`
+    ;; stores the *evaluated* `:toggle` form in the SELECTED slot
+    ;; (`keyboard.c:9708`) without coercing it, so "Highlight Active
+    ;; Region" holds `t` on one build and a `(only . t)` on the next -
+    ;; both non-nil, the same tick on screen. Comparing the raw values
+    ;; made that a contents change, and the Options menu was reconciled
+    ;; for it - which always rebuilds its submenu children, 120 Gtk
+    ;; widgets and a second and a half per click that moved the mark.
+    ;; Compare what the widget draws (`%menu-flag-set?`, the C's
+    ;; `!NILP`), not what the slot happens to hold.
     (define (menubar-slice-toggle-only? old new)
-      ;; Whether OLD and NEW differ only in boolean enabled/selected
-      ;; slots - the change `gtk_widget_set_sensitive' and
+      ;; Whether OLD and NEW differ only in enabled/selected slots - the
+      ;; change `gtk_widget_set_sensitive' and
       ;; `gtk_check_menu_item_set_active' can apply in place.
+      ;;
+      ;; **Any difference in those slots qualifies**, whatever the raw
+      ;; values are: the widget's state is `%menu-flag-set?` of them, and the
+      ;; patch below applies exactly that. Requiring both values to be
+      ;; booleans was the bug above - a toggle whose form answers a
+      ;; non-boolean non-nil (a cons, a number, a string) is ordinary
+      ;; Emacs, and its tick is `!NILP` no matter the type.
       ;;--------------------------------------------------------------
       (and (= (vector-length old) (vector-length new))
            (let ((allowed (menubar-slice-flag-slots new)))
@@ -210,25 +229,26 @@
                 ((>= i (vector-length new)) #t)
                 ((equal? (vector-ref old i) (vector-ref new i))
                  (loop (+ i 1)))
-                ((and (assv i allowed)
-                      (boolean? (vector-ref old i))
-                      (boolean? (vector-ref new i)))
+                ((assv i allowed)
                  (loop (+ i 1)))
                 (else #f))))))
 
     (define (menubar-toggle-changes old new)
-      ;; The flag slots whose values moved, as `(RELATIVE-INDEX KIND
-      ;; . VALUE)', KIND being `enable' or `selected'.
+      ;; The flag slots whose *widget state* moved, as
+      ;; `(RELATIVE-INDEX KIND . BOOLEAN)', KIND being `enable' or
+      ;; `selected' and BOOLEAN what the widget should be set to.
       ;;--------------------------------------------------------------
       (let loop ((slots (menubar-slice-flag-slots new)) (acc '()))
         (if (null? slots)
             (reverse acc)
-            (let ((i (car (car slots)))
-                  (kind (cdr (car slots))))
-              (if (equal? (vector-ref old i) (vector-ref new i))
+            (let* ((i (car (car slots)))
+                   (kind (cdr (car slots)))
+                   (before (%menu-flag-set? (vector-ref old i)))
+                   (after (%menu-flag-set? (vector-ref new i))))
+              (if (eq? before after)
                   (loop (cdr slots) acc)
                   (loop (cdr slots)
-                        (cons (cons i (cons kind (vector-ref new i))) acc)))))))
+                        (cons (cons i (cons kind after)) acc)))))))
 
     ;;--------------------------------------------------------------
     ;; Item identity, and the reconciliation plan
