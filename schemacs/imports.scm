@@ -4795,6 +4795,7 @@
     find-file-existing
     find-file-name-handler
     find-file-noselect
+    find-file-other-frame
     find-file-other-window
     find-file-read-args
     find-file-read-only

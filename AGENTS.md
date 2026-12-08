@@ -26955,9 +26955,16 @@ Seams still unset: `*magit-read-file-from-rev-function*` and
 `*magit-blob-visit-function*` (magit-log's, filled when the file-choice
 and blob-visit sections land), and the three bookmark ones.
 
-**Resume at `magit-files.el:362`, Update Index** -
-`magit-update-index`, then Find Config File (`:398`), File Dispatch
-(`:450`), Blob Mode and `magit-bury-buffer`/`-or-kill-buffer`/
-`magit-kill-this-buffer` (`:504`), blob navigation (`:568-638`) and
-`magit-read-file-from-rev` (`:758`). After magit-files: magit-commit,
-magit-refs, magit-branch, magit-status.
+**`:362-855` landed the same day**: Update Index, Find Config File,
+File Dispatch, Blob Mode (with its map, the bury/kill commands and the
+blob navigation), the six File Commands, the whole Read File section
+and the obsolete aliases. `magit-read-file-hist`/`-choice` moved home
+from magit-gitignore, and the two magit-log seams are installed.
+`magit-files-test` is 23, every expectation Emacs-measured against a
+two-commit fixture; the libraries compile warning-free and pty
+`imports scratch` is 2/2. Read DEPARTURES.md's "magit-files: Update
+Index ..." section before touching it - the dead Ediff arms, the
+one-argument `find-file-noselect`/`find-file-other-window`, the flat
+`C-x 5 f` and the symbol-held unported dispatch commands are all named
+there. **`magit-files.el` is now ported whole.** After magit-files:
+magit-commit, magit-refs, magit-branch, magit-status.

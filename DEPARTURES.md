@@ -34415,3 +34415,70 @@ cache put/remove round trip); magit-diff 78, magit-log 63, magit-mode
 33, magit-base 37, magit-git 278, files 85, simple 38, buffer 37,
 loadup 16; the library compiles warning-free; `imports.scm`
 regenerated and compiled; pty `imports scratch` 2/2.
+
+# magit-files: Update Index, Find Config, File Dispatch, Blob Mode, File
+# Commands and Read File (2026-12-09)
+
+`schemacs/external/magit/magit-files.scm` now carries
+`magit-files.el:362-855` in the file's order: `magit-update-index`,
+the three Find Config File commands, `magit-file-dispatch`,
+`magit-blob-mode` and its map, the bury/kill commands, the blob
+navigation (`magit-blob-previous`/`-next`, `magit-blob-visit(-file)`,
+`magit-blob-ancestor`, `magit-blob-successor`), the six File Commands,
+the whole Read File section (with `magit-read-file-hist` and
+`magit-read-file-choice` **moved home** from magit-gitignore, which now
+imports them), and the `;;; _` obsolete aliases. The two seams
+magit-log declared are installed at load
+(`*magit-blob-visit-function*`, `*magit-read-file-from-rev-function*`).
+
+Departures, and what each is:
+
+- **`find-file-noselect` and `find-file-other-window` take one
+  argument here** (Emacs's optional WILDCARDS and NOWARN are not
+  carried). The Find Config File commands pass the file name only.
+- **`find-file-other-frame` was missing and is ported** into files.scm
+  (`files.el:2097`) beside `find-file-other-window`, with `C-x 5 f`
+  bound **flat** on the default map, because this tree's frame keys are
+  flat (`frame.scm` binds `C-x 5 2`/`0`/`1`/`o`) and `files.scm`
+  cannot reach a `ctl-x-5-map` that does not exist.
+- **The Ediff arms are dead**: `(bound-and-true-p
+  ediff-this-buffer-ediff-sessions)` is `#f` here because ediff.el is
+  not ported. `magit-bury-buffer` and `magit-bury-or-kill-buffer`
+  therefore always take the bury/kill branches.
+- **`vc-refresh-state` / `vc-find-file-hook` are not called** after
+  `magit-file-rename` renames the visited file; vc is not ported.
+- **`delete-directory`/`delete-file` take no TRASH argument** beyond
+  the one this tree carries (`delete-directory`'s TRASH is not a
+  parameter here), so `magit-file-delete`'s `(delete-directory file t
+  t)` is `(delete-directory file #t)` and `(delete-file file t)` is
+  `(delete-file file #t)`.
+- **The File Dispatch action keys that name commands from unported
+  libraries** (`magit-dired-*`, `magit-blame-*`,
+  `magit-log-buffer-file`, `magit-log-trace-definition`,
+  `magit-log-merged`, `magit-status-here`, `magit-display-repository-buffer`,
+  `magit-edit-line-commit`, `magit-commit`) are stored as symbols, as
+  Emacs's autoloads are: the key is inert until the library that
+  defines the command is ported, then it resolves through the command
+  table.
+- **Placement**: the blob map is emitted after the commands it binds
+  (`defvar-keymap` resolves its values when the form runs), and
+  `magit-blob-visit`/`-ancestor`/`-successor` are written before the
+  two transient suffixes that call them, not at their Emacs positions.
+- **`define-obsolete-function-alias` takes identifiers here**, not
+  quoted symbols (`(define-obsolete-function-alias magit-stage-buffer-file
+  magit-file-stage "Magit 4.3.2")`) - the tree's byte-run macro.
+  `make-obsolete` takes the two quoted symbols, as Emacs's does.
+- **`magit-read-file-choice`'s history is the `<history>` record**
+  (`magit-read-file-hist`), as everywhere else in the port.
+- `magit-update-index` binds `coding-system-for-write` with
+  `parameterize` of `*coding-system-for-write*` to the buffer's own
+  coding system, and its `unwind-protect` is a `dynamic-wind`.
+
+Verified: `magit-files-test` **23** (the blob buffer names measured on
+Emacs 31.1, the two blob walks against a two-commit fixture, the
+read-file-choice rows, the map's bindings and remap, the dispatch's
+first column keys and commands, and the index-blob visit);
+magit-gitignore 12, magit-diff 78, magit-log 63, magit-mode 33,
+magit-git 278, files 85, window 35, editfns 82, loadup 16; the
+libraries compile warning-free; `imports.scm` regenerated and
+compiled; pty `imports scratch` 2/2.

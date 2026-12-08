@@ -5,10 +5,9 @@
 ;; transient prefix, the four gitignore commands, their pattern reader
 ;; and the skip-worktree / assume-unchanged commands.
 ;;
-;; Placement departure: `magit-read-file-choice' and its
-;; `magit-read-file-hist' are `magit-files.el''s (`:756', `:801') and
-;; magit-files is not ported; they live here with their first caller
-;; and move home when magit-files lands.
+;; `magit-read-file-choice' and its `magit-read-file-hist' are
+;; `magit-files.el''s (`:756', `:801') and are imported from
+;; magit-files now that it is ported.
 ;;--------------------------------------------------------------
 
 (define-library (schemacs external magit magit-gitignore)
@@ -33,8 +32,11 @@
     (only (schemacs core cl-seq) cl-set-difference)
     (only (schemacs transient)
           transient-define-prefix transient-define-suffix)
-    (only (schemacs minibuffer) make<history>)
     (only (schemacs external magit magit-base) magit-completing-read)
+    ;; `magit-read-file-choice' and its history moved home to
+    ;; magit-files.scm when that library landed.
+    (only (schemacs external magit magit-files)
+          magit-read-file-choice magit-read-file-hist)
     (only (schemacs external magit magit-git)
           magit-current-file magit-toplevel magit-gitdir
           magit-convert-filename-for-git magit-with-toplevel
@@ -240,26 +242,5 @@
                                      (magit-assume-unchanged-files))))
       (magit-with-toplevel
         (magit-run-git "update-index" "--no-assume-unchanged" "--" file)))
-
-    ;;----------------------------------------------------------------
-    ;; Placement: `magit-files.el:756' and `:801'
-    ;;----------------------------------------------------------------
-
-    (define magit-read-file-hist (make<history> '()))
-
-    (define (magit-read-file-choice prompt files . rest)
-      ;; GNU Magit's `magit-read-file-choice' (`magit-files.el:801').
-      ;; **Placement departure**: magit-files.el is not ported; this is
-      ;; its first caller. A history argument here is the `<history>'
-      ;; record (see magit-base's header), not Emacs's history symbol.
-      ;;--------------------------------------------------------------
-      (let ((error-message (and (pair? rest) (car rest)))
-            (default (and (pair? rest) (pair? (cdr rest)) (cadr rest))))
-        (pcase (length files)
-          (0 (user-error (or error-message "No file choices")))
-          (1 (car files))
-          (_ (magit-completing-read
-              prompt files #f #t #f magit-read-file-hist
-              (car (member (or default (magit-current-file)) files)))))))
 
     ))

@@ -37,12 +37,34 @@
    magit--inhibit-in-blob-buffers
    magit--make-blob-bookmark magit--handle-blob-bookmark
    *bookmark-make-record-default-function* *bookmark-prop-set-function*
-   *bookmark-prop-get-function*)
+   *bookmark-prop-get-function*
+   ;; Update Index, Find Config File
+   magit-update-index magit-find-git-config-file
+   magit-find-git-config-file-other-window
+   magit-find-git-config-file-other-frame
+   ;; File Dispatch, Blob Mode
+   magit-file-dispatch magit-blob-mode magit-blob-mode-map
+   magit-blob-mode-variable set!magit-blob-mode-variable!
+   magit-blob-mode-hook magit-bury-buffer magit-bury-or-kill-buffer
+   magit-kill-this-buffer magit-blob-visit-file magit-blob-visit
+   magit-blob-ancestor magit-blob-successor magit-blob-previous
+   magit-blob-next
+   ;; File Commands
+   magit-file-stage magit-file-unstage magit-file-untrack
+   magit-file-rename magit-file-delete magit-file-checkout
+   ;; Read File and the obsolete names
+   magit-read-file-hist magit-read-file-from-rev magit-read-file
+   magit-read-tracked-file magit-read-unmerged-file magit-read-file-choice
+   magit-read-changed-file magit-stage-buffer-file magit-unstage-buffer-file
+   magit-find-file-noselect-1 magit-find-file--internal
+   magit-find-file-index-noselect)
 
   (import
     (scheme base)
-    (only (guile) parameterize make-parameter)
+    (only (guile) parameterize make-parameter catch throw)
     (rename (only (guile) format) (format %gformat))
+    (only (schemacs external cond-let cond-let) cond-let)
+    (schemacs external llama llama)
     (rename (schemacs external cond-let cond-let)
             (cond-let--and$ and$) (cond-let--thread$ thread$)
             (cond-let--when$ when$) (cond-let--and-let* and-let*)
@@ -54,18 +76,29 @@
     (only (schemacs custom) define-custom)
     (only (schemacs data) atom string-to-number number-to-string)
     (only (schemacs subr) ensure-list user-error delq run-hooks
-          subst-char-in-string)
+          subst-char-in-string ignore-errors)
+    (only (schemacs core subr-x) string-join)
     (only (schemacs fns) mapcar mapconcat concat mapc nth
           line-number-at-pos sort substring-no-properties take length=
-          nconc nreverse nthcdr length>)
-    (only (schemacs core byte-run) define-obsolete-variable-alias)
+          nconc nreverse nthcdr length> string<)
+    (only (schemacs core easy-mmode) define-minor-mode)
+    (only (schemacs coding) *coding-system-for-write*)
+    (only (schemacs core byte-run) define-obsolete-variable-alias
+          define-obsolete-function-alias make-obsolete)
     (only (schemacs core syntax-macros) dolist)
-    (only (schemacs core seq) seq-filter)
+    (only (schemacs core seq) seq-filter seq-partition)
     (only (schemacs core timer) run-with-timer cancel-timer)
     (only (schemacs timefns) current-time time-subtract time-less-p
           float-time)
     (only (schemacs core nadvice) advice-add advice-remove)
-    (only (schemacs command) define-command call-interactively)
+    (only (schemacs command) define-command call-interactively
+          current-prefix-arg)
+    (only (schemacs eval) funcall)
+    (only (schemacs minibuffer) make<history>
+          confirm-nonexistent-file-or-buffer yes-or-no-p)
+    (only (schemacs transient) transient-define-prefix
+          transient-define-suffix)
+    (only (schemacs keymap) defvar-keymap)
     (only (schemacs subr) run-hooks)
 
     (only (schemacs symbol-props) put)
@@ -75,31 +108,54 @@
           erase-buffer *inhibit-read-only* buffer-file-name
           set!buffer-file-name set!buffer-read-only
           set-buffer-modified-p rename-buffer get-buffer-create
-          find-buffer-visiting)
+          find-buffer-visiting call-with-buffer-local buffer-modified-p
+          bury-buffer)
     (only (schemacs editfns) insert point point-min goto-char forward-line
-          save-excursion format)
+          save-excursion format message insert-buffer-substring)
     (only (schemacs window) pop-to-buffer-same-window
           switch-to-buffer-other-window switch-to-buffer-other-frame
-          get-buffer-window)
+          get-buffer-window get-buffer-window-list)
     (only (schemacs files) find-file-noselect file-relative-name
           file-exists-p kill-buffer read-file-name expand-file-name
           file-in-directory-p revert-without-query
-          *enable-local-variables* normal-mode)
-    (only (schemacs fileio) file-name-directory)
+          *enable-local-variables* normal-mode find-file
+          find-file-other-window find-file-other-frame find-file-read-args
+          set-visited-file-name revert-buffer file-name-parent-directory
+          delete-file delete-directory with-temp-file
+          buffer-file-coding-system get-file-buffer y-or-n-p)
+    (only (schemacs fileio) file-name-directory file-name-nondirectory
+          file-directory-p make-temp-name rename-file directory-name-p)
     (only (schemacs simple) buffer-enable-undo)
     (only (schemacs indentc) current-column move-to-column)
     (only (schemacs core eieio) oref)
     (only (schemacs external magit magit-base) magit--separate
-          magit--find-buffer)
+          magit--find-buffer magit-completing-read magit-confirm-files)
+    (only (schemacs external magit magit-apply) magit-stage-1
+          magit-unstage-1 magit-run-before-change-functions
+          magit-run-after-apply-functions)
+    (only (schemacs external magit magit-process) magit-call-git
+          magit-run-git)
+    (only (schemacs external magit magit-margin) magit--age)
+    (only (schemacs external magit magit-log) *magit-blob-visit-function*
+          *magit-read-file-from-rev-function*)
     (only (schemacs external magit magit-mode)
           magit-buffer-blob-oid set!magit-buffer-blob-oid
           magit-buffer-revision set!magit-buffer-revision
-          magit-buffer-revision-oid set!magit-buffer-revision-oid)
+          magit-buffer-revision-oid set!magit-buffer-revision-oid
+          magit-refresh magit-get-mode-buffer)
     (only (schemacs external magit magit-git)
-          magit-toplevel magit--abbrev-if-oid magit-blob-p magit-rev-parse
+          magit-with-toplevel magit-toplevel magit--abbrev-if-oid magit-blob-p magit-rev-parse
           magit-blob-oid magit-commit-oid magit--file-index-stages
           magit--insert-blob-contents magit-file-relative-name
-          magit-read-branch-or-commit magit-buffer-file-name)
+          magit-read-branch-or-commit magit-buffer-file-name
+          magit-gitdir magit-git-string magit-git-lines magit-rev-format
+          magit-rev-abbrev magit-anything-staged-p magit-current-file
+          magit-revision-files magit-revision-directories
+          magit-changed-files magit-unmerged-files magit-untracked-files
+          magit-list-files magit-file-tracked-p magit-file-ignored-p
+          magit-convert-filename-for-git)
+    (only (schemacs external magit magit-section) magit-region-values
+          magit-section-value-if)
     (only (schemacs external magit magit-diff)
           *magit-find-file-noselect-function* magit-diff-visit--offset))
 
@@ -467,4 +523,550 @@ Age is tracked in seconds.  If nil, only use `magit--blob-cache-limit'."
     ;; `magit-diff.scm' declares this seam (it is below this library);
     ;; the real function is installed as this library loads.
     (*magit-find-file-noselect-function* magit-find-file-noselect)
+
+    ;;----------------------------------------------------------------
+    ;; Update Index (`magit-files.el:362')
+    ;;----------------------------------------------------------------
+
+    (define-command (magit-update-index)
+      "Update the index with the contents of the current buffer.
+The current buffer has to be visiting a file in the index, which
+is done using `magit-find-index-noselect'."
+      (interactive '())
+      (let ((file (magit-file-relative-name)))
+        (unless (equal? (magit-buffer-revision) "{index}")
+          (user-error "~a isn't visiting the index" file))
+        (if (y-or-n-p (format "Update index with contents of %s?" (buffer-name)))
+            (let ((index (make-temp-name
+                          (expand-file-name "magit-update-index-"
+                                            (magit-gitdir))))
+                  (buffer (current-buffer)))
+              (magit-run-before-change-functions file "un-/stage")
+              ;; Emacs's `unwind-protect': the temp file is cleaned up on
+              ;; the way out whether or not git accepted it.
+              (dynamic-wind
+                (lambda () #f)
+                (lambda ()
+                  (parameterize ((*coding-system-for-write*
+                                  (buffer-file-coding-system (current-buffer))))
+                    (with-temp-file index
+                      (insert-buffer-substring buffer)))
+                  (magit-with-toplevel
+                    (magit-call-git
+                     "update-index" "--cacheinfo"
+                     (substring (magit-git-string "ls-files" "-s" file) 0 6)
+                     (magit-git-string "hash-object" "-t" "blob" "-w"
+                                       (concat "--path=" file)
+                                       "--"
+                                       (magit-convert-filename-for-git index))
+                     file)))
+                (lambda () (ignore-errors (delete-file index))))
+              (set-buffer-modified-p #f)
+              (magit-run-after-apply-functions file "un-/stage"))
+            (message "Abort")))
+      (when$ (magit-get-mode-buffer 'magit-status-mode)
+        (with-current-buffer $
+          (magit-refresh)))
+      #t)
+
+    ;;----------------------------------------------------------------
+    ;; Find Config File (`magit-files.el:398')
+    ;;----------------------------------------------------------------
+
+    (define-command (magit-find-git-config-file filename . rest)
+      "Edit a file located in the current repository's git directory.
+
+When \".git\", located at the root of the working tree, is a
+regular file, then that makes it cumbersome to open a file
+located in the actual git directory.
+
+This command is like `find-file', except that it temporarily
+binds `default-directory' to the actual git directory, while
+reading the FILENAME."
+      (interactive
+       (call-with-buffer-local 'default-directory (magit-gitdir)
+         (lambda ()
+           (find-file-read-args "Find file: "
+                                (confirm-nonexistent-file-or-buffer)))))
+      (find-file filename))
+
+    (define-command (magit-find-git-config-file-other-window filename . rest)
+      "Edit a file located in the current repo's git directory, in another window.
+
+When \".git\", located at the root of the working tree, is a
+regular file, then that makes it cumbersome to open a file
+located in the actual git directory.
+
+This command is like `find-file-other-window', except that it
+temporarily binds `default-directory' to the actual git
+directory, while reading the FILENAME."
+      (interactive
+       (call-with-buffer-local 'default-directory (magit-gitdir)
+         (lambda ()
+           (find-file-read-args "Find file in other window: "
+                                (confirm-nonexistent-file-or-buffer)))))
+      (find-file-other-window filename))
+
+    (define-command (magit-find-git-config-file-other-frame filename . rest)
+      "Edit a file located in the current repo's git directory, in another frame.
+
+When \".git\", located at the root of the working tree, is a
+regular file, then that makes it cumbersome to open a file
+located in the actual git directory.
+
+This command is like `find-file-other-frame', except that it
+temporarily binds `default-directory' to the actual git
+directory, while reading the FILENAME."
+      (interactive
+       (call-with-buffer-local 'default-directory (magit-gitdir)
+         (lambda ()
+           (find-file-read-args "Find file in other frame: "
+                                (confirm-nonexistent-file-or-buffer)))))
+      (find-file-other-frame filename))
+
+    ;;----------------------------------------------------------------
+    ;; File Dispatch (`magit-files.el:450')
+    ;;
+    ;; The action keys that name commands from libraries not yet ported
+    ;; (`magit-dired-*', `magit-blame-*', `magit-log-buffer-file',
+    ;; `magit-status-here', `magit-edit-line-commit') are stored as
+    ;; symbols, as Emacs's autoloads are: the key is inert until the
+    ;; library that defines the command is ported and loaded.
+    ;;----------------------------------------------------------------
+
+    (transient-define-prefix magit-file-dispatch ()
+      "Invoke a Magit command that acts on the visited file.
+When invoked outside a file-visiting buffer, then fall back
+to `magit-dispatch'."
+      :info-manual "(magit) Minor Mode for Buffers Visiting Files"
+      #(:if magit-file-relative-name
+        #("File actions"
+          ("  s" "Stage"    magit-file-stage :if-not-derived dired-mode)
+          ("  s" "Stage"    magit-dired-stage :if-derived dired-mode)
+          ("  u" "Unstage"  magit-file-unstage :if-not-derived dired-mode)
+          ("  u" "Unstage"  magit-dired-unstage :if-derived dired-mode)
+          (", x" "Untrack"  magit-file-untrack)
+          (", r" "Rename"   magit-file-rename)
+          (", k" "Delete"   magit-file-delete)
+          (", c" "Checkout" magit-file-checkout))
+        #("Inspect"
+          ("D" "Diff..."    magit-diff)
+          ("d" "Diff"       magit-diff-buffer-file))
+        #(""
+          ("L" "Log..."     magit-log)
+          ("l" "Log"        magit-log-buffer-file :if-not-derived dired-mode)
+          ("l" "Log"        magit-dired-log :if-derived dired-mode)
+          ("t" "Trace"      magit-log-trace-definition)
+          ("M" "Merged"     magit-log-merged :level 7))
+        #(""
+          ("B" "Blame..."   magit-blame)
+          ("b" "Blame"      magit-blame-addition)
+          ("r" "...removal" magit-blame-removal)
+          ("f" "...reverse" magit-blame-reverse)
+          ("m" "Blame echo" magit-blame-echo)
+          ("q" "Quit blame" magit-blame-quit))
+        #("Navigate"
+          ("p" "Prev blob"   magit-blob-previous)
+          ("n" "Next blob"   magit-blob-next)
+          ("v" "Goto blob"   magit-find-file)
+          ("V" "Goto file"   magit-blob-visit-file)
+          ("g" "Goto status" magit-status-here)
+          ("G" "Goto magit"  magit-display-repository-buffer))
+        #("More actions"
+          ("c" "Commit"     magit-commit)
+          ("e" "Edit line"  magit-edit-line-commit)))
+      #(:if-not magit-file-relative-name
+        #("File actions"
+          ("s" "Stage"    magit-stage-files)
+          ("u" "Unstage"  magit-unstage-files)
+          ("x" "Untrack"  magit-file-untrack)
+          ("r" "Rename"   magit-file-rename)
+          ("k" "Delete"   magit-file-delete)
+          ("c" "Checkout" magit-file-checkout))
+        #("Navigate"
+          ("g" "Goto status" magit-status-here :if-not-mode magit-status-mode)
+          ("G" "Goto magit"  magit-display-repository-buffer))))
+
+    ;;----------------------------------------------------------------
+    ;; Blob Mode (`magit-files.el:504')
+    ;;----------------------------------------------------------------
+
+    (define-minor-mode magit-blob-mode
+      "Enable key bindings, which are useful in blob-visiting buffers.
+
+\\{magit-blob-mode-map}
+When the user disables `read-only-mode', these bindings would conflict
+with bindings for `self-insert-command'.  To avoid this conflict,
+`read-only-mode' is remapped to `magit-blob-mode' and disabling the
+latter disables both modes.  Likewise, enabling it, also enables
+`read-only-mode'.
+
+When this mode is disabled, many of the commands, for which it would
+single-character bindings, are accessible via \\[magit-file-dispatch]."
+      ;; Don't actually call `read-only-mode'.  Because
+      ;; that could enable the incompatible `view-mode'.
+      (set!buffer-read-only (current-buffer) (magit-blob-mode-variable))
+      (set-buffer-local-value! (current-buffer) 'read-only-mode--state
+                               (magit-blob-mode-variable)))
+
+    ;; The two Ediff arms are `(bound-and-true-p
+    ;; ediff-this-buffer-ediff-sessions)' in the C; Ediff is not
+    ;; ported, so the arm is dead here (a named departure).
+    (define-command (magit-bury-buffer . rest)
+      "Bury the current buffer, or with a prefix argument kill it.
+
+If the buffer is used by an Ediff session, refuse to kill or bury just
+that buffer.  That former would break the session and the latter makes
+little sense in this context.  Instead offer to quit the whole session."
+      (interactive "P")
+      (cond
+       ((and (pair? rest) (car rest)) (kill-buffer))
+       (else (bury-buffer))))
+
+    (define-command (magit-bury-or-kill-buffer . rest)
+      "Bury the current buffer if displayed in multiple windows, else kill it.
+
+With a prefix argument only bury the buffer even if it is only
+displayed in a single window.
+
+If the buffer is used by an Ediff session, refuse to kill or bury just
+that buffer.  That former would break the session and the latter makes
+little sense in this context.  Instead offer to quit the whole session."
+      (interactive "P")
+      (let ((bury-p (and (pair? rest) (car rest))))
+        (if (or bury-p (cdr (get-buffer-window-list #f #f #t)))
+            (bury-buffer)
+            (kill-buffer))))
+
+    (define-command (magit-kill-this-buffer)
+      "Kill the current buffer."
+      (interactive '())
+      (kill-buffer))
+
+    (define (magit-blob-visit-file)
+      "View the file from the worktree corresponding to the current blob.
+When visiting a blob or the version from the index, then go to
+the same location in the respective file in the working tree."
+      (let ((file (magit-file-relative-name)))
+        (if file
+            (pop-to-buffer-same-window
+             (magit-find-file-noselect "{worktree}" file))
+            (user-error "Not visiting a blob"))))
+
+    (define (magit-blob-visit rev file)
+      (magit-find-file rev file)
+      (unless (member rev '("{worktree}" "{index}"))
+        (apply message "%s (%s %s ago)"
+               (cons (magit-rev-format "%s" rev)
+                     (magit--age (magit-rev-format "%ct" rev))))))
+
+    (define (magit-blob-ancestor rev file)
+      (cond
+       ((and (equal? rev "{worktree}")
+             (magit-anything-staged-p #f file))
+        (list "{index}" file))
+       ((or (equal? rev "{worktree}") (equal? rev "{index}"))
+        (list (magit-rev-abbrev "HEAD") file))
+       (else
+        (nth (if rev 1 0)
+             (magit-with-toplevel
+               (seq-partition
+                (magit-git-lines "log" "-2" "--format=%h" "--name-only"
+                                 "--follow" (or rev "HEAD") "--" file)
+                2))))))
+
+    (define (magit-blob-successor rev file)
+      (cond
+       ((equal? rev "{worktree}") #f)
+       ((equal? rev "{index}") (list "{worktree}" file))
+       (else
+        (let ((lines (magit-with-toplevel
+                       (magit-git-lines "log" "--format=%h" "--name-only"
+                                        "--follow" "HEAD" "--" file))))
+          (catch 'found
+            (lambda ()
+              (let loop ((lines lines))
+                (if (pair? lines)
+                    (if (equal? (nth 2 lines) rev)
+                        (throw 'found (list (nth 0 lines) (nth 1 lines)))
+                        (loop (nthcdr 2 lines)))
+                    (list (if (magit-anything-staged-p #f file)
+                              "{index}"
+                              "{worktree}")
+                          file))))
+            (lambda (_key . args) (car args)))))))
+
+    (transient-define-suffix magit-blob-previous ()
+      "Visit the previous blob which modified the current file."
+      :inapt-if-not (llama and$ (magit-buffer-file-name)
+                            (magit-blob-ancestor (magit-buffer-revision) %))
+      (interactive '())
+      (cond-let
+        #(#(rev (or (magit-buffer-revision) "{worktree}"))
+          #(file (magit-buffer-file-name)))
+        ((not file)
+         (user-error "Buffer isn't visiting a file or blob"))
+        (#(prev (magit-blob-ancestor rev file))
+         (apply magit-blob-visit prev))
+        (#t
+         (user-error "You have reached the beginning of time"))))
+
+    (transient-define-suffix magit-blob-next ()
+      "Visit the next blob which modified the current file."
+      :inapt-if-nil 'magit-buffer-file-name
+      (interactive '())
+      (cond-let
+        #(#(rev (or (magit-buffer-revision) "{worktree}"))
+          #(file (magit-buffer-file-name)))
+        ((not file)
+         (user-error "Buffer isn't visiting a file or blob"))
+        (#(next (magit-blob-successor rev file))
+         (apply magit-blob-visit next))
+        (#t
+         (user-error "You have reached the end of time"))))
+
+    ;; **Placement**: the map is where Emacs has it, at the top of the
+    ;; section, but its `define-key`s are emitted by `defvar-keymap`
+    ;; when the form runs and the commands above must exist by then.
+    (defvar-keymap magit-blob-mode-map
+      :doc "Keymap for `magit-blob-mode'."
+      "<remap> <read-only-mode>" magit-blob-mode
+      "g" revert-buffer
+      "p" magit-blob-previous
+      "n" magit-blob-next
+      "b" 'magit-blame-addition
+      "r" 'magit-blame-removal
+      "f" 'magit-blame-reverse
+      "q" magit-bury-or-kill-buffer)
+
+    ;; The two seams magit-log declared (it is below this library):
+    ;; the real functions are installed as this library loads.
+    (*magit-blob-visit-function* magit-blob-visit)
+
+    ;;----------------------------------------------------------------
+    ;; File Commands (`magit-files.el:640')
+    ;;----------------------------------------------------------------
+
+    (define-command (magit-file-stage)
+      "Stage all changes to the file being visited in the current buffer."
+      (interactive '())
+      (unless (buffer-file-name)
+        (user-error "Not visiting a file"))
+      (magit-with-toplevel
+        (magit-stage-1 (and (magit-file-ignored-p (buffer-file-name))
+                            (if (y-or-n-p "Visited file is ignored; stage anyway?")
+                                "--force"
+                                (user-error "Abort")))
+                       (list (magit-file-relative-name)))))
+
+    (define-command (magit-file-unstage)
+      "Unstage all changes to the file being visited in the current buffer."
+      (interactive '())
+      (unless (buffer-file-name)
+        (user-error "Not visiting a file"))
+      (magit-with-toplevel
+        (magit-unstage-1 (list (magit-file-relative-name)))))
+
+    (define-command (magit-file-untrack files . rest)
+      "Untrack the selected FILES or one file read in the minibuffer.
+
+With a prefix argument FORCE do so even when the files have
+staged as well as unstaged changes."
+      (interactive
+       (let ((region-files (magit-region-values 'file #t)))
+         (list (if (pair? region-files)
+                   (if (magit-file-tracked-p (car region-files))
+                       (magit-confirm-files 'untrack region-files "Untrack")
+                       (user-error "Already untracked"))
+                   (list (magit-read-tracked-file "Untrack file" #t)))
+               (current-prefix-arg))))
+      (magit-with-toplevel
+        (magit-run-git "rm" "--cached" (and (pair? rest) (car rest)
+                                            "--force")
+                       "--" files)))
+
+    (define-command (magit-file-rename file newname)
+      "Rename or move FILE to NEWNAME.
+NEWNAME may be a file or directory name.  If FILE isn't tracked in
+Git, fallback to using `rename-file'."
+      (interactive
+       (let* ((file (magit-read-file "Rename file" #f #t))
+              (path (expand-file-name file (magit-toplevel))))
+         (list path (expand-file-name
+                     (read-file-name (format "Move %s to destination: " file)
+                                     (file-name-directory path))))))
+      (let ((oldbuf (get-file-buffer file))
+            (dstdir (file-name-directory newname))
+            (dstfile (if (directory-name-p newname)
+                         (concat newname (file-name-nondirectory file))
+                         newname)))
+        (when (and oldbuf (buffer-modified-p oldbuf))
+          (user-error "Save %s before moving it" file))
+        (when (file-exists-p dstfile)
+          (user-error "%s already exists" dstfile))
+        (unless (file-exists-p dstdir)
+          (user-error "Destination directory %s does not exist" dstdir))
+        (if (magit-file-tracked-p file)
+            (magit-call-git "mv"
+                            (magit-convert-filename-for-git file)
+                            (magit-convert-filename-for-git newname))
+            (rename-file file newname (current-prefix-arg)))
+        (when oldbuf
+          (with-current-buffer oldbuf
+            (set-visited-file-name dstfile #f #t)
+            ;; `vc-refresh-state' / `vc-find-file-hook' are not ported
+            ;; (vc.el is not in the tree), so neither is called.
+            )))
+      (magit-refresh))
+
+    (define-command (magit-file-delete files . rest)
+      "Delete the selected FILES or one file read in the minibuffer.
+
+With a prefix argument FORCE do so even when the files have
+uncommitted changes.  When the files aren't being tracked in
+Git, then fallback to using `delete-file'."
+      (interactive
+       (let ((region-files (magit-region-values 'file #t)))
+         (list (if (pair? region-files)
+                   (magit-confirm-files 'delete region-files "Delete")
+                   (list (magit-read-file "Delete file" #f #t)))
+               (current-prefix-arg))))
+      (let ((args (and (pair? rest) (car rest) (list "--force"))))
+        (let ((dirs (seq-filter file-directory-p files)))
+          (when (pair? dirs)
+            (if (yes-or-no-p (format "Recursively delete %s %S:"
+                                     (if (length= dirs 1)
+                                         "directory"
+                                         "directories")
+                                     (string-join dirs ",")))
+                (set! args (cons "-r" (or args '())))
+                (user-error "Abort"))))
+        (if (magit-file-tracked-p (car files))
+            (magit-call-git "rm" args "--" files)
+            (let ((topdir (magit-toplevel)))
+              (dolist (file files)
+                (set! file (expand-file-name file topdir))
+                (if (file-directory-p file)
+                    (delete-directory file #t)
+                    (delete-file file #t))))))
+      (magit-refresh))
+
+    (define-command (magit-file-checkout rev file)
+      "Checkout FILE from REV."
+      (interactive
+       (let ((rev (magit-read-branch-or-commit
+                   "Checkout from revision" (magit-buffer-revision))))
+         (list rev (magit-read-file-from-rev rev "Checkout file" #f #t))))
+      (magit-with-toplevel
+        (magit-run-git "checkout" rev "--" file)))
+
+    ;;----------------------------------------------------------------
+    ;; Read File (`magit-files.el:756')
+    ;;----------------------------------------------------------------
+
+    (define magit-read-file-hist (make<history> '()))
+
+    (define (magit-read-file-from-rev rev prompt . rest)
+      (let ((default (and (pair? rest) (car rest)))
+            (include-dirs (and (pair? rest) (pair? (cdr rest))
+                               (cadr rest))))
+        (let ((files (magit-revision-files rev)))
+          (when include-dirs
+            (set! files (sort (nconc files (magit-revision-directories rev))
+                              string<)))
+          (magit-completing-read
+           prompt files #f #t #f magit-read-file-hist
+           (car (member (or default (magit-current-file)) files))))))
+
+    (define (magit-read-file prompt . rest)
+      (let ((tracked-only (and (pair? rest) (car rest)))
+            (include-dirs (and (pair? rest) (pair? (cdr rest))
+                               (cadr rest))))
+        (let* ((files (nconc (magit-list-files)
+                             (and (not tracked-only)
+                                  (magit-untracked-files))))
+               (choices
+                (if include-dirs
+                    (let ((dirs '()))
+                      (dolist (file files)
+                        (let loop ((file file))
+                          (let ((next (and file
+                                           (file-name-parent-directory file))))
+                            (when (and file next (not (equal? next "./")))
+                              (set! file next)
+                              (unless (member file dirs)
+                                (set! dirs (cons file dirs)))
+                              (loop file)))))
+                      (sort (nconc dirs files) string<))
+                    files)))
+          (magit-completing-read
+           prompt choices #f #t #f #f
+           (car (member (or (magit-section-value-if '(file submodule))
+                            (magit-file-relative-name #f tracked-only))
+                        choices))))))
+
+    (define (magit-read-tracked-file prompt . rest)
+      (magit-read-file prompt #t (and (pair? rest) (car rest))))
+
+    (define (magit-read-unmerged-file . rest)
+      (let ((prompt (and (pair? rest) (car rest)))
+            (current (magit-current-file))
+            (unmerged (magit-unmerged-files)))
+        (unless (pair? unmerged)
+          (user-error "There are no unresolved conflicts"))
+        (magit-completing-read (or prompt "Resolve file")
+                               unmerged #f #t #f #f
+                               (car (member current unmerged)))))
+
+    (define (magit-read-file-choice prompt files . rest)
+      ;; GNU Magit's `magit-read-file-choice' (`magit-files.el:801').
+      ;; A history argument here is the `<history>' record (see
+      ;; magit-base's header), not Emacs's history symbol.
+      (let ((error-message (and (pair? rest) (car rest)))
+            (default (and (pair? rest) (pair? (cdr rest)) (cadr rest))))
+        (case (length files)
+          ((0) (user-error "~a" (or error-message "No file choices")))
+          ((1) (car files))
+          (else (magit-completing-read
+                 prompt files #f #t #f magit-read-file-hist
+                 (car (member (or default (magit-current-file)) files)))))))
+
+    (define (magit-read-changed-file rev-or-range prompt . rest)
+      (magit-read-file-choice
+       prompt
+       (magit-changed-files rev-or-range)
+       (and (pair? rest) (car rest))
+       (concat "No file changed in " rev-or-range)))
+
+    ;; `magit-log.scm' declared this seam (it is below this library);
+    ;; the real function is installed as this library loads.
+    (*magit-read-file-from-rev-function* magit-read-file-from-rev)
+
+    ;;----------------------------------------------------------------
+    ;; `;;; _' (`magit-files.el:844')
+    ;;----------------------------------------------------------------
+
+    (define-obsolete-function-alias magit-stage-buffer-file
+      magit-file-stage "Magit 4.3.2")
+
+    (define-obsolete-function-alias magit-unstage-buffer-file
+      magit-file-unstage "Magit 4.3.2")
+
+    (define-obsolete-function-alias magit-find-file-noselect-1
+      magit-find-file-noselect "Magit 4.4.0")
+
+    (define (magit-find-file--internal rev file display)
+      (let ((buf (magit-find-file-noselect rev file)))
+        (funcall display buf)
+        buf))
+
+    (make-obsolete 'magit-find-file--internal
+                   'magit-find-file-noselect "Magit 4.6.0")
+
+    (define (magit-find-file-index-noselect file)
+      "Read FILE from the index into a buffer and return the buffer."
+      (magit-find-file-noselect "{index}" file #t))
+
+    (make-obsolete 'magit-find-file-index-noselect
+                   'magit-find-file-noselect "Magit 4.6.0")
   ))

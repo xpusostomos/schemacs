@@ -123,7 +123,8 @@
           ;; `set-buffer-major-mode`'s one caller in this tree, installed
           ;; at the bottom of this file.
           *set-buffer-major-mode-function*
-          switch-to-buffer switch-to-buffer-other-window)
+          switch-to-buffer switch-to-buffer-other-window
+          switch-to-buffer-other-frame)
     ;; The file-name table is a *function* table, so it answers
     ;; `try-completion' and `all-completions' itself - `minibuf.c''s.
     (only (schemacs minibuf) all-completions try-completion)
@@ -395,6 +396,7 @@
    files--message
    find-alternate-file
    find-file-other-window
+   find-file-other-frame
    find-file-read-only
    find-file-read-args find-file-existing
    insert-file
@@ -3347,6 +3349,17 @@ Use \\[read-only-mode] to permit editing."
       (note-file-read-only! (*current-frame*))
       filename)
 
+    (define-command (find-file-other-frame filename)
+      ;; GNU Emacs's `find-file-other-frame' (files.el:2097): "Edit file
+      ;; FILENAME, in another frame." - the same prompt and visit as
+      ;; `find-file-other-window', with the buffer shown on another
+      ;; frame (`switch-to-buffer-other-frame''s work).
+      "Edit file FILENAME, in another frame."
+      (interactive (list (read-file-name "Find file in other frame: ")))
+      (switch-to-buffer-other-frame (find-file-noselect filename))
+      (note-file-read-only! (*current-frame*))
+      filename)
+
     (define-command (find-alternate-file filename)
       ;; GNU Emacs's `find-alternate-file' (files.el:2171): "Find file
       ;; FILENAME, select its buffer, kill previous buffer." The C's
@@ -3876,6 +3889,10 @@ for the file's directory."
     ;; a keymap-valued binding; it can now, which is what makes the key
     ;; `C-x 4' and this map the value.
     (define-key ctl-x-4-map (kbd "f") find-file-other-window)
+    ;; `C-x 5 f' is `bindings.el''s `ctl-x-5-map' binding; this tree's
+    ;; frame keys are flat (`frame.scm' binds `C-x 5 2', `C-x 5 0', ...),
+    ;; so this one is flat too.
+    (define-key *default-keymap* (kbd "C-x 5 f") find-file-other-frame)
     (define-key *default-keymap* (kbd "C-x C-v")
       find-alternate-file)
     (define-key *default-keymap* (kbd "M-~") not-modified)
