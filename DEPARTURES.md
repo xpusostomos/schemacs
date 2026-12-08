@@ -34482,3 +34482,90 @@ magit-gitignore 12, magit-diff 78, magit-log 63, magit-mode 33,
 magit-git 278, files 85, window 35, editfns 82, loadup 16; the
 libraries compile warning-free; `imports.scm` regenerated and
 compiled; pty `imports scratch` 2/2.
+
+# magit-merge, the shared infixes, and the magit-diff shape repair
+# (2026-12-09)
+
+`schemacs/external/magit/magit-merge.scm` (new) is
+`magit-merge.el` whole: the utilities (`magit-merge-in-progress-p`,
+`magit--merge-range`, `magit-merge-assert`,
+`magit-checkout-read-stage`), the eight commands plus
+`magit-checkout-stage`, the two infix arguments, `magit-merge` itself
+and `magit-insert-merge-log`. `schemacs/external/magit/magit.scm` grew
+the package's two shared infix arguments (`magit:--signoff`,
+`magit:--gpg-sign`) with the OpenPGP reader behind
+`*magit-read-gpg-signing-key-function*` (epa.el is not ported).
+`magit-diff.scm` gained the Merge-Preview Mode block
+(`magit-merge-preview-mode`, its map and setup/refresh,
+`magit-buffer-value`) that `magit-merge-preview` calls.
+
+Departures:
+
+- **Placement in magit-merge.scm**: Emacs's Utilities and Sections come
+  after the commands; the utilities come first here (a Scheme library
+  compiles in order and the commands call `magit-merge-assert`), and
+  the prefix is last, after the arguments it names with call forms.
+- **Seams** for `magit-git-push` (magit-push.el) and magit-branch's
+  `magit-branch-maybe-delete-pr-remote` /
+  `magit-branch-unset-pushRemote` - `declare-function`s in Emacs,
+  signalling parameters here.
+- **`magit-merge`'s prefix cannot finish setting up yet**: one of its
+  groups names `magit-commit-create`, which lives in magit-commit.el,
+  the next tranche. Until it lands, opening the menu stops with
+  Emacs's "Suffix command magit-commit-create is not defined or
+  autoloaded" (the same named gap magit-diff's action keys carried),
+  and `magit-merge-arguments` - which initialises the layout - errors
+  the same way. `magit-merge-plain` and the other commands are
+  complete otherwise.
+- The Merge-Preview Mode is placed after the ported Hunk-Paint block
+  because Emacs's Revision Message / Revision Headers sections between
+  them are not ported; see below.
+
+## The magit-diff shape repair, and the gaps it was hiding
+
+`magit-diff.scm` closed its `define-library` early - about eighty lines
+before the end - leaving `magit-revision-mode`, its map,
+`magit-revision-setup-buffer`, `magit-revision-refresh-buffer` and the
+`magit-buffer-value` method as **top-level forms after the library**.
+Guile's loader evaluates them into the library's module anyway, which
+is why every test passed, but the file violated R7RS and the compile
+step was looking at a different shape than every other library. The
+closing parens now sit at the end of the file, where they belong, and
+the new Merge-Preview block is inside the library with them.
+
+**`schemacs/minibuf.scm` has the same malformation** - its
+`get-minibuffer` block and the minibuffer-buffer variables sit after
+the library's close. It works under Guile for the same reason and was
+**left as it is** after two careful attempts to move the closer (both
+upset the preceding `completion--try-completion` body); a repair pass
+of its own is owed, and until then the same warning applies: the file
+is not the shape its neighbours are.
+
+**The earlier "magit-diff is whole" claim was wrong.** These
+`magit-diff.el` sections are *not* ported, and each is now named in
+`magit-diff.scm`'s header rather than implied:
+
+- `;;; Revision Message` and `;;; Revision Headers`
+  (`:3149-3402`): `magit-insert-revision-message`,
+  `-notes`, `magit-revision--wash-message(-hashes)`,
+  `magit-insert-revision-headers`, the related-refs inserters and the
+  gravatar helpers (the last need the `gravatar` package).
+- `;;; Hunk Section`'s methods (`magit-hunk-set-window-start`,
+  `magit-section-get-relative-position`/`-goto-successor` for hunks).
+- `;;; Diff Sections`' two inserters (`magit-insert-unstaged-changes`,
+  `magit-insert-staged-changes`) and the `magit-section-paint` method
+  (`:3687`) - the status buffer's diff sections wait on these.
+- The `magit-diff-section-map` family.
+
+They are the next magit-diff pass; `magit-status` needs the last two.
+
+Verified: `magit-merge-test` **8** (the in-progress test with and
+without MERGE_HEAD, the range against a fixture repository, the
+assertion, the raw layout's `:if-not`, the three seams, the ten
+registered commands and `magit-checkout-read-stage`'s three answers
+through a scripted display); magit-files 23, magit-diff 78, magit-log
+63, magit-git 278, magit-base 37, transient 154, transient-define 54,
+files 85, window 35, keymap 137, command 93, easy-mmode 39,
+menu-bar-menus 43, tool-bar 36, tty-editor 400, minibuffer 33,
+loadup 16; every touched library compiles warning-free; pty `imports
+scratch` 2/2.

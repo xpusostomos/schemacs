@@ -196,7 +196,8 @@
           magit-git-insert magit-git-executable magit-with-toplevel
           magit-removed-files magit-branch-or-commit-at-point
           magit-commit-oid magit-read-range magit-read-branch-or-commit
-          magit-merge-base magit-rev-parse magit-get-current-branch
+          magit-merge-base magit-rev-parse magit-rev-verify
+          magit-get-current-branch
           magit-get-upstream-branch magit-anything-modified-p
           magit-file-at-point magit-convert-filename-for-git
           magit-object-type)
@@ -317,6 +318,10 @@
    ;; Revision Mode (`:3021-3081').
    magit-revision-mode-map magit-revision-mode
    magit-revision-setup-buffer magit-revision-refresh-buffer
+   ;; Merge-Preview Mode (`:3403-3431').
+   magit-merge-preview-mode-map magit-merge-preview-mode
+   magit-merge-preview-mode-hook magit-merge-preview-setup-buffer
+   magit-merge-preview-refresh-buffer
    ;; Diff Information (`:3532-3683').
    magit-diff-type magit-diff-scope magit-diff-use-hunk-region-p
    magit-diff--hunk-section magit-diff--file-section magit-diff--file
@@ -351,7 +356,7 @@
    magit-diff-use-window-width-as-stat-width
    magit-diff-wash-diffs-hook magit-format-file magit-format-file-default
    magit-format-file-all-the-icons magit-format-file-nerd-icons
-   magit-diff-expansion-threshold
+   magit-diff-expansion-threshold magit-diff:--diff-algorithm
    ;; The wash functions (`:2595-3020'): `magit-diff-wash-diffs' is
    ;; called by magit-log's washer (`magit-log.el:1567'), and the rest
    ;; are exported for the suite's fixtures.
@@ -4649,7 +4654,6 @@ it receives either three or five arguments; the signature has to be
              ;; this tree the accessor of that name is the record's
              ;; slot, so `window-body-width` is the C's answer.
              (list (format "--stat-width=%d" (window-body-width window))))))
-))
 
     ;;----------------------------------------------------------------
     ;; Revision Mode (`magit-diff.el:3021-3081').
@@ -4731,3 +4735,63 @@ Staging and applying changes is documented in info node
     ;; (`:2467') is deferred: its body is `(magit-diff-scope)', which
     ;; `;;; Diff Information' (`:3595') defines - port it with that
     ;; section, together with the `magit-diff-section-map' family.
+
+    ;;----------------------------------------------------------------
+    ;; Merge-Preview Mode (`magit-diff.el:3403')
+    ;;
+    ;; **Placement**: Emacs's `;;; Revision Message' and
+    ;; `;;; Revision Headers' sections (`:3149-3402') are not ported yet
+    ;; (their inserters wait on the revision body, `git-rebase' and the
+    ;; gravatar package - see the header), so this section sits after
+    ;; the ported Hunk-Paint block rather than after them.
+    ;;----------------------------------------------------------------
+
+    ;; Emacs's `define-derived-mode' invents `magit-merge-preview-mode-hook';
+    ;; this tree's macro takes the name from the caller, so it is declared
+    ;; here (a parameter, like every mode hook).
+    (define magit-merge-preview-mode-hook (make-parameter '()))
+
+    (defvar-keymap magit-merge-preview-mode-map
+      :doc "Keymap for `magit-merge-preview-mode'."
+      :parent magit-diff-mode-map)
+
+    (define-derived-mode (magit-merge-preview-mode magit-diff-mode
+                                                   "Magit Merge"
+                                                   magit-merge-preview-mode-map
+                                                   magit-merge-preview-mode-hook)
+      "Mode for previewing a merge."
+      :interactive #f
+      :group 'magit-diff
+      (magit-hack-dir-local-variables))
+
+    (put 'magit-merge-preview-mode 'magit-diff-default-arguments
+         '("--no-ext-diff"))
+
+    (register-magit-mode-function! 'magit-merge-preview-mode
+                                   magit-merge-preview-mode)
+
+    (define (magit-merge-preview-setup-buffer rev)
+      (magit-setup-buffer 'magit-merge-preview-mode
+        #f
+        (magit-buffer-revision rev)
+        (magit-buffer-diff-range (format "%s^..%s" rev rev))))
+
+    (define (magit-merge-preview-refresh-buffer)
+      (let* ((branch (magit-get-current-branch))
+             (head (or branch (magit-rev-verify "HEAD"))))
+        (magit-set-header-line-format
+         (format "Preview merge of %s into %s"
+                 (magit-buffer-revision)
+                 (or branch "HEAD")))
+        (magit-insert-section (diffbuf)
+          (magit--insert-diff #t
+                              "merge-tree"
+                              (magit-merge-base head
+                                                (magit-buffer-revision))
+                              head
+                              (magit-buffer-revision)))))
+
+    (cl-defmethod magit-buffer-value
+        (&context (major-mode magit-merge-preview-mode))
+      (magit-buffer-revision))
+  ))

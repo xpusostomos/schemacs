@@ -26968,3 +26968,43 @@ one-argument `find-file-noselect`/`find-file-other-window`, the flat
 `C-x 5 f` and the symbol-held unported dispatch commands are all named
 there. **`magit-files.el` is now ported whole.** After magit-files:
 magit-commit, magit-refs, magit-branch, magit-status.
+
+## magit-merge, and the magit-diff shape repair (2026-12-09)
+
+`magit-merge.scm` is ported whole (utilities first, prefix last, the
+three `declare-function` seams signalling); `magit.scm` has the two
+shared infixes `magit:--signoff`/`magit:--gpg-sign` (the gpg reader
+behind a seam); `magit-diff.scm` has Merge-Preview Mode. `magit-merge-
+test` is 8, every expectation Emacs-measured.
+
+**Two structural findings to carry forward:**
+
+1. **`magit-diff.scm` closed its library ~80 lines early** - the
+   Revision Mode block was at top level after the close. Guile
+   evaluates such trailing forms into the library's module, so tests
+   passed, but the file was not the shape every other library is.
+   Repaired. **`schemacs/minibuf.scm` has the same malformation**
+   (the `get-minibuffer` block) and is deliberately left alone after
+   two failed closer moves - a careful repair pass is owed. When a
+   library "works" but its reader shows more than one top-level form,
+   check whether the close is early.
+2. **The earlier "magit-diff is whole" claim was wrong.** Revision
+   Message/Headers, the gravatars, the hunk-section methods, the
+   Diff Sections inserters and `magit-section-paint` are not ported;
+   the list is in `magit-diff.scm`'s header and DEPARTURES.md.
+   `magit-status` waits on the last two.
+
+**The blocker for magit-commit**: `magit-commit.el` requires
+`magit-sequence.el`, and its fixup/squash/instant commands call
+`magit-rebase-interactive-assert`/`-interactive-1`/
+`magit-rebase-in-progress-p`/`magit-rebase-continue`. So the faithful
+order is **magit-sequence first**, then magit-commit (whole, no
+seams). Until magit-commit lands, `magit-merge`'s menu and
+`magit-merge-arguments` stop at `magit-commit-create` - Emacs's own
+"suffix command not defined or autoloaded" - which is named in
+DEPARTURES.md.
+
+Resume: port `magit-sequence.el` (1,160 lines: the sequencer/cherry/
+revert/am/rebase commands and prefixes, the sequence sections), then
+`magit-commit.el`, then the remaining magit-diff sections above, then
+magit-refs/magit-branch/magit-status.

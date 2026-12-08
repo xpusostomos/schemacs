@@ -19,10 +19,17 @@
   ;; because the tree's `defface` is a procedure.
 
   (import (scheme base)
+          (only (guile) make-parameter)
           (only (schemacs custom) defgroup define-custom)
-          (only (schemacs faces) defface))
+          (only (schemacs faces) defface)
+          (only (schemacs transient) transient-define-argument)
+          (only (schemacs fns) concat)
+          (schemacs external llama llama)
+          (only (schemacs external magit magit-git) magit-get))
 
-  (export magit-openpgp-default-signing-key
+  (export *magit-read-gpg-signing-key-function*
+          magit:--gpg-sign magit:--signoff
+          magit-openpgp-default-signing-key
           magit-header-line magit-header-line-key magit-dimmed magit-hash
           magit-tag magit-branch-remote magit-branch-remote-head
           magit-branch-local magit-branch-current magit-branch-upstream
@@ -200,4 +207,41 @@ own faces for the `header-line', or for parts of the
     (defface 'magit-filename
       '((#t :weight normal))
       "Face for filenames."
-      ':group 'magit-faces)))
+      ':group 'magit-faces)
+
+    ;;----------------------------------------------------------------
+    ;; The shared infix arguments (`magit.el:495-516')
+    ;;
+    ;; These two are used by several Magit prefixes (`magit-merge',
+    ;; `magit-rebase', ...), so they live in the file that owns them.
+    ;; `magit-read-gpg-signing-key' itself needs `epa.el', which is not
+    ;; ported: it arrives through a seam and signals naming `epa' until
+    ;; a port installs it.
+    ;;----------------------------------------------------------------
+
+    (define *magit-read-gpg-signing-key-function* (make-parameter #f))
+
+    (define (%magit-read-gpg-signing-key prompt . rest)
+      (let ((f (*magit-read-gpg-signing-key-function*)))
+        (if f
+            (apply f prompt rest)
+            (error "magit-read-gpg-signing-key: (schemacs epa) is not ported"))))
+
+    (transient-define-argument magit:--signoff ()
+      :description "Add Signed-off-by trailer"
+      :class 'transient-switch
+      :key "+s"
+      :shortarg "-s"
+      :argument "--signoff"
+      :level 6)
+
+    (transient-define-argument magit:--gpg-sign ()
+      :description (llama concat "Sign using "
+                          (or (magit-get "gpg.format") "openpgp"))
+      :class 'transient-option
+      :shortarg "-S"
+      :argument "--gpg-sign="
+      :allow-empty #t
+      :reader %magit-read-gpg-signing-key
+      :level 5)
+  ))
