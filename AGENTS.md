@@ -27008,3 +27008,48 @@ Resume: port `magit-sequence.el` (1,160 lines: the sequencer/cherry/
 revert/am/rebase commands and prefixes, the sequence sections), then
 `magit-commit.el`, then the remaining magit-diff sections above, then
 magit-refs/magit-branch/magit-status.
+
+## git-rebase.el landed (2026-12-09)
+
+`schemacs/external/magit/git-rebase.scm` is Magit's own rebase-sequence
+editing mode, ported whole and Emacs-measured (`git-rebase-test` 8, every
+expectation from Emacs 31.1 against the same fixtures). Lessons carried:
+
+- **A cross-library write needs a setter.** `with-editor` now exports
+  `set!with-editor-cancel-alist` / `-server-window-alist` /
+  `-file-name-history-exclude`; `magit-base` exports
+  `magit-minibuffer-local-ns-map` (it had been defined but never
+  exported, so a caller could not reach it).
+- **easy-menu items are vectors** `#(...)`; `[...]` reads as a list and
+  easymenu refuses it. `easy-menu-define` takes the menu *symbol*
+  as an identifier, not `'symbol`.
+- **`defclass` slot initargs are data**: write `:initarg :type`, never
+  `':type` (the quote becomes the initarg's value and the constructor
+  says "No slot for initarg").
+- **A `cond` whose value feeds an `or` needs `(else #f)`** - the
+  region-bounds function returned the unspecified value and `(car ...)`
+  died three frames away.
+- **Emacs's own move-line-down mangles the join** (pos-eol excludes the
+  newline) and hangs at end-of-buffer with no instructions; the port
+  reproduces both, and the test names the measured mangled answer so no
+  one "fixes" it.
+- Writing this file took many compile iterations, all import
+  placements (`mark-active` is buffer.scm's, `ding` dispnew's,
+  `forward-line`/`delete-line`/`pos-bol` editfns's, `set-mark`
+  simple's, `directory-files` diredc's, `*case-fold-search*`
+  buffer's, `insert-file-contents` files's). Check the home library
+  before adding an import.
+
+**Resume: `magit-sequence.el`** (1,160 lines) - its remaining
+prerequisites are all here now: `git-rebase-current-line`,
+`magit-merge:--strategy`, `magit:--gpg-sign`/`--signoff`,
+`magit-merge-squash`, `magit--select-push-remote`
+(magit-pull - still unported: it and
+`magit-pull--pushbranch-description` are the two names the rebase
+prefix needs as seams), `magit-commit-amend-assert` (magit-commit - a
+seam until it lands), `magit--propertize-face`, `magit-patch-id`,
+`magit-format-rev-summary`, `magit-commit-tree`/`-worktree`,
+`magit-rebase--todo`'s EIEIO slots and `magit-sequencer-process-sentinel`
+all exist. Then `magit-commit.el` whole, then the magit-diff tail
+(Revision Headers, Diff Sections, `magit-section-paint`), then
+magit-refs/magit-branch/magit-status.

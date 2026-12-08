@@ -116,7 +116,10 @@
           with-editor-finish-query-functions
           with-editor-cancel-query-functions
           *with-editor-mode-lighter* with-editor-server-window-alist
+          set!with-editor-server-window-alist
           with-editor-file-name-history-exclude
+          set!with-editor-file-name-history-exclude
+          with-editor-cancel-alist set!with-editor-cancel-alist
           *with-editor-shell-command-use-emacsclient*
           with-editor-pre-finish-hook with-editor-pre-cancel-hook
           with-editor-post-finish-hook with-editor-post-cancel-hook
@@ -251,6 +254,18 @@ try again."
 
     (define with-editor-server-window-alist '())
     (define with-editor-file-name-history-exclude '())
+
+    ;; The three lists are mutated by the modes built on with-editor
+    ;; (git-rebase adds itself to two and pushes onto the cancel alist);
+    ;; a cross-library `set!` lands in that library's own module, so the
+    ;; defining module publishes writers, like every other shared
+    ;; dynamic value it cannot expose as a parameter.
+    (define (set!with-editor-cancel-alist value)
+      (set! with-editor-cancel-alist value))
+    (define (set!with-editor-server-window-alist value)
+      (set! with-editor-server-window-alist value))
+    (define (set!with-editor-file-name-history-exclude value)
+      (set! with-editor-file-name-history-exclude value))
 
     (define-custom *with-editor-shell-command-use-emacsclient* #t
       "Whether to use the emacsclient when running shell commands."

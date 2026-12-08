@@ -34569,3 +34569,55 @@ files 85, window 35, keymap 137, command 93, easy-mmode 39,
 menu-bar-menus 43, tool-bar 36, tty-editor 400, minibuffer 33,
 loadup 16; every touched library compiles warning-free; pty `imports
 scratch` 2/2.
+
+# git-rebase.el: the editing mode for rebase sequences (2026-12-09)
+
+`schemacs/external/magit/git-rebase.scm` (new) is Magit's own
+`lisp/git-rebase.el` (4.7.2) ported whole: the options and faces, the
+keymap and menu, the `git-rebase-action` class, the line parser, every
+command (pick/drop/reword/edit/squash/squish/fixup/alter, kill, noop,
+break, exec, label, reset, update-ref, merge, move up/down, undo,
+insert, show-commit), Git-Rebase mode with its font-lock table and the
+key-binding table rewrite, the autostash cancel hooks and the imenu
+helpers. It is the prerequisite `magit-sequence.el` names for
+`git-rebase-current-line`. `git-rebase-mode` is in files.scm's
+`%mode-autoloads`, and `with-editor` gained exported writers for the
+three lists a mode built on it must mutate.
+
+Departures and findings:
+
+- **`with-editor-cancel-alist`, `-server-window-alist` and
+  `-file-name-history-exclude` had no writers.** A cross-library `set!`
+  lands in the setting library's own module (the compiled-shadow rule),
+  so with-editor publishes `set!with-editor-*` for the three, and
+  `magit-base` exports `magit-minibuffer-local-ns-map` (defined but
+  never exported; the label reader is its first caller).
+- **`inhibit-read-only` is `parameterize`, `setq` of a buffer-local is
+  the accessor or `set-buffer-local-value!`**, and
+  `(setq deactivate-mark nil)` writes the buffer's slot.
+- **`redisplay-highlight-region-function`/`-unhighlight` have no
+  consumer** (the region is an overlay since 2026-11-21); the two
+  functions call a stored `set-default` value if there is one and do
+  nothing otherwise.
+- **`fboundp` is `%fbound?` over the command table**, and
+  `recentf-exclude`/`save-place` (unported) are not carried.
+- **`git-rebase-mode-show-instructions`'s inserted descriptions are
+  `propertize`d after formatting**, because this tree's `format` does
+  not copy the format string's properties as Emacs's does.
+- **`magit-stash-apply` is a seam** (`*magit-stash-apply-function*`).
+- **Emacs's own `git-rebase-move-line-down` joins the moved line to the
+  one below when the buffer has no trailing instruction comment** -
+  `pos-eol` excludes the newline - and it loops for ever when the
+  buffer ends on an empty line (measured; both are Emacs's behaviour,
+  reproduced faithfully). The suite uses a fixture with the trailing
+  comment, where the measured answer is
+  `"pick bbb twopick aaa one\n\n#\n# Rebase instructions\n"` at point
+  13.
+
+Verified: `git-rebase-test` **8** (the eight-row parser table measured
+on Emacs 31.1, batch mode, the labels, the map's bindings, the
+thirteen-entry font-lock table, the option aliases, the exact
+move/kill/uncomment/noop answers); with-editor 12, magit-base 37,
+magit-merge 8, magit-files 23, files 85, loadup 16; the libraries
+compile warning-free; `imports.scm` `--check` clean; pty `imports
+scratch` 2/2.

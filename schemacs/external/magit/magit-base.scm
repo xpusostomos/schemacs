@@ -142,6 +142,9 @@
     (only (schemacs international mule) char-displayable-p))
 
   (export
+    ;; The completion map `read-string`'s NO-WHITESPACE arm uses
+    ;; (`git-rebase.el`'s label reader is its first caller).
+    magit-minibuffer-local-ns-map
     ;; Options
     magit-completing-read-function magit-dwim-selection magit-no-confirm
     magit-slow-confirm magit-no-message magit-verbose-messages magit-ellipsis

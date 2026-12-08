@@ -4863,7 +4863,8 @@ in `major-mode-remap-defaults') and means that we should call MODE."
       ;; file became, and `%mode-function' loads one on first use - the
       ;; same moment Emacs's autoload fires.
       ;;--------------------------------------------------------------
-      '((c-mode . (schemacs progmodes cc-mode))
+      '((git-rebase-mode . (schemacs external magit git-rebase))
+        (c-mode . (schemacs progmodes cc-mode))
         (c++-mode . (schemacs progmodes cc-mode))
         (c-or-c++-mode . (schemacs progmodes cc-mode))
         (objc-mode . (schemacs progmodes cc-mode))
