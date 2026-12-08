@@ -14,7 +14,11 @@
        *magit-reverse-atomically* magit-post-stage-hook
        magit-post-unstage-hook *magit-am-function*
        *magit-patch-apply-function* *magit-run-before-change-functions*
-       *magit-run-after-apply-functions* magit-apply
+       *magit-run-after-apply-functions*
+       magit-run-before-change-functions magit-run-after-apply-functions
+       magit-post-stage-hook-commands magit-post-unstage-hook-commands
+       magit-stage magit-unstage magit-reverse magit-stage-files
+       magit-stage-modified magit-copy-diff-as-kill magit-apply
        magit-apply--section-content magit-apply-diffs magit-apply-diff
        magit-apply--adjust-hunk-new-starts magit-apply--adjust-hunk-new-start
        magit-apply-hunks magit-apply-hunk magit-apply-region
@@ -69,5 +73,28 @@
 
 (test-assert "magit-apply is a command"
   (and (command-record-named "magit-apply") #t))
+
+(test-equal "the post-hook command lists name the four commands"
+  '(("magit-stage" "magit-stage-files" "magit-stage-modified" "magit-file-stage")
+    ("magit-unstage" "magit-unstage-files" "magit-unstage-all"
+     "magit-file-unstage"))
+  (list magit-post-stage-hook-commands magit-post-unstage-hook-commands))
+
+(test-equal "the wip hooks forward to their seams and are no-ops unset"
+  '(() ((("f1") "stage")))
+  (let ((calls '()))
+    (let ((unset (magit-run-before-change-functions '("f1") "stage")))
+      (parameterize ((*magit-run-before-change-functions*
+                      (lambda (files task) (set! calls (cons (list files task) calls))))
+                    (*magit-run-after-apply-functions* #f))
+        (magit-run-before-change-functions '("f1") "stage")
+        (magit-run-after-apply-functions '("f1") "stage"))
+      (list (if unset (list unset) '()) (reverse calls)))))
+
+(test-equal "the stage, unstage and reverse commands are registered"
+  '(#t #t #t #t #t #t)
+  (map (lambda (name) (and (command-record-named name) #t))
+       '("magit-stage" "magit-stage-files" "magit-stage-modified"
+         "magit-unstage" "magit-reverse" "magit-copy-diff-as-kill")))
 
 (test-end)

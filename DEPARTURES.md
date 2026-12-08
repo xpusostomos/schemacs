@@ -34313,3 +34313,34 @@ unset seams, the docstring's own two-hunk example measured on Emacs
 committed, a hunk scope, and a binary file); magit-diff 78, magit-log
 63, magit-section 60, magit-mode 33, loadup 16; the library compiles
 warning-free; pty `imports scratch` 2/2.
+
+## magit-apply tranche 2: Stage, Unstage, Reverse and Copy (2026-12-09)
+
+`magit-apply.el:283-484` and `:684-783` are in: the Stage commands
+(`magit-stage`, `-files`, `-modified`, `-1`, `-untracked`), the post
+hook command lists and runners, Unstage (`magit-unstage`, `-files`,
+`-1`, `-intent`, `-all`, its post hooks), Reverse (the whole family
+plus `magit-reverse-in-index`) and `magit-copy-diff-as-kill`. The
+Reverse block is carried **ahead of** Unstage, because
+`magit-unstage`'s committed branch calls `magit-reverse-in-index` (a
+placement note in the file). Departures:
+
+- **The wip hooks are wrappers, not parameters in call position**:
+  `magit-run-before-change-functions`/`-after-apply-functions` call
+  their seam when set and answer `#f` when not - a `when` there would
+  answer the unspecified value, which is true (the trap this tree
+  keeps recording).
+- **Borg is a constant fact**: `borg-user-emacs-directory` and borg's
+  two functions are unbound and unfbound here, so the borg arm is dead
+  exactly as Emacs's `boundp`/`fboundp` would find it; the submodule
+  branch signals through two seams (`magit-submodule` is not ported).
+- **`magit-submodule-add-1`/`-read-name-for-path` are seams.**
+- **A `(length SEQUENCE)` on a list is `(length ...)`; `length=` is
+  fns.scm's**, not subr-x's.
+
+Verified: `magit-apply-test` **10** (the two post-hook command-name
+lists, the wip wrappers' forwarding and nil answer, and the six new
+commands in the registry); magit-log 63, magit-diff 78, magit-base 37,
+magit-section 60, magit-git 278, magit-process 51, magit-autorevert 17,
+loadup 16; the library compiles warning-free; pty `imports scratch`
+2/2.

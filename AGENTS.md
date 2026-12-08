@@ -26854,3 +26854,17 @@ affected suites green; library compiles warning-free.
 `magit-stage-1`, `magit-stage-untracked`), then Unstage (`:408`),
 Discard (`:486`), Reverse (`:684`), `magit-reverse-in-index`,
 `magit-copy-diff-as-kill` and the six smerge commands (`:785-866`).
+
+# magit-apply tranche 2 (2026-12-09)
+
+Stage, Unstage, Reverse and Copy are in (`magit-apply.el:283-484`,
+`:684-783`); `magit-apply-test` is 10; all affected suites green.
+The Reverse block sits ahead of Unstage (placement note) because
+`magit-unstage` calls `magit-reverse-in-index`. Borg arms are dead
+constants; submodule calls are seams.
+
+**Resume point: `magit-apply.el:486-682`, Discard** (`magit-discard` and
+its region/hunk(s)/file(s) helpers, the rename/resurrect/delete
+branches and the trash handling), then the six smerge commands
+(`:785-866`). After magit-apply: magit-files, magit-commit, magit-refs,
+magit-branch, magit-status.
