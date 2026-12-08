@@ -27053,3 +27053,40 @@ seam until it lands), `magit--propertize-face`, `magit-patch-id`,
 all exist. Then `magit-commit.el` whole, then the magit-diff tail
 (Revision Headers, Diff Sections, `magit-section-paint`), then
 magit-refs/magit-branch/magit-status.
+
+## magit-sequence.el landed (2026-12-09)
+
+`schemacs/external/magit/magit-sequence.scm` is ported whole on top of
+git-rebase. `magit-sequence-test` is 6 (the perl editor's two arms,
+`^`-stripping and the five in-progress predicates measured on Emacs
+31.1 in the same repository; the four prefixes' group counts 3/3/3/4).
+
+Traps this tranche paid for, all now named in DEPARTURES:
+
+- **A `:description` that is a call form is evaluated when the prefix
+  form runs**, so the function it names must be defined above the
+  prefix. (The rebase group's `:description (llama format ...)` is
+  likewise a call.)
+- **`with-environment-variables` is a macro over literal
+  `((VAR VAL) ...)` pairs**, not a runtime alist - the values are
+  expressions, the names literal strings.
+- **`magit--refresh-cache` is a parameter here**; the C's `let` is
+  `parameterize`.
+- **`define` with a trailing docstring is not Scheme** - the
+  `magit-perl-executable` definition made the whole library fail to
+  load.
+- Import homes again cost several iterations: `string-match-p` search,
+  `string-search`/`nreverse`/`delete`/`mapconcat`/`concat` fns,
+  `last`/`split-string`/`all`/`with-temp-buffer`/`kbd` subr,
+  `capitalize` casefiddle, `seq-*` core seq, `deftace` faces,
+  `dolist` core syntax-macros, `*process-environment*` env,
+  `file-directory-p`/`file-name-nondirectory` fileio,
+  `magit--propertize-face`/`register-section-hook!`/`region-values`
+  magit-section, `git-rebase-current-line` git-rebase.
+
+**Resume**: `magit-commit.el` (877 lines) - its dependencies are now
+all present (`magit-sequence`'s assert/continue, the shared infixes,
+`magit-log-select`, `transient-read-date`, `magit-read-reuse-message`'s
+`magit-list-refnames`), with `magit:--author` already exported by
+magit-log. Then exercise magit-sequence's inserters against a real
+rebase, then the magit-diff tail and magit-status.

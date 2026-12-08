@@ -34621,3 +34621,61 @@ move/kill/uncomment/noop answers); with-editor 12, magit-base 37,
 magit-merge 8, magit-files 23, files 85, loadup 16; the libraries
 compile warning-free; `imports.scm` `--check` clean; pty `imports
 scratch` 2/2.
+
+# magit-sequence.el: the sequencer, cherry-pick, revert, am and rebase
+# (2026-12-09)
+
+`schemacs/external/magit/magit-sequence.scm` (new) is Magit's
+`lisp/magit-sequence.el` (4.7.2) ported whole: the eight faces, the
+sequencer trio, the whole cherry-pick family (copy/apply/harvest/
+donate/spinout/spinoff with their read-args helpers and the sentinel
+machinery), revert, the am patch machinery, the complete rebase
+section (`magit-rebase-interactive-1`, the interactive/public-commit
+assert, autosquash, edit/reword/remove, the perl sequence editor,
+continue/skip/edit/abort, the resume-command and state-lines
+readers), the four transient prefixes and their arguments, and the
+four section inserters (`magit-insert-sequencer-sequence`,
+`-am-sequence`, `-rebase-sequence` and the sequence/step/commit
+printers).
+
+Departures, and the seams:
+
+- **Placement**: the in-progress predicates and the `magit--cherry-*`
+  helpers come before the commands that call them (Emacs defines them
+  after), and `magit-rebase--upstream-description` before the prefix
+  whose `:description` calls it. A Scheme library resolves in order.
+- **Seams** (`declare-function`s in Emacs, signalling parameters here):
+  `magit-commit-amend-assert` (magit-commit),
+  `magit--select-push-remote` and `magit-pull--pushbranch-description`
+  (magit-pull), `magit-branch-read-args` (magit-branch).
+- **`magit--refresh-cache` is a parameter** here; the two tree-building
+  calls in `magit-sequence-insert-sequence` bind it with
+  `parameterize`.
+- **`with-environment-variables` is the tree's macro** (literal
+  `((VAR VAL) ...)` pairs), used with expressions for the values.
+- **`copy-list` is not ported**; the process-environment copy is
+  `(append *process-environment* '())` and the global-arguments copy is
+  the local `list-copy-args`.
+- **`format` conversions are `%s`** in `magit-rebase--perl-editor`
+  (the tree's `format` is Emacs's `styled_format`); `user-error`
+  templates stay `~a`, as everywhere in the Magit port.
+- **Section types with no registered class** (`sequence`,
+  `rebase-sequence`, `rebase-step`, `commit`) make a plain
+  `magit-section`, which is `magit-insert-section--create`'s own
+  fallback.
+- **`magit-insert-section (commit hash)`** in the cherry-pick and am
+  sequences uses the class `commit` the `magit--section-type-alist`
+  maps (magit-base registers it).
+
+Verified: `magit-sequence-test` **6** - the `^`-stripping, both perl
+editor arms byte for byte (measured on Emacs 31.1 in the same fixture
+repository), all five in-progress predicates false in a clean repo,
+the four prefixes' group counts (3/3/3/4) and the sequencer commands'
+registration - plus git-rebase 8, magit-merge 8, magit-files 23,
+magit-diff 78, loadup 16; the library compiles warning-free;
+`imports.scm` `--check` clean; pty `imports scratch` 2/2.
+
+**Not yet exercised**: the section inserters and the continue/skip/
+abort commands against a live rebase state (they need a real sequence
+in .git); that is the next verification pass, together with
+magit-commit.
