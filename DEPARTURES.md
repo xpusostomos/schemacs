@@ -34286,3 +34286,30 @@ jumpers as commands, and the recent-commits inserter with its option);
 magit-section 60, magit-margin 17, magit-diff 78, magit-mode 33,
 magit-base 37, magit-git 278, magit-process 51, loadup 16, transient
 154; the library compiles warning-free; pty `imports scratch` 2/2.
+
+## magit-apply tranche 1: options and the Apply commands (2026-12-09)
+
+`schemacs/external/magit/magit-apply.scm` is started: `magit-apply.el:53-280`
+in the file's order - the five options, the four seams, and the whole
+Apply command family (`magit-apply`, `-diffs`, `-diff`, `-hunks`,
+`-hunk`, `-region`, `-patch`, the two hunk-new-start adjusters,
+`--get-selection`, `--get-diffs`, `--ignore-whitespace-p`). Departures:
+
+- **`diff-hunk-header-re-unified` is in magit-diff.scm** (a placement
+  note): it is `diff-mode.el:519`'s, and the hunk adjuster reads it.
+  Its value is Emacs's, transcribed.
+- **Four seams**: `magit-am` (magit-sequence) and `magit-patch-apply`
+  (magit-patch) signal by name when reached; the two magit-wip hooks
+  (`magit-run-before-change-functions`/`-after-apply-functions`) are
+  **no-ops while unset**, because the changes must still apply without
+  the wip modes. Each is recorded in the file header.
+- **`this-command` is a procedure**: `%magit-apply-command-name` resolves
+  it through the command registry; the `magit-copy-diff-as-kill` test
+  compares the resulting name.
+
+Verified: `magit-apply-test` **7** (the options, the empty hooks and
+unset seams, the docstring's own two-hunk example measured on Emacs
+31.1, and the four-row ignore-whitespace table: unstaged+file+#t,
+committed, a hunk scope, and a binary file); magit-diff 78, magit-log
+63, magit-section 60, magit-mode 33, loadup 16; the library compiles
+warning-free; pty `imports scratch` 2/2.

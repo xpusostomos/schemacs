@@ -302,6 +302,7 @@
    magit-diff--get-hunk-syntax magit-diff--get-hunk-text
    *smerge-refine-ignore-whitespace* *diff-refine-hunk-function*
    *diff-hunk-text-function* *diff-syntax-fontify-props-function*
+   diff-hunk-header-re-unified
    ;; Hunk Region, Utilities and Diff Extract (`:3920-4140').
    magit-diff-hunk-region-beginning magit-diff-hunk-region-end
    magit-diff-update-hunk-region
@@ -2658,6 +2659,13 @@ Customize option `magit-diff-fontify-hunk' to change the default method."
       :type 'boolean
       :version "29.1"
       :group 'diff)
+
+    ;; `diff-mode.el''s `diff-hunk-header-re-unified' (`:519'), a
+    ;; placement departure: diff-mode is not ported, and magit-apply's
+    ;; hunk-new-start adjustment reads it. It moves home when
+    ;; diff-mode.scm lands.
+    (define diff-hunk-header-re-unified
+      "^@@ -\\([0-9]+\\)\\(?:,\\([0-9]+\\)\\)? \\+\\([0-9]+\\)\\(?:,\\([0-9]+\\)\\)? @@")
 
     ;; `diff-mode.el''s `diff-refine-hunk' - the command that computes a
     ;; hunk's word-level differences - and its `diff-hunk-text' and

@@ -26837,3 +26837,20 @@ every affected suite is green; the library compiles warning-free.
 (1045), then `magit-status.el` (887) and the rest of `magit.el`'s
 commands. The upstream chain below magit-status is now: section, base,
 git, mode, process, diff, log - all whole.**
+
+# magit-apply tranche 1 (2026-12-09)
+
+`schemacs/external/magit/magit-apply.scm` has `magit-apply.el:53-280`
+(options, seams, the Apply command family). `magit-apply-test` is 7;
+affected suites green; library compiles warning-free.
+
+- `diff-hunk-header-re-unified` lives in magit-diff.scm (placement).
+- Seams: `magit-am`, `magit-patch-apply` (signal), and the two wip
+  hooks (no-ops while unset).
+- `this-command` name via `%magit-apply-command-name`.
+
+**Resume point: `magit-apply.el:283-345`, the Stage commands**
+(`magit-stage`, `magit-stage-files`, `magit-stage-modified`,
+`magit-stage-1`, `magit-stage-untracked`), then Unstage (`:408`),
+Discard (`:486`), Reverse (`:684`), `magit-reverse-in-index`,
+`magit-copy-diff-as-kill` and the six smerge commands (`:785-866`).
