@@ -54,12 +54,21 @@
     ;; library. It takes one string. `editfns.scm` installs it as it
     ;; loads.
 
-    (define (prin1-to-string object)
-      ;; GNU Emacs's `prin1-to-string' (`print.c:...`): "Return a string
-      ;; that would be printed for OBJECT by `prin1'."
+    (define (prin1-to-string object . noescape-arg)
+      ;; GNU Emacs's `prin1-to-string' (`print.c:795'): "Return a string
+      ;; containing the printed representation of OBJECT. ... This
+      ;; function outputs quoting characters when necessary ... unless
+      ;; the optional second argument NOESCAPE is non-nil."
+      ;;
+      ;; `print (..., !NILP (noescape))' is the C's switch: the escaping
+      ;; printer is Guile's `write', the unescaped one `display'.
+      ;; OVERRIDES, the third argument, is not carried (the print
+      ;; variables are not; see the library header).
       ;;--------------------------------------------------------------
-      (call-with-output-string
-       (lambda (port) (write object port))))
+      (let ((noescape (and (pair? noescape-arg) (car noescape-arg))))
+        (call-with-output-string
+         (lambda (port)
+           (if noescape (display object port) (write object port))))))
 
     (define (princ-to-string object)
       ;; GNU Emacs's `princ-to-string' (`print.c:...`): "Return a string

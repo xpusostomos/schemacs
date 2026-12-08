@@ -46,7 +46,7 @@
     ;; signal one could see it, because the error path is not otherwise
     ;; reached.
     (only (guile) format inexact->exact logior logand lognot string-index
-          current-module filter caddr
+          current-module filter caddr cdddr
           ;; `init_signals`: C-g and C-\ arrive as signals, because
           ;; `init_sys_modes` made them the terminal's interrupt and quit
           ;; characters.
@@ -82,7 +82,9 @@
     ;; interface.
     (only (schemacs dispnew)
           *mouse-event-keys* current-display key-event->key
-          read-input-event)
+          read-input-event
+          ;; `Frecursive_edit`'s `update_mode_lines = 17` (`keyboard.c:822`)
+          set-update-mode-lines!)
     (only (schemacs frame)
           *current-frame* *pre-command-hook* *post-command-hook*
           blink-cursor-check
@@ -102,7 +104,7 @@
           *current-keymap*
           *default-keymap*
           *special-event-map* define-key keymap-parent keymap-type?
-          keymap-lookup lookup-key
+          %keymap-lookup lookup-key key-parse
           *menu-item-eval-property-function*
           ;; Emacs's `key-description', which the undefined-key message is
           ;; built out of (`subr.el:1297') - and `single-key-description',
@@ -143,6 +145,7 @@
     (only (schemacs casefiddle) upcase-initials)
     (only (schemacs simple)
           *last-command* *this-command* *real-this-command*
+          *this-original-command*
           *select-active-regions*
           deactivate-mark clear-prefix! delete-char pending-uarg
           universal-argument
@@ -234,7 +237,9 @@
    ;; they are `(schemacs keymap)''s, and a library that both
    ;; imports and exports a name gives its importers two of it.
    *recursive-edit-exit*
+   *minibuffer-depth-function*
    *unread-command-events*
+   *input-pending-p-function* input-pending-p
    abort-recursive-edit
    command-loop
    dispatch-key
@@ -262,11 +267,16 @@
    command-loop-key!
    command-loop-idle!
    command-loop-ready?
-   exit-recursive-edit
+   exit-recursive-edit top-level
    quoted-insert
-   read-quoted-char
+   read-quoted-char *read-quoted-char-radix*
    *overriding-terminal-local-map* *overriding-local-map*
-   *this-command-keys* help-char help-event-list *help-form*
+   *this-command-keys* this-command-keys this-single-command-keys
+   this-command-keys-vector
+   ;; `keyboard.c`'s error-output hook and its default, which
+   ;; transient's quit kludge advises.
+   command-error-function command-error-default-function
+   *this-original-command* help-char help-event-list *help-form*
    ;; `keyboard.c`'s menu-bar half. `menu_bar_items` and `parse_menu_item`
    ;; are C-internal in Emacs (the front end calls them); here the front
    ;; end is Scheme and must import them, so the property slots are
@@ -308,10 +318,14 @@
    internal-push-keymap
    undefined
    read-key-event read-char-event read-key-sequence read-key-sequence-vector
+   read-key
    read-menu-command
    key-binding
+   ;; `keymap.el`'s name lookup, placed here because its arms call this
+   ;; library's `key-binding` and `command-remapping`.
+   keymap-lookup
    read-wait-ms
-   recursive-edit
+   recursive-edit recursive-edit-1 recursion-depth
    set-transient-map
    sit-for
    report-command-error!
@@ -357,7 +371,7 @@
     ;; this command" - which `keyboard.c' keeps for the command being run
     ;; and `read_key_sequence' fills in as the chord is entered. It is a
     ;; **vector of events**, which is exactly Emacs's
-    ;; `this-command-keys-vector', and what `keymap-lookup' takes. Its
+    ;; `this-command-keys-vector', and what `%keymap-lookup' takes. Its
     ;; one reader for now is `set-transient-map''s keep test, which is
     ;; exactly Emacs's `(lookup-key map (this-command-keys-vector))'.
 
@@ -489,7 +503,7 @@
       ;; has no position, so the translator sees `(KEY)` - Emacs's
       ;; `last-input-event` holds the whole `(mouse-1 POSN)` event.
       ;;--------------------------------------------------------------
-      (let ((binding (km:keymap-lookup *key-translation-map* key)))
+      (let ((binding (km:%keymap-lookup *key-translation-map* key)))
         (cond
          ((not binding) key)
          ((procedure? binding)
@@ -574,6 +588,37 @@
     ;; it is a parameter; it is here beside `help-char` because
     ;; keyboard.c defines it, and it is read by `minibuffer.scm`'s
     ;; `dired-query` and by `read-char-from-minibuffer`'s callers.
+
+    (define (this-command-keys)
+      ;; GNU Emacs's `this-command-keys` (`keyboard.c:12784'): "Return
+      ;; the key sequence that invoked this command. ... The value is a
+      ;; string or a vector." The chord is recorded in
+      ;; `*this-command-keys*'; `make_event_array`'s rule is the
+      ;; reader's (`%read-key-sequence-answer`).
+      ;;--------------------------------------------------------------
+      (let ((keys (*this-command-keys*)))
+        (if (vector? keys)
+            (%read-key-sequence-answer (vector->list keys) #f)
+            keys)))
+
+    (define (this-single-command-keys)
+      ;; GNU Emacs's `this-single-command-keys` (`keyboard.c:12845'):
+      ;; "Return the key sequence that invoked this command. ... The
+      ;; value is always a vector." Emacs slices from
+      ;; `this_single_command_key_start`; here the whole recorded chord
+      ;; is the single command's sequence (named in DEPARTURES.md).
+      ;;--------------------------------------------------------------
+      (let ((keys (*this-command-keys*)))
+        (if (vector? keys) keys (list->vector keys))))
+
+    (define (this-command-keys-vector)
+      ;; GNU Emacs's `this-command-keys-vector` (`keyboard.c:12830'):
+      ;; the whole recorded chord as a vector, never a string -
+      ;; `transient--premature-post-command` compares it with `[]`, and
+      ;; `transient--debug` prints `(key-description ...)` of it.
+      ;;--------------------------------------------------------------
+      (let ((keys (*this-command-keys*)))
+        (if (vector? keys) keys (list->vector keys))))
 
     (define (this-command-name)
       ;; The command's name, as `Vthis_command' is in the C: the symbol
@@ -667,7 +712,8 @@
       ;; that list, not flagged: `undo--last-change-was-undo-p' asks the
       ;; table `undo' fills (`simple.scm`), as Emacs's does.
       ;;--------------------------------------------------------------
-      (let* ((action (remapped-command action))
+      (let* ((original-action action)
+             (action (remapped-command action))
              (uarg (pending-uarg))
              ;; C-x RET c leaves a coding system for *this* command, the
              ;; way C-u leaves a prefix argument - read here so that
@@ -681,6 +727,10 @@
         ;; it (`kill-region' renames itself to itself, `yank-pop' says
         ;; `yank'), which is why the promotion to `last-command' reads it
         ;; again after the command rather than using ACTION.
+        ;; GNU Emacs's `this-original-command' (`keyboard.c:14397'): the
+        ;; command before remapping, which the loop records at `:1493'
+        ;; just before `Vthis_command = cmd'.
+        (*this-original-command* original-action)
         (*this-command* action)
         ;; `Vreal_this_command = cmd' (`keyboard.c:1507'), beside
         ;; `this-command' and left alone when a command renames itself.
@@ -718,7 +768,16 @@
         (run-command-guarded
          frame
          (lambda ()
-          (cond
+          ;; **The command *is* `this-command' now**, not the binding the
+          ;; key had: Emacs runs `Vthis_command` *after* running
+          ;; `pre-command-hook` (`keyboard.c:1539`), and a hook may
+          ;; replace it - transient's pre-command sets it to
+          ;; `transient-noop', `transient-undefined', a wrapped suffix,
+          ;; and so on. The hook is run just above. The originally-read
+          ;; binding survives as `this-original-command`.
+          ;;----------------------------------------------------------
+          (let ((action (*this-command*)))
+           (cond
            ((command-type? action)
             ;; A command declares with its interactive spec whether it
             ;; takes the universal argument; the default (#f) takes none.
@@ -751,7 +810,7 @@
                       (run-command record uarg)
                       (run-command record))
                   (action))))
-           (else (error "not a command" action))))))
+           (else (error "not a command" action)))))))
         ;; `post-command-hook', where Emacs runs it: after the command has
         ;; run and its errors have been reported, before the region
         ;; bookkeeping and the `last-command' promotion
@@ -808,6 +867,72 @@
           (*saved-region-selection* #f))
         (*last-command* (*this-command*))))
 
+    (define (command-error-default-function data context signal)
+      ;; GNU Emacs's `command-error-default-function` (`keyboard.c:1052'):
+      ;; "Produce default output for unhandled error message. Default
+      ;; value of `command-error-function'."
+      ;;
+      ;; **DATA is this port's error data**: `(CONDITION-SYMBOL EX)',
+      ;; where CONDITION-SYMBOL is `quit' for a quit and `error'
+      ;; otherwise, and EX is the Guile condition the command raised.
+      ;; Emacs's own signal data is the `(SYMBOL . DATA)' pair its
+      ;; evaluator makes; there is no such list here, and the one
+      ;; consumer that reads the car (transient's quit kludge) reads
+      ;; exactly the symbol.
+      ;;--------------------------------------------------------------
+      (let ((quit (and (pair? data) (eq? (car data) 'quit)))
+            (ex (and (pair? data) (pair? (cdr data)) (cadr data))))
+        ;; **`message', not `set!frame-message'**, because Emacs's error
+        ;; path logs: `print_error_message` (`print.c:1098') prints with
+        ;; `Fprinc (errmsg, Qt)', and `Qt' as a print function is the echo
+        ;; area *through* `message_dolog` (`print.c:410') - which is why
+        ;; `C-f` at the end of a buffer leaves "End of buffer" in
+        ;; `*Messages*` (measured, Emacs 31.1).
+        ;;
+        ;; Many errors arrive as a format string with its arguments kept
+        ;; apart ("Wrong type argument in position ~A: ~S"), so the text
+        ;; is put together here; Emacs shows the formatted message too.
+        ;; The C also prefixes the line with the function the error was
+        ;; signalled in - `print_error_message`'s CALLER, from
+        ;; `Vsignaling_function` - so Emacs's line reads
+        ;; "funcall-interactively: End of buffer". This tree's command
+        ;; loop does not carry that variable, so the text is logged
+        ;; without the prefix: a named departure, not a guess at the
+        ;; name.
+        (message
+         "%s"
+         (cond
+          (quit "Quit")
+          ((scan-error? ex) (scan-error-string ex))
+          ((search-failed? ex) (search-failed-error ex))
+          ((error-object? ex)
+           (let ((message (error-object-message ex))
+                 (irritants (error-object-irritants ex)))
+             (if (and (list? irritants)
+                      (string-index message #\~))
+                 (apply format #f message irritants)
+                 message)))
+          (else "error"))))
+      #f)
+
+    (define command-error-function
+      ;; GNU Emacs's `command-error-function` (`keyboard.c:14862'):
+      ;; "Function to output error messages. Called with three
+      ;; arguments: the error data ..., the context ..., and the Lisp
+      ;; function within which the error was signaled." Its default is
+      ;; the function above; a user may replace it, and transient's
+      ;; `transient--quit-kludge` advises the value (`add-function
+      ;; :around command-error-function ...`).
+      ;;
+      ;; It is a plain variable, as Emacs `defvar`s it: `add-function`
+      ;; on a variable place writes the variable, and a parameter would
+      ;; be set by calling it instead. The self-assignment marks it
+      ;; mutable against the compiler's constant folding (the tree's
+      ;; standing rule for a `defvar` another module sets).
+      ;;--------------------------------------------------------------
+      command-error-default-function)
+    (set! command-error-function command-error-function)
+
     (define (report-command-error! frame ex)
       ;; ... including a quit, which Emacs's command loop reports as
       ;; "Quit" rather than as an error.
@@ -838,20 +963,13 @@
       (when (quit-condition? ex)
         (*quit-flag* #f)
         (*inhibit-quit* #f))
-      (message
-       "%s"
-       (cond
-        ((quit-condition? ex) "Quit")
-        ((scan-error? ex) (scan-error-string ex))
-        ((search-failed? ex) (search-failed-error ex))
-        ((error-object? ex)
-         (let ((message (error-object-message ex))
-               (irritants (error-object-irritants ex)))
-           (if (and (list? irritants)
-                    (string-index message #\~))
-               (apply format #f message irritants)
-               message)))
-        (else "error"))))
+      ;; `cmd_error_internal`'s output step (`keyboard.c:1039'): "Use
+      ;; user's specified output function if any." The data list's car
+      ;; is `quit' for a quit, which is what transient's kludge tests.
+      (when command-error-function
+        (command-error-function
+         (list (if (quit-condition? ex) 'quit 'error) ex)
+         "" #f)))
 
     ;; `special-event-map' is in `(schemacs keymap)', beside
     ;; `*default-keymap*' - which Emacs also creates in `keymap.c', and
@@ -920,7 +1038,7 @@
         (and (symbol? command)
              (let loop ((maps (lookup-keymaps)))
                (and (pair? maps)
-                    (or (km:keymap-lookup (car maps) (vector 'remap command))
+                    (or (km:%keymap-lookup (car maps) (vector 'remap command))
                         (loop (cdr maps))))))))
 
     (define (remapped-command action)
@@ -1138,7 +1256,7 @@
       ;; what should happen instead: "if no match for a key is found in
       ;; MAP, the normal key lookup sequence then continues."
       ;;--------------------------------------------------------------
-      (km:keymap-lookup (modal-lookup-state-keymaps state) (list event)))
+      (km:%keymap-lookup (modal-lookup-state-keymaps state) (list event)))
 
     (define (key-binding key . rest)
       ;; GNU Emacs's `key-binding' (`keymap.c`): "Return the binding for
@@ -1171,6 +1289,38 @@
       (let ((def (lookup-key (lookup-keymaps) key
                              (and (pair? rest) (car rest)))))
         def))
+
+    (define (keymap-lookup keymap key . rest)
+      ;; GNU Emacs's `keymap-lookup' (`keymap.el:489'): "Return the
+      ;; binding for command KEY in KEYMAP. KEY is a string that
+      ;; satisfies `key-valid-p'."
+      ;;
+      ;; **A placement departure**: it is `keymap.el`'s, but the
+      ;; no-keymap arm calls `key-binding' and the remap arm
+      ;; `command-remapping', both `keyboard.c`'s and both defined in
+      ;; this library, which `keymap.scm` is below. The name exists
+      ;; once here: `keymap.scm`'s own `%keymap-lookup` is the
+      ;; `access_keymap` walk and now carries the `%` (Emacs has no
+      ;; second Lisp name for `Flookup_key`).
+      ;;
+      ;; `position' and `no-remap' reach `key-binding' only as far as
+      ;; this tree's `key-binding` takes them: it reads ACCEPT-DEFAULT
+      ;; and not the other two (named in DEPARTURES.md). `keymap--check'
+      ;; is not carried; a malformed key raises from `kbd` with the
+      ;; parser's text.
+      ;;--------------------------------------------------------------
+      (let ((accept-default (and (pair? rest) (car rest)))
+            (no-remap (and (pair? rest) (pair? (cdr rest)) (car (cdr rest))))
+            (position (and (pair? rest) (pair? (cdr rest))
+                           (pair? (cddr rest)) (car (cddr rest)))))
+        (when (and keymap position)
+          (error "Can't pass in both keymap and position"))
+        (if keymap
+            (let ((value (lookup-key keymap (key-parse key) accept-default)))
+              (if (and (not no-remap) (symbol? value))
+                  (or (command-remapping value) value)
+                  value))
+            (key-binding (key-parse key) accept-default no-remap position))))
 
     (define (modal-lookup-state-step! state event do-action do-wait-next do-fail-lookup)
       ;; One event of `read_key_sequence''s walk.
@@ -1241,7 +1391,7 @@
       ;; that ran through `dispatch-action' popped any transient map, and
       ;; a window is resized the moment a drag's pointer leaves it.
       ;;--------------------------------------------------------------
-      (let ((handler (km:keymap-lookup *special-event-map* key)))
+      (let ((handler (km:%keymap-lookup *special-event-map* key)))
         (and handler
              (begin
                (*last-read-event* (list key (list frame)))
@@ -1891,6 +2041,31 @@
       ;;--------------------------------------------------------------
       (%read-key-sequence prompt #t))
 
+    (define (read-key . args)
+      ;; GNU Emacs's `read-key' (`subr.el:3590'): "Read a key from the
+      ;; keyboard, return the event thus read. Contrary to `read-event'
+      ;; this will not return a raw event but instead will obey the input
+      ;; decoding and translations usually done by `read-key-sequence'."
+      ;;
+      ;; Elisp's body temporarily installs an empty global map (keeping
+      ;; the menu/tab/tool bars) and calls `read-key-sequence', so a
+      ;; prefix key cannot start a chord. The reader here already reads
+      ;; one event at a time - `read-key-event' is read_char - so what
+      ;; is left of it is the translation and the prompt. A click on a
+      ;; mode line, whose second event names the item, is not split off:
+      ;; no caller here reads a key from a click.
+      ;;--------------------------------------------------------------
+      (let ((prompt (if (pair? args) (car args) #f)))
+        (dynamic-wind
+          (lambda () (when prompt (message "%s" prompt)))
+          (lambda ()
+            (let loop ()
+              (let ((event (read-key-event -1)))
+                (cond ((not event) #f)
+                      ((eq? event 'mouse-movement) (loop))
+                      (else (function-key-translate event))))))
+          (lambda () (message "%s" "")))))
+
     (define (read-char-event . args)
       ;; GNU Emacs's `read-char' (`keyboard.c:11240'): "Read a character
       ;; event from the command input (keyboard or macro). Return the
@@ -2156,10 +2331,8 @@
       ;; here for the cons to be about, so the key goes back as itself,
       ;; which is the shape every other push-back in this tree has.
       ;;
-      ;; Not carried: `input-pending-p' (`keyboard.c'), so a key that is
-      ;; already waiting is *read* rather than tested for. The answer is
-      ;; the same and the read returns at once; what differs is that the
-      ;; redisplay happens, where Emacs skips it in that case. Also not
+      ;; `input-pending-p` (`keyboard.c`) is ported below, and the front
+      ;; ends install how their own queues answer it. Also not
       ;; carried: `sleep-for', which is what Emacs's version uses on a
       ;; noninteractive frame - there is no `noninteractive' here, and
       ;; this editor always has a display to wait on.
@@ -2257,7 +2430,7 @@
                       ((eq? keep-pred #t)
                        ;; "the command about to run is the one this map
                        ;; binds at the key that selected it"
-                       (let ((mc (km:keymap-lookup
+                       (let ((mc (km:%keymap-lookup
                                   map (*this-command-keys*))))
                          (and mc (eq? (*this-command*) mc))))
                       (else (keep-pred)))
@@ -2516,6 +2689,35 @@
       ;;--------------------------------------------------------------
       (when (timer-check!) (redisplay-frames!)))
 
+    (define *input-pending-p-function* (make-parameter #f))
+    ;; ^ How this front end answers "is an event waiting?" - installed by
+    ;; the terminal and Gtk front ends as they open their display. `#f`
+    ;; means no front end has asked to be consulted, and the answer is
+    ;; then only what this library can see itself.
+    ;;
+    ;; Emacs's `get_input_pending` reads `kbd_buffer`, which every front
+    ;; end feeds through `kbd_buffer_store_event`; a Scheme front end's
+    ;; events wait in its own queue until a read takes them, so the
+    ;; question is that queue's, one level down.
+
+    (define (input-pending-p . rest)
+      ;; GNU Emacs's `input-pending-p` (`keyboard.c:12616`): "Return t if
+      ;; command input is currently available with no wait. Actually,
+      ;; the value is nil only if we can be sure that no input is
+      ;; available; if there is a doubt, the value is t.
+      ;;
+      ;; If CHECK-TIMERS is non-nil, timers that are ready to run will
+      ;; do so."
+      ;;--------------------------------------------------------------
+      (let ((check-timers (and (pair? rest) (car rest))))
+        (or (pair? (*unread-command-events*))
+            (begin
+              ;; "Process non-user-visible events" first, which for this
+              ;; tree is running the timers a front end asked for.
+              (when check-timers (timer-check!))
+              (let ((f (*input-pending-p-function*)))
+                (and f (f) #t))))))
+
     (define %dispatching #f)
     ;; ^ Whether a command is running right now, so that a front end can
     ;; tell "hand this event over" from "a command is already running, put
@@ -2615,7 +2817,7 @@
              ;; take effect on the *next* command, and Emacs's loop reads
              ;; `selected_frame' every iteration the same way. The frame
              ;; this loop was *called* with is what a nested loop keeps:
-             ;; `recursive-edit' passes no flag, so a prompt stays on the
+             ;; `recursive-edit-1' passes no flag, so a prompt stays on the
              ;; frame it was asked from. That pinning is a deliberate
              ;; departure - Emacs gives every frame its own minibuffer, and
              ;; this tree has a single `*minibuffer*' parameter
@@ -2719,8 +2921,11 @@
                 (else (command-loop-timers!))))))))
              (loop))))))
 
-    (define (recursive-edit frame)
-      ;; Enter a nested command loop and return what leaving it produced:
+    (define (recursive-edit-1 frame)
+      ;; GNU Emacs's `recursive_edit_1` (`keyboard.c:708`) - the C
+      ;; function, which has no Lisp name; the Lisp `recursive-edit`
+      ;; (`Frecursive_edit`) is the command below it. Enter a nested
+      ;; command loop and return what leaving it produced:
       ;; either the value `exit-recursive-edit' was given, or a thunk
       ;; that signals quit (which the caller runs, so that the signal is
       ;; raised outside this edit - see the note above). The caller is
@@ -2736,6 +2941,89 @@
         (let ((result (command-loop frame)))
           (set!frame-keymap-state frame outer-state)
           result)))
+
+    (define *command-loop-level* 0)
+    ;; ^ GNU Emacs's `command_loop_level` (`keyboard.c:217`): how many
+    ;; `Frecursive_edit`s are on the stack. The top-level loop is
+    ;; `recursive_edit_1` called by the entry point, not `Frecursive_edit`
+    ;; (`emacs.c` calls `recursive_edit_1` directly), so it is 0 for an
+    ;; ordinary command - which is why `(recursion-depth)` answers 0
+    ;; there in Emacs too. A plain variable, as the C's counter is; only
+    ;; `recursive-edit` below changes it.
+
+    (define *minibuffer-depth-function* (make-parameter (lambda () 0)))
+    ;; ^ The `minibuf_level` half of `Frecursion_depth` (`keyboard.c:12898`,
+    ;; `command_loop_level + minibuf_level`). `minibuf.c` is above this
+    ;; library - `(schemacs minibuffer)` imports this one for
+    ;; `recursive-edit-1` - so the depth arrives through this seam,
+    ;; which that library fills with its `minibuffer-depth` as it loads.
+    ;; The default answers 0, which is Emacs with no prompt up.
+
+    (define (recursion-depth)
+      "Return the current depth in recursive edits."
+      ;; `keyboard.c:12890`. Emacs adds its two C counters; the
+      ;; minibuffer's arrives through the seam above because
+      ;; `minibuf.c` is the other side of the import graph.
+      ;;--------------------------------------------------------------
+      (+ *command-loop-level* ((*minibuffer-depth-function*))))
+
+    (define-command (recursive-edit)
+      "Invoke the editor command loop recursively.
+To get out of the recursive edit, a command can call `exit-recursive-edit'."
+      ;; `Frecursive_edit` (`keyboard.c:781`). **`input_blocked_p` is not
+      ;; carried**: the C returns at once when input is blocked (a
+      ;; redisplay); this tree's Gtk front end already defers an event
+      ;; that arrives during `*redisplay-in-progress*`, so a command
+      ;; never runs in that state and the guard has nothing to catch.
+      ;; `temporarily_switch_to_single_kboard` has no counterpart (there
+      ;; is no per-terminal keyboard here).
+      ;;
+      ;; The C returns `(unbind_to count, Qnil)` - nil, whatever
+      ;; `recursive_edit_1` produced - and the restore of the buffer and
+      ;; the level is the unwind-protect, here the `dynamic-wind`.
+      ;;--------------------------------------------------------------
+      (interactive)
+      (let ((buffer (if (and (>= *command-loop-level* 0)
+                             (not (eq? (current-buffer)
+                                       (window-buffer (selected-window)))))
+                        (current-buffer)
+                        #f))
+            (level (+ *command-loop-level* 1)))
+        (dynamic-wind
+         (lambda ()
+           (set! *command-loop-level* level)
+           (set-update-mode-lines! #t))
+         (lambda ()
+           ;; `recursive_edit_1`'s interpretation of what the loop left
+           ;; (`keyboard.c:754-762`): t is a quit, a string is an error
+           ;; carrying it, a function is called with no arguments. A
+           ;; thunk is this tree's spelling of a quit (`abort-recursive-
+           ;; edit` passes `signal-quit`), and falls into the function
+           ;; arm exactly as the C's does.
+           (let ((val (recursive-edit-1 (*current-frame*))))
+             (cond ((eq? val #t) (signal-quit))
+                   ((string? val) (error "~a" val))
+                   ((procedure? val) (val))
+                   (else #f))))
+         (lambda ()
+           ;; `recursive_edit_unwind` (`keyboard.c:841`): the buffer
+           ;; first, then the level.
+           (when buffer (set-buffer buffer))
+           (set! *command-loop-level* (- level 1))
+           (set-update-mode-lines! #t)))
+        #f))
+
+    (define-command (top-level)
+      ;; GNU Emacs's `top-level' (`keyboard.c:10921'): "Exit from
+      ;; recursive editing levels, returning to the top level.  At the
+      ;; top level, this just terminates any minibuffer...".  Here the
+      ;; command loop's continuation is the top level; leaving the
+      ;; innermost recursive edit is the same throw at this tree's one
+      ;; terminal.
+      "Exit from recursive editing levels, returning to the top level."
+      (interactive)
+      (let ((exit (*recursive-edit-exit*)))
+        (if exit (exit #f) #f)))
 
     (define exit-recursive-edit
       ;; Leave the innermost recursive edit with a value. GNU Emacs's
@@ -3259,17 +3547,22 @@ With argument, insert ARG copies of the character."
       ;; `remap` false: the first keymap of KEYMAPS that binds KEY.
       ;;
       ;; The C's `FIXNATP (value)` guard - "`key' is too long!" - has no
-      ;; counterpart here: `keymap-lookup` answers the command it found or
+      ;; counterpart here: `%keymap-lookup` answers the command it found or
       ;; nil, never a count of what it consumed.
       ;;--------------------------------------------------------------
       (let loop ((rest keymaps))
         (and (pair? rest)
-             (or (keymap-lookup (car rest) key) (loop (cdr rest))))))
+             (or (%keymap-lookup (car rest) key) (loop (cdr rest))))))
 
-    (define (where-is-internal definition keymap firstonly noindirect no-remap)
+    (define (where-is-internal definition . rest)
       ;; GNU Emacs's `where-is-internal` (`keymap.c:2588`): "Return list
       ;; of keys that invoke DEFINITION. ... If optional 3rd arg
       ;; FIRSTONLY is non-nil, return the first key sequence found."
+      ;;
+      ;; Every argument after DEFINITION is an Emacs `&optional`; a rest
+      ;; parameter reads them here, as the tree reads every optional.
+      ;; NO-REMAP is accepted and not used - the C's remapping lookup,
+      ;; `Fcommand_remapping`, is not part of this walk.
       ;;--------------------------------------------------------------
       ;; **A symbol on one side, a value on the other.** Elisp's keymaps
       ;; hold the command *symbol*, so the C's `EQ (binding, definition)`
@@ -3280,6 +3573,18 @@ With argument, insert ARG copies of the character."
       ;; `command-value-of` is that same value, so the search is made for
       ;; it. Without this no menu item that names a symbol ever finds its
       ;; key, which is what the first run of this did.
+      (let ((keymap (if (pair? rest) (car rest) #f))
+            (firstonly (if (and (pair? rest) (pair? (cdr rest)))
+                           (cadr rest)
+                           #f))
+            (noindirect (if (and (pair? rest) (pair? (cdr rest))
+                                 (pair? (cddr rest)))
+                            (car (cddr rest))
+                            #f))
+            (no-remap (if (and (pair? rest) (pair? (cdr rest))
+                               (pair? (cddr rest)) (pair? (cdddr rest)))
+                          (car (cdddr rest))
+                          #f)))
       (let* ((definition (if (symbol? definition)
                              (let ((record (command-record-named definition)))
                                (if record
@@ -3340,7 +3645,7 @@ With argument, insert ARG copies of the character."
                  ((eq? firstonly 'non-ascii) sequence)
                  ((and firstonly (= 2 (preferred-sequence-p sequence)))
                   sequence)
-                 (else (loop (cdr rest) found)))))))))))
+                 (else (loop (cdr rest) found))))))))))))
 
     ;;----------------------------------------------------------------
     ;; The help echo - `show_help_echo` (`keyboard.c:2259`)
@@ -3707,7 +4012,7 @@ With argument, insert ARG copies of the character."
           (set! items (append items (list quad))))
         (for-each
          (lambda (map)
-           (let ((def (km:keymap-lookup map 'menu-bar)))
+           (let ((def (km:%keymap-lookup map 'menu-bar)))
              (when (km:keymap-type? def)
                (let ((changed '()))
                  (km:map-keymap
@@ -3894,7 +4199,7 @@ With argument, insert ARG copies of the character."
         (let loop ((rest maps) (items '()))
           (cond ((null? rest) items)
                 (else
-                 (let ((def (km:keymap-lookup (car rest) 'tab-bar)))
+                 (let ((def (km:%keymap-lookup (car rest) 'tab-bar)))
                    (loop (cdr rest)
                          (if (km:keymap-type? def)
                              (tab-bar-collect-items
@@ -4189,7 +4494,7 @@ With argument, insert ARG copies of the character."
         (let loop ((rest maps) (items '()))
           (cond ((null? rest) items)
                 (else
-                 (let ((def (km:keymap-lookup (car rest) 'tool-bar)))
+                 (let ((def (km:%keymap-lookup (car rest) 'tool-bar)))
                    (loop (cdr rest)
                          (if (km:keymap-type? def)
                              (tool-bar-collect-items

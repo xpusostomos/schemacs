@@ -190,7 +190,7 @@
    ;; The search ring (`isearch.el:253'), and the reason `C-s C-s`
    ;; searches for the last search: a variable a session can read, as
    ;; Emacs's is.
-   search-ring search-ring-yank-pointer *search-ring-max*
+   search-invisible search-ring search-ring-yank-pointer *search-ring-max*
    regexp-search-ring regexp-search-ring-yank-pointer
    *regexp-search-ring-max*
    isearch-error isearch-update-ring isearch-ring-adjust1
@@ -615,6 +615,35 @@
       ;; keeps the same thing in `isearch-string'.
       ;;--------------------------------------------------------------
       (make-parameter #f))
+
+    (define-custom search-invisible 'open
+      ;; GNU Emacs's `search-invisible` (`isearch.el:142`): "If t
+      ;; incremental search/query-replace can match hidden text. A nil
+      ;; value means don't match invisible text. ..." Nothing in this
+      ;; tree's search reads it yet - `isearch-range-invisible` and the
+      ;; `isearch-filter-predicate` filter are not ported (see
+      ;; DEPARTURES) - but magit-section.el's
+      ;; `magit-section--open-temporarily` does read it, so the option
+      ;; exists with Emacs's value, type and docstring.
+      ;;--------------------------------------------------------------
+      "If t incremental search/query-replace can match hidden text.
+A nil value means don't match invisible text.
+When the value is `open', if the text matched is made invisible by
+an overlay having a non-nil `invisible' property, and that overlay
+has a non-nil property `isearch-open-invisible', then incremental
+search will show the hidden text.  (This applies when using `outline.el'
+and `hideshow.el'.)
+
+To temporarily change the value for an active incremental search,
+use \\<isearch-mode-map>\\[isearch-toggle-invisible].
+
+See also the related option `isearch-hide-immediately'.
+
+See also `reveal-mode' if you want overlays to automatically be opened
+whenever point is in one of them."
+      :type '(choice (const :tag "Match hidden text" #t)
+                     (const :tag "Open overlays" open)
+                     (const :tag "Don't match hidden text" #f)))
 
     (define-custom *search-upper-case*
       ;; GNU Emacs's `search-upper-case' (isearch.el): "If non-nil, an

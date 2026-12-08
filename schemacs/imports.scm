@@ -26,8 +26,12 @@
 (define-library (schemacs imports)
   (import
     (schemacs abbrev)
+    (schemacs alloc)
+    (schemacs ansi-color)
+    (schemacs apropos)
     (schemacs arrays)
     (schemacs auth-source)
+    (schemacs autorevert)
     (schemacs buff-menu)
     (schemacs buffer)
     (schemacs buffer-text)
@@ -43,30 +47,45 @@
     (schemacs coding)
     (schemacs comint)
     (schemacs command)
+    (schemacs core benchmark)
     (schemacs core byte-run)
+    (schemacs core cl-extra)
     (schemacs core cl-indent)
+    (schemacs core cl-lib)
+    (schemacs core cl-macs)
+    (schemacs core cl-print)
     (schemacs core cl-seq)
+    (schemacs core cond-star)
+    (schemacs core cursor-sensor)
     (schemacs core debug)
     (schemacs core derived)
     (schemacs core easy-mmode)
     (schemacs core easymenu)
+    (schemacs core eieio)
+    (schemacs core gv)
     (schemacs core icons)
     (schemacs core lisp)
     (schemacs core lisp-mode)
+    (schemacs core macroexp)
     (schemacs core map-ynp)
+    (schemacs core nadvice)
     (schemacs core pcase)
+    (schemacs core pp)
     (schemacs core regexp-opt)
     (schemacs core ring)
     (schemacs core rmc)
     (schemacs core rx)
     (schemacs core seq)
+    (schemacs core shorthands)
     (schemacs core subr-x)
-    (schemacs core syntax-macros)
+    (except (schemacs core syntax-macros)  incf decf)
     (schemacs core tabulated-list)
     (schemacs core text-property-search)
     (schemacs core timer)
     (schemacs core warnings)
     (schemacs cus-edit)
+    (schemacs cus-face)
+    (schemacs cus-theme)
     (schemacs custom)
     (schemacs data)
     (schemacs diffseq)
@@ -84,9 +103,12 @@
     (schemacs face-remap)
     (schemacs faces)
     (except (schemacs fileio)  *buffer-visited-file-modtime-function*)
+    (schemacs filenotify)
     (except (schemacs files)  default-directory expand-file-name directory-name-p file-exists-p file-writable-p file-name-directory-part file-name-nondirectory-part)
+    (schemacs files-x)
     (schemacs filevercmp)
     (schemacs find-cmd)
+    (schemacs floatfns)
     (except (schemacs fns)  line-number-at-pos)
     (schemacs font)
     (schemacs font-core)
@@ -103,6 +125,7 @@
     (schemacs imenu)
     (schemacs indent)
     (except (schemacs indentc)  window-start)
+    (schemacs inotify)
     (schemacs insdel)
     (schemacs international characters)
     (schemacs international mule)
@@ -119,6 +142,7 @@
     (schemacs keymap)
     (schemacs loadup)
     (schemacs lpr)
+    (schemacs lread)
     (schemacs ls-lisp)
     (schemacs marker)
     (schemacs matrix)
@@ -133,7 +157,7 @@
     (schemacs paren)
     (schemacs password-cache)
     (except (schemacs print)  *standard-output*)
-    (schemacs process)
+    (except (schemacs process)  *process-environment*)
     (schemacs progmodes cc-align)
     (schemacs progmodes cc-awk)
     (schemacs progmodes cc-cmds)
@@ -159,8 +183,9 @@
     (schemacs scroll-bar)
     (schemacs search)
     (schemacs select)
-    (except (schemacs simple)  backward-char beginning-of-line delete-char end-of-line forward-char *page-delimiter* page-delimiter set!page-delimiter back-to-indentation self-insert-command self-insert-tab shell-command-switch mark)
-    (except (schemacs startup)  daemonp)
+    (schemacs server)
+    (except (schemacs simple)  *this-original-command* backward-char beginning-of-line delete-char end-of-line forward-char *page-delimiter* page-delimiter set!page-delimiter back-to-indentation self-insert-command self-insert-tab shell-command-switch mark)
+    (except (schemacs startup)  *user-init-file* init-file-had-error daemonp)
     (except (schemacs subr)  menu-bar-separator char-alt char-super char-hyper char-shift char-ctl char-meta parse-solitary-modifier make-ctrl-char parse-modifiers-uncached event-symbol-elements event-modifiers event-basic-type apply-modifiers event-convert-list kbd nthcdr nth)
     (except (schemacs symbol-props)  get put)
     (except (schemacs syntax)  word-char? forward-word forward-word-position backward-word-position word-run-end word-run-start)
@@ -174,12 +199,20 @@
     (schemacs textmodes text-mode)
     (schemacs textprop)
     (schemacs theme)
+    (schemacs thingatpt)
     (schemacs timefns)
     (schemacs tool-bar)
     (schemacs tooltip)
+    (schemacs transient)
     (except (schemacs undo)  text-editor-undo-list set!text-editor-undo-list)
+    (schemacs uniquify)
+    (schemacs vc add-log)
+    (schemacs vc log-edit)
+    (schemacs vc pcvs-util)
     (schemacs version)
     (schemacs view)
+    (schemacs wid-edit)
+    (schemacs widget)
     (except (schemacs window)  *cursor-in-echo-area* window-live-p window-normal-size window-size)
     (schemacs window-x)
     (except (schemacs xdisp)  *truncate-partial-width-windows* line-display-rows invisible-p window-line-rows window-line-slices window-start window-truncates-lines? vertical-motion)
@@ -188,6 +221,7 @@
   (export
     %array-copy-range!
     %array-resize
+    %assoc
     %assq
     %blank-line?
     %bool-vector-bits
@@ -212,7 +246,12 @@
     %comstart-first?
     %comstart-second?
     %count-lines
+    %custom-form-value
+    %custom-indirect-variable
+    %custom-variable-name
     %downcase
+    %eieio-class-constructor
+    %eval-expression-environment
     %extract-dimension
     %filevercmp
     %for-each-marker
@@ -226,6 +265,9 @@
     %frame-total-scroll-bar-cols
     %frame-vertical-scroll-bar-type
     %help-arg
+    %history-cell-add!
+    %history-cell-entries
+    %keymap-lookup
     %keymap-remove-binding!
     %kill-buffer
     %length
@@ -238,6 +280,7 @@
     %nested?
     %nonexistent-modtime-nsecs
     %prefix-flag?
+    %resolve-history
     %row-beginning
     %row-of-position
     %run-command
@@ -254,6 +297,9 @@
     %unknown-modtime-nsecs
     %upcase
     %uppercasep
+    %widget-function
+    %widget-functionp
+    %widget-nil?
     %window-base-line-number
     %window-base-line-pos
     %window-end-pos
@@ -283,10 +329,20 @@
     *abbreviated-home-dir*
     *activate-mark-hook*
     *activate-menubar-hook*
+    *active-minibuffer-window-function*
     *adaptive-fill-first-line-regexp*
     *adaptive-fill-function*
     *adaptive-fill-mode*
     *adaptive-fill-regexp*
+    *add-log-always-start-new-record*
+    *add-log-current-defun-function*
+    *add-log-current-defun-header-regexp*
+    *add-log-dont-create-changelog-file*
+    *add-log-file-name-function*
+    *add-log-full-name*
+    *add-log-keep-changes-together*
+    *add-log-mailing-address*
+    *add-log-time-format*
     *adjust-frame-glyphs-function*
     *adjust-suspend-auto-hscroll-function*
     *after-change-functions*
@@ -294,9 +350,17 @@
     *after-init-hook*
     *after-make-frame-functions*
     *after-redisplay-hook*
+    *after-revert-hook*
     *after-save-hook*
+    *after-set-visited-file-name-hook*
     *amalgamating-count%
     *amalgamating-undo-limit*
+    *ansi-color-apply-face-function*
+    *ansi-color-bold-is-bright*
+    *ansi-color-faces-vector*
+    *ansi-color-for-comint-mode*
+    *ansi-color-for-compilation-mode*
+    *ansi-color-names-vector*
     *ascii-canon-table*
     *ascii-downcase-table*
     *ascii-eqv-table*
@@ -327,6 +391,19 @@
     *auto-mode-alist*
     *auto-mode-case-fold*
     *auto-mode-interpreter-regexp*
+    *auto-revert-avoid-polling*
+    *auto-revert-buffer-in-progress*
+    *auto-revert-buffer-list*
+    *auto-revert-check-vc-info*
+    *auto-revert-interval*
+    *auto-revert-load-hook*
+    *auto-revert-mode-text*
+    *auto-revert-notify-exclude-dir-regexp*
+    *auto-revert-remote-files*
+    *auto-revert-stop-on-user-input*
+    *auto-revert-tail-mode-text*
+    *auto-revert-use-notify*
+    *auto-revert-verbose*
     *backup-extract-version-start*
     *backward-delete-char-untabify-method*
     *barf-if-buffer-read-only-function*
@@ -334,6 +411,7 @@
     *before-hack-local-variables-hook*
     *before-init-hook*
     *before-make-frame-hook*
+    *before-revert-hook*
     *before-save-hook*
     *beginning-of-defun-function*
     *blink-cursor-blinks*
@@ -350,6 +428,7 @@
     *buffer-before-last-command-or-undo*
     *buffer-list*
     *buffer-list-update-hook*
+    *buffer-stale-function*
     *buffer-visited-file-modtime-function*
     *buffers-menu-buffer-name-length*
     *buffers-menu-max-size*
@@ -452,6 +531,11 @@
     *cfd-re-match*
     *cfd-re-match-end*
     *cfd-top-level*
+    *change-log-directory-files*
+    *change-log-font-lock-keywords*
+    *change-log-mode-hook*
+    *change-log-version-info-enabled*
+    *change-log-version-number-regexp-list*
     *change-major-mode-after-body-hook*
     *change-major-mode-hook*
     *char-property-alias-alist*
@@ -574,7 +658,9 @@
     *current-keymap*
     *current-message-function*
     *cursor-in-echo-area*
+    *custom--hidden-state*
     *custom--inhibit-theme-enable*
+    *custom-actioned-widget*
     *custom-current-group-alist*
     *custom-declare-variable-hook*
     *custom-delayed-init-variables*
@@ -582,10 +668,18 @@
     *custom-enabled-themes*
     *custom-file-function*
     *custom-known-themes*
+    *custom-local-buffer*
+    *custom-menu-nesting*
+    *custom-prefix-list*
+    *custom-reset-standard-faces-list*
+    *custom-reset-standard-variables-list*
     *custom-safe-themes*
     *custom-save-all-function*
+    *custom-set-local-function*
+    *custom-theme-allow-multiple-selections*
     *custom-theme-directory*
     *custom-theme-load-path*
+    *customize-save-variable-function*
     *deactivate-mark-hook*
     *debugger*
     *debugger-may-continue*
@@ -594,6 +688,7 @@
     *default-keymap*
     *default-process-coding-system*
     *default-text-properties*
+    *define-keymap-warn-function*
     *defun-prompt-regexp*
     *del-range-function*
     *delay-mode-hooks*
@@ -692,12 +787,14 @@
     *electric-quote-string*
     *emacs-lisp-docstring-fill-column*
     *emacs-startup-hook*
+    *enable-dir-local-variables*
     *enable-disabled-menus-and-buttons*
     *enable-kinsoku*
     *enable-local-eval*
     *enable-local-variables*
     *enable-multibyte-characters*
     *enable-recursive-minibuffers*
+    *enable-remote-dir-locals*
     *end-of-defun-function*
     *end-of-defun-moves-to-eol*
     *eval-expression-debug-on-error*
@@ -726,13 +823,18 @@
     *fill-prefix*
     *fill-region-as-paragraph-function*
     *fill-separate-heterogeneous-words-with-space*
+    *filter-buffer-substring-function*
     *find-directory-functions*
+    *find-file-hook*
     *find-file-run-dired*
     *find-program*
     *find-word-boundary-function-table*
+    *fit-frame-to-buffer*
+    *font-lock-beg*
     *font-lock-comment-end-skip*
     *font-lock-comment-start-skip*
     *font-lock-defaults*
+    *font-lock-end*
     *font-lock-extend-region-functions*
     *font-lock-extra-managed-props*
     *font-lock-fontified*
@@ -753,6 +855,7 @@
     *font-lock-syntactic-face-function*
     *font-lock-syntax-table*
     *font-lock-unfontify-region-function*
+    *font-lock-verbose*
     *format-message-function*
     *forward-comment-function*
     *forward-list-function*
@@ -776,6 +879,9 @@
     *get-local-map-function*
     *get-scratch-buffer-create-function*
     *get-text-property-function*
+    *global-auto-revert-ignore-modes*
+    *global-auto-revert-mode-text*
+    *global-auto-revert-non-file-buffers*
     *global-minor-modes*
     *global-mode-string*
     *goal-column*
@@ -790,8 +896,11 @@
     *help-fns-describe-face-functions*
     *help-for-help-use-variable-pitch*
     *help-form*
+    *help-make-xrefs-function*
     *help-mode-function*
     *help-xref-following*
+    *help-xref-forward-stack*
+    *help-xref-stack*
     *help-xref-stack-item*
     *history-add-new-input*
     *history-delete-duplicates*
@@ -799,6 +908,7 @@
     *icon-preference*
     *idl-font-lock-extra-types*
     *ignored-local-variable-values*
+    *ignored-local-variables*
     *image-load-path*
     *imenu--menubar-keymap*
     *imenu-after-jump-hook*
@@ -840,6 +950,7 @@
     *initial-frame-alist*
     *initial-major-mode*
     *initial-scratch-message*
+    *input-pending-p-function*
     *insert-default-directory*
     *insert-directory-program*
     *interactive-read-buffer-function*
@@ -867,6 +978,7 @@
     *kill-buffer-hook*
     *kill-buffer-query-functions*
     *kill-do-not-save-duplicates*
+    *kill-emacs-hook*
     *kill-emacs-query-functions*
     *kill-read-only-ok*
     *kill-ring*
@@ -911,6 +1023,23 @@
     *list-matching-lines-jump-to-current-line*
     *list-matching-lines-prefix-face*
     *local-enable-local-variables*
+    *log-edit-author*
+    *log-edit-changelog-full-paragraphs*
+    *log-edit-changelog-use-first*
+    *log-edit-common-indent*
+    *log-edit-confirm*
+    *log-edit-done-hook*
+    *log-edit-font-lock-keywords*
+    *log-edit-hook*
+    *log-edit-keep-buffer*
+    *log-edit-mode-hook*
+    *log-edit-previous-comment-function*
+    *log-edit-require-final-newline*
+    *log-edit-rewrite-fixes*
+    *log-edit-rewrite-tiny-change*
+    *log-edit-setup-add-author*
+    *log-edit-setup-invert*
+    *log-edit-strip-single-file-name*
     *ls-lisp-block-width*
     *ls-lisp-dirs-first*
     *ls-lisp-format-time-list*
@@ -964,7 +1093,9 @@
     *minibuffer-completion-confirm*
     *minibuffer-completion-predicate*
     *minibuffer-completion-table*
+    *minibuffer-default-add-function*
     *minibuffer-depth*
+    *minibuffer-depth-function*
     *minibuffer-exit-hook*
     *minibuffer-message-clear-timeout*
     *minibuffer-message-properties*
@@ -985,6 +1116,7 @@
     *mode-line-process-status-function*
     *mode-line-window*
     *mode-require-final-newline*
+    *mounted-file-systems*
     *mouse-1-click-follows-link*
     *mouse-1-click-in-non-selected-windows*
     *mouse-buffer-menu-maxlen*
@@ -1013,6 +1145,7 @@
     *open-paren-in-column-0-is-defun-start*
     *other-buffer-scratch-function*
     *overflow-newline-into-fringe*
+    *overlay-property-alias-function*
     *overriding-local-map*
     *overriding-local-map-menu-flag*
     *overriding-terminal-local-map*
@@ -1037,8 +1170,10 @@
     *point-before-last-command-or-undo*
     *point-marker-function*
     *popup-menu-function*
+    *posn-at-point-function*
     *post-command-hook*
     *post-self-insert-hook*
+    *pp--inhibit-function-formatting*
     *pre-command-hook*
     *pre-redisplay-functions*
     *prefix-cu*
@@ -1078,8 +1213,10 @@
     *read-non-nil-coding-system-function*
     *read-number-function*
     *read-passwd-function*
+    *read-quoted-char-radix*
     *read-regexp-defaults-function*
     *read-string-function*
+    *read-symbol-shorthands*
     *read-variable-function*
     *real-this-command*
     *recenter-positions*
@@ -1098,9 +1235,11 @@
     *resize-mini-windows*
     *run-hooks-function*
     *safe-local-eval-forms*
+    *safe-local-variable-directories*
     *safe-local-variable-values*
     *save-silently*
     *save-some-buffers--switch-window-callback*
+    *save-some-buffers-action-alist*
     *save-some-buffers-default-predicate*
     *saved-region-selection*
     *scheme-mit-dialect*
@@ -1125,6 +1264,17 @@
     *sentence-end-double-space*
     *sentence-end-without-period*
     *sentence-end-without-space*
+    *server-auth-dir*
+    *server-auth-key*
+    *server-client-instructions*
+    *server-host*
+    *server-kill-new-buffers*
+    *server-name*
+    *server-port*
+    *server-raise-frame*
+    *server-temp-file-regexp*
+    *server-use-tcp*
+    *server-window*
     *set-buffer-file-coding-system-command*
     *set-buffer-file-coding-system-function*
     *set-buffer-major-mode-function*
@@ -1157,6 +1307,7 @@
     *split-string-default-separators*
     *standard-display-table*
     *standard-output*
+    *suppress-keymap-function*
     *switch-to-prev-buffer-skip*
     *switch-to-prev-buffer-skip-regexp*
     *switch-to-visible-buffer*
@@ -1223,8 +1374,12 @@
     *tabulated-list-entries*
     *tabulated-list-format*
     *temp-buffer-setup-hook*
+    *temp-buffer-show-function*
     *temp-buffer-show-hook*
+    *temp-buffer-window-setup-hook*
+    *temp-buffer-window-show-hook*
     *temporary-file-directory*
+    *temporary-file-directory-function*
     *temporary-goal-column*
     *text-property-append*
     *text-property-default-nonsticky*
@@ -1236,6 +1391,7 @@
     *this-command*
     *this-command-function*
     *this-command-keys*
+    *this-original-command*
     *three-step-help*
     *timer-idle-list*
     *timer-list*
@@ -1244,6 +1400,7 @@
     *tool-bar-items-function*
     *tool-bar-keymap-function*
     *tool-bar-lines-default-function*
+    *tool-bar-local-item-from-menu-function*
     *tool-bar-position*
     *tool-bar-system-style-function*
     *tooltip-delay*
@@ -1256,7 +1413,13 @@
     *tooltip-x-offset*
     *tooltip-y-offset*
     *track-eol*
+    *transient--max-group-level*
+    *transient--pending-group*
+    *transient--prefix*
+    *transient-exit-hook*
     *transient-mark-mode*
+    *transient-post-exit-hook*
+    *transient-setup-buffer-hook*
     *transpose-sexps-function*
     *truncate-partial-width-windows*
     *tty-colors*
@@ -1269,6 +1432,7 @@
     *uncomment-region-function*
     *undefined-face-attribute*
     *undo-limit*
+    *uniquify--rename-buffer-advice-function*
     *unread-command-events*
     *up-list-function*
     *update-search-regs-function*
@@ -1278,6 +1442,7 @@
     *use-hard-newlines*
     *use-region-p-function*
     *use-short-answers*
+    *user-emacs-directory*
     *user-init-file*
     *vc-backend-function*
     *vc-delete-file-function*
@@ -1296,12 +1461,23 @@
     *warning-inhibit-types*
     *warning-prefix-function*
     *warning-series*
+    *widget--completing-widget*
+    *widget-alist-value-type*
+    *widget-backward-hook*
+    *widget-convert-function*
+    *widget-edit-functions*
+    *widget-forward-hook*
+    *widget-move-hook*
+    *widget-plist-value-type*
+    *widget-put-function*
     *window--resize-root-window-vertically-function*
     *window-combination-limit*
     *window-combination-resize*
     *window-configuration-change-hook*
+    *window-mode-line-format-function*
     *window-persistent-parameters*
     *window-pixel-to-total-function*
+    *window-resize-pixelwise*
     *window-restore-killed-buffer-windows*
     *window-scroll-function*
     *window-setup-hook*
@@ -1309,12 +1485,14 @@
     *word-combining-categories*
     *word-separating-categories*
     *words-include-escapes*
+    *write-region-inhibit-fsync*
     *x-pre-popup-menu-hook*
     *x-select-request-type*
     *x-show-tooltip-timeout*
     *yank-pop-change-selection*
     /=
     <display>
+    <eieio-default-superclass>
     <fringe-bitmap>
     <fringe-draw-params>
     <glyph-matrix>
@@ -1330,6 +1508,26 @@
     <scan-error>
     <search-failed>
     <test-display>
+    <transient-argument>
+    <transient-child>
+    <transient-column>
+    <transient-columns>
+    <transient-describe-target>
+    <transient-files>
+    <transient-group>
+    <transient-infix>
+    <transient-information*>
+    <transient-information>
+    <transient-object>
+    <transient-option>
+    <transient-prefix>
+    <transient-row>
+    <transient-subgroups>
+    <transient-suffix>
+    <transient-switch>
+    <transient-switches>
+    <transient-value-preset>
+    <transient-variable>
     <widget-value>
     Buffer-menu-beginning
     Buffer-menu-buffer
@@ -1345,6 +1543,26 @@
     Buffer-menu-this-window
     Buffer-menu-toggle-read-only
     Buffer-menu-unmark
+    Custom-buffer-done
+    Custom-dirlocals-menu
+    Custom-dirlocals-mode
+    Custom-dirlocals-mode-hook
+    Custom-dirlocals-mode-map
+    Custom-dirlocals-revert-buffer
+    Custom-dirlocals-save
+    Custom-goto-first-choice
+    Custom-goto-parent
+    Custom-help
+    Custom-mode
+    Custom-mode-hook
+    Custom-mode-menu
+    Custom-newline
+    Custom-no-edit
+    Custom-reset-current
+    Custom-reset-saved
+    Custom-reset-standard
+    Custom-save
+    Custom-set
     MENU-FOR-CLICK
     MENU-KBD-NAVIGATION
     MENU-KEYMAPS
@@ -1404,8 +1622,23 @@
     adaptive-fill-function-value
     adaptive-fill-mode
     adaptive-fill-regexp
+    add-change-log-entry
+    add-change-log-entry-other-window
+    add-dir-local-variable
     add-face-text-property
+    add-function
     add-hook
+    add-log--changelog-buffer-p
+    add-log--pseudo-changelog-buffer-name
+    add-log-buffer-file-name-function
+    add-log-current-defun
+    add-log-edit-next-comment
+    add-log-edit-prev-comment
+    add-log-file-name
+    add-log-find-changelog-buffer
+    add-log-iso8601-time-string
+    add-log-iso8601-with-time-zone
+    add-log-time-zone-rule
     add-minor-mode
     add-name-to-file
     add-submenu
@@ -1427,7 +1660,30 @@
     adjust-overlays-for-insert
     adjust-point
     adjust-window-trailing-edge
+    advice--add-function
+    advice--car
+    advice--cd*r
+    advice--cdr
+    advice--function-cell
+    advice--how
+    advice--make
+    advice--member-p
+    advice--p
+    advice--pending
+    advice--props
+    advice--remove-function
+    advice--symbol-function
+    advice--tweak
+    advice--variable-cell
+    advice-add
+    advice-eval-interactive-spec
+    advice-function-mapc
+    advice-function-member-p
+    advice-mapc
+    advice-member-p
+    advice-remove
     after-init-time
+    alist-get
     all
     all-completions
     allocate-buffer
@@ -1435,19 +1691,79 @@
     alphanumericp
     amalgamating-command?
     and-let*
+    ansi-color--code-as-hex
+    ansi-color--control-seq-fragment-regexp
+    ansi-color--ensure-context
+    ansi-color--face-vec-face
+    ansi-color--update-face-vec
+    ansi-color-apply
+    ansi-color-apply-on-region
+    ansi-color-apply-overlay-face
+    ansi-color-apply-sequence
+    ansi-color-apply-text-property-face
+    ansi-color-basic-faces-vector
+    ansi-color-black
+    ansi-color-blue
+    ansi-color-bold
+    ansi-color-bright-black
+    ansi-color-bright-blue
+    ansi-color-bright-colors-vector
+    ansi-color-bright-cyan
+    ansi-color-bright-green
+    ansi-color-bright-magenta
+    ansi-color-bright-red
+    ansi-color-bright-white
+    ansi-color-bright-yellow
+    ansi-color-compilation-filter
+    ansi-color-context
+    ansi-color-context-region
+    ansi-color-control-seq-regexp
+    ansi-color-cyan
+    ansi-color-faint
+    ansi-color-fast-blink
+    ansi-color-filter-apply
+    ansi-color-filter-region
+    ansi-color-for-comint-mode-filter
+    ansi-color-for-comint-mode-off
+    ansi-color-for-comint-mode-on
+    ansi-color-green
+    ansi-color-inverse
+    ansi-color-italic
+    ansi-color-magenta
+    ansi-color-normal-colors-vector
+    ansi-color-parameter-regexp
+    ansi-color-parse-sequence
+    ansi-color-process-output
+    ansi-color-red
+    ansi-color-slow-blink
+    ansi-color-underline
+    ansi-color-white
+    ansi-color-yellow
     any
     append-key
     apply-command
     apply-modifiers
     apply-partially
+    apropos-all-words
+    apropos-all-words-regexp
+    apropos-parse-pattern
+    apropos-pattern
+    apropos-pattern-quoted
+    apropos-read-pattern
+    apropos-regexp
+    apropos-synonyms
+    apropos-words
+    apropos-words-to-regexp
     aref
     aset
+    aspect-to-inotifymask
     assign-row
     assoc-default
     assoc-delete-all
     assoc-string
     assq-delete-all
     async-shell-command
+    atom
     atomic-change-group
     attribute-value
     attributes-set
@@ -1523,6 +1839,41 @@
     auto-coding-regexp-alist-lookup
     auto-fill-chars
     auto-fill-mode
+    auto-revert--buffer-by-watch-descriptor
+    auto-revert--buffer-candidates
+    auto-revert--end-lockout
+    auto-revert--global-add-current-buffer
+    auto-revert--global-adopt-current-buffer
+    auto-revert--global-mode
+    auto-revert--global-possibly-adopt-current-buffer
+    auto-revert--last-time
+    auto-revert--lockout-timer
+    auto-revert--need-polling-p
+    auto-revert--polled-buffers
+    auto-revert-active-p
+    auto-revert-buffer
+    auto-revert-buffers
+    auto-revert-debug
+    auto-revert-find-file-function
+    auto-revert-handler
+    auto-revert-mode
+    auto-revert-mode-hook
+    auto-revert-mode-variable
+    auto-revert-notify-add-watch
+    auto-revert-notify-handler
+    auto-revert-notify-modified-p
+    auto-revert-notify-rm-watch
+    auto-revert-notify-watch-descriptor
+    auto-revert-remaining-buffers
+    auto-revert-remove-current-buffer
+    auto-revert-set-timer
+    auto-revert-set-visited-file-name
+    auto-revert-tail-handler
+    auto-revert-tail-mode
+    auto-revert-tail-mode-hook
+    auto-revert-tail-mode-variable
+    auto-revert-tail-pos
+    auto-revert-timer
     auto-save-file-name-p
     autodoc-bright-comment-start-re
     autodoc-decl-keywords
@@ -1541,6 +1892,7 @@
     backup-directory-alist
     backup-extract-version
     backup-file-name-p
+    backward-button
     backward-char
     backward-delete-char
     backward-delete-char-untabify
@@ -1570,9 +1922,19 @@
     beginning-of-defun-raw
     beginning-of-line
     beginning-of-line-text
+    beginning-of-sexp
+    beginning-of-thing
     beginning-of-visual-line
+    benchmark
+    benchmark-call
+    benchmark-elapse
+    benchmark-progn
+    benchmark-run
+    benchmark-run-compiled
     binary-overwrite-mode
     binary-overwrite-mode-hook
+    bind*
+    bind-and*
     bindings--sort-menu-keymap
     blankp
     blink-cursor--rescan-frames
@@ -1581,6 +1943,7 @@
     blink-cursor-end
     blink-cursor-idle-timer
     blink-cursor-mode
+    blink-cursor-mode-value
     blink-cursor-suspend
     blink-cursor-timer
     blink-matching--overlay
@@ -1605,9 +1968,15 @@
     bool-vector-subsetp
     bool-vector-union
     bool-vector?
+    bounds-of-thing-at-mouse
+    bounds-of-thing-at-point
+    bounds-of-thing-at-point-for-char-property
+    bounds-of-thing-at-point-provider-alist
     buffer->re-text
     buffer-auto-fill-function
     buffer-auto-hscroll-mode
+    buffer-auto-revert-by-notification
+    buffer-base-buffer
     buffer-beg
     buffer-begv
     buffer-chars-modified-tick
@@ -1626,6 +1995,7 @@
     buffer-hscroll-step
     buffer-intervals
     buffer-left-margin
+    buffer-line-statistics
     buffer-line-texts
     buffer-line-texts-at
     buffer-list
@@ -1649,6 +2019,8 @@
     buffer-pt
     buffer-read-only?
     buffer-size
+    buffer-stale--default-function
+    buffer-stale-function
     buffer-string
     buffer-substring
     buffer-substring-no-properties
@@ -1685,15 +2057,24 @@
     bury-buffer
     butlast
     button--area-button-p
+    button--help-echo
     button--properties
     button-activate
     button-at
     button-buffer-map
+    button-category-symbol
     button-end
     button-get
+    button-has-type-p
+    button-label
     button-map
+    button-mode
     button-put
     button-start
+    button-type
+    button-type-get
+    button-type-put
+    button-type-subtype-p
     buttonize
     buttonize-region
     byte-run--constant-obsolete-warning
@@ -2563,6 +2944,7 @@
     cancel-timer
     canonically-space-region
     capitalize
+    capitalize-region
     capitalize-word
     capitalized-words-mode
     car-safe
@@ -2599,6 +2981,27 @@
     cd-path
     cdr-safe
     change-frame-size
+    change-log-beginning-of-defun
+    change-log-default-name
+    change-log-end-of-defun
+    change-log-file-names-re
+    change-log-fill-file-list
+    change-log-fill-forward-paragraph
+    change-log-fill-parenthesized-list
+    change-log-find-file
+    change-log-indent
+    change-log-insert-entries
+    change-log-mode
+    change-log-mode-map
+    change-log-mode-menu
+    change-log-mode-syntax-table
+    change-log-name
+    change-log-read-defuns
+    change-log-search-file-name
+    change-log-start-entry-re
+    change-log-tag-re
+    change-log-unindented-file-names-re
+    change-log-version-number-search
     char-after
     char-alt
     char-before
@@ -2657,18 +3060,65 @@
     charset?
     check-coding-system
     check-face
+    child-of-class-p
     choose-completion
     choose-completion-deselect-if-after
     choose-completion-guess-base-position
     choose-completion-string
+    cl--adjoin
     cl--defmethod-doc-pos
+    cl--mapcar-many
+    cl-adjoin
+    cl-assert
+    cl-assoc
+    cl-block
+    cl-case
+    cl-coerce
+    cl-decf
+    cl-defgeneric
+    cl-defmethod
+    cl-defun
+    cl-delete
     cl-delete-duplicates
+    cl-do
+    cl-do*
+    cl-etypecase
+    cl-every
     cl-find
     cl-find-if
+    cl-find-if-not
+    cl-flet
+    cl-flet*
+    cl-incf
     cl-intersection
+    cl-letf
+    cl-letf*
+    cl-mapcar
+    cl-mapcon
     cl-member
+    cl-nsubstitute
     cl-position
+    cl-prin1
+    cl-prin1-to-string
+    cl-print-object
+    cl-psetq
+    cl-pushnew
+    cl-rassoc
+    cl-remove
+    cl-remove-duplicates
+    cl-remove-if
+    cl-remove-if-not
+    cl-return
+    cl-return-from
     cl-set-difference
+    cl-some
+    cl-subseq
+    cl-subsetp
+    cl-substitute
+    cl-typecase
+    cl-typep
+    cl-union
+    class-p
     clear-abbrev-table
     clear-end-of-line!
     clear-frame!
@@ -2682,6 +3132,8 @@
     clear-realized-face-cache!
     clear-string
     clear-to-end!
+    clone
+    clrhash
     code-point->char
     coding-read-char
     coding-setup-port!
@@ -2820,9 +3272,13 @@
     comint-use-prompt-regexp
     comint-watch-for-password-prompt
     comint-within-quotes
+    command-advice-add!
+    command-advice-remove!
     command-api
     command-autoload-names
     command-doc-string
+    command-error-default-function
+    command-error-function
     command-interactive-spec
     command-line-1
     command-line-1--display
@@ -2831,12 +3287,14 @@
     command-loop-idle!
     command-loop-key!
     command-loop-ready?
+    command-module
     command-name
     command-procedure
     command-query
     command-record-named
     command-record-of
     command-remapping
+    command-spec-form
     command-type?
     command-value-of
     command?
@@ -3032,6 +3490,7 @@
     completion--message
     completion--nth-completion
     completion--selected-candidate
+    completion--update-styles-options
     completion-all-completions
     completion-basic-all-completions
     completion-basic-try-completion
@@ -3051,10 +3510,23 @@
     completion-try-completion
     completions-header-string
     concat
+    cond*
+    cond*-and
+    cond*-bind-around
+    cond*-bind-pattern-syms
+    cond*-convert
+    cond*-convert-clause
+    cond*-convert-condition
+    cond*-match
+    cond*-non-exit-clause-p
+    cond*-non-exit-clause-substance
+    cond*-subpat
+    cond*-un-backquote-list*
     cond-e
     confirm-nonexistent-file-or-buffer
     constrain-to-field
     continue-process
+    convert-standard-filename
     copy-abbrev-table
     copy-alist
     copy-category-table
@@ -3063,15 +3535,18 @@
     copy-directory-create-symlink
     copy-face
     copy-file
+    copy-file-locals-to-dir-locals
     copy-interval-parent
     copy-intervals
     copy-intervals-to-string
     copy-keymap
     copy-marker
+    copy-overlay
     copy-properties
     copy-region-as-kill
     copy-sequence
     copy-syntax-table
+    copy-theme-options
     copy-tree
     count-lines
     count-screen-lines
@@ -3099,57 +3574,319 @@
     current-time
     current-time-string
     current-window-configuration
+    cursor-intangible-mode
     cursor-screen-position
+    cursor-sensor--detect
+    cursor-sensor--intangible-p
+    cursor-sensor--move-to-tangible
+    cursor-sensor-inhibit
+    cursor-sensor-mode
+    cursor-sensor-move-to-tangible
+    cursor-sensor-tangible-pos
     cursor-to!
     custom--bound?
+    custom--editable-field-p
+    custom--filter-obsolete-variables
     custom--getter
+    custom--initialize-widget-variables
+    custom--invocation-options
+    custom--listed-themes
+    custom--revert-buffer
+    custom--saving-possible-p
     custom--setter
     custom--standard-value
     custom--standard-value-p
+    custom-add-choice
     custom-add-dependencies
     custom-add-frequent-value
     custom-add-link
     custom-add-load
     custom-add-option
     custom-add-package-version
+    custom-add-parent-links
+    custom-add-see-also
     custom-add-to-group
     custom-add-version
+    custom-autoload
     custom-available-themes
+    custom-browse-alist
+    custom-browse-insert-prefix
+    custom-buffer-create
+    custom-buffer-create-internal
+    custom-buffer-create-other-window
+    custom-buffer-done-kill
+    custom-buffer-indent
+    custom-buffer-style
+    custom-buffer-verbose-help
+    custom-button
+    custom-button-mouse
+    custom-button-pressed
     custom-check-theme
+    custom-command-apply
+    custom-command-buttons
+    custom-commands
+    custom-comment-create
+    custom-comment-hide
+    custom-comment-invisible-p
+    custom-comment-preserve
+    custom-comment-show
+    custom-convert-widget
     custom-current-group
     custom-declare-face
     custom-declare-group
     custom-declare-theme
     custom-declare-variable
+    custom-describe-theme
+    custom-dirlocals--set-widget-vars
+    custom-dirlocals-change-file
+    custom-dirlocals-commands
+    custom-dirlocals-file-widget
+    custom-dirlocals-get-options
+    custom-dirlocals-symbol-action
+    custom-dirlocals-tool-bar-map
+    custom-dirlocals-validate
+    custom-dirlocals-widget
+    custom-dynamic-cons-value-create
     custom-enabled-themes-set
+    custom-face-action
+    custom-face-attributes
+    custom-face-attributes-get
+    custom-face-default-form
+    custom-face-documentation
+    custom-face-edit-all
+    custom-face-edit-lisp
+    custom-face-edit-selected
+    custom-face-extended-menu
+    custom-face-get-current-spec
+    custom-face-get-current-spec-unfiltered
+    custom-face-mark-to-reset-standard
+    custom-face-mark-to-save
+    custom-face-menu-create
+    custom-face-reset-saved
+    custom-face-reset-standard
+    custom-face-save
+    custom-face-set
+    custom-face-standard-value
+    custom-face-state
+    custom-face-state-set
+    custom-face-state-set-and-redraw
+    custom-face-value-create
+    custom-face-widget-to-spec
+    custom-field-keymap
+    custom-file
+    custom-file-name
+    custom-fix-face-spec
+    custom-get-fresh-buffer
+    custom-group-action
+    custom-group-doc-align-col
+    custom-group-extended-menu
+    custom-group-link-action
+    custom-group-mark-to-reset-standard
+    custom-group-mark-to-save
+    custom-group-members
+    custom-group-menu
+    custom-group-menu-create
+    custom-group-names
     custom-group-of-mode
+    custom-group-reset-current
+    custom-group-reset-saved
+    custom-group-reset-standard
+    custom-group-save
+    custom-group-set
+    custom-group-state-set-and-redraw
+    custom-group-state-update
+    custom-group-tag-faces
+    custom-group-value-create
+    custom-guess-type
+    custom-handle-all-keywords
     custom-handle-keyword
+    custom-icon
+    custom-icon-action
+    custom-icon-extended-menu
+    custom-icon-mark-to-reset-standard
+    custom-icon-mark-to-save
+    custom-icon-names
+    custom-icon-reset-saved
+    custom-icon-reset-standard
+    custom-icon-save
+    custom-icon-set
+    custom-icon-state
+    custom-icon-state-set
+    custom-icon-state-set-and-redraw
+    custom-icon-value-create
     custom-initialize-changed
     custom-initialize-default
     custom-initialize-delay
     custom-initialize-reset
     custom-initialize-set
+    custom-load-symbol
+    custom-load-widget
+    custom-local-setter
+    custom-magic-alist
+    custom-magic-reset
+    custom-magic-show
+    custom-magic-show-button
+    custom-magic-show-hidden
+    custom-magic-value-create
+    custom-menu-create
+    custom-menu-filter
+    custom-mode-link-map
+    custom-mode-map
+    custom-new-theme-mode
+    custom-new-theme-mode-hook
+    custom-new-theme-mode-map
+    custom-note-var-changed
+    custom-notify
+    custom-options
+    custom-post-filter-face-spec
+    custom-pre-filter-face-spec
+    custom-prefix-add
     custom-push-theme
     custom-quote
+    custom-raised-buttons
+    custom-redraw
+    custom-redraw-magic
     custom-reevaluate-setting
+    custom-reset
+    custom-reset-button-menu
+    custom-reset-extended-menu
+    custom-reset-faces
+    custom-reset-menu
+    custom-reset-standard-save-and-update
+    custom-reset-variables
+    custom-save-all
+    custom-save-delete
+    custom-save-faces
+    custom-save-icons
+    custom-save-variables
+    custom-search-field
     custom-set-default
     custom-set-faces
+    custom-set-icons
     custom-set-minor-mode
     custom-set-variables
+    custom-show
+    custom-sort-items
+    custom-split-regexp-maybe
+    custom-state-buffer-message
+    custom-tag-action
+    custom-tag-mouse-down-action
     custom-theme--load-path
+    custom-theme--user-directory
+    custom-theme-add-face
+    custom-theme-add-face-1
+    custom-theme-add-var-1
+    custom-theme-add-variable
+    custom-theme-allow-multiple-selections
+    custom-theme-checkbox-toggle
+    custom-theme-choose-mode
+    custom-theme-choose-mode-hook
+    custom-theme-choose-mode-map
+    custom-theme-description
     custom-theme-enabled-p
+    custom-theme-faces
+    custom-theme-insert-face-marker
+    custom-theme-insert-variable-marker
+    custom-theme-merge-theme
+    custom-theme-name
+    custom-theme-name-valid-p
     custom-theme-p
     custom-theme-recalc-face
     custom-theme-recalc-variable
     custom-theme-reset-faces
     custom-theme-reset-variables
+    custom-theme-revert
+    custom-theme-save
+    custom-theme-selections-toggle
     custom-theme-set-faces
+    custom-theme-set-icons
     custom-theme-set-variables
+    custom-theme-summary
+    custom-theme-variables
+    custom-theme-visit-theme
+    custom-theme-write
+    custom-theme-write-faces
+    custom-theme-write-variables
+    custom-toggle-hide
+    custom-toggle-hide-all-widgets
+    custom-toggle-hide-face
+    custom-toggle-hide-icon
+    custom-toggle-hide-variable
+    custom-toggle-parent
+    custom-tool-bar-map
+    custom-unlispify-menu-entry
+    custom-unlispify-tag-name
+    custom-unlispify-tag-names
+    custom-unloaded-symbol-p
+    custom-unloaded-widget-p
+    custom-unsaved-options
+    custom-variable-action
+    custom-variable-backup-value
+    custom-variable-current-value
+    custom-variable-default-form
+    custom-variable-documentation
+    custom-variable-edit
+    custom-variable-edit-lisp
+    custom-variable-extended-menu
     custom-variable-history
+    custom-variable-mark-to-reset-standard
+    custom-variable-mark-to-save
+    custom-variable-menu
+    custom-variable-menu-create
+    custom-variable-modified-p
     custom-variable-names
     custom-variable-p
+    custom-variable-prompt
+    custom-variable-reset-backup
+    custom-variable-reset-saved
+    custom-variable-reset-standard
+    custom-variable-save
+    custom-variable-set
+    custom-variable-standard-value
+    custom-variable-state
+    custom-variable-state-set
+    custom-variable-state-set-and-redraw
+    custom-variable-theme-value
+    custom-variable-type
+    custom-variable-value-create
+    customize
+    customize-apropos
+    customize-apropos-faces
+    customize-apropos-groups
+    customize-apropos-options
+    customize-browse
+    customize-changed
+    customize-changed-options-previous-release
+    customize-create-theme
+    customize-customized
+    customize-dirlocals
+    customize-face
+    customize-face-other-window
+    customize-group
+    customize-group-other-window
+    customize-icon
+    customize-mark-as-set
+    customize-mark-to-save
+    customize-menu-create
+    customize-mode
+    customize-option
+    customize-option-other-window
+    customize-package-emacs-version
+    customize-package-emacs-version-alist
+    customize-read-group
+    customize-rogue
+    customize-save-customized
     customize-save-variable
+    customize-saved
     customize-set-variable
+    customize-themes
+    customize-toggle-option
+    customize-unsaved
+    customize-variable
+    customize-variable-other-window
+    customize-version-lessp
+    cvs-bury-buffer
+    cvs-insert-strings
     daemonp
     deactivate-mark
     debug
@@ -3181,11 +3918,14 @@
     default-indent-new-line
     default-to-grave-quoting-style
     default-value
+    defclass
     defface
     defgroup
     define-abbrev
     define-abbrev-table
+    define-advice
     define-alias
+    define-button-type
     define-category
     define-charset
     define-coding-system-alias
@@ -3198,11 +3938,17 @@
     define-icon
     define-key
     define-key-after
+    define-keymap
     define-minor-mode
     define-obsolete-function-alias
     define-obsolete-variable-alias
     define-theme
+    define-thing-chars
+    define-widget
+    define-widget-keywords
     defsubst
+    defvar-keymap
+    defvaralias
     del-range
     del-range-1
     del-range-2
@@ -3215,6 +3961,8 @@
     delete-and-extract-region
     delete-blank-lines
     delete-char
+    delete-consecutive-dups
+    delete-dir-local-variable
     delete-directory
     delete-directory-internal
     delete-dups
@@ -3227,9 +3975,13 @@
     delete-indentation-command
     delete-interval
     delete-leading-space
+    delete-line
+    delete-matching-lines
     delete-minibuffer-contents
+    delete-non-matching-lines
     delete-other-frames
     delete-other-windows
+    delete-other-windows-vertically
     delete-overlay
     delete-process
     delete-region
@@ -3268,6 +4020,9 @@
     describe-mode--minor-modes
     describe-symbol
     describe-syntax
+    describe-theme
+    describe-theme-1
+    describe-theme-from-file
     describe-variable
     describe-variable-custom-version-info
     describe-vector
@@ -3281,6 +4036,25 @@
     digit-argument
     ding
     dir-local-variables-alist
+    dir-locals--all-files
+    dir-locals--base-file
+    dir-locals--file-names
+    dir-locals--forget-directory-cache
+    dir-locals--get-sort-score
+    dir-locals--load-mode-if-needed
+    dir-locals--sort-variables
+    dir-locals-class-alist
+    dir-locals-collect-mode-variables
+    dir-locals-collect-variables
+    dir-locals-directory-cache
+    dir-locals-file
+    dir-locals-file-p
+    dir-locals-find-file
+    dir-locals-get-class-variables
+    dir-locals-read-from-dir
+    dir-locals-set-class-variables
+    dir-locals-set-directory-class
+    dir-locals-to-string
     directory-abbrev-apply
     directory-abbrev-make-regexp
     directory-entries
@@ -3446,6 +4220,8 @@
     dired-internal-noselect
     dired-into-dir-with-symlinks
     dired-isolated-string-re
+    dired-jump
+    dired-jump-other-window
     dired-keep-marker-copy
     dired-keep-marker-hardlink
     dired-keep-marker-relsymlink
@@ -3584,8 +4360,15 @@
     dispatch-key
     dispatch-key-event
     display-buffer
+    display-buffer--lru-window
     display-buffer-below-selected
+    display-buffer-no-window
+    display-buffer-pop-up-window
     display-buffer-record-window
+    display-buffer-reuse-frames
+    display-buffer-reuse-window
+    display-buffer-same-window
+    display-buffer-use-some-window
     display-cell-size
     display-color-cells
     display-color-p
@@ -3600,6 +4383,8 @@
     display-images-p
     display-menu-bar
     display-message-or-buffer
+    display-monitor-attributes
+    display-monitor-attributes-list
     display-mouse-absolute-pixel-position
     display-mouse-position
     display-pixel-height
@@ -3610,6 +4395,7 @@
     display-ring-bell
     display-selections-p
     display-selections-supported?
+    display-set-frame-position
     display-set-mouse-pixel-position
     display-set-size!
     display-set-window-scroll-bar
@@ -3637,6 +4423,7 @@
     draw-box!
     draw-fringe!
     draw-window-cursor!
+    drop
     drop-while
     easy-menu-add
     easy-menu-add-item
@@ -3670,6 +4457,13 @@
     echo-area-message-buffer
     editor-excluded-libraries
     editor-libraries
+    eieio--unbound
+    eieio-class-name
+    eieio-default-superclass
+    eieio-object-class
+    eieio-object-class-name
+    eieio-object-p
+    eieio-oref-default
     electric--after-char-pos
     electric--pair-psif-1
     electric-indent--activate-indent-actions
@@ -3729,6 +4523,7 @@
     electric-quote-post-self-insert-function
     elisp--preceding-sexp
     elisp-mode-syntax-propertize
+    elisp-shorthand-font-lock-face
     elt
     emacs-lisp-mode
     emacs-lisp-mode-hook
@@ -3736,6 +4531,7 @@
     emacs-lisp-mode-syntax-table
     emacs-major-version
     emacs-minor-version
+    emacs-pid
     emacs-version
     en/disable-command
     enable-command
@@ -3747,6 +4543,8 @@
     end-of-defun
     end-of-line
     end-of-paragraph-text
+    end-of-sexp
+    end-of-thing
     end-of-visible-line
     end-of-visual-line
     enlarge-window
@@ -3773,6 +4571,7 @@
     eval-minibuffer
     eval-print-last-sexp
     eval-region
+    even-window-sizes
     event--posn-at-point
     event-basic-type
     event-convert-list
@@ -3782,6 +4581,7 @@
     event-modifiers
     event-start
     event-symbol-elements
+    eventp
     exchange-point-and-mark
     exec-path
     executable-find
@@ -3799,14 +4599,21 @@
     face-all-attributes
     face-at-buffer-position
     face-at-point
+    face-attr-construct
+    face-attr-match-p
     face-attribute
     face-attribute-merged-with
+    face-attribute-name-alist
     face-attribute-relative-p
+    face-attribute-specified-or
     face-attributes-empty
     face-attrs-more-relative-p
+    face-background
+    face-default-spec
     face-defface-spec
     face-differs-from-default-p
     face-documentation
+    face-foreground
     face-inverse-video-p
     face-list
     face-list-p
@@ -3821,12 +4628,14 @@
     face-remapping-alist
     face-set-after-frame-default
     face-spec-choose
+    face-spec-match-p
     face-spec-recalc
     face-spec-reset-face
     face-spec-set
     face-spec-set-2
     face-spec-set-match-display
     face-text-width
+    face-user-default-spec
     facep
     fetch-char
     field-at-pos
@@ -3848,6 +4657,7 @@
     file-attribute-user-id
     file-attributes
     file-backup-file-names
+    file-chase-links
     file-directory-p
     file-equal-p
     file-executable-p
@@ -3873,13 +4683,44 @@
     file-name-directory-part
     file-name-extension
     file-name-history
+    file-name-history--add
     file-name-nondirectory
     file-name-nondirectory-part
+    file-name-parent-directory
+    file-name-quote
+    file-name-quoted-p
     file-name-sans-extension
     file-name-sans-versions
+    file-name-split
+    file-name-unquote
     file-name-version-regexp
     file-newer-than-file-p
     file-newest-backup
+    file-notify--callback
+    file-notify--callback-inotify
+    file-notify--event
+    file-notify--library
+    file-notify--pending-rename
+    file-notify--rename
+    file-notify--rename-cookie
+    file-notify--rename-desc
+    file-notify--rename-from-file
+    file-notify--rename-make
+    file-notify--rename-watch
+    file-notify--watch
+    file-notify--watch-absolute-filename
+    file-notify--watch-callback
+    file-notify--watch-directory
+    file-notify--watch-filename
+    file-notify--watch-make
+    file-notify-add-watch
+    file-notify-callback
+    file-notify-descriptors
+    file-notify-handle-event
+    file-notify-p
+    file-notify-rm-all-watches
+    file-notify-rm-watch
+    file-notify-valid-p
     file-readable-p
     file-regular-p
     file-relative-name
@@ -3894,6 +4735,7 @@
     files--buffers-needing-to-be-saved
     files--message
     files--name-absolute-system-p
+    files--splice-dirname-file
     files--use-insert-directory-program-p
     fill-column
     fill-comment-paragraph
@@ -3906,6 +4748,7 @@
     fill-forward-paragraph-function
     fill-frame-remainder!
     fill-french-nobreak-p
+    fill-indent-according-to-mode
     fill-indent-to-left-margin
     fill-individual-paragraphs
     fill-individual-paragraphs-citation
@@ -3931,13 +4774,17 @@
     filladapt-token-conversion-table
     filladapt-token-match-table
     filladapt-token-table
+    filter-buffer-substring
+    filter-buffer-substring-function
     find-alternate-file
+    find-alternate-file-dont-kill-client
     find-and
     find-and-call-menu-selection
     find-auto-coding
     find-backup-file-name
     find-before-next-newline
     find-buffer-visiting
+    find-change-log
     find-cmd
     find-coding-system
     find-command
@@ -3949,6 +4796,7 @@
     find-file-other-window
     find-file-read-args
     find-file-read-only
+    find-file-visit-truename
     find-generic
     find-image
     find-image--cache
@@ -3961,13 +4809,22 @@
     find-to-string
     finish-menu-items
     first-error
+    fit-frame-to-buffer
+    fit-frame-to-buffer-1
+    fit-frame-to-buffer-margins
+    fit-frame-to-buffer-sizes
+    fit-frame-to-buffer-value
+    fit-mini-frame-to-buffer
     fit-window-to-buffer
     fit-window-to-buffer-horizontally
     fix-position
     fixup-whitespace
     flatten-tree
+    float
     float-time
+    floatp
     flush-display!
+    flush-lines
     following-char
     font-family-list
     font-lock--remove-face-from-text-property
@@ -3996,6 +4853,7 @@
     font-lock-extend-region-functions
     font-lock-extend-region-multiline
     font-lock-extend-region-wholelines
+    font-lock-extra-managed-props
     font-lock-fillin-text-property
     font-lock-flush
     font-lock-flush-function
@@ -4029,13 +4887,16 @@
     fontification-functions
     force-mode-line-update
     force-window-update
+    form-at-point
     format
     format-message
     format-mode-line
+    format-network-address
     format-prompt
     format-spec
     format-spec-make
     format-time-string
+    forward-button
     forward-char
     forward-comment
     forward-line
@@ -4049,8 +4910,12 @@
     forward-sexp
     forward-sexp-default-function
     forward-symbol
+    forward-thing
+    forward-thing-for-char-property
+    forward-thing-provider-alist
     forward-to-indentation
     forward-visible-line
+    forward-whitespace
     forward-word
     forward-word-position
     forward-word-strictly
@@ -4059,7 +4924,9 @@
     frame-char-size
     frame-char-width
     frame-deletable-p
+    frame-edges
     frame-editor
+    frame-first-window
     frame-garbaged-p
     frame-has-vertical-scroll-bars?
     frame-height
@@ -4074,7 +4941,10 @@
     frame-message
     frame-message-timer
     frame-minibuffer-window
+    frame-monitor-attributes
     frame-name
+    frame-native-height
+    frame-native-width
     frame-new-size-p
     frame-number-of-windows
     frame-old-selected-window
@@ -4083,9 +4953,12 @@
     frame-parameter
     frame-parameters
     frame-parameters-alist
+    frame-parent
     frame-pixel-height
     frame-pixel-width
+    frame-position
     frame-quit-cont
+    frame-resize-pixelwise
     frame-right-fringe-width
     frame-root-window
     frame-root-window-p
@@ -4094,6 +4967,8 @@
     frame-set-background-mode
     frame-tab-bar-items
     frame-tab-bar-items-used
+    frame-text-height
+    frame-text-width
     frame-tool-bar-items
     frame-tool-bar-items-used
     frame-top-margin
@@ -4103,6 +4978,7 @@
     frame-window-change
     frame-windows
     frame?
+    framep
     fringe--check-style
     fringe-align-bottom
     fringe-align-center
@@ -4148,6 +5024,8 @@
     function-key-translate
     fundamental-mode
     fundamental-mode-abbrev-table
+    gc-elapsed
+    gcs-done
     generate-new-buffer
     generate-new-buffer-name
     get
@@ -4162,10 +5040,13 @@
     get-fringe-bitmap-data
     get-fringe-bitmap-name
     get-keyelt
+    get-largest-window
     get-local-map
     get-logical-cursor-bitmap
     get-logical-fringe-bitmap
+    get-lru-window
     get-minibuffer
+    get-mru-window
     get-pos-property
     get-process
     get-scratch-buffer-create
@@ -4174,7 +5055,15 @@
     get-text-property
     get-unused-category
     get-window-cursor-type
+    get-window-with-predicate
+    getenv
+    getenv-internal
+    gethash
     global-abbrev-table
+    global-auto-revert-ignore-buffer
+    global-auto-revert-mode
+    global-auto-revert-mode-hook
+    global-auto-revert-mode-variable
     global-buffers-menu-map
     global-font-lock-mode
     global-subword-mode
@@ -4245,6 +5134,7 @@
     glyph?
     glyphs->text
     goto-char
+    goto-history-element
     goto-line
     goto-line-history
     goto-line-read-args
@@ -4266,6 +5156,10 @@
     gui-select-text
     gui-selection-value
     gui-set-selection
+    hack-dir-local--get-variables
+    hack-dir-local-get-variables-functions
+    hack-dir-local-variables
+    hack-dir-local-variables-non-file-buffer
     hack-local-variable-regexp
     hack-local-variables
     hack-local-variables--find-variables
@@ -4276,6 +5170,8 @@
     hack-one-local-variable
     handle-delete-frame
     handle-interrupt
+    hard-newline
+    hash-table-p
     help--analyze-key
     help--binding-undefined-p
     help--describe-command
@@ -4288,8 +5184,12 @@
     help--key-description-fontified
     help--shadow-lookup
     help--window-setup
+    help-back-label
     help-buffer
+    help-button-action
     help-char
+    help-clean-buttons
+    help-do-xref
     help-echo-at
     help-echo-substitute-command-keys
     help-event-list
@@ -4304,18 +5204,37 @@
     help-fns-function-name
     help-for-help
     help-for-help-buffer-name
+    help-forward-label
+    help-go-back
+    help-go-forward
+    help-goto-next-page
+    help-goto-previous-page
+    help-insert-xref-button
     help-key
     help-key-description
+    help-make-xrefs
     help-map
     help-mode
     help-mode-finish
     help-mode-hook
     help-mode-map
+    help-mode-revert-buffer
     help-mode-setup
     help-quit
     help-setup-xref
+    help-window-select
+    help-window-setup
+    help-xref--navigation-buttons
+    help-xref-button
+    help-xref-forward-stack
+    help-xref-go-back
+    help-xref-go-forward
+    help-xref-stack
+    help-xref-stack-item
     highlight-nonselected-windows
     history-entries
+    history-var?
+    history-variable
     history?
     hook-value
     hscroll-line-slice
@@ -4340,8 +5259,10 @@
     idl-mode-hook
     idl-mode-map
     idl-mode-syntax-table
+    if-let*
     ignore
     ignore-errors
+    ignore-window-parameters
     image-mask-p
     image-property
     image-search-load-path
@@ -4389,6 +5310,7 @@
     imenu-unavailable-error
     imenu-update-menubar
     imports-path
+    in-string-p
     incf
     indent-according-to-mode
     indent-code-rigidly
@@ -4411,27 +5333,44 @@
     indent-to-left-margin
     indicate-buffer-boundaries
     indicate-empty-lines
+    inhibit-auto-revert
+    inhibit-auto-revert-buffers
     inhibit-local-variables-p
     inhibit-startup-screen
+    init-file-had-error
     init-menu-items
     init-path
     init-signals
+    initial-buffer-choice
+    initial-environment
+    inotify-add-watch
+    inotify-ensure-service-timer!
+    inotify-rm-watch
+    inotify-service!
+    inotify-service-ready!
+    inotify-valid-p
+    inotify-wait-descriptors
+    inotify-watches-exist?
+    input-pending-p
     insert
     insert-and-inherit
     insert-before-markers
     insert-before-markers-and-inherit
     insert-buffer-substring
+    insert-button
     insert-char
     insert-directory
     insert-file
     insert-file-contents
     insert-from-string
     insert-from-string-1
+    insert-into-buffer
     insert-newline
     insert-pair
     insert-pair-alist
     insert-parentheses
     insert-tab
+    insert-text-button
     install-fns-textprop!
     install-intervals-set-text-properties!
     install-ls-lisp-files!
@@ -4488,6 +5427,8 @@
     invalidate-region-cache
     invert-face
     invisible-p
+    invocation-directory
+    invocation-name
     isearch
     isearch--describe-regexp-mode
     isearch-backward
@@ -4615,11 +5556,14 @@
     just-one-space
     justify-current-line
     kbd
+    keep-lines
+    keep-lines-read-args
     kept-new-versions
     kept-old-versions
     key-binding
     key-description
     key-event->key
+    key-parse
     key-translation-translate
     key-valid-p
     keyboard-coding-system
@@ -4637,6 +5581,7 @@
     keymap-panes
     keymap-parent
     keymap-prompt
+    keymap-set
     keymap-type?
     keymapp
     keyword?
@@ -4666,8 +5611,10 @@
     last-abbrev
     last-abbrev-location
     last-abbrev-text
+    last-nonminibuffer-frame
     lazy-highlight-cleanup
     left-char
+    length<
     length=
     length>
     line-beginning-position
@@ -4748,6 +5695,7 @@
     lisp-string-after-doc-keyword-p
     lisp-string-in-doc-position-p
     lisp-time-arguments
+    list-at-point
     list-buffers
     list-buffers--refresh
     list-buffers-noselect
@@ -4756,7 +5704,10 @@
     list-of-panes
     list-ref-or
     list-substitute
+    list-system-processes
     list-without
+    listify-key-sequence
+    listp
     load-init
     load-theme
     local-abbrev-table
@@ -4765,6 +5716,70 @@
     locate-dominating-stop-dir-regexp
     locate-file
     locate-file-internal
+    locate-user-emacs-file
+    log-edit
+    log-edit--insert-filled-defuns
+    log-edit--make-header-line
+    log-edit--toggle-amend
+    log-edit-add-field
+    log-edit-add-to-changelog
+    log-edit-callback
+    log-edit-changelog--pattern
+    log-edit-changelog-entries
+    log-edit-changelog-entry
+    log-edit-changelog-insert-entries
+    log-edit-changelog-ours-p
+    log-edit-changelog-paragraph
+    log-edit-changelog-subparagraph
+    log-edit-comment-ring
+    log-edit-comment-ring-index
+    log-edit-comment-search-backward
+    log-edit-comment-search-forward
+    log-edit-comment-to-change-log
+    log-edit-diff-function
+    log-edit-do-auto-fill
+    log-edit-done
+    log-edit-done-strip-cvs-lines
+    log-edit-empty-buffer-p
+    log-edit-extract-headers
+    log-edit-files
+    log-edit-files-buf
+    log-edit-fill-entry
+    log-edit-font-lock-gnu-keywords
+    log-edit-font-lock-keywords
+    log-edit-generate-changelog-from-diff
+    log-edit-hide-buf
+    log-edit-initial-files
+    log-edit-insert-changelog
+    log-edit-insert-changelog-entries
+    log-edit-insert-changelog-entry
+    log-edit-insert-cvs-rcstemplate
+    log-edit-insert-cvs-template
+    log-edit-insert-filenames
+    log-edit-insert-filenames-without-changelog
+    log-edit-insert-message-template
+    log-edit-kill-buffer
+    log-edit-last-comment-match
+    log-edit-listfun
+    log-edit-maximum-comment-ring-size
+    log-edit-maybe-show-diff
+    log-edit-menu
+    log-edit-mode
+    log-edit-mode-help
+    log-edit-mode-map
+    log-edit-narrow-changelog
+    log-edit-new-comment-index
+    log-edit-next-comment
+    log-edit-parent-buffer
+    log-edit-previous-comment
+    log-edit-remember-comment
+    log-edit-set-common-indentation
+    log-edit-set-header
+    log-edit-show-diff
+    log-edit-show-files
+    log-edit-toggle-header
+    log-edit-tool-bar-map
+    log-edit-vc-backend
     log-warning-minimum-level
     looking-at
     looking-at-p
@@ -4806,6 +5821,14 @@
     ls-lisp-time-index
     ls-lisp-version-lessp
     lwarn
+    macroexp--fgrep
+    macroexp-if
+    macroexp-let*
+    macroexp-progn
+    macroexp-quote
+    macroexp-unprogn
+    macroexp-warn-and-return
+    mail-host-address
     major-mode
     major-mode-remap
     make-abbrev-table
@@ -4815,12 +5838,14 @@
     make-backup-file-name-function
     make-bool-vector
     make-buffer-string
+    make-button
     make-category-set
     make-category-table
     make-char-table
     make-coding-system
     make-comint
     make-comint-in-buffer
+    make-composed-keymap
     make-ctrl-char
     make-diff-context
     make-directory
@@ -4829,19 +5854,25 @@
     make-empty-face
     make-empty-file
     make-face
+    make-file-notify
     make-frame
     make-frame-command
+    make-frame-visible
     make-frame-window
     make-fringe-draw-params
     make-glyph
     make-glyph-matrix
     make-glyph-row
+    make-hash-table
     make-help-screen
+    make-instance
     make-lisp-time
     make-local-variable
     make-marker
     make-menu-state
     make-mode-line-mouse-map
+    make-nearby-temp-file
+    make-network-process
     make-obsolete
     make-obsolete-variable
     make-overlay
@@ -4864,6 +5895,7 @@
     make-temp-file
     make-temp-file-internal
     make-temp-name
+    make-text-button
     make-widget-value
     make<command>
     make<frame>
@@ -4899,6 +5931,8 @@
     marker-position
     markerp
     markers-in
+    mask-to-aspects
+    match*
     match-beginning
     match-buffers
     match-data
@@ -4920,6 +5954,7 @@
     menu-bar--toggle-truncate-long-lines
     menu-bar--visual-line-mode-enable
     menu-bar--wrap-long-lines-window-edge
+    menu-bar-custom-menu
     menu-bar-define-mouse-key
     menu-bar-describe-menu
     menu-bar-edit-menu
@@ -4940,6 +5975,7 @@
     menu-bar-non-minibuffer-window-p
     menu-bar-open
     menu-bar-options-menu
+    menu-bar-options-save
     menu-bar-positive-p
     menu-bar-print-menu
     menu-bar-replace-menu
@@ -5016,11 +6052,16 @@
     minibuffer-contents
     minibuffer-contents-no-properties
     minibuffer-cursor-column
+    minibuffer-default
+    minibuffer-default-add-completions
+    minibuffer-default-add-done
+    minibuffer-default-add-function
     minibuffer-default-prompt-format
     minibuffer-depth
     minibuffer-hide-completions
     minibuffer-history
     minibuffer-history-search-history
+    minibuffer-history-value
     minibuffer-insert!
     minibuffer-lazy-highlight-setup
     minibuffer-local-bindings
@@ -5039,6 +6080,7 @@
     minibuffer-restore-windows
     minibuffer-selected-window
     minibuffer-set-contents!
+    minibuffer-temporary-goal-position
     minibuffer-window
     minibuffer-window-active-p
     minibuffer-with-setup-hook
@@ -5093,6 +6135,7 @@
     mode-name
     modify-all-frames-parameters
     modify-category-entry
+    modify-dir-local-variable
     modify-frame-parameters
     modify-syntax-entry
     modify-text
@@ -5119,6 +6162,7 @@
     mouse-menu-non-singleton
     mouse-minibuffer-check
     mouse-minor-mode-menu
+    mouse-movement-p
     mouse-on-link-p
     mouse-pixel-position
     mouse-position
@@ -5142,6 +6186,7 @@
     narrow-to-page
     narrow-to-region
     natnump
+    nbutlast
     nconc
     negative-argument
     new-buffer-text
@@ -5153,6 +6198,7 @@
     new-region-cache
     newline-and-indent
     next-buffer
+    next-button
     next-char-property-change
     next-error
     next-error-buffer-on-selected-frame
@@ -5206,6 +6252,7 @@
     nth
     nthcdr
     num-processors
+    number-at-point
     number-sequence
     number-to-string
     objc-font-lock-keywords
@@ -5260,6 +6307,8 @@
     open-line-command
     open-user-environment!
     optimize-char-table
+    oref
+    oref-default
     oset
     other-buffer
     other-frame
@@ -5303,7 +6352,9 @@
     password-read
     password-read-from-cache
     password-reset
+    path-separator
     pcase
+    pcase*
     pcase--macroexpand
     pcase-defmacro
     pcase-dolist
@@ -5328,6 +6379,7 @@
     plist-get
     plist-member
     plist-put
+    plusp
     point
     point-before-scroll
     point-marker
@@ -5340,6 +6392,8 @@
     pop-to-buffer
     pop-to-buffer-same-window
     pop-to-mark-command
+    pop-up-frames
+    pop-up-windows
     popup-menu
     popup-menu-normalize-position
     pos-bol
@@ -5354,6 +6408,38 @@
     posn-string
     posn-window
     posn-x-y
+    pp
+    pp--format-definition
+    pp--format-function
+    pp--format-list
+    pp--format-vector
+    pp--indent-buffer
+    pp--insert
+    pp--insert-binding
+    pp--insert-lisp
+    pp--max-width
+    pp--object
+    pp--quoted-or-unquoted-form-p
+    pp--quoting-syntaxes
+    pp--region
+    pp--within-fill-column-p
+    pp-28
+    pp-29
+    pp-buffer
+    pp-default-function
+    pp-display-expression
+    pp-emacs-lisp-code
+    pp-escape-newlines
+    pp-eval-expression
+    pp-eval-last-sexp
+    pp-fill
+    pp-insert-short-sexp
+    pp-last-sexp
+    pp-macroexpand-expression
+    pp-macroexpand-last-sexp
+    pp-max-width
+    pp-to-string
+    pp-use-max-width
     ppss-comment-depth
     ppss-comment-or-string-start
     ppss-string-terminator
@@ -5365,6 +6451,7 @@
     prepare-to-modify-buffer
     prepare-to-modify-buffer-1
     previous-buffer
+    previous-button
     previous-char-property-change
     previous-error
     previous-error-no-select
@@ -5382,6 +6469,7 @@
     previous-single-property-change
     primitive-undo
     prin1
+    prin1-char
     prin1-to-string
     princ
     princ-to-string
@@ -5396,17 +6484,25 @@
     printer-name
     printify-region
     process-alive-processes?
+    process-attributes
     process-buffer
     process-coding-system
     process-command
+    process-contact
     process-exit-status
     process-file
     process-filter
+    process-get
     process-id
+    process-lines
+    process-lines-handling-status
+    process-lines-ignore-status
     process-list
     process-live-p
     process-mark
     process-name
+    process-plist
+    process-put
     process-query-on-exit-flag
     process-send-eof
     process-send-region
@@ -5441,6 +6537,7 @@
     progress-reporter-make
     progress-reporter-text
     progress-reporter-update
+    prompt-for-change-log-name
     prop-match-beginning
     prop-match-end
     prop-match-value
@@ -5450,6 +6547,7 @@
     propertized-buffer-identification
     provide-theme
     provided-mode-derived-p
+    purecopy
     push
     push-button
     push-left-right-boundary
@@ -5461,6 +6559,7 @@
     push-submenu-start
     put
     put-text-property
+    puthash
     pwd
     query-replace
     query-replace-descr
@@ -5473,6 +6572,7 @@
     quit-process
     quit-restore-window
     quit-window
+    quit-windows-on
     quoted-insert
     raise-frame
     rarely-quit
@@ -5532,12 +6632,19 @@
     read-char-from-minibuffer
     read-coding-system
     read-command
+    read-dir-locals-file
     read-directory-name
     read-expression-history
     read-face-name
+    read-file-local-variable
+    read-file-local-variable-mode
+    read-file-local-variable-value
     read-file-name
     read-from-minibuffer
+    read-from-string
+    read-from-whole-string
     read-input-event
+    read-key
     read-key-event
     read-key-sequence
     read-key-sequence-vector
@@ -5563,6 +6670,7 @@
     read-regexp
     read-shell-command
     read-string
+    read-symbol-shorthands
     read-variable
     read-wait-ms
     realize-face
@@ -5578,9 +6686,13 @@
     record-insert
     record-nonmenu-event!
     record-window-buffer
+    recursion-depth
     recursive-edit
+    recursive-edit-1
     redisplay--highlight-overlay-function
+    redisplay--highlight-region-function-value
     redisplay--unhighlight-overlay-function
+    redisplay--unhighlight-region-function-value
     redisplay--update-region-highlight
     redisplay-frames!
     redisplay-highlight-region-function
@@ -5603,12 +6715,18 @@
     region-end
     region-limit
     register-command!
+    register-custom-load!
+    register-display-buffer-action!
+    register-history-parameter!
     register-mode-line-variable!
     remember-mouse-glyph
+    remhash
     remove
     remove-from-invisibility-spec
+    remove-function
     remove-hook
     remove-list-of-text-properties
+    remove-overlays
     remove-text-properties
     remq
     rename-buffer
@@ -5640,6 +6758,7 @@
     revert-buffer
     revert-buffer--default
     revert-buffer-with-coding-system
+    rfc822-goto-eoh
     right-char
     ring-bell-function
     ring-convert-sequence-to-ring
@@ -5707,7 +6826,6 @@
     save-restriction
     save-selected-window
     save-some-buffers
-    save-some-buffers-action-alist
     save-some-buffers-functions
     save-window-excursion
     scan-error-end
@@ -5765,11 +6883,13 @@
     search-failed-string
     search-failed?
     search-forward
+    search-invisible
     search-ring
     search-ring-yank-pointer
     select-enable-clipboard
     select-enable-primary
     select-frame
+    select-frame-set-input-focus
     select-window
     selected-frame
     selected-window
@@ -5781,21 +6901,27 @@
     self-insert-tab
     send-invisible
     sendcomment
+    sentence-at-point
     sentence-end
     seq-contains-p
     seq-copy
     seq-difference
     seq-do-indexed
     seq-drop
+    seq-empty-p
     seq-every-p
     seq-filter
     seq-find
     seq-group-by
     seq-keep
     seq-length
+    seq-map-indexed
+    seq-partition
     seq-position
+    seq-random-elt
     seq-reduce
     seq-remove
+    seq-set-equal-p
     seq-some
     seq-sort
     seq-sort-by
@@ -5803,6 +6929,57 @@
     seq-take
     seq-union
     seq-uniq
+    sequencep
+    server--external-socket-initialized
+    server--process-filter-pending
+    server-add-client
+    server-after-make-frame-hook
+    server-auth-dir
+    server-buffer
+    server-buffer-clients
+    server-buffer-done
+    server-clients
+    server-clients-with
+    server-delete-client
+    server-done
+    server-done-hook
+    server-edit
+    server-edit-abort
+    server-ensure-safe-dir
+    server-eval-and-print
+    server-eval-at
+    server-execute
+    server-execute-continuation
+    server-existing-buffer
+    server-force-delete
+    server-force-stop
+    server-generate-key
+    server-get-auth-key
+    server-goto-line-column
+    server-kill-buffer
+    server-kill-emacs-query-function
+    server-log
+    server-mode
+    server-mode-variable
+    server-process
+    server-process-filter
+    server-quote-arg
+    server-reply-print
+    server-return-error
+    server-running-p
+    server-save-buffers-kill-terminal
+    server-send-string
+    server-sentinel
+    server-socket-dir
+    server-start
+    server-stop
+    server-stop-automatically
+    server-switch-buffer
+    server-switch-hook
+    server-temp-file-p
+    server-unquote-arg
+    server-visit-files
+    server-visit-hook
     sescape
     set!%buffer-modtime
     set!%buffer-modtime-size
@@ -5833,8 +7010,20 @@
     set!adaptive-fill-first-line-regexp
     set!adaptive-fill-mode
     set!adaptive-fill-regexp
+    set!ansi-color-context
+    set!ansi-color-context-region
+    set!auto-revert--global-mode
+    set!auto-revert--last-time
+    set!auto-revert--lockout-timer
+    set!auto-revert-mode-variable!
+    set!auto-revert-notify-modified-p
+    set!auto-revert-notify-watch-descriptor
+    set!auto-revert-tail-mode-variable!
+    set!auto-revert-tail-pos
+    set!bounds-of-thing-at-point-provider-alist
     set!buffer-auto-fill-function
     set!buffer-auto-hscroll-mode
+    set!buffer-auto-revert-by-notification
     set!buffer-begv
     set!buffer-cursor-in-non-selected-windows
     set!buffer-cursor-type
@@ -5852,6 +7041,7 @@
     set!buffer-overwrite-mode
     set!buffer-pt
     set!buffer-read-only
+    set!buffer-stale-function
     set!buffer-tab-width
     set!buffer-text-beg-unchanged
     set!buffer-text-chars-modiff
@@ -5942,6 +7132,7 @@
     set!c-syntax-table-hwm
     set!cache-long-scans
     set!cd-path
+    set!change-log-default-name
     set!comint-eol-on-send
     set!comint-get-old-input
     set!comint-input-filter
@@ -5965,6 +7156,18 @@
     set!compilation-locs
     set!compilation-messages-start
     set!compilation-search-path
+    set!custom--listed-themes
+    set!custom-command-buttons
+    set!custom-dirlocals-file-widget
+    set!custom-dirlocals-widget
+    set!custom-options
+    set!custom-theme-allow-multiple-selections
+    set!custom-theme-description
+    set!custom-theme-faces
+    set!custom-theme-insert-face-marker
+    set!custom-theme-insert-variable-marker
+    set!custom-theme-name
+    set!custom-theme-variables
     set!dir-local-variables-alist
     set!dired-actual-switches!
     set!dired-buffers!
@@ -5976,16 +7179,22 @@
     set!electric-layout-rules
     set!electric-pair-skip-whitespace-function
     set!file-local-variables-alist
+    set!file-notify--pending-rename
+    set!file-notify--watch-callback
+    set!fill-forward-paragraph-function
+    set!fill-indent-according-to-mode
     set!fill-paragraph-function
     set!fill-paragraph-handle-comment
     set!font-lock-defaults!
     set!font-lock-extend-after-change-region-function!
     set!font-lock-extend-region-functions!
+    set!font-lock-extra-managed-props
     set!font-lock-fontify-region-function!
     set!font-lock-keywords!
     set!font-lock-mode!
     set!font-lock-unfontify-region-function!
     set!fontification-functions!
+    set!forward-thing-provider-alist
     set!frame-change-stamp
     set!frame-editor
     set!frame-height
@@ -6008,6 +7217,10 @@
     set!frame-windows
     set!fringe-cursor-alist
     set!fringe-indicator-alist
+    set!global-auto-revert-ignore-buffer
+    set!help-xref-forward-stack
+    set!help-xref-stack
+    set!help-xref-stack-item
     set!history-entries
     set!imenu--index-alist
     set!imenu--menubar-keymap!
@@ -6038,11 +7251,24 @@
     set!itree-node-parent
     set!itree-node-red
     set!itree-node-right
+    set!jit-lock-contextually!
     set!local-abbrev-table
+    set!log-edit-callback
+    set!log-edit-comment-ring
+    set!log-edit-comment-ring-index
+    set!log-edit-diff-function
+    set!log-edit-initial-files
+    set!log-edit-listfun
+    set!log-edit-parent-buffer
+    set!log-edit-vc-backend
     set!major-mode
     set!mark-active
     set!mark-ring
     set!menu-items-n-panes!
+    set!minibuffer-default
+    set!minibuffer-default-add-done
+    set!minibuffer-default-add-function
+    set!minibuffer-temporary-goal-position
     set!mode-name
     set!next-error-function
     set!next-error-move-function
@@ -6050,10 +7276,19 @@
     set!paragraph-ignore-fill-prefix
     set!paragraph-separate
     set!paragraph-start
+    set!read-symbol-shorthands
     set!show-paren-data-function
     set!string-intervals
     set!subword-mode-variable!
     set!superword-mode-variable!
+    set!tabulated-list-entries
+    set!tabulated-list-format
+    set!tabulated-list-groups
+    set!tabulated-list-padding
+    set!tabulated-list-printer
+    set!tabulated-list-revert-hook
+    set!tabulated-list-sort-key
+    set!tabulated-list-use-header-line
     set!test-display-color-cells
     set!test-display-column-width
     set!test-display-columns
@@ -6073,8 +7308,14 @@
     set!text-editor-text-props
     set!text-editor-undo-list
     set!text-scale-mode-variable!
+    set!thing-at-point-provider-alist
     set!timer-due-at
     set!tool-bar-mode-variable!
+    set!transient-resume-mode-variable!
+    set!uniquify-item-dirname
+    set!uniquify-item-proposed
+    set!uniquify-list-buffers-directory-modes
+    set!uniquify-managed
     set!widget-value-button-type
     set!widget-value-call-data
     set!widget-value-contents
@@ -6132,12 +7373,14 @@
     set-char-table-range
     set-coding-system-map
     set-default
+    set-default-file-modes
     set-face-attribute
     set-file-modes
     set-file-times
     set-fill-column
     set-frame-garbaged!
     set-frame-parameter
+    set-frame-position
     set-fringe-bitmap-face
     set-fringe-completing-read-function!
     set-fringe-mode
@@ -6202,6 +7445,7 @@
     set-justification-right
     set-keymap-char-table!
     set-keymap-parent
+    set-local
     set-mark
     set-mark-command
     set-marker
@@ -6218,6 +7462,7 @@
     set-process-coding-system
     set-process-filter
     set-process-mark
+    set-process-plist
     set-process-query-on-exit-flag
     set-process-sentinel
     set-re-pattern-buffer-buffer!
@@ -6237,6 +7482,8 @@
     set-text-properties
     set-transient-map
     set-update-mode-lines!
+    set-variable-alias!
+    set-variable-value-history
     set-visited-file-modtime
     set-visited-file-name
     set-window-buffer!
@@ -6268,7 +7515,15 @@
     set-window-start!
     set-window-vscroll
     set-windows-or-buffers-changed!
+    setenv
+    setenv-internal
+    setopt
+    setopt--set
+    setopt--set-local
+    setopt-local
+    setopt-local-type-mismatch
     setq
+    sexp-at-point
     shell-command
     shell-command-buffer-name
     shell-command-buffer-name-async
@@ -6287,6 +7542,12 @@
     shell-command-to-string
     shell-file-name
     shell-quote-argument
+    shorthands-font-lock-shorthands
+    shorthands-intern
+    shorthands-intern-soft
+    shorthands-of-symbol
+    shorthands-to-longhand
+    shorthands-unintern
     show-command
     show-help-echo
     show-paren--categorize-paren
@@ -6335,25 +7596,35 @@
     skip-line-prefix
     skip-syntax-backward
     skip-syntax-forward
+    slot-boundp
+    slot-exists-p
+    slot-makeunbound
     slot-value
     smallest-font-height
     smath
     smax
+    some-window
     sopen
+    sort
     special-mode
     special-mode-hook
     special-mode-map
     splash-file
     splash-screen-keymap
+    split-height-threshold
     split-interval-left
     split-interval-right
     split-main-window-below
     split-string
     split-tab
+    split-width-threshold
     split-window
     split-window-below
     split-window-no-error
+    split-window-preferred-direction
+    split-window-preferred-function
     split-window-right
+    split-window-sensibly
     spunct
     squote
     sstring
@@ -6381,6 +7652,7 @@
     string-equal-ignore-case
     string-help-echo-at
     string-intervals
+    string-join
     string-lessp
     string-limit
     string-lines
@@ -6389,6 +7661,7 @@
     string-pixel-width
     string-prefix-p
     string-property-run-at
+    string-remove-suffix
     string-replace
     string-search
     string-search-forward
@@ -6403,6 +7676,8 @@
     string-trim-right
     string-version-lessp
     string-width
+    string<
+    stringp
     strip-undo-boundaries
     subregexp-context-p
     subst-char-in-region
@@ -6448,11 +7723,14 @@
     suspend-frame
     swhitespace
     switch-to-buffer
+    switch-to-buffer-other-frame
     switch-to-buffer-other-window
     switch-to-next-buffer
     switch-to-prev-buffer
     sword
+    symbol-at-point
     symbol-name
+    symbol-plist
     sync-frame-size!
     syntax-after
     syntax-class
@@ -6471,6 +7749,7 @@
     syntax-table
     syntax-table-p
     system-groups
+    system-name
     system-type
     system-users
     tab-bar--alist-get
@@ -6668,17 +7947,34 @@
     tab-window-detach
     tabify
     tabify-regexp
+    tabulated-list-clear-all-tags
+    tabulated-list-col-sort
     tabulated-list-delete-entry
     tabulated-list-entries
     tabulated-list-format
     tabulated-list-get-entry
     tabulated-list-get-id
+    tabulated-list-groups
+    tabulated-list-init-header
+    tabulated-list-mode
+    tabulated-list-mode-map
+    tabulated-list-narrow-current-column
+    tabulated-list-next-column
+    tabulated-list-padding
+    tabulated-list-previous-column
     tabulated-list-print
     tabulated-list-print-entry
+    tabulated-list-printer
+    tabulated-list-put-tag
     tabulated-list-revert
+    tabulated-list-revert-hook
     tabulated-list-set-col
+    tabulated-list-sort
+    tabulated-list-sort-button-map
+    tabulated-list-sort-key
+    tabulated-list-use-header-line
+    tabulated-list-widen-current-column
     take
-    temp-buffer-show-function
     temp-buffer-window-setup
     temp-buffer-window-show
     temporary-file-directory
@@ -6746,6 +8042,25 @@
     textget
     texts-glyph
     texts-width
+    theme-choose-variant
+    theme-list-variants
+    thing-at-mouse
+    thing-at-point
+    thing-at-point--read-from-whole-string
+    thing-at-point-bounds-of-url-at-point
+    thing-at-point-face-at-point
+    thing-at-point-file-at-point
+    thing-at-point-file-name-chars
+    thing-at-point-for-char-property
+    thing-at-point-looking-at
+    thing-at-point-newsgroup-p
+    thing-at-point-provider-alist
+    thing-at-point-url-at-point
+    this-command-keys
+    this-command-keys-vector
+    this-single-command-keys
+    thread-first
+    thread-last
     time-add
     time-convert
     time-equal-p
@@ -6766,13 +8081,16 @@
     timer-reschedule!
     timer-ripe?
     timer?
+    timerp
     toggle-case-fold-search
     toggle-debug-on-error
     toggle-debug-on-quit
     toggle-frame-tab-bar
     toggle-menu-bar-mode-from-frame
+    toggle-option
     toggle-scroll-bar
     toggle-tab-bar-mode-from-frame
+    toggle-theme
     toggle-tool-bar-mode-from-frame
     toggle-truncate-lines
     tool-bar--image-expression
@@ -6824,9 +8142,323 @@
     tooltip-start-delayed-tip
     tooltip-timeout
     tooltip-timeout-id
+    top-level
     track-mouse
+    transient--active-suffixes
+    transient--add-face
+    transient--advise-this-command
+    transient--align-to
+    transient--all-levels-p
+    transient--button-help-echo
+    transient--button-move-echo
+    transient--call-pre-command
+    transient--column-stops
+    transient--command-key
+    transient--debug
+    transient--debug-enabled
+    transient--derive-shortarg
+    transient--describe-function
+    transient--display-help
+    transient--do-call
+    transient--do-exit
+    transient--do-leave
+    transient--do-minus
+    transient--do-mouse
+    transient--do-move
+    transient--do-noop
+    transient--do-push-button
+    transient--do-quit-all
+    transient--do-quit-one
+    transient--do-recurse
+    transient--do-replace
+    transient--do-return
+    transient--do-scroll
+    transient--do-stack
+    transient--do-stay
+    transient--do-suffix-p
+    transient--do-suspend
+    transient--do-warn
+    transient--do-warn-inapt
+    transient--docsp
+    transient--edebug-command-p
+    transient--emergency-exit
+    transient--env-apply
+    transient--exit-and-debug
+    transient--expand-define-args
+    transient--export
+    transient--extract-value
+    transient--flatten-suffixes
+    transient--force-fixed-pitch
+    transient--format-hint
+    transient--get-children
+    transient--get-description
+    transient--get-extended-value
+    transient--get-face
+    transient--get-format
+    transient--get-layout
+    transient--get-pre-command
+    transient--get-savable-value
+    transient--get-wrapped-value
+    transient--goto-argument-description
+    transient--goto-button
+    transient--helpp
+    transient--history-init
+    transient--history-key
+    transient--history-push
+    transient--inapt-suffix-p
+    transient--init-child
+    transient--init-group
+    transient--init-keymaps
+    transient--init-objects
+    transient--init-prefix
+    transient--init-suffix
+    transient--init-suffix-key
+    transient--init-suffixes
+    transient--init-transient
+    transient--insert-group
+    transient--insert-groups
+    transient--insert-help
+    transient--insert-menu
+    transient--insert-suffix
+    transient--invalid
+    transient--isearch-exit
+    transient--isearch-setup
+    transient--key-face
+    transient--key-unreachable-p
+    transient--load-command-if-autoload
+    transient--locate-child
+    transient--lookup-key
+    transient--mapn
+    transient--match-button
+    transient--match-child
+    transient--maybe-pad-keys
+    transient--maybe-set-value
+    transient--mode-line-format
+    transient--nth
+    transient--parse-child
+    transient--parse-group
+    transient--parse-suffix
+    transient--post-command
+    transient--post-exit
+    transient--pp-to-file
+    transient--pre-command
+    transient--pre-exit
+    transient--prefix-color
+    transient--premature-post-command
+    transient--quit-kludge
+    transient--read-file-contents
+    transient--read-number-N
+    transient--recursive-edit
+    transient--redisplay
+    transient--refresh-transient
+    transient--refreshp
+    transient--resolve-pre-command
+    transient--resume-override
+    transient--resume-which-key-mode
+    transient--save-history
+    transient--separator-line
+    transient--seq-reductions-from
+    transient--set-layout
+    transient--setup-transient
+    transient--show-manpage
+    transient--show-manual
+    transient--showp
+    transient--stack-pop
+    transient--stack-push
+    transient--stack-zap
+    transient--suffix-key
+    transient--suffix-only
+    transient--suffix-predicate
+    transient--suffix-props
+    transient--suffix-prototype
+    transient--suspend-override
+    transient--suspend-text-conversion-style
+    transient--suspend-which-key-mode
+    transient--timer-cancel
+    transient--timer-start
+    transient--use-level-p
+    transient--use-suffix-p
+    transient--with-emergency-exit
+    transient--with-suspended-override
+    transient--wrap-command
+    transient-active-prefix
+    transient-align-variable-pitch
+    transient-append-suffix
+    transient-arg-value
+    transient-args
+    transient-argument
+    transient-argument-face
+    transient-augment-suffix
+    transient-backward-button
+    transient-base-map
+    transient-bind-q-to-quit
+    transient-button-map
+    transient-buttonize
+    transient-child
+    transient-column
+    transient-columns
+    transient-command-completion-not-suffix-only-p
+    transient-command-summary-or-name
+    transient-common-command-prefix
+    transient-common-commands
+    transient-cons-option
+    transient-copy-menu-text
+    transient-current-command
+    transient-current-prefix
+    transient-current-suffixes
+    transient-default-level
+    transient-default-value
+    transient-define-argument
+    transient-define-group
+    transient-define-infix
+    transient-define-prefix
+    transient-define-suffix
+    transient-describe
+    transient-describe-menu
+    transient-describe-target
+    transient-detect-key-conflicts
+    transient-display-buffer-action
+    transient-echo-arguments
+    transient-edit-map
+    transient-enable-menu-navigation
+    transient-enable-popup-navigation
+    transient-error-on-insert-failure
+    transient-files
+    transient-font-lock-keywords
+    transient-force-fixed-pitch
+    transient-force-single-column
+    transient-format
+    transient-format-description
+    transient-format-inapt
+    transient-format-key
+    transient-format-value
+    transient-forward-button
+    transient-get-suffix
+    transient-get-summary
+    transient-get-value
+    transient-group
+    transient-help
+    transient-highlight-higher-levels
+    transient-highlight-mismatched-keys
+    transient-history
+    transient-history-file
+    transient-history-limit
+    transient-history-next
+    transient-history-prev
+    transient-inapt
+    transient-infix
+    transient-infix-read
+    transient-infix-set
+    transient-infix-value
+    transient-information
+    transient-information*
+    transient-inhibit-move
+    transient-init-return
+    transient-init-scope
+    transient-init-value
+    transient-inline-group
+    transient-insert-suffix
+    transient-isearch-backward
+    transient-isearch-forward
+    transient-levels
+    transient-levels-file
+    transient-lisp-variable
+    transient-map
     transient-mark-mode
     transient-mark-mode-value
+    transient-maybe-save-history
+    transient-minimal-frame-width
+    transient-mode-line-format
+    transient-navigate-to-group-descriptions
+    transient-noop
+    transient-object
+    transient-option
+    transient-parse-suffix
+    transient-parse-suffixes
+    transient-popup-navigation-map
+    transient-predicate-map
+    transient-prefer-reading-value
+    transient-prefix
+    transient-prefix-object
+    transient-prefix-set
+    transient-prefix-value
+    transient-preset
+    transient-prompt
+    transient-push-button
+    transient-quit-all
+    transient-quit-one
+    transient-quit-seq
+    transient-read-date
+    transient-read-directory
+    transient-read-existing-directory
+    transient-read-existing-file
+    transient-read-file
+    transient-read-number-N+
+    transient-read-number-N0
+    transient-read-string-from-buffer
+    transient-read-with-initial-input
+    transient-rebind-quit-commands
+    transient-remove-suffix
+    transient-replace-suffix
+    transient-reset
+    transient-reset-value
+    transient-resume
+    transient-resume-mode
+    transient-resume-mode-hook
+    transient-resume-mode-map
+    transient-resume-mode-variable
+    transient-row
+    transient-save
+    transient-save-and-exit
+    transient-save-history
+    transient-save-levels
+    transient-save-value
+    transient-save-values
+    transient-scope
+    transient-scroll-down
+    transient-scroll-up
+    transient-select-menu-window
+    transient-semantic-coloring
+    transient-set
+    transient-set-and-exit
+    transient-set-default-level
+    transient-set-level
+    transient-set-value
+    transient-setup
+    transient-setup-children
+    transient-show
+    transient-show-common-commands
+    transient-show-docstring-format
+    transient-show-during-minibuffer-read
+    transient-show-help
+    transient-show-menu
+    transient-show-popup
+    transient-sticky-map
+    transient-subgroups
+    transient-substitute-key-function
+    transient-suffix
+    transient-suffix-object
+    transient-suffix-put
+    transient-suffixes
+    transient-suspend
+    transient-switch
+    transient-switches
+    transient-toggle-common
+    transient-toggle-debug
+    transient-toggle-docstrings
+    transient-toggle-level-limit
+    transient-undefined
+    transient-update
+    transient-use-accessible-formats
+    transient-use-accessible-values
+    transient-value-face
+    transient-value-preset
+    transient-values
+    transient-values-file
+    transient-variable
+    transient-version
+    transient-with-help-window
+    transient-with-shadowed-buffer
     transpose-chars
     transpose-sexps
     transpose-sexps-default-function
@@ -6859,9 +8491,12 @@
     tty-weight-number
     turn-off-auto-fill
     turn-on-auto-fill
+    turn-on-auto-revert-mode
+    turn-on-auto-revert-tail-mode
     turn-on-font-lock
     turn-on-font-lock-if-desired
     turn-on-visual-line-mode
+    type-of
     uarg->integer
     unbuttonize-region
     unchain-marker
@@ -6872,6 +8507,7 @@
     underline-line-scaling-flag
     undo
     undo--last-change-was-undo-p
+    undo-boundary
     undo-deletion-entry?
     undo-equiv-table
     undo-insertion-entry?
@@ -6883,6 +8519,39 @@
     unibyte-to-char
     unicode-category
     unify-charset
+    uniquify--buffer-refresh
+    uniquify--create-file-buffer-advice
+    uniquify--rename-buffer-advice
+    uniquify--set-option
+    uniquify-after-kill-buffer-flag
+    uniquify-buffer-base-name
+    uniquify-buffer-file-name
+    uniquify-buffer-name-style
+    uniquify-dirname-transform
+    uniquify-get-proposed-name
+    uniquify-get-unique-names
+    uniquify-ignore-buffers-re
+    uniquify-item-base
+    uniquify-item-buffer
+    uniquify-item-dirname
+    uniquify-item-greaterp
+    uniquify-item-proposed
+    uniquify-kill-buffer-function
+    uniquify-list-buffers-directory-modes
+    uniquify-make-item
+    uniquify-managed
+    uniquify-maybe-rerationalize-w/o-cb
+    uniquify-min-dir-content
+    uniquify-rationalize
+    uniquify-rationalize-a-list
+    uniquify-rationalize-conflicting-sublist
+    uniquify-rationalize-file-buffer-names
+    uniquify-rename-buffer
+    uniquify-rerationalize-w/o-cb
+    uniquify-separator
+    uniquify-strip-common-suffix
+    uniquify-trailing-separator-flag
+    uniquify-unload-function
     universal-argument
     universal-coding-system-argument
     unjustify-current-line
@@ -6896,6 +8565,7 @@
     up-list-default-function
     upcase
     upcase-initials
+    upcase-initials-region
     upcase-region
     upcase-table
     upcase-word
@@ -6914,14 +8584,31 @@
     use-region-beginning
     use-region-end
     use-region-p
+    user-emacs-directory-warning
     user-error
+    user-full-name
     user-login-name
+    user-mail-address
+    user-uid
     validate-interval-range
     validate-plist
     validate-region
+    values
+    values--store-value
+    variable-alias
+    variable-at-point
     vconcat
     verify-visited-file-modtime
     version-control
+    version-list-<
+    version-list-<=
+    version-list-=
+    version-list-not-zero
+    version-regexp-alist
+    version-separator
+    version-to-list
+    version<
+    version<=
     vertical-motion
     view-buffer
     view-buffer-other-frame
@@ -6956,12 +8643,14 @@
     view-try-extend-at-buffer-end
     view-window-size
     visible-bell
+    visible-frame-list
     visited-file-modtime
     visual-line-mode
     visual-line-mode-map
     walk-window-subtree
     walk-window-tree
     walk-window-tree-1
+    walk-windows
     wants-debugger
     warn
     warning-display-at-bottom
@@ -6985,9 +8674,251 @@
     while-e
     widen
     widen-automatically
+    widget--resolve-parent-action
+    widget--should-indent-p
+    widget-add-change
+    widget-add-documentation-string-button
+    widget-after-change
+    widget-alist-convert-option
+    widget-alist-convert-widget
+    widget-alist-default-get
+    widget-apply
+    widget-apply-action
+    widget-at
+    widget-backward
+    widget-before-change
+    widget-beginning-of-line
+    widget-boolean-prompt-value
+    widget-button-click
+    widget-button-click-moves-point
+    widget-button-face
+    widget-button-prefix
+    widget-button-press
+    widget-button-pressed-face
+    widget-button-release-event-p
+    widget-button-suffix
+    widget-character--change-character-display
+    widget-character--escape-sequences-alist
+    widget-character-notify
+    widget-checkbox-action
+    widget-checklist-add-item
+    widget-checklist-match
+    widget-checklist-match-find
+    widget-checklist-match-inline
+    widget-checklist-match-up
+    widget-checklist-validate
+    widget-checklist-value-create
+    widget-checklist-value-get
+    widget-child-validate
+    widget-child-value-get
+    widget-child-value-inline
+    widget-children-validate
+    widget-children-value-delete
+    widget-choice-action
+    widget-choice-default-get
+    widget-choice-inline-bubbles-p
+    widget-choice-match
+    widget-choice-match-inline
+    widget-choice-mouse-down-action
+    widget-choice-prompt-value
+    widget-choice-validate
+    widget-choice-value-create
+    widget-choose
+    widget-clear-undo
+    widget-color--choose-action
+    widget-color-action
+    widget-color-match
+    widget-color-notify
+    widget-color-sample-face-get
+    widget-color-validate
+    widget-color-value-create
+    widget-complete
+    widget-completions-at-point
+    widget-cons-match
+    widget-const-prompt-value
+    widget-convert
+    widget-convert-button
+    widget-convert-text
+    widget-copy
+    widget-create
+    widget-create-child
+    widget-create-child-and-convert
+    widget-create-child-value
+    widget-default-action
+    widget-default-active
+    widget-default-button-face-get
+    widget-default-completions
+    widget-default-create
+    widget-default-deactivate
+    widget-default-default-get
+    widget-default-delete
+    widget-default-format-handler
+    widget-default-get
+    widget-default-menu-tag-get
+    widget-default-mouse-face-get
+    widget-default-notify
+    widget-default-prompt-value
+    widget-default-sample-face-get
+    widget-default-value-inline
+    widget-default-value-set
+    widget-delete
+    widget-delete-button-action
+    widget-describe
+    widget-docstring
+    widget-documentation-face
+    widget-documentation-link-action
+    widget-documentation-string-action
+    widget-documentation-string-indent-to
+    widget-documentation-string-value-create
+    widget-echo-help
+    widget-editable-list-delete-at
+    widget-editable-list-entry-create
+    widget-editable-list-format-handler
+    widget-editable-list-insert-before
+    widget-editable-list-match
+    widget-editable-list-match-inline
+    widget-editable-list-value-create
+    widget-editable-list-value-get
+    widget-emacs-commentary-link-action
+    widget-emacs-library-link-action
+    widget-end-of-line
+    widget-event-point
+    widget-face-link-action
+    widget-field-action
+    widget-field-activate
+    widget-field-add-space
+    widget-field-at
+    widget-field-buffer
+    widget-field-end
+    widget-field-find
+    widget-field-history
+    widget-field-keymap
+    widget-field-last
+    widget-field-list
+    widget-field-match
+    widget-field-new
+    widget-field-prompt-internal
+    widget-field-prompt-value
+    widget-field-start
+    widget-field-text-end
+    widget-field-use-before-change
+    widget-field-validate
+    widget-field-value-create
+    widget-field-value-delete
+    widget-field-value-get
+    widget-field-value-set
+    widget-field-was
+    widget-file-link-action
+    widget-file-prompt-value
+    widget-forward
+    widget-function-link-action
+    widget-function-prompt-value-history
+    widget-get
+    widget-get-indirect
+    widget-get-sibling
+    widget-global-map
+    widget-group-default-get
+    widget-group-match
+    widget-group-match-inline
+    widget-group-value-create
+    widget-image-conversion
+    widget-image-directory
+    widget-image-enable
+    widget-image-find
+    widget-image-insert
+    widget-info-link-action
+    widget-inline-p
+    widget-insert
+    widget-insert-button-action
+    widget-item-action
+    widget-item-match
+    widget-item-match-inline
+    widget-item-value-create
+    widget-key-prompt-value-history
+    widget-key-sequence-default-value
+    widget-key-sequence-map
+    widget-key-sequence-prompt-value-history
+    widget-key-sequence-read-event
+    widget-key-sequence-validate
+    widget-key-sequence-value-to-external
+    widget-key-sequence-value-to-internal
+    widget-key-valid-p
+    widget-key-validate
+    widget-keymap
+    widget-kill-line
+    widget-leave-text
+    widget-link-prefix
+    widget-link-suffix
+    widget-list-default-get
+    widget-magic-mouse-down-action
+    widget-map-buttons
+    widget-match-inline
+    widget-member
+    widget-menu-max-size
+    widget-mouse-face
+    widget-mouse-help
+    widget-move
+    widget-move-and-invoke
+    widget-narrow-to-field
+    widget-overlay-inactive
+    widget-plist-convert-option
+    widget-plist-convert-widget
+    widget-plist-member
+    widget-princ-to-string
+    widget-prompt-value
+    widget-push-button-prefix
+    widget-push-button-suffix
+    widget-push-button-value-create
+    widget-put
+    widget-radio-action
+    widget-radio-add-item
+    widget-radio-button-notify
+    widget-radio-chosen
+    widget-radio-validate
+    widget-radio-value-create
+    widget-radio-value-get
+    widget-radio-value-inline
+    widget-radio-value-set
+    widget-regexp-match
+    widget-regexp-validate
+    widget-register-function!
+    widget-restricted-sexp-match
+    widget-setup
+    widget-sexp-prompt-value
+    widget-sexp-prompt-value-history
+    widget-sexp-validate
+    widget-sexp-value-to-internal
+    widget-single-or-list-to-internal
+    widget-specify-active
+    widget-specify-button
+    widget-specify-doc
+    widget-specify-field
+    widget-specify-inactive
+    widget-specify-sample
+    widget-specify-secret
+    widget-specify-selected
+    widget-specify-unselected
+    widget-string-prompt-value-history
+    widget-sublist
+    widget-symbol-prompt-internal
+    widget-symbol-prompt-value-history
+    widget-tabable-at
+    widget-text
+    widget-text-keymap
+    widget-toggle-action
+    widget-toggle-value-create
+    widget-type
+    widget-type-default-get
+    widget-type-match
+    widget-type-value-create
+    widget-types-convert-widget
+    widget-types-copy
+    widget-url-link-action
+    widget-value
     widget-value-button-type
     widget-value-call-data
     widget-value-contents
+    widget-value-convert-widget
     widget-value-enabled?
     widget-value-help
     widget-value-key
@@ -6996,15 +8927,26 @@
     widget-value-name
     widget-value-next
     widget-value-selected?
+    widget-value-set
     widget-value-value
+    widget-value-value-get
     widget-value?
+    widget-variable-link-action
+    widget-variable-prompt-value-history
+    widget-vector-match
+    widget-visibility-value-create
+    widgetp
     wildcard-to-regexp
     window--check
+    window--even-window-sizes
+    window--frame-usable-p
+    window--in-direction-2
     window--max-delta-1
     window--min-delta-1
     window--min-size-1
     window--min-size-ignore-p
     window--pixel-to-total
+    window--pop-up-frames
     window--preserve-size
     window--resizable
     window--resizable-p
@@ -7017,6 +8959,7 @@
     window--resize-reset-1
     window--resize-siblings
     window--resize-this-window
+    window--sanitize-margin
     window--size-fixed-1
     window--size-to-pixel
     window--state-assq
@@ -7025,6 +8968,7 @@
     window--state-put-1
     window--state-put-2
     window--state-ref
+    window--try-to-split-window
     window-at-side-p
     window-base-line-number
     window-base-line-pos
@@ -7065,11 +9009,13 @@
     window-fringe-cols
     window-fringes
     window-full-height-p
+    window-full-width-p
     window-full-width?
     window-get-split-combination
     window-header-line-height
     window-height
     window-hscroll
+    window-in-direction
     window-internal?
     window-last-buffer
     window-last-child
@@ -7116,8 +9062,10 @@
     window-new-total
     window-next-buffers
     window-next-sibling
+    window-no-other-p
     window-normal-size
     window-normalize-buffer-to-switch-to
+    window-normalize-frame
     window-normalize-window
     window-old-body-pixel-height
     window-old-body-pixel-width
@@ -7145,7 +9093,6 @@
     window-resize-apply
     window-resize-apply-total
     window-resize-no-error
-    window-resize-pixelwise
     window-right-border?
     window-right-divider-width
     window-right-fringe-cols
@@ -7167,6 +9114,7 @@
     window-sizable-p
     window-size
     window-size-fixed-p
+    window-splittable-p
     window-stacked?
     window-start
     window-start-at-line-beg
@@ -7197,21 +9145,28 @@
     window-wraps?
     windows-or-buffers-changed?
     with-buffer-unmodified-if-unchanged
+    with-connection-local-variables
     with-current-buffer
     with-current-buffer-window
     with-debugger
     with-defun-functions-nil
+    with-demoted-errors
+    with-environment-variables
+    with-file-modes
     with-help-window
+    with-local-quit
     with-output-to-string
     with-output-to-temp-buffer
     with-restriction
     with-selected-frame
     with-selected-window
     with-silent-modifications
+    with-slots
     with-syntax-table
     with-temp-buffer
     with-temp-file
     without-restriction
+    word-at-point
     word-boundary-p
     word-char?
     word-run-end
@@ -7227,6 +9182,7 @@
     x-popup-menu
     x-popup-menu-1
     x-show-tip
+    xor
     xselect--encode-string
     xselect--int-to-cons
     xselect-convert-to-atom
@@ -7248,4 +9204,5 @@
     yes-or-no-p-history
     yes-or-no-prompt
     zap-to-char
+    zerop
     ))

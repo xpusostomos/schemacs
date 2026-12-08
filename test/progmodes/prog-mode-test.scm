@@ -23,7 +23,7 @@
   (only (schemacs progmodes prog-mode)
         prog-mode prog-mode-map prog-mode-hook prog-indent-sexp
         prog-fill-reindent-defun prog--text-at-point-p)
-  (only (schemacs keymap) keymap-lookup)
+  (only (schemacs keymap) %keymap-lookup)
   (only (schemacs keyboard) key-binding)
   (only (schemacs subr) kbd add-hook remove-hook))
 
@@ -125,8 +125,8 @@
 ;; through the derived mode's keymap parent, in a `prog-mode' buffer.
 (test-equal "prog-mode-map binds C-M-q and M-q"
   (list 'prog-indent-sexp 'prog-fill-reindent-defun)
-  (list (procedure-name (keymap-lookup prog-mode-map (kbd "C-M-q")))
-        (procedure-name (keymap-lookup prog-mode-map (kbd "M-q")))))
+  (list (procedure-name (%keymap-lookup prog-mode-map (kbd "C-M-q")))
+        (procedure-name (%keymap-lookup prog-mode-map (kbd "M-q")))))
 
 (test-equal "M-q reaches prog-fill-reindent-defun through the mode"
   'prog-fill-reindent-defun

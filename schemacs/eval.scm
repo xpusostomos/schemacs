@@ -16,7 +16,7 @@
           ;; dereferences it and merges a buffer-local half, exactly as the
           ;; `run-hooks` family in `subr.scm` does.
           (only (guile) parameter?)
-          (only (schemacs buffer) hook-value)
+          (only (schemacs buffer) hook-value set-variable-alias!)
           ;; The debugger's variables are `cus-start.el`'s entries for this
           ;; file's DEFVARs, and are declared the way every `defcustom` is
           ;; (`debug-on-error`, `debug-ignored-errors`, `debug-on-quit`,
@@ -34,7 +34,7 @@
           ;; (`print.c:1037`).
           (only (schemacs subr) error-message-string))
 
-  (export funcall run-hook-wrapped
+  (export funcall defvaralias run-hook-wrapped
           *inhibit-debugger* debug-on-error debug-ignored-errors
           debug-on-quit debug-on-signal *debugger*
           *debugger-may-continue*
@@ -48,6 +48,22 @@
       ;; that function returns."
       ;;--------------------------------------------------------------
       (apply function arguments))
+
+    (define (defvaralias new-alias base-variable . rest)
+      ;; GNU Emacs's `defvaralias' (`eval.c:631'): "Make NEW-ALIAS a
+      ;; variable alias for symbol BASE-VARIABLE. ... The return value
+      ;; is BASE-VARIABLE."  Here a variable is a buffer slot or a
+      ;; parameter rather than a symbol cell; the slot aliases live in
+      ;; `(schemacs buffer)''s table, which both of its accessors
+      ;; resolve.  The C's docstring copy and its losing-value warning
+      ;; are not carried; a parameter is aliased by sharing its object
+      ;; (`define-obsolete-variable-alias`).
+      ;;--------------------------------------------------------------
+      (unless (symbol? new-alias)
+        (error "Wrong type argument: symbolp, ~a" new-alias))
+      (unless (symbol? base-variable)
+        (error "Wrong type argument: symbolp, ~a" base-variable))
+      (set-variable-alias! new-alias base-variable))
 
     (define (run-hook-wrapped hook wrap-function . args)
       ;; GNU Emacs's `run-hook-wrapped' (`eval.c:2981'): "Run HOOK,
@@ -110,7 +126,14 @@ See also the variable `debug-on-quit' and `inhibit-debugger'."
                      (const :tag "always" t))
       :group 'debug)
 
-    (define-custom debug-ignored-errors '()
+    (define-custom debug-ignored-errors
+      ;; `bindings.el:1042''s default list. It is the STANDARD here,
+      ;; beside the declaration - a `setq' after it left the standard
+      ;; empty and `customize-rogue' reported the option at startup.
+      '(beginning-of-line beginning-of-buffer end-of-line
+        end-of-buffer end-of-file buffer-read-only
+        file-supersession mark-inactive
+        user-error)
       "List of errors for which the debugger should not be called.
 Each element may be a condition-name or a regexp that matches error messages.
 If any element applies to a given error, that error skips the debugger
@@ -123,16 +146,6 @@ This overrides the variable `debug-on-error'.
 It does not apply to errors handled by `condition-case'."
       :type '(repeat (choice symbol regexp))
       :group 'debug)
-
-    ;; `bindings.el:1042` sets the default list. It is set here, beside
-    ;; the declaration, because `bindings.el` has no library of its own
-    ;; in this tree (its mode-line half is `xdisp.scm`'s) and the list
-    ;; must be there before the first command runs.
-    (debug-ignored-errors
-     '(beginning-of-line beginning-of-buffer end-of-line
-       end-of-buffer end-of-file buffer-read-only
-       file-supersession mark-inactive
-       user-error))
 
     (define-custom debug-on-quit #f
       "Non-nil means enter debugger if quit is signaled (C-g, for example).

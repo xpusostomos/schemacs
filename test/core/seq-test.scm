@@ -5,7 +5,8 @@
 (import (scheme base) (scheme write)
         (only (srfi 64) test-assert test-equal test-begin test-end)
         (only (schemacs core seq) seq-filter seq-remove seq-find
-              seq-reduce seq-every-p)
+              seq-reduce seq-every-p seq-empty-p seq-partition seq-take
+              seq-drop)
         (only (schemacs subr)
               split-string replace-regexp-in-string shell-quote-argument
               string-trim string-trim-left string-trim-right)
@@ -89,3 +90,27 @@
 (test-assert (not (string-empty-p "a")))
 
 (test-end "schemacs_editor_seq")
+
+;;----------------------------------------------------------------------
+;; seq-empty-p and seq-partition - seq.el:271/540
+;;----------------------------------------------------------------------
+
+(test-begin "schemacs_editor_seq_partition")
+
+(test-equal "seq-empty-p"
+  '(#t #f)
+  (list (seq-empty-p '()) (seq-empty-p '(1))))
+(test-equal "partition in threes, the last group short"
+  '((1 2 3) (4 5))
+  (seq-partition '(1 2 3 4 5) 3))
+(test-equal "a group larger than the sequence"
+  '((1 2 3))
+  (seq-partition '(1 2 3) 5))
+(test-equal "n below one is nil"
+  '()
+  (seq-partition '(1 2 3) 0))
+(test-equal "and an empty sequence is nil"
+  '()
+  (seq-partition '() 2))
+
+(test-end "schemacs_editor_seq_partition")

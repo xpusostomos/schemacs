@@ -224,6 +224,12 @@
           display-cell-size
           display-color-cells display-font-families
           display-set-size!
+          ;; `set_frame_offset_hook` and the monitor-attributes hook, as
+          ;; display methods - imported here for the same reason the
+          ;; pointer queries below are: a `define-method` on a name that
+          ;; is not imported makes a fresh generic in this module and
+          ;; the real one keeps its default.
+          display-set-frame-position display-monitor-attributes
           face-metrics face-text-width smallest-font-height
           draw-box! draw-window-cursor! erase-window-cursor! flush-display!
           key-event->key
@@ -405,6 +411,7 @@
     ;; outstanding instead. See `Pgtk-ENQUEUE!`.
     (only (schemacs keyboard)
           *dispatch-event* *unread-command-events* command-loop-ready?
+          *input-pending-p-function*
           ;; a mouse event's own value, for the hand-over path above
           *last-read-event*
           ;; the click-or-drag threshold, in pixels (`keyboard.c:14449`)
@@ -2577,6 +2584,102 @@
       ;;--------------------------------------------------------------
       (let ((win (pgtk-window d)))
         (and win (gtk-window-present (pgtk-widget-pointer win)))))
+
+    ;;----------------------------------------------------------------
+    ;; The frame's position and its monitors
+    ;;----------------------------------------------------------------
+    ;;
+    ;; `frame.c`'s `set_frame_offset_hook` is `pgtk_set_frame_offset`
+    ;; (`gtk_window_move`), and `pgtkfns.c`'s monitor-attributes function
+    ;; is GDK's monitor list. Both are called through `dynamic-func` the
+    ;; way the pointer queries above are.
+    (define gtk-frame-lib (dynamic-link "libgtk-3.so.0"))
+    (define gtk-window-move
+      (pointer->procedure void (dynamic-func "gtk_window_move" gtk-frame-lib)
+                          (list '* int int)))
+
+    (define-method (display-set-frame-position (d <pgtk-display>) x y)
+      ;; `set-frame-position`'s hook: ask the window manager to put the
+      ;; toplevel at (X, Y). A Wayland compositor may ignore it, exactly
+      ;; as the C's `gtk_window_move` may be overruled; the numbers are
+      ;; still stored, which is what `frame-position` answers.
+      ;;--------------------------------------------------------------
+      (let ((win (pgtk-window d)))
+        (when win
+          (gtk-window-move (pgtk-widget-pointer win) x y))
+        #t))
+
+    (define gdk-display-get-n-monitors
+      (pgtk-pointer-fn "gdk_display_get_n_monitors" int (list '*)))
+    (define gdk-display-get-monitor
+      (pgtk-pointer-fn "gdk_display_get_monitor" '* (list '* int)))
+    (define gdk-monitor-get-geometry
+      (pgtk-pointer-fn "gdk_monitor_get_geometry" void (list '* '*)))
+    (define gdk-monitor-get-workarea
+      (pgtk-pointer-fn "gdk_monitor_get_workarea" void (list '* '*)))
+    (define gdk-monitor-get-width-mm
+      (pgtk-pointer-fn "gdk_monitor_get_width_mm" int (list '*)))
+    (define gdk-monitor-get-height-mm
+      (pgtk-pointer-fn "gdk_monitor_get_height_mm" int (list '*)))
+    (define gdk-monitor-get-scale-factor
+      (pgtk-pointer-fn "gdk_monitor_get_scale_factor" int (list '*)))
+    (define gdk-monitor-get-model
+      (pgtk-pointer-fn "gdk_monitor_get_model" '* (list '*)))
+
+    (define (%gdk-monitor-rect getter monitor)
+      ;; One `GdkRectangle` out-parameter: four `gint`s, written into a
+      ;; 16-byte C struct and read back, as `gdk_monitor_get_geometry`
+      ;; and `gdk_monitor_get_workarea` deliver them.
+      ;;--------------------------------------------------------------
+      (let ((rect (make-c-struct (list int int int int) (list 0 0 0 0))))
+        (getter monitor rect)
+        (parse-c-struct rect (list int int int int))))
+
+    (define-method (display-monitor-attributes (d <pgtk-display>))
+      ;; GNU Emacs's `pgtk-display-monitor-attributes-list`
+      ;; (`pgtkfns.c:2417`): one alist per GDK monitor with its
+      ;; `geometry`, `workarea`, `mm-size`, `scale-factor`, `name` and
+      ;; `source` - what `display-monitor-attributes-list` (`frame.el`)
+      ;; documents.
+      ;;
+      ;; **The coordinates are GDK's logical pixels, not multiplied by
+      ;; the scale factor** as the C does: Emacs's frame pixels are
+      ;; device pixels there, while this tree renders in logical
+      ;; coordinates (the surface is `allocation x scale` and the
+      ;; drawing context is scaled), so GDK's own coordinate space is
+      ;; the one `frame-edges` and `frame-position` speak here.
+      ;;--------------------------------------------------------------
+      (let* ((area (pgtk-area d))
+             (gdkwin (and area (widget:get-window area))))
+        (if (not gdkwin)
+            (next-method)
+            (let* ((gdpy (pgtk-widget-pointer (window:get-display gdkwin)))
+                   (n (gdk-display-get-n-monitors gdpy)))
+              (let loop ((i 0) (acc '()))
+                (if (>= i n)
+                    (reverse acc)
+                    (let* ((monitor (gdk-display-get-monitor gdpy i))
+                           (model (gdk-monitor-get-model monitor))
+                           (name (if (or (not model) (null-pointer? model))
+                                     #f
+                                     (pointer->string model))))
+                      (loop (+ i 1)
+                            (cons
+                             (list
+                              (cons 'geometry
+                                    (%gdk-monitor-rect gdk-monitor-get-geometry
+                                                       monitor))
+                              (cons 'workarea
+                                    (%gdk-monitor-rect gdk-monitor-get-workarea
+                                                       monitor))
+                              (cons 'mm-size
+                                    (list (gdk-monitor-get-width-mm monitor)
+                                          (gdk-monitor-get-height-mm monitor)))
+                              (cons 'scale-factor
+                                    (gdk-monitor-get-scale-factor monitor))
+                              (cons 'name name)
+                              (cons 'source "Gdk"))
+                             acc)))))))))
 
     ;;----------------------------------------------------------------
     ;; The mouse pointer's shape
@@ -7011,6 +7114,12 @@
       (*menu-bar-open-function* pgtk-menu-bar-open)
       (let ((d (pgtk-open-window 80 24)))
         (current-display d)
+        ;; How `input-pending-p` asks this front end: the events the
+        ;; signal handlers have queued and no read has taken. Emacs asks
+        ;; `kbd_buffer`, which those handlers feed; this queue is the
+        ;; same place one level up.
+        (*input-pending-p-function*
+         (lambda () (pair? (pgtk-queue d))))
         (initialize-pgtk-faces! d)
         ;; **The input queue's second reader.** A key that arrives while
         ;; a redisplay is running is queued, and this front end's

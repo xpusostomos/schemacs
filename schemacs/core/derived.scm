@@ -26,7 +26,7 @@
     (scheme char)
     ;; `filter` is `remq`'s stand-in in the cycle-breaking branch of
     ;; `derived-mode-all-parents`.
-    (only (guile) filter)
+    (only (guile) filter datum->syntax syntax syntax-case syntax->datum)
     (prefix (schemacs keymap) km:)
     (only (schemacs buffer)
           current-local-map kill-all-local-variables major-mode set!major-mode
@@ -308,218 +308,198 @@
                                    (cons modes old-modes)
                                    modes)))
 
-    (define-syntax define-derived-mode
+    ;;----------------------------------------------------------------
+    ;; `define-derived-mode` - the expansion machinery
+    ;;----------------------------------------------------------------
+    ;;
+    ;; The expansion is built as *data* and emitted with two lexical
+    ;; contexts, the call site's for everything the caller wrote and this
+    ;; library's for everything the macro introduces.  A `quasisyntax`
+    ;; template cannot be used here: this Guile expands one that appears
+    ;; inside a `define-syntax` transformer (or a procedure reached only
+    ;; from one) with pattern-variable-only rules and refuses the
+    ;; lexical variables such a template needs (measured: "source
+    ;; expression failed to match any pattern in form (quasisyntax
+    ;; ...)").
+    ;;--------------------------------------------------------------
+
+    (define %define-derived-mode-user-tag
+      (list 'define-derived-mode-user))
+
+    (define (%define-derived-mode-user form)
+      ;; Mark FORM as the caller's syntax.  Emitted with the call
+      ;; site's context, so its identifiers resolve there.
+      (cons %define-derived-mode-user-tag form))
+
+    (define (%define-derived-mode-emit lib form)
+      ;; Emit DATA, a tree of symbols (this library's identifiers),
+      ;; user-marked syntax objects (the caller's), and literals.
+      (cond ((and (pair? form) (eq? (car form) %define-derived-mode-user-tag))
+             (cdr form))
+            ((symbol? form) (datum->syntax lib form))
+            ((pair? form) (cons (%define-derived-mode-emit lib (car form))
+                                (%define-derived-mode-emit lib (cdr form))))
+            (else form)))
+
+    (define (%define-derived-mode-syntax->list stx)
+      ;; A syntax object that is a proper list, as a list of syntax
+      ;; objects.  Guile has `syntax->list` but does not export it from
+      ;; `(guile)`; easy-mmode.scm writes the same helper.
+      (let loop ((s stx) (out '()))
+        (syntax-case s ()
+          (() (reverse out))
+          ((a . d) (loop (syntax d) (cons (syntax a) out)))
+          (_ (reverse out)))))
+
+    (define (%define-derived-mode-expand stx)
       ;; GNU Emacs's `define-derived-mode' (derived.el:114): "Create a
       ;; new mode CHILD which is a variant of an existing mode PARENT."
-      ;; The generated mode does what the C's does, in the C's order:
       ;;
-      ;;   (delay-mode-hooks
-      ;;     (PARENT)                    ; or `kill-all-local-variables'
-      ;;     (setq major-mode 'CHILD)
-      ;;     (setq mode-name NAME)
-      ;;     (unless (keymap-parent CHILD-map)
-      ;;       (set-keymap-parent CHILD-map (current-local-map)))
-      ;;     (use-local-map CHILD-map)
-      ;;     (set-syntax-table SYNTAX-TABLE)     ; when one is given
-      ;;     BODY ...)
-      ;;   (run-mode-hooks 'CHILD-hook)
+      ;; The header is this tree's - `(CHILD PARENT NAME MAP HOOK
+      ;; [SYNTAX-TABLE])`, because a template cannot make a name - and
+      ;; the body is Emacs's: an optional docstring, keyword pairs in
+      ;; any order, then the body forms.
       ;;
-      ;; CHILD and PARENT are names, NAME is the string the mode line
-      ;; shows, MAP and HOOK are the mode's keymap and its hook, and the
-      ;; sixth element - when a mode has one of its own - is its syntax
-      ;; table. Emacs's macro *makes* those names from CHILD; this one is
-      ;; handed them, for the reason in the library comment above.
+      ;; Keywords read: `:group`, `:syntax-table`, `:after-hook`,
+      ;; `:interactive`.  `:abbrev-table` is not carried (its table is
+      ;; abbrev.scm's and importing it here would close a cycle through
+      ;; easy-mmode); a call that passes a non-nil one signals.
       ;;
-      ;; PARENT is the parent mode's name, or `#f' for none - which is
-      ;; Emacs's nil, and means the mode starts from
-      ;; `kill-all-local-variables'.
-      ;;
-      ;; **`:after-hook` is read when it is the first body form**, which
-      ;; is where every real use has it (all seven cc modes). Emacs's
-      ;; macro walks any leading keyword list; a `syntax-rules` pattern
-      ;; cannot, so the other keywords remain unported: the abbrev table
-      ;; argument (`:abbrev-table'), `:group', `:interactive' and
-      ;; `derived-mode-make-docstring'. The `mode-class' property *is*
-      ;; carried - not as a keyword, but as Emacs's own "Identify
-      ;; special modes" step in the expansion (see
-      ;; `derived-mode-copy-mode-class' below).
-      ;;
-      ;; The hook is pushed onto `delayed-after-hook-functions` *after*
-      ;; the `delay-mode-hooks` body and before `run-mode-hooks`, which
-      ;; is Emacs's `(push (lambda () ,after-hook)
-      ;; delayed-after-hook-functions)` (`derived.el:294`); `run-mode-hooks`
-      ;; runs the delayed thunks after the mode's own hook.
+      ;; `:interactive` defaults to true, as in Emacs; our modes are
+      ;; registered commands and a `:interactive nil` mode is not.
       ;;--------------------------------------------------------------
-      ;; **`:after-hook` is a *literal*.** With an empty literals list it
-      ;; was a pattern variable, so the four keyword clauses matched every
-      ;; ordinary mode body as well - a five-element call with two body
-      ;; forms matched `(:after-hook after body ...)' with the *first*
-      ;; body form as the "keyword" - and, being earlier in the clause
-      ;; list, shadowed the plain clauses. Measured: a mode whose body was
-      ;; `(set! log 'B1) (set! log 'B2)' logged only B2, *after*
-      ;; `after-change-major-mode-hook' - which is why font-lock saw a
-      ;; buffer with no `font-lock-defaults' yet at mode-hook time and
-      ;; never registered with jit-lock.
-      (syntax-rules (:after-hook)
-        ((_ (child parent name map hook syntax) docstring :after-hook after body ...)
-         (begin
-           (derived-mode-set-parent 'child (if (eq? 'parent 'fundamental-mode) #f 'parent))
-           (define (child)
-             docstring
-             (delay-mode-hooks
-              (lambda ()
-                (if (and parent (not (eq? 'parent 'fundamental-mode)))
-                    (parent)
-                    (kill-all-local-variables))
-                (set!major-mode 'child)
-                (set!mode-name name)
-                (derived-mode-copy-mode-class 'child 'parent)
-                (when (and parent (not (keymap-parent map)))
-                  (set-keymap-parent map (current-local-map)))
-                (use-local-map map)
-                (when syntax (set-syntax-table syntax))
-                body ...))
-             (*delayed-after-hook-functions*
-              (cons (lambda () after) (*delayed-after-hook-functions*)))
-             (run-mode-hooks hook))
-           (register-command! child #f)))
-        ((_ (child parent name map hook syntax) :after-hook after body ...)
-         (begin
-           (derived-mode-set-parent 'child (if (eq? 'parent 'fundamental-mode) #f 'parent))
-           (define (child)
-             (delay-mode-hooks
-              (lambda ()
-                (if (and parent (not (eq? 'parent 'fundamental-mode)))
-                    (parent)
-                    (kill-all-local-variables))
-                (set!major-mode 'child)
-                (set!mode-name name)
-                (derived-mode-copy-mode-class 'child 'parent)
-                (when (and parent (not (keymap-parent map)))
-                  (set-keymap-parent map (current-local-map)))
-                (use-local-map map)
-                (when syntax (set-syntax-table syntax))
-                body ...))
-             (*delayed-after-hook-functions*
-              (cons (lambda () after) (*delayed-after-hook-functions*)))
-             (run-mode-hooks hook))
-           (register-command! child #f)))
-        ((_ (child parent name map hook) docstring :after-hook after body ...)
-         (begin
-           (derived-mode-set-parent 'child (if (eq? 'parent 'fundamental-mode) #f 'parent))
-           (define (child)
-             docstring
-             (delay-mode-hooks
-              (lambda ()
-                (if (and parent (not (eq? 'parent 'fundamental-mode)))
-                    (parent)
-                    (kill-all-local-variables))
-                (set!major-mode 'child)
-                (set!mode-name name)
-                (derived-mode-copy-mode-class 'child 'parent)
-                (when (and parent (not (keymap-parent map)))
-                  (set-keymap-parent map (current-local-map)))
-                (use-local-map map)
-                body ...))
-             (*delayed-after-hook-functions*
-              (cons (lambda () after) (*delayed-after-hook-functions*)))
-             (run-mode-hooks hook))
-           (register-command! child #f)))
-        ((_ (child parent name map hook) :after-hook after body ...)
-         (begin
-           (derived-mode-set-parent 'child (if (eq? 'parent 'fundamental-mode) #f 'parent))
-           (define (child)
-             (delay-mode-hooks
-              (lambda ()
-                (if (and parent (not (eq? 'parent 'fundamental-mode)))
-                    (parent)
-                    (kill-all-local-variables))
-                (set!major-mode 'child)
-                (set!mode-name name)
-                (derived-mode-copy-mode-class 'child 'parent)
-                (when (and parent (not (keymap-parent map)))
-                  (set-keymap-parent map (current-local-map)))
-                (use-local-map map)
-                body ...))
-             (*delayed-after-hook-functions*
-              (cons (lambda () after) (*delayed-after-hook-functions*)))
-             (run-mode-hooks hook))
-           (register-command! child #f)))
-        ((_ (child parent name map hook) docstring body ...)
-         (begin
-           (derived-mode-set-parent 'child (if (eq? 'parent 'fundamental-mode) #f 'parent))
-           (define (child)
-             docstring
-             (delay-mode-hooks
-              (lambda ()
-                (if (and parent (not (eq? 'parent 'fundamental-mode)))
-                    (parent)
-                    (kill-all-local-variables))
-                (set!major-mode 'child)
-                (set!mode-name name)
-                (derived-mode-copy-mode-class 'child 'parent)
-                (when (and parent (not (keymap-parent map)))
-                  (set-keymap-parent map (current-local-map)))
-                (use-local-map map)
-                body ...))
-             (run-mode-hooks hook))
-           (register-command! child #f)))
-        ((_ (child parent name map hook) body ...)
-         (begin
-           (derived-mode-set-parent 'child (if (eq? 'parent 'fundamental-mode) #f 'parent))
-           (define (child)
-             (delay-mode-hooks
-              (lambda ()
-                (if (and parent (not (eq? 'parent 'fundamental-mode)))
-                    (parent)
-                    (kill-all-local-variables))
-                (set!major-mode 'child)
-                (set!mode-name name)
-                (derived-mode-copy-mode-class 'child 'parent)
-                (when (and parent (not (keymap-parent map)))
-                  (set-keymap-parent map (current-local-map)))
-                (use-local-map map)
-                body ...))
-             (run-mode-hooks hook))
-           (register-command! child #f)))
-        ((_ (child parent name map hook syntax) docstring body ...)
-         (begin
-           (derived-mode-set-parent 'child (if (eq? 'parent 'fundamental-mode) #f 'parent))
-           (define (child)
-             docstring
-             (delay-mode-hooks
-              (lambda ()
-                (if (and parent (not (eq? 'parent 'fundamental-mode)))
-                    (parent)
-                    (kill-all-local-variables))
-                (set!major-mode 'child)
-                (set!mode-name name)
-                (derived-mode-copy-mode-class 'child 'parent)
-                (when (and parent (not (keymap-parent map)))
-                  (set-keymap-parent map (current-local-map)))
-                (use-local-map map)
-                (when syntax (set-syntax-table syntax))
-                body ...))
-             (run-mode-hooks hook))
-           (register-command! child #f)))
-        ((_ (child parent name map hook syntax) body ...)
-         (begin
-           (derived-mode-set-parent 'child (if (eq? 'parent 'fundamental-mode) #f 'parent))
-           (define (child)
-             (delay-mode-hooks
-              (lambda ()
-                (if (and parent (not (eq? 'parent 'fundamental-mode)))
-                    (parent)
-                    (kill-all-local-variables))
-                (set!major-mode 'child)
-                (set!mode-name name)
-                (derived-mode-copy-mode-class 'child 'parent)
-                (when (and parent (not (keymap-parent map)))
-                  (set-keymap-parent map (current-local-map)))
-                (use-local-map map)
-                (when syntax (set-syntax-table syntax))
-                body ...))
-             (run-mode-hooks hook))
-           (register-command! child #f)))))
+      (syntax-case stx ()
+        ((_ header body ...)
+         (let* ((header-list
+                 (%define-derived-mode-syntax->list (syntax header)))
+                (body-list
+                 (%define-derived-mode-syntax->list (syntax (body ...)))))
+           (unless (and header-list
+                        (or (= (length header-list) 5)
+                            (= (length header-list) 6)))
+             (error "define-derived-mode: expected (CHILD PARENT NAME MAP HOOK [SYNTAX])"))
+           (let ((child (list-ref header-list 0))
+                 (parent (list-ref header-list 1))
+                 (name (list-ref header-list 2))
+                 (keymap (list-ref header-list 3))
+                 (hook (list-ref header-list 4))
+                 (syntax-table (if (= (length header-list) 6)
+                                   (list-ref header-list 5)
+                                   (syntax #f))))
+             ;; The docstring is the first body form when it is a string.
+             (let* ((docstring
+                     (and (pair? body-list)
+                          (string? (syntax->datum (car body-list)))
+                          (car body-list)))
+                    (rest (if docstring (cdr body-list) body-list))
+                    (group (syntax #f))
+                    (after (syntax #f))
+                    (interactive #t))
+               ;; The keyword pairs, Emacs's order-anywhere form.
+               (let loop ((forms rest))
+                 (cond
+                  ((and (pair? forms) (pair? (cdr forms))
+                        (let ((key (syntax->datum (car forms))))
+                          (and (symbol? key)
+                               (memq key '(:group :syntax-table
+                                           :abbrev-table :after-hook
+                                           :interactive)))))
+                   (let ((key (syntax->datum (car forms)))
+                         (value (cadr forms)))
+                     (case key
+                       ((:group) (set! group value))
+                       ((:syntax-table)
+                        (let ((datum (syntax->datum value)))
+                          (set! syntax-table
+                                (if (or (eq? datum #f) (null? datum)
+                                        (eq? datum 'nil))
+                                    (syntax #f)
+                                    value))))
+                       ((:after-hook) (set! after value))
+                       ((:interactive)
+                        (let ((datum (syntax->datum value)))
+                          (set! interactive
+                                (not (or (eq? datum #f) (null? datum))))))
+                       ((:abbrev-table)
+                        (let ((datum (syntax->datum value)))
+                          (unless (or (eq? datum #f) (null? datum))
+                            (error "define-derived-mode: :abbrev-table is not carried"))))))
+                   (loop (cddr forms)))
+                  (else
+                   (let* ((U %define-derived-mode-user)
+                          (lib (datum->syntax (syntax stx)
+                                              'define-derived-mode-lib))
+                          (q (lambda (form) (list 'quote form)))
+                          (lambda-body
+                           (append
+                            (list
+                             (list 'if
+                                   (list 'and (U parent)
+                                         (list 'not
+                                               (list 'eq?
+                                                     (q (U parent))
+                                                     (q 'fundamental-mode))))
+                                   (list (U parent))
+                                   (list 'kill-all-local-variables))
+                             (list 'set!major-mode (q (U child)))
+                             (list 'set!mode-name (U name))
+                             (list 'derived-mode-copy-mode-class
+                                   (q (U child))
+                                   (q (U parent)))
+                             (list 'when
+                                   (list 'and (U parent)
+                                         (list 'not
+                                               (list 'keymap-parent (U keymap))))
+                                   (list 'set-keymap-parent
+                                         (U keymap)
+                                         (list 'current-local-map)))
+                             (list 'use-local-map (U keymap)))
+                            (if (eq? (syntax->datum syntax-table) #f)
+                                '()
+                                (list (list 'when (U syntax-table)
+                                            (list 'set-syntax-table (U syntax-table)))))
+                            (map U forms)))
+                          (define-form
+                           (cons 'define
+                                 (cons
+                                  (list (U child))
+                                  (append
+                                   (if docstring (list (U docstring)) '())
+                                  (list (list 'delay-mode-hooks
+                                              (append (list 'lambda '())
+                                                      lambda-body)))
+                                  (if (eq? (syntax->datum after) #f)
+                                      '()
+                                      (list (list '*delayed-after-hook-functions*
+                                                  (list 'cons
+                                                        (list 'lambda '() (U after))
+                                                        (list '*delayed-after-hook-functions*)))))
+                                  (list (list 'run-mode-hooks (U hook)))))))
+                          (expansion
+                           (append
+                            (list
+                             (list 'derived-mode-set-parent
+                                   (q (U child))
+                                   (list 'if
+                                         (list 'eq? (q (U parent))
+                                               (q 'fundamental-mode))
+                                         #f
+                                         (q (U parent)))))
+                            (if (eq? (syntax->datum group) #f)
+                                '()
+                                (list (list 'put
+                                            (q (U child))
+                                            (q 'custom-mode-group)
+                                            (U group))))
+                            (list define-form)
+                            (if interactive
+                                (list (list 'register-command! (U child) #f))
+                                '()))))
+                     (%define-derived-mode-emit
+                      lib
+                      (cons 'begin expansion))))))))))))
+
+    (define-syntax define-derived-mode
+      (lambda (stx) (%define-derived-mode-expand stx)))
 
     ))

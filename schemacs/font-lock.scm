@@ -111,7 +111,8 @@
 
   (export
    *font-lock-defaults*
-   *font-lock-extra-managed-props*
+   *font-lock-extra-managed-props* font-lock-extra-managed-props
+   set!font-lock-extra-managed-props
    *font-lock-fontify-region-function* font-lock-fontify-region-function
    *font-lock-extend-region-functions* *font-lock-support-mode*
    set!font-lock-fontify-region-function!
@@ -125,9 +126,9 @@
    *font-lock-comment-start-skip*
    *font-lock-comment-end-skip*
    font-lock-comment-start-skip-value font-lock-comment-end-skip-value
-   *font-lock-maximum-decoration*
+   *font-lock-maximum-decoration* *font-lock-verbose*
    *font-lock-mode*
-   *font-lock-multiline*
+   *font-lock-multiline* *font-lock-beg* *font-lock-end*
    *font-lock-set-defaults*
    *font-lock-major-mode*
    *font-lock-support-mode*
@@ -485,7 +486,33 @@
 
     (define *font-lock-extra-managed-props* (make-parameter '()))
     ;; ^ GNU Emacs's `font-lock-extra-managed-props': "Additional text
-    ;; properties managed by font-lock."
+    ;; properties managed by font-lock." A `defvar` modes `setq-local`
+    ;; (`log-edit-mode` does), so the parameter is the global value and
+    ;; the accessor pair is the buffer's - the `paragraph-start` shape.
+    (define (font-lock-extra-managed-props)
+      (buffer-local-value (current-buffer) 'font-lock-extra-managed-props
+                          (*font-lock-extra-managed-props*)))
+    (define (set!font-lock-extra-managed-props value)
+      (set-buffer-local-value! (current-buffer) 'font-lock-extra-managed-props value))
+
+    (define-custom *font-lock-verbose* #f
+
+      "If non-nil, means show status messages for buffer fontification.
+
+    If a number, only buffers greater than this size have fontification messages."
+
+      ;; GNU Emacs's `font-lock-verbose' (`font-lock.el:297').
+
+      :type '(choice (const :tag "never" nil)
+
+                     (integer :tag "size")
+
+                     (other :tag "always" t))
+
+      :group 'font-lock
+
+      :version "24.1")
+
 
     (define-custom *font-lock-maximum-decoration* #t
       "Maximum decoration level for fontification.
@@ -1091,7 +1118,7 @@ decoration for buffers in C++ mode, and level 1 decoration otherwise."
       ;;--------------------------------------------------------------
       (remove-list-of-text-properties
        beg end
-       (append (*font-lock-extra-managed-props*) (list 'face 'font-lock-multiline))
+       (append (font-lock-extra-managed-props) (list 'face 'font-lock-multiline))
        (current-buffer)))
 
     (define (font-lock-unfontify-region beg end)

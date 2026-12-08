@@ -13,14 +13,22 @@
     ;; copy, which `,describe' shows: `procedure-name' and
     ;; `procedure-documentation' read them back for the obarray record.
     (only (guile) current-module procedure-name procedure-documentation
-          logand resolve-module)
+          logand resolve-module procedure-property make-hash-table
+          hashq-ref hashq-set! hashq-remove! hashq)
+    ;; The advice chain for command execution. `nadvice.scm` is a leaf
+    ;; (it imports no schemacs library), so importing it here is safe.
+    (only (schemacs core nadvice)
+          advice--add-function advice--remove-function
+          advice--p advice--car advice--cdr)
     ;; the `disabled' property `command-execute` reads (`simple.el:2811`)
     (only (schemacs intervals) get put))
 
   (export
    command-type? make<command> new-command new-count-command
    command-name command-procedure command-api command-doc-string
-   command-interactive-spec
+   command-interactive-spec command-spec-form command-module
+   command-advice-add! command-advice-remove!
+   advice-eval-interactive-spec
    *mark-even-if-inactive*
    *last-command-event*
    current-prefix-arg
@@ -63,7 +71,7 @@
    ;; `current-prefix-arg` is here.
    quit-char *quit-flag* *inhibit-quit*
    <quit-condition> quit-condition? signal-quit
-   maybe-quit rarely-quit
+   maybe-quit rarely-quit with-local-quit
    )
 
   (begin
@@ -140,6 +148,33 @@
       (when (= 0 (logand count #xffff))
         (maybe-quit)))
 
+    (define-syntax with-local-quit
+      ;; GNU Emacs's `with-local-quit' (`subr.el:5512'): "Execute BODY,
+      ;; allowing quits to terminate BODY but not escape further. When a
+      ;; quit terminates BODY, `with-local-quit' returns nil but requests
+      ;; another quit. That quit will be processed as soon as quitting is
+      ;; allowed once again."
+      ;;
+      ;; **Placement departure**: it is `subr.el`'s macro, but it reads
+      ;; and writes the quit flag and it has to recognise the `quit'
+      ;; condition, so it lives here beside them - `subr.scm` is below
+      ;; this library and can reach neither. Its expansion's identifiers
+      ;; are this library's, so a caller needs nothing imported.
+      ;;
+      ;; The C's last expression, `(eval '(ignore nil) t)', exists only
+      ;; to give the runtime a chance to act on the re-armed flag at
+      ;; once; here `maybe-quit' *is* that chance, and raising from its
+      ;; inside the handler is the documented "requests another quit".
+      ;;--------------------------------------------------------------
+      (syntax-rules ()
+        ((_ body ...)
+         (guard (e ((quit-condition? e)
+                    (*quit-flag* #t)
+                    (maybe-quit)
+                    #f))
+           (parameterize ((*inhibit-quit* #f))
+             body ...)))))
+
     (define-record-type <command-type>
       ;; A command is a structure containing a function that responds to
       ;; input events. Every command-procedure receives 2 arguments:
@@ -170,7 +205,8 @@
       ;; interactively; `APPLY-COMMAND' reaches the command through its
       ;; API procedure and so is unaffected by it.
       ;;--------------------------------------------------------------
-      (make<command> name procedure api docstr spec srctype srcloc srcstr)
+      (make<command> name procedure api docstr spec srctype srcloc srcstr
+                     specform module)
       command-type?
       (name      command-name            set!command-name)
       (procedure command-procedure       set!command-procedure)
@@ -180,6 +216,14 @@
       (srctype   command-source-type     set!command-source-type)
       (srcloc    command-source-location set!command-source-location)
       (srcstr    command-source-code     set!command-source-code)
+      ;; SPECFORM is the raw interactive specification the `interactive'
+      ;; form carried (#f, a string of codes, or an expression), where
+      ;; SPEC above is only the "takes the raw prefix" flag. Advice's
+      ;; interactive form needs the raw form (`callint.c` re-reads it
+      ;; for `advice-eval-interactive-spec'), and MODULE is where an
+      ;; expression form must be evaluated. See the advice section.
+      (specform  command-spec-form       set!command-spec-form)
+      (module    command-module          set!command-module)
       )
 
     (define *mark-even-if-inactive*
@@ -260,12 +304,26 @@
     (define new-command
       ;; Construct a command. The fifth argument, INTERACTIVE-SPEC, is
       ;; optional and defaults to #f (see the record type above).
+      ;;
+      ;; The seventh and eighth are the raw interactive form and its
+      ;; module; `register-command!` passes them. A legacy five-argument
+      ;; call has only the flag, so its raw form is the flag's source:
+      ;; `'uarg' comes from `(interactive "p")', and a string/pair spec
+      ;; (an older caller that passed the raw spec here) is itself.
       ;;--------------------------------------------------------------
       (case-lambda
        ((name proc api docstr)
         (new-command name proc api docstr #f))
        ((name proc api docstr spec)
-        (make<command> name proc api docstr spec 'built-in #f #f))
+        (make<command>
+         name proc api docstr spec 'built-in #f #f
+         (cond ((not spec) #f)
+               ((eq? spec 'uarg) "p")
+               (else spec))
+         (current-module)))
+       ((name proc api docstr spec specform module)
+        (make<command> name proc api docstr spec 'built-in #f #f
+                       specform module))
        ))
 
     (define (uarg->integer dflt uarg)
@@ -326,6 +384,137 @@
        impl
        docstr
        'uarg))
+
+    ;;----------------------------------------------------------------
+    ;; Advice on a command
+    ;;----------------------------------------------------------------
+    ;;
+    ;; Emacs advises a command through its function cell: `add-function'
+    ;; on `(symbol-function cmd)' (or on the function object, for an
+    ;; anonymous command), and `call-interactively' then asks the
+    ;; advised object for its interactive form. This tree's commands are
+    ;; procedures bound to a name and captured in a `<command-type>'
+    ;; record; the record is the function cell that command execution
+    ;; consults, so advice is kept beside the record and `%run-command'
+    ;; runs the chain.
+    ;;
+    ;; **Named departure**: a direct Scheme call `(NAME ...)` still runs
+    ;; the procedure the library bound, without advice, because that
+    ;; binding is not mutated. Command-loop execution (run-command /
+    ;; call-interactively) does run the advice chain. Emacs's advice
+    ;; affects both.
+
+    (define %command-advice (make-hash-table))
+    ;; ^ record -> advice chain. The chain's innermost function is the
+    ;; command's API procedure (the body); the record's interactive
+    ;; entry computes the arguments.
+
+    (define (command-advice-add! command how function . props-arg)
+      ;; Add FUNCTION as HOW-advice around COMMAND's body. COMMAND may
+      ;; be a record, a command procedure, or a symbol naming one.
+      ;; PROPS is Emacs's plist (`add-function`'s `:name`, `:depth`,
+      ;; `:documentation`), optional as `add-function`'s is.
+      (let ((record (%command-record command))
+            (props (if (pair? props-arg) (car props-arg) '())))
+        (unless record
+          (error "Not a command: ~s" command))
+        (let* ((chain (or (hashq-ref %command-advice record)
+                          (command-api record))))
+          (hashq-set! %command-advice record
+                      (advice--add-function how chain function props))
+          #f)))
+
+    (define (command-advice-remove! command function)
+      ;; Remove FUNCTION (or an advice whose name is FUNCTION) from
+      ;; COMMAND's chain. Answers whether anything was removed.
+      (let ((record (%command-record command)))
+        (let ((chain (and record (hashq-ref %command-advice record))))
+          (if (not chain)
+              #f
+              (let ((new (advice--remove-function chain function)))
+                (if (eq? new chain)
+                    #f
+                    (begin
+                      (if (eq? new (command-api record))
+                          (hashq-remove! %command-advice record)
+                          (hashq-set! %command-advice record new))
+                      #t)))))))
+
+    (define (%command-record command)
+      ;; Resolve a command record from a record, a procedure, or a name.
+      (cond ((command-type? command) command)
+            ((symbol? command) (command-record-named command))
+            ((procedure? command) (command-record-of command))
+            (else #f)))
+
+    (define (%command-advice-chain command)
+      (let ((record (%command-record command)))
+        (and record (hashq-ref %command-advice record))))
+
+    (define (%command-advice-interactive chain)
+      ;; Emacs's `advice--interactive-form': the outermost advice that
+      ;; carries an interactive form decides. Here that form is the
+      ;; procedure property `interactive'; a procedure is called with
+      ;; the original spec and answers the argument list, anything else
+      ;; is itself a spec to evaluate.
+      ;;--------------------------------------------------------------
+      (let loop ((c chain))
+        (cond ((not (advice--p c)) #f)
+              ((let ((v (procedure-property (advice--car c) 'interactive)))
+                 (if v v (loop (advice--cdr c)))))
+              (else (loop (advice--cdr c))))))
+
+    (define *command-eval-module* (make-parameter #f))
+    ;; ^ The module an interactive expression is evaluated in while
+    ;; command advice runs - the command's defining module.
+
+    (define (command-eval-interactive-spec spec uarg . module-arg)
+      ;; GNU Emacs's `advice-eval-interactive-spec' (`nadvice.el:172'):
+      ;; "Evaluate the interactive spec SPEC." This is the callint
+      ;; machinery that computes a command's arguments from a raw
+      ;; specification: nil is no argument, a list is an expression
+      ;; evaluated in the command's module, and a string is the codes
+      ;; (markers included) `interactive-proc' already reads.
+      ;;--------------------------------------------------------------
+      (let ((module (if (pair? module-arg) (car module-arg) (current-module))))
+        (parameterize ((current-prefix-arg uarg))
+          (cond ((not spec) '())
+                ((pair? spec) (eval spec module))
+                (else ((interactive-proc spec (lambda args args) module)
+                       uarg))))))
+
+    (define (advice-eval-interactive-spec spec)
+      ;; The Emacs-named entry transient's advice calls. Emacs's
+      ;; function takes only the spec because `eval' can see the
+      ;; command's context; here the context is the parameter the
+      ;; advised path binds around it.
+      (command-eval-interactive-spec
+       spec (current-prefix-arg)
+       (or (*command-eval-module*) (current-module))))
+
+    (define (%run-advised-command cmd chain args)
+      ;; Run an advised command. ARGS are those the record's entry
+      ;; would have taken - `()' or `(UARG)' - and the real argument
+      ;; list is computed from the command's raw interactive form,
+      ;; either by the advice's interactive function or by the form
+      ;; itself.
+      ;;--------------------------------------------------------------
+      (parameterize ((*command-eval-module* (command-module cmd)))
+        (let* ((uarg (if (pair? args) (car args) #f))
+               (interactive? (command-interactive-spec cmd))
+               (adv-interactive (%command-advice-interactive chain))
+               (actual
+                (cond ((not interactive?) '())
+                      ((procedure? adv-interactive) (adv-interactive
+                                                     (command-spec-form cmd)))
+                      (adv-interactive
+                       (command-eval-interactive-spec
+                        adv-interactive uarg (command-module cmd)))
+                      (else
+                       (command-eval-interactive-spec
+                        (command-spec-form cmd) uarg (command-module cmd))))))
+          (parameterize ((*called-interactively* (command-api cmd)))
+            (apply chain actual)))))
 
     ;;----------------------------------------------------------------
     ;; Defining commands with `define-command'
@@ -1034,7 +1223,9 @@
                                   (interactive-proc spec command module)
                                   command
                                   (procedure-documentation command)
-                                  (and spec 'uarg))))
+                                  (and spec 'uarg)
+                                  spec
+                                  module)))
         (%file-command-name! name record)))
 
     (define (%file-command-name! name record)
@@ -1177,7 +1368,24 @@
         ("dired-tree-up" . (schemacs dired-aux))
         ("dired-tree-down" . (schemacs dired-aux))
         ("dired-hide-subdir" . (schemacs dired-aux))
-        ("dired-hide-all" . (schemacs dired-aux))))
+        ("dired-hide-all" . (schemacs dired-aux))
+        ;; `cus-theme.el`'s `;;;###autoload` cookies (`cus-theme.el:90`,
+        ;; `:316`, `:332`, `:477`, `:579`): the theme editor, the two
+        ;; readers, the describer and the chooser. Emacs's obarray holds
+        ;; their autoload objects from startup; here the library loads on
+        ;; the first lookup, which is the moment Emacs's autoload fires.
+        ("customize-create-theme" . (schemacs cus-theme))
+        ("custom-theme-visit-theme" . (schemacs cus-theme))
+        ("custom-theme-merge-theme" . (schemacs cus-theme))
+        ("describe-theme" . (schemacs cus-theme))
+        ("customize-themes" . (schemacs cus-theme))
+        ;; `cus-edit.el`'s `customize-dirlocals` (`:6254`) is the file's
+        ;; last `;;;###autoload`, and `files-x.el`'s three directory-local
+        ;; commands carry the same cookie.
+        ("customize-dirlocals" . (schemacs cus-edit))
+        ("add-dir-local-variable" . (schemacs files-x))
+        ("delete-dir-local-variable" . (schemacs files-x))
+        ("copy-file-locals-to-dir-locals" . (schemacs files-x))))
 
     (define %autoloading-command #f)
     ;; ^ A re-entrancy guard: loading a command's library resolves that
@@ -1378,8 +1586,14 @@
       ;; `call-interactively` from `disabled-command-function`
       ;; (`novice.el`), which must be able to run the very command it
       ;; just asked about. `novice.scm` is the caller.
+      ;;
+      ;; A command with advice runs the chain instead of the record's
+      ;; interactive entry; the chain's innermost function is the body.
       ;;--------------------------------------------------------------
-      (apply (command-procedure cmd) args))
+      (let ((chain (hashq-ref %command-advice cmd)))
+        (if chain
+            (%run-advised-command cmd chain args)
+            (apply (command-procedure cmd) args))))
 
     (define (call-interactively command . rest)
       ;; GNU Emacs's `call-interactively` (`callint.c:253`): "Call

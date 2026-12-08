@@ -42,11 +42,45 @@
     ;; a command that edits the list work on the text it is looking at.
     (only (schemacs textprop)
           get-text-property next-single-property-change put-text-property)
+    ;; The buffer-local variables are the tree's accessor pairs: the slot
+    ;; lives in the buffer, the parameter is the global default.
+    (only (schemacs buffer)
+          buffer-local-value bufferp current-buffer set-buffer-local-value!)
+    (only (schemacs subr) run-hooks kbd)
+    (only (schemacs fns) sort copy-sequence)
+    (only (schemacs indentc) move-to-column)
+    ;; The mode is `special-mode`'s child, as the C's is, and its keys
+    ;; are `define-key`'d after the commands are defined.
+    (only (schemacs core derived) define-derived-mode)
+    (only (schemacs keymap) define-key make-sparse-keymap)
+        (only (schemacs simple) special-mode special-mode-map
+          next-line previous-line)
+    (only (schemacs editfns)
+          save-excursion goto-char point-min point-max eobp forward-line)
+    (only (schemacs cmds) beginning-of-line forward-char)
+    (only (schemacs search) re-search-forward)
+    (only (schemacs character) string-width)
+    (only (schemacs international mule-util) truncate-string-to-width)
+    (only (schemacs indentc) current-column)
+    (only (schemacs fns) string< make-hash-table gethash puthash
+          copy-sequence)
+    (only (schemacs symbol-props) put)
+    (only (schemacs subr) user-error event-start posn-object posn-window
+          posn-point)
+    (only (schemacs keymap) set-keymap-parent)
+    (only (guile) format list-set!)
+    (only (schemacs buffer) set!buffer-truncate-lines)
+    (only (schemacs frame) window-buffer)
+    (only (schemacs textprop) previous-single-property-change)
+    (only (schemacs editfns) point-max)
+    (only (guile) while)
     )
 
   (export
    tabulated-list-entries
    tabulated-list-format
+   tabulated-list-mode tabulated-list-mode-map
+   tabulated-list-sort-button-map
    tabulated-list-get-id
    tabulated-list-get-entry
    tabulated-list-print
@@ -54,6 +88,21 @@
    tabulated-list-revert
    tabulated-list-delete-entry
    tabulated-list-set-col
+   tabulated-list-init-header
+   tabulated-list-put-tag
+   tabulated-list-clear-all-tags
+   tabulated-list-sort tabulated-list-col-sort
+   tabulated-list-widen-current-column
+   tabulated-list-narrow-current-column
+   tabulated-list-next-column tabulated-list-previous-column
+   tabulated-list-format set!tabulated-list-format
+   tabulated-list-entries set!tabulated-list-entries
+   tabulated-list-padding set!tabulated-list-padding
+   tabulated-list-use-header-line set!tabulated-list-use-header-line
+   tabulated-list-printer set!tabulated-list-printer
+   tabulated-list-revert-hook set!tabulated-list-revert-hook
+   tabulated-list-sort-key set!tabulated-list-sort-key
+   tabulated-list-groups set!tabulated-list-groups
    *tabulated-list-entries*
    *tabulated-list-format*
    )
@@ -79,36 +128,115 @@
       ;;--------------------------------------------------------------
       (make-parameter '()))
 
-    (define (tabulated-list-format) (*tabulated-list-format*))
-    (define (tabulated-list-entries) (*tabulated-list-entries*))
+    ;; **Buffer-local accessor pairs.** Emacs `defvar`s these with
+    ;; `defvar-local`; here the buffer's slot is read first and the
+    ;; parameter is the global default, so a mode's `setq-local` is a
+    ;; `set!`-accessor and the parameter still serves the buffers (and
+    ;; the old callers, like `buff-menu.scm`) that never set one.
+    (define (tabulated-list-format)
+      (buffer-local-value (current-buffer) 'tabulated-list-format
+                          (*tabulated-list-format*)))
+    (define (set!tabulated-list-format value)
+      (set-buffer-local-value! (current-buffer) 'tabulated-list-format value))
+
+    (define (tabulated-list-entries)
+      (buffer-local-value (current-buffer) 'tabulated-list-entries
+                          (*tabulated-list-entries*)))
+    (define (set!tabulated-list-entries value)
+      (set-buffer-local-value! (current-buffer) 'tabulated-list-entries value))
+
+    (define (tabulated-list-padding)
+      (buffer-local-value (current-buffer) 'tabulated-list-padding 0))
+    (define (set!tabulated-list-padding value)
+      (set-buffer-local-value! (current-buffer) 'tabulated-list-padding value))
+
+    (define (tabulated-list-use-header-line)
+      ;; Default nil: a header line would be the natural home for the
+      ;; titles, and this tree has none (see the library header), so the
+      ;; titles are the buffer's first line - the layout Emacs itself
+      ;; uses with this variable nil.
+      (buffer-local-value (current-buffer) 'tabulated-list-use-header-line #f))
+    (define (set!tabulated-list-use-header-line value)
+      (set-buffer-local-value! (current-buffer)
+                               'tabulated-list-use-header-line value))
+
+    (define (tabulated-list-printer)
+      (buffer-local-value (current-buffer) 'tabulated-list-printer
+                          tabulated-list-print-entry))
+    (define (set!tabulated-list-printer value)
+      (set-buffer-local-value! (current-buffer) 'tabulated-list-printer value))
+
+    (define (tabulated-list-revert-hook)
+      (buffer-local-value (current-buffer) 'tabulated-list-revert-hook '()))
+    (define (set!tabulated-list-revert-hook value)
+      (set-buffer-local-value! (current-buffer)
+                               'tabulated-list-revert-hook value))
+
+    (define (tabulated-list-sort-key)
+      (buffer-local-value (current-buffer) 'tabulated-list-sort-key #f))
+    (define (set!tabulated-list-sort-key value)
+      (set-buffer-local-value! (current-buffer) 'tabulated-list-sort-key value))
+
+    (define (tabulated-list-groups)
+      (buffer-local-value (current-buffer) 'tabulated-list-groups #f))
+    (define (set!tabulated-list-groups value)
+      (set-buffer-local-value! (current-buffer) 'tabulated-list-groups value))
+
+    (define tabulated-list--header-string #f)
+    (define tabulated-list--original-order #f)
 
     (define (tabulated-list--entries)
       ;; The rows to draw, asking for them if they are a function: GNU
       ;; Emacs's `tabulated-list-entries' handles both forms the same way.
       ;;--------------------------------------------------------------
-      (let ((entries (*tabulated-list-entries*)))
+      (let ((entries (tabulated-list-entries)))
         (if (procedure? entries) (entries) entries)))
 
-    (define (tabulated-list-get-id ed)
+    (define (%tabulated-list-entry-cols entry)
+      ;; An entry is Emacs's `(ID [DESC...])`; `buff-menu.scm` builds the
+      ;; older dotted `(ID . DESCS)`. Both are read here.
+      ;;--------------------------------------------------------------
+      (let ((rest (cdr entry)))
+        (if (and (pair? rest)
+                 (null? (cdr rest))
+                 (or (vector? (car rest)) (list? (car rest))))
+            (car rest)
+            rest)))
+
+    (define (%tabulated-list-col-ref cols n)
+      (if (vector? cols) (vector-ref cols n) (list-ref cols n)))
+
+    (define (%tabulated-list-arg arg)
+      ;; Emacs's optional POS with this library's older buffer argument:
+      ;; a buffer means "that buffer's point", a number is POS, and no
+      ;; argument is the current buffer's point.
+      ;;--------------------------------------------------------------
+      (let ((ed (if (bufferp arg) arg (current-buffer))))
+        (values ed (cond ((not arg) (buffer-pt ed))
+                         ((bufferp arg) (buffer-pt ed))
+                         (else arg)))))
+
+    (define (tabulated-list-get-id . rest)
       ;; GNU Emacs's `tabulated-list-get-id' (`tabulated-list.el:186'):
-      ;; the ID of the entry on the line point is on in ED, from the
+      ;; the ID of the entry on the line at POS, from the
       ;; `tabulated-list-id' property `tabulated-list-print-entry' left on
       ;; the row. Off an entry's line - the titles, or past the last row -
       ;; there is no property and the answer is #f.
-      ;;
-      ;; **It used to count lines** into `*tabulated-list-entries*',
-      ;; there being no properties; a command that edits the list cannot
-      ;; work that way, which is why `set-col' and `delete-entry' below
-      ;; could not be written.
       ;;--------------------------------------------------------------
-      (get-text-property (buffer-pt ed) 'tabulated-list-id ed))
+      (call-with-values
+          (lambda () (%tabulated-list-arg (and (pair? rest) (car rest))))
+        (lambda (ed pos)
+          (get-text-property pos 'tabulated-list-id ed))))
 
-    (define (tabulated-list-get-entry ed)
+    (define (tabulated-list-get-entry . rest)
       ;; GNU Emacs's `tabulated-list-get-entry' (`:192'): the entry's
       ;; columns, from the `tabulated-list-entry' property, or #f off an
       ;; entry's line.
       ;;--------------------------------------------------------------
-      (get-text-property (buffer-pt ed) 'tabulated-list-entry ed))
+      (call-with-values
+          (lambda () (%tabulated-list-arg (and (pair? rest) (car rest))))
+        (lambda (ed pos)
+          (get-text-property pos 'tabulated-list-entry ed))))
 
     (define (tabulated-list--col-prop column key default)
       ;; The value of KEY in COLUMN's property list - GNU Emacs's
@@ -142,22 +270,30 @@
       ;; The width of each column: the format's width, or - for a width of
       ;; 0 - the widest field in that column, which is Emacs's rule.
       ;;--------------------------------------------------------------
-      (let ((format (*tabulated-list-format*)))
-        (let loop ((columns format) (at 0) (acc '()))
-          (if (null? columns)
-              (reverse acc)
-              (let* ((column (car columns))
-                     (declared (cadr column))
-                     (width (if (= declared 0)
-                                (let loop ((rest entries) (widest 0))
-                                  (if (null? rest)
-                                      widest
-                                      (let ((field (list-ref (cdar rest) at)))
-                                        (loop (cdr rest)
-                                              (max widest
-                                                   (string-length field))))))
-                                declared)))
-                (loop (cdr columns) (+ 1 at) (cons width acc)))))))
+      (let ((format (tabulated-list-format)))
+        (let ((format (if (vector? format) (vector->list format) format)))
+          (let loop ((columns format) (at 0) (acc '()))
+            (if (null? columns)
+                (reverse acc)
+                (let* ((column (car columns))
+                       (declared (cadr column))
+                       (width (if (= declared 0)
+                                  (let loop ((rest entries) (widest 0))
+                                    (if (null? rest)
+                                        widest
+                                        (let* ((fields (%tabulated-list-entry-cols (car rest)))
+                                               (fields (if (vector? fields)
+                                                           (vector->list fields)
+                                                           fields))
+                                               (field (list-ref fields at))
+                                               (w (string-width
+                                                  (if (string? field)
+                                                      field
+                                                    (car field)))))
+                                          (loop (cdr rest)
+                                                (max widest w)))))
+                                  declared)))
+                  (loop (cdr columns) (+ 1 at) (cons width acc))))))))
 
     (define (tabulated-list-print-col col-desc column width last?)
       ;; GNU Emacs's `tabulated-list-print-col' (`tabulated-list.el:598'):
@@ -188,55 +324,168 @@
         (put-text-property beg (point) 'tabulated-list-column-name (car column))
         (+ 0 (abs width))))
 
-    (define (tabulated-list-print-entry id cols widths)
-      ;; GNU Emacs's `tabulated-list-print-entry' (`tabulated-list.el:550'):
-      ;; the row at point, with the entry's ID and its columns left on the
-      ;; text as properties - `add-text-properties' of both at once, the
-      ;; C's own "ever so slightly faster than calling `put-text-property'
-      ;; twice".
+    (define (tabulated-list--column-number name)
+      (let ((format (tabulated-list-format)))
+        (let loop ((rest (if (vector? format) (vector->list format) format))
+                   (n 0))
+          (cond ((null? rest) (error "No column named ~a" name))
+                ((equal? (car (car rest)) name) n)
+                (else (loop (cdr rest) (+ n 1)))))))
+
+    (define (tabulated-list--get-sorter)
+      ;; "Return a sorting predicate for the current tabulated-list."
       ;;--------------------------------------------------------------
-      (let ((beg (point))
-            (format (*tabulated-list-format*)))
-        (let loop ((fields cols) (columns format) (widths widths))
-          (cond ((null? fields) #f)
-                (else
-                 (tabulated-list-print-col (car fields) (car columns)
-                                           (car widths) (null? (cdr fields)))
-                 (loop (cdr fields) (cdr columns) (cdr widths)))))
-        (insert "\n")
-        (put-text-property beg (point) 'tabulated-list-id id)
-        (put-text-property beg (point) 'tabulated-list-entry cols)))
+      (let ((key (tabulated-list-sort-key)))
+        (and key (car key)
+             (let* ((n (tabulated-list--column-number (car key)))
+                    (format (if (vector? (tabulated-list-format))
+                                (vector->list (tabulated-list-format))
+                                (tabulated-list-format)))
+                    (sorter (let ((col (list-ref format n)))
+                              (and (>= (length col) 3) (list-ref col 2))))
+                    (sorter (if (eq? sorter #t)
+                                (lambda (a b)
+                                  (let ((x (%tabulated-list-col-ref
+                                            (%tabulated-list-entry-cols a) n))
+                                        (y (%tabulated-list-col-ref
+                                            (%tabulated-list-entry-cols b) n)))
+                                    (string< (if (string? x) x (car x))
+                                             (if (string? y) y (car y)))))
+                                sorter)))
+               (if (cdr key)
+                   (lambda (a b) (sorter b a))
+                   sorter)))))
+
+    (define (tabulated-list-init-header)
+      "Set up header line for the Tabulated List buffer."
+      ;; The titles are the buffer's first line here (no header line);
+      ;; `tabulated-list-print` prints them from this string.
+      ;;--------------------------------------------------------------
+      (set! tabulated-list--header-string (tabulated-list--header)))
+
+    (define (tabulated-list-put-tag tag . rest)
+      "Put TAG in the padding area of the current line.
+TAG should be a string, with length <= `tabulated-list-padding'.
+If ADVANCE is non-nil, move forward by one line afterwards."
+      (let ((advance (and (pair? rest) (car rest)))
+            (padding (tabulated-list-padding)))
+        (unless (string? tag)
+          (error "Invalid argument to `tabulated-list-put-tag'"))
+        (unless (> padding 0)
+          (error "Unable to tag the current line"))
+        (save-excursion
+          (beginning-of-line)
+          (when (tabulated-list-get-entry)
+            (let ((beg (point)))
+              (parameterize ((*inhibit-read-only* #t))
+                (forward-char padding)
+                (insert (let ((width (string-width tag)))
+                          (if (<= width padding)
+                              (string-append
+                               tag (make-string (- padding width) #\space))
+                              (truncate-string-to-width tag padding))))
+                (delete-region beg (+ beg padding)))))
+          (if advance (forward-line 1)))))
+
+    (define (tabulated-list-clear-all-tags)
+      "Clear all tags from the padding area in the current buffer."
+      (let ((padding (tabulated-list-padding)))
+        (unless (> padding 0)
+          (error "There can be no tags in current buffer"))
+        (save-excursion
+          (goto-char (point-min))
+          (parameterize ((*inhibit-read-only* #t))
+            (let ((empty (make-string padding #\space)))
+              (let loop ()
+                (when (re-search-forward
+                       (format #f "^ {0,~a}[^ ]" (- padding 1)) #f 'noerror)
+                  (tabulated-list-put-tag empty)
+                  (loop))))))))
+
+    ;;----------------------------------------------------------------
+    ;; Printing - `tabulated-list.el:562'-`:700'
+    ;;----------------------------------------------------------------
+
+    (define (tabulated-list-print . rest)
+      ;; Draw the list into the current buffer, or the buffer named by the
+      ;; old API's first argument: GNU Emacs's `tabulated-list-print'.
+      ;; REMEMBER-POS moves point back to the entry it was on; this is the
+      ;; `(tabulated-list-print t)` call every mode makes after sorting.
+      ;;--------------------------------------------------------------
+      (let* ((arg (and (pair? rest) (car rest)))
+             (ed (if (bufferp arg) arg (current-buffer)))
+             (remember (and arg (not (bufferp arg))))
+             (entries (tabulated-list--entries))
+             (entries (if (procedure? entries) (entries) entries))
+             (sorter (tabulated-list--get-sorter))
+             (entries (if sorter (sort (copy-sequence entries) sorter) entries))
+             (entry-id #f)
+             (saved-col 0))
+        (with-current-buffer ed
+          (when remember
+            (set! entry-id (tabulated-list-get-id))
+            (set! saved-col (current-column)))
+          (let ((widths (tabulated-list--widths entries)))
+            (text-editor-undo-disable! ed)
+            (parameterize ((*inhibit-read-only* #t))
+              (erase-buffer)
+              (insert (or tabulated-list--header-string
+                          (tabulated-list--header)))
+              (insert "\n")
+              (for-each
+               (lambda (entry)
+                 (let ((printer (tabulated-list-printer)))
+                   (if (eq? printer tabulated-list-print-entry)
+                       (tabulated-list-print-entry
+                        (car entry) (%tabulated-list-entry-cols entry) widths)
+                       (printer (car entry)
+                                (%tabulated-list-entry-cols entry)))))
+               entries))
+            (text-editor-undo-enable! ed))
+          ;; "If REMEMBER-POS was specified, move to the old location."
+          (if (and remember entry-id)
+              (begin
+                (goto-char (buffer-beg ed))
+                (forward-line 1)        ; the titles
+                (let loop ()
+                  (cond ((eobp) (goto-char (buffer-beg ed)))
+                        ((equal? entry-id (tabulated-list-get-id))
+                         (move-to-column saved-col))
+                        (else (forward-line 1) (loop)))))
+              (goto-char (buffer-beg ed)))
+          entry-id)))
 
     (define (tabulated-list--header)
       ;; The column titles: GNU Emacs's `tabulated-list-init-header'
-      ;; (`tabulated-list.el:287'), laid out with **the same arithmetic as
-      ;; the rows** so that they line up under them - which is what the C's
-      ;; own "FIXME: Should share code with `tabulated-list-print-col'!"
-      ;; is asking for.
-      ;;
-      ;; Two departures, both named. Emacs puts the titles in the *header
-      ;; line* (`tabulated-list-use-header-line' is t by default) and in
-      ;; the buffer's text when it is nil - and this project has no header
-      ;; line, so they are the buffer's first line, the layout Emacs gives
-      ;; with that variable nil. And Emacs aligns by `display' space
-      ;; specifications (`:align-to'); a terminal has no pixels, so the
-      ;; alignment is done in characters.
-      ;;
-      ;; The titles carry the `header-line' face, which is what Emacs
-      ;; draws its header line with - a grey band, not plain text.
+      ;; (`tabulated-list.el:287'), laid out with the same arithmetic as
+      ;; the rows.  Alignment is in characters (a terminal has no
+      ;; pixels), and the sort indicator is the tty's `^`/`v`.
       ;;--------------------------------------------------------------
-      (let ((widths (tabulated-list--widths (tabulated-list--entries))))
-        (let loop ((columns (*tabulated-list-format*)) (widths widths)
-                   (acc ""))
+      (let ((widths (tabulated-list--widths (tabulated-list--entries)))
+            (sort-key (tabulated-list-sort-key)))
+        (let loop ((columns (if (vector? (tabulated-list-format))
+                                (vector->list (tabulated-list-format))
+                                (tabulated-list-format)))
+                   (widths widths)
+                   (acc (make-string (max (tabulated-list-padding) 0)
+                                     #\space)))
           (cond
            ((null? columns) (propertize acc 'face 'header-line))
            (else
             (let* ((column (car columns))
                    (width (car widths))
                    (last? (null? (cdr columns)))
-                   (label (car column))
+                   (name (car column))
+                   (sort (and (>= (length column) 3) (list-ref column 2)))
                    (pad-right (tabulated-list--col-prop column ':pad-right 1))
-                   (right-align (tabulated-list--col-prop column ':right-align #f)))
+                   (right-align (tabulated-list--col-prop column ':right-align #f))
+                   (label (cond
+                           ((not sort) name)
+                           ((and sort-key (equal? name (car sort-key)))
+                            (string-append
+                             name " "
+                             (if (cdr sort-key) "^" "v")))
+                           (else name))))
               (loop (cdr columns) (cdr widths)
                     (string-append
                      acc
@@ -249,31 +498,35 @@
                               (make-string pad-right #\space)
                               "")))))))))))
 
-    (define (tabulated-list-print ed)
-      ;; Draw the list into buffer ED: GNU Emacs's
-      ;; `tabulated-list-print'. The buffer's text is replaced - the
-      ;; titles and then the rows - point is left at the beginning, and
-      ;; undo does not record any of it, the list not being the user's
-      ;; text.
+    (define (tabulated-list-print-entry id cols widths)
+      ;; GNU Emacs's `tabulated-list-print-entry': the row at point, with
+      ;; the entry's ID and its columns left on the text as properties.
       ;;--------------------------------------------------------------
-      (let* ((entries (tabulated-list--entries))
-             (widths (tabulated-list--widths entries)))
-        (text-editor-undo-disable! ed)
-        ;; The buffer is emptied from its *beginning*, whatever point is
-        ;; on: GNU Emacs's `erase-buffer' here, which does not depend on
-        ;; point. Deleting forward from point instead would leave whatever
-        ;; came before it and draw the new list onto the end of the old -
-        ;; which is what a redraw with point down the list used to do.
-        (with-current-buffer ed
-          (erase-buffer)
-          (insert (tabulated-list--header))
+      (let ((beg (point))
+            (format (tabulated-list-format))
+            (padding (max (tabulated-list-padding) 0)))
+        (parameterize ((*inhibit-read-only* #t))
+          (when (> padding 0)
+            (insert (make-string padding #\space)))
+          (let loop ((fields (if (vector? cols) (vector->list cols) cols))
+                     (columns (if (vector? format)
+                                  (vector->list format) format))
+                     (widths widths))
+            (cond ((null? fields) #f)
+                  (else
+                   (tabulated-list-print-col (car fields) (car columns)
+                                             (car widths) (null? (cdr fields)))
+                   (loop (cdr fields) (cdr columns) (cdr widths)))))
           (insert "\n")
-          (for-each (lambda (entry)
-                      (tabulated-list-print-entry (car entry) (cdr entry) widths))
-                    entries))
-        (text-editor-undo-enable! ed)
-        (set-point ed (buffer-beg ed))
-        entries))
+          (put-text-property beg (point) 'tabulated-list-id id)
+          (put-text-property beg (point) 'tabulated-list-entry cols))))
+
+    (define (tabulated-list-revert . rest)
+      ;; GNU Emacs's `tabulated-list-revert', the mode's
+      ;; `revert-buffer-function`: run the hook, then print.
+      ;;--------------------------------------------------------------
+      (run-hooks (tabulated-list-revert-hook))
+      (tabulated-list-print #t))
 
     (define (tabulated-list-delete-entry ed)
       ;; GNU Emacs's `tabulated-list-delete-entry' (`tabulated-list.el:641'):
@@ -313,7 +566,7 @@
       ;; resolves it through `tabulated-list--column-number'; nothing here
       ;; asks for that form, so it is not carried.
       ;;--------------------------------------------------------------
-      (let* ((format (*tabulated-list-format*))
+      (let* ((format (tabulated-list-format))
              (i col)
              (name (car (list-ref format i)))
              (entry (tabulated-list-get-entry ed)))
@@ -369,11 +622,174 @@
                       (put-text-property bol line-end 'tabulated-list-entry
                                          row-entry)))))))))
 
-    (define (tabulated-list-revert ed)
-      ;; Redraw the list from its entries: GNU Emacs's
-      ;; `tabulated-list-revert', which runs `tabulated-list-revert-hook'
-      ;; first so that the mode can make its entries again.
-      ;;--------------------------------------------------------------
-      (tabulated-list-print ed))
+
+        ;;----------------------------------------------------------------
+    ;; The sort commands and the mode
+    ;;----------------------------------------------------------------
+
+    (define tabulated-list-sort-button-map (make-sparse-keymap))
+    (define tabulated-list-mode-map (make-sparse-keymap))
+    (define tabulated-list-mode-hook (make-parameter '()))
+
+    (define (tabulated-list--sort-by-column-name name)
+      (when name
+        (unless tabulated-list--original-order
+          ;; "Store the original order so that we can restore it later."
+          (set! tabulated-list--original-order (make-hash-table ':test 'equal))
+          (let ((entries (tabulated-list--entries)))
+            (let ((entries (if (procedure? entries) (entries) entries)))
+              (let loop ((rest entries) (i 0))
+                (when (pair? rest)
+                  (puthash (car rest) i tabulated-list--original-order)
+                  (loop (cdr rest) (+ i 1)))))))
+        ;; "Flip the sort order on a second click."
+        (let ((key (tabulated-list-sort-key)))
+          (if (and key (equal? name (car key)))
+              (set-cdr! key (not (cdr key)))
+              (set!tabulated-list-sort-key (cons name #f))))
+        (tabulated-list-init-header)
+        (tabulated-list-print #t)))
+
+    (define (tabulated-list-col-sort . rest)
+      "Sort Tabulated List entries by the column of the mouse click E."
+      (let* ((e (and (pair? rest) (car rest)))
+             (pos (event-start e))
+             (obj (posn-object pos))
+             (win (posn-window pos)))
+        (with-current-buffer (window-buffer win)
+          (tabulated-list--sort-by-column-name
+           (get-text-property (if obj (cdr obj) (posn-point pos))
+                              'tabulated-list-column-name)))))
+
+    (define (tabulated-list-sort . rest)
+      "Sort Tabulated List entries by the column at point.
+With a numeric prefix argument N, sort the Nth column.
+
+If the numeric prefix is -1, restore order the list was
+originally displayed in."
+      (let ((n (and (pair? rest) (car rest)))
+            (format (tabulated-list-format)))
+        (when (and n (or (>= n (length format)) (< n -1)))
+          (user-error "Invalid column number"))
+        (if (equal? n -1)
+            (begin
+              (unless tabulated-list--original-order
+                (error "Order is already in original order"))
+              (let ((table tabulated-list--original-order))
+                (set!tabulated-list-entries
+                 (sort (tabulated-list--entries)
+                       (lambda (e1 e2)
+                         (< (gethash e1 table) (gethash e2 table))))))
+              (set!tabulated-list-sort-key #f)
+              (tabulated-list-init-header)
+              (tabulated-list-print #t))
+            (let ((name (if n
+                            (car (list-ref (if (vector? format)
+                                               (vector->list format) format)
+                                           n))
+                            (get-text-property (point)
+                                               'tabulated-list-column-name))))
+              (if (and name
+                       (let* ((fmt (if (vector? (tabulated-list-format))
+                                       (vector->list (tabulated-list-format))
+                                       (tabulated-list-format)))
+                              (col (list-ref fmt
+                                             (tabulated-list--column-number
+                                              name))))
+                         (and (>= (length col) 3) (list-ref col 2))))
+                  (tabulated-list--sort-by-column-name name)
+                  (user-error "Cannot sort by ~a" name))))))
+
+    (define (tabulated-list-widen-current-column . rest)
+      "Widen the current tabulated-list column by N chars."
+      (let ((n (or (and (pair? rest) (car rest)) 1))
+            (start (current-column))
+            (entry (tabulated-list-get-entry))
+            (format (tabulated-list-format))
+            (col-nb 0)
+            (total-width 0)
+            (found #f))
+        (let ((columns (if (vector? format) (vector->list format) format)))
+          (while (and (not found) (< col-nb (length columns)))
+            (let* ((column (list-ref columns col-nb))
+                   (col-width (cadr column))
+                   (desc (and entry (< col-nb (length entry))
+                              (list-ref entry col-nb)))
+                   (desc-width (if desc
+                                   (string-width (if (string? desc) desc
+                                                     (car desc)))
+                                   0))
+                   (pad (or (tabulated-list--col-prop column ':pad-right 1) 1)))
+              (set! total-width (+ total-width (max col-width desc-width) pad))
+              (cond
+               ((>= start total-width) (set! col-nb (+ col-nb 1)))
+               (else
+                (set! found #t)
+                ;; "copy it before mutating": the format may be shared.
+                (let ((new-format (copy-sequence columns))
+                      (new-col (copy-sequence (list-ref columns col-nb))))
+                  (list-set! new-col 1 (max 1 (+ col-width n)))
+                  (list-set! new-format col-nb new-col)
+                  (set!tabulated-list-format (list->vector new-format))
+                  (tabulated-list-print #t)
+                  (tabulated-list-init-header)))))))))
+
+    (define (tabulated-list-narrow-current-column . rest)
+      "Narrow the current tabulated list column by N chars."
+      (tabulated-list-widen-current-column
+       (- (or (and (pair? rest) (car rest)) 1))))
+
+    (define (tabulated-list-next-column . rest)
+      "Go to the start of the next column after point on the current line."
+      (let ((arg (or (and (pair? rest) (car rest)) 1)))
+        (do ((i 0 (+ i 1))) ((>= i arg))
+          (let ((next (or (next-single-property-change
+                           (point) 'tabulated-list-column-name)
+                          (point-max))))
+            (when (<= next (line-end-position))
+              (goto-char next))))))
+
+    (define (tabulated-list-previous-column . rest)
+      "Go to the start of the column point is in on the current line."
+      (let ((arg (or (and (pair? rest) (car rest)) 1)))
+        (do ((i 0 (+ i 1))) ((>= i arg))
+          (let ((prev (or (previous-single-property-change
+                           (point) 'tabulated-list-column-name)
+                          1)))
+            (unless (< prev (line-beginning-position))
+              (goto-char prev))))))
+
+    (define-derived-mode (tabulated-list-mode special-mode "Tabulated"
+                          tabulated-list-mode-map tabulated-list-mode-hook)
+      "Generic major mode for browsing a list of items.
+This mode is usually not used directly; instead, other major
+modes are derived from it, using `define-derived-mode'."
+      (set!buffer-truncate-lines (current-buffer) #t)
+      (text-editor-undo-disable! (current-buffer))
+      (set-buffer-local-value! (current-buffer) 'revert-buffer-function
+                               tabulated-list-revert)
+      (set!tabulated-list-sort-key #f)
+      (set! tabulated-list--original-order #f))
+
+    (put 'tabulated-list-mode 'mode-class 'special)
+    (set-keymap-parent tabulated-list-mode-map special-mode-map)
+
+    ;; The keymaps' bindings, after the commands they name.
+    (define-key tabulated-list-mode-map (kbd "n") next-line)
+    (define-key tabulated-list-mode-map (kbd "p") previous-line)
+    (define-key tabulated-list-mode-map (kbd "M-<left>")
+                tabulated-list-previous-column)
+    (define-key tabulated-list-mode-map (kbd "M-<right>")
+                tabulated-list-next-column)
+    (define-key tabulated-list-mode-map (kbd "S") tabulated-list-sort)
+    (define-key tabulated-list-mode-map (kbd "}")
+                tabulated-list-widen-current-column)
+    (define-key tabulated-list-mode-map (kbd "{")
+                tabulated-list-narrow-current-column)
+    (define-key tabulated-list-sort-button-map (kbd "RET") tabulated-list-sort)
+    (define-key tabulated-list-sort-button-map (kbd "<mouse-1>")
+                tabulated-list-col-sort)
+    (define-key tabulated-list-sort-button-map (kbd "<mouse-2>")
+                tabulated-list-col-sort)
 
     ))

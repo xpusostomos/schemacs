@@ -104,6 +104,10 @@
     ;; `pselect`'s set.
     (only (schemacs process)
           process-wait-descriptors process-service-ready! process-service!)
+    ;; Inotify watches are part of this loop's wait too, as Emacs's
+    ;; `compute_input_wait_mask` puts their descriptor in `pselect`'s set.
+    (only (schemacs inotify)
+          inotify-wait-descriptors inotify-service-ready!)
     (only (schemacs ui tty xterm)
           *input-decode-map* terminal-init-xterm
           *xterm--set-selection*
@@ -124,6 +128,7 @@
     ;; terminal's interrupt characters, so they arrive as signals.
     (only (schemacs keyboard)
           init-signals *quit-flag* quit-char *overriding-terminal-local-map*
+          *input-pending-p-function*
           ;; How a signal ends this library's `select`: a byte written to
           ;; the wake pipe below, because a Scheme handler cannot longjmp
           ;; out of the wait the way the C's does.
@@ -503,6 +508,18 @@
           ;; The back door's wake, so that an idle editor can be woken by a
           ;; client instead of polling for one.
           (install-repl-wake!)
+          ;; How `input-pending-p` (`keyboard.c`) asks this front end:
+          ;; a byte already read into the queue, a byte on the
+          ;; descriptor, or a watch that has fired. Emacs reads its
+          ;; `kbd_buffer`; this tree's events wait in the three places
+          ;; below until a read takes them.
+          (*input-pending-p-function*
+           (lambda ()
+             (or (pair? %byte-queue)
+                 (and (memq %keyboard-fd
+                            (car (select (list %keyboard-fd) '() '() 0)))
+                      #t)
+                 (pair? (inotify-wait-descriptors)))))
           (let* ((size (get-tty-size *tty-fd*))
                  (rows (car size))
                  (cols (cdr size))
@@ -902,6 +919,7 @@
       (let loop ()
         (let* ((left (and deadline (- deadline (tty-now-ms))))
                (watched (append (process-wait-descriptors)
+                                (inotify-wait-descriptors)
                                 (if %repl-wake-rd
                                     (list %keyboard-fd %repl-wake-rd)
                                     (list %keyboard-fd))))
@@ -921,6 +939,11 @@
           ;; not what wakes this loop for it, so without the paint a
           ;; REPL's output would sit unseen until the next keystroke.
           (when (> (process-service-ready! ready) 0)
+            (redisplay-frames!))
+          ;; File notification is input too (Emacs's `kbd_buffer` gets a
+          ;; FILE_NOTIFY_EVENT): its callbacks run here, and a paint
+          ;; follows, as it does for a process filter.
+          (when (> (inotify-service-ready! ready) 0)
             (redisplay-frames!))
           ;; **"If we woke up due to SIGWINCH, actually change size now"**,
           ;; `wait_reading_process_output`'s own line (`process.c:5862`):

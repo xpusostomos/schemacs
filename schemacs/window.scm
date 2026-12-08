@@ -85,6 +85,7 @@
           adjust-frame-glyphs
           window-type?
           make<window>
+          make-frame select-frame frame-list frame-visible-p
           frame-selected-window frame-windows select-window
           selected-window
           set!frame-windows set!window-children set!window-height
@@ -174,7 +175,15 @@
           window-old-pixel-width set!window-old-pixel-width
           window-old-pixel-height set!window-old-pixel-height
           window-old-body-pixel-width set!window-old-body-pixel-width
-          window-old-body-pixel-height set!window-old-body-pixel-height)
+          window-old-body-pixel-height set!window-old-body-pixel-height
+          ;; The `display-buffer' action protocol's frame queries: which
+          ;; frames to search, whether a frame may be used, and raising
+          ;; the one a window landed on.
+          frame-parameter make-frame-visible raise-frame
+          visible-frame-list last-nonminibuffer-frame
+          window-list-1 next-window window-use-time display-graphic-p
+          frame-pixel-width frame-pixel-height
+          frame-first-window framep window-minibuffer-p)
     ;; `display-buffer' puts what it shows in the buffer list's
     ;; most-recently-used order, which is Emacs's `record_buffer';
     ;; `pop-to-buffer' makes a buffer current by name when a string is
@@ -184,7 +193,7 @@
           get-buffer-create
           kill-all-local-variables %kill-buffer other-buffer
           *scratch-buffer-name* *other-buffer-scratch-function*
-          set-buffer
+          set-buffer save-current-buffer
           set!buffer-default-directory set!buffer-file-name set!buffer-read-only
           set-buffer-modified-p
           with-current-buffer *inhibit-read-only* buffer-pt bufferp
@@ -210,7 +219,7 @@
     ;; it as the Lisp does.
     (only (schemacs data) /=)
     (only (schemacs subr) assq-delete-all delq kbd run-hooks user-error nth
-          with-temp-buffer ignore-errors cdr-safe)
+          with-temp-buffer ignore-errors cdr-safe car-safe)
     ;; `window--display-buffer`'s `body-function` fills a read-only
     ;; special buffer with modification hooks off, as `window.el:7802`
     ;; binds them.
@@ -233,6 +242,24 @@
    delete-window
    display-buffer *display-buffer-overriding-action*
    display-buffer-record-window *display-buffer-mark-dedicated*
+   ;; The `display-buffer' action protocol - the functions, the options
+   ;; they read, and the registry that stands in for the obarray.
+   display-buffer-same-window display-buffer-reuse-window
+   display-buffer-pop-up-window display-buffer-use-some-window
+   display-buffer-below-selected
+   display-buffer-no-window
+   pop-up-windows pop-up-frames display-buffer-reuse-frames
+   split-window-preferred-function split-window-preferred-direction
+   split-height-threshold split-width-threshold even-window-sizes
+   split-window-sensibly window--try-to-split-window window-splittable-p
+   window--even-window-sizes window-full-width-p window-no-other-p
+   get-lru-window get-mru-window get-largest-window
+   get-window-with-predicate some-window
+   display-buffer--lru-window register-display-buffer-action!
+   delete-other-windows-vertically window-in-direction
+   window--in-direction-2 window--pop-up-frames window--frame-usable-p
+   *posn-at-point-function* *active-minibuffer-window-function*
+   ignore-window-parameters
    get-buffer-window
    get-buffer-window-list
    list-substitute
@@ -242,6 +269,7 @@
    run-window-change-functions
    pop-to-buffer
    quit-window
+   quit-windows-on
    *quit-window-kill-buffer* *quit-window-hook*
    *quit-restore-window-no-switch*
    pop-to-buffer-same-window
@@ -251,7 +279,7 @@
    split-main-window-below
    split-window-right
    switch-to-buffer
-   switch-to-buffer-other-window
+   switch-to-buffer-other-window switch-to-buffer-other-frame
    window-normalize-buffer-to-switch-to
    ;; Window configurations - `window.c`'s, restored and recorded here.
    current-window-configuration set-window-configuration
@@ -272,24 +300,26 @@
    window-min-height
    *cursor-in-echo-area*
    window-min-width
-   display-buffer-below-selected
    quit-restore-window
    temp-buffer-window-setup
    temp-buffer-window-show
    window-live-p
    with-current-buffer-window
    with-selected-window save-selected-window save-window-excursion
+   walk-windows
+   *temp-buffer-window-setup-hook* *temp-buffer-window-show-hook*
    window-position
    window-hscroll count-screen-lines
    set-window-hscroll!
    scroll-left
    scroll-right
    ;; The size arithmetic - `window.el`'s half of the size chapter.
-   window-safe-min-height window-safe-min-width window-resize-pixelwise
+   window-safe-min-height window-safe-min-width *window-resize-pixelwise*
    *window-combination-resize* *window-combination-limit*
    scroll-error-top-bottom
    window-normalize-window adjust-window-trailing-edge window-at-side-p one-window-p
-   window-resize-pixelwise window-valid-p frame-char-size
+   window-normalize-frame window--sanitize-margin
+   *window-resize-pixelwise* window-valid-p frame-char-size
    window-safe-min-pixel-height window-min-pixel-height
    window-safe-min-pixel-width window-min-pixel-width
    window-safe-min-size window-min-size window--min-size-ignore-p
@@ -1380,7 +1410,836 @@ narrower, explicitly specify the SIZE argument of that function."
     ;; dedicated." Emacs `let`-binds it (`minibuffer-completion-help`
     ;; binds it to `soft`), so it is a parameter.
 
+    ;;----------------------------------------------------------------
+    ;; The `display-buffer' action protocol - `window.el`'s
+    ;;----------------------------------------------------------------
+    ;;
+    ;; `display-buffer' takes an ACTION: `(FUNCTIONS . ALIST)', where
+    ;; FUNCTIONS is an action function, a list of them, or nil.  Each is
+    ;; called with (BUFFER ALIST) until one answers a window.  Emacs
+    ;; resolves a function name through its obarray; this tree has no
+    ;; obarray, so a *symbol* in an action list is resolved through the
+    ;; registry below, which the libraries defining such functions fill
+    ;; as they load (`register-display-buffer-action!').  A procedure is
+    ;; used as it stands.
+    ;;
+    ;; The optionals are `window--opt` reads, as elsewhere in this file.
+    ;; `window--opt` is defined further down; a module-level reference to
+    ;; a later definition is resolved when the library finishes loading.
+    ;;--------------------------------------------------------------
+
+    (define-custom pop-up-windows
+      #t
+      "Non-nil means `display-buffer' should make a new window.
+This variable is provided mainly for backward compatibility and
+should not be used in new code."
+      :type 'boolean
+      :group 'windows)
+
+    (define-custom pop-up-frames
+      #f
+      "Whether `display-buffer' should make a separate frame.
+If nil, never make a separate frame.
+If the value is `graphic-only', make a separate frame
+on graphic displays only.
+Any other non-nil value means always make a separate frame."
+      :type '(choice
+              (const :tag "Never" nil)
+              (const :tag "On graphic displays" graphic-only)
+              (const :tag "Always" t))
+      :group 'windows)
+
+    (define-custom display-buffer-reuse-frames
+      #f
+      "Non-nil means `display-buffer' should reuse frames.
+If the buffer in question is already displayed in a frame, raise
+that frame."
+      :type 'boolean
+      :group 'windows)
+
+    (define-custom split-window-preferred-function
+      (lambda (window) (split-window-sensibly window))
+      "A function to split a window for `display-buffer'.
+The function is called with one argument, a window, and should
+return the new window, or nil if it did not split the window."
+      :type 'function
+      :group 'windows)
+
+    (define-custom split-window-preferred-direction
+      'longest
+      "The first direction tried when Emacs needs to split a window.
+If set to `vertical', `split-window-sensibly' tries to split
+vertically first and then horizontally.
+If set to `horizontal' it does the opposite.
+If set to `longest' (the default), the first direction tried
+depends on the frame shape: in landscape orientation it will be
+like `horizontal', in portrait orientation it will be like
+`vertical'."
+      :type '(choice (const :tag "Split longest side first" longest)
+                     (const :tag "Split width first" horizontal)
+                     (const :tag "Split height first" vertical))
+      :group 'windows)
+
+    (define-custom split-height-threshold
+      80
+      "Minimum height for splitting the selected window into two windows.
+Splitting is done only if the selected window is at least this
+many lines high.  Putting the value to nil disables vertical
+splitting."
+      :type '(choice (const :tag "Disable vertical splitting" nil)
+                     integer)
+      :group 'windows)
+
+    (define-custom split-width-threshold
+      150
+      "Minimum width for splitting windows horizontally.
+If a window is at least this many columns wide, it may be able to
+split into two side-by-side windows, provided `split-height-threshold'
+allows.  Putting the value to nil disables horizontal splitting."
+      :type '(choice (const :tag "Disable horizontal splitting" nil)
+                     integer)
+      :group 'windows)
+
+    (define-custom even-window-sizes
+      #t
+      "If non-nil `display-buffer' will try to even window sizes.
+Otherwise `display-buffer' will leave the window configuration
+alone.  Special values are `height-only' to even heights only and
+`width-only' to even widths only.  Any other value means to even
+any of them."
+      :type '(choice
+              (const :tag "Never" nil)
+              (const :tag "Side-by-side windows only" width-only)
+              (const :tag "Windows above or below only" height-only)
+              (const :tag "Always" t))
+      :group 'windows)
+
+    ;; `window.el's `(defvar ignore-window-parameters nil)': a plain
+    ;; variable, read by `window-no-other-p' and by the side-window
+    ;; machinery (which this tree does not have).
+    (define ignore-window-parameters #f)
+
+    (define *display-buffer-action-functions* (make-hash-table))
+
+    (define (register-display-buffer-action! name function)
+      ;; The stand-in for Emacs's obarray lookup (`functionp` on the
+      ;; symbol in an action list): a library defining an action function
+      ;; records it here as it loads, and `display-buffer' resolves the
+      ;; symbol through this table.  A procedure in an action list needs
+      ;; no registration.
+      (hashq-set! *display-buffer-action-functions* name function))
+
+    (define (window-full-width-p . args)
+      ;; GNU Emacs's `window-full-width-p' (`window.c`): "Return t if
+      ;; WINDOW is as wide as its frame.  WINDOW must be a valid window
+      ;; and defaults to the selected one."  The test is `indentc.scm`'s
+      ;; `window-full-width?` (`WINDOW_FULL_WIDTH_P`), which is this
+      ;; library's lower half.
+      (window-full-width?
+       (window-normalize-window (window--opt args 0) #t)))
+
+    (define (window-no-other-p . args)
+      ;; GNU Emacs's `window-no-other-p' (`window.el:431').
+      (let ((window (window-normalize-window (window--opt args 0) #t)))
+        (and (not ignore-window-parameters)
+             (window-parameter window 'no-other-window))))
+
+    (define (get-window-with-predicate predicate . args)
+      ;; GNU Emacs's `get-window-with-predicate' (`window.el:2468'):
+      ;; "Return a live window satisfying PREDICATE... Windows are
+      ;; scanned starting with the window following the selected window.
+      ;; If no window satisfies PREDICATE, return DEFAULT."
+      (let* ((minibuf (if (pair? args) (car args) #f))
+             (all-frames (if (and (pair? args) (pair? (cdr args)))
+                             (list-ref args 1) #f))
+             (default (if (and (pair? args) (pair? (cdr args))
+                               (pair? (cddr args)))
+                          (list-ref args 2) #f))
+             (windows (window-list-1 (next-window #f minibuf all-frames)
+                                     minibuf all-frames)))
+        (let loop ((ws windows))
+          (cond ((null? ws) default)
+                ((predicate (car ws)) (car ws))
+                (else (loop (cdr ws)))))))
+
+    (define some-window get-window-with-predicate)
+    ;; ^ `(defalias 'some-window 'get-window-with-predicate)'.
+
+    (define (get-lru-window . args)
+      ;; GNU Emacs's `get-lru-window' (`window.el:2511').
+      (let ((all-frames (window--opt args 0))
+            (dedicated (window--opt args 1))
+            (not-selected (window--opt args 2))
+            (no-other (window--opt args 3)))
+        (let ((windows (window-list-1 #f 'nomini all-frames))
+              (best-window #f) (best-time #f)
+              (second-best-window #f) (second-best-time #f))
+          (for-each
+           (lambda (window)
+             (when (and (or dedicated (not (window-dedicated-p window)))
+                        (or (not not-selected)
+                            (not (eq? window (selected-window))))
+                        (or (not no-other) (not (window-no-other-p window))))
+               (let ((time (window-use-time window)))
+                 (if (or (eq? window (selected-window))
+                         (not (window-full-width-p window)))
+                     (when (or (not second-best-time) (< time second-best-time))
+                       (set! second-best-time time)
+                       (set! second-best-window window))
+                     (when (or (not best-time) (< time best-time))
+                       (set! best-time time)
+                       (set! best-window window))))))
+           windows)
+          (or best-window second-best-window))))
+
+    (define (get-mru-window . args)
+      ;; GNU Emacs's `get-mru-window' (`window.el:2589').
+      (let ((all-frames (window--opt args 0))
+            (dedicated (window--opt args 1))
+            (not-selected (window--opt args 2))
+            (no-other (window--opt args 3)))
+        (let ((best-window #f) (best-time #f))
+          (for-each
+           (lambda (window)
+             (let ((time (window-use-time window)))
+               (when (and (or dedicated (not (window-dedicated-p window)))
+                          (or (not not-selected)
+                              (not (eq? window (selected-window))))
+                          (or (not no-other) (not (window-no-other-p window)))
+                          (or (not best-time) (> time best-time)))
+                 (set! best-time time)
+                 (set! best-window window))))
+           (window-list-1 #f 'nomini all-frames))
+          best-window)))
+
+    (define (get-largest-window . args)
+      ;; GNU Emacs's `get-largest-window' (`window.el:2589').  Its
+      ;; `no-other' test is `(or (not no-other) (window-no-other-p
+      ;; window))' in Emacs 31 - the `not' is missing there - and that
+      ;; is copied as it stands.
+      (let ((all-frames (window--opt args 0))
+            (dedicated (window--opt args 1))
+            (not-selected (window--opt args 2))
+            (no-other (window--opt args 3)))
+        (let ((best-size 0) (best-window #f))
+          (for-each
+           (lambda (window)
+             (when (and (or dedicated (not (window-dedicated-p window)))
+                        (or (not not-selected)
+                            (not (eq? window (selected-window))))
+                        (or (not no-other) (window-no-other-p window)))
+               (let ((size (* (window-pixel-height window)
+                              (window-pixel-width window))))
+                 (when (> size best-size)
+                   (set! best-size size)
+                   (set! best-window window)))))
+           (window-list-1 #f 'nomini all-frames))
+          best-window)))
+
+    (define (window--frame-usable-p frame)
+      ;; GNU Emacs's `window--frame-usable-p' (`window.el:7693'):
+      ;; "Return FRAME if it can be used to display a buffer."  A live
+      ;; frame whose root window is itself the minibuffer window is a
+      ;; minibuffer-only frame and is not usable; every other live frame
+      ;; is.
+      (if (frame-live-p frame)
+          (let ((window (frame-root-window frame)))
+            (if (and (window-live-p window)
+                     (window-minibuffer-p window))
+                #f
+                frame))
+          #f))
+
+    (define (window--pop-up-frames alist)
+      ;; GNU Emacs's `window--pop-up-frames' (`window.el:7417').
+      (let* ((override (assq 'pop-up-frames alist))
+             (pop-up (if override (cdr override) (pop-up-frames))))
+        (if (eq? pop-up 'graphic-only)
+            (display-graphic-p)
+            pop-up)))
+
+    (define (window--maybe-raise-frame frame)
+      ;; GNU Emacs's `window--maybe-raise-frame' (`window.el:7931').
+      ;; The minibuffer-selected-window arm is not carried:
+      ;; `minibuffer-selected-window` is `minibuffer.scm`'s and this
+      ;; library is below it.  With no minibuffer up it contributes
+      ;; nothing in Emacs either.
+      (make-frame-visible frame)
+      (unless (or (frame-parameter frame 'no-focus-on-map)
+                  (frame-parameter frame 'no-accept-focus)
+                  (eq? frame (selected-frame)))
+        (raise-frame frame)))
+
+    (define (window-splittable-p window . args)
+      ;; GNU Emacs's `window-splittable-p' (`window.el:7470').
+      (let ((horizontal (window--opt args 0)))
+        (if (and (window-live-p window)
+                 (not (window-parameter window 'window-side)))
+          (with-current-buffer (window-buffer window)
+            (if horizontal
+                ;; A window can be split horizontally when its width is
+                ;; not fixed, it is at least `split-width-threshold'
+                ;; columns wide and at least twice as wide as
+                ;; `window-min-width' and 2.
+                (and (not (window-size-fixed-p window #t 'preserved))
+                     (integer? (split-width-threshold))
+                     (>= (window-width window)
+                         (max (split-width-threshold)
+                              (* 2 (max (window-min-width) 2)))))
+                ;; A window can be split vertically when its height is
+                ;; not fixed, it is at least `split-height-threshold'
+                ;; lines high, and at least twice as high as
+                ;; `window-min-height' and 2 if it has a mode line or 1.
+                (and (not (window-size-fixed-p window #f 'preserved))
+                     (integer? (split-height-threshold))
+                     (>= (window-height window)
+                         (max (split-height-threshold)
+                              (* 2 (max (window-min-height)
+                                        (if (window-mode-line-height window)
+                                            2
+                                            1)))))))))))
+
+    (define (split-window-sensibly . args)
+      ;; GNU Emacs's `split-window-sensibly' (`window.el:7602').
+      (let ((window (or (window--opt args 0) (selected-window))))
+        (or (if (or (eq? (split-window-preferred-direction) 'horizontal)
+                    (and (eq? (split-window-preferred-direction) 'longest)
+                         (window--frame-landscape-p (window-frame window))))
+                (or (window--try-horizontal-split window)
+                    (window--try-vertical-split window))
+                (or (window--try-vertical-split window)
+                    (window--try-horizontal-split window)))
+            (and
+             ;; If WINDOW is the only usable window on its frame (it is
+             ;; the only one or, not being the only one, all the other
+             ;; ones are dedicated) and is not the minibuffer window, try
+             ;; to split it vertically disregarding the value of
+             ;; `split-height-threshold'.
+             (let ((frame (window-frame window)))
+               (or (eq? window (frame-root-window frame))
+                   (let/ec done
+                     (walk-window-tree
+                      (lambda (w)
+                        (unless (or (eq? w window) (window-dedicated-p w))
+                          (done #f)))
+                      frame #f 'nomini)
+                     #t)))
+             (not (window-minibuffer-p window))
+             (parameterize ((split-height-threshold 0))
+               (window--try-vertical-split window))))))
+
+    (define (window--try-vertical-split window)
+      ;; GNU Emacs's `window--try-vertical-split' (`window.el').
+      (if (window-splittable-p window)
+          (with-selected-window window
+            (split-window-below))
+          #f))
+
+    (define (window--try-horizontal-split window)
+      ;; GNU Emacs's `window--try-horizontal-split' (`window.el').
+      (if (window-splittable-p window #t)
+          (with-selected-window window
+            (split-window-right))
+          #f))
+
+    (define (window--frame-landscape-p . args)
+      ;; GNU Emacs's `window--frame-landscape-p' (`window.el').
+      (let ((frame (or (window--opt args 0) (selected-frame))))
+        (if (display-graphic-p frame)
+            (> (frame-pixel-width frame) (frame-pixel-height frame))
+            ;; On a terminal, displayed characters are usually roughly
+            ;; twice as tall as they are wide.
+            (> (frame-width frame) (* 2 (frame-height frame))))))
+
+    (define (window--try-to-split-window window . args)
+      ;; GNU Emacs's `window--try-to-split-window' (`window.el:7667').
+      (let ((alist (or (window--opt args 0) '())))
+        (and (window-live-p window)
+             (not (frame-parameter (window-frame window) 'unsplittable))
+             (let* ((limit (if (or (eq? (*window-combination-limit*) 'display-buffer)
+                                  (and (eq? (*window-combination-limit*)
+                                            'window-size)
+                                       (or (cdr-safe (assq 'window-height alist))
+                                           (cdr-safe (assq 'window-width alist)))))
+                               #t
+                               (*window-combination-limit*)))
+                    (new-window
+                     (parameterize ((*window-combination-limit* limit))
+                       ;; Since `split-window-preferred-function' might
+                       ;; throw an error use a guard.
+                       (guard (e (else #f))
+                         ((split-window-preferred-function) window)))))
+               (and (window-live-p new-window) new-window)))))
+
+    (define (display-buffer--lru-window alist)
+      ;; GNU Emacs's `display-buffer--lru-window' (`window.el:9206').
+      (let ((windows (window-list-1 #f 'nomini (cdr-safe (assq 'lru-frames alist))))
+            (lru-time (cdr-safe (assq 'lru-time alist)))
+            (min-width (cdr-safe (assq 'window-min-width alist)))
+            (min-height (cdr-safe (assq 'window-min-height alist)))
+            (not-this-window (cdr-safe (assq 'inhibit-same-window alist)))
+            (best-window #f) (best-time #f)
+            (second-best-window #f) (second-best-time #f))
+        (for-each
+         (lambda (window)
+           (when (and (not (window-dedicated-p window))
+                      (or (not not-this-window)
+                          (not (eq? window (selected-window)))))
+             (let ((time (window-use-time window)))
+               (unless (and (number? lru-time) (> time lru-time))
+                 (if (or (eq? window (selected-window))
+                         (and min-width
+                              (or (and (number? min-width)
+                                       (< (window-width window) min-width))
+                                  (and (eq? min-width 'full-width)
+                                       (not (window-full-width-p window)))))
+                         (and min-height
+                              (or (and (number? min-height)
+                                       (< (window-height window) min-height))
+                                  (and (eq? min-height 'full-height)
+                                       (not (window-full-height-p window))))))
+                     ;; This window is either selected or does not meet
+                     ;; the size restrictions - so it's only a second
+                     ;; best choice.
+                     (when (or (not second-best-time)
+                               (< time second-best-time))
+                       (set! second-best-time time)
+                       (set! second-best-window window))
+                     ;; This window is not selected and does meet the
+                     ;; size restrictions.  It's the best choice so far.
+                     (when (or (not best-time) (< time best-time))
+                       (set! best-time time)
+                       (set! best-window window)))))))
+         windows)
+        (or best-window second-best-window)))
+
+    (define (window--even-window-sizes window)
+      ;; GNU Emacs's `window--even-window-sizes' (`window.el:7726').
+      (when (and (= (window-child-count (window-parent window)) 2)
+                 (eq? (window-parent (selected-window))
+                      (window-parent window)))
+        (cond
+         ((and (not (memq (even-window-sizes) '(#f height-only)))
+               (window-combined-p window #t)
+               (> (window-total-width (selected-window))
+                  (window-total-width window)))
+          (guard (e (else #f))
+            (enlarge-window
+             (quotient (- (window-total-width window)
+                          (window-total-width (selected-window)))
+                       2)
+             #t)))
+         ((and (not (memq (even-window-sizes) '(#f width-only)))
+               (window-combined-p window)
+               (> (window-total-height (selected-window))
+                  (window-total-height window)))
+          (guard (e (else #f))
+            (enlarge-window
+             (quotient (- (window-total-height window)
+                          (window-total-height (selected-window)))
+                       2)))))))
+
+    (define-command (delete-other-windows-vertically . rest)
+      ;; GNU Emacs's `delete-other-windows-vertically' (`window.el:4544').
+      "Delete the windows in the same column with WINDOW, but not WINDOW itself.
+This may be a useful alternative binding for \\[delete-other-windows]
+ if you often split windows horizontally."
+      (interactive '())
+      (let* ((window (or (window--opt rest 0) (selected-window)))
+             (edges (window-edges window))
+             (w window)
+             (delenda '()))
+        (let loop ()
+          (set! w (next-window w 1))
+          (unless (eq? w window)
+            (let ((e (window-edges w)))
+              (when (and (= (car e) (car edges))
+                         (= (car (cdr (cdr e))) (car (cdr (cdr edges)))))
+                (set! delenda (cons w delenda))))
+            (loop)))
+        (for-each delete-window delenda)))
+
+    (define *posn-at-point-function* (make-parameter #f))
+    (define *active-minibuffer-window-function* (make-parameter #f))
+
+    (define (window--in-direction-2 window posn . args)
+      ;; GNU Emacs's `window--in-direction-2' (`window.el:2305').
+      (let ((horizontal (window--opt args 0)))
+        (if horizontal
+            (let ((top (window-pixel-top window)))
+              (if (> top posn)
+                  (- top posn)
+                  (- posn top (window-pixel-height window))))
+            (let ((left (window-pixel-left window)))
+              (if (> left posn)
+                  (- left posn)
+                  (- posn left (window-pixel-width window)))))))
+
+    (define (window-in-direction direction . args)
+      ;; GNU Emacs's `window-in-direction' (`window.el:2322').
+      (let ((window (window-normalize-window (window--opt args 0) #t))
+            (ignore (window--opt args 1))
+            (sign (window--opt args 2))
+            (wrap (window--opt args 3))
+            (minibuf (window--opt args 4)))
+        (cond ((eq? direction 'up) (set! direction 'above))
+              ((eq? direction 'down) (set! direction 'below))
+              ((not (memq direction '(above below left right)))
+               (error "Wrong direction ~a" direction)))
+        (let* ((frame (window-frame window))
+               (hor (memq direction '(left right)))
+               (first (if hor
+                          (window-pixel-left window)
+                          (window-pixel-top window)))
+               (last (+ first (window-size window hor #t)))
+               ;; The column / row value of `posn-at-point' can be nil
+               ;; for the mini-window, guard against that.
+               (posn
+                (cond
+                 ((and (number? sign) (< sign 0))
+                  (if hor
+                      (- (+ (window-pixel-top window)
+                             (window-pixel-height window))
+                           1)
+                      (- (+ (window-pixel-left window)
+                             (window-pixel-width window))
+                           1)))
+                 ((and (number? sign) (> sign 0))
+                  (if hor
+                      (window-pixel-top window)
+                      (window-pixel-left window)))
+                 (else
+                  (let* ((fn (*posn-at-point-function*))
+                         (posn (and fn (fn (window-point window) window)))
+                         (posn-cons (and posn (nth 2 posn))))
+                    (if hor
+                        (+ (or (cdr-safe posn-cons) 1) (window-pixel-top window))
+                        (+ (or (car-safe posn-cons) 1) (window-pixel-left window)))))))
+               (best-edge
+                (cond ((eq? direction 'below) (frame-pixel-height frame))
+                      ((eq? direction 'right) (frame-pixel-width frame))
+                      (else -1)))
+               (best-edge-2 best-edge)
+               (best-diff-2 (if hor
+                                (frame-pixel-height frame)
+                                (frame-pixel-width frame)))
+               (best #f) (best-2 #f) (best-diff-2-new #f))
+          (walk-window-tree
+           (lambda (w)
+             (let* ((w-top (window-pixel-top w))
+                    (w-left (window-pixel-left w)))
+               (cond
+                ((or (eq? window w)
+                     ;; Ignore ourselves.
+                     (and (window-no-other-p w)
+                          ;; Ignore W unless IGNORE is non-nil.
+                          (not ignore))))
+                (hor
+                 (cond
+                  ((and (<= w-top posn)
+                        (< posn (+ w-top (window-pixel-height w))))
+                   ;; W is to the left or right of WINDOW and covers POSN.
+                   (when (or (and (eq? direction 'left)
+                                  (or (and (<= w-left first) (> w-left best-edge))
+                                      (and wrap
+                                           (window-at-side-p window 'left)
+                                           (window-at-side-p w 'right))))
+                             (and (eq? direction 'right)
+                                  (or (and (>= w-left last) (< w-left best-edge))
+                                      (and wrap
+                                           (window-at-side-p window 'right)
+                                           (window-at-side-p w 'left)))))
+                     (set! best-edge w-left)
+                     (set! best w)))
+                  ((and (or (and (eq? direction 'left)
+                                 (<= (+ w-left (window-pixel-width w)) first))
+                            (and (eq? direction 'right) (<= last w-left)))
+                        ;; W is to the left or right of WINDOW but does
+                        ;; not cover POSN.
+                        (set! best-diff-2-new
+                              (window--in-direction-2 w posn hor))
+                        (or (< best-diff-2-new best-diff-2)
+                            (and (= best-diff-2-new best-diff-2)
+                                 (if (eq? direction 'left)
+                                     (> w-left best-edge-2)
+                                     (< w-left best-edge-2)))))
+                   (set! best-edge-2 w-left)
+                   (set! best-diff-2 best-diff-2-new)
+                   (set! best-2 w))))
+                ((and (<= w-left posn)
+                      (< posn (+ w-left (window-pixel-width w))))
+                 ;; W is above or below WINDOW and covers POSN.
+                 (when (or (and (eq? direction 'above)
+                                (or (and (<= w-top first) (> w-top best-edge))
+                                    (and wrap
+                                         (window-at-side-p window 'top)
+                                         (if (let ((fn (*active-minibuffer-window-function*)))
+                                               (and fn (fn)))
+                                             (minibuffer-window-active-p w)
+                                             (window-at-side-p w 'bottom)))))
+                           (and (eq? direction 'below)
+                                (or (and (>= w-top first) (< w-top best-edge))
+                                    (and wrap
+                                         (if (let ((fn (*active-minibuffer-window-function*)))
+                                               (and fn (fn)))
+                                             (minibuffer-window-active-p window)
+                                             (window-at-side-p window 'bottom))
+                                         (window-at-side-p w 'top)))))
+                   (set! best-edge w-top)
+                   (set! best w)))
+                ((and (or (and (eq? direction 'above)
+                               (<= (+ w-top (window-pixel-height w)) first))
+                          (and (eq? direction 'below) (<= last w-top)))
+                      ;; W is above or below WINDOW but does not cover
+                      ;; POSN.
+                      (set! best-diff-2-new
+                            (window--in-direction-2 w posn hor))
+                      (or (< best-diff-2-new best-diff-2)
+                          (and (= best-diff-2-new best-diff-2)
+                               (if (eq? direction 'above)
+                                   (> w-top best-edge-2)
+                                   (< w-top best-edge-2)))))
+                 (set! best-edge-2 w-top)
+                 (set! best-diff-2 best-diff-2-new)
+                 (set! best-2 w)))))
+           frame #f minibuf)
+          (or best best-2))))
+
+    (define (display-buffer-same-window buffer alist)
+      ;; GNU Emacs's `display-buffer-same-window' (`window.el:8500').
+      (if (or (cdr-safe (assq 'inhibit-same-window alist))
+              (window-minibuffer-p (selected-window))
+              (window-dedicated-p (selected-window)))
+          #f
+          (window--display-buffer buffer (selected-window) 'reuse alist)))
+
+    (define (display-buffer-reuse-window buffer alist)
+      ;; GNU Emacs's `display-buffer-reuse-window' (`window.el:8549').
+      ;; `reuse-indirect' is not carried - this tree has no indirect
+      ;; buffers (`buffer-base-buffer` answers nil for every buffer).
+      (let* ((reusable-frames (assq 'reusable-frames alist))
+             (frames (cond (reusable-frames (cdr reusable-frames))
+                           ((window--pop-up-frames alist) 0)
+                           ((display-buffer-reuse-frames) 0)
+                           (else (last-nonminibuffer-frame))))
+             (inhibit-same (cdr-safe (assq 'inhibit-same-window alist)))
+             (window
+              ;; Avoid calling `get-buffer-window-list' if the selected
+              ;; window already shows BUFFER and can be used.
+              (if (and (eq? buffer (window-buffer (selected-window)))
+                       (not inhibit-same))
+                  (selected-window)
+                  ;; Preferably use a window on the selected frame, if
+                  ;; such a window exists.
+                  (let* ((windows-raw
+                          (get-buffer-window-list buffer 'nomini frames #f))
+                         (windows (if inhibit-same
+                                      (delq (selected-window) windows-raw)
+                                      windows-raw))
+                         (first (if (pair? windows) (car windows) #f))
+                         (this-frame (selected-frame)))
+                    (cond
+                     ((not first) #f)
+                     ((eq? (window-frame first) this-frame) first)
+                     (else
+                      (or (let/ec found
+                            (for-each
+                             (lambda (next)
+                               (when (eq? (window-frame next) this-frame)
+                                 (found next)))
+                             (cdr windows))
+                            #f)
+                          first)))))))
+        (if (window-live-p window)
+            (let ((result (window--display-buffer buffer window 'reuse alist)))
+              (unless (cdr-safe (assq 'inhibit-switch-frame alist))
+                (window--maybe-raise-frame (window-frame window)))
+              result)
+            #f)))
+
+    (define (display-buffer-pop-up-window buffer alist)
+      ;; GNU Emacs's `display-buffer-pop-up-window' (`window.el:8750').
+      (let ((frame (or (window--frame-usable-p (selected-frame))
+                       (window--frame-usable-p (last-nonminibuffer-frame))))
+            (window #f))
+        (if (and (or (not (frame-parameter (or frame (selected-frame)) 'unsplittable))
+                     ;; If the selected frame cannot be split, look at
+                     ;; `last-nonminibuffer-frame'.
+                     (and (eq? frame (selected-frame))
+                          (begin (set! frame (last-nonminibuffer-frame)) frame)
+                          (window--frame-usable-p frame)
+                          (not (frame-parameter frame 'unsplittable))))
+                   ;; Attempt to split largest or least recently used
+                   ;; window.
+                   (set! window
+                         (or (window--try-to-split-window
+                              (get-largest-window frame #t) alist)
+                             (window--try-to-split-window
+                              (get-lru-window frame #t) alist))))
+            (let ((result (window--display-buffer buffer window 'window alist)))
+              (unless (cdr-safe (assq 'inhibit-switch-frame alist))
+                (window--maybe-raise-frame (window-frame window)))
+              result)
+          #f)))
+
+    (define (display-buffer-use-some-window buffer alist)
+      ;; GNU Emacs's `display-buffer-use-some-window' (`window.el:9265').
+      (let* ((not-this-window (cdr-safe (assq 'inhibit-same-window alist)))
+             (some-window-method (cdr-safe (assq 'some-window alist)))
+             (frame (or (window--frame-usable-p (selected-frame))
+                        (window--frame-usable-p (last-nonminibuffer-frame))))
+             (window
+              ;; Reuse an existing window.
+              (or (cond
+                   ((memq some-window-method '(#f lru))
+                    (display-buffer--lru-window
+                     ;; If ALIST specifies `lru-frames' or
+                     ;; `window-min-width' let them prevail.
+                     (append alist
+                             (list (cons 'lru-frames frame)
+                                   (cons 'window-min-width 'full-width)))))
+                   ((eq? some-window-method 'mru)
+                    (get-mru-window #f #f #t))
+                   ((procedure? some-window-method)
+                    (some-window-method buffer alist)))
+                  (let ((w (get-buffer-window buffer 'visible)))
+                    (unless (and not-this-window
+                                 (eq? w (selected-window)))
+                      w))
+                  (get-largest-window 'visible #f not-this-window)
+                  (let ((w (get-buffer-window buffer 0)))
+                    (unless (and not-this-window
+                                 (eq? w (selected-window)))
+                      w))
+                  (get-largest-window 0 #f not-this-window)))
+             (quit-restore (and (window-live-p window)
+                                (window-parameter window 'quit-restore)))
+             (quint (and quit-restore (nth 1 quit-restore))))
+        (if (window-live-p window)
+          (begin
+          ;; If the window was used by `display-buffer' before, try to
+          ;; resize it to its old height but don't signal an error.
+          (when (and (list? quint)
+                     (integer? (nth 3 quint))
+                     (eq? (nth 4 quint) (window-combined-p window))
+                     (> (nth 3 quint) (window-total-height window)))
+            (guard (e (else #f))
+              (window-resize window (- (nth 3 quint)
+                                       (window-total-height window)))))
+          (let ((result (window--display-buffer buffer window 'reuse alist)))
+            (window--even-window-sizes window)
+            (unless (cdr-safe (assq 'inhibit-switch-frame alist))
+              (window--maybe-raise-frame (window-frame window)))
+            result))
+          #f)))
+
+    (define (display-buffer-below-selected buffer alist)
+      ;; GNU Emacs's `display-buffer-below-selected' (`window.el:9025').
+      (let ((min-height (cdr-safe (assq 'window-min-height alist)))
+            (window #f))
+        (or (and (begin (set! window (window-in-direction 'below)) window)
+                 (eq? buffer (window-buffer window))
+                 (or (not (number? min-height))
+                     (>= (window-height window) min-height)
+                     ;; `window--display-buffer' can resize this window
+                     ;; if and only if it has a `quit-restore' parameter
+                     ;; certifying that it always showed BUFFER before.
+                     (let ((height (window-height window))
+                           (quit-restore (window-parameter window 'quit-restore)))
+                       (and quit-restore
+                            (eq? (nth 1 quit-restore) 'window)
+                            (window-resizable-p window
+                                                (- min-height height)))))
+                 (window--display-buffer buffer window 'reuse alist))
+            (and (not (frame-parameter (selected-frame) 'unsplittable))
+                 (or (not (number? min-height))
+                     (window-sizable-p #f (- min-height)))
+                 (let ((window (parameterize ((split-height-threshold 0)
+                                              (split-width-threshold #f))
+                                 (window--try-to-split-window
+                                  (selected-window) alist))))
+                   (when window
+                     (window--display-buffer buffer window 'window alist))))
+            (and (begin (set! window (window-in-direction 'below)) window)
+                 (not (window-dedicated-p window))
+                 (or (not (number? min-height))
+                     ;; A window that showed another buffer before cannot
+                     ;; be resized.
+                     (>= (window-height window) min-height))
+                 (window--display-buffer buffer window 'reuse alist)))))
+
+    (define (display-buffer-no-window buffer alist)
+      ;; GNU Emacs's `display-buffer-no-window` (`window.el:9406`):
+      ;; "Display BUFFER in no window." It answers `fail` only when the
+      ;; caller said `allow-no-window`; otherwise nil lets the next
+      ;; action try.
+      ;;--------------------------------------------------------------
+      (when (cdr (assq 'allow-no-window alist))
+        'fail))
+
+    (define (%display-buffer-action-function-list f)
+      ;; Emacs's `(if (functionp x) (list x) x)' over the FUNCTIONS part
+      ;; of an action, with a symbol resolved through the registry.
+      (cond ((procedure? f) (list f))
+            ((symbol? f)
+             (let ((p (hashq-ref *display-buffer-action-functions* f)))
+               (if p (list p) '())))
+            ((pair? f)
+             (apply append
+                    (map (lambda (g) (%display-buffer-action-function-list g))
+                         f)))
+            (else '())))
+
+    (define (display-buffer--run-action-functions buffer action)
+      ;; Try ACTION's functions in order, until one answers a window.
+      ;; `display-buffer-same-window` is deliberately left to the
+      ;; fallback below, whose same-window path is the one the existing
+      ;; callers were written against (see `display-buffer`).
+      (cond
+       ((procedure? action)
+        ;; A procedure ACTION - this tree's callers pass one when they
+        ;; mean a single action function (`dired-mark-pop-up` passes
+        ;; `display-buffer-below-selected`).  Emacs treats a non-list
+        ;; ACTION as "another window"; a procedure is the one non-list
+        ;; value this tree reads as a function, which is recorded as a
+        ;; departure.
+        (action buffer '()))
+       ((and (pair? action)
+             (not (eq? (car action) 'display-buffer-same-window)))
+        (let ((functions (%display-buffer-action-function-list (car action)))
+              (alist (cdr action)))
+          (let loop ((fs functions))
+            (cond ((null? fs) #f)
+                  (else (or ((car fs) buffer alist)
+                            (loop (cdr fs))))))))
+       (else #f)))
+
     (define (display-buffer buffer . args)
+      ;; GNU Emacs's `display-buffer' (`window.el:8183') so far as this
+      ;; tree carries it: ACTION's action functions are tried in order
+      ;; (see `display-buffer--run-action-functions` above), and when
+      ;; none answers a window the one policy in
+      ;; `%display-buffer-fallback` - this tree's stand-in for
+      ;; `display-buffer-fallback-action` - takes over.
+      ;;
+      ;; Emacs combines function lists from
+      ;; `display-buffer-overriding-action`, the `display-buffer-alist`
+      ;; and `display-buffer-default-alist` matches, the ACTION
+      ;; argument, `display-buffer-base-action` and
+      ;; `display-buffer-fallback-action`.  This tree carries the
+      ;; overriding action, the argument, and the fallback; the two
+      ;; alists and the base action are not modelled (nothing here sets
+      ;; them), and their users' action functions would be resolved
+      ;; through the registry if a list named them.
+      ;;--------------------------------------------------------------
+      (let* ((action (or (*display-buffer-overriding-action*)
+                         (if (pair? args) (car args) #f)))
+             (window (display-buffer--run-action-functions buffer action)))
+        (if window
+            window
+            (apply %display-buffer-fallback buffer args))))
+
+    (define (%display-buffer-fallback buffer . args)
       ;; Show BUFFER in some window without selecting it, and answer with
       ;; that window, or false when there is none: GNU Emacs's
       ;; `display-buffer'.
@@ -2552,6 +3411,42 @@ minibuffer window or is dedicated to its buffer."
         (when (frame-live-p frame) (adjust-frame-glyphs frame))
         (and (frame-live-p frame) #t)))
 
+    (define (switch-to-buffer-other-frame buffer-or-name . args)
+      ;; GNU Emacs's `switch-to-buffer-other-frame` (`window.el:9736`):
+      ;; `pop-to-buffer` with `display-buffer--other-frame-action`, which
+      ;; first reuses a window on some *visible* frame (never the
+      ;; selected one) and otherwise pops up a new frame. This tree's
+      ;; `display-buffer` has one policy and no
+      ;; `display-buffer-pop-up-frame`, so the action's two steps are
+      ;; written out here - a named departure.
+      ;;--------------------------------------------------------------
+      (let* ((norecord (if (pair? args) (car args) #f))
+             (buffer (window-normalize-buffer-to-switch-to buffer-or-name))
+             (window
+              (let loop ((frames (frame-list)))
+                (cond
+                 ((null? frames) #f)
+                 ((eq? (car frames) (*current-frame*)) (loop (cdr frames)))
+                 ((not (frame-visible-p (car frames))) (loop (cdr frames)))
+                 (else
+                  ;; `(reusable-frames . visible)' walks that frame's
+                  ;; windows (`window.el:8643').
+                  (let wloop ((ws (window-list (car frames) #t)))
+                    (cond ((null? ws) (loop (cdr frames)))
+                          ((eq? (window-buffer (car ws)) buffer) (car ws))
+                          (else (wloop (cdr ws))))))))))
+        (if window
+            (begin
+              (select-frame (window-frame window) norecord)
+              (select-window window norecord)
+              buffer)
+            (let ((frame (make-frame)))
+              (select-frame frame norecord)
+              (let ((window (frame-selected-window frame)))
+                (set-window-buffer! window buffer)
+                (select-window window norecord)
+                buffer)))))
+
     (define (switch-to-buffer-other-window buffer-or-name . args)
       ;; Select BUFFER-OR-NAME in another window: GNU Emacs's
       ;; `switch-to-buffer-other-window', which is `pop-to-buffer' with an
@@ -3015,7 +3910,7 @@ WINDOW defaults to the selected one. Return nil."
         (adjust-frame-glyphs frame)
         window))
 
-    (define-command (split-window-below size window-to-split)
+    (define-command (split-window-below . rest)
       ;; GNU Emacs's `split-window-below' (window.el), the command C-x 2
       ;; runs: split the selected window, or WINDOW-TO-SPLIT when one is
       ;; given, in two, one above the other. An interactive call reads
@@ -3027,12 +3922,17 @@ WINDOW defaults to the selected one. Return nil."
                               (uarg->integer 1 (current-prefix-arg)))
                          (selected-window)))
       ;; GNU Emacs's `split-window-below' checks this one itself,
-      ;; because `split-window' would not.
-      (when (and size (< size 0) (< (- size) (window-min-height)))
-        (error "Size of new window too small"))
-      (split-window window-to-split size #f))
+      ;; because `split-window' would not.  WINDOW-TO-SPLIT is optional
+      ;; and nil means the selected window, which `split-window'
+      ;; normalises there; this library's `split-window` takes the
+      ;; window itself, so it is resolved here.
+      (let ((size (window--opt rest 0))
+            (window-to-split (window--opt rest 1)))
+        (when (and size (< size 0) (< (- size) (window-min-height)))
+          (error "Size of new window too small"))
+        (split-window (or window-to-split (selected-window)) size #f)))
 
-    (define-command (split-window-right size window-to-split)
+    (define-command (split-window-right . rest)
       ;; GNU Emacs's `split-window-right' (window.el), the command C-x 3
       ;; runs - the side-by-side mirror of `split-window-below'.
       "Split the selected window into two, side by side."
@@ -3040,10 +3940,13 @@ WINDOW defaults to the selected one. Return nil."
                               (uarg->integer 1 (current-prefix-arg)))
                          (selected-window)))
       ;; GNU Emacs's `split-window-right' checks this one itself,
-      ;; because `split-window' would not.
-      (when (and size (< size 0) (< (- size) (window-min-width)))
-        (error "Size of new window too small"))
-      (split-window window-to-split size #t))
+      ;; because `split-window' would not.  WINDOW-TO-SPLIT is optional
+      ;; and nil means the selected window; see `split-window-below`.
+      (let ((size (window--opt rest 0))
+            (window-to-split (window--opt rest 1)))
+        (when (and size (< size 0) (< (- size) (window-min-width)))
+          (error "Size of new window too small"))
+        (split-window (or window-to-split (selected-window)) size #t)))
 
     ;; Selecting a window in GNU Emacs also puts its buffer at the front of
     ;; the buffer list, which is what makes the Buffer Menu list the buffers
@@ -3350,6 +4253,25 @@ by this function.  This happens in an interactive call."
                  (select-window saved-window 'norecord))
                (set-buffer saved-buffer)))))))
 
+    (define (walk-windows fun . rest)
+      ;; GNU Emacs's `walk-windows` (`window.el:2226`): "Cycle through
+      ;; all live windows, calling FUN for each one."
+      ;;
+      ;; The first window walked is `window-list-1`'s first, which for an
+      ;; ALL-FRAMES that names a frame is that frame's `frame-first-window`
+      ;; - not the selected window. MINIBUF follows `window-list-1`'s
+      ;; rule; starting from the minibuffer window forces MINIBUF, as in
+      ;; Emacs.
+      ;;--------------------------------------------------------------
+      (let* ((minibuf (and (pair? rest) (car rest)))
+             (all-frames (and (pair? rest) (pair? (cdr rest)) (cadr rest)))
+             (minibuf (if (window-minibuffer-p) #t minibuf)))
+        (save-selected-window
+          (for-each fun
+                    (window-list-1 (and (framep all-frames)
+                                        (frame-first-window all-frames))
+                                   minibuf all-frames)))))
+
     (define-syntax save-selected-window
       ;; GNU Emacs's `save-selected-window' (window.el): "Execute BODY,
       ;; then select the previously selected window. The value returned
@@ -3364,14 +4286,24 @@ by this function.  This happens in an interactive call."
       (syntax-rules ()
         ((save-selected-window body ...)
          (let ((saved-window (selected-window)))
-           (dynamic-wind
-             (lambda () #f)
-             (lambda () body ...)
-             (lambda ()
-               (when (window-live-p saved-window)
-                 ;; NORECORD is Emacs's (`window.el:57`): "does not alter
-                 ;; the buffer list ordering".
-                 (select-window saved-window 'norecord))))))))
+           ;; **`save-current-buffer` is the C's own wrapper**, and it is
+           ;; load-bearing: restoring the selected window runs
+           ;; `select-window`, whose first act is
+           ;; `Fset_buffer (w->contents)` - so without this the current
+           ;; buffer would become the selected window's, not the buffer
+           ;; the body was given (`window.el:70`: "This macro saves and
+           ;; restores the current buffer, since otherwise its normal
+           ;; operation could make a different buffer current").
+           (save-current-buffer
+            (lambda ()
+              (dynamic-wind
+                (lambda () #f)
+                (lambda () body ...)
+                (lambda ()
+                  (when (window-live-p saved-window)
+                    ;; NORECORD is Emacs's (`window.el:57`): "does not
+                    ;; alter the buffer list ordering".
+                    (select-window saved-window 'norecord))))))))))
 
     (define-syntax save-window-excursion
       ;; GNU Emacs's `save-window-excursion' (`subr.el:5304'):
@@ -3624,19 +4556,9 @@ by this function.  This happens in an interactive call."
          ((eq? bury-or-kill 'bury) (bury-buffer buffer)))
         #f))
 
-    (define display-buffer-below-selected
-      ;; GNU Emacs's `display-buffer-below-selected' (window.el): "Try
-      ;; displaying BUFFER in a window below the selected window."
-      ;;
-      ;; Emacs dispatches an action by calling this function; this tree's
-      ;; `display-buffer' has one policy rather than a list of action
-      ;; functions, and reads the name the way it reads
-      ;; `display-buffer-same-window''s (see
-      ;; `display-buffer--same-window-action?'). The split-below arm of
-      ;; that policy is what "below the selected window" comes to, so the
-      ;; name only has to be recognisable.
-      ;;--------------------------------------------------------------
-      (list 'display-buffer-below-selected))
+    ;; `display-buffer-below-selected` is a real action function now,
+    ;; defined with the rest of the protocol above; it used to be a data
+    ;; list this library recognised by name.
 
     (define (temp-buffer-window-setup buffer-or-name)
       ;; GNU Emacs's `temp-buffer-window-setup' (window.el:3287): "Set
@@ -3730,7 +4652,7 @@ by this function.  This happens in an interactive call."
     ;; ^ Emacs 31's `defcustom`s and their defaults: the absolute minimum
     ;; a window may be in any circumstances (`window.el:437').
     ;;
-    ;; `window-resize-pixelwise' is `window.c`'s own DEFVAR_BOOL
+    ;; `*window-resize-pixelwise*' is `window.c`'s own DEFVAR_BOOL
     ;; (`:9575') and lives with the other window variables below, not
     ;; as a second binding here.
     ;;
@@ -3797,6 +4719,35 @@ by this function.  This happens in an interactive call."
          ((or (window-live-p window) (window-internal? window)) window)
          (else (error "~a is not a valid window" window)))))
 
+    (define (window-normalize-frame . args)
+      ;; GNU Emacs's `window-normalize-frame` (`frame.el`): "Return the
+      ;; frame of FRAME. FRAME must be a live frame or a valid window;
+      ;; nil stands for the selected frame."
+      ;;
+      ;; **Placement departure**: the function is `frame.el`'s and it
+      ;; needs `window-normalize-window`, which is this library's -
+      ;; `frame.scm` is below this one and cannot call upward.
+      ;;--------------------------------------------------------------
+      (let ((thing (window--opt args 0)))
+        (cond ((not thing) (selected-frame))
+              ((frame-type? thing) thing)
+              (else (window-frame (window-normalize-window thing))))))
+
+    (define (window--sanitize-margin margin left right)
+      ;; GNU Emacs's `window--sanitize-margin` (`window.el:10071`):
+      ;; "Return MARGIN if it's a number between LEFT and RIGHT. Return
+      ;; 0 otherwise."
+      ;;
+      ;; **Placement departure**: `window.el` puts it beside
+      ;; `fit-frame-to-buffer`, which this tree keeps in `xdisp.scm`
+      ;; (measuring text needs the face layer, and `window.scm` is below
+      ;; it). The arithmetic belongs here; `xdisp.scm` imports it.
+      ;;--------------------------------------------------------------
+      (if (and (number? margin)
+               (<= left (- right margin)) (<= margin right))
+          margin
+          0))
+
     (define (window-valid-p thing)
       ;; GNU Emacs's `window-valid-p` (`window.c`): "Return t if OBJECT
       ;; is a valid window." A valid window is either a live window or an
@@ -3806,13 +4757,14 @@ by this function.  This happens in an interactive call."
            (or (window-live-p thing) (window-internal? thing))
            #t))
 
-    (define window-resize-pixelwise #f)
-    ;; ^ GNU Emacs's `window-resize-pixelwise` (`window.c:9575`): "Non-nil
-    ;; means resize windows pixelwise." A plain variable, as the C's
-    ;; `DEFVAR_BOOL` is - nothing `let`-binds it, and a user `setq`s it.
-    ;; The self-assignment keeps the compiler from folding the read to
-    ;; its load-time value.
-    (set! window-resize-pixelwise window-resize-pixelwise)
+    (define *window-resize-pixelwise* (make-parameter #f))
+    ;; ^ GNU Emacs's `*window-resize-pixelwise*` (`window.c:9575`): "Non-nil
+    ;; means resize windows pixelwise." A *parameter*, by the tree's
+    ;; convention for a variable the ported Elisp `let`-binds:
+    ;; `transient--fit-window-to-buffer` binds it around a fit, so a
+    ;; plain variable cannot carry the value (the `fringe-mode`
+    ;; precedent applies only to names; a plain `let` of a parameter's
+    ;; name is no binding at all).
 
     (define (frame-char-size window-or-frame . args)
       ;; GNU Emacs's `frame-char-size` (`window.el:405`): the frame's
@@ -3932,7 +4884,7 @@ by this function.  This happens in an interactive call."
                            (window-scroll-bar-width window)
                            (window-right-divider-width window))))
                   (if pixelwise
-                      (max (if window-resize-pixelwise
+                      (max (if (*window-resize-pixelwise*)
                                pixel-width
                                (* (ceiling (/ pixel-width char-size)) char-size))
                            (if (window--min-size-ignore-p window ignore)
@@ -3952,7 +4904,7 @@ by this function.  This happens in an interactive call."
                                 (window-bottom-divider-width window)))
                        (pixel-height (* rows char-size)))
                   (if pixelwise
-                      (max (if window-resize-pixelwise
+                      (max (if (*window-resize-pixelwise*)
                                pixel-height
                                (* (ceiling (/ pixel-height char-size)) char-size))
                            (if (window--min-size-ignore-p window ignore)
@@ -4271,7 +5223,7 @@ by this function.  This happens in an interactive call."
         (set! window (window-normalize-window window))
         (let ((char-size (frame-char-size window horizontal)))
           (if pixelwise
-              (if (and round-maybe (not window-resize-pixelwise))
+              (if (and round-maybe (not (*window-resize-pixelwise*)))
                   (* (round (/ size char-size)) char-size)
                   size)
               (* size char-size)))))
@@ -4621,7 +5573,7 @@ by this function.  This happens in an interactive call."
                (last (window-last-child parent))
                (parent-total (+ (window-size parent horizontal #t) delta))
                (char-size (or char-size
-                              (and window-resize-pixelwise 1)
+                              (and (*window-resize-pixelwise*) 1)
                               (frame-char-size window horizontal)))
                (best-window #f) (best-value #f) (best-delta #f))
           (let* ((sub (let loop ((w first))
@@ -6134,5 +7086,37 @@ When point is already on that position, then signal an error."
     ;; scroll commands' use of it is not carried here; View mode's
     ;; `view-really-at-end` reads it (`view.el:701`) and that is the
     ;; reader this option has today.
+
+    (define (quit-windows-on . args)
+      ;; GNU Emacs's `quit-windows-on` (`window.el:5601`): "Quit all
+      ;; windows showing BUFFER-OR-NAME."
+      ;;
+      ;; `bury-buffer-internal` is buffer.c's C function here - the
+      ;; effect is `(bury-buffer)` on that buffer, which is what the
+      ;; C does without the display bookkeeping this tree does not
+      ;; have (no window-local buffer lists beyond `prev-buffers`).
+      ;;--------------------------------------------------------------
+      (let* ((buffer-or-name (if (pair? args) (car args) #f))
+             (kill (if (and (pair? args) (pair? (cdr args))) (cadr args) #f))
+             (frame (if (and (pair? args) (pair? (cdr args)) (pair? (cddr args)))
+                        (caddr args) #f))
+             (buffer (cond ((not buffer-or-name) (current-buffer))
+                           ((bufferp buffer-or-name) buffer-or-name)
+                           (else (get-buffer buffer-or-name))))
+             (frames (cond ((not frame) #t) ((eq? frame #t) #f) (else frame))))
+        (for-each
+         (lambda (window)
+           (if (eq? (window-buffer window) buffer)
+               (begin
+                 (with-current-buffer buffer
+                   (run-hooks *quit-window-hook*))
+                 (quit-restore-window
+                  window (if kill 'killing 'burying))))
+           (if (window-live-p window)
+               (unrecord-window-buffer window buffer #t)))
+         (window-list-1 #f #f frames))
+        (cond ((not (buffer-live-p buffer)) #f)
+              (kill (%kill-buffer buffer))
+              (else (with-current-buffer buffer (bury-buffer))))))
 
     ))

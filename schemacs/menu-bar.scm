@@ -28,11 +28,13 @@
   ;;     Menu" (needs a menu built from a list at click time) and
   ;;     "Clear" (`delete-active-region') are not.
   ;;
-  ;;   Options: the Show/Hide submenu carries the toggles this tree has
-  ;;     (Tool Bar/Tab Bar/Menu Bar, Tooltips, Scroll Bar, Fringe, Window
-  ;;     Tab Line, Size/Line/Column indication), the Line Wrapping
-  ;;     submenu its three commands, the Multilingual Environment the
-  ;;     coding-system commands. Customize (the UI is not ported), Save
+  ;;   Options: the Customize submenu (`menu-bar-custom-menu', the whole
+  ;;     of Emacs's list - the options, faces, groups, the changed/saved
+  ;;     scans and the theme chooser), the Show/Hide submenu carrying the
+  ;;     toggles this tree has (Tool Bar/Tab Bar/Menu Bar, Tooltips,
+  ;;     Scroll Bar, Fringe, Window Tab Line, Size/Line/Column
+  ;;     indication), the Line Wrapping submenu its three commands, the
+  ;;     Multilingual Environment the coding-system commands. Save
   ;;     Options (no custom-file writer), Packages, the font panel, the
   ;;     debugger toggles (no `debug-on-error`), CUA, uniquify,
   ;;     save-place/desktop, Battery/Time, Speedbar/Outlines, line
@@ -59,7 +61,7 @@
     ;; The key sequence a binding is written with, and the map it is
     ;; written into.
     (only (schemacs keymap)
-          make-sparse-keymap define-key keymap-lookup *default-keymap*
+          make-sparse-keymap define-key %keymap-lookup *default-keymap*
           keymap-bindings %set!keymap-order! keymap-type? map-keymap)
     ;; `substitute-key-definition` builds `tty-menu-navigation-map`, and
     ;; `event-end` is `popup-menu-normalize-position`'s.
@@ -212,7 +214,9 @@
     (only (schemacs editfns) message)
     ;; The Show/Hide entries set their variables the way Customize does,
     ;; which is the only route that runs a `define-custom`'s `:set`.
-    (only (schemacs cus-edit) customize-set-variable)
+    (only (schemacs cus-edit) customize-set-variable
+          customize-mark-to-save custom-save-all)
+    (only (schemacs symbol-props) get)
     ;; "Multilingual Environment" is `mule-cmds.el`'s menu.
     (only (schemacs international mule-cmds) mule-menu-keymap)
     ;; The two seams `mouse.scm` leaves for this library: the popup a
@@ -225,6 +229,7 @@
 
   (export
    menu-bar-separator
+   menu-bar-custom-menu
    menu-bar-file-menu menu-bar-edit-menu menu-bar-print-menu
    menu-bar-goto-menu menu-bar-options-menu menu-bar-tools-menu
    menu-bar-help-menu menu-bar-describe-menu
@@ -258,7 +263,7 @@
    menu-bar-search-words menu-bar-search-symbols
    toggle-case-fold-search
    ;; The debugger toggles (`menu-bar.el:1578`-`:1587`).
-   toggle-debug-on-error toggle-debug-on-quit
+   toggle-debug-on-error toggle-debug-on-quit menu-bar-options-save
    menu-bar-last-search-type
    nonincremental-search-forward nonincremental-search-backward
    nonincremental-re-search-forward nonincremental-re-search-backward
@@ -288,7 +293,7 @@
 
     ;; "Don't clobber an existing menu-bar keymap, to preserve any menu-bar
     ;; key definitions made in loaddefs.el."
-    (unless (keymap-lookup *default-keymap* 'menu-bar)
+    (unless (%keymap-lookup *default-keymap* 'menu-bar)
       (define-key *default-keymap* (kbd "<menu-bar>")
                   (make-sparse-keymap "menu-bar")))
 
@@ -949,13 +954,107 @@ by \"Save Options\" in Custom buffers."
                  (if off "enabled globally" "disabled globally"))
         (force-mode-line-update #t)))
 
+    (define menu-bar-custom-menu
+      ;; GNU Emacs's `menu-bar-custom-menu` (`menu-bar.el:670`) - "The
+      ;; Options menu items" - whole. Every command it names is
+      ;; `cus-edit.el`'s and is ported (the theme chooser is
+      ;; `cus-theme.el`'s); the items hold command symbols, which the
+      ;; keymap's lookup resolves through the command table.
+      ;;--------------------------------------------------------------
+      (let ((menu (make-sparse-keymap "Customize")))
+        (define-key menu (kbd "<customize-apropos-faces>")
+          '(menu-item "Faces Matching..." customize-apropos-faces
+                      :help "Browse faces matching a regexp or word list"))
+        (define-key menu (kbd "<customize-apropos-options>")
+          '(menu-item "Options Matching..." customize-apropos-options
+                      :help "Browse options matching a regexp or word list"))
+        (define-key menu (kbd "<customize-apropos>")
+          '(menu-item "All Settings Matching..." customize-apropos
+                      :help "Browse customizable settings matching a regexp or word list"))
+        (define-key menu (kbd "<separator-1>") menu-bar-separator)
+        (define-key menu (kbd "<customize-group>")
+          '(menu-item "Specific Group..." customize-group
+                      :help "Customize settings of specific group"))
+        (define-key menu (kbd "<customize-face>")
+          '(menu-item "Specific Face..." customize-face
+                      :help "Customize attributes of specific face"))
+        (define-key menu (kbd "<customize-option>")
+          '(menu-item "Specific Option..." customize-option
+                      :help "Customize value of specific option"))
+        (define-key menu (kbd "<separator-2>") menu-bar-separator)
+        (define-key menu (kbd "<customize-changed>")
+          '(menu-item "New Options..." customize-changed
+                      :help "Options and faces added or changed in recent Emacs versions"))
+        (define-key menu (kbd "<customize-saved>")
+          '(menu-item "Saved Options" customize-saved
+                      :help "Customize previously saved options"))
+        (define-key menu (kbd "<separator-3>") menu-bar-separator)
+        (define-key menu (kbd "<customize-browse>")
+          '(menu-item "Browse Customization Groups" customize-browse
+                      :help "Tree-like browser of all the groups of customizable options"))
+        (define-key menu (kbd "<customize>")
+          '(menu-item "Top-level Emacs Customization Group" customize
+                      :help "Top-level groups of customizable options, and their descriptions"))
+        (define-key menu (kbd "<customize-themes>")
+          '(menu-item "Custom Themes" customize-themes
+                      :help "Choose a pre-defined customization theme"))
+        menu))
+
+    (define-command (menu-bar-options-save)
+      "Save current values of Options menu items using Custom."
+      ;; GNU Emacs's `menu-bar-options-save' (`menu-bar.el:796`).
+      ;;
+      ;; **Two of the C's list are not here**, each because its variable
+      ;; has no representation this function can read: `cua-mode`,
+      ;; `display-time-mode`, `display-battery-mode`,
+      ;; `desktop-save-mode`, `window-divider-mode`, `save-place-mode`,
+      ;; `uniquify-buffer-name-style`, `font-use-system-font`,
+      ;; `current-language-environment` and `default-input-method` are
+      ;; packages this tree has not ported. `blink-cursor-mode` IS here:
+      ;; its command is hand-written (`frame.scm`), but it is declared
+      ;; with `custom-declare-variable` as a `define-minor-mode`'s
+      ;; `defcustom` would be, so `customize-mark-to-save` can read and
+      ;; save it. The remaining order is the C's.
+      ;;--------------------------------------------------------------
+      (interactive '())
+      (let ((need-save #f))
+        ;; "These are set with menu-bar-make-mm-toggle, which does not
+        ;; put on a customized-value property."
+        (for-each
+         (lambda (elt)
+           (when (customize-mark-to-save elt)
+             (set! need-save #t)))
+         '(line-number-mode column-number-mode size-indication-mode
+           show-paren-mode transient-mark-mode blink-cursor-mode
+           menu-bar-mode tab-bar-mode tool-bar-mode))
+        ;; "These are set with customize-set-variable."
+        (for-each
+         (lambda (elt)
+           (when (and (get elt 'customized-value)
+                      (customize-mark-to-save elt))
+             (set! need-save #t)))
+         '(scroll-bar-mode debug-on-quit debug-on-error
+           tooltip-mode fringe-mode
+           indicate-empty-lines indicate-buffer-boundaries
+           case-fold-search text-mode-hook tool-bar-position))
+        ;; "Save if we changed anything."
+        (when need-save
+          (custom-save-all))))
+
     (define menu-bar-options-menu
       ;; GNU Emacs's `menu-bar-options-menu` (`menu-bar.el:1529`), less
-      ;; Customize, Packages, Save Options, the font entries,
-      ;; desktop/save-place/uniquify and CUA - see the header. The
-      ;; definition order is the C's, so the reversed display order is
-      ;; the C's too.
+      ;; Packages, the font entries, desktop/save-place/uniquify and
+      ;; CUA - see the header. The definition order is the C's, so the
+      ;; reversed display order is the C's too.
       (let ((menu (make-sparse-keymap "Options")))
+        ;; Emacs defines `[customize]` first, so with the prepending
+        ;; keymaps it is displayed last, below its separator.
+        (define-key menu (kbd "<customize>")
+          `(menu-item "Customize Emacs" ,menu-bar-custom-menu))
+        (define-key menu (kbd "<save>")
+          '(menu-item "Save Options" menu-bar-options-save
+                      :help "Save options set from the menu above"))
+        (define-key menu (kbd "<custom-separator>") menu-bar-separator)
         (define-key menu (kbd "<showhide>")
           `(menu-item "Show/Hide" ,menu-bar-showhide-menu))
         (define-key menu (kbd "<showhide-separator>") menu-bar-separator)
@@ -1776,7 +1875,7 @@ Buffers menu is regenerated."
       ;; then `frame-or-buffer-changed-p`, or FORCE. The map is rebuilt in
       ;; place, because the `[menu-bar buffer]` binding holds this object.
       ;;--------------------------------------------------------------
-      (when (and (keymap-lookup *default-keymap* (kbd "<menu-bar> <buffer>"))
+      (when (and (%keymap-lookup *default-keymap* (kbd "<menu-bar> <buffer>"))
                  (or (and (pair? force) (car force))
                      (frame-or-buffer-changed-p)))
         (let* ((buffers (buffer-list))
@@ -2131,7 +2230,7 @@ created in the future."
             (source (and (pair? args) (car args))))
         (let loop ((maps (if source (list source) (lookup-keymaps))))
           (unless (null? maps)
-            (let ((def (keymap-lookup (car maps) 'menu-bar)))
+            (let ((def (%keymap-lookup (car maps) 'menu-bar)))
               (cond ((keymap-type? def)
                      (map-keymap
                       (lambda (key binding)
@@ -2279,11 +2378,11 @@ created in the future."
                         (let search ((rest map))
                           (if (null? rest)
                               #f
-                              (or (keymap-lookup (car rest) mouse-click)
+                              (or (%keymap-lookup (car rest) mouse-click)
                                   (search (cdr rest)))))))
                      (else
                       ;; "We were given a single keymap."
-                      (keymap-lookup map (list->vector event)))))
+                      (%keymap-lookup map (list->vector event)))))
               ;; "Clear out echoing, which perhaps shows a prefix arg."
               (message "")
               ;; "Maybe try again but with the submap."
@@ -2385,7 +2484,7 @@ menu-bar menu to be dropped down."
              (or (key-binding (vector 'menu-bar menu))
                  (let ((local (buffer-local-keymap (current-buffer))))
                    (and local
-                        (keymap-lookup local (vector 'menu-bar menu)))))
+                        (%keymap-lookup local (vector 'menu-bar menu)))))
              (posn-at-x-y x 0 frame)
              #f
              #t))))))

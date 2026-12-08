@@ -9,6 +9,8 @@
   ;; What is here now:
   ;;
   ;;   * `string-limit` - `subr-x.el:178`;
+  ;;   * `string-join` - `subr-x.el:106`;
+  ;;   * `thread-first` - `subr-x.el:53`;
   ;;   * `when-let*` and `and-let*` - **they are in `subr.el` in Emacs
   ;;     31** (`subr.el:2893`, `:2907`), and are carried here because
   ;;     this tree has no `subr.el` library with room for macros that
@@ -45,9 +47,13 @@
     (only (guile) syntax-case syntax quasisyntax unsyntax unsyntax-splicing
           syntax->datum datum->syntax gensym)
     (only (schemacs data) natnump)
-    (only (schemacs fns) %substring))
+    ;; `string-suffix-p` is `subr.el`'s; `subr.scm` imports neither this
+    ;; library nor anything that imports it, so this is not a cycle.
+    (only (schemacs subr) string-suffix-p)
+    (only (schemacs fns) %substring mapconcat))
 
-  (export string-limit when-let* and-let*)
+  (export string-limit string-join string-remove-suffix
+          when-let* if-let* and-let* thread-first thread-last)
 
   (begin
 
@@ -124,6 +130,35 @@
                              (begin #,@#'body)))
                      #`(let* #,bvars #f))))))))))
 
+    (define-syntax if-let*
+      ;; GNU Emacs's `if-let*' (`subr.el:2864'): "Bind variables
+      ;; according to VARLIST and evaluate THEN or ELSE. Evaluate each
+      ;; binding in turn, as in `let*', stopping if a binding value is
+      ;; nil. If all are non-nil return the value of THEN, otherwise the
+      ;; value of the last form in ELSE, or nil if there are none."
+      ;;--------------------------------------------------------------
+      (lambda (stx)
+        (syntax-case stx ()
+          ((_ bindings then else ...)
+           ;; A pattern variable cannot be spliced into a quasisyntax
+           ;; template directly; the form is re-wrapped with this macro
+           ;; call's context, as `when-let*' re-wraps its body.
+           (let* ((vars (%build-bindings (syntax->datum #'bindings)))
+                  (bvars (datum->syntax stx vars))
+                  (then-id (datum->syntax stx (syntax->datum #'then)))
+                  (else-forms (syntax->datum #'(else ...))))
+             (if (null? vars)
+                 (quasisyntax (let () #,then-id))
+                 (let ((lastvar
+                        (datum->syntax stx (car (car (reverse vars))))))
+                   (quasisyntax
+                    (let* #,bvars
+                      (if (or (not #,lastvar) (null? #,lastvar))
+                          #,(if (null? else-forms)
+                                (syntax #f)
+                                (quasisyntax (begin #,@#'(else ...))))
+                          #,then-id))))))))))
+
     (define-syntax and-let*
       (lambda (stx)
         (syntax-case stx ()
@@ -189,5 +224,68 @@ than this function."
              ((<= (string-length string) length) string)
              (end (%substring string (- (string-length string) length)))
              (else (%substring string 0 length))))))
+
+    ;;----------------------------------------------------------------
+    ;; `string-join' (`subr-x.el:106')
+    ;;----------------------------------------------------------------
+
+    (define (string-join strings . rest)
+      "Join all STRINGS using SEPARATOR.
+Optional argument SEPARATOR must be a string, a vector, or a list of
+characters; nil stands for the empty string."
+      ;; `subr-x.el:106', a `defsubst': `(mapconcat #'identity strings
+      ;; separator)`. `mapconcat` (`fns.c`) takes a nil separator as the
+      ;; empty string, so the C's optional-argument rule is its own.
+      ;;------------------------------------------------------------
+      (mapconcat (lambda (s) s) strings (if (pair? rest) (car rest) #f)))
+
+    ;;----------------------------------------------------------------
+    ;; `string-remove-suffix' (`subr-x.el')
+    ;;----------------------------------------------------------------
+
+    (define (string-remove-suffix suffix string)
+      "If STRING ends with SUFFIX, remove that suffix.
+Otherwise, just return STRING."
+      ;; `subr-x.el`'s, over this file's `string-suffix-p` - `subr.el`'s,
+      ;; which `subr-x.el` itself requires. `%substring` copies the
+      ;; properties, as Emacs's `substring` does.
+      ;;--------------------------------------------------------------
+      (if (string-suffix-p suffix string)
+          (%substring string 0 (- (string-length string)
+                                  (string-length suffix)))
+          string))
+
+    (define-syntax thread-first
+      ;; GNU Emacs's `thread-first' (`subr-x.el:53'): "Thread FORMS
+      ;; elements as the first argument of their successor. ... Note how
+      ;; the single `-' got converted into a list before threading."
+      ;;
+      ;; The C's walk builds `(fn FORM ARGS...)`, the accumulator first;
+      ;; a bare symbol becomes `(fn FORM)`. Each step is this macro
+      ;; again, which is what the template names.
+      ;;--------------------------------------------------------------
+      (lambda (stx)
+        (syntax-case stx ()
+          ((_ form)
+           #'form)
+          ((_ form (fn arg ...) rest ...)
+           #'(thread-first (fn form arg ...) rest ...))
+          ((_ form fn rest ...)
+           #'(thread-first (fn form) rest ...)))))
+
+    (define-syntax thread-last
+      ;; GNU Emacs's `thread-last' (`subr-x.el:42'): "Thread FORMS
+      ;; elements as the last argument of their successor. ... Note how
+      ;; the single `-' got converted into a list before threading."
+      ;; The accumulator goes last; a bare symbol becomes `(fn FORM)'.
+      ;;--------------------------------------------------------------
+      (lambda (stx)
+        (syntax-case stx ()
+          ((_ form)
+           #'form)
+          ((_ form (fn arg ...) rest ...)
+           #'(thread-last (fn arg ... form) rest ...))
+          ((_ form fn rest ...)
+           #'(thread-last (fn form) rest ...)))))
 
     ))

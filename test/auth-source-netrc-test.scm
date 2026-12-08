@@ -27,7 +27,8 @@
         auth-source-remember auth-source-recall auth-source-remembered-p
         auth-source-forget auth-source-forget+ auth-source-search-spec
         auth-source-json-search authinfo-mode auth-source-backend-type
-        auth-source-backend-source slot-value))
+        auth-source-backend-source auth-source-backend-host
+        auth-source-backend-user))
 
 ;; `auth-source.el`'s backend machinery: the parser, the netrc and JSON
 ;; backends, the cache, and `authinfo-mode'. Every expectation below is
@@ -118,7 +119,7 @@
     (lambda ()
       (let ((b (auth-source-backend-parse
                 (list ':source %netrc ':host "only" ':user "justme"))))
-        (list (slot-value b 'host) (slot-value b 'user))))))
+        (list (auth-source-backend-host b) (auth-source-backend-user b))))))
 
 ;;------------------------------------------------------------------
 ;; The netrc parser and normalizer

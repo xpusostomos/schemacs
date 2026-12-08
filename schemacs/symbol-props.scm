@@ -20,8 +20,8 @@
   ;; importer is unchanged; new code should import this library.
   (import
     (scheme base)
-    (only (guile) hash-ref hash-set! make-hash-table))
-  (export get put)
+    (only (guile) hash-ref hash-set! hash-for-each make-hash-table))
+  (export get put symbol-plist)
   (begin
     (define %symbol-properties (make-hash-table))
     ;; ^ Emacs's symbol properties, keyed by `(SYMBOL . PROPERTY)'.
@@ -59,4 +59,19 @@
       ;; `(put ...)' reads as the assignment it is.
       ;;--------------------------------------------------------------
       (hash-set! %symbol-properties (cons symbol property) value)
-      value)))
+      value)
+
+    (define (symbol-plist symbol)
+      ;; GNU Emacs's `symbol-plist' (`fns.c`): "Return the property list
+      ;; of SYMBOL." A *copy*, as the C's is: a caller that walks the
+      ;; answer (`define-button-type` copies a supertype's defaults) must
+      ;; not be able to `set-cdr!' the table. The order is the table's
+      ;; walk order; Emacs's is its own and neither is specified.
+      ;;--------------------------------------------------------------
+      (let ((out '()))
+        (hash-for-each
+         (lambda (key value)
+           (when (and (pair? key) (eq? (car key) symbol))
+             (set! out (cons (cdr key) (cons value out)))))
+         %symbol-properties)
+        out))))

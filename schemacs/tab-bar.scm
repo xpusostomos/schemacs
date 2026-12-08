@@ -105,7 +105,7 @@
     (only (schemacs custom) define-custom custom-initialize-default)
     (only (schemacs core easy-mmode) define-minor-mode)
     (only (schemacs keymap) define-key make-sparse-keymap
-          *default-keymap* keymap-type? keymap-lookup map-keymap)
+          *default-keymap* keymap-type? %keymap-lookup map-keymap)
     (only (schemacs subr) define-key-after)
     (only (schemacs frame)
           *current-frame* *frame-list* *default-frame-alist* delete-frame
@@ -2770,9 +2770,9 @@ marked for deletion."
       ;; that arm is not carried and the TAB pair is.
       ;;--------------------------------------------------------------
       (when (memq (*tab-bar-define-keys*) '(#t tab))
-        (unless (keymap-lookup *default-keymap* (kbd "C-<tab>"))
+        (unless (%keymap-lookup *default-keymap* (kbd "C-<tab>"))
           (define-key tab-bar-mode-map (kbd "C-<tab>") tab-bar-switch-to-next-tab))
-        (unless (keymap-lookup *default-keymap* (kbd "C-S-<tab>"))
+        (unless (%keymap-lookup *default-keymap* (kbd "C-S-<tab>"))
           (define-key tab-bar-mode-map (kbd "C-S-<tab>")
             tab-bar-switch-to-prev-tab))))
 

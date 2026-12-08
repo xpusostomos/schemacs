@@ -400,7 +400,23 @@
     ;; Buffer-local fringe state (`buffer.c:5573'-`:5663')
     ;;----------------------------------------------------------------
 
-    (define-custom *fringe-indicator-alist* '()
+    (define-custom *fringe-indicator-alist*
+      ;; The defaults `fringe.el:65'-`:84' installs at dump time - the
+      ;; standard value, declared here rather than applied below (a
+      ;; `setq' after the declaration left the standard nil and made
+      ;; `customize-rogue' report this option at every startup).
+      (list (cons 'truncation (list 'left-arrow 'right-arrow))
+            (cons 'continuation (list 'left-curly-arrow 'right-curly-arrow))
+            (cons 'overlay-arrow 'right-triangle)
+            (cons 'up 'up-arrow)
+            (cons 'down 'down-arrow)
+            (cons 'top (list 'top-left-angle 'top-right-angle))
+            (cons 'bottom (list 'bottom-left-angle 'bottom-right-angle
+                                'top-right-angle 'top-left-angle))
+            (cons 'top-bottom (list 'left-bracket 'right-bracket
+                                    'top-right-angle 'top-left-angle))
+            (cons 'empty-line 'empty-line)
+            (cons 'unknown 'question-mark))
       "Mapping from logical to physical fringe indicator bitmaps.
 The value is an alist where each element (INDICATOR . BITMAPS)
 specifies the fringe bitmaps used to display a specific logical
@@ -414,7 +430,14 @@ fringe indicator."
     (define (set!fringe-indicator-alist value)
       (set-buffer-local-value! (current-buffer) 'fringe-indicator-alist value))
 
-    (define-custom *fringe-cursor-alist* '()
+    (define-custom *fringe-cursor-alist*
+      ;; `fringe.el''s default, for the same reason as the indicator
+      ;; alist above.
+      (list (cons 'box 'filled-rectangle)
+            (cons 'hollow 'hollow-rectangle)
+            (cons 'bar 'vertical-bar)
+            (cons 'hbar 'horizontal-bar)
+            (cons 'hollow-small 'hollow-square))
       "Mapping from logical to physical fringe cursor bitmaps."
       :type 'sexp
       :group 'fringe)
@@ -467,27 +490,6 @@ If nil, also continue lines which are exactly as wide as the window."
 
     (define (overflow-newline-into-fringe)
       (*overflow-newline-into-fringe*))
-
-    ;; The defaults `fringe.el:65'-`:84' installs at dump time.
-    (*fringe-indicator-alist*
-     (list (cons 'truncation (list 'left-arrow 'right-arrow))
-           (cons 'continuation (list 'left-curly-arrow 'right-curly-arrow))
-           (cons 'overlay-arrow 'right-triangle)
-           (cons 'up 'up-arrow)
-           (cons 'down 'down-arrow)
-           (cons 'top (list 'top-left-angle 'top-right-angle))
-           (cons 'bottom (list 'bottom-left-angle 'bottom-right-angle
-                               'top-right-angle 'top-left-angle))
-           (cons 'top-bottom (list 'left-bracket 'right-bracket
-                                   'top-right-angle 'top-left-angle))
-           (cons 'empty-line 'empty-line)
-           (cons 'unknown 'question-mark)))
-    (*fringe-cursor-alist*
-     (list (cons 'box 'filled-rectangle)
-           (cons 'hollow 'hollow-rectangle)
-           (cons 'bar 'vertical-bar)
-           (cons 'hbar 'horizontal-bar)
-           (cons 'hollow-small 'hollow-square)))
 
     ;;----------------------------------------------------------------
     ;; Logical -> physical (`fringe.c:715'-`:836')

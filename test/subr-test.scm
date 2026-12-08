@@ -7,17 +7,18 @@
        event-convert-list event-symbol-elements with-silent-modifications
        define-key-after keymap-canonicalize
        add-hook remove-hook
-       assoc-delete-all assq-delete-all
+       assoc-delete-all assq-delete-all alist-get
        string-lines ensure-list
        make-progress-reporter progress-reporter-update
        progress-reporter-force-update progress-reporter-done
        progress-reporter-text
        *progress-reporter-update-functions*
-       *progress-reporter-message-function*)
+       *progress-reporter-message-function*
+       delete-consecutive-dups)
  (only (schemacs keymap)
        keymap-index keymap-index->events
        make-sparse-keymap define-key set-keymap-parent keymap-parent
-       keymap-type? keymap-lookup lookup-key keymapp map-keymap)
+       keymap-type? %keymap-lookup lookup-key keymapp map-keymap)
  ;; `function-key-map''s translation of a named key into the character it
  ;; means, which is `read_key_sequence''s step.
  (only (schemacs keyboard) function-key-translate)
@@ -282,13 +283,13 @@
   (let ((m (make-sparse-keymap)))
     (define-key m (kbd "a") (make-sparse-keymap))
     (define-key-after m (kbd "a b") 'fab)
-    (keymap-lookup m (kbd "a b"))))
+    (%keymap-lookup m (kbd "a b"))))
 
 (test-equal "define-key-after: a missing prefix defines nothing"
   #f
   (let ((m (make-sparse-keymap)))
     (define-key-after m (kbd "a b") 'fab)
-    (keymap-lookup m (kbd "a b"))))
+    (%keymap-lookup m (kbd "a b"))))
 
 (test-equal "keymap-canonicalize: inheritance resolved, child wins"
   '((98 cb) (97 pa))
@@ -318,7 +319,7 @@
     (define-key child (kbd "s") cm)
     (set-keymap-parent child parent)
     (let* ((canon (keymap-canonicalize child))
-           (merged (keymap-lookup canon (kbd "s"))))
+           (merged (%keymap-lookup canon (kbd "s"))))
       ;; Emacs: (keymap (keymap (120 . cx)) (keymap (121 . py))) - a list
       ;; of two maps, walked in that order. Here a record with the child
       ;; map's bindings and the parent map as its own parent, which
@@ -399,6 +400,19 @@
   (assoc-delete-all 'wc '((name . "x") tab (wc . 1) (group . "g"))))
 (test-equal '((name . "x") tab)
   (assq-delete-all 'wc '((name . "x") tab (wc . 1))))
+
+;; **`alist-get` takes the missing alist.** Emacs's `(assq KEY nil)` is
+;; nil; here an unset `defvar` is `#f` as well as `'()`, and the raw
+;; `assq` raises on `#f` - measured while a transient prefix was being
+;; set up with no levels file.
+(test-equal 2
+  (alist-get 'b '((a . 1) (b . 2))))
+(test-equal #f
+  (alist-get 'b #f))
+(test-equal 'none
+  (alist-get 'b #f 'none))
+(test-equal 2
+  (alist-get "b" '(("a" . 1) ("b" . 2)) #f #f equal?))
 
 ;; ------------------------------------------------------------------
 ;; add-hook's LOCAL arm, and the merged value a runner sees
@@ -556,3 +570,24 @@
 
 (test-end "schemacs_editor_subr_progress")
 (test-end "schemacs_editor_subr_lines")
+
+;;----------------------------------------------------------------------
+;; delete-consecutive-dups - subr.el:944
+;;----------------------------------------------------------------------
+
+(test-begin "schemacs_editor_subr_consecutive_dups")
+
+(test-equal "runs of equal elements collapse to the earliest"
+  '("a" "b" "a")
+  (delete-consecutive-dups (list "a" "a" "b" "b" "b" "a")))
+(test-equal "a circular list treats the ends as neighbours"
+  '("a" "b")
+  (delete-consecutive-dups (list "a" "b" "a") #t))
+(test-equal "a single element is answered as it stands"
+  '("a")
+  (delete-consecutive-dups (list "a")))
+(test-equal "and the empty list"
+  '()
+  (delete-consecutive-dups '()))
+
+(test-end "schemacs_editor_subr_consecutive_dups")

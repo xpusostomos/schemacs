@@ -13,7 +13,7 @@
  (only (schemacs core debug)
        debug debugger-mode debugger-mode-map debugger-continue debugger-quit
        debugger-setup-buffer debugger--insert-header debugger-value)
- (only (schemacs keymap) keymap-lookup)
+ (only (schemacs keymap) %keymap-lookup)
  (only (schemacs character) kbd)
  (only (schemacs syntax) make-scan-error)
  (only (schemacs search) make-search-failed)
@@ -268,9 +268,9 @@
 ;; remap to `undefined`).
 (test-equal "the debugger map binds c and q"
             '(#t #t)
-            (list (eq? (keymap-lookup debugger-mode-map (kbd "c"))
+            (list (eq? (%keymap-lookup debugger-mode-map (kbd "c"))
                        debugger-continue)
-                  (eq? (keymap-lookup debugger-mode-map (kbd "q"))
+                  (eq? (%keymap-lookup debugger-mode-map (kbd "q"))
                        debugger-quit)))
 
 (test-end "schemacs_editor_debug")

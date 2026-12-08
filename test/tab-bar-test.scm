@@ -47,7 +47,7 @@
        buffer-read-only?)
  (only (schemacs keyboard) tab-bar-items *last-read-event*)
  (only (schemacs menu-bar) menu-bar-keymap)
- (only (schemacs keymap) keymap-type? keymap-lookup)
+ (only (schemacs keymap) keymap-type? %keymap-lookup)
  (only (schemacs subr) kbd)
  (only (schemacs xdisp) render! posn-at-x-y)
  (only (schemacs editfns) point buffer-string)
@@ -251,9 +251,9 @@
 ;; `tab-bar-map` does (`tab-bar.el:562`): `<drag-mouse-1>` moves a tab and
 ;; `<down-mouse-3>` opens the context menu.
 (test-equal '(#t #t)
-  (list (eq? (keymap-lookup tab-bar-map (kbd "<drag-mouse-1>"))
+  (list (eq? (%keymap-lookup tab-bar-map (kbd "<drag-mouse-1>"))
              tab-bar-mouse-move-tab)
-        (eq? (keymap-lookup tab-bar-map (kbd "<down-mouse-3>"))
+        (eq? (%keymap-lookup tab-bar-map (kbd "<down-mouse-3>"))
              tab-bar-mouse-context-menu)))
 
 ;; **A tab moves to another frame** - `tab-bar-move-tab-to-frame`
@@ -585,10 +585,10 @@
 ;; `tty-editor-tests` walks. The digits and `-` keep their
 ;; prefix-argument meaning.
 (test-equal '(undefined digit-argument negative-argument)
-  (list (keymap-lookup tab-switcher-mode-map
+  (list (%keymap-lookup tab-switcher-mode-map
                        (vector 'remap 'self-insert-command))
-        (keymap-lookup tab-switcher-mode-map (vector (char->integer #\5)))
-        (keymap-lookup tab-switcher-mode-map (vector (char->integer #\-)))))
+        (%keymap-lookup tab-switcher-mode-map (vector (char->integer #\5)))
+        (%keymap-lookup tab-switcher-mode-map (vector (char->integer #\-)))))
 
 ;; Selecting a line of the list switches to that tab and kills the list.
 ;; The line selected on entry is the second one, which is the most
@@ -617,8 +617,8 @@
     (parameterize ((*current-frame* frame) (*current-buffer* #f))
       (let ((map (menu-bar-keymap)))
         (list (keymap-type? map)
-              (keymap-type? (keymap-lookup map 'file))
-              (keymap-type? (keymap-lookup map 'edit)))))))
+              (keymap-type? (%keymap-lookup map 'file))
+              (keymap-type? (%keymap-lookup map 'edit)))))))
 
 ;; **`tab-bar-split-tab`** - `tab-bar.el:1978`. Three windows in one tab,
 ;; ARG 1, the selected window the top one: the pivot is the first child

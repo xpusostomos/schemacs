@@ -86,6 +86,11 @@
     (only (schemacs menu-bar)
           menu-bar-edit-menu menu-bar-separator kill-this-buffer
           menu-find-file-existing)
+    ;; The Custom buffers' tool bar builds through this library's
+    ;; `tool-bar-local-item-from-menu'. cus-edit cannot import it
+    ;; (menu-bar imports cus-edit and this library imports menu-bar), so
+    ;; the function is handed over as this library loads.
+    (only (schemacs cus-edit) *tool-bar-local-item-from-menu-function*)
     (only (schemacs simple) undo)
     (only (schemacs files) find-file save-buffer)
     (only (schemacs dired) dired-from-menubar)
@@ -494,6 +499,10 @@ holds a keymap."
                           props)))))))
         (tool-bar--flush-cache)
         (force-mode-line-update)))
+
+    ;; `cus-edit.scm`'s Custom tool bar builds through this function; see
+    ;; the import's note for why it arrives as a seam.
+    (*tool-bar-local-item-from-menu-function* tool-bar-local-item-from-menu)
 
     ;;----------------------------------------------------------------
     ;; The standard items - `tool-bar.el:326`

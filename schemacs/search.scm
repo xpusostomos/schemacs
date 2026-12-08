@@ -1438,7 +1438,8 @@
       ;; buffer stops at the restriction; an explicit bound is checked
       ;; against point and then clipped to it.
       ;;--------------------------------------------------------------
-      (let ((pt (buffer-pt ed)))
+      (let ((bound (if (markerp bound) (marker-position bound) bound))
+            (pt (buffer-pt ed)))
         (cond
          ((not bound) (if backward (buffer-beg ed) (buffer-z ed)))
          (else

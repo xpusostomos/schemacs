@@ -79,7 +79,7 @@
    *jit-lock-contextually*
    *jit-lock-context-time*
    jit-lock-context-fontify
-   jit-lock-contextually
+   jit-lock-contextually set!jit-lock-contextually!
    jit-lock-context-timer
    jit-lock-context-unfontify-pos
    *jit-lock-defer-time*)

@@ -105,6 +105,9 @@
     (only (schemacs files)
           abbreviate-file-name create-file-buffer get-free-disk-space
           find-file-noselect
+          ;; `dired-revert` applies the directory's `.dir-locals.scm` to
+          ;; the listing, as `(dired.el:2274)` does.
+          hack-dir-local-variables-non-file-buffer
           ;; the two backup-name predicates `dired-flag-auto-save-files`
           ;; and `dired-flag-backup-files` filter with.
           auto-save-file-name-p backup-file-name-p
@@ -151,7 +154,8 @@
           set!major-mode set-buffer
           *inhibit-read-only*
           set!mode-name set-buffer-local-value! set-buffer-modified-p
-          use-local-map with-current-buffer set!buffer-read-only bufferp)
+          use-local-map with-current-buffer set!buffer-read-only bufferp
+          buffer-file-name)
     (only (schemacs editfns)
           bobp bolp buffer-substring buffer-substring-no-properties char-after
           char-before delete-region eobp eolp forward-line format
@@ -356,6 +360,7 @@
    dired-next-dirline
    dired-prev-dirline
    dired-up-directory
+   dired-jump dired-jump-other-window
    dired-other-window
    dired-find-file-other-window
    dired-find-alternate-file
@@ -3602,10 +3607,9 @@ for SWITCHES."
       ;; bound to `revert-buffer', which is what finds it here.
       ;;
       ;; Not ported: the saved cursor and window positions
-      ;; (`dired-save-positions'/'dired-restore-positions'),
-      ;; `hack-dir-local-variables-non-file-buffer' (dir-locals is not
-      ;; ported) and `dired--align-all-files' - each named where the C
-      ;; has it.
+      ;; (`dired-save-positions'/'dired-restore-positions') and
+      ;; `dired--align-all-files' - each named where the C has it.
+      ;; `hack-dir-local-variables-non-file-buffer` is carried, below.
       ;;--------------------------------------------------------------
       (widen)                           ; "just in case user narrowed"
       (let* ((modflag (buffer-modified-p))
@@ -3651,6 +3655,11 @@ for SWITCHES."
                             (hide 1))))
                     hidden-subdirs))
         (unless modflag (restore-buffer-modified-p #f))
+        ;; `(hack-dir-local-variables-non-file-buffer)' (`dired.el:2274').
+        ;; It reads what the hooks above changed - the buffer's
+        ;; `default-directory' and its major mode - which is why the C
+        ;; calls it after the restore.
+        (hack-dir-local-variables-non-file-buffer)
         ;; Emacs's `dired-revert' answers nil (`restore-buffer-modified-p'
         ;; is the C's last form and `set-buffer-modified-p' answers nil);
         ;; the unspecified value this tree's setters answer is true, and
@@ -3819,9 +3828,11 @@ for SWITCHES."
       ;; `desktop-save-buffer', `buffer-stale-function',
       ;; `buffer-auto-revert-by-notification', `page-delimiter',
       ;; `list-buffers-directory', `grep-read-files-function',
-      ;; `dired-switches-alist', the invisibility spec,
-      ;; `hack-dir-local-variables-non-file-buffer', the `dnd' and
+      ;; `dired-switches-alist', the invisibility spec, the `dnd' and
       ;; isearch/context-menu hooks, and `window-point-context-*'.
+      ;; `hack-dir-local-variables-non-file-buffer` is called from
+      ;; `dired-revert` here, which is what a fresh listing runs; the C
+      ;; calls it from both places.
       ;;--------------------------------------------------------------
       "Mode for \"editing\" directory listings."
       (let ((dirname (and (pair? rest) (car rest)))
@@ -3875,6 +3886,9 @@ for SWITCHES."
         ;; the switches are already set, and `t' is NO-REVERT, so what
         ;; `dired-sort-other' would add - `dired-sort-R-check''s subdir
         ;; save and the mode line's "by date" - is what it does not.
+        ;; `(hack-dir-local-variables-non-file-buffer)' (`dired.el:2944'):
+        ;; "before sorting", which is why it is here.
+        (hack-dir-local-variables-non-file-buffer)
         (dired-sort-other (dired-actual-switches) #t)
         ;; The C's `(setq-local font-lock-defaults
         ;; '(dired-font-lock-keywords t nil nil beginning-of-line))'
@@ -5068,6 +5082,72 @@ only the marked files, or none if no files are marked."
          arg #t)
         (for-each (lambda (m) (set-marker m #f)) markers))
       (dired-post-do-command))
+
+    (define-command (dired-jump . args)
+      "Jump to Dired buffer corresponding to current buffer.
+If in a buffer visiting a file, Dired that file's directory and
+move to that file's line in the directory listing.
+
+If the current buffer isn't visiting a file, Dired `default-directory'.
+
+If in Dired already, pop up a level and goto old directory's line.
+In case the proper Dired file line cannot be found, refresh the Dired
+buffer and try again.
+
+When OTHER-WINDOW is non-nil, jump to Dired buffer in other window.
+
+When FILE-NAME is non-nil, jump to its line in Dired.
+Interactively with prefix argument, read FILE-NAME."
+      ;; GNU Emacs's `dired-jump` (`dired.el:5457`, late in the file; it
+      ;; is here beside `dired-do-delete` because the two commands that
+      ;; follow the C's - the archive and tar arms - wait on
+      ;; archive-mode/tar-mode). The `archive-subfile-mode` and
+      ;; `tar-subfile-mode` arms are not carried: neither package is
+      ;; ported. `dired-omit-mode` (dired-x.el) is not ported either, so
+      ;; the C's last resort -"Toggle omitting, if it is on, and try
+      ;; again"- is the `#f` it is when omitting is off (a named gap).
+      ;;--------------------------------------------------------------
+      (interactive (list #f (and (current-prefix-arg)
+                                 (read-file-name "Jump to Dired file: "))))
+      (let* ((other-window (and (pair? args) (car args)))
+             (file-name (and (pair? args) (pair? (cdr args)) (cadr args)))
+             ;; "Expand file-name before `dired-goto-file' call:
+             ;; `dired-goto-file' requires its argument to be an absolute
+             ;; file name; the result of `read-file-name' could be
+             ;; an abbreviated file name (Bug#24409)."
+             (file (or (and file-name (expand-file-name file-name))
+                       (buffer-file-name)))
+             (dir (if file (file-name-directory file) (default-directory))))
+        (if (and (eq? (major-mode) 'dired-mode) (not file-name))
+            (let ((dir (dired-current-directory)))
+              (dired-up-directory other-window)
+              (unless (dired-goto-file dir)
+                ;; refresh and try again
+                (let ((insert (*dired-insert-subdir-function*)))
+                  (when insert (insert (file-name-directory dir))))
+                (dired-goto-file dir)))
+            (begin
+              (if other-window
+                  (dired-other-window dir)
+                  (dired dir))
+              (when file
+                (or (dired-goto-file file)
+                    ;; refresh and try again
+                    (begin
+                      (let ((insert (*dired-insert-subdir-function*)))
+                        (when insert (insert (file-name-directory file))))
+                      (dired-goto-file file))))))))
+
+    (define-command (dired-jump-other-window . args)
+      "Like \\[dired-jump] (`dired-jump') but in other window.
+If this command needs to split the current window, it by default obeys
+the user options `split-height-threshold' and `split-width-threshold',
+when it decides whether to split the window horizontally or vertically."
+      ;; GNU Emacs's `dired-jump-other-window` (`dired.el:5513`).
+      ;;--------------------------------------------------------------
+      (interactive (list (and (current-prefix-arg)
+                              (read-file-name "Jump to Dired file: "))))
+      (dired-jump #t (if (pair? args) (car args) #f)))
 
     ;; `x' is `dired-do-flagged-delete', at `(kbd "x")' in dired.el's own
     ;; map (dired.el:2481), and `(' is `dired-hide-details-mode'

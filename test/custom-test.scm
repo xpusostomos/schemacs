@@ -19,14 +19,20 @@
        custom-add-option custom-add-dependencies custom-handle-keyword
        custom-variable-p custom--standard-value defgroup
        custom-declare-group custom-group-of-mode
-       *custom-dont-initialize* *custom-declare-variable-hook*)
+       *custom-dont-initialize* *custom-declare-variable-hook*
+       custom-autoload custom-load-symbol register-custom-load!
+       custom-add-load)
  (only (schemacs intervals) get put)
  (only (schemacs faces) face-attribute face-defface-spec
        *display-color-cells* *frame-background-mode*)
  ;; `command?` proves the theme commands registered with the command
  ;; table - which is what makes `M-x load-theme` reach them.
  (only (schemacs command) command?)
- (only (ice-9 exceptions) exception-message))
+ (only (ice-9 exceptions) exception-message)
+ ;; The two module readers the load test uses: a name exported by a
+ ;; library that has not been loaded is not bound in its (empty) module
+ ;; directory, and is once `custom-load-symbol` has loaded it.
+ (only (guile) resolve-module module-ref))
 
 ;; `custom.el`'s declaration half: `defcustom' and the
 ;; `custom-declare-variable' it calls.
@@ -447,3 +453,66 @@
   (begin (custom-set-minor-mode '*sx-minor-mode* #f) sx-minor-log))
 
 (test-end "schemacs_editor_custom_delayed_init")
+
+;;-------------------------------------------------------------
+;; Loading a variable's library on demand - `custom.el:660-706`
+;;-------------------------------------------------------------
+;;
+;; A `defcustom` in Emacs carries an autoload cookie: the declaration is
+;; dumped and the library that really defines the variable is
+;; `require`d the first time something reads it. There is no `require`
+;; here; `custom-load-symbol` maps the recorded name to a *module* - the
+;; `(schemacs NAME)` convention, or a name `register-custom-load!` has
+;; mapped - and loads it the way Emacs's `require` would. The C wraps
+;; the whole loop in `condition-case ... (error nil)`, so a name that
+;; resolves to nothing is silently ignored; that is carried.
+
+(test-begin "schemacs_editor_custom_load")
+
+(cu:custom-autoload 'sx-autoloaded "apropos")
+(test-equal "custom-autoload records the library"
+            '("apropos")
+            (get 'sx-autoloaded 'custom-loads))
+(test-equal "and marks the variable autoloadable"
+            #t
+            (get 'sx-autoloaded 'custom-autoload))
+(cu:custom-autoload 'sx-autoloaded-noset "apropos" #t)
+(test-equal "the NOSET flag is the symbol `noset`"
+            'noset
+            (get 'sx-autoloaded-noset 'custom-autoload))
+
+(define (sx-module-loaded? module name)
+  ;; Whether NAME is bound in MODULE - which it is only once the library
+  ;; defining it has been loaded. The `resolve-module` here is the
+  ;; autoload-off form: it answers the module's (possibly empty)
+  ;; directory without loading anything.
+  ;;--------------------------------------------------------------
+  (guard (e (#t #f))
+    (module-ref (resolve-module module #f) name)
+    #t))
+
+;; The autoload pass in `custom-theme-set-variables` (`custom.el:1010'):
+;; a setting whose symbol has no `standard-value` gets its libraries
+;; loaded before anything is set.
+(test-equal "the library is not loaded until something asks"
+            #f
+            (sx-module-loaded? '(schemacs apropos) 'apropos-synonyms))
+(cu:custom-autoload 'sx-theme-loaded "apropos")
+(th:custom-theme-set-variables 'user '(sx-theme-loaded #f))
+(test-equal "a theme setting autoloads the variable's library"
+            #t
+            (sx-module-loaded? '(schemacs apropos) 'apropos-synonyms))
+
+;; And `custom-load-symbol` itself: the `(schemacs NAME)` convention,
+;; then a name `register-custom-load!` has mapped.
+(cu:register-custom-load! "sx-lpr" '(schemacs lpr))
+(cu:custom-add-load 'sx-by-registry "sx-lpr")
+(test-equal "another library is still unloaded"
+            #f
+            (sx-module-loaded? '(schemacs lpr) 'print-buffer))
+(cu:custom-load-symbol 'sx-by-registry)
+(test-equal "a registered name loads the module it names"
+            #t
+            (sx-module-loaded? '(schemacs lpr) 'print-buffer))
+
+(test-end "schemacs_editor_custom_load")

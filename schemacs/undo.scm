@@ -40,6 +40,7 @@
    record-insert  record-delete  record-first-change
    text-editor-undo-list  set!text-editor-undo-list
    text-editor-undo-boundary!
+   undo-boundary
    text-editor-undo-disable!  text-editor-undo-enable!
    text-editor-undo-recording?
    *undo-limit*
@@ -155,6 +156,15 @@
       ;; one of the two moments that define "before the command"
       (*point-before-last-command-or-undo* (buffer-pt ed))
       (*buffer-before-last-command-or-undo* ed))
+
+    (define (undo-boundary)
+      ;; GNU Emacs's `undo-boundary' (`undo.c`): "Insert a boundary in
+      ;; the undo list. When undoing, each "boundary" is a point to
+      ;; which you can undo back, one at a time. Such boundaries are
+      ;; inserted automatically between commands." Answers nil.
+      ;;--------------------------------------------------------------
+      (text-editor-undo-boundary! (current-buffer))
+      #f)
 
     (define (undo-modified-entry? entry)
       ;; Whether ENTRY is the mark of where the buffer was last in sync

@@ -68,6 +68,11 @@
     (only (schemacs timefns) make-lisp-time)
     ;; the same regexp engine `string-match' reads
     (only (schemacs search) string-match)
+    ;; `nth` is what every `file-attribute-*` accessor is in Emacs:
+    ;; `(nth N ATTRIBUTES)`, and Emacs's `nth` answers nil past the end
+    ;; and for nil ATTRIBUTES (which `file-attributes` answers for a file
+    ;; that does not exist). `list-ref` raises on both.
+    (only (schemacs fns) nth)
     )
 
   (export
@@ -238,17 +243,17 @@
                ;; 11. "Filesystem device identifier".
                (stat:dev st))))))
 
-    (define (file-attribute-type attributes) (list-ref attributes 0))
-    (define (file-attribute-link-number attributes) (list-ref attributes 1))
-    (define (file-attribute-user-id attributes) (list-ref attributes 2))
-    (define (file-attribute-group-id attributes) (list-ref attributes 3))
-    (define (file-attribute-access-time attributes) (list-ref attributes 4))
-    (define (file-attribute-modification-time attributes) (list-ref attributes 5))
-    (define (file-attribute-status-change-time attributes) (list-ref attributes 6))
-    (define (file-attribute-size attributes) (list-ref attributes 7))
-    (define (file-attribute-modes attributes) (list-ref attributes 8))
-    (define (file-attribute-inode-number attributes) (list-ref attributes 10))
-    (define (file-attribute-device-number attributes) (list-ref attributes 11))
+    (define (file-attribute-type attributes) (nth 0 attributes))
+    (define (file-attribute-link-number attributes) (nth 1 attributes))
+    (define (file-attribute-user-id attributes) (nth 2 attributes))
+    (define (file-attribute-group-id attributes) (nth 3 attributes))
+    (define (file-attribute-access-time attributes) (nth 4 attributes))
+    (define (file-attribute-modification-time attributes) (nth 5 attributes))
+    (define (file-attribute-status-change-time attributes) (nth 6 attributes))
+    (define (file-attribute-size attributes) (nth 7 attributes))
+    (define (file-attribute-modes attributes) (nth 8 attributes))
+    (define (file-attribute-inode-number attributes) (nth 10 attributes))
+    (define (file-attribute-device-number attributes) (nth 11 attributes))
 
     ;;----------------------------------------------------------------
     ;; Reading a directory

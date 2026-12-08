@@ -51,6 +51,9 @@
     ;; what finds `:extend' in the chosen branch. Both are `fns.c`'s,
     ;; which is `intervals.scm`'s until there is an `fns.sld` of its own.
     (only (schemacs intervals) get put plist-member)
+    ;; `plist-get` is `fns.c`'s, for `face-attr-match-p`'s comparison
+    ;; (`faces.el:1794`).
+    (only (schemacs fns) plist-get)
     ;; `current-display' answers "is there a frame to realize a face
     ;; against?" - which is what Emacs's `(dolist (frame (frame-list))
     ;; (face-spec-recalc face frame))' asks, and why a `defface' at load
@@ -77,6 +80,8 @@
    ;; reading
    face-all-attributes
    face-attribute
+   face-attribute-specified-or
+   face-foreground face-background
    face-attribute-merged-with
    face-attribute-relative-p
    face-documentation
@@ -91,11 +96,17 @@
    custom-declare-face
    defface
    face-differs-from-default-p
+   face-attr-construct
+   face-attr-match-p
+   face-attribute-name-alist
+   face-default-spec
    face-spec-choose
+   face-spec-match-p
    face-spec-recalc
    face-spec-reset-face
    face-spec-set
    face-spec-set-2
+   face-user-default-spec
    face-spec-set-match-display
    ;; what the display can do, which the specs are chosen against
    display-supports-face-attributes-p
@@ -159,9 +170,16 @@
     ;; nothing has set it, and not the same as nil (which says "off").
 
     (define (facep face)
-      ;; GNU Emacs's `facep': whether FACE names a face.
+      ;; GNU Emacs's `facep': whether FACE names a face. "A face name can
+      ;; be a string or a symbol" - Emacs's `internal-lisp-face-p` takes
+      ;; both, so `(facep "bold")` is true there; a string is compared by
+      ;; the symbol it names, case-sensitively (`(facep "BOLD")` is nil in
+      ;; Emacs too).
       ;;--------------------------------------------------------------
-      (and (symbol? face) (assq face (*face-attributes*)) #t))
+      (let ((name (cond ((symbol? face) face)
+                        ((string? face) (string->symbol face))
+                        (else #f))))
+        (and name (assq name (*face-attributes*)) #t)))
 
     (define (check-face face)
       ;; GNU Emacs's `check-face': FACE, or an error naming it.
@@ -385,6 +403,35 @@
               (face-attribute-merged-with attribute value inherit)
               value))))
 
+    (define-syntax face-attribute-specified-or
+      ;; GNU Emacs's `face-attribute-specified-or' (`faces.el:518'):
+      ;; "Return VALUE or, if it's `unspecified', the result of
+      ;; evaluating BODY."
+      (syntax-rules ()
+        ((_ value body ...)
+         (let ((specified value))
+           (if (eq? specified 'unspecified)
+               (begin body ...)
+               specified)))))
+
+    (define (face-foreground face . args)
+      ;; GNU Emacs's `face-foreground' (`faces.el:526'): "Return the
+      ;; foreground color name of FACE, or nil if unspecified."
+      ;; FRAME and INHERIT are `face-attribute''s.
+      ;;--------------------------------------------------------------
+      (face-attribute-specified-or
+       (apply face-attribute face ':foreground args)
+       #f))
+
+    (define (face-background face . args)
+      ;; GNU Emacs's `face-background' (`faces.el`): "Return the
+      ;; background color name of FACE, or nil if unspecified."
+      ;; FRAME and INHERIT are `face-attribute''s.
+      ;;--------------------------------------------------------------
+      (face-attribute-specified-or
+       (apply face-attribute face ':background args)
+       #f))
+
     (define (face-inverse-video-p face . args)
       ;; GNU Emacs's `face-inverse-video-p' (`faces.el:605'): non-nil when
       ;; FACE specifies a non-nil `:inverse-video'.
@@ -561,9 +608,20 @@ e.g. (mapc \\='frame-set-background-mode (frame-list))."
       ;; else; a window-system frame can also show a box, which is the
       ;; `(supports :box t)' several of the standard specs test.
       ;;--------------------------------------------------------------
-      (let loop ((rest options))
-        (cond
-         ((not (and (pair? rest) (pair? (cdr rest)))) #t)
+      ;; OPTIONS is a list of attribute plists (Emacs's
+      ;; `display-supports-face-attributes-p' docstring); the specs in
+      ;; this tree often pass the one plist directly, so a first element
+      ;; that is not a list means the flat spelling.  Every set must be
+      ;; supported.
+      (let ((sets (if (and (pair? options) (pair? (car options)))
+                      options
+                      (list options))))
+        (let loop-sets ((sets sets))
+          (if (null? sets)
+              #t
+              (and (let loop ((rest (car sets)))
+                     (cond
+                      ((not (and (pair? rest) (pair? (cdr rest)))) #t)
          ((memq (car rest) '(:weight :slant :underline :inverse-video
                                       :foreground :background))
           (loop (cddr rest)))
@@ -574,9 +632,10 @@ e.g. (mapc \\='frame-set-background-mode (frame-list))."
          ;; frame's output what it can draw: a toolkit frame can, a
          ;; terminal's character cells cannot. Answering no always sent a
          ;; GUI frame to the spec's `:inherit highlight' branch.
-         ((eq? (car rest) ':box)
-          (if (*window-system*) (loop (cddr rest)) #f))
-         (else #f))))
+                      ((eq? (car rest) ':box)
+                       (if (*window-system*) (loop (cddr rest)) #f))
+                      (else #f)))
+                   (loop-sets (cdr sets)))))))
 
     (define (face-spec-set-match-display display)
       ;; GNU Emacs's `face-spec-set-match-display': whether DISPLAY, one
@@ -629,13 +688,22 @@ e.g. (mapc \\='frame-set-background-mode (frame-list))."
       ;; GNU Emacs's `face-spec-choose': the attributes SPEC picks for
       ;; this display - the first branch whose condition matches.
       ;;
+      ;; **The arguments are Emacs's** (`faces.el:1602'):
+      ;; `(face-spec-choose SPEC &optional FRAME NO-MATCH-RETVAL)'. FRAME
+      ;; is accepted and not consulted (one frame, as `face-attribute`
+      ;; says), and the *second* optional is the value answered when
+      ;; nothing matches. It used to take NO-MATCH as its first optional;
+      ;; every caller passed it that way, which is why nothing noticed.
+      ;;
       ;; A `default' condition is not a condition: it sets the attributes
       ;; that following branches are *appended to*, which is how
       ;; `mode-line-inactive' inherits from `mode-line' and then adds its
       ;; own. If nothing matches and there was a default, the default is
       ;; the whole answer.
       ;;--------------------------------------------------------------
-      (let ((no-match (if (pair? args) (car args) #f)))
+      (let ((no-match (if (and (pair? args) (pair? (cdr args)))
+                          (cadr args)
+                          #f)))
         (let loop ((tail spec) (result #f) (defaults #f) (found #f))
           (cond
            ;; A face with no spec of this kind has #f, not the empty list -
@@ -668,6 +736,95 @@ e.g. (mapc \\='frame-set-background-mode (frame-list))."
                ((face-spec-set-match-display display)
                 (loop '() thisval defaults #t))
                (else (loop (cdr tail) result defaults found)))))))))
+
+    (define face-attribute-name-alist
+      ;; GNU Emacs's `face-attribute-name-alist' (`faces.el:1246').
+      '((:family . "font family")
+        (:foundry . "font foundry")
+        (:width . "character set width")
+        (:height . "height in 1/10 pt")
+        (:weight . "weight")
+        (:slant . "slant")
+        (:underline . "underline")
+        (:overline . "overline")
+        (:extend . "extend")
+        (:strike-through . "strike-through")
+        (:box . "box")
+        (:inverse-video . "inverse-video display")
+        (:foreground . "foreground color")
+        (:background . "background color")
+        (:stipple . "background stipple")
+        (:inherit . "inheritance")))
+
+    (define (face-attr-construct face . rest)
+      ;; GNU Emacs's `face-attr-construct' (`faces.el:1536'): "Return a
+      ;; `defface'-style attribute list for FACE. ... a property list of
+      ;; pairs ATTRIBUTE VALUE for all specified face attributes".
+      ;;
+      ;; FRAME is accepted and not consulted, as `face-attribute` there.
+      ;; The pairs are pushed like Emacs's `nconc (list attr value)
+      ;; result`, so the answer is in reverse alist order.
+      ;;--------------------------------------------------------------
+      (let ((frame (and (pair? rest) (car rest))))
+        (let loop ((entries face-attribute-name-alist) (result '()))
+          (if (null? entries)
+              result
+              (let* ((attribute (car (car entries)))
+                     (value (face-attribute face attribute frame)))
+                (loop (cdr entries)
+                      (if (eq? value 'unspecified)
+                          result
+                          (append (list attribute value) result))))))))
+
+    (define (face-attr-match-p face attrs . rest)
+      ;; GNU Emacs's `face-attr-match-p' (`faces.el:1794'): "Return t if
+      ;; attributes of FACE match values in plist ATTRS."
+      ;;--------------------------------------------------------------
+      (let ((frame (and (pair? rest) (car rest))))
+        (let* ((bold (and (plist-member attrs ':bold)
+                          (not (plist-member attrs ':weight))))
+               (italic (and (plist-member attrs ':italic)
+                            (not (plist-member attrs ':slant))))
+               (plist (if (or bold italic)
+                          (append attrs '())
+                          attrs)))
+          ;; Handle the Emacs 20 :bold and :italic properties.
+          (when bold
+            (set! plist (plist-put plist ':weight 'bold)))
+          (when italic
+            (set! plist (plist-put plist ':slant 'italic)))
+          (let loop ((entries face-attribute-name-alist) (match #t))
+            (if (or (not match) (null? entries))
+                match
+                (let* ((attr (car (car entries)))
+                       (specified (if (plist-member plist attr)
+                                      (plist-get plist attr)
+                                      'unspecified))
+                       (value-now (face-attribute face attr frame)))
+                  (loop (cdr entries)
+                        (equal? specified value-now))))))))
+
+    (define (face-spec-match-p face spec . rest)
+      ;; GNU Emacs's `face-spec-match-p' (`faces.el:1825'): "Return t if
+      ;; FACE, on FRAME, matches what SPEC says it should look like."
+      ;;--------------------------------------------------------------
+      (let ((frame (and (pair? rest) (car rest))))
+        (face-attr-match-p face (face-spec-choose spec frame) frame)))
+
+    (define (face-default-spec face)
+      ;; GNU Emacs's `face-default-spec' (`faces.el:1830'): "Return the
+      ;; default face-spec for FACE, ignoring any user customization."
+      ;;--------------------------------------------------------------
+      (face-defface-spec face))
+
+    (define (face-user-default-spec face)
+      ;; GNU Emacs's `face-user-default-spec' (`faces.el:1837'): "Return
+      ;; the user's customized face-spec for FACE, or the default if
+      ;; none."
+      ;;--------------------------------------------------------------
+      (or (get face 'customized-face)
+          (get face 'saved-face)
+          (face-default-spec face)))
 
     (define (internal-set-lisp-face-attribute face attribute value)
       ;; The C `internal-set-lisp-face-attribute`: ATTRIBUTE of FACE
@@ -740,12 +897,15 @@ e.g. (mapc \\='frame-set-background-mode (frame-list))."
     ;; `frame-set-background-mode' as the value, and nobody below
     ;; knows a frame exists.
 
-    (define (set-face-attribute face frame . args)
-      ;; GNU Emacs's `set-face-attribute': set attributes of FACE. ARGS is
-      ;; the plist, as it is in Elisp; FRAME is the frame the change is
-      ;; made for - `#f` for all of them - and it is consulted only when
-      ;; the frames are told to repaint, below. The attributes themselves
-      ;; are one set here (see the header).
+    (define (%set-face-attribute-1 face frame args)
+      ;; The attribute-application half of `set-face-attribute', without
+      ;; the `face-modified' mark - the mark is `set-face-attribute''s
+      ;; own and only for a new-frame-default change, while a *per-frame*
+      ;; realization (`face-spec-recalc') must leave it alone
+      ;; (`faces.el:865': `(if (memq where '(0 t)) (put ...))', where a
+      ;; frame argument makes `where' non-nil). This tree's faces are one
+      ;; frame's worth, so `face-spec-set-2' - Emacs's per-frame caller -
+      ;; passes `#f' for the frame as it always has.
       ;;
       ;; **A background change on `default' recomputes the background
       ;; mode**, which is the C's branch - the face-spec branches
@@ -778,14 +938,34 @@ e.g. (mapc \\='frame-set-background-mode (frame-list))."
           ((*frame-garbage-function*) frame)))
       face)
 
+    (define (set-face-attribute face frame . args)
+      ;; GNU Emacs's `set-face-attribute': set attributes of FACE. ARGS is
+      ;; the plist, as it is in Elisp; FRAME is the frame the change is
+      ;; made for - `#f` for all of them - and it is consulted when the
+      ;; frames are told to repaint, below. The attributes themselves
+      ;; are one set here (see the header).
+      ;;
+      ;; `faces.el:867': "If we set the new-frame defaults, this face is
+      ;; modified outside Custom" - `(memq where '(0 t))', where a nil
+      ;; FRAME is `where' 0. A frame's own realization does not count,
+      ;; and `face-spec-set-2' goes through `%set-face-attribute-1' for
+      ;; that half.
+      ;;--------------------------------------------------------------
+      (when (or (not frame) (eq? frame #t))
+        (put (or (get face 'face-alias) face) 'face-modified #t))
+      (%set-face-attribute-1 face frame args))
+
     (define (face-spec-set-2 face face-attrs)
       ;; GNU Emacs's `face-spec-set-2': apply the attribute plist
       ;; FACE-ATTRS to FACE. Emacs filters out attributes the terminal
       ;; cannot express via `face-x-resources'; that is step C's job here,
-      ;; so all of them are applied.
+      ;; so all of them are applied. Emacs passes the frame being
+      ;; realized; this tree has one set of attributes, so the frame is
+      ;; `#f' (all frames) and the `face-modified' half of
+      ;; `set-face-attribute' is skipped - see `%set-face-attribute-1'.
       ;;--------------------------------------------------------------
       (if face-attrs
-          (apply set-face-attribute face #f face-attrs)
+          (%set-face-attribute-1 face #f face-attrs)
           #f))
 
     (define (face-spec-reset-face face)
@@ -824,9 +1004,15 @@ e.g. (mapc \\='frame-set-background-mode (frame-list))."
       ;; height `unspecified' - and the omarchy port's guard, which reads
       ;; exactly that attribute, warned and fell back to its own size.
       ;;
-      ;; The reset goes through `set-face-attribute' rather than writing
-      ;; the table, which is the Elisp's `apply' and is what puts the
-      ;; background through the background-mode hook.
+      ;; The reset goes through the attribute setter rather than
+      ;; writing the table, which is the Elisp's `apply' and is what
+      ;; puts the background through the background-mode hook. It is
+      ;; `%set-face-attribute-1' and not `set-face-attribute' for the
+      ;; `face-spec-set-2' reason: a realization is a *frame's* change,
+      ;; which does not mark the face "modified outside Customize"
+      ;; (`faces.el:867') - `face-spec-recalc' calls this for every
+      ;; face at startup, and marking them all made `customize-face'
+      ;; report "CHANGED outside Customize" for every untouched face.
       ;;
       ;; Three departures, all of them about the frame this tree does not
       ;; have: there is no `reverse' frame parameter (nothing iconifies
@@ -841,7 +1027,7 @@ e.g. (mapc \\='frame-set-background-mode (frame-list))."
       ;;--------------------------------------------------------------
       (let ((face (check-face face)))
         (if (and (eq? face 'default) (current-display))
-            (apply set-face-attribute face #f
+            (%set-face-attribute-1 face #f
                    (append
                     '(:underline #f :overline #f :strike-through #f :box #f
                       :inverse-video #f :stipple #f :inherit #f :extend #f)
@@ -852,7 +1038,7 @@ e.g. (mapc \\='frame-set-background-mode (frame-list))."
                           :weight normal :slant normal
                           :foreground "unspecified-fg"
                           :background "unspecified-bg"))))
-            (apply set-face-attribute face #f
+            (%set-face-attribute-1 face #f
                    (let loop ((rest *face-attribute-name-alist*) (acc '()))
                      (if (null? rest)
                          (reverse acc)
@@ -938,7 +1124,7 @@ e.g. (mapc \\='frame-set-background-mode (frame-list))."
                   (if (null? rest)
                       applied
                       (let ((attrs (face-spec-choose (cadr (car rest))
-                                                     no-match)))
+                                                     #f no-match)))
                         (if (eq? attrs no-match)
                             (walk (cdr rest) applied)
                             (begin
@@ -965,23 +1151,50 @@ e.g. (mapc \\='frame-set-background-mode (frame-list))."
         face))
 
     (define (face-spec-set face spec . args)
-      ;; GNU Emacs's `face-spec-set': SPEC becomes one of FACE's specs,
-      ;; and FACE is realized again.
+      ;; GNU Emacs's `face-spec-set' (`faces.el:1678'): SPEC becomes one
+      ;; of FACE's specs, and FACE is realized again.
       ;;
-      ;; SPEC-TYPE names which spec. nil - the common case, and what this
-      ;; defaults to - means the override spec, which *replaces* what the
-      ;; defface spec would have chosen rather than adding to it.
+      ;; SPEC-TYPE names which spec, with Emacs's meanings: nil (the
+      ;; common case) is the override spec; `customized-face' and
+      ;; `saved-face' are the custom specs; `face-defface-spec' is the
+      ;; default; `reset' clears the customized and override specs.
+      ;;
+      ;; **The defface and override specs are stored in this library's
+      ;; two tables**, not as `face-defface-spec'/`face-override-spec'
+      ;; symbol properties - `face-defface-spec` and
+      ;; `face-override-spec` are accessors here. The custom specs are
+      ;; symbol properties, as in Emacs (`custom-face-*` reads them with
+      ;; `get`).
       ;;--------------------------------------------------------------
-      (let ((face (check-face face))
-            (spec-type (if (pair? args) (car args) 'face-override-spec)))
+      (let ((face (if (get face 'face-alias)
+                      (get face 'face-alias)
+                      (check-face face)))
+            (spec-type (or (and (pair? args) (car args))
+                           'face-override-spec)))
         (cond
          ((eq? spec-type 'face-defface-spec)
           (*face-specs* (cons (cons face spec) (*face-specs*))))
          ((eq? spec-type 'face-override-spec)
-          (*face-override-specs* (cons (cons face spec) (*face-override-specs*))))
-         ((eq? spec-type 'reset)
-          (*face-override-specs* (cons (cons face #f) (*face-override-specs*))))
+          (*face-override-specs* (cons (cons face spec)
+                                       (*face-override-specs*))))
+         ((memq spec-type '(customized-face saved-face))
+          (put face spec-type spec))
          (else #f))
+        (cond
+         ((memq spec-type '(reset saved-face))
+          (put face 'customized-face #f))
+         (else #f))
+        ;; Setting the face spec via Custom empties out any override
+        ;; spec, similar to how setting a variable via Custom changes
+        ;; its values.
+        (when (memq spec-type '(customized-face saved-face reset))
+          (put face 'face-override-spec #f)
+          (*face-override-specs* (cons (cons face #f)
+                                       (*face-override-specs*))))
+        ;; If we reset the face based on its custom spec, it is
+        ;; unmodified as far as Custom is concerned.
+        (unless (eq? face 'face-override-spec)
+          (put face 'face-modified #f))
         (make-face face)
         (face-spec-recalc face)
         face))
@@ -1075,6 +1288,11 @@ This inherits from the `mode-line` face.")
     (defface 'mode-line-buffer-id
           '((#t (:weight bold)))
           "Face used for buffer identification parts of the mode line.")
+
+    (defface 'mode-line-emphasis
+          '((#t (:weight bold)))
+          "Face used to emphasize certain mode line features.
+Use the face `mode-line-highlight' for features that can be selected.")
 
     (defface 'mode-line
           '((((class color grayscale) (min-colors 88) (background light)) :box (:line-width -1 :style released-button) :background "grey75" :foreground "black") (((class color grayscale) (min-colors 88) (background dark)) :box (:line-width -1 :style released-button) :background "grey20" :foreground "white") (#t :inverse-video #t))
@@ -1193,6 +1411,13 @@ be used if `use-system-tooltips' is nil.")
           '((t :family "Monospace"))
           "The basic fixed-pitch face.")
 
+    (defface 'variable-pitch
+          ;; Emacs's w32 arm (`faces.el:2487', the Arial workaround for
+          ;; the splash screen) is not carried - there is no w32 build
+          ;; here - so the `t' arm is the whole spec.
+          '((t :family "Sans Serif"))
+          "The basic variable-pitch face.")
+
     (defface 'help-key-binding
           '((((class color) (min-colors 88) (background light))
              :background "grey96" :foreground "DarkBlue"
@@ -1243,6 +1468,20 @@ This face is added by `substitute-command-keys', which see.")
     (defface 'region
           '((((class color) (min-colors 88) (background dark)) :background "blue3" :extend #t) (((class color) (min-colors 88) (background light)) :background "lightgoldenrod2" :extend #t) (((class color) (min-colors 16) (background dark)) :background "blue3" :extend #t) (((class color) (min-colors 16) (background light)) :background "lightgoldenrod2" :extend #t) (((class color) (min-colors 8)) :background "blue" :foreground "white" :extend #t) (((type tty) (class mono)) :inverse-video #t) (#t :background "gray" :extend #t))
           "Basic face for highlighting the region.")
+
+    (defface 'secondary-selection
+          '((((class color) (min-colors 88) (background light))
+             :background "yellow1" :extend #t)
+            (((class color) (min-colors 88) (background dark))
+             :background "SkyBlue4" :extend #t)
+            (((class color) (min-colors 16) (background light))
+             :background "yellow" :extend #t)
+            (((class color) (min-colors 16) (background dark))
+             :background "SkyBlue4" :extend #t)
+            (((class color) (min-colors 8))
+             :background "cyan" :foreground "black" :extend #t)
+            (#t :inverse-video #t))
+          "Basic face for displaying the secondary selection.")
 
     ;;--------------------------------------------------------------
     ;; The TTY face and the three the terminal's menus are drawn with
@@ -1299,6 +1538,22 @@ Note: Other faces cannot inherit from the cursor face.")
           '((((class color) (background light)) :background "grey95") (((class color) (background dark)) :background "grey10") (#t :background "gray"))
           "Basic face for the fringes to the left and right of windows under X.")
 
+    (defface 'escape-glyph
+          '((((background dark)) :foreground "cyan")
+            ;; See the comment in minibuffer-prompt for the reason not to
+            ;; use blue on MS-DOS.
+            (((type pc)) :foreground "magenta")
+            ;; red4 is too dark, but some say blue is too loud. brown
+            ;; seems to work ok. -- rms.
+            (#t :foreground "brown"))
+          "Face for characters displayed as sequences using `^' or `\\'.")
+
+    (defface 'homoglyph
+          '((((background dark)) :foreground "cyan")
+            (((type pc)) :foreground "magenta")
+            (#t :foreground "brown"))
+          "Face for lookalike characters.")
+
     (defface 'minibuffer-prompt
           '((((background dark)) :foreground "cyan") (((type pc)) :foreground "magenta") (#t :foreground "medium blue"))
           "Face for minibuffer prompts.
@@ -1326,6 +1581,12 @@ Note: Other faces cannot inherit from the cursor face.")
           '((((class color) (min-colors 88) (background light)) :foreground "RoyalBlue3" :underline #t) (((class color) (background light)) :foreground "blue" :underline #t) (((class color) (min-colors 88) (background dark)) :foreground "cyan1" :underline #t) (((class color) (background dark)) :foreground "cyan" :underline #t) (#t :inherit underline))
           "Basic face for unvisited links.")
 
+    (defface 'link-visited
+          '((default :inherit link)
+            (((class color) (background light)) :foreground "magenta4")
+            (((class color) (background dark)) :foreground "violet"))
+          "Basic face for visited links.")
+
     (defface 'trailing-whitespace
           '((((class color) (background light)) :background "red1") (((class color) (background dark)) :background "red1") (#t :inverse-video #t))
           "Basic face for highlighting trailing whitespace.")
@@ -1346,6 +1607,17 @@ This face is used by `show-paren-mode'.")
     (defface 'isearch
           '((((class color) (min-colors 88) (background light)) (:background "magenta3" :foreground "lightskyblue1")) (((class color) (min-colors 88) (background dark)) (:background "palevioletred2" :foreground "brown4")) (((class color) (min-colors 16)) (:background "magenta4" :foreground "cyan1")) (((class color) (min-colors 8)) (:background "magenta4" :foreground "cyan1")) (#t (:inverse-video #t)))
           "Face for highlighting Isearch matches.")
+
+    (defface 'isearch-fail
+          '((((class color) (min-colors 88) (background light))
+             (:background "RosyBrown1"))
+            (((class color) (min-colors 88) (background dark))
+             (:background "red4"))
+            (((class color) (min-colors 16)) (:background "red"))
+            (((class color) (min-colors 8)) (:background "red"))
+            (((class color grayscale)) :foreground "grey")
+            (#t (:inverse-video #t)))
+          "Face for highlighting failed part in Isearch echo-area message.")
 
     (defface 'lazy-highlight
           '((((class color) (min-colors 88) (background light)) (:background "paleturquoise" :distant-foreground "black")) (((class color) (min-colors 88) (background dark)) (:background "paleturquoise4" :distant-foreground "white")) (((class color) (min-colors 16)) (:background "turquoise3" :distant-foreground "white")) (((class color) (min-colors 8)) (:background "turquoise3" :distant-foreground "white")) (#t (:underline #t)))

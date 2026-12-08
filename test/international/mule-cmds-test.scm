@@ -3,7 +3,7 @@
   (scheme char)
   (only (srfi 64) test-assert test-equal test-begin test-end)
   (only (schemacs keymap)
-        keymap-lookup keymap-type? *default-keymap*)
+        %keymap-lookup keymap-type? *default-keymap*)
   (only (schemacs character) kbd)
   (only (schemacs coding)
         coding-system-name coding-system-base)
@@ -49,7 +49,7 @@
   (and (keymap-type? mule-keymap)
        (let loop ((keys (list (kbd "f") (kbd "r") (kbd "c"))))
          (cond ((null? keys) #t)
-               ((keymap-lookup mule-keymap (car keys)) (loop (cdr keys)))
+               ((%keymap-lookup mule-keymap (car keys)) (loop (cdr keys)))
                (else #f)))))
 
 ;; ... and `C-x RET <key>' reaches them, which is what the user presses.
@@ -59,16 +59,16 @@
 ;; a keymap-valued binding; this tree spelled `C-x RET f' and its siblings
 ;; out flat while its lookup could not descend. It descends now, so the
 ;; key is `C-x RET' and the value is the map - which makes this assertion
-;; the one that proves the descent works, because `keymap-lookup' has to
+;; the one that proves the descent works, because `%keymap-lookup' has to
 ;; walk `C-x', then `RET' *into* `mule-keymap', and then `f'.
 (test-assert "and C-x RET reaches them through mule-keymap"
   (let loop ((keys (list (kbd "C-x RET f") (kbd "C-x RET r") (kbd "C-x RET c"))))
     (cond ((null? keys) #t)
-          ((keymap-lookup *default-keymap* (car keys)) (loop (cdr keys)))
+          ((%keymap-lookup *default-keymap* (car keys)) (loop (cdr keys)))
           (else #f))))
 
 (test-assert "C-x RET is bound to the keymap itself, as Emacs binds it"
-  (keymap-type? (keymap-lookup *default-keymap* (kbd "C-x RET"))))
+  (keymap-type? (%keymap-lookup *default-keymap* (kbd "C-x RET"))))
 
 ;; Every coding system this tree carries is offered, as one-element lists -
 ;; `completing-read''s collection shape.

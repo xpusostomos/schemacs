@@ -1,0 +1,375 @@
+;; Tests for `(schemacs external magit magit-log)' tranche 1: the
+;; options and faces, the buffer-local log state, the transient prefix
+;; classes and their methods, and the argument machinery.
+;;
+;; Every expectation was measured on Emacs 31.1 with Magit 4.7.2 first.
+;; The git-calling paths use the same `call-process' stand-in as
+;; `magit-git-test.scm', against a real temporary repository - the
+;; 'always clause of `magit-log--get-value' asks
+;; `magit-get-mode-buffer', which asks for the repository's toplevel.
+;;--------------------------------------------------------------
+(import
+ (scheme base)
+ (only (guile) call-with-output-file)
+ (only (srfi 64) test-assert test-equal test-begin test-end)
+ (only (schemacs buffer)
+       allocate-buffer *current-buffer* current-buffer set!buffer-default-directory
+       set-buffer-local-value! with-current-buffer get-buffer-create)
+ (only (schemacs files) kill-buffer)
+ (only (schemacs frame)
+       new-frame *current-frame* *frame-list* *echo-area-buffer*
+       frame-selected-window set-window-buffer!)
+ (only (schemacs callproc) call-process)
+ (only (schemacs files) make-temp-file)
+ (only (schemacs intervals) get put)
+ (only (schemacs faces) facep face-defface-spec)
+ (only (schemacs custom) custom-variable-p)
+ (only (schemacs core eieio) oref eieio-object-class-name)
+ (only (schemacs external magit magit-git)
+       *magit-process-git-function* magit--git-executable
+       magit-process-git-arguments)
+ (only (schemacs external magit magit-log)
+       ;; options
+       *magit-log-remove-graph-args* *magit-log-revision-headers-format*
+       *magit-log-auto-more* *magit-log-margin*
+       *magit-log-margin-show-committer-date*
+       *magit-log-show-refname-after-summary* magit-log-wash-summary-hook
+       *magit-log-trailer-labels* *magit-log-color-graph-limit*
+       *magit-log-show-signatures-limit* *magit-log-buffer-file-locked*
+       *magit-log-select-show-usage* magit-log-select-margin
+       *magit-log-section-commit-count* *magit-log-merged-commit-count*
+       ;; classes and methods
+       magit-log-prefix magit-log-refresh-prefix
+       ;; buffer-local state and the argument machinery
+       magit-buffer-log-revisions set!magit-buffer-log-revisions
+       magit-buffer-log-args set!magit-buffer-log-args
+       magit-buffer-log-files set!magit-buffer-log-files
+       magit-log-arguments magit-log--get-value magit-log--set-value
+       ;; the prefixes and arguments
+       magit-log magit-log-refresh magit-log-infix-arguments
+       magit-log-infix-arguments--show-p
+       magit-read-file-trace magit-log-read-revs-map)
+ (only (schemacs keymap) lookup-key)
+ (only (schemacs transient) transient-values transient--get-children
+       transient--suffix-prototype)
+ (only (schemacs subr) error-message-string)
+ (only (schemacs intervals) plist-member))
+
+(define %repo (string-append (make-temp-file "magit-log-test" #t) "/"))
+
+(define (sh . args)
+  (apply call-process "git" #f #f #f args))
+
+(parameterize ((*current-buffer* (allocate-buffer)))
+  (set!buffer-default-directory (*current-buffer*) %repo)
+  (sh "init" "-q")
+  (call-with-output-file (string-append %repo "a.txt")
+    (lambda (port) (display "x\n" port)))
+  (sh "add" "a.txt")
+  (sh "-c" "user.email=test@example.com" "-c" "user.name=Test"
+      "commit" "-qm" "c"))
+
+;; The stand-in for `magit-process-git', as in `magit-git-test.scm'.
+(define (test-process-git destination . args)
+  (apply call-process
+         (magit--git-executable) #f destination #f
+         (magit-process-git-arguments args)))
+
+(define %buffer (allocate-buffer))
+(define %frame (new-frame %buffer 24 80))
+
+(test-begin "schemacs_external_magit_magit_log")
+
+;;------------------------------------------------------------------
+;; The options
+;;------------------------------------------------------------------
+(test-equal "the log options' defaults"
+  '(("--follow" "-G" "-S" "-L") #f #f 256 256 #t both 10 20)
+  (list (*magit-log-remove-graph-args*)
+        (*magit-log-auto-more*)
+        (*magit-log-margin-show-committer-date*)
+        (*magit-log-color-graph-limit*)
+        (*magit-log-show-signatures-limit*)
+        (*magit-log-buffer-file-locked*)
+        (*magit-log-select-show-usage*)
+        (*magit-log-section-commit-count*)
+        (*magit-log-merged-commit-count*)))
+
+(test-equal "the margin options keep their five-element form"
+  '(#t age magit-log-margin-width #t 18)
+  (*magit-log-margin*))
+
+(test-equal "the select margin is derived from the log margin"
+  (*magit-log-margin*)
+  (magit-log-select-margin))
+
+(test-equal "the revision headers format starts with the body separator"
+  "%+b%+N\nAuthor:    %aN <%aE>\nCommitter: %cN <%cE>"
+  (*magit-log-revision-headers-format*))
+
+(test-equal "the wash hook's standard is the two summary highlighters"
+  '("magit-highlight-squash-markers" "magit-highlight-bracket-keywords")
+  (map (lambda (f) (symbol->string (procedure-name f)))
+       (magit-log-wash-summary-hook)))
+
+(test-assert "the wash hook is a customizable variable"
+  (custom-variable-p 'magit-log-wash-summary-hook))
+
+(test-assert "the trailer labels option is a customizable variable"
+  (custom-variable-p '*magit-log-trailer-labels*))
+
+(test-equal "the two obsolete variables carry their replacement"
+  (list 'magit-log-wash-summary-hook #f "Magit 4.3.0")
+  (get 'magit-log-highlight-keywords 'byte-obsolete-variable))
+
+;;------------------------------------------------------------------
+;; The faces
+;;------------------------------------------------------------------
+(test-equal "the log faces exist"
+  '(#t #t #t #t)
+  (list (if (facep 'magit-log-graph) #t #f)
+        (if (facep 'magit-log-author) #t #f)
+        (if (facep 'magit-log-date) #t #f)
+        (if (facep 'magit-header-line-log-select) #t #f)))
+
+(test-equal "the graph face keeps its two background arms"
+  '((((class color) (background light)) :foreground "grey30")
+    (((class color) (background  dark)) :foreground "grey80"))
+  (face-defface-spec 'magit-log-graph))
+
+;;------------------------------------------------------------------
+;; The prefix classes
+;;------------------------------------------------------------------
+(test-equal "the two prefix classes and their slot defaults"
+  '(magit-log-prefix magit-log magit-log-mode
+    magit-log-refresh-prefix magit-log #f)
+  (list (eieio-object-class-name (magit-log-prefix))
+        (oref (magit-log-prefix) history-key)
+        (oref (magit-log-prefix) major-mode)
+        (eieio-object-class-name (magit-log-refresh-prefix))
+        (oref (magit-log-refresh-prefix) history-key)
+        (oref (magit-log-refresh-prefix) major-mode)))
+
+;;------------------------------------------------------------------
+;; The buffer-local state and the argument reader
+;;------------------------------------------------------------------
+(test-equal "the buffer-local log state"
+  '(("HEAD") ("--all") ("a.txt"))
+  (let ((b (allocate-buffer)))
+    (with-current-buffer b
+      (set!magit-buffer-log-revisions '("HEAD"))
+      (set!magit-buffer-log-args '("--all"))
+      (set!magit-buffer-log-files '("a.txt"))
+      (list (magit-buffer-log-revisions) (magit-buffer-log-args)
+            (magit-buffer-log-files)))))
+
+(test-equal "a default recorded on the mode symbol"
+  '(("--stat") #f)
+  (begin
+    (put 'magit-log-mode 'magit-log-default-arguments '("--stat"))
+    (let ((answer (magit-log--get-value 'magit-log-mode 'never)))
+      (put 'magit-log-mode 'magit-log-default-arguments #f)
+      answer)))
+
+(test-equal "a current value recorded on the mode symbol"
+  '(("--numstat") #f)
+  (begin
+    (put 'magit-log-mode 'magit-log-current-arguments '("--numstat"))
+    (let ((answer (magit-log--get-value 'magit-log-mode 'never)))
+      (put 'magit-log-mode 'magit-log-current-arguments #f)
+      answer)))
+
+(test-equal "the current buffer wins for 'current when the mode matches"
+  '(("--cached") ("b.c"))
+  (let ((b (allocate-buffer)))
+    (with-current-buffer b
+      (set-buffer-local-value! b 'major-mode 'magit-log-mode)
+      (set!magit-buffer-log-args '("--cached"))
+      (set!magit-buffer-log-files '("b.c"))
+      (magit-log--get-value 'magit-log-mode 'current))))
+
+(test-equal "a saved value comes from the transient values file"
+  '(("--cached") #f)
+  (let ((old transient-values))
+    (set! transient-values
+          (list (cons (string->symbol "magit-log:magit-log-mode")
+                      '("--cached"))))
+    (let ((answer (magit-log--get-value 'magit-log-mode 'never)))
+      (set! transient-values old)
+      answer)))
+
+(test-equal "a mode with nothing recorded answers nil for both"
+  '(#f #f)
+  (magit-log--get-value 'nothing-here-mode 'never))
+
+;; The binding clause: with no buffer in that mode, 'always must fall
+;; *through* to the recorded value - and with one, its state must be
+;; read. Emacs's `cond-let' binding clause answers nil when the buffer
+;; is missing; a plain Scheme `cond' arm `(and buffer ...)' would not
+;; fall through.
+(parameterize ((*current-buffer* %buffer)
+               (*current-frame* %frame)
+               (*echo-area-buffer* #f)
+               (*frame-list* (list %frame))
+               (*magit-process-git-function* test-process-git))
+  (set-window-buffer! (frame-selected-window %frame) %buffer)
+  (set!buffer-default-directory %buffer %repo)
+  (let ((old transient-values))
+    (set! transient-values '())
+    (test-equal "with no other buffer, 'always falls through to the default"
+      '(#f #f)
+      (magit-log--get-value 'some-log-mode 'always))
+    ;; A buffer is a match when its mode is right *and* its
+    ;; `magit--default-directory' equals the repository's toplevel -
+    ;; Emacs's own test. A plain buffer has that slot unset and is not
+    ;; a match.
+    (test-equal "with a buffer of the mode, 'always reads its state"
+      '(("--stat") ("f.txt"))
+      (let ((b (get-buffer-create "*mlog-other*")))
+        (with-current-buffer b
+          (set!buffer-default-directory b %repo)
+          (set-buffer-local-value! b 'magit--default-directory %repo)
+          (set-buffer-local-value! b 'major-mode 'some-log-mode)
+          (set!magit-buffer-log-args '("--stat"))
+          (set!magit-buffer-log-files '("f.txt")))
+        (let ((answer (magit-log--get-value 'some-log-mode 'always)))
+          (kill-buffer b)
+          answer)))
+    (test-equal "a buffer of another repository is not a match"
+      '(#f #f)
+      (let ((b (get-buffer-create "*mlog-elsewhere*")))
+        (with-current-buffer b
+          (set!buffer-default-directory b %repo)
+          (set-buffer-local-value! b 'magit--default-directory "/tmp/")
+          (set-buffer-local-value! b 'major-mode 'some-log-mode)
+          (set!magit-buffer-log-args '("--stat")))
+        (let ((answer (magit-log--get-value 'some-log-mode 'always)))
+          (kill-buffer b)
+          answer)))
+    (set! transient-values old)))
+
+;; The 'direct conversion lands on `magit-direct-use-buffer-arguments'
+;; ('selected), whose first clause matches when the current buffer's
+;; major mode is the mode asked about - no git needed.
+(test-equal "magit-log-arguments answers the buffer's value outside a prefix"
+  '(("--all") ())
+  (let ((b (allocate-buffer)))
+    (with-current-buffer b
+      (set-buffer-local-value! b 'major-mode 'some-log-mode)
+      (set!magit-buffer-log-args '("--all"))
+      (magit-log-arguments 'some-log-mode))))
+
+;;------------------------------------------------------------------
+;; The prefixes, the infix group and the argument commands
+;; (`magit-log.el:468-672')
+;;------------------------------------------------------------------
+
+;; The same two readers the magit-diff suite uses: a layout child is
+;; `#(CLASS PLIST CHILDREN)' and its plist is a flat `(:key value ...)'
+;; list.
+(define (child-plist child) (vector-ref child 1))
+(define (child-command child) (plist-ref (cdr child) ':command))
+(define (plist-ref plist key)
+  (let loop ((rest plist))
+    (cond ((not (pair? rest)) #f)
+          ((eq? (car rest) key) (and (pair? (cdr rest)) (cadr rest)))
+          (else (loop (cddr rest))))))
+
+(test-equal "the shared infix group's four sections"
+  '("Commit limiting" "History simplification" "Commit ordering" "Formatting")
+  (map (lambda (c) (plist-ref (child-plist c) ':description))
+       (transient--get-children 'magit-log-infix-arguments)))
+
+(test-equal "each section is gated on the shared predicate"
+  '(magit-log-infix-arguments--show-p magit-log-infix-arguments--show-p
+    magit-log-infix-arguments--show-p magit-log-infix-arguments--show-p)
+  (map (lambda (c) (plist-ref (child-plist c) ':if))
+       (transient--get-children 'magit-log-infix-arguments)))
+
+;; Emacs's `:if' a bare function name is its symbol, resolved through
+;; the obarray at menu setup; here the parser attaches the calling
+;; closure to the symbol (`%register-predicate-definition!'), which is
+;; what a *group's* predicate needs - a group bypasses the suffix
+;; parser.
+(test-assert "the group predicate's symbol has its calling closure"
+  (procedure? (get 'magit-log-infix-arguments--show-p 'transient--function)))
+
+(test-equal "the first section's entries"
+  '(magit-log:-n magit:--author magit-log:--since magit-log:--until
+    magit-log:--grep
+    transient:magit-log-infix-arguments:--regexp-ignore-case
+    transient:magit-log-infix-arguments:--invert-grep
+    magit-log:-G magit-log:-S magit-log:-L
+    transient:magit-log-infix-arguments:--merges
+    transient:magit-log-infix-arguments:--no-merges
+    transient:magit-log-infix-arguments:--first-parent)
+  (let ((g (car (transient--get-children 'magit-log-infix-arguments))))
+    (map child-command (vector-ref g 2))))
+
+(test-equal "the log prefix is the infix group plus five sections"
+  '(magit-log-infix-arguments "Log" "" "Reflog" "Wiplog" "Other")
+  (let ((kids (transient--get-children 'magit-log)))
+    (cons (car kids)
+          (map (lambda (c) (plist-ref (child-plist c) ':description))
+               (vector-ref (cadr kids) 2)))))
+
+(test-equal "the log section's keys and commands"
+  '(("l" magit-log-current) ("o" magit-log-other)
+    ("h" magit-log-head) ("u" magit-log-related))
+  (let* ((kids (transient--get-children 'magit-log))
+         (g (car (vector-ref (cadr kids) 2))))
+    (map (lambda (c) (list (plist-ref (cdr c) ':key)
+                           (child-command c)))
+         (vector-ref g 2))))
+
+(test-equal "the Wiplog section is gated on magit-wip-mode"
+  'magit-wip-mode
+  (let* ((kids (transient--get-children 'magit-log))
+         (g (list-ref (vector-ref (cadr kids) 2) 3)))
+    (plist-ref (child-plist g) ':if-non-nil)))
+
+(test-equal "the refresh prefix's argument section is gated on the mode"
+  '(magit-log-mode magit-log-mode)
+  (let* ((kids (transient--get-children 'magit-log-refresh)))
+    (list (plist-ref (child-plist (cadr kids)) ':if-not-mode)
+          (plist-ref (child-plist
+                      (list-ref (vector-ref (list-ref kids 2) 2) 2))
+                     ':if-mode))))
+
+(test-equal "the prefix classes and their slots"
+  '((magit-log-prefix magit-log magit-log-mode)
+    (magit-log-refresh-prefix magit-log #f))
+  (map (lambda (name)
+         (let ((p (get name 'transient--prefix)))
+           (list (eieio-object-class-name p) (oref p history-key)
+                 (oref p major-mode))))
+       '(magit-log magit-log-refresh)))
+
+(test-equal "the number option's prototype"
+  '(transient-option "-n" "-n")
+  (let ((p (transient--suffix-prototype 'magit-log:-n)))
+    (list (eieio-object-class-name p) (oref p argument) (oref p shortarg))))
+
+(test-equal "the ordering option is a switch set"
+  '(transient-switches ("topo" "author-date" "date"))
+  (let ((p (transient--suffix-prototype 'magit-log:--*-order)))
+    (list (eieio-object-class-name p) (oref p choices))))
+
+(test-equal "the author option takes multiple values"
+  '(repeat "--author=")
+  (let ((p (transient--suffix-prototype 'magit:--author)))
+    (list (oref p multi-value) (oref p argument))))
+
+(test-equal "the read-revs map keeps SPC self-inserting"
+  'self-insert-command
+  (let ((b (lookup-key magit-log-read-revs-map "SPC")))
+    (and (procedure? b) (procedure-name b))))
+
+;; magit-files.el is not ported: the trace reader signals by name.
+(test-equal "the trace reader names its missing library"
+  "magit-read-file-from-rev: (schemacs external magit magit-files) is not ported"
+  (guard (e (else (error-message-string e)))
+    (magit-read-file-trace)
+    #f))
+
+(test-end)

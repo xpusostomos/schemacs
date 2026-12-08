@@ -42,7 +42,7 @@
     ;; `string-prefix?' is Guile's, not R7RS's: completion is written with
     ;; it, and leaving it out reports as an unbound variable the first time
     ;; a completion is tried.
-    (only (guile) string-contains)
+    (only (guile) string-contains make-hash-table hashq-ref hashq-set!)
     ;; `format' fills in a message's arguments, as GNU Emacs's
     ;; `format-message' does for `minibuffer-message'.
     (only (guile) format)
@@ -146,7 +146,7 @@
     ;; which have their own library now (`zap-to-char' walks with them).
     (only (schemacs editfns)
           bolp buffer-size buffer-substring buffer-substring-no-properties
-          char-after char-before delete-region eolp forward-line goto-char
+          char-after char-before delete-region eobp eolp forward-line goto-char
           insert mark-marker
           ;; `choose-completion-string` reads the text from
           ;; `field-beginning` to point, as `simple.el:10708` does.
@@ -163,7 +163,8 @@
           ;; (`bindings.el:1214`).
           narrow-map
           text-editor-cursor-column text-editor-cursor-line)
-    (only (schemacs fns) %count-lines concat string-search compare-strings)
+    (only (schemacs fns) %count-lines concat string-search compare-strings
+          delete)
     ;; `forward-char' is `cmds.c''s and lives in `(schemacs cmds)'.
     (only (schemacs cmds) backward-char forward-char)
     (only (schemacs search) match-beginning search-backward search-forward
@@ -277,7 +278,7 @@
     ;; is written with it, as Emacs writes it.
     ;; `completion-list-candidate-at-point` tests `(/= pt (point-max))`
     ;; as Emacs's does; `/=` is `(schemacs data)`'s.
-    (only (schemacs data) /=)
+    (only (schemacs data) /= listp)
     ;; `eval-expression--debug` calls the `debugger` variable directly
     ;; (`simple.el:2135`); `(schemacs core debug)` installs `debug` in it.
     (only (schemacs eval) *debugger*)
@@ -300,7 +301,8 @@
     ;; called again.
     (only (schemacs keyboard)
           abort-recursive-edit exit-recursive-edit read-key-event
-          recursive-edit signal-quit
+          *minibuffer-depth-function*
+          recursive-edit-1 signal-quit
           ;; `yes-or-no-p`'s pause after an answer that is neither yes
           ;; nor no is `sit-for`'s, `sleep-for` being unported.
           sit-for
@@ -358,7 +360,8 @@
    completion-basic-all-completions
    completion-basic-try-completion
    completion-boundaries
-   completion-styles-alist
+   completion-styles-alist completion--update-styles-options
+   *widget-put-function* *widget-convert-function*
    completion-substring-all-completions
    completion-substring-try-completion
    completion-try-completion
@@ -421,6 +424,7 @@ read-number-history
    goto-line-history
    ;; `eval-expression' and its variables, from `simple.el'
    eval-expression eval-expression-print-format read--expression
+   %eval-expression-environment
    eval-expression-get-print-arguments
    read--expression-map read--expression-try-read
    ;; the minibuffer's own bindings, for a caller that must *replace*
@@ -450,10 +454,21 @@ read-number-history
    minibuffer-prompt-string
    minibuffer-set-contents!
    minibufferp
-   next-history-element
+   next-history-element goto-history-element
    next-line-or-history-element
    previous-history-element
    previous-line-or-history-element
+   ;; the defaults a prompt consumes past the end of the history -
+   ;; `simple.el`'s, placed here for `minibuffer-completion-table`'s sake
+   minibuffer-default set!minibuffer-default
+   minibuffer-default-add-function
+   set!minibuffer-default-add-function
+   *minibuffer-default-add-function*
+   minibuffer-default-add-done set!minibuffer-default-add-done
+   minibuffer-default-add-completions
+   minibuffer-temporary-goal-position
+   set!minibuffer-temporary-goal-position
+   minibuffer-history-value
    read-char-from-minibuffer read-char-choice dired-query
    read-from-minibuffer exit-minibuffer
    read-string read-shell-command
@@ -473,6 +488,8 @@ read-number-history
    ;; histories - `replace.el''s `query-replace-history' - the way
    ;; `read-number-history' would have wanted its accessors exported
    make<history> history? history-entries set!history-entries
+   history-var? history-variable register-history-parameter!
+   %resolve-history %history-cell-entries %history-cell-add!
    execute-extended-command *extended-command-history*
    yes-or-no-p yes-or-no-prompt yes-or-no-p-history
    ;; `minibuf.c`'s `Vminibuffer_selected_window`
@@ -546,6 +563,67 @@ read-number-history
       (entries history-entries set!history-entries))
 
     (define minibuffer-history (make<history> '()))
+    ;; The registry behind Emacs's HISTORY argument: a symbol names the
+    ;; history. An ordinary one is a `<history>' record; one kept in a
+    ;; parameter (a history that is dynamically bound per read, as
+    ;; transient's is) registers a getter/setter instead, so the
+    ;; minibuffer writes through the parameter.
+    (define-record-type <history-var>
+      (make<history-var> get setter variable)
+      history-var?
+      (get history-var-entries)
+      (setter history-var-entries! set!history-var-entries!)
+      (variable history-var-variable))
+
+    (define *history-variables* (make-hash-table))
+
+    (define (history-variable symbol)
+      "The history named by SYMBOL, created empty the first time."
+      (or (hashq-ref *history-variables* symbol)
+          (let ((history (make<history> '())))
+            (hashq-set! *history-variables* symbol history)
+            history)))
+
+    (define (register-history-parameter! symbol parameter)
+      "Register SYMBOL's history as kept in PARAMETER (a parameter)."
+      (hashq-set! *history-variables* symbol
+                  (make<history-var> (lambda () (parameter))
+                                     (lambda (value) (parameter value))
+                                     symbol))
+      symbol)
+
+    (define (%history-cell-entries cell)
+      (cond ((history? cell) (history-entries cell))
+            ((history-var? cell) ((history-var-entries cell)))
+            (else #f)))
+
+    (define (%history-cell-add! cell value)
+      (cond ((history? cell)
+             (set!history-entries cell (cons value (history-entries cell))))
+            ((history-var? cell)
+             ((history-var-entries! cell)
+              (cons value ((history-var-entries cell)))))))
+
+    (define (%resolve-history hist)
+      ;; Emacs's HISTORY argument (`minibuf.c:1371`): a symbol names the
+      ;; list, a cons `(SYMBOL . POSITION)' names it and the starting
+      ;; position, nil is `minibuffer-history', and t means "do not
+      ;; record". A `<history>' record is this tree's older shape and
+      ;; still accepted. Answers `(CELL . POSITION)'.
+      (let* ((symbol (if (symbol? hist)
+                         hist
+                         (and (pair? hist) (car hist))))
+             (position (if (and (not (symbol? hist)) (pair? hist))
+                           (or (cdr hist) 0)
+                           0)))
+        (cond ((history? hist) (cons hist 0))
+              ((history-var? hist) (cons hist 0))
+              ((eq? hist #t) (cons #t 0))
+              ((not hist) (cons minibuffer-history 0))
+              ((symbol? symbol)
+               (cons (history-variable symbol) (or position 0)))
+              (else (cons #t 0)))))
+
     (define file-name-history (make<history> '()))
     (define custom-variable-history (make<history> '()))
     (define read-number-history (make<history> '()))
@@ -594,12 +672,14 @@ read-number-history
       (history  minibuffer-history-of set!minibuffer-history-of)
       ;; ^ Where this prompt's answers are remembered.
       (position minibuffer-position set!minibuffer-position)
-      ;; ^ How far back in the history the input has been taken, 0 being
-      ;; what the user typed rather than anything from the history.
+      ;; ^ GNU Emacs's `minibuffer-history-position' (`simple.el'): how
+      ;; far back in the history the input has been taken - 0 is what
+      ;; the user typed, a positive number the Nth previous entry, and a
+      ;; negative one the Nth default ("future history").
       (content  minibuffer-typed-content set!minibuffer-typed-content)
-      ;; ^ What the user had typed before stepping into the history, so
-      ;; that stepping back out of it returns to it (Emacs's
-      ;; `minibuffer-history-position' does the same job).
+      ;; ^ GNU Emacs's `minibuffer-text-before-history'
+      ;; (`simple.el`): what the user had typed before stepping into the
+      ;; history, so that stepping back out of it returns to it.
       )
 
     ;; GNU Emacs's `current-buffer' - the buffer commands act on, which
@@ -885,8 +965,8 @@ read-number-history
                    ;; it, so nothing is recorded. Here it is stored as
                    ;; #t and the four readers below answer "no entries"
                    ;; for it, the same `listp` test.
-                   (or history minibuffer-history)
-                   0 #f)))
+                   (car (%resolve-history history))
+                   (cdr (%resolve-history history)) #f)))
           ;; The minibuffer inherits the *asking* buffer's
           ;; `default-directory', as Emacs's does: a relative name typed in
           ;; the prompt is relative to the buffer that asked, not to the
@@ -978,7 +1058,7 @@ read-number-history
             (dynamic-wind
              (lambda () #t)
              (lambda ()
-            (let ((result (recursive-edit frame)))
+            (let ((result (recursive-edit-1 frame)))
               ;; `minibuffer-exit-hook', which GNU Emacs runs on the way
               ;; out however the minibuffer was left - RET, C-g, or a
               ;; command that left of its own accord. It is what takes
@@ -1018,9 +1098,7 @@ read-number-history
                                (< 0 (string-length histstring)))
                       (let ((h (minibuffer-history-of mb)))
                         ;; "If HIST is t, history is not recorded."
-                        (when (history? h)
-                          (set!history-entries
-                           h (cons histstring (history-entries h))))))
+                        (%history-cell-add! h histstring)))
                     ;; "If Lisp form desired instead of string, parse it."
                     ;; The C's `string_to_object` (`minibuf.c:269`): an
                     ;; empty answer reads DEFAULT when that (or its first
@@ -1096,42 +1174,204 @@ read-number-history
       (interactive)
       (exit-recursive-edit #f))
 
+    ;;----------------------------------------------------------------
+    ;; Defaults, and "future history"
+    ;;------------------------------------------------------------------
+    ;;
+    ;; `goto-history-element` is `simple.el:3059`, and it is the one
+    ;; place the minibuffer's *defaults* are consumed: a negative NABS
+    ;; takes the Nth default, 0 returns to what was typed, and a
+    ;; positive one takes the Nth history entry. When `M-n` walks past
+    ;; the last default, `minibuffer-default-add-function` is called
+    ;; once to ask the command for more - which is how magit appends
+    ;; the commits around point to a revision prompt, and how file
+    ;; name prompts append the file's name to the list.
+    ;;
+    ;; **Placement departure**: these three are `simple.el`'s, and they
+    ;; live here because `minibuffer-default-add-completions` reads
+    ;; `minibuffer-completion-table` and `-predicate`, this library's
+    ;; parameters; `simple.scm` is below this library and cannot import
+    ;; them. The rest of the history commands are here for the same
+    ;; reason (`next-history-element` already was).
+
+    (define (minibuffer-default-add-completions)
+      "Return a list of all completions without the default value.
+This function is used to add all elements of the completion table to
+the end of the list of defaults just after the default value.
+If you don't want to add initial completions to the default value,
+use either `minibuffer-setup-hook' or `minibuffer-with-setup-hook'
+to set the value of `minibuffer-default-add-function' to nil."
+      ;; `simple.el:3033'. The C's `(unless (memq minibuffer-completion-table
+      ;; `(help--symbol-completion-table ,obarray)) ...)` skips two tables
+      ;; "with undefined order"; neither name exists in this tree (there is
+      ;; no obarray), so the arm has nothing to skip.
+      ;;--------------------------------------------------------------
+      (let* ((mb (*minibuffer*))
+             (def (and mb (minibuffer-default mb)))
+             (all (all-completions "" (*minibuffer-completion-table*)
+                                   (*minibuffer-completion-predicate*))))
+        (if (listp def)
+            ;; `(append nil all)` is ALL: the empty list is Elisp's nil
+            ;; in the `listp` arm.
+            (append (if def def '()) all)
+            (cons def (delete def all)))))
+
+    (define *minibuffer-default-add-function*
+      (make-parameter minibuffer-default-add-completions))
+    ;; ^ GNU Emacs's `minibuffer-default-add-function' (`simple.el:3017'):
+    ;; "Function run by `goto-history-element' before consuming default
+    ;; values. ... Before calling this function `goto-history-element'
+    ;; sets the variable `minibuffer-default-add-done' to t, so it will
+    ;; call this function only once."
+    ;;
+    ;; A **parameter**: Emacs `let`-binds it (`magit--minibuf-default-
+    ;; add-commit' does), which is this tree's test for one. Its
+    ;; `setq-local` half is the accessor below, over the buffer-local
+    ;; store every accessor pair here uses; a value set that way wins in
+    ;; that buffer, as Emacs's buffer-local value does.
+
+    (define (minibuffer-default-add-function)
+      ;; The buffer's own value when it has one - what `setq-local'
+      ;; writes - else the parameter. Emacs's `symbol-value' over a
+      ;; buffer-local `defvar'.
+      (buffer-local-value (current-buffer) 'minibuffer-default-add-function
+                          (*minibuffer-default-add-function*)))
+    (define (set!minibuffer-default-add-function value)
+      (set-buffer-local-value! (current-buffer)
+                               'minibuffer-default-add-function value))
+
+    (define (minibuffer-default-add-done)
+      ;; GNU Emacs's `minibuffer-default-add-done' (`simple.el:3026'): a
+      ;; `defvar-local' - "When nil, add more elements to the end of the
+      ;; list of default values." Every buffer starts with nil.
+      (buffer-local-value (current-buffer) 'minibuffer-default-add-done #f))
+    (define (set!minibuffer-default-add-done value)
+      (set-buffer-local-value! (current-buffer)
+                               'minibuffer-default-add-done value))
+
+    (define (minibuffer-temporary-goal-position)
+      ;; GNU Emacs's `minibuffer-temporary-goal-position'
+      ;; (`simple.el:3014'): the column point goes back to after a
+      ;; history element is inserted.
+      (buffer-local-value (current-buffer)
+                          'minibuffer-temporary-goal-position #f))
+    (define (set!minibuffer-temporary-goal-position value)
+      (set-buffer-local-value! (current-buffer)
+                               'minibuffer-temporary-goal-position value))
+
+    (define (minibuffer-history-value)
+      "Return the value of the minibuffer input history list.
+If `minibuffer-history-variable' points to a buffer-local variable and
+the minibuffer is active, return the buffer-local value for the buffer
+that was current when the minibuffer was activated."
+      ;; `simple.el:3062'. Emacs reads `minibuffer-history-variable`'s
+      ;; symbol value; this tree keeps the history in the prompt's
+      ;; record, so the "value" is its entries. A history that is not a
+      ;; list is nil there, false here.
+      ;;--------------------------------------------------------------
+      (let ((mb (*minibuffer*)))
+        (and mb
+             (let ((h (minibuffer-history-of mb)))
+               (%history-cell-entries h)))))
+
+    (define (%minibuffer-default-count default)
+      ;; The C's `(if (listp minibuffer-default) (length minibuffer-default)
+      ;; 1)' - with Elisp's `(listp nil)` true and `(length nil)` 0, so a
+      ;; nil default counts 0, a string 1 and a list its length.
+      ;;--------------------------------------------------------------
+      (if (or (not default) (null? default))
+          0
+          (if (listp default) (length default) 1)))
+
+    (define-command (goto-history-element nabs)
+      "Insert into the minibuffer the element of minibuffer history specified by NABS.
+Interactively, NABS is the prefix numeric argument, and defaults to 1.
+It specifies the absolute history position in descending order,
+where 0 means the current element and a positive number N means
+the Nth previous element.  NABS that is a negative number -N means
+the Nth entry of \"future history.\""
+      ;; `simple.el:3059', clause for clause. The two Elisp variables
+      ;; that are only this function's own bookkeeping have no
+      ;; counterpart: `minibuffer-history-position` is the prompt
+      ;; record's `position` slot (the same thing the completion code
+      ;; reads), and `minibuffer-text-before-history` is its
+      ;; `typed-content` slot. `minibuffer-returned-to-present` exists
+      ;; only to feed `minibuffer-history-sexp-flag`, which is not
+      ;; ported - every history here holds strings.
+      ;;--------------------------------------------------------------
+      (interactive "p")
+      (let* ((mb (*minibuffer*))
+             (add-function (minibuffer-default-add-function)))
+        (when (and (not (minibuffer-default-add-done))
+                   (procedure? add-function)
+                   (< nabs (- (%minibuffer-default-count
+                               (minibuffer-default mb)))))
+          (set!minibuffer-default-add-done #t)
+          (set!minibuffer-default mb (add-function))))
+      (let* ((mb (*minibuffer*))
+             (default (minibuffer-default mb))
+             ;; Elisp's truth of DEFAULT: nil and `()` are false,
+             ;; everything else true. `'()` is true in Scheme, so the
+             ;; `null?` is the nil test.
+             (default? (and default (not (null? default))))
+             (minimum (if default?
+                         (- (%minibuffer-default-count default))
+                         0))
+             (entries (minibuffer-history-value))
+             (elt #f))
+        (when (and (= (minibuffer-position mb) 0)
+                   (not (minibuffer-typed-content mb)))
+          (set!minibuffer-typed-content mb
+                                        (minibuffer-contents-no-properties mb)))
+        (if (< nabs minimum)
+            (user-error (if default?
+                            "End of defaults; no next item"
+                            "End of history; no default available")))
+        (if (> nabs (if (listp entries) (length entries) 0))
+            (user-error "Beginning of history; no preceding item"))
+        (unless (memq (*last-command*)
+                      (list next-history-element previous-history-element))
+          (let ((prompt-end (%minibuffer-prompt-end mb)))
+            (set!minibuffer-temporary-goal-position
+             (cond ((<= (point) prompt-end) prompt-end)
+                   ((eobp) #f)
+                   (else (point))))))
+        (goto-char (point-max))
+        (delete-minibuffer-contents)
+        (set!minibuffer-position mb nabs)
+        (cond ((< nabs 0)
+               (set! elt (if (listp default)
+                             (list-ref default (- (abs nabs) 1))
+                             default)))
+              ((= nabs 0)
+               (set! elt (or (minibuffer-typed-content mb) ""))
+               ;; The C's `(setq minibuffer-text-before-history nil)': a
+               ;; later `M-p` captures what was typed afresh.
+               (set!minibuffer-typed-content mb #f))
+              (else
+               (set! elt (list-ref entries (- nabs 1)))))
+        (insert elt)
+        (goto-char (or (minibuffer-temporary-goal-position) (point-max)))))
+
     (define-command (previous-history-element count)
-      ;; GNU Emacs's `previous-history-element': step back N entries in
-      ;; the history and put that answer in the minibuffer.
+      ;; GNU Emacs's `previous-history-element' (`simple.el:3132'): step
+      ;; back N entries in the history and put that answer in the
+      ;; minibuffer.
       "Step back N answers in the minibuffer history."
       (interactive "p")
-      (let* ((mb (*minibuffer*))
-             (h (and mb (minibuffer-history-of mb)))
-             (entries (if (history? h) (history-entries h) '()))
-             (position (if mb (minibuffer-position mb) 0))
-             (next (min (+ position count) (length entries))))
-        ;; position 0 means what the user typed rather than an entry
-        (when mb
-          (when (= position 0)
-            (set!minibuffer-typed-content mb (minibuffer-contents mb)))
-          (when (< position next)
-            (set!minibuffer-position mb next)
-            (minibuffer-set-contents!
-             mb (list-ref entries (- next 1)))))))
+      (or (zero? count)
+          (goto-history-element (+ (minibuffer-position (*minibuffer*))
+                                   count))))
 
     (define-command (next-history-element count)
-      ;; GNU Emacs's `next-history-element': step forward N entries, and
-      ;; past the most recent one back to what was typed.
+      ;; GNU Emacs's `next-history-element' (`simple.el:3122'): step
+      ;; forward N entries, and past the most recent one into the
+      ;; defaults and back to what was typed.
       "Step forward N answers in the minibuffer history."
       (interactive "p")
-      (let* ((mb (*minibuffer*))
-             (h (and mb (minibuffer-history-of mb)))
-             (entries (if (history? h) (history-entries h) '()))
-             (position (if mb (minibuffer-position mb) 0))
-             (next (max 0 (- position count))))
-        (when mb
-          (when (< next position)
-            (set!minibuffer-position mb next)
-            (minibuffer-set-contents!
-             mb (if (= next 0)
-                    (or (minibuffer-typed-content mb) "")
-                    (list-ref entries (- next 1))))))))
+      (or (zero? count)
+          (goto-history-element (- (minibuffer-position (*minibuffer*))
+                                   count))))
 
     (define (%minibuffer-prompt-end mb)
       ;; `minibuffer-prompt-end` for MB, with no current buffer changed.
@@ -1841,6 +2081,23 @@ This allows repeating the same style with different configurations.
 Note that `completion-category-overrides' may override these
 styles for specific categories, such as files, buffers, etc."
       :type '(repeat :tag "insert a new menu to add more styles" (single-or-list (choice :convert-widget completion--update-styles-options) (repeat :tag "Variable overrides" (group variable sexp)))) :version "31.1")
+
+    ;; **The `completion--styles-type' converter needs two widget
+    ;; functions, and `wid-edit' imports this library** - so they arrive
+    ;; from above through these seams, which `wid-edit' installs (and
+    ;; registers the converter) as it loads. Emacs needs neither: one
+    ;; obarray makes `widget-put` and `widget-convert` reachable from
+    ;; `minibuffer.el`.
+    (define *widget-put-function* (make-parameter #f))
+    (define *widget-convert-function* (make-parameter #f))
+
+    (define (completion--update-styles-options widget)
+      "Function to keep updated the options in `completion-category-overrides'."
+      (let ((lst (map (lambda (x) (list 'const (car x)))
+                      (completion-styles-alist))))
+        ((*widget-put-function*) widget ':args
+                                  (map (*widget-convert-function*) lst))
+        widget))
 
     (define (completion-styles-alist)
       ;; GNU Emacs's `completion-styles-alist': each style as
@@ -5747,5 +6004,12 @@ REGION-NONCONTIGUOUS-P is ignored and meant for internal use only."
     (*fringe-completing-read-function*
      (lambda (prompt collection require-match)
        (completing-read prompt collection #f require-match)))
+
+    ;; `minibuf_level`'s half of `recursion-depth` (`keyboard.scm`'s
+    ;; `Frecursion_depth`): that library is below this one, so the depth
+    ;; reaches it through the seam. `minibuffer-depth` is this library's
+    ;; `(minibuf_level)`, so it is installed after the definition, as
+    ;; every seam naming a same-library procedure is.
+    (*minibuffer-depth-function* minibuffer-depth)
 
     ))

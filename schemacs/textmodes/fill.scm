@@ -167,7 +167,8 @@
    *fill-individual-varying-indent* *enable-kinsoku*
    *default-justification*
    *fill-region-as-paragraph-function*
-   fill-forward-paragraph-function
+   fill-forward-paragraph-function set!fill-forward-paragraph-function
+   fill-indent-according-to-mode set!fill-indent-according-to-mode
    *fill-find-break-point-function-table*
    *fill-nospace-between-words-table*
    ;; the functions
@@ -339,7 +340,7 @@ as the fill prefix.  Otherwise, the whitespace is replaced by spaces."
     (define (set!adaptive-fill-first-line-regexp value)
       (set-buffer-local-value! (current-buffer) 'adaptive-fill-first-line-regexp value))
 
-    (define-custom *adaptive-fill-function* (lambda () #f)
+    (define-custom *adaptive-fill-function* #f
       "Function to call to choose a fill prefix for a paragraph.
 The function is called with no argument, with point at the beginning of
 the line to be filled, and should return either a string to use as the
@@ -366,12 +367,19 @@ the line there."
       :type 'boolean
       :group 'fill)
 
-    (define fill-forward-paragraph-function forward-paragraph)
-    ;; ^ GNU Emacs's `fill-forward-paragraph-function' (`fill.el:855').
-    ;; A plain variable: nothing `let`-binds it, it is only read and
-    ;; `setq`-ed. The self-assignment is the compiler's mutable marking -
-    ;; see the `menu-bar-tests` note in AGENTS.md.
-    (set! fill-forward-paragraph-function fill-forward-paragraph-function)
+    (define-custom *fill-forward-paragraph-function* forward-paragraph
+      "Function that `fill-paragraph' uses to move by one paragraph."
+      :type 'function
+      :group 'fill)
+    ;; ^ GNU Emacs's `fill-forward-paragraph-function' (`fill.el:855'),
+    ;; a `defvar` modes `setq-local`; here the default is the parameter
+    ;; and the buffer's own value is the slot, as with `paragraph-start`.
+    ;; (`change-log-mode` is the first mode to set it.)
+    (define (fill-forward-paragraph-function)
+      (buffer-local-value (current-buffer) 'fill-forward-paragraph-function
+                          (*fill-forward-paragraph-function*)))
+    (define (set!fill-forward-paragraph-function value)
+      (set-buffer-local-value! (current-buffer) 'fill-forward-paragraph-function value))
 
     (define *fill-find-break-point-function-table*
       (make-char-table 'nil))
@@ -934,10 +942,18 @@ Remove indentation from each line."
             (loop (cddr l))))
         prop-list))
 
-    (define *fill-indent-according-to-mode* #f)
-    ;; ^ GNU Emacs's `fill-indent-according-to-mode' (`fill.el:138'), a
-    ;; plain defvar that only `setq`-ed.
-    (set! *fill-indent-according-to-mode* *fill-indent-according-to-mode*)
+    (define-custom *fill-indent-according-to-mode* #f
+      "Non-nil means `fill-newline' indents according to the mode.
+A plain `defvar` in Emacs that modes `setq-local`; here the default is
+the parameter and the buffer's own value is the slot."
+      :type 'boolean
+      :group 'fill)
+    ;; ^ GNU Emacs's `fill-indent-according-to-mode' (`fill.el:138').
+    (define (fill-indent-according-to-mode)
+      (buffer-local-value (current-buffer) 'fill-indent-according-to-mode
+                          (*fill-indent-according-to-mode*)))
+    (define (set!fill-indent-according-to-mode value)
+      (set-buffer-local-value! (current-buffer) 'fill-indent-according-to-mode value))
 
     (define (fill-newline)
       ;; GNU Emacs's `fill-newline' (`fill.el:614'): "Replace whitespace
@@ -967,7 +983,7 @@ Remove indentation from each line."
       (if *fill-nobreak-invisible*
           (remove-text-properties (- (point) 1) (point) '(invisible #t)))
       (if (or (*fill-prefix*)
-              (not *fill-indent-according-to-mode*))
+              (not (fill-indent-according-to-mode)))
           (fill-indent-to-left-margin)
           (indent-according-to-mode))
       ;; "Insert the fill prefix after indentation."
@@ -1082,7 +1098,7 @@ space does not end a sentence, so don't break a line there."
                         ;; "Ignore a white-space only fill-prefix if we
                         ;; indent-according-to-mode."
                         (when (and (*fill-prefix*)
-                                   *fill-indent-according-to-mode*
+                                   (fill-indent-according-to-mode)
                                    (string-match "\\`[ \t]*\\'"
                                                  (*fill-prefix*)))
                           (*fill-prefix* #f)))
@@ -1218,7 +1234,7 @@ The arguments FROM and TO define the boundaries of the region."
     (define (fill-forward-paragraph arg)
       ;; GNU Emacs's `fill-forward-paragraph' (`fill.el:861').
       ;;--------------------------------------------------------------
-      (fill-forward-paragraph-function arg))
+      ((fill-forward-paragraph-function) arg))
 
     (define-command (fill-paragraph . rest)
       ;; GNU Emacs's `fill-paragraph' (`fill.el:864'): "Fill paragraph at
@@ -2345,7 +2361,7 @@ Returns t if it really did any work."
                     (and prefix (not (equal? prefix ""))
                          ;; "Use auto-indentation rather than a guessed
                          ;; empty prefix."
-                         (not (and *fill-indent-according-to-mode*
+                         (not (and (fill-indent-according-to-mode)
                                    (string-match "\\`[ \t]*\\'" prefix)))
                          (*fill-prefix* prefix))))
                 (let loop ((give-up #f))

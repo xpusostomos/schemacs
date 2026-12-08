@@ -71,12 +71,12 @@
     ;; `(let ((fill-column N)) ...)` is `*fill-column-override*`, the
     ;; fill library's own spelling.
     (only (schemacs textmodes fill) fill-region *fill-column-override*)
-    (only (schemacs cus-edit) customize-save-variable)
     ;; `cdr-safe` is `subr.el`'s and answers Elisp's `(cdr nil)`; the
     ;; level-alias lookup asks it of an `assq` that may be nil.
     (only (schemacs subr) cdr-safe))
 
   (export display-warning lwarn warn warnings-suppress
+          *customize-save-variable-function*
           warning-numeric-level warning-suppress-p
           warning-levels warning-level-aliases
           display-warning-minimum-level log-warning-minimum-level
@@ -327,6 +327,15 @@ SUPPRESS-LIST is the list of kinds of warnings to suppress."
     ;; `core/icons.scm` - so the `symbol` form is what a display can
     ;; draw.
 
+    (define *customize-save-variable-function* #f)
+    ;; ^ GNU Emacs autoloads `customize-save-variable` (`cus-edit.el`):
+    ;; `warnings-suppress` calls it and the autoload loads the file. This
+    ;; tree has no autoload and `(schemacs cus-edit)` sits *above* this
+    ;; library - it needs the widget library, and the widget library
+    ;; needs this one for `display-warning` - so the call is a seam that
+    ;; `cus-edit` installs as it loads, the way an autoload would have
+    ;; supplied it.
+
     (define (warnings-suppress type)
       ;; GNU Emacs's `warnings-suppress` (`warnings.el:243`): the button
       ;; the `*Warnings*' buffer puts in front of a warning. "yes" stops
@@ -347,12 +356,14 @@ SUPPRESS-LIST is the list of kinds of warnings to suppress."
                                 (list #\q "quit and do nothing"))))))
         (cond
          ((char=? answer #\y)
-          (customize-save-variable
+          ((or *customize-save-variable-function*
+               (error "Loading `cus-edit' was needed to save the choice"))
            'warning-suppress-log-types
            (cons (if (pair? type) type (list type))
                  (or (warning-suppress-log-types) '()))))
          ((char=? answer #\n)
-          (customize-save-variable
+          ((or *customize-save-variable-function*
+               (error "Loading `cus-edit' was needed to save the choice"))
            'warning-suppress-types
            (cons (if (pair? type) type (list type))
                  (or (warning-suppress-types) '()))))

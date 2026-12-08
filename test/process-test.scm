@@ -8,13 +8,14 @@
  (scheme write)
  (only (srfi 64) test-assert test-equal test-begin test-end)
  (only (srfi srfi-13) string-contains string-prefix?)
- (only (schemacs buffer) get-buffer-create set-buffer current-buffer
+ (only (schemacs buffer) get-buffer-create set-buffer current-buffer with-current-buffer
        buffer-name buffer-local-value default-directory)
  (only (schemacs editfns) insert point point-min point-max buffer-string
        goto-char)
  (only (schemacs files) expand-file-name make-temp-file)
  (only (schemacs fileio) file-exists-p)
  (only (schemacs marker) marker-position)
+ (only (schemacs env) *process-environment* setenv)
  (schemacs process))
 
 (define (wait-process p . rest)
@@ -211,5 +212,17 @@
     (set-buffer b)
     (goto-char (point-min))
     (list status (file-exists-p err))))
+
+(test-assert "the child's environment is process-environment's"
+  (string-prefix?
+   "hello world"
+   (parameterize ((*process-environment* (*process-environment*)))
+     (setenv "SCHEMACS_ENV_TEST" "hello world")
+     (let ((buf (get-buffer-create "*env-child*")))
+       (let ((p (start-process "env-child" "*env-child*" "sh" "-c"
+                               "printf %s \"$SCHEMACS_ENV_TEST\"")))
+         (wait-process p)
+         (accept-process-output p 0.1)
+         (with-current-buffer buf (buffer-string)))))))
 
 (test-end "schemacs_process")

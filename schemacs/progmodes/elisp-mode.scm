@@ -26,7 +26,7 @@
   (import
     (scheme base)
     (scheme char)
-    (only (guile) caddr)
+    (only (guile) caddr logand)
     (prefix (schemacs keymap) km:)
     (only (schemacs core derived) define-derived-mode)
     (only (schemacs buffer)
@@ -37,6 +37,12 @@
           re-search-forward match-beginning match-end
           syntax-propertize-rules)
     (only (schemacs buffer) *case-fold-search*)
+    (only (schemacs character)
+          event-basic-type event-modifiers char-shift)
+    (only (schemacs casefiddle) upcase)
+    (only (schemacs fns) symbol-name mapconcat concat)
+    (only (schemacs data) aref)
+    (only (schemacs subr) eventp)
     (only (schemacs textprop) put-text-property)
     (only (schemacs subr) make-syntax-table)
     (only (schemacs core lisp-mode) lisp-data-mode lisp-data-mode-syntax-table
@@ -46,7 +52,7 @@
           forward-sexp beginning-of-defun end-of-defun)
     (only (schemacs editfns)
           point point-marker point-min point-max goto-char insert
-          buffer-substring save-excursion message)
+          buffer-substring save-excursion message char-equal)
     (only (schemacs minibuffer)
           eval-expression-print-format eval-expression-get-print-arguments)
     (only (schemacs loadup) open-user-environment!)
@@ -61,7 +67,7 @@
   (export emacs-lisp-mode emacs-lisp-mode-map emacs-lisp-mode-hook
           emacs-lisp-mode-syntax-table elisp-mode-syntax-propertize
           eval-last-sexp eval-print-last-sexp eval-defun
-          elisp--preceding-sexp
+          prin1-char elisp--preceding-sexp
           lisp-interaction-mode lisp-interaction-mode-map
           lisp-interaction-mode-hook)
 
@@ -179,6 +185,68 @@
 Like Lisp mode except that \\[eval-print-last-sexp] evals the Lisp
 expression before point, inserting the value into the buffer as text."
       #t)
+
+    (define (prin1-char char)
+      "Return a string representing CHAR as a character rather than as an integer.
+If CHAR is not a character, return nil."
+      ;; GNU Emacs's `prin1-char' (`elisp-mode.el:1920'): "Return a
+      ;; string representing CHAR as a character rather than as an
+      ;; integer. If CHAR is not a character, return nil."
+      ;;
+      ;; Events are integers both places; a *character* here is an
+      ;; Emacs integer event, so the cased forms convert through
+      ;; `integer->char' (casefiddle's `upcase' takes a character).
+      ;; `?\S-\^@' is the shift bit, `character.scm''s `char-shift'.
+      ;; **The C's final read-back check is not carried**: it re-reads
+      ;; the built string with Elisp's `?X' syntax, which this tree's
+      ;; reader has no form of - the same departure `eval-expression'
+      ;; and `elisp--preceding-sexp' carry. What it builds is the
+      ;; string Emacs's own paths hand to `insert'.
+      ;;--------------------------------------------------------------
+      (and (integer? char)
+           (eventp char)
+           (let ((c (event-basic-type char))
+                 (mods (event-modifiers char))
+                 ;; Emacs's local is named `string`; in a Lisp-1 that
+                 ;; hides the `string` constructor the body calls, so
+                 ;; it is `str` here (the `tab-bar-separator-string`
+                 ;; precedent).
+                 (str #f))
+             ;; Prevent ?A from turning into ?\S-a.
+             ;; `c' is a character here where Emacs's is an integer -
+             ;; `event-basic-type' answers a character (its own
+             ;; docstring: "the value is a printing character (not
+             ;; upper case)").
+             (if (and (memq 'shift mods)
+                      (zero? (logand char char-shift))
+                      (not (parameterize ((*case-fold-search* #f))
+                             (char-equal c (char-upcase c)))))
+                 (begin
+                   (set! c (char-upcase c))
+                   (set! mods '())))
+             (guard (e (#t #f))
+               (set! str
+                     (concat
+                      "?"
+                      (mapconcat
+                       (lambda (modif)
+                         (cond ((eq? modif 'super) "\\s-")
+                               ;; `aref` of a string answers its
+                               ;; character *code* (`data.c`), and
+                               ;; casefiddle's `upcase` takes a
+                               ;; character.
+                               (else (string #\\
+                                             (upcase (integer->char
+                                                      (aref (symbol-name modif) 0)))
+                                             #\-))))
+                       mods)
+                      (cond
+                       ((memv c (list #\; #\( #\) #\{ #\} #\[ #\]
+                                      #\" #\' #\\))
+                        (string #\\ c))
+                       ((char=? c (integer->char 127)) "\\C-?")
+                       (else (string c))))))
+             str)))
 
     ;; ---------------------------------------------------------------
     ;; `eval-last-sexp', `eval-print-last-sexp' and `eval-defun'

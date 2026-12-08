@@ -185,6 +185,7 @@ install-local: all
 	@# that a later `make' has nothing to redo.
 	find $(LOCALCCACHEDIR) -name '*-tests.go' -delete
 	install -m 755 bin/se $(LOCALBINDIR)/se
+	cd $(LOCALBINDIR) ; ln -s se schemacs
 	for f in $(MANPAGES); do install -D -m 644 $$f $(LOCALMAN1DIR)/$$(basename $$f); done
 
 # --- Omarchy desktop integration ---------------------------------------------

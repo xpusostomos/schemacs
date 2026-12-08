@@ -95,7 +95,7 @@
           define-minor-mode define-globalized-minor-mode)
     (only (schemacs core icons) define-icon icon-string)
     (only (schemacs keymap)
-          define-key keymap-lookup *default-keymap* make-sparse-keymap)
+          define-key %keymap-lookup *default-keymap* make-sparse-keymap)
     (only (schemacs subr) define-key-after)
     ;; `popup-menu` is `menu-bar.el`'s, and it is where a click on a menu
     ;; item becomes a command.
@@ -1336,18 +1336,18 @@ sight of the tab line."
       ;; the question is asked of that map and the same sequence.
       ;;--------------------------------------------------------------
       (when (*tab-line-define-keys*)
-        (when (eq? (keymap-lookup *default-keymap* (kbd "C-x <left>"))
+        (when (eq? (%keymap-lookup *default-keymap* (kbd "C-x <left>"))
                    previous-buffer)
           (define-key *default-keymap* (kbd "C-x <left>")
             tab-line-switch-to-prev-tab))
-        (unless (keymap-lookup *default-keymap* (kbd "C-x M-<left>"))
+        (unless (%keymap-lookup *default-keymap* (kbd "C-x M-<left>"))
           (define-key *default-keymap* (kbd "C-x M-<left>")
             tab-line-move-tab-backward))
-        (when (eq? (keymap-lookup *default-keymap* (kbd "C-x <right>"))
+        (when (eq? (%keymap-lookup *default-keymap* (kbd "C-x <right>"))
                    next-buffer)
           (define-key *default-keymap* (kbd "C-x <right>")
             tab-line-switch-to-next-tab))
-        (unless (keymap-lookup *default-keymap* (kbd "C-x M-<right>"))
+        (unless (%keymap-lookup *default-keymap* (kbd "C-x M-<right>"))
           (define-key *default-keymap* (kbd "C-x M-<right>")
             tab-line-move-tab-forward))))
 
@@ -1355,16 +1355,16 @@ sight of the tab line."
       ;; GNU Emacs's `tab-line--undefine-keys` (`:1339`).
       ;;--------------------------------------------------------------
       (when (*tab-line-define-keys*)
-        (when (eq? (keymap-lookup *default-keymap* (kbd "C-x <left>"))
+        (when (eq? (%keymap-lookup *default-keymap* (kbd "C-x <left>"))
                    tab-line-switch-to-prev-tab)
           (define-key *default-keymap* (kbd "C-x <left>") previous-buffer))
-        (when (eq? (keymap-lookup *default-keymap* (kbd "C-x M-<left>"))
+        (when (eq? (%keymap-lookup *default-keymap* (kbd "C-x M-<left>"))
                    tab-line-move-tab-backward)
           (define-key *default-keymap* (kbd "C-x M-<left>") #f))
-        (when (eq? (keymap-lookup *default-keymap* (kbd "C-x <right>"))
+        (when (eq? (%keymap-lookup *default-keymap* (kbd "C-x <right>"))
                    tab-line-switch-to-next-tab)
           (define-key *default-keymap* (kbd "C-x <right>") next-buffer))
-        (when (eq? (keymap-lookup *default-keymap* (kbd "C-x M-<right>"))
+        (when (eq? (%keymap-lookup *default-keymap* (kbd "C-x M-<right>"))
                    tab-line-move-tab-forward)
           (define-key *default-keymap* (kbd "C-x M-<right>") #f))))
 

@@ -21,8 +21,14 @@
 
   (import
     ;; `define-custom' - the C variables `cus-start.el' makes
-    ;; customizable (see the declaration below).
-    (only (schemacs custom) define-custom)
+    ;; customizable (see the declaration below) - and the
+    ;; `custom-declare-variable` call which declares `blink-cursor-mode`
+    ;; as its `define-minor-mode` would.
+    (only (schemacs custom) define-custom custom-declare-variable
+          custom-initialize-default custom-set-minor-mode)
+    ;; `blink-cursor-mode`'s `custom-set` and its command registration are
+    ;; symbol properties - `fns.c`'s `put`, in its leaf library.
+    (only (schemacs symbol-props) put)
     (only (schemacs subr) kbd run-hooks run-hook-with-args
           assq-delete-all)
     (scheme base)
@@ -46,6 +52,9 @@
     (only (schemacs dispnew)
            column-width current-display delete-frame-display!
            display-cell-size display-selections-supported?
+           ;; The `set_frame_offset_hook` and the monitor-attributes
+           ;; hook (`frame.c`, `frame.el`), as display methods.
+           display-set-frame-position display-monitor-attributes
            display-mouse-position display-set-size! line-height
            display-mouse-absolute-pixel-position
            display-set-mouse-pixel-position
@@ -71,11 +80,13 @@
     ;; in the lower library, which defines the buffer record. The two
     ;; seams are this library's half of the arrangement - see the notes
     ;; where they are installed, at the end of this file.
+    (only (schemacs timefns) current-time)
     (only (schemacs buffer)
           *current-buffer* other-buffer current-buffer
           ;; The echo area is a *buffer* now - `echo_buffer[]` in the C -
           ;; so this library makes it, writes it and shows it.
           get-buffer-create generate-new-buffer buffer-live-p with-current-buffer
+          bufferp set-buffer-local-value!
           *current-editor-function* *replace-buffer-in-windows-function*
           ;; `FETCH_CHAR` (`buffer.h`) - the raw read of a named
           ;; buffer. It has no Lisp name, and it was the engine's
@@ -111,15 +122,19 @@
           ;; `set_message_1` writes the message into the echo buffer with
           ;; `Finsert` at BEG, and what it replaces is deleted first.
           buffer-substring-no-properties delete-region insert point-max point-min
+          ;; `blink-cursor-mode`'s message is `define-minor-mode`'s.
+          message current-message
           ;; `window.c`'s line walks want a line start, and that is
           ;; `editfns.c`'s arithmetic - which is why this library sits
           ;; above `editfns.scm` and not below it.
           text-editor-get-start-of-line)
     ;; `suspend-frame' is a command and states its own key as the other
-    ;; command libraries do.
+    ;; command libraries do. `called-interactively?` is the macro's
+    ;; message rule, written out because the macro cannot be imported
+    ;; here (see the blink-cursor note below).
     (only (schemacs command)
           current-prefix-arg define-command
-          register-command! uarg->integer)
+          called-interactively? register-command! uarg->integer)
     ;; `special-event-map' is where the window system's events are
     ;; bound, as Emacs's is (`keyboard.c:14550').
     (only (schemacs keymap)
@@ -157,7 +172,9 @@
    *current-buffer*
    *before-make-frame-hook* *after-make-frame-functions*
    frame? frame-list frame-live-p frame-visible-p selected-frame
-   select-frame with-selected-frame new-frame-on
+   visible-frame-list last-nonminibuffer-frame
+   select-frame select-frame-set-input-focus framep
+   with-selected-frame new-frame-on
    next-frame previous-frame other-frame delete-frame
    delete-other-frames make-frame make-frame-command
    display-graphic-p display-popup-menus-p *tty-menu-open-use-tmm*
@@ -166,6 +183,13 @@
    ;; `text-scale-max-amount' (`face-remap.el') are bounded by, and which
    ;; `window-text-pixel-size`'s Y/X limits read.
    frame-char-height frame-char-width frame-pixel-height frame-pixel-width
+   ;; The frame geometry `fit-frame-to-buffer` (`window.el`) stands on:
+   ;; frame.c's text and native sizes, the position, the edges and the
+   ;; monitors.
+   frame-text-width frame-text-height frame-native-width frame-native-height
+   frame-position set-frame-position frame-edges frame-parent
+   display-monitor-attributes-list frame-monitor-attributes
+   frame-resize-pixelwise
    frame-set-background-mode
    face-set-after-frame-default
    display-pixel-width display-pixel-height
@@ -181,6 +205,7 @@
    blink-cursor-check
    blink-cursor-idle-timer
    blink-cursor-timer
+   blink-cursor-mode-value
    blink-cursor--rescan-frames
    blink-cursor--should-blink
    blink-cursor-end
@@ -191,7 +216,7 @@
    run-pre-command-hook!
    set!window-cursor-off?
    window-cursor-off?
-   *minibuffer*
+   *minibuffer* make-frame-visible
    *echo-area-buffer*
    current-editor
    display-selections-p
@@ -434,7 +459,7 @@
    ;; arranged - with the size queries (`window-total-*`, `window-pixel-*`,
    ;; `window-size`, `window-normal-size`) and the registers the resize
    ;; engine computes into (`window-new-*`).
-   frame-root-window frame-root-window-p
+   frame-root-window frame-root-window-p frame-first-window
    window-live-p
    window-child window-next-sibling window-prev-sibling window-last-child
    window-top-child window-left-child window-combination-p window-combined-p
@@ -451,7 +476,8 @@
    window-scroll-bars set-window-scroll-bars
    window-vscroll set-window-vscroll
    ;; The heights `window-min-size` adds up, in rows.
-   window-mode-line-height window-wants-mode-line window-header-line-height
+   window-mode-line-height window-wants-mode-line
+   *window-mode-line-format-function* window-header-line-height
    window-scroll-bar-width window-scroll-bar-height
    window-right-divider-width window-bottom-divider-width
    ;; The size registers, and the two walks that install them -
@@ -966,9 +992,13 @@
       ;; not carried - `minibufferp` is above this library and this arm
       ;; is only reached with the frame's own minibuffer window.
       ;;--------------------------------------------------------------
-      (let ((frame (window-frame window)))
+      (let ((frame (window-frame window))
+            (buffer (window-buffer window)))
         (cond
-         ((not (window-buffer window)) #f)
+         ;; Emacs's `WINDOW_LIVE_P` is "has a buffer"; this tree spells
+         ;; nil as both #f and '(), and an internal window's buffer is
+         ;; the empty list, so both are the not-live answer.
+         ((or (not buffer) (null? buffer)) #f)
          ((and (window-minibuffer-p window)
                (or (eq? minibuf 'lambda)
                    (and (window-type? minibuf) (not (eq? minibuf window)))))
@@ -1278,6 +1308,38 @@
           (when display
             (display-raise-frame display frame)))
         #f))
+
+    (define (make-frame-visible . args)
+      ;; GNU Emacs's `make-frame-visible` (`frame.c:3501`): "Make the
+      ;; frame FRAME visible (assuming it is an X window). If omitted,
+      ;; FRAME defaults to the currently selected frame." Every frame
+      ;; here is visible already (`frame-visible-p` answers `t` for a
+      ;; live one - there is no iconification), so what remains is the
+      ;; C's visibility parameter, the terminal's raise, the
+      ;; `make_frame_visible_1` display-time walk and the frame as the
+      ;; answer.
+      ;;--------------------------------------------------------------
+      (let ((frame (if (pair? args) (car args) (*current-frame*))))
+        (unless (frame-live-p frame)
+          (error "Wrong type argument: frame-live-p, ~a" frame))
+        (set-frame-parameter frame 'visibility #t)
+        (let ((display (frame-output frame)))
+          (when display
+            (display-raise-frame display frame)))
+        ;; `make_frame_visible_1` (`frame.c:3530`): "Update the
+        ;; display_time slot of the buffers shown in WINDOW and all its
+        ;; descendants." A buffer has no `display_time` field here yet,
+        ;; so the slot is the symbol-keyed buffer store's
+        ;; `buffer-display-time` - where a future accessor would read
+        ;; it.
+        (let ((now (current-time)))
+          (for-each
+           (lambda (w)
+             (let ((b (window-buffer w)))
+               (when (bufferp b)
+                 (set-buffer-local-value! b 'buffer-display-time now))))
+           (window-list frame)))
+        frame))
 
     (define (window-wants-tab-line window)
       ;; GNU Emacs's `window_wants_tab_line` (`window.c:6101`): whether
@@ -2742,19 +2804,90 @@ process:
       ;; GNU Emacs's `modify-frame-parameters` (`frame.c:4244`): "Modify
       ;; FRAME according to new values of its parameters in ALIST."
       ;;
-      ;; The C's terminal branch applies `height` and `width` through
-      ;; `Fset_frame_size` and stores everything else. Here the size is
-      ;; the compositor's and the mode line is drawn from `frame-height`
-      ;; on every redisplay, so a stored size takes effect on the next
-      ;; frame that is asked for - which is what `adjust-frame-size!`
-      ;; already arranges for the font. Everything is stored either way,
-      ;; which is what the C's last paragraph promises.
+      ;; The C's `gui_set_frame_parameters_1` (`frame.c:5302`) picks the
+      ;; `width`, `height`, `left` and `top` entries out of the alist
+      ;; first: width and height become a text size in pixels - an
+      ;; integer is a character count and `(text-pixels . N)` is pixels
+      ;; - and are applied through `adjust_frame_size`; the position is
+      ;; parsed (integer, `(+ N)`, `(- N)`) and the display's
+      ;; `set_frame_offset_hook` is asked to move the frame. Everything
+      ;; else is stored, which is where `menu-bar-lines` and the rest
+      ;; get their parameter handlers.
+      ;;
+      ;; **A terminal frame keeps its size.** In Emacs an integer width
+      ;; goes through the same call and the frame shrinks inside the
+      ;; terminal; this tree's terminal front end owns the screen and
+      ;; draws the frame at the terminal's size, so a requested size is
+      ;; stored but not applied there. That is the one arm not carried,
+      ;; and it is the same reason `display-set-size!` has no terminal
+      ;; method - see `adjust-frame-size!`.
       ;;--------------------------------------------------------------
       (let ((frame (or frame (*current-frame*))))
-        (for-each (lambda (entry)
-                    (set-frame-parameter frame (car entry) (cdr entry)))
-                  alist)
-        frame))
+        (let ((width #f) (height #f) (width-change #f) (height-change #f)
+              (left #f) (top #f))
+          (for-each
+           (lambda (entry)
+             (let ((parameter (car entry)) (value (cdr entry)))
+               (cond
+                ((eq? parameter 'width)
+                 (cond ((and (integer? value) (>= value 0))
+                        (set! width (* value (frame-char-width frame)))
+                        (set! width-change #t))
+                       ((and (pair? value) (eq? (car value) 'text-pixels)
+                             (integer? (cdr value)) (>= (cdr value) 0))
+                        (set! width (cdr value))
+                        (set! width-change #t))))
+                ((eq? parameter 'height)
+                 (cond ((and (integer? value) (>= value 0))
+                        (set! height (* value (frame-char-height frame)))
+                        (set! height-change #t))
+                       ((and (pair? value) (eq? (car value) 'text-pixels)
+                             (integer? (cdr value)) (>= (cdr value) 0))
+                        (set! height (cdr value))
+                        (set! height-change #t))))
+                ((eq? parameter 'left) (set! left value))
+                ((eq? parameter 'top) (set! top value))
+                (else (set-frame-parameter frame parameter value)))))
+           alist)
+          ;; "Don't die if just one of these was set" (`frame.c:5424`):
+          ;; the missing axis keeps the frame's current text size.
+          (when (or width-change height-change)
+            (let ((parameter (cond (width-change
+                                    (if height-change 'size 'width))
+                                   (else 'height))))
+              (cond
+               ((frame-output frame)
+                (adjust-frame-size!
+                 frame
+                 (if width-change width (frame-text-width frame))
+                 (if height-change height (frame-text-height frame))
+                 1 #f parameter))
+               ;; A frame with no display object is the frame's own
+               ;; grid: `change_frame_size` re-tiles it (see the
+               ;; departure above about terminal frames).
+               (else
+                (change-frame-size
+                 frame
+                 (max 1 (quotient (or width (frame-text-width frame))
+                                  (max 1 (frame-char-width frame))))
+                 (max 1 (quotient (or height (frame-text-height frame))
+                                  (max 1 (frame-char-height frame))))
+                 #f #f)))))
+          ;; The position: stored, and the display asked. The C records
+          ;; the sign of a negative coordinate in `size_hint_flags` so
+          ;; the window manager reads it as an offset from the right or
+          ;; bottom; the display hook here gets the number and the
+          ;; compositor does as it pleases (Wayland ignores window
+          ;; moves altogether).
+          (when (or left top)
+            (when left (set-frame-parameter frame 'left left))
+            (when top (set-frame-parameter frame 'top top))
+            (let ((display (frame-output frame)))
+              (when display
+                (let ((position (frame-position frame)))
+                  (display-set-frame-position
+                   display (car position) (cdr position))))))
+          frame)))
 
     (define (modify-all-frames-parameters alist)
       ;; GNU Emacs's `modify-all-frames-parameters` (`frame.el:787`):
@@ -3263,10 +3396,19 @@ process:
     ;; right - a terminal blinks its own cursor, and there is one cursor
     ;; for it to blink.
     ;;
-    ;; `define-minor-mode' does not exist in this tree yet, so the mode is
-    ;; a command that toggles a variable, as `read-only-mode' is. What
-    ;; `define-minor-mode' would give it - the customize group, the
-    ;; lighter in the mode line - is named here rather than faked.
+    ;; **Why the command is written out rather than made with
+    ;; `define-minor-mode`.** The macro lives in `(schemacs core
+    ;; easy-mmode)`, which imports `(schemacs buffer)` - and `buffer`'s
+    ;; command loop imports `(schemacs keyboard)`, which imports this
+    ;; library. Importing the macro here would close that cycle. The
+    ;; command below is therefore the macro's expansion written by hand,
+    ;; clause for clause: the interactive `'toggle` form, the `(not (and
+    ;; (numberp arg) (< arg 1)))` enable rule, the interactive-only
+    ;; message, and the state read through `blink-cursor-mode-value`.
+    ;; Its `defcustom` half is `custom-declare-variable` after the
+    ;; command, with the reader and writer over the parameter - which is
+    ;; what `define-minor-mode` would have generated for a `:global`
+    ;; mode (`easy-mmode.el:336`), and why Save Options can save it.
     ;;------------------------------------------------------------------
 
     (define *blink-cursor-mode* (make-parameter #t))
@@ -3431,21 +3573,75 @@ Use 0 or negative value to blink forever."
       (interactive "e")
       (*frame-focus* #f))
 
-    (define-command (blink-cursor-mode arg)
-      "Toggle cursor blinking (Blink Cursor mode)."
-      (interactive "P")
-      (let ((on? (if arg
-                     (< 0 (uarg->integer 1 arg))
-                     (not (*blink-cursor-mode*)))))
+    (define (blink-cursor-mode-value)
+      ;; The mode's state - the getter `define-minor-mode` would have
+      ;; generated (`MODE-variable`) had its macro been importable here.
+      ;; The state itself stays the parameter, which `blink-cursor--
+      ;; should-blink` and the Options menu read.
+      ;;--------------------------------------------------------------
+      (*blink-cursor-mode*))
+
+    (define-command (blink-cursor-mode . rest)
+      "Toggle cursor blinking (Blink Cursor mode).
+
+If the value of `blink-cursor-blinks` is positive (10 by default),
+the cursor stops blinking after that number of blinks, if Emacs
+gets no input during that time.
+
+See also `blink-cursor-interval' and `blink-cursor-delay'.
+
+This command is effective only on graphical frames.  On text-only
+terminals, cursor blinking is controlled by the terminal."
+      ;; The `define-minor-mode` interactive form
+      ;; (`easy-mmode.el:361`-`:364`): the raw prefix turned into a
+      ;; number, and the symbol `'toggle` when there is none.
+      (interactive
+       (list (if (current-prefix-arg)
+                 (uarg->integer 1 (current-prefix-arg))
+                 'toggle)))
+      (let* ((arg (and (pair? rest) (car rest)))
+             (last-message (current-message))
+             (on? (if (eq? arg 'toggle)
+                      (not (*blink-cursor-mode*))
+                      (not (and (number? arg) (< arg 1))))))
         (*blink-cursor-mode* on?)
         (blink-cursor-suspend)
         (when on? (blink-cursor-check))
-        ;; Emacs's `define-minor-mode' would echo this; the mode line
-        ;; lighter it would also add is not implemented
-        (set!frame-message (*current-frame*)
-                           (if on?
-                               "Blink Cursor mode enabled"
-                               "Blink Cursor mode disabled"))))
+        (when (called-interactively? blink-cursor-mode)
+          (unless (and (current-message)
+                       (not (equal? last-message (current-message))))
+            (message "Blink Cursor mode %sabled" (if on? "en" "dis"))))
+        (*blink-cursor-mode*)))
+
+    ;; "`(unless set (setq set '(:set #'custom-set-minor-mode)))'"
+    ;; (`easy-mmode.el:305`): the mode's custom setter. The command is
+    ;; filed beside it because a Scheme symbol is not callable - the
+    ;; same pair `define-minor-mode` puts for a `:global` mode.
+    (put 'blink-cursor-mode 'custom-set custom-set-minor-mode)
+    (put 'blink-cursor-mode 'custom-set-minor-mode-command
+         (lambda (n) (blink-cursor-mode n)))
+
+    (custom-declare-variable
+     'blink-cursor-mode
+     (lambda () #t)
+     "Non-nil if Blink Cursor mode is enabled.
+See the `blink-cursor-mode' command
+for a description of this minor mode.
+Setting this variable directly does not take effect;
+either customize it (see the info node `Easy Customization')
+or call the function `blink-cursor-mode'."
+     (lambda (symbol) (*blink-cursor-mode*))
+     (lambda (symbol value) (*blink-cursor-mode* value))
+     ;; `define-minor-mode`'s generated `defcustom` for a `:global`
+     ;; mode: `:initialize custom-initialize-default`, `:type boolean`,
+     ;; and the declaration's own keywords (`easy-mmode.el:296`-`:344`).
+     ;; The standard is Emacs's interactive `:init-value` - `(not (or
+     ;; noninteractive no-blinking-cursor ...))`, which is `#t` in an
+     ;; editor with no batch mode.
+     (list ':initialize custom-initialize-default)
+     (list ':type 'boolean)
+     (list ':group 'cursor)
+     (list ':set custom-set-minor-mode))
 
     ;; the window system's events, bound where Emacs binds them - in the
     ;; library that owns the command (`bindings.el' has
@@ -3969,6 +4165,32 @@ This is currently supported only on xterm."
       ;;--------------------------------------------------------------
       (append (*frame-list*) '()))
 
+    (define (visible-frame-list)
+      ;; GNU Emacs's `visible-frame-list' (`frame.c:3649'): "Return a
+      ;; list of all frames now \"visible\" (being updated)."  The C
+      ;; conses over Vframe_list and keeps FRAME_VISIBLE_P frames, so
+      ;; the answer is in the reverse of `frame-list''s order.  Every
+      ;; live frame here is drawn (`frame-visible-p` says `t`), so the
+      ;; filter changes nothing and the reversal is the whole of it.
+      ;;--------------------------------------------------------------
+      (reverse
+       (let loop ((rest (*frame-list*)) (acc '()))
+         (cond ((null? rest) acc)
+               ((frame-visible-p (car rest))
+                (loop (cdr rest) (cons (car rest) acc)))
+               (else (loop (cdr rest) acc))))))
+
+    (define (last-nonminibuffer-frame)
+      ;; GNU Emacs's `last-nonminibuffer-frame' (`frame.c:2463'):
+      ;; "Return last non-minibuffer frame selected."  The C keeps the
+      ;; variable `last_nonminibuf_frame', written by `select_frame',
+      ;; because a frame *can* be minibuffer-only there.  This tree has
+      ;; no minibuffer-only frames - every frame carries a minibuffer
+      ;; window (`new-frame-on` makes one) - so the last non-minibuffer
+      ;; frame selected is always the selected frame.
+      ;;--------------------------------------------------------------
+      (selected-frame))
+
     (define (select-frame frame . args)
       ;; GNU Emacs's `select-frame' (`frame.c:2097'): "Select FRAME.
       ;; Subsequent editing commands apply to its selected window."
@@ -4049,6 +4271,38 @@ This is currently supported only on xterm."
           (let* ((window (frame-selected-window frame))
                  (buffer (and window (window-buffer window))))
             (when buffer (record-buffer! buffer)))))
+      frame)
+
+    (define (framep object)
+      ;; GNU Emacs's `framep' (`frame.c:2200'): "Return non-nil if OBJECT
+      ;; is a frame. Value is t for a termcap frame (a character-only
+      ;; terminal), `x' for an Emacs frame that is really an X window,
+      ;; `w32' for an Emacs frame that is a window on MS-Windows display,
+      ;; `ns' for an Emacs frame on a GNUstep or Macintosh Cocoa display,
+      ;; `pc' for a direct-write MS-DOS frame. See also `frame-live-p'."
+      ;;
+      ;; Every frame here is a `<frame>` record, whatever its output, so
+      ;; the C's per-output symbol has nothing to distinguish and the
+      ;; answer is `t`, as it is for the one output the C calls `t`.
+      ;;--------------------------------------------------------------
+      (and (frame-type? object) #t))
+
+    (define (select-frame-set-input-focus frame . args)
+      ;; GNU Emacs's `select-frame-set-input-focus' (`frame.el:1259'):
+      ;; "Select FRAME, raise it, and set input focus, if possible. ...
+      ;; Optional argument NORECORD means to neither change the order of
+      ;; recently selected windows nor the buffer list."
+      ;;
+      ;; The C body is `select-frame', `raise-frame' and, when the display
+      ;; has more than one frame, `x-focus-frame'; then the
+      ;; `mouse-autoselect-window' / `focus-follows-mouse' pointer moves.
+      ;; This tree has no display focus API (`x-focus-frame' is not
+      ;; ported) and `mouse-autoselect-window' is nil, so the selection and
+      ;; the raise are the whole of it - named as a departure where Magit
+      ;; calls it (`magit-display-buffer').
+      ;;--------------------------------------------------------------
+      (select-frame frame (if (pair? args) (car args) #f))
+      (raise-frame frame)
       frame)
 
     (define-syntax with-selected-frame
@@ -5237,6 +5491,23 @@ first (leftmost) menu-bar item; you can select other items by typing
                           (else thing))))
         (and frame (car (frame-windows frame)))))
 
+    (define (frame-first-window . args)
+      ;; GNU Emacs's `frame-first-window` (`window.c:390'): "Return the
+      ;; topmost, leftmost live window on FRAME-OR-WINDOW." Whether the
+      ;; argument is nil, a window or a frame, the walk starts at that
+      ;; frame's root window and descends through first children until
+      ;; it reaches one with no children.
+      ;;--------------------------------------------------------------
+      (let* ((thing (%opt args 0))
+             (root (cond ((not thing)
+                          (frame-root-window (*current-frame*)))
+                         ((window-type? thing)
+                          (frame-root-window (window-frame thing)))
+                         (else (frame-root-window thing)))))
+        (let loop ((window root))
+          (let ((child (and window (window-child window))))
+            (if child (loop child) window)))))
+
     (define (frame-root-window-p window)
       ;; GNU Emacs's `frame-root-window-p`: "Return non-nil if WINDOW is
       ;; the root window of its frame."
@@ -5656,17 +5927,23 @@ first (leftmost) menu-bar item; you can select other items by typing
       ;;--------------------------------------------------------------
       (if (window-wants-mode-line window) 1 0))
 
+    (define *window-mode-line-format-function* (make-parameter #f))
+    ;; ^ `WINDOW_WANTS_MODELINE_P''s format test (`window.c:5980'): the
+    ;;   buffer's `mode-line-format' (a `buffer.scm' variable this
+    ;;   library is below, so it arrives through this seam) or the
+    ;;   window parameter that overrides it, non-nil. `xdisp.scm'
+    ;;   installs the reader as it loads; until then every window wants
+    ;;   a mode line, which is what the geometry did before the format
+    ;;   was consulted.
+
     (define (window-wants-mode-line window)
       ;; GNU Emacs's `window_wants_mode_line` (`window.c:5980`).
       ;;--------------------------------------------------------------
-      ;; The C also asks the buffer's `mode-line-format` (and the window
-      ;; parameter that overrides it) whether a line is wanted at all.
-      ;; The variables are `buffer.scm`'s and this library is below it,
-      ;; so the question asked here is the one the renderer answers:
-      ;; every live window except the minibuffer window draws one.
       (and (window-live-p window)
            (not (window-minibuffer-p window))
-           (> (window-height window) 1)))
+           (> (window-height window) 1)
+           (let ((format-present? (*window-mode-line-format-function*)))
+             (if format-present? (format-present? window) #t))))
 
     (define (window-header-line-height window)
       ;; Rows of WINDOW's header line. There is no header line in this
@@ -5912,4 +6189,243 @@ first (leftmost) menu-bar item; you can select other items by typing
                     (set!%window-top mini (+ (window-top root) (window-height root)))
                     (set!%window-height mini (window-new-total mini)))))))
         #t))
+
+    ;;----------------------------------------------------------------
+    ;; Frame geometry: the text and native sizes, the edges, the
+    ;; position, the parent and the monitors (`frame.c' and `frame.el')
+    ;;----------------------------------------------------------------
+    ;;
+    ;; `fit-frame-to-buffer` (`window.el`) is the caller that needs all
+    ;; of this: it asks a frame for its outer edges, its text size, its
+    ;; position and its monitor, works out the text size that would fit
+    ;; the frame's buffer, and hands the answer back through
+    ;; `modify-frame-parameters`' `(width . (text-pixels . N))` form.
+
+    (define frame-resize-pixelwise #f)
+    ;; ^ GNU Emacs's `frame-resize-pixelwise` (`frame.c:7729`): "Non-nil
+    ;; means frame sizes, resizes and positions are pixelwise. If nil,
+    ;; frame sizes are always integral multiples of the size of the
+    ;; frame's character." A DEFVAR_BOOL, not a defcustom - a plain
+    ;; variable a user `setq`s in an init file, and the self-assignment
+    ;; keeps Guile's compiler from folding the load-time value into
+    ;; readers in this library.
+    (set! frame-resize-pixelwise frame-resize-pixelwise)
+
+    (define (frame-text-width . args)
+      ;; GNU Emacs's `frame-text-width` (`frame.c:4747`): "Return text
+      ;; area width of FRAME in pixels."
+      ;;
+      ;; **A departure: here it is the frame's pixel width.** The C's
+      ;; `FRAME_TEXT_WIDTH` (`frame.h:1813`) is the native width minus
+      ;; the frame's scroll bar area, its fringes and its internal
+      ;; border, so that `adjust_frame_size` can add them back.
+      ;; Measured on Emacs 31.1 under Xvfb: 1920 native, 1888 text (one
+      ;; 16-pixel scroll bar plus the two 8-pixel fringes). This tree
+      ;; draws a window's scroll bar and fringes *inside* the window's
+      ;; own box, has no internal border, and its `adjust-frame-size!`
+      ;; takes the native size - so its "text" size is the drawing
+      ;; area's. The decorations it does not subtract reappear in
+      ;; `window-body-width`, and `fit-frame-to-buffer`'s conversions
+      ;; (outer-minus-body) cancel either way; only the reported number
+      ;; differs.
+      ;;--------------------------------------------------------------
+      (let ((frame (or (and (pair? args) (car args)) (*current-frame*))))
+        (frame-pixel-width frame)))
+
+    (define (frame-text-height . args)
+      ;; GNU Emacs's `frame-text-height` (`frame.c:4754`): "Return text
+      ;; area height of FRAME in pixels." The same departure as
+      ;; `frame-text-width` above: the drawing area is the text area
+      ;; here. (Emacs subtracts the menu bar and tab bar heights; in
+      ;; this tree a terminal's bars are rows of the drawing area and a
+      ;; toolkit's are widgets outside it, which is the same rectangle
+      ;; once the sizes are read as the tree reads them.)
+      ;;--------------------------------------------------------------
+      (let ((frame (or (and (pair? args) (car args)) (*current-frame*))))
+        (frame-pixel-height frame)))
+
+    (define (frame-native-width . args)
+      ;; GNU Emacs's `frame-native-width` (`frame.c:4653`): "Return
+      ;; FRAME's native width in pixels. For a terminal frame, the
+      ;; result really gives the width in characters."
+      ;;
+      ;; `screen-size` already answers exactly that: real pixels on a
+      ;; toolkit display, columns (pixels of one) on a terminal.
+      ;;--------------------------------------------------------------
+      (let ((frame (or (and (pair? args) (car args)) (*current-frame*))))
+        (frame-pixel-width frame)))
+
+    (define (frame-native-height . args)
+      ;; GNU Emacs's `frame-native-height` (`frame.c:4673`), the same
+      ;; question down the frame.
+      ;;--------------------------------------------------------------
+      (let ((frame (or (and (pair? args) (car args)) (*current-frame*))))
+        (frame-pixel-height frame)))
+
+    (define (%frame-position-number value default)
+      ;; The numeric part of a `left`/`top` parameter, as
+      ;; `gui_set_frame_parameters_1` reads one (`frame.c:5539`): an
+      ;; integer as it stands, `(+ N)` as N and `(- N)` as -N.
+      ;;--------------------------------------------------------------
+      (cond ((integer? value) value)
+            ((and (pair? value) (eq? (car value) '+)
+                  (pair? (cdr value)) (integer? (cadr value)))
+             (cadr value))
+            ((and (pair? value) (eq? (car value) '-)
+                  (pair? (cdr value)) (integer? (cadr value)))
+             (- (cadr value)))
+            (else default)))
+
+    (define (frame-position . args)
+      ;; GNU Emacs's `frame-position` (`frame.c:4916`): "Return top left
+      ;; corner of FRAME in pixels. ... The return value is a cons (x,
+      ;; y) of the coordinates of the top left corner of FRAME's outer
+      ;; frame."
+      ;;
+      ;; The C answers `f->left_pos` and `f->top_pos`, which
+      ;; `set-frame-position` and the `left`/`top` frame parameters
+      ;; write. This tree has no such fields - the position is a
+      ;; parameter, and the display may not be able to honour it (a
+      ;; Wayland compositor chooses positions itself) - so the stored
+      ;; numbers are the answer, exactly as the C stores the numbers it
+      ;; asked for.
+      ;;--------------------------------------------------------------
+      (let ((frame (or (and (pair? args) (car args)) (*current-frame*))))
+        (cons (%frame-position-number (frame-parameter frame 'left) 0)
+              (%frame-position-number (frame-parameter frame 'top) 0))))
+
+    (define (set-frame-position frame x y)
+      ;; GNU Emacs's `set-frame-position` (`frame.c:4934`): "Set
+      ;; position of FRAME to (X, Y). ... If any of X or Y is negative,
+      ;; it specifies the coordinates of the right or bottom edge of the
+      ;; outer frame."
+      ;;
+      ;; The C stores the numbers and calls the terminal's
+      ;; `set_frame_offset_hook`; this tree stores them as the `left`
+      ;; and `top` parameters (which `frame-position` reads back) and
+      ;; asks the display through `display-set-frame-position`. A
+      ;; terminal answers no hook, which is the C's tty arm.
+      ;;--------------------------------------------------------------
+      (unless (integer? x) (error "Wrong type argument: integerp" x))
+      (unless (integer? y) (error "Wrong type argument: integerp" y))
+      (set-frame-parameter frame 'left x)
+      (set-frame-parameter frame 'top y)
+      (let ((display (frame-output frame)))
+        (when display
+          (display-set-frame-position display x y)))
+      #t)
+
+    (define (frame-edges . args)
+      ;; GNU Emacs's `frame-edges` (`frame.el:2302`), the Lisp front end
+      ;; to each backend's `...-frame-edges`: "Return coordinates of
+      ;; FRAME's edges. ... The list returned has the form (LEFT TOP
+      ;; RIGHT BOTTOM) where all values are in pixels relative to the
+      ;; origin - the position (0, 0) - of FRAME's display."
+      ;;
+      ;; TYPE `outer-edges` includes the window manager's decorations,
+      ;; `native-edges` (the default) does not, and `inner-edges` also
+      ;; excludes the frame's own tool bar and tab bar. This tree knows
+      ;; no decorations (measured under Xvfb: Emacs answered the same
+      ;; rectangle for all three without a tab bar) and has no internal
+      ;; border, so outer and native are one rectangle: the frame's
+      ;; position and its native size. Inner edges start below the rows
+      ;; of the tab bar - and, on a terminal, the menu bar - which is
+      ;; `FRAME_TOP_MARGIN`, exactly what the measured Emacs answered
+      ;; (a tty frame's inner edges are `(0 1 80 24)` with its menu bar
+      ;; on, a pgtk frame's `(0 20 ...)` with its tab bar on).
+      ;;--------------------------------------------------------------
+      (let* ((frame (or (and (pair? args) (car args)) (*current-frame*)))
+             (type (and (pair? args) (pair? (cdr args)) (cadr args)))
+             (position (frame-position frame))
+             (left (car position))
+             (top (cdr position))
+             (right (+ left (frame-native-width frame)))
+             (bottom (+ top (frame-native-height frame))))
+        (if (eq? type 'inner-edges)
+            (list left
+                  (+ top (* (frame-top-margin frame) (frame-char-height frame)))
+                  right bottom)
+            (list left top right bottom))))
+
+    (define (frame-parent . args)
+      ;; GNU Emacs's `frame-parent` (`frame.c:2176`): "Return the parent
+      ;; frame of FRAME. ... Return nil if FRAME has no parent frame."
+      ;; This tree has no child frames - a frame is a window of its own -
+      ;; so every frame answers nil, which is the C's answer for a
+      ;; top-level frame.
+      ;;--------------------------------------------------------------
+      #f)
+
+    (define (display-monitor-attributes-list . args)
+      ;; GNU Emacs's `display-monitor-attributes-list` (`frame.el:2980`):
+      ;; "Return a list of physical monitor attributes on DISPLAY. ...
+      ;; Each element of the list represents the attributes of a
+      ;; physical monitor."
+      ;;
+      ;; Emacs's Lisp normalizes DISPLAY and hands it to the backend's C
+      ;; function, which fills the `frames` attribute from the frames GDK
+      ;; reports on each monitor. Here the display method answers
+      ;; `geometry`, `workarea`, `mm-size` and whatever else the backend
+      ;; knows, and the `frames` key is filled in here: a frame belongs
+      ;; to the monitor that contains its centre - the same answer as
+      ;; "the monitor at the window" for a frame entirely on a monitor -
+      ;; and a frame outside every monitor (a display that cannot be
+      ;; positioned) belongs to the first.
+      ;;--------------------------------------------------------------
+      (let* ((thing (and (pair? args) (car args)))
+             (display (cond ((not thing)
+                             (and (*current-frame*)
+                                  (frame-output (*current-frame*))))
+                            ((frame? thing) (frame-output thing))
+                            (else thing))))
+        (if (not display)
+            '()
+            (let* ((attrs (display-monitor-attributes display))
+                   (geoms (map (lambda (a) (cdr (assq 'geometry a))) attrs))
+                   (buckets (map (lambda (g) '()) attrs)))
+              ;; Bucket the frames on this display by monitor.
+              (for-each
+               (lambda (frame)
+                 (when (eq? (frame-output frame) display)
+                   (let* ((edges (frame-edges frame))
+                          (cx (quotient (+ (list-ref edges 0)
+                                           (list-ref edges 2))
+                                        2))
+                          (cy (quotient (+ (list-ref edges 1)
+                                           (list-ref edges 3))
+                                        2))
+                          (index (let loop ((gs geoms) (i 0))
+                                   (cond ((null? gs) 0)
+                                         ((and (>= cx (list-ref (car gs) 0))
+                                               (>= cy (list-ref (car gs) 1))
+                                               (< cx (+ (list-ref (car gs) 0)
+                                                        (list-ref (car gs) 2)))
+                                               (< cy (+ (list-ref (car gs) 1)
+                                                        (list-ref (car gs) 3))))
+                                          i)
+                                         (else (loop (cdr gs) (+ i 1)))))))
+                     (list-set! buckets index
+                                (cons frame (list-ref buckets index))))))
+               (*frame-list*))
+              (map (lambda (attrs bucket)
+                     (append attrs (list (cons 'frames (reverse bucket)))))
+                   attrs buckets)))))
+
+    (define (frame-monitor-attributes . args)
+      ;; GNU Emacs's `frame-monitor-attributes` (`frame.el:2389'):
+      ;; "Return the attributes of the physical monitor dominating
+      ;; FRAME."
+      ;;
+      ;; Emacs writes it with `cl-loop`; the walk is the same one - the
+      ;; monitor whose `frames` holds FRAME, else the last monitor.
+      ;;--------------------------------------------------------------
+      (let ((frame (or (and (pair? args) (car args)) (selected-frame))))
+        (let loop ((rest (display-monitor-attributes-list frame))
+                   (last #f))
+          (cond ((null? rest) last)
+                ((memq frame (or (cdr (assq 'frames (car rest))) '()))
+                 (car rest))
+                (else (loop (cdr rest) (car rest)))))))
+
+
     ))

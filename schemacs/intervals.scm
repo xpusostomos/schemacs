@@ -74,7 +74,10 @@
     ;; `fns.c''s `line-number-at-pos' is its only real user).
     (only (schemacs buffer)
           buffer-beg buffer-z text-editor-text
-          text-editor-text-props set!text-editor-text-props)
+          text-editor-text-props set!text-editor-text-props
+          ;; `overlay-get`'s `char-property-alias-alist` arm is a seam
+          ;; into this library; see the install below.
+          *overlay-property-alias-function*)
     ;; `make-buffer-string` below slices the text out of the store with
     ;; `buffer-text-substring` - `buffer-text` is a leaf, so this is a
     ;; downward edge like the two above.
@@ -456,6 +459,14 @@
       ;; buffer with no local binding.
       ;;--------------------------------------------------------------
       (make-parameter (lambda () (*char-property-alias-alist*))))
+
+
+    ;; `overlay-get` is `buffer.scm`'s and its `lookup_char_property`
+    ;; arm consults this same alist (the C's `Foverlay_get` passes
+    ;; TEXTPROP false). The seam is above this definition because the
+    ;; reader is.
+    (*overlay-property-alias-function*
+     (lambda () ((*char-property-alias-alist-function*))))
 
     (define (plist-member plist prop)
       ;; GNU Emacs's `plist-member' in `fns.c': the tail of PLIST that

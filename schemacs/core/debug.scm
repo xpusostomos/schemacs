@@ -36,7 +36,7 @@
           ;; `recursive-edit` is the command loop's, and `*recursive-edit-exit*`
           ;; is how a command can tell it is inside one (`debugger-quit`'s
           ;; `(= (recursion-depth) 0)` test).
-          (only (schemacs keyboard) recursive-edit exit-recursive-edit
+          (only (schemacs keyboard) recursive-edit-1 exit-recursive-edit
                 *recursive-edit-exit*)
           (only (schemacs frame) *current-frame* selected-frame
                 window-live-p window-buffer selected-window)
@@ -331,7 +331,7 @@ the debugger will not be entered."
                 (pop-to-buffer buffer)
                 (message "")
                 (let ((window (selected-window))
-                      (result (recursive-edit frame)))
+                      (result (recursive-edit-1 frame)))
                   ;; The C's unwind-protect: unshow the debugger's window
                   ;; - `quit-restore-window` with `debugger-bury-or-kill`
                   ;; is `quit-window`'s job here, and only its `kill` value

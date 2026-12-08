@@ -1,7 +1,6 @@
 (import
  (scheme base)
  (scheme char)
- (only (guile) getenv)
  (schemacs env)
  (only (srfi 64) test-assert test-equal test-begin test-end)
  )
@@ -56,4 +55,78 @@
     (string=? (substitute-env-vars "$HOME$HOME")
               (string-append home home))))
 
+
+;;----------------------------------------------------------------------
+;; process-environment, getenv and setenv - env.el:106-214
+;;----------------------------------------------------------------------
+
+(define (copy-environment)
+  ;; `(copy-sequence process-environment)', which this library does not
+  ;; export; the tests need their own so `setenv' writes a scratch list.
+  (list-copy (*process-environment*)))
+
 (test-end "env")
+
+(test-begin "env_environment")
+
+(parameterize ((*process-environment* (list "MAGIT_TEST_A=one" "MAGIT_TEST_B")))
+  (test-equal "getenv reads process-environment" "one"
+    (getenv "MAGIT_TEST_A"))
+  (test-equal "a lone name means the variable is removed" #f
+    (getenv "MAGIT_TEST_B"))
+  (test-equal "a variable not named there is nil" #f
+    (getenv "MAGIT_TEST_C"))
+  (test-equal "substitute-env-vars reads the same list"
+    "-one-"
+    (substitute-env-vars "-$MAGIT_TEST_A-")))
+
+(test-equal "the value setenv answers is the new one" "two"
+  (parameterize ((*process-environment* (copy-environment)))
+    (setenv "MAGIT_TEST_D" "two")))
+;; setenv answers VALUE; read the list separately, in another extent.
+(test-equal "setenv added the entry"
+  '("MAGIT_TEST_D=two")
+  (parameterize ((*process-environment* (list)))
+    (setenv "MAGIT_TEST_D" "two")
+    (*process-environment*)))
+(test-equal "setenv replaces an existing entry in place"
+  '("MAGIT_TEST_D=three" "OTHER=x")
+  (parameterize ((*process-environment* (list "MAGIT_TEST_D=two" "OTHER=x")))
+    (setenv "MAGIT_TEST_D" "three")
+    (*process-environment*)))
+;; setenv calls setenv-internal with KEEP-EMPTY t (`env.el:189'), so an
+;; unset leaves a lone NAME entry - a "negative" entry, which removes
+;; the variable from the child's environment - rather than dropping the
+;; entry from the list.
+(test-equal "setenv with nil leaves a lone name entry"
+  '("MAGIT_TEST_D" "OTHER=x")
+  (parameterize ((*process-environment* (list "MAGIT_TEST_D=two" "OTHER=x")))
+    (setenv "MAGIT_TEST_D" #f)
+    (*process-environment*)))
+(test-equal "setenv-internal with keep-empty leaves a lone name"
+  '("MAGIT_TEST_E" "OTHER=x")
+  (setenv-internal (list "MAGIT_TEST_E=two" "OTHER=x")
+                   "MAGIT_TEST_E" #f #t))
+(test-equal "setting a name containing = is an error" 'raised
+  (guard (e (#t 'raised))
+    (setenv "A=B" "c")))
+(test-equal "the return value of unsetting is nil" #f
+  (parameterize ((*process-environment* (list "MAGIT_TEST_F=1")))
+    (setenv "MAGIT_TEST_F" #f)))
+
+(test-equal "with-environment-variables binds during the body" "v"
+  (parameterize ((*process-environment* (list)))
+    (with-environment-variables (("MAGIT_TEST_G" "v"))
+      (getenv "MAGIT_TEST_G"))))
+(test-equal "and restores after it" #f
+  (parameterize ((*process-environment* (list)))
+    (with-environment-variables (("MAGIT_TEST_G" "v"))
+      #f)
+    (getenv "MAGIT_TEST_G")))
+(test-equal "the outer list is not modified"
+  '("KEEP=1")
+  (parameterize ((*process-environment* (list "KEEP=1")))
+    (with-environment-variables (("MAGIT_TEST_H" "v")) #f)
+    (*process-environment*)))
+
+(test-end "env_environment")

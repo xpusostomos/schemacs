@@ -94,7 +94,13 @@
     (only (srfi srfi-13) string-suffix?)
     ;; `delq' is Elisp's, and `(schemacs subr)' is where
     ;; `assq-delete-all' beside it lives.
-    (only (schemacs subr) delq assq-delete-all)
+    (only (schemacs subr) delq assq-delete-all user-error
+          *user-emacs-directory*)
+    (only (schemacs fns) length= length> plist-get nth)
+    (only (schemacs core byte-run) make-obsolete)
+    ;; `custom-theme-set-variables` reports a failing setter in the echo
+    ;; area, as the C's `(message "Error setting %s: %s" ...)` does.
+    (only (schemacs editfns) message)
     ;; The four `custom--' helpers the theme machinery reads:
     ;; `custom--bound?' asks whether a variable has a binding to set,
     ;; `custom--getter'/`custom--setter' are that binding's two halves,
@@ -104,7 +110,7 @@
     ;; share `custom.el' and nothing else. There is no cycle: this
     ;; library imports `custom', and `custom' imports no theme.
     (only (schemacs custom)
-          define-custom
+          define-custom custom-set-default custom-load-symbol
           custom--bound? custom--getter custom--setter
           custom--standard-value custom--standard-value-p)
     ;; `get' and `put' are `fns.c`'s symbol properties - the theme
@@ -143,7 +149,7 @@
     ;; The command seam: `M-x' registration and the completing reader.
     ;; This library is ABOVE both, which is the whole point of the
     ;; module.
-    (only (schemacs command) define-command)
+    (only (schemacs command) define-command define-alias)
     (only (schemacs minibuffer) completing-read)
     ;; `disable-theme''s last act is Emacs's own: put the frame's colours
     ;; back and recalculate every face for it - `face-set-after-frame-default'
@@ -159,12 +165,16 @@
    *custom--inhibit-theme-enable*
    *custom-theme-directory* *custom-theme-load-path*
    custom-theme-p custom-check-theme custom-theme-enabled-p
+   custom-theme-name-valid-p
    custom-push-theme custom-theme-recalc-variable custom-theme-recalc-face
    custom-theme-set-faces custom-set-faces
    custom-theme-set-variables custom-set-variables
    custom-theme-reset-faces custom-theme-reset-variables
+   custom-reset-variables
+   theme-list-variants theme-choose-variant toggle-theme
    custom-declare-theme provide-theme
-   custom-theme--load-path custom-available-themes
+   custom-theme--load-path custom-theme--user-directory
+   custom-available-themes
    custom-enabled-themes-set define-theme)
 
   (begin
@@ -346,7 +356,7 @@ directory first---see `custom-theme-load-path'."
       ;; record, and both are kept in step - which is what makes
       ;; `disable-theme''s removals possible.
       ;;--------------------------------------------------------------
-      (unless (memq prop '(theme-face theme-value))
+      (unless (memq prop '(theme-face theme-value theme-icon))
         (error "Unknown theme property"))
       ;; **`(get ...)' answers #f where Emacs's answers nil**, and an
       ;; empty list is what every alist walk below wants - the
@@ -365,7 +375,13 @@ directory first---see `custom-theme-load-path'."
                                (eq? (cadr (car rest)) symbol))
                           (loop (cdr rest)))
                          (else (cons (car rest) (loop (cdr rest)))))))
-            (put symbol prop (assq-delete-all theme old))))
+            (put symbol prop
+                 ;; Emacs's `put' with a nil list leaves the property
+                 ;; nil; an empty list here is true in Scheme and would
+                 ;; make `disable-theme''s `(unless (get ...))' tests
+                 ;; answer the wrong way.
+                 (let ((left (assq-delete-all theme old)))
+                   (if (null? left) #f left)))))
          ;; Alter an existing setting:
          (setting
           (put theme 'theme-settings
@@ -415,23 +431,35 @@ directory first---see `custom-theme-load-path'."
       ;; `(eval (5))' calls 5.
       ;;--------------------------------------------------------------
       (let* ((theme-value (get variable 'theme-value))
-             (valspec (if (pair? theme-value) (cadar theme-value) #f)))
+             (valspec (if (pair? theme-value) (cadar theme-value) #f))
+             (standard-spec? #f))
         (unless valspec
           ;; Emacs's `(setq valspec (get variable 'standard-value))` and
           ;; then `(car valspec)` - where `(car nil)` is nil. A variable
           ;; this tree never declared has no `standard-value` at all, so
           ;; the `car` is guarded rather than applied to `#f`.
+          ;;
+          ;; **The standard is a THUNK here.** `custom-declare-variable`
+          ;; stores `(list standard)` and `custom--standard-value` calls
+          ;; it, where Emacs's property holds an expression that
+          ;; `eval` answers. The two kinds of valspec therefore have to
+          ;; be evaluated differently - a theme's EXP with `eval`, the
+          ;; standard by calling it - or the option is set to the thunk
+          ;; itself, which is what `(eval thunk)` answers.
           (let ((standard (get variable 'standard-value)))
-            (set! valspec (and (pair? standard) (car standard)))))
+            (set! valspec (and (pair? standard) (car standard)))
+            (set! standard-spec? (and valspec #t))))
         (when valspec
           (let ((setter (or (get variable 'custom-set)
                             (get variable 'custom-writer))))
             (if setter
                 (setter variable
-                        ;; The spec is an *expression* - Emacs `eval's
-                        ;; it - which is what `custom-set-variables'
-                        ;; stored.
-                        (eval valspec (current-module)))
+                        (if (and standard-spec? (procedure? valspec))
+                            (valspec)
+                            ;; A theme's spec is an *expression* - Emacs
+                            ;; `eval's it - which is what
+                            ;; `custom-set-variables' stored.
+                            (eval valspec (current-module))))
                 ;; **A variable this tree does not have.** Emacs's
                 ;; `set-default` would make the global binding; a Scheme
                 ;; binding cannot be created from a symbol, so the
@@ -563,7 +591,10 @@ See `custom-enabled-themes' for a list of enabled themes."
            (lambda (s)
              (let* ((prop (car s))
                     (symbol (cadr s))
-                    (val (assq-delete-all theme (or (get symbol prop) '()))))
+                    (left (assq-delete-all theme (or (get symbol prop) '())))
+                    ;; Emacs's nil when nothing is left - see
+                    ;; `custom-push-theme''s reset branch.
+                    (val (if (null? left) #f left)))
                (put symbol prop val)
                (cond
                 ((eq? prop 'theme-value)
@@ -686,15 +717,63 @@ See `custom-enabled-themes' for a list of enabled themes."
       ;; "Initialize variables for theme THEME according to settings in
       ;; ARGS. Each of the arguments in ARGS should be a list of this
       ;; form: (SYMBOL EXP [NOW [REQUEST [COMMENT]]])"
+      ;;
+      ;; **The value is applied with the *setter*, not through
+      ;; `custom-theme-recalc-variable'.** The C's own comment says why
+      ;; the two are different: the theme stack records EXP, and the
+      ;; setting is then installed with `(funcall set symbol (eval
+      ;; value))' (`custom.el:1116'-`:1122'). Recalc would fall back to
+      ;; the standard value when EXP is nil - Emacs's theme-value nil
+      ;; rule - so a saved `(SYMBOL nil)' (a boolean turned off in the
+      ;; Custom file) would come back as its standard value instead of
+      ;; being set. The setter is also where a minor-mode variable's
+      ;; command is run.
+      ;;
+      ;; The autoload pass is the C's first loop: a setting for a symbol
+      ;; that has neither a `standard-value' nor a usable
+      ;; `custom-autoload' gets its libraries loaded before anything is
+      ;; sorted or set.
+      ;;
+      ;; **Not carried**: `custom--sort-vars' (the `:set-after'
+      ;; dependency sort), and the REQUEST arm's `require` - there are
+      ;; no features here, and the tree's libraries are reached through
+      ;; `custom-load-symbol`'s registry.
       ;;--------------------------------------------------------------
       (custom-check-theme theme)
       (for-each
        (lambda (entry)
          (let ((symbol (car entry)))
-           (custom-push-theme 'theme-value symbol theme 'set (cadr entry))
+           (unless (or (get symbol 'standard-value)
+                       (memq (get symbol 'custom-autoload) '(nil noset)))
+             (custom-load-symbol symbol))))
+       args)
+      (for-each
+       (lambda (entry)
+         (unless (pair? entry)
+           (error "Incompatible Custom theme spec"))
+         (let* ((symbol (car entry))
+                ;; Emacs's `(nth 1 entry)' ... `(nth 4 entry)': `nth'
+                ;; past the end is nil, here #f - which is why the
+                ;; lexical parts are `nth' and not a chain of `cdr's.
+                (value (nth 1 entry))
+                (now (nth 2 entry))
+                (comment (nth 4 entry)))
+           (custom-push-theme 'theme-value symbol theme 'set value)
            (when (custom--should-apply-setting theme)
-             (put symbol 'saved-value (list (cadr entry)))
-             (custom-theme-recalc-variable symbol))))
+             (let ((set (or (get symbol 'custom-set) custom-set-default)))
+               (put symbol 'saved-value (list value))
+               (put symbol 'saved-variable-comment comment)
+               (guard (ex (else (message "Error setting %s: %s" symbol ex)))
+                 (cond
+                  (now
+                   ;; "Rogue variable, set it now."
+                   (put symbol 'force-value #t)
+                   (set symbol (eval value (current-module))))
+                  ((custom--bound? symbol)
+                   ;; "Something already set this, overwrite it."
+                   (set symbol (eval value (current-module))))))
+               (when (or now (custom--bound? symbol))
+                 (put symbol 'variable-comment comment))))))
        args)
       #f)
 
@@ -728,6 +807,17 @@ See `custom-enabled-themes' for a list of enabled themes."
        (lambda (arg) (custom-push-theme 'theme-value (car arg) theme 'reset))
        args)
       #f)
+
+    (define (custom-reset-variables . args)
+      ;; GNU Emacs's `custom-reset-variables' (`custom.el:1795`):
+      ;; "Reset the specs of some variables to their values in other
+      ;; themes. This creates settings in the `user' theme."
+      ;;
+      ;; The C declares it obsolete in 29.1; so does this.
+      ;;--------------------------------------------------------------
+      (apply custom-theme-reset-variables 'user args))
+
+    (make-obsolete 'custom-reset-variables #f "29.1")
 
     (define (custom-declare-theme theme feature doc properties)
       ;; GNU Emacs's `custom-declare-theme' (`custom.el:1213').
@@ -781,6 +871,25 @@ See `custom-enabled-themes' for a list of enabled themes."
                      dir
                      (find (cdr rest))))))))
 
+    (define (custom-theme--user-directory)
+      ;; The user's theme directory: `custom-theme-directory`'s value,
+      ;; or - when this tree's option is `#f` ("unset") -
+      ;; `user-emacs-directory`, which is what Emacs's defcustom default
+      ;; is. `cus-theme.scm`'s writer uses it too, so a theme written by
+      ;; Customize is found by `custom-theme--load-path`.
+      ;;
+      ;; The XDG lookup is the fallback for a caller that never ran the
+      ;; boot - a test that loads this library alone - where
+      ;; `user-emacs-directory` is still `#f` (`startup.scm` assigns
+      ;; it). It is the same directory the boot would assign.
+      ;;--------------------------------------------------------------
+      (or (*custom-theme-directory*)
+          (*user-emacs-directory*)
+          (let ((xdg (getenv "XDG_CONFIG_HOME"))
+                (home (getenv "HOME")))
+            (cond (xdg (string-append xdg "/schemacs/"))
+                  (home (string-append home "/.config/schemacs/"))))))
+
     (define (custom-theme--load-path)
       ;; GNU Emacs's `custom-theme--load-path' (`custom.el:1536'): "Expand
       ;; `custom-theme-load-path' into a list of directories. Members
@@ -800,12 +909,7 @@ See `custom-enabled-themes' for a list of enabled themes."
        (fold
         (lambda (f out)
           (let ((dir (cond ((eq? f 'custom-theme-directory)
-                            (or (*custom-theme-directory*)
-                                (let ((xdg (getenv "XDG_CONFIG_HOME"))
-                                      (home (getenv "HOME")))
-                                  (cond (xdg (string-append xdg "/schemacs"))
-                                        (home (string-append
-                                               home "/.config/schemacs"))))))
+                            (custom-theme--user-directory))
                            ;; `t' is the installed themes - the first
                            ;; load-path directory that has one.
                            ((eq? f 't)
@@ -1024,6 +1128,70 @@ Return t if THEME was successfully loaded, nil otherwise."
          (reverse themes))
         (enable-theme 'user)
         (*custom-enabled-themes* themes)))
+
+    (define (theme-list-variants theme . rest)
+      ;; GNU Emacs's `theme-list-variants' (`custom.el:1435`): "Return
+      ;; a list of theme variants for THEME. By default this will use
+      ;; all known custom themes (see `custom-available-themes') to
+      ;; check for variants. This can be restricted if the optional
+      ;; argument LIST containing a list of theme symbols to consider."
+      ;;--------------------------------------------------------------
+      (let* ((properties (get theme 'theme-properties))
+             (family (plist-get properties ':family))
+             (list (and (pair? rest) (car rest))))
+        (filter
+         (lambda (variant)
+           (and (eq? (plist-get (get variant 'theme-properties) ':family)
+                     family)
+                (not (eq? variant theme))))
+         (if (or (not list) (null? list))
+             (custom-available-themes)
+             list))))
+
+    (define-command (theme-choose-variant . rest)
+      "Switch from the current theme to one of its variants.
+The current theme will be disabled before variant is enabled.  If
+the current theme has only one variant, switch to that variant
+without prompting, otherwise prompt for the variant to select.
+See `load-theme' for the meaning of NO-CONFIRM and NO-ENABLE."
+      ;; GNU Emacs's `theme-choose-variant' (`custom.el:1450`).
+      ;;--------------------------------------------------------------
+      (interactive '())
+      (let ((no-confirm (and (pair? rest) (car rest)))
+            (no-enable (and (pair? rest) (pair? (cdr rest)) (cadr rest))))
+        (let* ((active-color-schemes
+                (filter
+                 (lambda (theme)
+                   ;; "As most themes currently do not have a `:kind'
+                   ;; tag, it is assumed that a theme is a color scheme
+                   ;; by default."
+                   (let ((kind (plist-get (get theme 'theme-properties)
+                                          ':kind)))
+                     (or (not kind) (eq? kind 'color-scheme))))
+                 (*custom-enabled-themes*))))
+          (cond
+           ((length= active-color-schemes 0)
+            (user-error "No theme is active, cannot toggle"))
+           ((length> active-color-schemes 1)
+            (user-error "More than one theme active, cannot unambiguously toggle")))
+          (let* ((theme (car active-color-schemes))
+                 (family (plist-get (get theme 'theme-properties) ':family)))
+            (unless family
+              (error (format #f "Theme `~a' does not have any known variants"
+                             theme)))
+            (let* ((variants (theme-list-variants theme))
+                   (choice
+                    (cond ((null? variants)
+                           (error (format #f "`~a' has no variants" theme)))
+                          ((length= variants 1) (car variants))
+                          (else
+                           (string->symbol
+                            (completing-read "Load custom theme: "
+                                             variants))))))
+              (disable-theme theme)
+              (load-theme choice (and no-confirm #t) (and no-enable #t)))))))
+
+    (define-alias toggle-theme theme-choose-variant)
 
     (define-syntax define-theme
       (lambda (x)

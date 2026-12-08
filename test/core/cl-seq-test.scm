@@ -7,6 +7,7 @@
 
 (import
  (scheme base)
+ (scheme char)
  (only (srfi 64) test-assert test-equal test-begin test-end)
  (schemacs core cl-seq)
  (schemacs fns))
@@ -126,4 +127,155 @@
 (test-equal "find-if with no match is #f"
   #f (cl-find-if even? '(1 3 5)))
 
+;;----------------------------------------------------------------------
+;; `cl-find-if-not' and `cl-remove-if-not' - the magit additions.
+;; Every expectation is Emacs 31.1's own answer.
+;;----------------------------------------------------------------------
+(test-equal "find-if-not answers the first element the predicate rejects"
+  3 (cl-find-if-not even? '(2 3 4)))
+(test-equal "find-if-not with no match is #f"
+  #f (cl-find-if-not even? '(2 4)))
+(test-equal "remove-if-not keeps the elements the predicate accepts"
+  '(2 4) (cl-remove-if-not even? '(1 2 3 4)))
+(test-equal "remove-if-not with nothing to keep is nil"
+  '() (cl-remove-if-not even? '(1 3)))
+
+;;----------------------------------------------------------------------
+;; `cl-remove' removes *every* occurrence (Emacs 31.1: `(1 3 4)'); the
+;; walk used to compare every position with the first match and keep
+;; the rest.
+;;----------------------------------------------------------------------
+(test-equal "remove removes all occurrences"
+  '(1 3 4) (cl-remove 2 '(1 2 3 2 4)))
+(test-equal "remove with :count removes only that many"
+  '(1 3 2 4) (cl-remove 2 '(1 2 3 2 4) ':count 1))
+(test-equal "remove with :count and :from-end takes the last"
+  '(1 2 3 4) (cl-remove 2 '(1 2 3 2 4) ':count 1 ':from-end #t))
+(test-equal "delete-if removes every match"
+  '(1 3) (cl-remove-if even? '(1 2 3 4)))
+
+;;----------------------------------------------------------------------
+;; `cl-adjoin' - cl-lib.el:503, built on `cl--adjoin'.
+;;----------------------------------------------------------------------
+(test-equal "adjoin conses a new item"
+  '(1 2 3) (cl-adjoin 1 '(2 3)))
+(test-equal "adjoin keeps a list that already holds the item"
+  '(2 3) (cl-adjoin 2 '(2 3)))
+(test-equal "adjoin compares strings by identity, so a copy is added"
+  '("a" "a" "b") (cl-adjoin "a" '("a" "b")))
+(test-equal "adjoin's number arm uses equal"
+  '(1.0 2) (cl-adjoin 1.0 '(1.0 2)))
+(test-equal "adjoin with :test"
+  '("a" "A" "b") (cl-adjoin "a" '("A" "b") ':test string-equal))
+(test-equal "adjoin with :key"
+  '((a 1) (b 2))
+  (cl-adjoin (list 'a 9) '((a 1) (b 2)) ':key car))
+
+;;----------------------------------------------------------------------
+;; `cl-union' - cl-seq.el:861; the ordering is Emacs's (measured).
+;;----------------------------------------------------------------------
+(test-equal "union combines both lists"
+  '(3 1 2) (cl-union '(1 2) '(2 3)))
+(test-equal "union walks the shorter list onto the longer"
+  '(1 3 2) (cl-union '(3 2) '(1 2)))
+(test-equal "union of equal lists is the first"
+  '(1 2) (cl-union '(1 2) '(1 2)))
+(test-equal "union with an empty list is the other"
+  '(1 2) (cl-union '() '(1 2)))
+
 (test-end "schemacs_editor_cl_seq")
+
+;;----------------------------------------------------------------------
+;; cl-delete, cl-assoc and cl-rassoc - cl-seq.el:297/795/831
+;;----------------------------------------------------------------------
+;;
+;; Every row is Emacs 31.1's own `(require 'cl-lib)' answer.
+
+(test-begin "schemacs_editor_cl_seq_delete_assoc")
+
+(test-equal "cl-delete removes every occurrence"
+  '(2 3)
+  (cl-delete 1 '(1 2 1 3 1)))
+(test-equal "with COUNT only that many"
+  '(2 1 3 1)
+  (cl-delete 1 '(1 2 1 3 1) ':count 1))
+(test-equal "and :key selects what is compared"
+  '((y . 2))
+  (cl-delete 'x '((x . 1) (y . 2)) ':key car ':test eq?))
+(test-equal "cl-delete answers a new list (the named departure)"
+  #f
+  (let ((l (list 1 2 1)))
+    (cl-delete 1 l)
+    (eq? (cl-delete 1 l) l)))
+(test-equal "cl-assoc finds the matching element"
+  '(b . 2)
+  (cl-assoc 'b '((a . 1) (b . 2))))
+(test-equal "with :test"
+  '("b" . 2)
+  (cl-assoc "B" '(("a" . 1) ("b" . 2)) ':test string-ci=?))
+(test-equal "a non-cons element is stepped over"
+  '(x . 3)
+  (cl-assoc 'x '(foo (x . 3))))
+(test-equal "a nil alist is nil"
+  '(#f #f)
+  (list (cl-assoc 'x #f) (cl-rassoc 'x '())))
+(test-equal "cl-rassoc matches the cdr"
+  '(a . 1)
+  (cl-rassoc 1 '((a . 1) (b . 2))))
+(test-equal "and takes the keyword walk for a number"
+  '(a . 1.0)
+  (cl-rassoc 1.0 '((a . 1.0) (b . 2.0))))
+
+(test-end "schemacs_editor_cl_seq_delete_assoc")
+
+;;----------------------------------------------------------------------
+;; `cl-substitute' and `cl-nsubstitute'
+;;----------------------------------------------------------------------
+;;
+;; The two the transient port's `transient-format-key' needs, ported
+;; whole. Every expected value here is Emacs 31.1's own, measured with
+;; `(require 'cl-lib)'. Two behaviours are worth the rows: the first
+;; occurrence of a keyword wins (so `cl-substitute''s own `:count' is
+;; overridden by the caller's), and `cl-nsubstitute' on a *list* with
+;; `:from-end' and a count over half the length substitutes from the
+;; front (a vector substitutes from the end) - Emacs's own quirk.
+;;----------------------------------------------------------------------
+(test-begin "schemacs_editor_cl_seq_substitute")
+
+(test-equal "cl-substitute replaces every occurrence"
+  '(x b x x)
+  (cl-substitute 'x 'a '(a b a a)))
+(test-equal "and is non-destructive"
+  '(a b a a)
+  (let ((seq (list 'a 'b 'a 'a)))
+    (cl-substitute 'x 'a seq)
+    seq))
+(test-equal "a :count bounds the replacements"
+  '(x b x a)
+  (cl-substitute 'x 'a '(a b a a) ':count 2))
+(test-equal "the first occurrence of a keyword wins, as Emacs's memq lookup does"
+  '(a b x a)
+  (cl-substitute 'x 'a '(a b a a) ':start 1 ':end 3 ':count 2))
+(test-equal ":from-end takes the last matches"
+  '(a b x x)
+  (cl-substitute 'x 'a '(a b a a) ':from-end #t ':count 2))
+(test-equal "a vector is substituted too"
+  '#(1 2 5 1)
+  (cl-substitute 5 1 '#(1 2 1 1) ':start 1 ':end 3 ':count 2))
+(test-equal "a string's elements are character codes, as Emacs's aref"
+  '("x2xx" "x2x1")
+  (list (cl-substitute 120 49 "1211")
+        (cl-substitute 120 49 "1211" ':count 2)))
+(test-equal "strings compare with eql, so equal strings do not match"
+  '("1" "2")
+  (cl-substitute "x" "1" (list "1" "2")))
+(test-equal "cl-nsubstitute mutates its list"
+  '(x x x a)
+  (let ((seq (list 'a 'a 'a 'a)))
+    (cl-nsubstitute 'x 'a seq ':from-end #t ':count 3)
+    seq))
+(test-equal "a vector substitutes from the end where the list walked forward"
+  '#(a x x x)
+  (cl-nsubstitute 'x 'a '#(a a a a) ':from-end #t ':count 3))
+
+(test-end "schemacs_editor_cl_seq_substitute")

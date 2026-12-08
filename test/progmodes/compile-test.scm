@@ -27,7 +27,7 @@
        compile-goto-error
        *compilation-skip-threshold* *compilation-hidden-output*)
  (only (schemacs simple) next-error-function)
- (only (schemacs keymap) keymap-lookup)
+ (only (schemacs keymap) %keymap-lookup)
  (only (schemacs keyboard) key-binding)
  (only (schemacs subr) kbd *minor-mode-alist*)
  (only (schemacs button) push-button)
@@ -362,37 +362,37 @@
 ;; gone, the compile separator and the four items are in
 ;; (`compile.el:2494').
 (test-equal "the tool bar's undo item is removed"
-            #f (keymap-lookup compilation-mode-tool-bar-map (vector 'undo)))
+            #f (%keymap-lookup compilation-mode-tool-bar-map (vector 'undo)))
 (test-equal "the compile separator is there" '()
-            (keymap-lookup compilation-mode-tool-bar-map
+            (%keymap-lookup compilation-mode-tool-bar-map
                            (vector 'separator-compile)))
 (test-assert "Previous Error is a tool bar item"
-             (procedure? (keymap-lookup compilation-mode-tool-bar-map
+             (procedure? (%keymap-lookup compilation-mode-tool-bar-map
                                         (vector 'previous-error-no-select))))
 (test-assert "Next Error is a tool bar item"
-             (procedure? (keymap-lookup compilation-mode-tool-bar-map
+             (procedure? (%keymap-lookup compilation-mode-tool-bar-map
                                         (vector 'next-error-no-select))))
 (test-assert "Stop Compilation is a tool bar item"
-             (procedure? (keymap-lookup compilation-mode-tool-bar-map
+             (procedure? (%keymap-lookup compilation-mode-tool-bar-map
                                         (vector 'kill-compilation))))
 (test-assert "Recompile is a tool bar item"
-             (procedure? (keymap-lookup compilation-mode-tool-bar-map
+             (procedure? (%keymap-lookup compilation-mode-tool-bar-map
                                         (vector 'recompile))))
 
 ;; The Skip submenu: the item is a lambda over `customize-set-variable`
 ;; (`compile.el:2360'), and the radio form reads the parameter.
-(let ((skip (keymap-lookup compilation-menu-map (vector 'compilation-skip))))
+(let ((skip (%keymap-lookup compilation-menu-map (vector 'compilation-skip))))
   (test-assert "the Skip submenu exists"
-               (keymap-lookup skip (vector 'compilation-skip-info)))
-  ((keymap-lookup skip (vector 'compilation-skip-info)))
+               (%keymap-lookup skip (vector 'compilation-skip-info)))
+  ((%keymap-lookup skip (vector 'compilation-skip-info)))
   (test-equal "Skip Info sets the threshold" 1
               (*compilation-skip-threshold*))
   (test-equal "and records the customized value" '(1)
               (get '*compilation-skip-threshold* 'customized-value))
-  ((keymap-lookup skip (vector 'compilation-skip-warning-and-info)))
+  ((%keymap-lookup skip (vector 'compilation-skip-warning-and-info)))
   (test-equal "Skip Warnings and Info sets it to 2" 2
               (*compilation-skip-threshold*))
-  ((keymap-lookup skip (vector 'compilation-skip-none)))
+  ((%keymap-lookup skip (vector 'compilation-skip-none)))
   (test-equal "Don't Skip sets it to 0" 0
               (*compilation-skip-threshold*)))
 

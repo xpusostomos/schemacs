@@ -148,7 +148,7 @@
     ;; `help` imports this library.
     (only (schemacs fileio) expand-file-name)
     (only (schemacs window) switch-to-buffer
-          window-resize-pixelwise window-left-sibling window-right-sibling
+          *window-resize-pixelwise* window-left-sibling window-right-sibling
           adjust-window-trailing-edge window-at-side-p one-window-p
           delete-window delete-other-windows)
     (only (schemacs xdisp) format-mode-line)
@@ -1606,7 +1606,7 @@ the lighters' presses do."
              (tty (tty-type frame))
              ;; "'charwise' means to drag by character sizes on graphical
              ;; displays."
-             (charwise (not (or window-resize-pixelwise tty)))
+             (charwise (not (or (*window-resize-pixelwise*) tty)))
              (position-x-y (mouse-position-for-drag-line tty))
              ;; Elisp's `(car nil)'/`(cdr nil)' are nil; Scheme's are
              ;; errors. A terminal with no mouse has no position at all,

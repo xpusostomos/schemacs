@@ -65,7 +65,8 @@
     ;; weak table, a key held weakly and a value held strongly.
     (only (guile)
           caddr getcwd sort
-          make-weak-key-hash-table hashq-ref hashq-set! hashq-remove!)
+          make-hash-table make-weak-key-hash-table
+          hashq-ref hashq-set! hashq-remove!)
     (only (scheme write) display)
     ;; The buffer's text - GNU Emacs's `struct buffer_text', the `text'
     ;; field of the record below. `NEW-BUFFER-TEXT' is what
@@ -100,6 +101,10 @@
     ;; a cycle.
     (only (schemacs custom)
           define-custom custom-initialize-delay custom-set-minor-mode)
+    ;; `kill-all-local-variables` keeps a variable that carries the
+    ;; `permanent-local` property, which is why `(put ...)` is needed
+    ;; here. The leaf holds symbol properties and imports nothing.
+    (only (schemacs symbol-props) get)
     (scheme case-lambda))
   (cond-expand
    ;; The record's pretty-printer below is Guile's.
@@ -112,6 +117,8 @@
    *buffer-list*
    *buffer-list-update-hook*
    *current-buffer*
+   *uniquify--rename-buffer-advice-function*
+   variable-alias set-variable-alias!
    ;; The seams - see the notes on them below. `frame.sld' installs the
    ;; two window ones and the marker library will install the three
    ;; marker ones, each as it loads.
@@ -203,13 +210,15 @@
    buffer-overlays  overlay-lists  overlay-recenter
    delete-all-overlays
    delete-overlay
+   copy-overlay
+   remove-overlays
    make-overlay
    move-overlay
    next-overlay-change
    overlay-buffer
    overlay-front-advance overlay-rear-advance
    overlay-end
-   overlay-get
+   overlay-get *overlay-property-alias-function*
    overlay-properties
    overlay-priority
    overlay-put
@@ -232,6 +241,7 @@
    buffer-list
    buffer-list-alist
    buffer-live-p
+   buffer-base-buffer
    buffer-local-keymap
    current-local-map
    use-local-map
@@ -402,6 +412,23 @@
       ;;--------------------------------------------------------------
       (and (bufferp thing)
            (and (buffer-name thing) #t)))
+    (define (buffer-base-buffer . args)
+      ;; GNU Emacs's `buffer-base-buffer' (`buffer.c:1342'): "Return the
+      ;; base buffer of indirect buffer BUFFER. If BUFFER is not
+      ;; indirect, return nil. BUFFER defaults to the current buffer."
+      ;;
+      ;; There are no indirect buffers in this tree: `make-indirect-
+      ;; buffer' is not ported and nothing writes the base half of
+      ;; `BUFFER_BASE_BUFFER'. Every buffer that can exist here is its
+      ;; own base, which is the C's nil branch - so the answer is nil
+      ;; for every one. `magit-git.el''s `magit-file-relative-name'
+      ;; asks it to keep working when called from an indirect buffer;
+      ;; that cannot arise.
+      ;;--------------------------------------------------------------
+      (let ((buffer (if (pair? args) (car args) (current-buffer))))
+        (unless (bufferp buffer)
+          (error "Wrong type argument: bufferp, ~s" buffer))
+        #f))
     ;;----------------------------------------------------------------
     ;; The current buffer, and the two seams to the window code
     ;;------------------------------------------------------------------
@@ -976,6 +1003,14 @@ Lisp programs may give this variable certain special values:
               (if (get-buffer candidate)
                   (loop (+ 1 n))
                   candidate)))))))
+    (define *uniquify--rename-buffer-advice-function*
+      ;; The seam for `uniquify--rename-buffer-advice`.  Emacs 31 calls
+      ;; it directly from `Frename_buffer` (`buffer.c:1742`); uniquify.el
+      ;; is above this library here (it renames buffers), so uniquify.scm
+      ;; installs the procedure as it loads.
+      ;;--------------------------------------------------------------
+      (make-parameter #f))
+
     (define (rename-buffer newname . args)
       ;; Give the *current buffer* the name NEWNAME: GNU Emacs's
       ;; `rename-buffer'. With a second argument the name is made unique
@@ -1004,6 +1039,10 @@ Lisp programs may give this variable certain special values:
                       entry))
                 (*buffer-list*)))
           (run-buffer-list-update-hook!)
+          ;; Emacs calls `uniquify--rename-buffer-advice` with the
+          ;; *requested* name and UNIQUE (`buffer.c:1742`).
+          (let ((advice (*uniquify--rename-buffer-advice-function*)))
+            (when advice (advice newname unique)))
           name)))
     ;;----------------------------------------------------------------
     ;; Making a buffer
@@ -1064,6 +1103,18 @@ Lisp programs may give this variable certain special values:
       (set!buffer-read-only buffer #f)
       (set!text-editor-file-name buffer #f)
       (set!buffer-local-keymap buffer #f)
+      ;; `reset_buffer` (`buffer.c:1093`): "bset_directory (b,
+      ;; current_buffer ? BVAR (current_buffer, directory) : Qnil)" - a
+      ;; new buffer inherits the *current* buffer's `default-directory`.
+      ;; That is what makes `(with-temp-buffer default-directory)' answer
+      ;; the outer buffer's (measured on Emacs 31.1), and a ported
+      ;; function that runs a process inside `with-temp-buffer` - every
+      ;; Magit plumbing call - depends on it. The raw `*current-buffer*`,
+      ;; not `(current-buffer)`: the C reads `current_buffer`, which has
+      ;; no frame fallback.
+      (when (*current-buffer*)
+        (set!buffer-default-directory
+         buffer (buffer-default-directory (*current-buffer*))))
       buffer)
     (define (other-buffer . args)
       ;; A buffer other than the one named: GNU Emacs's `other-buffer',
@@ -1337,7 +1388,7 @@ Lisp programs may give this variable certain special values:
       ;; ^ `struct Lisp_Overlay''s `interval': the `itree_node' holding
       ;; the begin, the end and the two advance flags. It is the node's
       ;; `data' that points back here (`build-overlay').
-      (plist    overlay-properties set!overlay-properties!))
+      (plist    %overlay-properties %set!overlay-properties!))
     (define (build-overlay front-advance rear-advance plist)
       ;; `build_overlay' (`alloc.c:3630'): "Return a new (deleted)
       ;; overlay with PLIST."
@@ -1388,12 +1439,61 @@ Lisp programs may give this variable certain special values:
              (and buffer
                   (itree-node-end-of (buffer-overlays-tree buffer)
                                      (overlay-interval overlay))))))
-    (define (overlay-get overlay prop)
-      ;; GNU Emacs's `overlay-get': "Get the property of overlay OVERLAY
-      ;; with property name PROP."
+    (define *overlay-property-alias-function* (make-parameter #f))
+    ;; ^ `char-property-alias-alist`'s reader, for `overlay-get`. The C's
+    ;; `Foverlay_get` is `lookup_char_property (plist, prop, false)`,
+    ;; which consults the alias alist as well as the category - and that
+    ;; alist lives in `intervals.scm`, which is *above* this library, so
+    ;; it arrives through a seam. `intervals.scm` installs it as it
+    ;; loads.
+
+    (define (overlay-properties overlay)
+      ;; GNU Emacs's `overlay-properties' (`buffer.c:4124'): "Return the
+      ;; list of properties of overlay OVERLAY." Emacs's answer is a
+      ;; **plist** (`(face bold keymap ...)`); this library stores the
+      ;; properties as an **alist** - the C's doubly-linked `ov->plist`
+      ;; is a pair list, and `overlay-put'/`overlay-get' here keep one -
+      ;; so the public accessor is the conversion. It was returning the
+      ;; internal alist, which any code written against Emacs's contract
+      ;; (`plist-get', `plist-member') cannot read; `magit--overlay-at`
+      ;; is the first such caller.
       ;;--------------------------------------------------------------
-      (let ((cell (assq prop (overlay-properties overlay))))
-        (and cell (cdr cell))))
+      (let loop ((l (%overlay-properties overlay)) (acc '()))
+        (if (null? l)
+            (reverse acc)
+            (loop (cdr l) (cons (cdar l) (cons (caar l) acc))))))
+
+    (define (overlay-get overlay prop)
+      ;; GNU Emacs's `overlay-get' (`buffer.c:4067'): "Get the property
+      ;; of overlay OVERLAY with property name PROP." It is the C's
+      ;; `lookup_char_property` with TEXTPROP false: the overlay's own
+      ;; plist first, then the `category' symbol's property for it, then
+      ;; an alias from `char-property-alias-alist' - and *not* the
+      ;; default text properties, which are a text property's.
+      ;;
+      ;; The category arm is what makes a button overlay answer its
+      ;; type's `type`, `face` and `keymap` (Emacs returns `button` for
+      ;; an untyped `make-button` overlay's type); the alias arm is what
+      ;; makes an overlay carrying `font-lock-face` answer `face`.
+      ;;--------------------------------------------------------------
+      (let* ((plist (%overlay-properties overlay))
+             (cell (assq prop plist)))
+        (if cell
+            (cdr cell)
+            (let* ((cat (assq 'category plist))
+                   (fallback (and cat
+                                  (symbol? (cdr cat))
+                                  (get (cdr cat) prop))))
+              (if fallback
+                  fallback
+                  (let ((alias (and (*overlay-property-alias-function*)
+                                    (assq prop
+                                          ((*overlay-property-alias-function*))))))
+                    (let loop ((rest (if alias (cdr alias) '())))
+                      (cond ((null? rest) #f)
+                            ((assq (car rest) plist)
+                             (cdr (assq (car rest) plist)))
+                            (else (loop (cdr rest)))))))))))
     (define (modify-overlay buffer start end)
       ;; GNU Emacs's `modify_overlay` (`buffer.c:3689`): "Record that an
       ;; overlay was modified in range START..END" - which is how the
@@ -1437,15 +1537,15 @@ Lisp programs may give this variable certain special values:
       ;; GNU Emacs's `overlay-put': "Set the property of overlay OVERLAY
       ;; with property name PROP to the value VALUE. ... Return VALUE."
       ;;--------------------------------------------------------------
-      (let* ((cell (assq prop (overlay-properties overlay)))
+      (let* ((cell (assq prop (%overlay-properties overlay)))
              ;; "changed = !EQ (XCAR (XCDR (tail)), value)" / "changed =
              ;; !NILP (value)" when the property is not there yet
              ;; (`buffer.c:4072`, `:4081').
              (changed (not (eq? (and cell (cdr cell)) value))))
-        (set!overlay-properties!
+        (%set!overlay-properties!
          overlay
          (cons (cons prop value)
-               (let loop ((l (overlay-properties overlay)))
+               (let loop ((l (%overlay-properties overlay)))
                  (cond ((null? l) '())
                        ((eq? (caar l) prop) (loop (cdr l)))
                        (else (cons (car l) (loop (cdr l))))))))
@@ -1506,7 +1606,7 @@ Lisp programs may give this variable certain special values:
       ;;--------------------------------------------------------------
       (let ((buffer (overlay-buffer overlay)))
         (when buffer
-          (when (pair? (overlay-properties overlay))
+          (when (pair? (%overlay-properties overlay))
             (modify-overlay buffer (overlay-start overlay) (overlay-end overlay)))
           (remove-buffer-overlay buffer overlay))))
 
@@ -1617,7 +1717,9 @@ Lisp programs may give this variable certain special values:
         ;; "n_beg = clip_to_bounds (BUF_BEG (b), XFIXNUM (beg), BUF_Z
         ;; (b)); n_end = clip_to_bounds (n_beg, XFIXNUM (end), BUF_Z
         ;; (b));".
-        (let* ((b (min beg end))
+        (let* ((beg ((*check-fixnum-coerce-marker-function*) beg buffer))
+               (end ((*check-fixnum-coerce-marker-function*) end buffer))
+               (b (min beg end))
                (e (max beg end))
                (n-beg (min (max b (buffer-beg buffer)) (buffer-z buffer)))
                (n-end (min (max e n-beg) (buffer-z buffer)))
@@ -1636,7 +1738,7 @@ Lisp programs may give this variable certain special values:
           ;; redisplay" (`buffer.c:3779'): where it was, and where it is
           ;; going. Otherwise it is the range the overlay has just left,
           ;; or just enclosed.
-          (let ((plist (overlay-properties overlay)))
+          (let ((plist (%overlay-properties overlay)))
             (cond
              ((null? plist) #f) ; no props, so it does not affect display
              ((not (eq? buffer old-buffer))
@@ -1655,6 +1757,81 @@ Lisp programs may give this variable certain special values:
                      (overlay-get overlay 'evaporate))
             (drop-overlay overlay))
           overlay)))
+
+    (define (copy-overlay overlay)
+      ;; GNU Emacs's `copy-overlay' (`subr.el:4459'): "Return a copy of
+      ;; overlay O."
+      ;;
+      ;; **Placement departure**: it is `subr.el`'s, but it is built from
+      ;; the overlay primitives, which are this library's (`subr.scm` is
+      ;; below them).
+      ;;--------------------------------------------------------------
+      (let ((copy (make-overlay (overlay-start overlay)
+                                (overlay-end overlay)
+                                (overlay-buffer overlay)
+                                (overlay-front-advance overlay)
+                                (overlay-rear-advance overlay))))
+        (let loop ((props (overlay-properties overlay)))
+          (cond ((not (pair? props)) #f)
+                ((not (pair? (cdr props))) #f)
+                (else
+                 (overlay-put copy (car props) (cadr props))
+                 (loop (cddr props)))))
+        copy))
+
+    (define (remove-overlays . args)
+      ;; GNU Emacs's `remove-overlays' (`subr.el:4495'): "Remove overlays
+      ;; between BEG and END that have property NAME with value VAL.
+      ;; Overlays might be moved and/or split. If any targeted overlays
+      ;; start before BEG, the overlays will be altered so that they end
+      ;; at BEG.  Likewise, if the targeted overlays end after END, they
+      ;; will be altered so that they start at END.  Overlays that start
+      ;; at or after BEG and end before END will be removed completely.
+      ;;
+      ;; Empty overlays will be removed if they are at BEG, between BEG
+      ;; and END, or at END provided END denotes the position at the end
+      ;; of the buffer.
+      ;;
+      ;; BEG and END default respectively to the beginning and end of
+      ;; the buffer.  Values are compared with `eq'."
+      ;;
+      ;; **Placement departure**: `subr.el`'s function, in the library
+      ;; that owns the overlay primitives. The C's `save-excursion`
+      ;; around the walk is not carried: nothing in it moves point.
+      ;;--------------------------------------------------------------
+      (let* ((n (length args))
+             (beg (or (and (> n 0) (list-ref args 0))
+                      (buffer-beg (current-buffer))))
+             (end (or (and (> n 1) (list-ref args 1))
+                      (buffer-z (current-buffer))))
+             (name (and (> n 2) (list-ref args 2)))
+             (val (and (> n 3) (list-ref args 3)))
+             ;; "BEG and END may be integers or markers": `<` in the C
+             ;; coerces them, so this function has to.
+             (beg ((*check-fixnum-coerce-marker-function*) beg (current-buffer)))
+             (end ((*check-fixnum-coerce-marker-function*) end (current-buffer))))
+        (overlay-recenter end)
+        (if (< end beg)
+            (let ((tmp beg))
+              (set! beg end)
+              (set! end tmp)))
+        (for-each
+         (lambda (o)
+           (when (eq? (overlay-get o name) val)
+             ;; Either push this overlay outside beg...end, or split it
+             ;; to exclude beg...end, or delete it entirely (if it is
+             ;; contained in beg...end).
+             (if (< (overlay-start o) beg)
+                 (if (> (overlay-end o) end)
+                     (begin
+                       (move-overlay (copy-overlay o) (overlay-start o) beg)
+                       (move-overlay o end (overlay-end o)))
+                     (move-overlay o (overlay-start o) beg))
+                 (if (> (overlay-end o) end)
+                     (move-overlay o end (overlay-end o))
+                     (delete-overlay o)))))
+         (overlays-in beg end))))
+
     (define (overlays-in-1 buffer beg end empty trailing)
       ;; `overlays_in' (`buffer.c:3111'): the walk both `overlays-at' and
       ;; `overlays-in' are built on. Answers `(values OVERLAYS NEXT)',
@@ -1914,6 +2091,41 @@ Lisp programs may give this variable certain special values:
       ;; sets, which is what `setq-local' needs.
       ;;--------------------------------------------------------------
       (make-weak-key-hash-table))
+    (define variable-aliases-table
+      ;; GNU Emacs's variable aliases (`defvaralias`, `eval.c:631`).
+      ;; A variable is a buffer slot keyed by name here, so an alias is
+      ;; one more name for the same slot; both of this library's
+      ;; accessors resolve it, as `buffer_local_value` goes through
+      ;; `indirect_variable`.  The parameters (the tree's dynamic
+      ;; variables) are aliased by sharing the object instead - see
+      ;; `define-obsolete-variable-alias`.
+      ;;--------------------------------------------------------------
+      (make-hash-table))
+
+    (define (variable-alias symbol)
+      ;; The variable at the end of SYMBOL's alias chain, or SYMBOL.
+      ;; `defvaralias` refuses to make one, so the walk terminates; the
+      ;; seen list is a guard for a registry written by hand.
+      (let loop ((s symbol) (seen '()))
+        (let ((next (hashq-ref variable-aliases-table s #f)))
+          (if (or (not next) (memq next seen))
+              s
+              (loop next (cons s seen))))))
+
+    (define (set-variable-alias! new-alias base-variable)
+      ;; GNU Emacs's `defvaralias` (`eval.c:631'): "Make NEW-ALIAS a
+      ;; variable alias for symbol BASE-VARIABLE. ... The return value
+      ;; is BASE-VARIABLE."  The C's boundp/message machinery is not
+      ;; carried; the chain is checked for a loop.
+      (let ((s base-variable))
+        (let loop ()
+          (if (eq? s new-alias)
+              (error "Cyclic variable indirection: ~a" base-variable)
+              (let ((next (hashq-ref variable-aliases-table s #f)))
+                (when next (set! s next) (loop))))))
+      (hashq-set! variable-aliases-table new-alias base-variable)
+      base-variable)
+
     (define (buffer-local-value buffer key . args)
       ;; The buffer-local value of KEY in BUFFER, or the optional default:
       ;; GNU Emacs's `buffer-local-value', which reads a named
@@ -1922,7 +2134,7 @@ Lisp programs may give this variable certain special values:
       ;; slots below are keys of its own.
       ;;--------------------------------------------------------------
       (let* ((slots (hashq-ref buffer-slots-table buffer '()))
-             (entry (assq key slots)))
+             (entry (assq (variable-alias key) slots)))
         (cond (entry (cdr entry))
               ((pair? args) (car args))
               (else #f))))
@@ -1930,7 +2142,8 @@ Lisp programs may give this variable certain special values:
       ;; Make KEY locally VALUE in BUFFER: GNU Emacs's `setq-local' and the
       ;; `make-local-variable' beneath it.
       ;;--------------------------------------------------------------
-      (let ((slots (hashq-ref buffer-slots-table buffer '())))
+      (let* ((key (variable-alias key))
+             (slots (hashq-ref buffer-slots-table buffer '())))
         (hashq-set! buffer-slots-table buffer
                          (cons (cons key value)
                                (let loop ((rest slots))
@@ -1950,7 +2163,8 @@ Lisp programs may give this variable certain special values:
       ;; name has nothing to make - a slot is local the moment it is
       ;; written - so only the second half has anything to do.
       ;;--------------------------------------------------------------
-      (let ((buffer (current-buffer)))
+      (let ((buffer (current-buffer))
+            (symbol (variable-alias symbol)))
         (when buffer
           (hashq-set! buffer-slots-table buffer
                       (let loop ((rest (hashq-ref buffer-slots-table buffer '())))
@@ -2159,9 +2373,12 @@ Lisp programs may give this variable certain special values:
       ;;
       ;; "As a special exception, local variables whose names have a
       ;; non-nil `permanent-local' property are not eliminated by this
-      ;; function." There are no properties on a variable here - a slot
-      ;; is keyed by a plain value - so there is no exception to make,
-      ;; and the C's KILL-PERMANENT argument has nothing to say.
+      ;; function." A slot's key is any value and `get` takes any value,
+      ;; so `(put KEY 'permanent-local t)` is how a variable says so -
+      ;; which is what help-mode.el does with `(put 'help-xref-stack
+      ;; 'permanent-local t)`, and why re-running a major mode (as
+      ;; `help-setup-xref` does) keeps the xref stacks. The C's
+      ;; KILL-PERMANENT argument has nothing to say (nothing passes it).
       ;;--------------------------------------------------------------
       ((*run-hooks-function*) (*change-major-mode-hook*))
       (let ((buffer (if (pair? args) (car args) (current-buffer))))
@@ -2182,7 +2399,8 @@ Lisp programs may give this variable certain special values:
          (let loop ((slots (hashq-ref buffer-slots-table buffer '()))
                     (kept '()))
            (cond ((null? slots) kept)
-                 ((memq (caar slots) *permanent-local-variables*)
+                 ((or (memq (caar slots) *permanent-local-variables*)
+                      (get (caar slots) 'permanent-local))
                   (loop (cdr slots) (cons (car slots) kept)))
                  (else (loop (cdr slots) kept)))))
         (set!buffer-local-keymap buffer #f))

@@ -33,7 +33,7 @@
        groovy-send-definition-and-go groovy-send-region
        groovy-send-region-and-go switch-to-groovy groovy-load-file
        run-groovy)
- (only (schemacs keymap) keymap-lookup)
+ (only (schemacs keymap) %keymap-lookup)
  (only (schemacs subr) kbd))
 
 (setvbuf (current-output-port) 'none)
@@ -126,13 +126,13 @@
         groovy-send-definition-and-go groovy-send-region
         groovy-send-region-and-go switch-to-groovy groovy-load-file
         run-groovy)
-  (map (lambda (key) (keymap-lookup groovy-mode-map (kbd key)))
+  (map (lambda (key) (%keymap-lookup groovy-mode-map (kbd key)))
        '("C-M-x" "C-x C-e" "C-c M-d" "C-c C-x" "C-c M-r" "C-c C-r"
          "C-c C-z" "C-c C-l" "C-c C-s")))
 
 (test-equal "the inferior mode's own map has its two keys"
   (list groovy-load-file inferior-groovy-newline)
-  (map (lambda (key) (keymap-lookup inferior-groovy-mode-map (kbd key)))
+  (map (lambda (key) (%keymap-lookup inferior-groovy-mode-map (kbd key)))
        '("C-c C-l" "C-c C-m")))
 
 (test-equal "loading inf-groovy put inf-groovy-keys on groovy-mode-hook"

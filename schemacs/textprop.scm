@@ -123,21 +123,28 @@
     ;;----------------------------------------------------------------
     ;; Which interval, and which plist
 
-    (define (validate-plist list)
+    (define (validate-plist lst)
       ;; GNU Emacs's `validate_plist': LIST as a property list. A
       ;; non-list is made into `(LIST nil)', and an odd-length list is an
       ;; error - Emacs signals "Odd length text property list" rather
       ;; than reading past the end.
+      ;;
+      ;; **The parameter is LST and not LIST**: the C is
+      ;; `(list list nil)`, which is two different bindings in Elisp's
+      ;; Lisp-2 and a call of the parameter in Scheme's Lisp-1 - it
+      ;; raised "Wrong type to apply: #f" the first time a caller passed
+      ;; a non-list (thingatpt's `set-text-properties` with nil
+      ;; properties). Same rename as `magit--separate`'s.
       ;;--------------------------------------------------------------
       (cond
-       ((null? list) '())
-       ((not (pair? list)) (list list #f))
+       ((null? lst) '())
+       ((not (pair? lst)) (list lst #f))
        (else
-        (let loop ((tail list))
+        (let loop ((tail lst))
           (cond
-           ((null? tail) list)
+           ((null? tail) lst)
            ((not (pair? (cdr tail)))
-            (error "Odd length text property list" list))
+            (error "Odd length text property list" lst))
            (else (loop (cddr tail))))))))
 
     (define (object-or-current args)

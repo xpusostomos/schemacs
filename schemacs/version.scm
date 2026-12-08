@@ -17,11 +17,25 @@
   ;; `comment-add' and `tab-bar-separator' already carry.
 
   (import (scheme base)
+          (only (guile) readlink string-rindex)
           (only (srfi srfi-13) string-contains))
 
-  (export emacs-version emacs-major-version emacs-minor-version)
+  (export emacs-version emacs-major-version emacs-minor-version
+          invocation-name invocation-directory)
 
   (begin
+
+    (define invocation-name "se")
+    ;; ^ `emacs.c''s `invocation-name': this tree's launcher.
+
+    (define invocation-directory
+      ;; `emacs.c''s `invocation-directory': the directory the program
+      ;; was run from, resolved through `/proc/self/exe' where the
+      ;; platform has it.
+      (guard (e (else #f))
+        (let* ((exe (readlink "/proc/self/exe"))
+               (slash (string-rindex exe #\/)))
+          (and slash (substring exe 0 (+ slash 1))))))
 
     (define emacs-version
       ;; GNU Emacs's `emacs-version` (`emacs.c:3594'): the release

@@ -55,19 +55,24 @@
               menu-bar-search-literal menu-bar-search-regexp
               menu-bar-search-words menu-bar-search-symbols
               toggle-case-fold-search toggle-debug-on-error toggle-debug-on-quit
-              menu-bar-options-menu)
+              menu-bar-options-menu menu-bar-custom-menu)
         (only (schemacs isearch) search-ring regexp-search-ring
               search-default-mode word-search-regexp isearch-symbol-regexp)
         (only (schemacs buffer) *case-fold-search*)
         (only (schemacs textprop) get-text-property)
         (only (schemacs help-fns)
               describe-function help-fns--insert-menu-bindings)
-        (only (schemacs keymap) keymap-lookup keymap-order
+        (only (schemacs keymap) %keymap-lookup keymap-order
               keymap-bindings *default-keymap*)
         (only (guile) hashv-ref)
         (only (schemacs character) kbd)
         (only (schemacs keyboard) menu-bar-items *menu-bar-final-items*)
         (only (schemacs buffer) get-buffer-create buffer-list)
+        ;; Save Options' `customize-mark-to-save` and the Custom table
+        ;; the Blink Cursor item is declared in.
+        (only (schemacs custom) custom-variable-p)
+        (only (schemacs cus-edit) customize-mark-to-save)
+        (only (schemacs intervals) get put)
         (only (schemacs menu-bar)
               menu-bar-separator global-buffers-menu-map
               menu-bar-update-buffers frame-or-buffer-changed-p
@@ -91,18 +96,18 @@
 (test-equal "the new menu items reach their commands"
   '(tab-new print-buffer goto-line fill-region compile shell-command
            describe-mode describe-key)
-  (list (keymap-lookup *default-keymap* (kbd "<menu-bar> <file> <make-tab>"))
-        (keymap-lookup *default-keymap*
+  (list (%keymap-lookup *default-keymap* (kbd "<menu-bar> <file> <make-tab>"))
+        (%keymap-lookup *default-keymap*
                        (kbd "<menu-bar> <file> <print> <print-buffer>"))
-        (keymap-lookup *default-keymap*
+        (%keymap-lookup *default-keymap*
                        (kbd "<menu-bar> <edit> <goto> <go-to-line>"))
-        (keymap-lookup *default-keymap* (kbd "<menu-bar> <edit> <fill>"))
-        (keymap-lookup *default-keymap* (kbd "<menu-bar> <tools> <compile>"))
-        (keymap-lookup *default-keymap*
+        (%keymap-lookup *default-keymap* (kbd "<menu-bar> <edit> <fill>"))
+        (%keymap-lookup *default-keymap* (kbd "<menu-bar> <tools> <compile>"))
+        (%keymap-lookup *default-keymap*
                        (kbd "<menu-bar> <tools> <shell-commands> <shell>"))
-        (keymap-lookup *default-keymap*
+        (%keymap-lookup *default-keymap*
                        (kbd "<menu-bar> <help-menu> <describe> <describe-mode>"))
-        (keymap-lookup *default-keymap*
+        (%keymap-lookup *default-keymap*
                        (kbd "<menu-bar> <help-menu> <describe> <describe-key-1>"))))
 
 (test-equal "the Describe submenu is Emacs's, in display order"
@@ -113,40 +118,40 @@
 
 (test-equal "the new Describe items reach their commands"
   '(describe-command describe-face)
-  (list (keymap-lookup *default-keymap*
+  (list (%keymap-lookup *default-keymap*
                        (kbd "<menu-bar> <help-menu> <describe> <describe-command>"))
-        (keymap-lookup *default-keymap*
+        (%keymap-lookup *default-keymap*
                        (kbd "<menu-bar> <help-menu> <describe> <describe-face>"))))
 
 (test-equal "the Show/Hide items are the modes this tree has"
   '(line-number-mode column-number-mode size-indication-mode
     global-tab-line-mode tooltip-mode toggle-menu-bar-mode-from-frame
     toggle-tab-bar-mode-from-frame)
-  (list (keymap-lookup *default-keymap*
+  (list (%keymap-lookup *default-keymap*
                        (kbd "<menu-bar> <options> <showhide> <line-number-mode>"))
-        (keymap-lookup *default-keymap*
+        (%keymap-lookup *default-keymap*
                        (kbd "<menu-bar> <options> <showhide> <column-number-mode>"))
-        (keymap-lookup *default-keymap*
+        (%keymap-lookup *default-keymap*
                        (kbd "<menu-bar> <options> <showhide> <size-indication-mode>"))
-        (keymap-lookup *default-keymap*
+        (%keymap-lookup *default-keymap*
                        (kbd "<menu-bar> <options> <showhide> <showhide-tab-line-mode>"))
-        (keymap-lookup *default-keymap*
+        (%keymap-lookup *default-keymap*
                        (kbd "<menu-bar> <options> <showhide> <showhide-tooltip-mode>"))
-        (keymap-lookup *default-keymap*
+        (%keymap-lookup *default-keymap*
                        (kbd "<menu-bar> <options> <showhide> <menu-bar-mode>"))
-        (keymap-lookup *default-keymap*
+        (%keymap-lookup *default-keymap*
                        (kbd "<menu-bar> <options> <showhide> <showhide-tab-bar>"))))
 
 (test-equal "the coding-system menu reaches the commands mule-cmds has"
   '(universal-coding-system-argument set-buffer-file-coding-system
     revert-buffer-with-coding-system describe-coding-system)
-  (list (keymap-lookup *default-keymap*
+  (list (%keymap-lookup *default-keymap*
                        (kbd "<menu-bar> <options> <mule> <set-various-coding-system> <universal-coding-system-argument>"))
-        (keymap-lookup *default-keymap*
+        (%keymap-lookup *default-keymap*
                        (kbd "<menu-bar> <options> <mule> <set-various-coding-system> <set-buffer-file-coding-system>"))
-        (keymap-lookup *default-keymap*
+        (%keymap-lookup *default-keymap*
                        (kbd "<menu-bar> <options> <mule> <set-various-coding-system> <revert-buffer-with-coding-system>"))
-        (keymap-lookup *default-keymap*
+        (%keymap-lookup *default-keymap*
                        (kbd "<menu-bar> <options> <mule> <describe-coding-system>"))))
 
 (define (item-property item key)
@@ -163,7 +168,7 @@
   ;; The raw binding of KEY in the Show/Hide menu.
   ;;--------------------------------------------------------------
   (hashv-ref (keymap-bindings
-              (keymap-lookup *default-keymap*
+              (%keymap-lookup *default-keymap*
                              (kbd "<menu-bar> <options> <showhide>")))
              key))
 
@@ -198,7 +203,7 @@
   '(#t #f)
   (let ((ed (allocate-buffer)))
     (parameterize ((*current-buffer* ed))
-      (let* ((map (keymap-lookup *default-keymap*
+      (let* ((map (%keymap-lookup *default-keymap*
                                  (kbd "<menu-bar> <options>")))
              (item (hashv-ref (keymap-bindings map) 'transient-mark-mode))
              (form (cdr (item-property item ':button))))
@@ -223,15 +228,15 @@
 (test-equal "an item's key sequence reaches its command"
   '(save-buffer save-buffers-kill-terminal
                  undo mark-whole-buffer query-replace)
-  (list (keymap-lookup *default-keymap*
+  (list (%keymap-lookup *default-keymap*
                        (kbd "<menu-bar> <file> <save-buffer>"))
-        (keymap-lookup *default-keymap*
+        (%keymap-lookup *default-keymap*
                        (kbd "<menu-bar> <file> <exit-emacs>"))
-        (keymap-lookup *default-keymap*
+        (%keymap-lookup *default-keymap*
                        (kbd "<menu-bar> <edit> <undo>"))
-        (keymap-lookup *default-keymap*
+        (%keymap-lookup *default-keymap*
                        (kbd "<menu-bar> <edit> <mark-whole-buffer>"))
-        (keymap-lookup *default-keymap*
+        (%keymap-lookup *default-keymap*
                        (kbd "<menu-bar> <edit> <replace> <query-replace>"))))
 
 ;; Emacs 31.1: `(require 'easymenu)' then `menu-bar-separator' answers
@@ -287,7 +292,7 @@
            ;; ...and the lookup answers the *command*, because a
            ;; `(STRING . DEFN)` binding is unwrapped by `access_keymap` -
            ;; which is what makes a click and a typed chord agree.
-           (eq? (keymap-lookup global-buffers-menu-map 0) (cdr raw))))))
+           (eq? (%keymap-lookup global-buffers-menu-map 0) (cdr raw))))))
 
 (test-equal "a command's menu path is what describe-function prints"
   "File → Save"
@@ -330,7 +335,7 @@
   ;; The raw `:enable` form of KEY's item in the Edit menu, as the menu
   ;; and the tool bar hold it.
   ;;--------------------------------------------------------------
-  (let* ((map (keymap-lookup *default-keymap* (kbd "<menu-bar> <edit>")))
+  (let* ((map (%keymap-lookup *default-keymap* (kbd "<menu-bar> <edit>")))
          (item (hashv-ref (keymap-bindings map) (vector-ref (kbd key) 0))))
     ;; The binding is `(menu-item NAME CMD PROPS...)`: walk from the
     ;; command, one element at a time, and the `:enable` keyword is found
@@ -404,7 +409,7 @@
 (define (search-item-enable-form key)
   ;; The raw `:enable` of KEY's item in the Search submenu.
   ;;--------------------------------------------------------------
-  (let* ((map (keymap-lookup *default-keymap*
+  (let* ((map (%keymap-lookup *default-keymap*
                              (kbd "<menu-bar> <edit> <search>")))
          (item (hashv-ref (keymap-bindings map) (vector-ref (kbd key) 0))))
     (item-property item ':enable)))
@@ -421,17 +426,17 @@
     nonincremental-re-search-forward nonincremental-re-search-backward
     nonincremental-repeat-search-forward
     nonincremental-repeat-search-backward)
-  (list (keymap-lookup *default-keymap*
+  (list (%keymap-lookup *default-keymap*
                        (kbd "<menu-bar> <edit> <search> <search-forward>"))
-        (keymap-lookup *default-keymap*
+        (%keymap-lookup *default-keymap*
                        (kbd "<menu-bar> <edit> <search> <search-backward>"))
-        (keymap-lookup *default-keymap*
+        (%keymap-lookup *default-keymap*
                        (kbd "<menu-bar> <edit> <search> <re-search-forward>"))
-        (keymap-lookup *default-keymap*
+        (%keymap-lookup *default-keymap*
                        (kbd "<menu-bar> <edit> <search> <re-search-backward>"))
-        (keymap-lookup *default-keymap*
+        (%keymap-lookup *default-keymap*
                        (kbd "<menu-bar> <edit> <search> <repeat-search-fwd>"))
-        (keymap-lookup *default-keymap*
+        (%keymap-lookup *default-keymap*
                        (kbd "<menu-bar> <edit> <search> <repeat-search-back>"))))
 
 ;; `nonincremental-repeat-search-forward` with nothing to repeat:
@@ -515,7 +520,7 @@
   '(isearch-forward isearch-backward isearch-forward-regexp
     isearch-backward-regexp isearch-forward-word isearch-forward-symbol)
   (map (lambda (key)
-         (keymap-lookup *default-keymap*
+         (%keymap-lookup *default-keymap*
                         (kbd (string-append
                               "<menu-bar> <edit> <i-search> " key))))
        '("<isearch-forward>" "<isearch-backward>"
@@ -535,7 +540,7 @@
   ;; menu, as `parse_menu_item` sees it.
   ;;--------------------------------------------------------------
   (hashv-ref (keymap-bindings
-              (keymap-lookup *default-keymap*
+              (%keymap-lookup *default-keymap*
                              (kbd "<menu-bar> <options> <search-options>")))
              key))
 
@@ -603,7 +608,7 @@
 
 (define (options-binding key)
   ;; The raw `(menu-item ...)` of KEY in the Options menu.
-  ;; `keymap-lookup` answers the command - `get_keyelt`'s coercion - so
+  ;; `%keymap-lookup` answers the command - `get_keyelt`'s coercion - so
   ;; the item itself is read from the bindings table, as
   ;; `search-option-binding` does for its submenu.
   ;;--------------------------------------------------------------
@@ -624,5 +629,91 @@
           (list on (eval form (current-module))))))))
 
 (test-end "schemacs_editor_menu_bar_debugger_toggles")
+
+;;----------------------------------------------------------------
+;; Save Options (`menu-bar.el:796`) and its Blink Cursor entry. The
+;; mode's command is hand-written (`frame.scm`), but it is declared with
+;; `custom-declare-variable` the way `define-minor-mode` declares a
+;; `:global` mode's variable, which is what makes
+;; `customize-mark-to-save` able to read and save it - and why it is in
+;; the command's first list.
+;;----------------------------------------------------------------
+(test-begin "schemacs_editor_menu_bar_save_options")
+
+(test-assert "Blink Cursor mode is a Custom variable"
+             (custom-variable-p 'blink-cursor-mode))
+
+(test-equal "an option off its standard is marked with its value"
+  '(#t (#f))
+  (parameterize ((*blink-cursor-mode* #f))
+    (list (customize-mark-to-save 'blink-cursor-mode)
+          (get 'blink-cursor-mode 'saved-value))))
+
+(test-equal "and at the standard there is nothing to save"
+  '(#f #f)
+  (parameterize ((*blink-cursor-mode* #t))
+    (put 'blink-cursor-mode 'saved-value #f)
+    (list (customize-mark-to-save 'blink-cursor-mode)
+          (get 'blink-cursor-mode 'saved-value))))
+
+(test-equal "the Options item's tick follows the mode"
+  '(#f #t)
+  (let ((form (cdr (item-property (options-binding 'blink-cursor-mode)
+                                  ':button))))
+    (parameterize ((*blink-cursor-mode* #f))
+      (let ((off (eval form (current-module))))
+        (parameterize ((*blink-cursor-mode* #t))
+          (list off (eval form (current-module))))))))
+
+(test-end "schemacs_editor_menu_bar_save_options")
+
+;;----------------------------------------------------------------
+;; The Customize submenu (`menu-bar.el:670`, bound in Options at
+;; `:1531'). Emacs 31.1's display order, measured with `map-keymap' on
+;; its own `menu-bar-custom-menu'.
+;;----------------------------------------------------------------
+
+(test-begin "schemacs_editor_menu_bar_customize")
+
+(test-equal "the Customize submenu's display order is Emacs's"
+  '(customize-themes customize customize-browse separator-3
+    customize-saved customize-changed separator-2
+    customize-option customize-face customize-group separator-1
+    customize-apropos customize-apropos-options customize-apropos-faces)
+  (keymap-order menu-bar-custom-menu))
+
+(test-equal "its item names are Emacs's"
+  '("Custom Themes" "Top-level Emacs Customization Group"
+    "Browse Customization Groups" "Saved Options" "New Options..."
+    "Specific Option..." "Specific Face..." "Specific Group..."
+    "All Settings Matching..." "Options Matching..." "Faces Matching...")
+  (let loop ((events (keymap-order menu-bar-custom-menu)) (out '()))
+    (cond ((null? events) (reverse out))
+          ((memq (car events)
+                 '(separator-1 separator-2 separator-3))
+           (loop (cdr events) out))
+          (else
+           (loop (cdr events)
+                 (cons (cadr (hashv-ref (keymap-bindings menu-bar-custom-menu)
+                                        (car events)))
+                       out))))))
+
+(test-assert "the Options menu carries it under `customize'"
+             (let ((item (options-binding 'customize)))
+               (and item
+                    (equal? (cadr item) "Customize Emacs")
+                    (eq? (list-ref item 2) menu-bar-custom-menu))))
+
+(test-assert "a click's key path reaches the theme chooser"
+             (eq? (%keymap-lookup *default-keymap*
+                                 (kbd "<menu-bar> <options> <customize> <customize-themes>"))
+                  'customize-themes))
+
+(test-assert "`customize-themes' is autoloadable before its library loads"
+             ;; `command-record-named' consults `%command-autoloads',
+             ;; which names `(schemacs cus-theme)' for it.
+             (and (command-record-named "customize-themes") #t))
+
+(test-end "schemacs_editor_menu_bar_customize")
 
 (test-end "schemacs_editor_menu_bar_menus")

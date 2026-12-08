@@ -13,7 +13,7 @@
  (schemacs editfns)
  (only (schemacs buffer) *inhibit-read-only*)
  (only (schemacs files) *find-file-run-dired* find-file-noselect
-       revert-buffer insert-directory)
+       revert-buffer insert-directory dir-local-variables-alist)
  (only (schemacs fileio) file-exists-p file-name-as-directory expand-file-name)
  (only (schemacs font-core) font-lock-mode)
  (only (schemacs font-lock) font-lock-ensure)
@@ -1137,3 +1137,35 @@
           '("quo'te.txt" "with space.txt"))
 
 (test-end "schemacs_editor_dired_mode")
+
+;; ------------------------------------------------------------------
+;; Directory-local variables reach a Dired buffer
+;;
+;; `dired-revert' calls `hack-dir-local-variables-non-file-buffer'
+;; (`dired.el:2274'), which is how a `.dir-locals.scm' setting a
+;; Dired-relevant variable takes effect on the listing. The effect is
+;; the one Emacs 31.1 gives for the same setting in its `.dir-locals.el':
+;; the Dired buffer's `dir-local-variables-alist' is ((fill-column . 33)).
+;; ------------------------------------------------------------------
+
+(test-begin "schemacs_editor_dired_dirlocals")
+
+(let* ((dir "/tmp/schemacs-dired-dirlocals-test/")
+       (ignored (string-append dir "a.txt"))
+       (locals (string-append dir ".dir-locals.scm")))
+  (unless (file-exists-p dir) (mkdir dir))
+  (unless (file-exists-p ignored)
+    (call-with-output-file ignored (lambda (p) (display "x" p))))
+  (call-with-output-file locals
+    (lambda (p)
+      (display ";;; Directory Local Variables\n" p)
+      (display ";;; This file is Scheme data; the all-modes entry is keyed by #f.\n\n" p)
+      (display "((dired-mode . ((fill-column . 33))))\n" p)))
+  (dired dir)
+  ;; `(dired DIR)` leaves the listing current.
+  (test-equal "the listing carries the directory's dir-locals"
+              '((fill-column . 33))
+              (with-current-buffer (current-buffer)
+                (dir-local-variables-alist))))
+
+(test-end "schemacs_editor_dired_dirlocals")

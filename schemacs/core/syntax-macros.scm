@@ -72,7 +72,12 @@
     (scheme base)
     ;; `syntax-case' and its friends are what `setq' is written with;
     ;; `(scheme base)' has none of them.
-    (only (guile) quasisyntax syntax syntax->datum syntax-case unsyntax))
+    (only (guile) quasisyntax syntax syntax->datum syntax-case unsyntax)
+    ;; `incf' and `decf' are `gv.el`'s (`:319', `:334'), not
+    ;; `subr.el`'s. This library keeps its name for them and
+    ;; re-exports them, so every importer is unchanged - the
+    ;; `(schemacs core gv)` library owns the definitions.
+    (only (schemacs core gv) incf decf))
 
   (export
    progn prog1 prog2
@@ -186,15 +191,20 @@
                    result)))))))
 
     ;;------------------------------------------------------------------
-    ;; The list/arithmetic places - `subr.el'
+    ;; The list places - `subr.el'
     ;;------------------------------------------------------------------
     ;;
-    ;; Emacs's `push', `pop', `incf' and `decf' take a generalized
-    ;; variable (a symbol, or a place gv knows how to set). This tree
-    ;; has no gv, so they take a *symbol*: `(push item var)' and the
-    ;; rest. All four answer Elisp's value - `set!` answers the
-    ;; unspecified value here, so each expansion finishes by naming the
-    ;; new value.
+    ;; Emacs's `push' and `pop' take a generalized variable; they are
+    ;; written with `gv-letplace' (`subr.el:261', `:280'). The
+    ;; generalized-variable machinery is `(schemacs core gv)`'s, and
+    ;; `gv-letplace' itself is not carried there (its `gv.el:175'), so
+    ;; these two take a *symbol*, the places ported Elisp here uses.
+    ;; `incf' and `decf' are `gv.el`'s and are imported from there, so
+    ;; a `(get SYM PROP)' place works for them; the names stay
+    ;; exported here because they did before gv existed.
+    ;;
+    ;; All answer Elisp's value - `set!` answers the unspecified value
+    ;; here, so each expansion finishes by naming the new value.
 
     (define-syntax push
       (syntax-rules ()
@@ -208,24 +218,6 @@
          (let ((%pop-result (car var)))
            (set! var (cdr var))
            %pop-result))))
-
-    (define-syntax incf
-      (syntax-rules ()
-        ((_ var)
-         (begin (set! var (+ var 1))
-                var))
-        ((_ var delta)
-         (begin (set! var (+ var delta))
-                var))))
-
-    (define-syntax decf
-      (syntax-rules ()
-        ((_ var)
-         (begin (set! var (- var 1))
-                var))
-        ((_ var delta)
-         (begin (set! var (- var delta))
-                var))))
 
     ;;------------------------------------------------------------------
     ;; `setq' - `eval.c'

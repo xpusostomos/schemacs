@@ -9,10 +9,13 @@
  (schemacs simple)
  (schemacs core derived)
  (prefix (schemacs keymap) km:)
- (only (schemacs keymap) keymap-index keymap-lookup)
+ (only (schemacs keymap) keymap-index %keymap-lookup)
  (only (schemacs buffer) current-local-map allocate-buffer bufferp buffer-pt buffer-beg buffer-z text-editor-buffer-name set!text-editor-buffer-name text-editor-file-name set!text-editor-file-name buffer-modified-p set-buffer-modified-p buffer-read-only? set!buffer-read-only text-editor-text-props set!text-editor-text-props *inhibit-read-only* *buffer-visited-file-modtime-function* buffer-modified-tick buffer-chars-modified-tick text-editor-cache-long-scans set!text-editor-cache-long-scans show-text-editor text-editor-undo-list set!text-editor-undo-list)
  (only (schemacs keymap) define-key)
  (only (schemacs symbol-props) get)
+ (only (schemacs command) command-record-named)
+ (only (schemacs subr) make-syntax-table)
+ (only (schemacs syntax) syntax-table)
  (only (srfi 64) test-assert test-equal test-begin test-end)
  )
 
@@ -146,10 +149,10 @@
    (lambda ()
      (child-mode)
      (and (eq? 'parent-key
-               (km:keymap-lookup child-mode-map
+               (km:%keymap-lookup child-mode-map
                                  (km:keymap-index (list #\g))))
           (eq? 'child-key
-               (km:keymap-lookup child-mode-map
+               (km:%keymap-lookup child-mode-map
                                  (km:keymap-index (list #\c))))))))
 
 (test-assert "and the parent mode's own name is replaced, not inherited"
@@ -273,3 +276,56 @@
                               fundamental)))
 
 (test-end "derived_buffer_match")
+
+;; ------------------------------------------------------------------
+;; the keyword arguments - `derived.el's `:group', `:syntax-table',
+;; `:after-hook' and `:interactive'
+
+(test-begin "derived_keywords")
+
+(define kw-map (km:make-sparse-keymap))
+(define kw-hook (make-parameter '()))
+(define kw-log '())
+(define kw-syntax (make-syntax-table))
+
+(define-derived-mode (kw-keywords-mode #f "KW" kw-map kw-hook #f)
+  "A mode using every keyword."
+  :group 'kw-group
+  :syntax-table kw-syntax
+  :after-hook (set! kw-log (cons 'after kw-log))
+  (set! kw-log (cons 'body kw-log)))
+
+(define-derived-mode (kw-not-interactive-mode #f "KW2" kw-map kw-hook)
+  "A mode that is not a command."
+  :interactive #f
+  (set! kw-log (cons 'plain-body kw-log)))
+
+(define-derived-mode (kw-no-keywords-mode #f "KW3" kw-map kw-hook)
+  "A mode with no keywords."
+  (set! kw-log (cons 'no-keyword-body kw-log)))
+
+;; the mode hook runs before the after-hook, as Emacs's delayed
+;; after-hook functions do, and the body runs first of all
+(kw-hook (list (lambda () (set! kw-log (cons 'hook kw-log)))))
+(in-buffer
+ (lambda ()
+   (kw-keywords-mode)
+   (test-equal "body, then hook, then after"
+               '(after hook body)
+               (list (car kw-log) (cadr kw-log) (caddr kw-log)))
+   (test-equal "the syntax table keyword" kw-syntax (syntax-table))
+   (test-equal "the group keyword" 'kw-group
+               (get 'kw-keywords-mode 'custom-mode-group))
+   (kw-not-interactive-mode)
+   (test-assert "interactive nil body ran" (memq 'plain-body kw-log))))
+
+;; a `:interactive nil' mode is not registered as a command; the
+;; default is registered
+(test-equal "interactive nil is not a command" #f
+            (command-record-named "kw-not-interactive-mode"))
+(test-assert "the default is a command"
+             (command-record-named "kw-keywords-mode"))
+(test-assert "a keyword-less mode is a command"
+             (command-record-named "kw-no-keywords-mode"))
+
+(test-end "derived_keywords")

@@ -1,26 +1,213 @@
 (define-library (schemacs env)
   ;; This library mirrors GNU Emacs's `lisp/env.el' - the environment
-  ;; variable layer, of which `substitute-env-vars' is the one piece the
-  ;; file primitives need (`substitute-in-file-name', `fileio.c').
+  ;; variable layer: `setenv-internal', `setenv', `getenv',
+  ;; `with-environment-variables' and `substitute-env-vars'.
   ;;
-  ;; The variable's *value* is Guile's `getenv', which is the same
-  ;; `getenv' the C calls. What is written here is Emacs's substitution
-  ;; rule on top of it, and the regexp that finds the references.
+  ;; **`process-environment' lives here.** In Emacs it is a DEFVAR in
+  ;; `process.c' (and `initial-environment' one in `emacs.c'), with
+  ;; `env.el' defining the two accessors over it. The variable's home
+  ;; in this tree was `(schemacs process)'; it moved down here because
+  ;; `getenv`/`setenv` are its only readers that must sit below
+  ;; `process.scm` - `env.scm` is what `fileio.scm` and `files.scm`
+  ;; import - and it is `process.scm` that imports and re-exports it
+  ;; now (a named placement departure). The parameter keeps its stars;
+  ;; `initial-environment', which inherits no stars, is the plain
+  ;; variable the boot's environment answers.
+  ;;
+  ;; **What is not carried**: `setenv''s interactive specification
+  ;; (`read-envvar-name` is `minibuf.c`'s and the minibuffer is above
+  ;; this library), the `locale-coding-system` re-encoding of names and
+  ;; values (strings here are Unicode and the child environment is
+  ;; written as UTF-8), `setenv'''s `TZ' arm (`set-time-zone-rule` is
+  ;; not ported), and `getenv'''s frame-`display' arm (`#ifndef
+  ;; HAVE_PGTK` in the C as well - this tree's frames have no such
+  ;; parameter). `getenv'''s `initial-environment' fallback for
+  ;; `DISPLAY' is carried.
 
   (import
     (scheme base)
     (scheme char)
-    (only (guile) getenv)
+    (only (guile) environ syntax syntax-case)
+    (only (schemacs fns) string-search concat)
     (only (schemacs search)
-          match-beginning match-end match-string replace-match string-match)
+          match-beginning match-end match-string replace-match string-match
+          string-match-p regexp-quote)
+    (only (schemacs buffer) *case-fold-search*)
     )
 
   (export
+   *process-environment* initial-environment
+   setenv-internal setenv getenv getenv-internal with-environment-variables
    env--substitute-vars-regexp
    substitute-env-vars
    )
 
   (begin
+
+    ;;----------------------------------------------------------------
+    ;; The environment list - `process.c''s DEFVAR, here
+    ;;----------------------------------------------------------------
+
+    (define initial-environment (environ))
+    (set! initial-environment initial-environment)
+    ;; ^ GNU Emacs's `initial-environment' (`emacs.c'): "List of
+    ;; environment variables inherited from the parent process." A
+    ;; plain `defvar` a user may `setq`, with the self-assignment
+    ;; against the compiler's constant folding.
+
+    (define *process-environment* (make-parameter initial-environment))
+    ;; ^ `process-environment': "List of overridden environment
+    ;; variables... Each element of this list is a string of the form
+    ;; `NAME=VALUE' (the variable `NAME' is set to `VALUE') or just
+    ;; `NAME' (the variable `NAME' is removed)." A parameter: the C
+    ;; `let`-binds it around code that reads it frames down, which is
+    ;; this tree's test for one.
+
+    ;;----------------------------------------------------------------
+    ;; `setenv-internal' - `env.el:106'
+    ;;----------------------------------------------------------------
+
+    (define (setenv-internal env variable value keep-empty)
+      "Set VARIABLE to VALUE in ENV, adding empty entries if KEEP-EMPTY.
+Changes ENV by side-effect, and returns its new value."
+      ;; GNU Emacs's `setenv-internal' (`env.el:106'). The C's `while'
+      ;; over the string entries is a named loop; the `prev' splice is
+      ;; the `setcdr', and the head deletion is the special case the C
+      ;; handles before the loop. `case-fold-search` is nil in the C -
+      ;; here the parameter, bound around the matches.
+      ;;--------------------------------------------------------------
+      (let ((pattern (concat "\\`" (regexp-quote variable)
+                             "\\(=\\|\\'\\)")))
+        (parameterize ((*case-fold-search* #f))
+          (if (and (not value)
+                   (not keep-empty)
+                   (pair? env)
+                   (string? (car env))
+                   (string-match-p pattern (car env)))
+              (cdr env)
+              (let ((finish
+                     (lambda (found)
+                       (if (and (not found) (or value keep-empty))
+                           (cons (if value
+                                     (concat variable "=" value)
+                                     variable)
+                                 env)
+                           env))))
+                (let loop ((scan env) (prev #f))
+                  (cond
+                   ((or (not (pair? scan)) (not (string? (car scan))))
+                    (finish #f))
+                   ((string-match-p pattern (car scan))
+                    (if value
+                        (set-car! scan (concat variable "=" value))
+                        (if keep-empty
+                            (set-car! scan variable)
+                            (set-cdr! prev (cdr scan))))
+                    (finish #t))
+                   (else (loop (cdr scan) scan)))))))))
+
+    ;;----------------------------------------------------------------
+    ;; `setenv' and `getenv' - `env.el:142', `:198'
+    ;;----------------------------------------------------------------
+
+    (define (setenv variable . rest)
+      "Set the value of the environment variable named VARIABLE to VALUE.
+VARIABLE should be a string.  VALUE is optional; if not provided or
+nil, the environment variable VARIABLE will be removed.
+
+SUBSTITUTE-ENV-VARS, if non-nil, means to substitute environment
+variables in VALUE with `substitute-env-vars', which see.
+
+The return value is the new value of VARIABLE, or nil if
+it was removed from the environment.
+
+This function works by modifying `process-environment'."
+      ;; GNU Emacs's `setenv' (`env.el:142'). Not carried: the
+      ;; interactive specification (`read-envvar-name` is the
+      ;; minibuffer's), the `locale-coding-system` re-encoding, and the
+      ;; `TZ' arm (`set-time-zone-rule` is not ported).
+      ;;--------------------------------------------------------------
+      (let ((value (and (pair? rest) (car rest)))
+            (substitute (and (pair? rest) (pair? (cdr rest)) (cadr rest))))
+        (when (and value substitute)
+          (set! value (substitute-env-vars value)))
+        (when (string-search "=" variable)
+          (error "Environment variable name `~a' contains `='" variable))
+        (*process-environment*
+         (setenv-internal (*process-environment*) variable value #t))
+        value))
+
+    (define (%getenv-internal-1 variable env)
+      ;; `getenv_internal_1' (`callproc.c:1680'): the value as a
+      ;; string, the symbol `negative` for a lone `NAME' entry (which
+      ;; means the variable is removed), or #f when ENV names it not.
+      ;;--------------------------------------------------------------
+      (let ((len (string-length variable)))
+        (let loop ((env env))
+          (cond
+           ((not (pair? env)) #f)
+           ((let ((entry (car env)))
+              (and (string? entry)
+                   (>= (string-length entry) len)
+                   (string=? (substring entry 0 len) variable)))
+            (let ((entry (car env)))
+              (if (> (string-length entry) len)
+                  (if (char=? (string-ref entry len) #\=)
+                      (substring entry (+ len 1))
+                      (loop (cdr env)))
+                  'negative)))
+           (else (loop (cdr env)))))))
+
+    (define (getenv variable . rest)
+      "Get the value of environment variable VARIABLE.
+VARIABLE should be a string.  Value is nil if VARIABLE is undefined in
+the environment.  Otherwise, value is a string.
+
+Otherwise, this function searches `process-environment' for
+VARIABLE and returns its value if found.  If not found, and VARIABLE
+is \"DISPLAY\", it searches the `initial-environment' list."
+      ;; GNU Emacs's `getenv' (`env.el:198'). The optional FRAME is
+      ;; read and ignored: its `display' parameter arm is excluded in
+      ;; the C too when the build is PGTK (`#ifndef HAVE_PGTK`), and
+      ;; this tree's frames carry no such parameter.
+      ;;--------------------------------------------------------------
+      (let ((found (%getenv-internal-1 variable (*process-environment*))))
+        (cond
+         ((eq? found 'negative) #f)
+         ((string? found) found)
+         ((equal? variable "DISPLAY")
+          (let ((initial (%getenv-internal-1 variable initial-environment)))
+            (if (eq? initial 'negative) #f initial)))
+         (else #f))))
+
+    (define (getenv-internal variable . env-arg)
+      ;; GNU Emacs's `getenv-internal' (`callproc.c') - the C function
+      ;; `getenv' stands on - answers the value in ENV (or
+      ;; `process-environment'), with no fallback and with a removed
+      ;; variable answering nil.
+      (let* ((env (if (pair? env-arg) (car env-arg) #f))
+             (found (%getenv-internal-1
+                     variable
+                     (if env env (*process-environment*)))))
+        (if (eq? found 'negative) #f found)))
+
+    (define-syntax with-environment-variables
+      ;; GNU Emacs's `with-environment-variables' (`env.el:228'): "Set
+      ;; VARIABLES in the environment and execute BODY. VARIABLES is a
+      ;; list of variable settings of the form (VAR VALUE), where VAR
+      ;; is the name of the variable (a string) and VALUE is its value
+      ;; (also a string). The previous values will be restored upon
+      ;; exit." A `let` of a copied `process-environment` and one
+      ;; `setenv` per setting; the copy is `list-copy` ((scheme base)),
+      ;; `copy-sequence` living above this library.
+      ;;--------------------------------------------------------------
+      (lambda (stx)
+        (syntax-case stx ()
+          ((_ ((var val) ...) body ...)
+           #'(parameterize ((*process-environment*
+                             (list-copy (*process-environment*))))
+               (setenv var val) ...
+               body ...)))))
 
     (define env--substitute-vars-regexp
       ;; GNU Emacs's `env--substitute-vars-regexp' (env.el:60):

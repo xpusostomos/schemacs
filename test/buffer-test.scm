@@ -4,6 +4,7 @@
  ;; `make-overlay`'s ends "may be integers or markers" (`buffer.c:3650`),
  ;; and the wrong-buffer check is `marker.c`'s.
  (only (schemacs marker) make-marker set-marker)
+ (only (schemacs eval) defvaralias)
  (scheme base)
  (scheme char)
  (only (srfi 64) test-assert test-equal test-begin test-end)
@@ -346,7 +347,7 @@
            (list (overlay-start o) (overlay-end o))))))))
 
 (test-equal "overlay-put and overlay-get"
-  '(bold ((face . bold)))
+  '(bold (face bold))
   (with-buffers
    (lambda ()
      (let ((b (get-buffer-create "ov.txt")))
@@ -511,3 +512,35 @@
          (get-char-property 2 'face))))))
 
 (test-end "schemacs_editor_buffer")
+
+;;--------------------------------------------------------------------
+;; Variable aliases - `defvaralias' (`eval.c:631'), resolved by the two
+;; buffer-slot accessors so that a buffer-local variable can be reached
+;; through a second name (magit-mode's `magit-buffer-refname').
+
+(test-begin "schemacs_editor_buffer_aliases")
+
+(defvaralias 'alias-test-refname 'alias-test-revision)
+(let ((buffer (get-buffer-create "*alias-test*")))
+  (test-equal "an alias reads the base slot"
+              'abc
+              (begin (set-buffer-local-value! buffer 'alias-test-revision 'abc)
+                     (buffer-local-value buffer 'alias-test-refname #f)))
+  (test-equal "a write through the alias writes the base slot"
+              'xyz
+              (begin (set-buffer-local-value! buffer 'alias-test-refname 'xyz)
+                     (buffer-local-value buffer 'alias-test-revision #f)))
+  (test-equal "kill-local-variable through the alias clears the base"
+              #f
+              (with-current-buffer buffer
+                (kill-local-variable 'alias-test-refname)
+                (buffer-local-value buffer 'alias-test-revision #f))))
+
+;; a loop is refused, as the C's `cyclic-variable-indirection' does
+(test-assert "cyclic aliases are refused"
+             (guard (e (#t #t))
+               (defvaralias 'alias-test-a 'alias-test-b)
+               (defvaralias 'alias-test-b 'alias-test-a)
+               #f))
+
+(test-end "schemacs_editor_buffer_aliases")

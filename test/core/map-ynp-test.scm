@@ -165,7 +165,7 @@
 ;; to `exit-prefix`, which is the same documented answer ("ESC or q to
 ;; exit") one lookup earlier.
 (test-equal '(act act automatic skip skip exit exit exit-prefix #f act-and-exit)
-  (map (lambda (k) (km:keymap-lookup *query-replace-map* (vector k)))
+  (map (lambda (k) (km:%keymap-lookup *query-replace-map* (vector k)))
        (list (char->integer #\y) 32 (char->integer #\!)
              (char->integer #\n) 127 (char->integer #\q) 13 27
              (char->integer #\z) (char->integer #\.))))

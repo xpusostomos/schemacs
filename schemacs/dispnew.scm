@@ -94,6 +94,8 @@
    face-text-width
    display-cell-size
    display-set-size!
+   display-set-frame-position
+   display-monitor-attributes
    display-mouse-position
    ;; `frame.el`'s `pgtk-mouse-absolute-pixel-position`, `frame.c`'s
    ;; `set-mouse-pixel-position` hook, and `frame_raise_lower_hook`.
@@ -117,6 +119,10 @@
    ;; library below `startup.scm` needs them and this is the lowest
    ;; library that already owns an emacs.c variable.
    after-init-time daemonp
+   ;; `startup.el`'s two facts `cus-edit.el` reads, moved down for the
+   ;; same reason: `cus-edit.scm` sits below `startup.scm` and its
+   ;; `custom-file` asks both.
+   *user-init-file* init-file-had-error
    ;; the selections, which `select' reads and writes through
    get-selection
    set-selection!
@@ -308,6 +314,24 @@
     ;; defining module never assigns as a constant and folds its reads,
     ;; and `startup.scm` assigns this one from another module.
     (set! after-init-time after-init-time)
+    (define *user-init-file* (make-parameter #f))
+    ;; ^ GNU Emacs's `user-init-file' (`startup.el`): "File name of the
+    ;; user's init file ... nil if no init file has been loaded." Set by
+    ;; `load-init' to the path it loaded; `novice.el`'s `enable-command`
+    ;; asks whether there is one to write to, and `cus-edit.el`'s
+    ;; `custom-file` asks it whether customizations may be saved at all.
+    ;; It was `startup.scm`'s until `cus-edit` needed it and could not
+    ;; import `startup` (which reaches here through `menu-bar`); that
+    ;; library imports and re-exports it, so its readers are unchanged.
+    (define init-file-had-error #f)
+    ;; ^ GNU Emacs's `init-file-had-error' (`startup.el`): "Non-nil if
+    ;; there was an error loading the init file. ... Custom uses this to
+    ;; decide whether to refuse to save customizations." `load-init`'s
+    ;; handler sets it; `cus-edit`'s `custom-file`/`custom-save-all`
+    ;; read it. The self-assignment is the mutability marker
+    ;; `after-init-time`'s comment explains: the defining module never
+    ;; assigns it and another module does.
+    (set! init-file-had-error init-file-had-error)
     (define (daemonp)
       ;; GNU Emacs's `daemonp` (`emacs.c:3398`): "Return non-nil if the
       ;; current Emacs is a daemon." This tree has no `--daemon` mode:
@@ -1074,6 +1098,45 @@
     ;; `set_window_size_hook' (`FRAME_TERMINAL (f)->set_window_size_hook'),
     ;; which `adjust_frame_size' calls once it has decided the native
     ;; size. `(display-set-size! display width height)'.
+    ;;
+    ;; **A display that cannot be asked keeps its size.** Emacs's
+    ;; terminal has no such hook either; its `adjust_frame_size` then
+    ;; applies the size to the frame logically, and this tree's terminal
+    ;; front end owns the screen - it draws a frame at the terminal's
+    ;; size - so the request is dropped there. A test display applies
+    ;; it, which is what lets a suite see `fit-frame-to-buffer` work.
+    (define-method (display-set-size! (d <display>) width height) #f)
+
+    (define-generic display-set-frame-position)
+    ;; Ask the display to move the frame to pixel position (X, Y):
+    ;; Emacs's `set_frame_offset_hook` (`FRAME_TERMINAL
+    ;; (f)->set_frame_offset_hook`), which `set-frame-position` and
+    ;; `modify-frame-parameters`' `left`/`top` entries call. A terminal
+    ;; has no such hook and the C stores the numbers only; that is the
+    ;; default method. `(display-set-frame-position display x y)`.
+    (define-method (display-set-frame-position (d <display>) x y) #f)
+
+    (define-generic display-monitor-attributes)
+    ;; The physical monitors of DISPLAY, as `display-monitor-attributes-list`
+    ;; (`frame.el:2980`) wants them: one alist per monitor, with
+    ;; `geometry`, `workarea` and `mm-size` at least. Emacs reaches this
+    ;; through `terminal->get_monitor_attributes_hook`; the name here is
+    ;; this tree's spelling for a display method.
+    ;;
+    ;; **The default is the text terminal's answer.** Emacs's tty
+    ;; backend reports one pseudo-monitor whose geometry and workarea are
+    ;; the screen in *canonical character units* - measured, an 80x25
+    ;; batch frame answers `((geometry 0 0 80 25) (workarea 0 0 80 25)
+    ;; (mm-size nil nil) ...)`. Here a terminal's pixels are its cells
+    ;; (`screen-size` answers the terminal's rows and columns), so the
+    ;; same list falls out of the same numbers; the test display is the
+    ;; same shape. `pgtk.scm` overrides this with the real monitors.
+    (define-method (display-monitor-attributes (d <display>))
+      (let ((size (screen-size d)))
+        (list (list (cons 'geometry (list 0 0 (car size) (cdr size)))
+                    (cons 'workarea (list 0 0 (car size) (cdr size)))
+                    (cons 'mm-size (list #f #f))))))
+
     (define-generic display-color-cells)
     ;; How many colours the display can show at once - zero for a
     ;; monochrome one. `(display-color-cells display)'.

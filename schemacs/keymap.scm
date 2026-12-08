@@ -36,6 +36,10 @@
     (only (guile)
           string-join logand logior lognot last-pair
           hash-for-each
+          ;; `defvar-keymap` is a macro; `keymap.el` spells it with
+          ;; `syntax-case` through its own `defvar` expansion here.
+          datum->syntax quasisyntax syntax syntax->datum
+          syntax-case unsyntax unsyntax-splicing
           ;; The bindings themselves. Guile's `hashv' family compares its
           ;; keys with `eqv?' - which is the right comparison for both
           ;; kinds of key an event can be: an integer (`eqv?' on numbers is
@@ -55,7 +59,9 @@
     ;; is `fns.c:750`'s - ported in `fns.sld`, which this library can
     ;; import because `fns.sld` reaches down to `buffer.sld` and takes no
     ;; keymap from it.
-    (only (schemacs fns) vconcat)
+    (only (schemacs fns) vconcat plist-get)
+    (only (schemacs symbol-props) get put)
+    (only (schemacs data) listp)
     (only (schemacs character)
           char-alt char-ctl char-hyper char-meta char-shift char-super
           event-convert-list kbd)
@@ -70,9 +76,14 @@
    ;; `access-keymap' (`:491') are its two choke points - the only
    ;; functions in Emacs that touch a keymap - and both are keyed by ONE
    ;; *event*.
-   keymap make-sparse-keymap copy-keymap keymap-type? keymap-lookup
-   keymapp lookup-key keymap-by-name current-global-map
+   keymap make-sparse-keymap copy-keymap keymap-type? %keymap-lookup
+   keymapp make-composed-keymap lookup-key keymap-by-name current-global-map
    define-key %keymap-remove-binding!
+   ;; `keymap.el`'s: the string-key spelling and its parser, the
+   ;; keymap builder and its defining macro, and the two seams the
+   ;; builder needs from libraries above this one.
+   key-parse keymap-set define-keymap defvar-keymap
+   *define-keymap-warn-function* *suppress-keymap-function*
    store-in-keymap access-keymap
    keymap-parent set-keymap-parent keymap-prompt
    keymap-char-table set-keymap-char-table!
@@ -283,7 +294,7 @@
       ;;
       ;; **It is spelled `make-sparse-keymap' and not `keymap' because
       ;; `keymap' is a parameter name all over this file** - in `define-key',
-      ;; in `keymap-lookup', in `define-as-prefix' - and a function that
+      ;; in `%keymap-lookup', in `define-as-prefix' - and a function that
       ;; calls `(keymap)' from inside one of those would call the *parameter*.
       ;; That is not hypothetical: `define-as-prefix' did exactly that and
       ;; every `define-key' on a key sequence answered "Wrong type to apply:
@@ -588,7 +599,7 @@
                            (else '#())))
              (prefixlen (vector-length prefix))
              (maps (if (> prefixlen 0)
-                       (let ((tem (keymap-lookup keymap prefix)))
+                       (let ((tem (%keymap-lookup keymap prefix)))
                          (if (keymap-type? tem)
                              (list (cons prefix tem))
                              '()))
@@ -1118,6 +1129,31 @@
               (list 'keymap own inherited))
              (else own)))))))
 
+    (define (make-composed-keymap maps . rest)
+      ;; GNU Emacs's `make-composed-keymap' (`subr.el:1330'):
+      ;; "Construct a new keymap composed of MAPS and inheriting from
+      ;; PARENT. When looking up a key in the returned map, the key is
+      ;; looked in each keymap of MAPS in turn until a binding is found.
+      ;; If no binding is found in MAPS, the lookup continues in PARENT,
+      ;; if non-nil. ... MAPS can be a list of keymaps or a single
+      ;; keymap. PARENT if non-nil should be a keymap."
+      ;;
+      ;; **Placement departure**: it is `subr.el`'s, but `subr.scm` sits
+      ;; below this library and the function needs `keymapp`. The result
+      ;; is Emacs's list keymap, `(keymap MAPS... PARENT...)` - the C's
+      ;; backquote splices a *list* parent's elements, so `(keymap M
+      ;; A B)` is a parent `(keymap A B)`; a record keymap has no
+      ;; elements to splice, and is appended as one keymap element,
+      ;; which the list walk searches after MAPS exactly as a parent.
+      ;;--------------------------------------------------------------
+      (let ((parent (and (pair? rest) (car rest))))
+        (append (list 'keymap)
+                (if (keymapp maps) (list maps) maps)
+                (cond ((not parent) '())
+                      ((and (pair? parent) (eq? (car parent) 'keymap))
+                       (cdr parent))
+                      (else (list parent))))))
+
     (define (keymapp object)
       ;; GNU Emacs's `keymapp' (`keymap.c:3012'): "Return t if OBJECT is
       ;; a keymap."
@@ -1237,7 +1273,7 @@
                  ((not (keymapp cmd)) (+ n 1))
                  (else (loop (cdr rest) cmd (+ n 1)))))))))))
 
-    (define (keymap-lookup keymap key)
+    (define (%keymap-lookup keymap key)
       ;; GNU Emacs's `Flookup_key' (`keymap.c:1264'): "Look up the
       ;; definition of KEY in KEYMAP... If KEY is a prefix, return the
       ;; keymap it leads to." KEY may be written in any spelling
@@ -1346,6 +1382,294 @@
                          (reverse (cons (car rest) seen)))))))))))
         command))
 
+    ;; -------------------------------------------------------------------------------------------------
+
+    (define (key-parse keys)
+      ;; GNU Emacs's `key-parse' (`keymap.el:235'): "Convert KEYS to the
+      ;; internal Emacs key representation. KEYS should be a string
+      ;; describing a key sequence in the format returned by
+      ;; `describe-key'." Emacs's `kbd' delegates to it and then rewrites
+      ;; the historical `C-x ( ... C-x )' form; this tree's `kbd' has
+      ;; that parser as its own body and no rewrite, and it answers a
+      ;; *vector* - which is `key-parse''s answer - so it is the whole
+      ;; function.
+      ;;--------------------------------------------------------------
+      (kbd keys))
+
+    (define (keymap-set keymap key definition)
+      ;; GNU Emacs's `keymap-set' (`keymap.el:44'): "Set KEY to
+      ;; DEFINITION in KEYMAP. KEY is a string that satisfies
+      ;; `key-valid-p'." If DEFINITION is a string it names another key
+      ;; sequence and is parsed too (`:68').
+      ;;
+      ;; **`keymap--check` is not carried**: it calls `key-valid-p`,
+      ;; which lives in `help.scm` because it needs `string-match` and
+      ;; `split-string`, both above this library. A key that cannot be
+      ;; parsed raises from `kbd` with the parser's text instead of
+      ;; Emacs's "KEY is not a valid key definition" - named in
+      ;; DEPARTURES.md. The `first-`/`last-` keyboard-macro forms
+      ;; (`keymap-set' has no counterpart for them here) are the
+      ;; `kbd` parser's business.
+      ;;--------------------------------------------------------------
+      (let ((definition
+             (if (string? definition)
+                 (key-parse definition)
+                 definition)))
+        (define-key keymap (key-parse key) definition)))
+
+    ;; -------------------------------------------------------------------------------------------------
+
+    (define *define-keymap-warn-function* (make-parameter #f))
+    ;; ^ GNU Emacs's `define-keymap` `(message "Duplicate definition for
+    ;; key: %S %s" ...)` - a seam because `message` is `editfns.c`'s,
+    ;; above this library. `editfns.scm` installs it as it loads.
+
+    (define *suppress-keymap-function* (make-parameter #f))
+    ;; ^ \(define-keymap ... :suppress t\) calls `suppress-keymap`
+    ;; (`subr.el:1316`), which needs `[remap ...]` and the `undefined`
+    ;; command and lives in `subr.scm`, above this library. `subr.scm`
+    ;; installs it as it loads.
+
+    (define (%keymap-keyword? object)
+      ;; Elisp's `(keywordp (car defs))`: a symbol whose name starts
+      ;; with a colon. Guile's `keyword?` is about `#:kw` objects, so
+      ;; the test is written out.
+      (and (symbol? object)
+           (let ((name (symbol->string object)))
+             (and (> (string-length name) 0)
+                  (char=? (string-ref name 0) #\:)))))
+
+    (define (define-keymap . definitions)
+      ;; GNU Emacs's `define-keymap` (`keymap.el:594`): "Create a new
+      ;; keymap and define KEY/DEFINITION pairs as key bindings. Return
+      ;; the new keymap."
+      ;;
+      ;; The keywords are `:full`, `:keymap`, `:parent`, `:suppress`,
+      ;; `:name` and `:prefix`, taken before the first key/definition
+      ;; pair (`:menu` is a keyword to this function but a *pair* form
+      ;; to the parser, and it is refused below). Keyword *values* are
+      ;; quoted argument values here, as every keyword argument in this
+      ;; tree is (`(define-keymap ':parent m "C-u" c)`).
+      ;;
+      ;; **`:full`, `:prefix` and `:menu` are not carried**: the first
+      ;; needs `make-keymap` (a char-table keymap) and the second
+      ;; `define-prefix-command`, neither of which this tree has, and
+      ;; `:menu` needs `easy-menu-define` - a *macro* in
+      ;; `(schemacs core easymenu)`, which a procedure cannot call at
+      ;; run time at all. Each raises naming what it waits for.
+      ;; `:suppress` and the duplicate-key message go through the two
+      ;; seams above because `suppress-keymap` and `message` are
+      ;; `subr.el`'s and `editfns.c`'s, above this library. transient's
+      ;; keymaps use only `:parent` and bare pairs.
+      ;;--------------------------------------------------------------
+      (let loop ((rest definitions) (full #f) (suppress #f) (parent #f)
+                 (name #f) (prefix #f) (keymap #f))
+        (if (and (pair? rest)
+                 (%keymap-keyword? (car rest))
+                 (not (eq? (car rest) ':menu)))
+            (let ((keyword (car rest)))
+              (unless (pair? (cdr rest))
+                (error "Missing keyword value for ~a" keyword))
+              (let ((value (cadr rest)))
+                (cond ((eq? keyword ':full)
+                       (loop (cddr rest) value suppress parent name prefix
+                             keymap))
+                      ((eq? keyword ':keymap)
+                       (loop (cddr rest) full suppress parent name prefix
+                             value))
+                      ((eq? keyword ':parent)
+                       (loop (cddr rest) full suppress value name prefix
+                             keymap))
+                      ((eq? keyword ':suppress)
+                       (loop (cddr rest) full value parent name prefix
+                             keymap))
+                      ((eq? keyword ':name)
+                       (loop (cddr rest) full suppress parent value prefix
+                             keymap))
+                      ((eq? keyword ':prefix)
+                       (loop (cddr rest) full suppress parent name value
+                             keymap))
+                      (else (error "Invalid keyword: ~a" keyword)))))
+            (begin
+              (when (and prefix (or full parent suppress keymap))
+                (error "A prefix keymap can't be defined with :full/:parent/:suppress/:keymap keywords"))
+              (when (and keymap full)
+                (error "Invalid combination: :keymap with :full"))
+              (let ((keymap
+                     (cond
+                      (keymap keymap)
+                      (prefix
+                       (error "define-keymap: :prefix needs `define-prefix-command`, which is not ported"))
+                      (full
+                       (error "define-keymap: :full needs `make-keymap`, which is not ported"))
+                      (name (make-sparse-keymap name))
+                      (else (make-sparse-keymap)))))
+                (when suppress
+                  (let ((fn (*suppress-keymap-function*)))
+                    (unless fn
+                      (error "define-keymap: :suppress needs `suppress-keymap`"))
+                    (fn keymap (eq? suppress 'nodigits))))
+                (when parent
+                  (set-keymap-parent keymap parent))
+                (let bind ((rest rest) (seen '()))
+                  (cond
+                   ((null? rest) keymap)
+                   ((null? (cdr rest))
+                    (error "Uneven number of key/definition pairs"))
+                   (else
+                    (let ((key (car rest)) (definition (cadr rest)))
+                      (if (eq? key ':menu)
+                          (error "define-keymap: :menu needs `easy-menu-define`, a macro this tree cannot call from a procedure")
+                          (begin
+                            (when (member key seen)
+                              ;; Emacs warns and goes on; a duplicate
+                              ;; is not a reason to leave the user
+                              ;; without the map.
+                              (let ((warn (*define-keymap-warn-function*)))
+                                (when warn (warn key keymap))))
+                            (keymap-set keymap key definition)
+                            (bind (cddr rest) (cons key seen)))))))))))))
+
+    (define (%defvar-keymap-command-name definition-datum)
+      (cond ((symbol? definition-datum) definition-datum)
+            ((and (pair? definition-datum)
+                  (memq (car definition-datum) '(quote syntax))
+                  (pair? (cdr definition-datum))
+                  (symbol? (cadr definition-datum)))
+             (cadr definition-datum))
+            (else #f)))
+
+    (define (%defvar-keymap-repeat-props repeat-datum variable)
+      (let ((enter (and (pair? repeat-datum) (plist-get repeat-datum ':enter)))
+            (continue (and (pair? repeat-datum) (plist-get repeat-datum ':continue)))
+            (hints (and (pair? repeat-datum) (plist-get repeat-datum ':hints)))
+            (props '()))
+        (for-each
+         (lambda (def)
+           (set! props (cons (list 'put (list 'quote def) (list 'quote 'repeat-map)
+                                   (list 'quote variable))
+                             props)))
+         (or enter '()))
+        (for-each
+         (lambda (def)
+           (set! props
+                 (cons (list 'let (list (list 'val (list 'get (list 'quote def)
+                                                       (list 'quote 'repeat-continue))))
+                             (list 'if (list 'listp 'val)
+                                   (list 'put (list 'quote def)
+                                         (list 'quote 'repeat-continue)
+                                         (list 'cons (list 'quote variable) 'val))))
+                       props)))
+         (or continue '()))
+        (for-each
+         (lambda (hint)
+           (set! props (cons (list 'put (list 'quote (car hint))
+                                   (list 'quote 'repeat-hint)
+                                   (list 'quote (cdr hint)))
+                             props)))
+         (or hints '()))
+        props))
+
+    (define (%defvar-keymap-literal-definition definition)
+      ;; GNU Emacs's `defvar-keymap' stores a `#'FOO' definition as the
+      ;; symbol FOO - its reader turns it into `(function FOO)', which
+      ;; `define-keymap' evaluates to the symbol. Guile's reader turns
+      ;; the same shorthand into a *syntax object* (`#'FOO' is
+      ;; `(syntax FOO)'), which would reach the keymap as an object no
+      ;; dispatcher recognises. Unwrap a literal function-quoted
+      ;; symbol (and a plain quote) to `(quote FOO)'.
+      (let ((datum (syntax->datum definition)))
+        (if (and (pair? datum)
+                 (memq (car datum) '(syntax quote))
+                 (pair? (cdr datum))
+                 (symbol? (cadr datum)))
+            (datum->syntax definition (list 'quote (cadr datum)))
+            definition)))
+
+    (define (%defvar-keymap-emit stx variable-id variable-datum bindings opts doc repeat)
+      (when (odd? (length bindings))
+        (error "Uneven number of key/definition pairs: ~s"
+               (map syntax->datum bindings)))
+      (let ((keys (let loop ((bs bindings) (out '()))
+                    (cond ((null? bs) (reverse out))
+                          (else (loop (cddr bs) (cons (syntax->datum (car bs)) out)))))))
+        (when (let dup ((ks keys) (seen '()))
+                (and (pair? ks)
+                     (or (member (car ks) seen)
+                         (dup (cdr ks) (cons (car ks) seen)))))
+          (error "Duplicate definition for key in keymap ~a" variable-datum)))
+      (let ((bindings
+             (let loop ((bs bindings) (out '()))
+               (cond ((null? bs) (reverse out))
+                     (else
+                      (loop (cddr bs)
+                            (cons (%defvar-keymap-literal-definition (cadr bs))
+                                  (cons (car bs) out))))))))
+        (let ((form (quasisyntax
+                     (define #,variable-id
+                         (define-keymap #,@(append opts bindings)))))
+                (props '()))
+          (when doc
+            (set! props
+                  (cons (quasisyntax
+                         (put (quote #,variable-id) 'variable-documentation #,doc))
+                        props)))
+          (when repeat
+            (for-each
+             (lambda (p) (set! props (cons (datum->syntax stx p) props)))
+             (reverse (%defvar-keymap-repeat-props (syntax->datum repeat)
+                                                   variable-datum))))
+            (if (null? props)
+                form
+                (quasisyntax (begin #,form #,@(reverse props)))))))
+
+    (define (%keymap-syntax->list stx)
+  ;; A syntax object that is a proper list, as a list of syntax
+  ;; objects. Guile has `syntax->list` but does not export it from
+  ;; `(guile)`; `custom.scm` and `easy-mmode.scm` write the same helper
+  ;; out for the same reason.
+  (let loop ((s stx) (out '()))
+    (syntax-case s ()
+      (() (reverse out))
+      ((a . d) (loop (syntax d) (cons (syntax a) out)))
+      (_ (reverse out)))))
+
+(define-syntax defvar-keymap
+      (lambda (stx)
+        (syntax-case stx ()
+          ((_ variable defs ...)
+           (let* ((variable-id (syntax variable))
+                  (variable-datum (syntax->datum (syntax variable)))
+                  (items (%keymap-syntax->list (syntax (defs ...)))))
+             (let walk ((rest items) (opts '()) (doc #f) (repeat #f))
+               (if (and (pair? rest)
+                        (pair? (cdr rest))
+                        (%keymap-keyword? (syntax->datum (car rest)))
+                        (not (eq? (syntax->datum (car rest)) ':menu)))
+                   (let ((keyword (syntax->datum (car rest)))
+                         (value (cadr rest)))
+                     (cond ((eq? keyword ':doc)
+                            (walk (cddr rest) opts value repeat))
+                           ((eq? keyword ':repeat)
+                            (walk (cddr rest) opts doc value))
+                           ((and (eq? keyword ':prefix)
+                                 (eq? (syntax->datum value) 't))
+                            (walk (cddr rest)
+                                  (append opts
+                                          (list (datum->syntax
+                                                 stx (list 'quote ':prefix))
+                                                (datum->syntax
+                                                 stx (list 'quote variable-datum))))
+                                  doc repeat))
+                           (else
+                            (walk (cddr rest)
+                                  (append opts
+                                          (list (datum->syntax
+                                                 stx (list 'quote keyword))
+                                                value))
+                                  doc repeat))))
+                   (%defvar-keymap-emit stx variable-id variable-datum
+                                        rest opts doc repeat))))))))
     ;; -------------------------------------------------------------------------------------------------
 
     (define (single-key-description key . rest)
@@ -1471,7 +1795,14 @@
                                  (vector->list prefix)
                                  (if (pair? prefix) prefix '()))
                              (cond ((vector? keys) (vector->list keys))
-                                   ((string? keys) (vector->list (kbd keys)))
+                                   ;; A string is a sequence of
+                                   ;; character events, as Elisp's
+                                   ;; `key-description' has it - not a
+                                   ;; description to parse. `(kbd ...)'
+                                   ;; is how a description becomes a
+                                   ;; sequence.
+                                   ((string? keys)
+                                    (map char->integer (string->list keys)))
                                    ((pair? keys) keys)
                                    (else '())))))
         (let loop ((rest events) (acc '()) (add-meta #f))

@@ -13,17 +13,33 @@
   ;; not carried until something asks for them.
 
   (import (scheme base)
-          (only (srfi srfi-1) filter list-copy take drop find-tail)
+          ;; `list-copy` is `(scheme base)`'s: `(srfi srfi-1)`'s
+          ;; `set-cdr!`s its argument's pairs from the second pair on
+          ;; (measured); see `(schemacs fns)' `copy-sequence`.
+          (only (srfi srfi-1) filter take drop find-tail)
           ;; `seq-sort` is Emacs's `(sort (seq-copy list) pred)`, and the
           ;; sort itself is the runtime's.
-          (only (guile) sort))
+          (only (guile) sort random))
 
   (export seq-filter seq-remove seq-find seq-some seq-contains-p seq-union
-          seq-uniq seq-difference seq-reduce seq-every-p
+          seq-uniq seq-difference seq-reduce seq-every-p seq-set-equal-p
           seq-sort seq-sort-by seq-position seq-keep seq-subseq seq-take
-          seq-drop seq-group-by seq-do-indexed seq-copy seq-length)
+          seq-drop seq-empty-p seq-partition seq-group-by seq-do-indexed
+          seq-copy seq-length seq-map-indexed seq-random-elt)
 
   (begin
+
+    (define (seq-map-indexed func sequence)
+      ;; GNU Emacs's `seq-map-indexed` (seq.el): "Return a list of the
+      ;; result of applying FUNCTION to each element of SEQUENCE and
+      ;; its index." This library carries the list form, like its
+      ;; neighbours.
+      ;;--------------------------------------------------------------
+      (let loop ((rest sequence) (i 0) (acc '()))
+        (if (null? rest)
+            (reverse acc)
+            (loop (cdr rest) (+ i 1)
+                  (cons (func (car rest) i) acc)))))
 
     (define (seq-filter pred sequence)
       ;; GNU Emacs's `seq-filter` (seq.el): "Return a list of all the
@@ -108,6 +124,18 @@
       ;;--------------------------------------------------------------
       (length sequence))
 
+    (define (seq-random-elt sequence)
+      ;; GNU Emacs's `seq-random-elt` (seq.el:661): "Return a random
+      ;; element of SEQUENCE. Signal an error if SEQUENCE is empty."
+      ;;
+      ;; The generic method is `(seq-elt sequence (random
+      ;; (seq-length sequence)))`; this library's sequences are lists,
+      ;; so `list-ref` is the same `seq-elt`.
+      ;;--------------------------------------------------------------
+      (if (seq-empty-p sequence)
+          (error "Sequence is empty: ~a" sequence)
+          (list-ref sequence (random (seq-length sequence)))))
+
     (define (seq-subseq sequence start . end-arg)
       ;; GNU Emacs's `seq-subseq` (seq.el:161): "Return the sequence of
       ;; elements of SEQUENCE from START to END. END is exclusive. ...
@@ -147,6 +175,33 @@
           sequence
           (let ((length (seq-length sequence)))
             (seq-subseq sequence (min n length) length))))
+
+    (define (seq-empty-p sequence)
+      ;; GNU Emacs's `seq-empty-p' (`seq.el:271'): "Return non-nil if
+      ;; the SEQUENCE is empty, nil otherwise." The C is
+      ;; `(= 0 (seq-length sequence))'.
+      ;;--------------------------------------------------------------
+      (= 0 (seq-length sequence)))
+
+    (define (seq-partition sequence n)
+      ;; GNU Emacs's `seq-partition' (`seq.el:540'): "Return list of
+      ;; elements of SEQUENCE grouped into sub-sequences of length N.
+      ;; The last sequence may contain less than N elements. If N is a
+      ;; negative integer or 0, the function returns nil. This does not
+      ;; modify SEQUENCE."
+      ;;
+      ;; The C pushes each `seq-take' onto a result and `nreverse's it,
+      ;; which this is as a named loop with the accumulator. The outer
+      ;; `unless' is an `if' answering `'()', not Scheme's unspecified
+      ;; value - Emacs's nil is what the caller sees.
+      ;;--------------------------------------------------------------
+      (if (< n 1)
+          '()
+          (let loop ((sequence sequence) (result '()))
+            (if (seq-empty-p sequence)
+                (reverse result)
+                (loop (seq-drop sequence n)
+                      (cons (seq-take sequence n) result))))))
 
     (define (seq-sort pred sequence)
       ;; GNU Emacs's `seq-sort`: "Sort SEQUENCE using PRED as the sorting
@@ -194,6 +249,21 @@
           (cond ((null? rest) #f)
                 ((testfn (car rest) elt))
                 (else (loop (cdr rest)))))))
+
+    (define (seq-set-equal-p sequence1 sequence2 . testfn-arg)
+      ;; GNU Emacs's `seq-set-equal-p` (`seq.el:458'): "Return non-nil if
+      ;; SEQUENCE1 and SEQUENCE2 contain the same elements. The order of
+      ;; the elements in the sequences is not important. \"Equality\" of
+      ;; elements is defined by the function TESTFN, which defaults to
+      ;; `equal'."
+      ;;--------------------------------------------------------------
+      (let ((testfn (if (pair? testfn-arg) (car testfn-arg) equal?)))
+        (and (seq-every-p
+              (lambda (item1) (seq-contains-p sequence2 item1 testfn))
+              sequence1)
+             (seq-every-p
+              (lambda (item2) (seq-contains-p sequence1 item2 testfn))
+              sequence2))))
 
     (define (seq-union sequence1 sequence2 . testfn-arg)
       ;; GNU Emacs's `seq-union` (`seq.el:553'): "Return a list of all

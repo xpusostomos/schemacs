@@ -1,7 +1,6 @@
 (import
  (scheme base)
  (scheme char)
- (only (guile) sort)
  (schemacs fns)
  ;; `plist-member` is intervals.scm's - see the note in fns.scm.
  (only (schemacs intervals) plist-member)
@@ -83,9 +82,9 @@
 ;; *not* the list the C's docstring shows: the docstring's example is
 ;; stale against this glibc, and measuring is what settles it.
 (test-equal '("1 1" "1.1" "11" "1 2" "1.2" "12")
-  (sort '("11" "12" "1 1" "1 2" "1.1" "1.2") string-collate-lessp))
+  (sort (list "11" "12" "1 1" "1 2" "1.1" "1.2") string-collate-lessp))
 (test-equal '("1 1" "1 2" "1.1" "1.2" "11" "12")
-  (sort '("11" "12" "1 1" "1 2" "1.1" "1.2") string-lessp))
+  (sort (list "11" "12" "1 1" "1 2" "1.1" "1.2") string-lessp))
 
 ;; measured: `emacs -Q --batch' in this machine's locale
 (test-equal '(#f #t)
@@ -395,6 +394,48 @@
           (proper-list-p x))))
 
 (test-end "schemacs_editor_fns")
+
+;;------------------------------------------------------------------
+;; `copy-sequence''s list arm (`fns.c:761').  **It must copy every pair**
+;; - the whole spine, sharing only the final non-cons tail - and must not
+;; touch the argument.  `(srfi srfi-1)`'s `list-copy` does neither: it
+;; `set-cdr!`s its argument's pairs from the second pair on, so it raises
+;; "expecting mutable pair" on a compiled literal and makes the "copy"
+;; share its tail with the source.  `widget-convert`'s
+;; `(copy-sequence type)` crashed the editor through it.
+;;------------------------------------------------------------------
+(test-begin "schemacs_editor_fns_copy_sequence")
+(test-equal "no pair of the copy is the source's"
+  '(#f #f #f)
+  (let* ((x (list 'a 'b 'c))
+         (y (copy-sequence x)))
+    (list (eq? x y) (eq? (cdr x) (cdr y)) (eq? (cddr x) (cddr y)))))
+(test-equal "mutating the copy leaves the source alone"
+  '((a b c) (a b))
+  (let* ((x (list 'a 'b 'c))
+         (y (copy-sequence x)))
+    (set-cdr! (cdr y) '())
+    (list x y)))
+;; The pairs of the SOURCE keep their identity. `(srfi srfi-1)`'s
+;; `list-copy` rewrites the source's cdr from the second pair on, so a
+;; shared tail loses its identity here (and an immutable compiled pair
+;; raises outright).
+(test-equal "copying does not rewrite the source's cdr"
+  #t
+  (let* ((tail (list 'c 'd))
+         (x (cons 'a (cons 'b tail))))
+    (copy-sequence x)
+    (eq? (cddr x) tail)))
+(test-equal "an improper list copies its pairs and shares the tail"
+  '(#f #t z)
+  (let* ((x (cons 'a (cons 'b 'z)))
+         (y (copy-sequence x)))
+    (list (eq? (cdr x) (cdr y)) (eq? (cddr x) (cddr y)) (cddr y))))
+(test-equal "the empty list and a string"
+  '(() "abc")
+  (list (copy-sequence '()) (copy-sequence "abc")))
+(test-end "schemacs_editor_fns_copy_sequence")
+
 ;;------------------------------------------------------------------
 ;; `string-search' (`fns.c:6583') - case-sensitive, properties ignored,
 ;; a zero-based index or nil.  Measured on Emacs 31.1.
@@ -439,3 +480,161 @@
                                  (error-message-string e))))
     (symbol-name "x") #f))
 (test-end "schemacs_editor_fns_length_equal")
+
+;;----------------------------------------------------------------------
+;; The hash-table API - fns.c:4610
+;;----------------------------------------------------------------------
+;;
+;; Emacs's answers, measured on 31.1 where an expression has one;
+;; the defaults follow Emacs's nil, which is `#f` here for a lookup.
+
+(test-begin "schemacs_editor_fns_hash_tables")
+
+(test-equal "puthash stores and gethash answers"
+  "v"
+  (let ((t (make-hash-table ':test equal?)))
+    (puthash "k" "v" t)
+    (gethash "k" t)))
+(test-equal "a missing key answers the default, nil by default"
+  '(#f "d")
+  (let ((t (make-hash-table)))
+    (list (gethash "no" t)
+          (gethash "no" t "d"))))
+(test-equal "puthash answers its value"
+  7
+  (puthash "k" 7 (make-hash-table)))
+(test-equal "the equal test finds an equal key"
+  "v"
+  (let ((t (make-hash-table ':test equal?)))
+    (puthash (list 1 2) "v" t)
+    (gethash (list 1 2) t)))
+(test-equal "the eq test does not find an equal key"
+  '(#f "v")
+  (let ((t (make-hash-table ':test eq?))
+        (k (list 1 2)))
+    (puthash k "v" t)
+    (list (gethash (list 1 2) t)
+          (gethash k t))))
+(test-equal "the eqv test compares numbers by value"
+  "v"
+  (let ((t (make-hash-table ':test eqv?)))
+    (puthash 3 "v" t)
+    (gethash 3 t)))
+(test-equal "maphash sees every entry"
+  '((a . 1) (b . 2))
+  (let ((t (make-hash-table))
+        (seen '()))
+    (puthash "a" 1 t)
+    (puthash "b" 2 t)
+    (maphash (lambda (k v) (set! seen (cons (cons (string->symbol k) v) seen))) t)
+    (sort seen (lambda (x y) (string<? (symbol->string (car x))
+                                       (symbol->string (car y)))))))
+(test-equal "hash-table-p accepts a table and nothing else"
+  '(#t #f)
+  (list (hash-table-p (make-hash-table))
+        (hash-table-p '(1 2 3))))
+(test-equal "an unsupported :test signals"
+  #t
+  (guard (e (#t (string-prefix? "make-hash-table: unsupported :test"
+                                (error-message-string e))))
+    (make-hash-table ':test string=?) #f))
+(test-equal "the weakness keywords make weak tables"
+  '(#t #t #t)
+  (list (hash-table-p (make-hash-table ':weakness 'key))
+        (hash-table-p (make-hash-table ':weakness 'value))
+        (hash-table-p (make-hash-table ':weakness 'key-and-value))))
+(test-equal "key-or-value has no Guile counterpart"
+  #t
+  (guard (e (#t (string-prefix? "make-hash-table: :weakness"
+                                (error-message-string e))))
+    (make-hash-table ':weakness 'key-or-value) #f))
+
+(test-end "schemacs_editor_fns_hash_tables")
+
+;;----------------------------------------------------------------------
+;; sort - fns.c:2448
+;;----------------------------------------------------------------------
+
+(test-begin "schemacs_editor_fns_sort")
+
+(test-equal "the old two-argument form sorts ascending"
+  '(1 2 3)
+  (sort (list 3 1 2) <))
+(test-equal "and sorts in place, answering the same list"
+  #t
+  (let ((l (list 3 1 2)))
+    (eq? (sort l <) l)))
+(test-equal "the keyword form's LESS is the same comparison"
+  '(3 2 1)
+  (sort (list 3 1 2) ':lessp < ':reverse #t))
+(test-equal "the keyword form answers a new list unless :in-place"
+  '(#f #t)
+  (let ((l (list 3 1 2)))
+    (list (eq? (sort l ':lessp <) l)
+          (eq? (sort l ':lessp < ':in-place #t) l))))
+(test-equal "the key function is used for the comparison"
+  '((1 a) (2 b) (3 c))
+  (sort (list (list 3 'c) (list 1 'a) (list 2 'b))
+        ':key car ':lessp <))
+(test-equal "the sort is stable"
+  '((0 b) (0 d) (1 a) (1 c))
+  (sort (list (list 1 'a) (list 0 'b) (list 1 'c) (list 0 'd))
+        ':key car ':lessp <))
+(test-equal "an empty list is answered as it stands"
+  '()
+  (sort '() ':lessp <))
+(test-equal "a call with no LESSP signals"
+  #t
+  (guard (e (#t (string-prefix? "sort: the default `value<' is not carried"
+                                (error-message-string e))))
+    (sort (list 1) ':key car) #f))
+(test-equal "string< orders lexicographically"
+  '(#t #f #t)
+  (list (string< "abc" "abd")
+        (string< "abd" "abc")
+        (string< "abc" "abcd")))
+
+(test-end "schemacs_editor_fns_sort")
+
+(test-begin "schemacs_editor_fns_line_statistics")
+
+;; `buffer-line-statistics' (`fns.c:6499'). Every expectation is
+;; `emacs -Q --batch' on the same text. The mean is Blame-Knuth's
+;; running average and comes back as a float, as the C's `double' does.
+(test-equal "an empty buffer has no lines"
+  '(0 0 0.0)
+  (with-text "" (lambda () (buffer-line-statistics))))
+
+(test-equal "a line with no newline is one line"
+  '(1 3 3.0)
+  (with-text "abc" (lambda () (buffer-line-statistics))))
+
+(test-equal "a trailing newline does not add a line"
+  '(2 3 3.0)
+  (with-text "abc\ndef\n" (lambda () (buffer-line-statistics))))
+
+(test-equal "the last line counts without a newline"
+  '(2 3 3.0)
+  (with-text "abc\ndef" (lambda () (buffer-line-statistics))))
+
+(test-equal "an empty line is a line of length zero"
+  '(3 4 1.6666666666666667)
+  (with-text "a\n\nbbbb\n" (lambda () (buffer-line-statistics))))
+
+;; **A departure the answer shows**: the C's lengths are bytes, this
+;; tree's are code points - one element per character in `buffer-text'.
+;; Emacs answers `(1 2 2.0)' for this buffer.
+(test-equal "lengths are characters, not bytes"
+  '(1 1 1.0)
+  (with-text "é" (lambda () (buffer-line-statistics))))
+
+(test-equal "an explicit buffer argument is read"
+  '(1 5 5.0)
+  (with-text "hello"
+    (lambda () (buffer-line-statistics (current-buffer)))))
+
+(test-equal "a name that matches no buffer signals"
+  #t
+  (guard (e (#t #t)) (buffer-line-statistics "no such buffer fns") #f))
+
+(test-end "schemacs_editor_fns_line_statistics")

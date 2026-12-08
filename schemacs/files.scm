@@ -19,7 +19,7 @@
  (only (schemacs undo) text-editor-undo-disable! text-editor-undo-enable!)
     (scheme base)
     (only (scheme read) read)
-    (only (guile) sort port-column umask lognot)
+    (only (guile) sort port-column umask lognot cdddr cadddr)
     (scheme char)
     ;; Reading and writing the file itself, and the `display' that writes
     ;; the buffer back line by line. Neither is in `(scheme base)', and a
@@ -64,15 +64,31 @@
     ;; `use-dialog-box` and `use-file-dialog` are `fns.c`'s switches;
     ;; `use-dialog-box-override` is `subr.el`'s. `mapconcat` and
     ;; `identity` are `fns.c`'s too, and `save-some-buffers` reads both.
-    (only (schemacs data) string-to-number)
+    (only (schemacs data) string-to-number listp)
     (only (schemacs fns) *use-dialog-box* use-file-dialog line-number-at-pos nthcdr
           mapconcat identity mapcar nconc concat)
     ;; `funcall` is `eval.c`'s; `save-some-buffers` calls it over
-    ;; `save-some-buffers-functions`.
-    (only (schemacs eval) funcall)
+    ;; `save-some-buffers-functions`. `run-hook-wrapped` runs
+    ;; `hack-dir-local-get-variables-functions` (`files.el:5116`).
+    (only (schemacs eval) funcall run-hook-wrapped)
+    ;; `dir-locals-collect-variables` asks whether the buffer's major
+    ;; mode derives from a dir-locals key (`derived-mode-p`).
+    (only (schemacs core derived) derived-mode-p derived-mode-all-parents)
+    ;; The dir-locals list machinery: `seq-filter`/`seq-take` pick the
+    ;; readable files, `seq-some` answers `dir-locals-file-p`, and
+    ;; `seq-difference` is `hack-dir-local-variables`' seen-list.
+    (only (schemacs core seq)
+          seq-filter seq-take seq-some seq-difference)
+    ;; A dir-locals cache entry is valid while the file's modification
+    ;; time still matches (`files.el:4962`).
+    (only (schemacs timefns) time-less-p time-equal-p)
+    ;; `hack-dir-local-variables` warns that `coding` cannot be a
+    ;; dir-local (`files.el:5186`).
+    (only (schemacs core warnings) display-warning)
     ;; The display hole the graphical chooser is reached through; its
     ;; Gtk method is `(schemacs ui gtk pgtk)`'s.
-    (only (schemacs dispnew) x-file-dialog window-system-display?)
+    (only (schemacs dispnew) x-file-dialog window-system-display?
+          noninteractive)
     ;; `file-remote-p` is `files.el`'s and lives in `(schemacs editor
     ;; xdisp)` for the mode line's `%@`; a graphical chooser cannot read
     ;; a remote name, which is why `read-file-name` falls back to the
@@ -87,6 +103,8 @@
     (only (schemacs command)
           current-prefix-arg define-command called-interactively?
           quit-condition?
+          ;; `dir-locals-collect-variables` re-raises a quit its guard
+          ;; would otherwise demote.
           ;; `save-some-buffers-action-alist`'s `C-f` answer sets
           ;; `quit-flag`, as the C's lambda does.
           *quit-flag*
@@ -120,7 +138,11 @@
           ;; `hack-local-variables` reads and writes the block and the
           ;; -*- line.
           buffer-substring-no-properties delete-region forward-line
-          line-beginning-position insert-buffer-substring eobp bolp eolp)
+          line-beginning-position insert-buffer-substring eobp bolp eolp
+          ;; `hack-dir-local-variables` and `dir-locals-read-from-dir`
+          ;; demote their errors to messages (`subr.el`'s macro, placed
+          ;; in `editfns.scm` - see its note).
+          with-demoted-errors)
     (only (schemacs buffer) barf-if-buffer-read-only
           ;; `FETCH_CHAR` (`buffer.h`) - the raw read of a named
           ;; buffer. It has no Lisp name, and it was the engine's
@@ -131,13 +153,16 @@
     (only (schemacs simple) push-mark read-only-mode)
     ;; `string-prefix-p' is `subr.el''s and now lives in
     ;; `(schemacs subr)', which is below this library.
+    (only (schemacs callproc)
+          *temporary-file-directory-function*)
     (only (schemacs subr)
-          kbd user-error assq-delete-all add-to-list delq
+          kbd user-error assq-delete-all assoc-delete-all add-to-list delq
           ;; `make-backup-file-name-1`'s absolute-backup-directory arm is
           ;; `subst-char-in-string` and `string-replace` (`subr.el`).
           subst-char-in-string string-replace
           run-hook-with-args-until-success run-hook-with-args-until-failure
           run-hooks string-suffix-p assoc-default *delay-mode-hooks*
+          *user-emacs-directory* ignore-errors
           *change-major-mode-after-body-hook* *after-change-major-mode-hook*
           ;; `with-temp-file` below is built on the temp-buffer macro.
           with-temp-buffer
@@ -147,6 +172,12 @@
           ;; `(add-to-history 'file-name-history ...)` does.
           add-to-history
           string-prefix-p split-string ctl-x-4-map
+          ;; The dir-locals machinery: `car-safe`/`cdr-safe` are the C's
+          ;; car/cdr of nil, `error-message-string` renders a caught
+          ;; condition for the message, and `ignore-errors` is the
+          ;; reporter around loading a mode whose safety properties are
+          ;; not there yet.
+          car-safe cdr-safe error-message-string ignore-errors
           ;; The window-system event's own accessors, which
           ;; `handle-delete-frame` reads the frame out of
           ;; (`subr.el`'s, as Emacs's does).
@@ -190,11 +221,15 @@
           file-directory-p file-exists-p file-name-absolute-p
           file-name-as-directory
           file-name-case-insensitive-p
+          verify-visited-file-modtime
           file-name-directory-part file-name-nondirectory-part
+          file-name-directory file-name-nondirectory
           make-directory-internal make-temp-file-internal
           copy-file make-symbolic-link
           file-modes set-file-modes set-file-times file-newer-than-file-p
-          file-accessible-directory-p
+          file-accessible-directory-p set-default-file-modes
+          ;; `dir-locals--all-files' keeps only readable regular files.
+          file-readable-p file-regular-p
           file-executable-p file-symlink-p file-system-info file-writable-p
           find-file-name-handler
           ;; `read-file-name' runs the typed name through it before
@@ -216,14 +251,17 @@
           file-attribute-modification-time file-name-all-completions)
     ;; the truename walk, the home directory, and the last-dot search
     ;; `file-name-sans-extension' does
-    (only (guile) canonicalize-path getenv resolve-module string-rindex list-head)
+    (only (guile) canonicalize-path getenv resolve-module string-rindex list-head
+          catch)
     ;; `file-name-sans-versions' matches a regexp, as the C's does
     ;; `regexp-quote' and the match-data accessors are what
     ;; `abbreviate-file-name`'s regexp and its `match-beginning 1' need.
     (only (schemacs search)
           match-beginning match-end match-string regexp-quote string-match
           string-match-p search-forward search-backward re-search-forward
-          looking-at looking-back save-match-data)
+          looking-at looking-back save-match-data
+          ;; `file-chase-links` folds `//` in a link's target.
+          replace-match)
     ;; `get' and `put' are `fns.c`'s - symbol properties, which is where
     ;; `abbreviate-file-name`'s cache records the home directory it was
     ;; built for. They live in `intervals.sld` for now (see the note
@@ -303,6 +341,13 @@
     ;; and an import back would close the cycle. The call arrives through
     ;; this seam, which is installed where the command is defined below.
     (only (schemacs replace) *rename-uniquely-function*)
+    ;; `create-file-buffer` reads uniquify's options and calls its advice
+    ;; directly, as `files.el:2323` does.  uniquify.scm is above this
+    ;; library in the import graph (it renames buffers) but does not
+    ;; import files.scm, so there is no cycle.
+    (only (schemacs uniquify)
+          uniquify-trailing-separator-flag uniquify-separator
+          uniquify-buffer-name-style uniquify--create-file-buffer-advice)
     ;; For deciding whether a file can be written, which is what makes a
     ;; visited file read-only (GNU Emacs's `file-writable-p', plus the
     ;; permission bits it also consults); and the directory reading and
@@ -362,6 +407,10 @@
    *save-silently*
    revert-buffer
    revert-buffer--default
+   buffer-stale--default-function *buffer-stale-function*
+   buffer-stale-function set!buffer-stale-function
+   buffer-auto-revert-by-notification
+   set!buffer-auto-revert-by-notification
    abbreviate-file-name
    *directory-abbrev-alist*
    *abbreviated-home-dir*
@@ -369,6 +418,8 @@
    directory-listing-before-filename-regexp
    directory-entries
    file-name-base
+   file-name-split file-name-parent-directory
+   find-file-visit-truename
    file-name-extension
    file-name-sans-extension
    file-name-sans-versions
@@ -384,6 +435,8 @@
    file-modes-char-to-who file-modes-char-to-right
    file-modes-rights-to-number default-file-modes
    file-modes-symbolic-to-number
+   user-emacs-directory-warning with-file-modes
+   convert-standard-filename locate-user-emacs-file
    backup-file-name-p auto-save-file-name-p
    file-size-human-readable
    insert-directory
@@ -391,6 +444,7 @@
    *insert-directory-program*
    *ls-lisp-use-insert-directory-program*
    wildcard-to-regexp file-local-name file-expand-wildcards
+   file-name-quote file-name-quoted-p file-name-unquote
    file-name-version-regexp
    file-relative-name
    file-truename
@@ -409,8 +463,30 @@
    *before-hack-local-variables-hook* *hack-local-variables-hook*
    *enable-local-eval* *safe-local-variable-values*
    *ignored-local-variable-values* *safe-local-eval-forms*
+   *safe-local-variable-directories* *ignored-local-variables*
    safe-local-variable-p risky-local-variable-p
    hack-local-variable-regexp
+   ;; Directory-local variables (files.el:4700-5215)
+   dir-locals-class-alist dir-locals-directory-cache
+   dir-locals-set-class-variables dir-locals-set-directory-class
+   dir-locals-get-class-variables dir-locals-collect-variables
+   dir-locals-collect-mode-variables dir-locals--load-mode-if-needed
+   dir-locals-file dir-locals--file-names dir-locals-file-p
+   dir-locals--all-files dir-locals--base-file dir-locals-find-file
+   dir-locals--get-sort-score dir-locals--sort-variables
+   dir-locals-read-from-dir hack-dir-local-variables
+   hack-dir-local-variables-non-file-buffer
+   hack-dir-local--get-variables hack-dir-local-get-variables-functions
+   *enable-dir-local-variables* *enable-remote-dir-locals*
+   *safe-local-variable-directories*
+   ;; **This tree's seam**: Emacs's files-x.el `setq`s
+   ;; `dir-locals-directory-cache` directly; a variable defined in this
+   ;; library cannot be `set!` from another one, so the caller asks this
+   ;; helper instead (see its definition).
+   dir-locals--forget-directory-cache
+   ;; `file-chase-links` and its splicing helper, which the cache check
+   ;; reads a `.dir-locals.scm`'s mtime through.
+   file-chase-links files--splice-dirname-file
    set-auto-mode--apply-alist set-auto-mode--from-matching-alist-entry
    normal-mode set-buffer-major-mode
    *auto-mode-alist* *magic-mode-alist* *magic-fallback-mode-alist*
@@ -423,9 +499,10 @@
    *major-mode-remap-alist* *major-mode-remap-defaults* major-mode-remap
    %mode-function
    *initial-major-mode*
-   make-temp-file temporary-file-directory
+   make-temp-file make-nearby-temp-file temporary-file-directory
    locate-dominating-file locate-dominating-stop-dir-regexp
    *temporary-file-directory* *small-temporary-file-directory*
+   *mounted-file-systems*
    expand-file-name
 directory-name-p
    file-exists-p
@@ -459,17 +536,21 @@ directory-name-p
    make-directory with-temp-file
 save-buffer
    *before-save-hook* *after-save-hook*
+   *find-file-hook* *after-set-visited-file-name-hook*
+   *before-revert-hook* *after-revert-hook*
    set-visited-file-name
    write-file
    rename-uniquely
    save-buffers-kill-terminal
    save-buffers-kill-emacs
    handle-delete-frame
-   save-some-buffers
-   save-some-buffers-action-alist
+   save-some-buffers file-name-history--add
+   find-alternate-file-dont-kill-client
+   *save-some-buffers-action-alist*
    save-some-buffers-functions
    *save-some-buffers-default-predicate*
    *save-some-buffers--switch-window-callback*
+   *kill-emacs-hook*
    *kill-emacs-query-functions*
    *confirm-kill-emacs*
    *confirm-kill-processes*
@@ -976,6 +1057,17 @@ file names with wildcards."
     ;; Leaving the editor - files.el's `save-buffers-kill-emacs'
     ;;----------------------------------------------------------------
 
+    (define *kill-emacs-hook* (make-parameter '()))
+    ;; ^ GNU Emacs's `kill-emacs-hook' (`emacs.c`, a DEFVAR - not a
+    ;; defcustom, so a plain parameter): "Normal hook run before exiting
+    ;; Emacs.  ... In Emacs, the hook is run by `kill-emacs'." This tree
+    ;; has no `kill-emacs` - the exit is the front end's quit
+    ;; continuation (`frame-quit-cont`) - so `save-buffers-kill-emacs`
+    ;; runs the hook immediately before that continuation. The other
+    ;; ways out (the command loop reading end-of-input, a fatal error)
+    ;; do not reach it yet; named in DEPARTURES.md. transient.el
+    ;; registers its history saver here, which is why it exists.
+
     (define-custom *kill-emacs-query-functions* '()
       "Functions to call with no arguments to query about killing Emacs.
 If any of these functions returns nil, killing Emacs is canceled.
@@ -1047,6 +1139,8 @@ With prefix ARG, silently save all file-visiting buffers without asking."
                    (or (not confirm)
                        (confirm (format #f "Really ~a Emacs? "
                                         (if restart "restart" "exit")))))
+          ;; `kill-emacs-hook', where `kill-emacs` would run it.
+          (run-hooks (*kill-emacs-hook*))
           ((frame-quit-cont (*current-frame*)) 'quit)))))
 
     (define-command (save-buffers-kill-terminal . args)
@@ -1140,7 +1234,7 @@ With prefix ARG, silently save all file-visiting buffers, then kill."
             (with-current-buffer buffer (save-buffer)))
           #t))))
 
-    (define-command (kill-buffer buffer-or-name)
+    (define-command (kill-buffer . rest)
       ;; C-x k runs this. GNU Emacs's `kill-buffer'.
       ;;
       ;; **The order is `Fkill_buffer''s** (`buffer.c:1938-1959'), and
@@ -1174,9 +1268,14 @@ With prefix ARG, silently save all file-visiting buffers, then kill."
       ;; called from, and a name typed at it was ignored.
       "Kill the buffer specified by BUFFER-OR-NAME (bound to C-x k),
       asking first if it has unsaved changes. The argument is the buffer
-      itself or its name (a string)."
+      itself or its name (a string); a nil or omitted one means the
+      current buffer."
       (interactive (list (read-buffer "Kill buffer: " (current-buffer) #t)))
-      (let ((buffer (if (bufferp buffer-or-name)
+      ;; `(kill-buffer &optional buffer-or-name)` (`buffer.c:1870`): the
+      ;; argument is optional, and `Custom-dirlocals-save` is an Emacs
+      ;; caller that passes none.
+      (let* ((buffer-or-name (if (pair? rest) (car rest) (current-buffer)))
+             (buffer (if (bufferp buffer-or-name)
                         buffer-or-name
                         (get-buffer buffer-or-name))))
         ;; Emacs's `nsberror' (`buffer.c:2159'): `(kill-buffer "nothing")'
@@ -1220,8 +1319,9 @@ With prefix ARG, silently save all file-visiting buffers, then kill."
     ;; Asking about unsaved buffers - files.el's `save-some-buffers'
     ;;----------------------------------------------------------------
 
-    (define save-some-buffers-action-alist
-      (list
+    (define *save-some-buffers-action-alist*
+      (make-parameter
+       (list
        ;; `?\M-~': skip this buffer and mark it unmodified. Returning t
        ;; means "the object has been acted upon", so it is not asked
        ;; about again.
@@ -1252,7 +1352,7 @@ With prefix ARG, silently save all file-visiting buffers, then kill."
                ;; lambda returns; a parameter's setter answers the
                ;; unspecified value, so the t is spoken out loud.
                #t)
-             "view this buffer and quit")))
+             "view this buffer and quit"))))
       ;; ^ GNU Emacs's `save-some-buffers-action-alist' (`files.el:6452'):
       ;; "ACTION-ALIST argument used in call to `map-y-or-n-p'."
       ;;
@@ -1260,7 +1360,6 @@ With prefix ARG, silently save all file-visiting buffers, then kill."
       ;; its lambda) and `?d`'s "view changes in this buffer", which
       ;; needs `diff-no-select` and therefore subprocesses. Both are
       ;; named, not faked: what a user sees is a prompt without `d`.
-    (set! save-some-buffers-action-alist save-some-buffers-action-alist)
 
     (define-custom *save-some-buffers-default-predicate* #f
       "Default predicate for `save-some-buffers'.
@@ -1330,6 +1429,20 @@ to return a predicate used to check buffers."
     ;; (`files.el:6450'): "what the `C-f' answer calls to name the buffer
     ;; it wants to end up in". Emacs `let`-binds it around the questions,
     ;; which is the tree's test for a parameter.
+
+    (define (file-name-history--add file)
+      ;; GNU Emacs's `file-name-history--add' (`files.el:2020'): "Add
+      ;; FILE to `file-name-history'."
+      (set!history-entries
+       file-name-history
+       (add-to-history (history-entries file-name-history)
+                       (abbreviate-file-name file))))
+
+    (define find-alternate-file-dont-kill-client #f)
+    ;; ^ GNU Emacs's `find-alternate-file-dont-kill-client'
+    ;; (`files.el:2226`): "If non-nil, `find-alternate-file' will not ask
+    ;; to kill the current buffer." The `'dont-kill-client' value is
+    ;; `server.el''s signal; this file's `find-alternate-file' reads it.
 
     (define-command (save-some-buffers arg pred)
       ;; GNU Emacs's `save-some-buffers' (`files.el:6569'): "Save some
@@ -1446,7 +1559,7 @@ PRED defaults to the value of `save-some-buffers-default-predicate'."
                            (save-buffer)))
                        (files--buffers-needing-to-be-saved pred)
                        '("buffer" "buffers" "save")
-                       save-some-buffers-action-alist
+                       (*save-some-buffers-action-alist*)
                        #f))
                 ;; Allow other things to be saved at this time, like
                 ;; abbrevs.
@@ -1661,8 +1774,84 @@ a regexp matching the name it is linked to."
       ;; is a `realpath' with the parts Emacs needs around it - and the
       ;; C's COUNTER and PREV-DIRS are for its own recursion, which
       ;; `realpath' does internally.
+      ;;
+      ;; **A name that does not exist still has a truename in Emacs**:
+      ;; `file-truename' resolves the links of the directories it is in
+      ;; and leaves the missing part alone. `canonicalize-path' raises for
+      ;; the whole name instead, so the existing prefix is what is
+      ;; canonicalized - the walk this does - and the missing tail is
+      ;; appended as it was written. `custom-save-all' is the caller that
+      ;; needs it: the custom file's first save is its first existence.
       ;;--------------------------------------------------------------
-      (canonicalize-path (expand-file-name filename)))
+      (let ((expanded (expand-file-name filename)))
+        (let loop ((candidate expanded)
+                   (tail '()))
+          (let ((real (catch 'system-error
+                        (lambda () (canonicalize-path candidate))
+                        (lambda args #f))))
+            (if real
+                (apply string-append real (reverse tail))
+                (let ((dir (file-name-directory-part candidate))
+                      (base (file-name-nondirectory-part candidate)))
+                  (if (or (string=? dir "")
+                          (string=? dir candidate))
+                      expanded
+                      (loop dir
+                            (cons (string-append "/" base) tail)))))))))
+
+    (define (file-chase-links filename . rest)
+      ;; GNU Emacs's `file-chase-links' (`files.el:1710'): "Chase links
+      ;; in FILENAME until a name that is not a link. Unlike
+      ;; `file-truename', this does not check whether a parent directory
+      ;; name is a symbolic link. If the optional argument LIMIT is a
+      ;; number, it means chase no more than that many links and then
+      ;; stop."
+      ;;
+      ;; The body is the C's, step for step: `file-symlink-p`'s answer
+      ;; is the target, `//` is folded because in the context of a link
+      ;; it does not mean what Emacs thinks, and a leading `../` is
+      ;; handled by hand because it needs to work in the target of any
+      ;; directory symlink. The C's `\\`\\.\\./` test is
+      ;; `string-prefix-p`, which is the same question without the
+      ;; match data; the `//+` fold keeps `string-match`, whose data
+      ;; `replace-match` reads, inside the C's `save-match-data`.
+      ;;--------------------------------------------------------------
+      (let ((limit (and (pair? rest) (car rest)))
+            (newname filename)
+            (count 0))
+        (let loop ()
+          (let ((tem (and (or (not limit) (< count limit))
+                          (file-symlink-p newname))))
+            (when tem
+              (save-match-data
+                (when (and (not limit) (= count 100))
+                  (error "Apparent cycle of symbolic links for ~a" filename))
+                ;; "In the context of a link, `//' doesn't mean what Emacs
+                ;; thinks."
+                (let fold ()
+                  (when (string-match "//+" tem)
+                    (set! tem (replace-match "/" #f #f tem))
+                    (fold)))
+                ;; "Handle `..' by hand, since it needs to work in the
+                ;; target of any directory symlink."
+                (let dots ()
+                  (when (string-prefix-p "../" tem)
+                    (set! tem (substring tem 3))
+                    (set! newname (expand-file-name newname))
+                    ;; "Chase links in the default dir of the symlink."
+                    (set! newname
+                          (file-chase-links
+                           (directory-file-name
+                            (file-name-directory-part newname))))
+                    ;; "Now find the parent of that dir."
+                    (set! newname (file-name-directory-part newname))
+                    (dots)))
+                (set! newname (files--splice-dirname-file
+                               (file-name-directory-part newname)
+                               tem))
+                (set! count (+ count 1)))
+              (loop))))
+        newname))
 
     (define (match-at-end regexp string)
       ;; The start of the leftmost match of REGEXP in STRING that *ends*
@@ -1749,6 +1938,66 @@ a regexp matching the name it is linked to."
         (file-name-sans-extension
          (file-name-nondirectory-part (or filename "")))))
 
+    (define (file-name-split filename)
+      ;; GNU Emacs's `file-name-split' (`files.el:5710'): "Return a list
+      ;; of all the components of FILENAME. On most systems, this will
+      ;; be true: (equal (string-join (file-name-split filename) \"/\")
+      ;; filename)".
+      ;;
+      ;; The C's loop peels one component off at a time; `filename'
+      ;; becomes nil once the root has been pushed, and Elisp's
+      ;; `(length> nil 0)' is false, so the walk stops - written here as
+      ;; the pair of conditions it is.
+      ;;--------------------------------------------------------------
+      (let ((components '()))
+        ;; If this is a directory file name, then we have a null file
+        ;; name at the end.
+        (when (directory-name-p filename)
+          (set! components (cons "" components))
+          (set! filename (directory-file-name filename)))
+        ;; Loop, chopping off components.
+        (let loop ()
+          (when (and filename (> (string-length filename) 0))
+            (set! components (cons (file-name-nondirectory filename)
+                                   components))
+            (let ((dir (file-name-directory filename)))
+              (set! filename (and dir (directory-file-name dir)))
+              ;; If there's nothing left to peel off, we're at the root
+              ;; and we can stop.
+              (when (and dir (equal? dir filename))
+                (set! components
+                      (cons (if (string=? dir "")
+                                ""
+                                ;; On Windows, the first component might
+                                ;; be "c:" or the like.
+                                (substring dir 0 (- (string-length dir) 1)))
+                            components))
+                (set! filename #f)))
+            (loop)))
+        components))
+
+    (define (file-name-parent-directory filename)
+      ;; GNU Emacs's `file-name-parent-directory' (`files.el:5737'):
+      ;; "Return the directory name of the parent directory of
+      ;; FILENAME. If FILENAME is at the root of the filesystem, return
+      ;; nil. If FILENAME is relative, it is interpreted to be relative
+      ;; to `default-directory', and the result will also be relative."
+      ;;--------------------------------------------------------------
+      (let* ((expanded-filename (expand-file-name filename))
+             (parent (file-name-directory
+                      (directory-file-name expanded-filename))))
+        (cond
+         ;; filename is at top-level, therefore no parent.
+         ((or (not parent)
+              ;; `equal' is enough, we don't need to resolve symlinks
+              ;; here with `file-equal-p', also for performance.
+              (equal? parent expanded-filename))
+          #f)
+         ;; filename is relative, return relative parent.
+         ((not (file-name-absolute-p filename))
+          (file-relative-name parent))
+         (else parent))))
+
     (define (backup-file-name-p file)
       ;; GNU Emacs's `backup-file-name-p' (`files.el:5916'): "Return
       ;; non-nil if FILE is a backup file name (numeric or not). This is
@@ -1763,6 +2012,30 @@ a regexp matching the name it is linked to."
       ;; `make-auto-save-file-name'. FILENAME should lack slashes."
       ;;--------------------------------------------------------------
       (string-match "\\`#.*#\\'" filename))
+
+(define (file-name-quoted-p name . rest)
+  ;; GNU Emacs's `file-name-quoted-p' (`files.el:8939'), a defsubst:
+  ;; "Whether NAME is quoted with prefix \"/:\". If NAME is a remote
+  ;; file name and TOP is nil, check the local part of NAME." The
+  ;; handler alist is not carried (there are no file name handlers),
+  ;; so the TOP argument has nothing to switch off.
+  (string-prefix-p "/:" (file-local-name name)))
+
+(define (file-name-quote name . rest)
+  ;; GNU Emacs's `file-name-quote' (`files.el:8946').
+  (if (file-name-quoted-p name)
+      name
+      (concat (file-remote-p name) "/:" (file-local-name name))))
+
+(define (file-name-unquote name . rest)
+  ;; GNU Emacs's `file-name-unquote' (`files.el:8957').
+  (let* ((localname (file-local-name name)))
+    (when (file-name-quoted-p name)
+      (set! localname
+            (if (= (string-length localname) 2)
+                "/"
+                (substring localname 2))))
+    (concat (file-remote-p name) localname)))
 
 (define (file-local-name file)
   ;; GNU Emacs's `file-local-name' (`files.el:1559'): "Return the local
@@ -2619,6 +2892,21 @@ add a final newline, whenever you save a file that really needs one."
         (when (and file (file-write-protected? file))
           (set!frame-message frame "Note: file is write protected"))))
 
+    (define-custom find-file-visit-truename #f
+      "Non-nil means visiting a file uses its truename as the visited-file name.
+That is, the buffer visiting the file has the truename as the
+value of `buffer-file-name'.  The truename of a file is found by
+chasing all links both at the file level and at the levels of the
+containing directories."
+      :type 'boolean
+      :group 'find-file)
+    ;; ^ GNU Emacs's `find-file-visit-truename' (`files.el:191'): "Non-nil
+    ;; means visiting a file uses its truename as the visited-file name."
+    ;; A user option, so the bare name; read by calling it. Emacs's
+    ;; sibling option `find-file-existing-other-name' (which
+    ;; `find-file-noselect' reads) is not carried - nothing has needed
+    ;; it yet.
+
     (define-custom *find-file-run-dired* #t
       "Non-nil means allow `find-file' to visit directories.
 To visit the directory, `find-file' runs `find-directory-functions'."
@@ -2653,8 +2941,26 @@ and should return either a buffer or nil."
       (and (file-name-absolute-p file)
            (not (char=? (string-ref file 0) #\~))))
 
+    (define (files--splice-dirname-file dirname file)
+      ;; GNU Emacs's `files--splice-dirname-file' (files.el:1586):
+      ;; "Splice DIRNAME to FILE like the operating system would. If
+      ;; FILE is relative, return DIRNAME concatenated to FILE.
+      ;; Otherwise return FILE, quoted as needed if DIRNAME and FILE
+      ;; have different file name handlers."
+      ;;
+      ;; "This function differs from `expand-file-name` in that DIRNAME
+      ;; must be a directory name and leading `~` and `/:` are not
+      ;; special in FILE." There are no file-name handlers here
+      ;; (`find-file-name-handler` answers #f for everything), so the
+      ;; quoting arm is unreachable and the concatenation is the whole
+      ;; answer - the same shape `file-chase-links` needs.
+      ;;--------------------------------------------------------------
+      (if (files--name-absolute-system-p file)
+          file
+          (concat dirname file)))
+
     (define (create-file-buffer filename)
-      ;; GNU Emacs's `create-file-buffer' (files.el:2266): "Create a
+      ;; GNU Emacs's `create-file-buffer' (`files.el:2323'): "Create a
       ;; suitably named buffer for visiting FILENAME, and return it.
       ;; FILENAME (sans directory) is used unchanged if that name is free;
       ;; otherwise the buffer is renamed according to
@@ -2664,22 +2970,27 @@ and should return either a buffer or nil."
       ;; buffers. To avoid confusion when visiting a file whose name
       ;; begins with a space, this function prepends a \"|\" to the final
       ;; result if necessary."
-      ;;
-      ;; The renaming is the *uniquify* advice, and uniquify is not
-      ;; ported: `uniquify-trailing-separator-flag' is nil by default
-      ;; (uniquify.el:194) so its first branch is the one taken in any
-      ;; case, and `uniquify-buffer-name-style' - which only the *advice*
-      ;; reads - then has nothing to do. `generate-new-buffer' is what
-      ;; makes the name unique, and it is already Emacs's.
       ;;--------------------------------------------------------------
-      (let* ((lastname (file-name-nondirectory-part
+      (let* ((lastname (file-name-nondirectory
                         (directory-file-name filename)))
-             ;; "FILENAME is a root directory"
-             (lastname (if (string=? lastname "") filename lastname))
+             (lastname (if (string=? lastname "") ; FILENAME is a root directory
+                           filename
+                           lastname))
+             (lastname (cond
+                        ((not (and (uniquify-trailing-separator-flag)
+                                   (file-directory-p filename)))
+                         lastname)
+                        ((eq? (uniquify-buffer-name-style) 'forward)
+                         (file-name-as-directory lastname))
+                        ((eq? (uniquify-buffer-name-style) 'reverse)
+                         (concat (or (uniquify-separator) "\\") lastname))
+                        (else lastname)))
              (basename (if (string-prefix-p " " lastname)
-                           (string-append "|" lastname)
-                           lastname)))
-        (generate-new-buffer basename)))
+                           (concat "|" lastname)
+                           lastname))
+             (buf (generate-new-buffer basename)))
+        (uniquify--create-file-buffer-advice buf filename basename)
+        buf))
 
     (define (find-file-noselect path)
       ;; Open a file into a text editor buffer and answer with it, the way
@@ -2744,9 +3055,12 @@ and should return either a buffer or nil."
                          (call-with-port (open-input-file path #:encoding #f)
                            get-bytevector-all)))
               (coding (coding-system-for-file path bytes))
-              ;; named after the file without its directory, as Emacs's
-              ;; `create-file-buffer' names it, and put in the buffer list
-              (ed (get-buffer-create (file-name-nondirectory-part path))))
+              ;; Named by `create-file-buffer` (`files.el:2796`), which
+              ;; takes the file's base name and lets uniquify make it
+              ;; unique - the old `get-buffer-create` of the bare base
+              ;; name would hand the second file of a name the first
+              ;; file's buffer.
+              (ed (create-file-buffer path)))
         ;; Visiting a file leaves nothing to undo, as in GNU Emacs: what
         ;; is in the buffer is not an edit the user made. Re-enabling
         ;; undo discards what the load recorded.
@@ -2818,6 +3132,9 @@ and should return either a buffer or nil."
         (with-current-buffer ed (normal-mode #t))
         (with-current-buffer ed
           (ensure-final-newline-on-visit (file-write-protected? path)))
+        ;; The C's last line of `after-find-file` (`files.el:3036`):
+        ;; "Run the hook `find-file-hook`" - with the buffer current.
+        (with-current-buffer ed (run-hooks (*find-file-hook*)))
         ed)))))
 
     (define *save-silently* (make-parameter #f))
@@ -2863,12 +3180,43 @@ and should return either a buffer or nil."
       ;; `insert-file-1' takes the second of.
       ;;--------------------------------------------------------------
       (let* ((visit (and (pair? args) (car args)))
-             (replace (and (pair? args) (pair? (cdr args)) (cadr args)))
+             ;; Emacs's argument list is (FILENAME &optional VISIT BEG END
+             ;; REPLACE); the port had read REPLACE out of BEG's slot.
+             ;; BEG and END are 0-based *byte* offsets into the file
+             ;; (measured: `(insert-file-contents FILE nil 1 3)' inserts
+             ;; the second and third bytes), and VISIT admits neither.
+             (beg (and (pair? args) (pair? (cdr args)) (cadr args)))
+             (end (and (pair? args) (pair? (cdr args)) (pair? (cddr args))
+                       (caddr args)))
+             (replace (and (pair? args) (pair? (cdr args)) (pair? (cddr args))
+                           (pair? (cdddr args)) (cadddr args)))
              (bytes (call-with-port (open-input-file filename #:encoding #f)
                       get-bytevector-all))
+             (bytes (begin
+                      (when (and visit (or beg end))
+                        (error "Attempt to visit less than an entire file"))
+                      (for-each (lambda (x)
+                                  (unless (and (integer? x) (<= 0 x))
+                                    (error "Wrong type argument: file-offset, ~a" x)))
+                                (list (or beg 0) (or end (bytevector-length bytes))))
+                      (when (> (or beg 0) (or end (bytevector-length bytes)))
+                        (error "Invalid file offset"))
+                      (if (or beg end)
+                          ;; `bytevector-copy` here is R6RS's and takes
+                          ;; no range; the copy is the explicit one.
+                          (let* ((from (or beg 0))
+                                 (to (or end (bytevector-length bytes)))
+                                 (out (make-bytevector (- to from) 0)))
+                            ;; `(scheme base)`'s `bytevector-copy!` is
+                            ;; R7RS's: destination first, then its
+                            ;; offset, then the source and its range.
+                            (bytevector-copy! out 0 bytes from to)
+                            out)
+                          bytes)))
              (coding (coding-system-for-file filename bytes))
              (decoded (decode-coding-bytes bytes coding))
-             (ed (current-buffer)))
+             (ed (current-buffer))
+             (entry-point (with-current-buffer ed (point))))
         (when replace
           (erase-buffer)
           ;; the whole buffer is the file's: the coding system is the
@@ -2876,6 +3224,17 @@ and should return either a buffer or nil."
           ;; makes of it
           (set!buffer-file-coding-system ed coding))
         (with-current-buffer ed (insert-from-string decoded))
+        ;; **The C reads the file into the gap at point and never moves
+        ;; point**, so point is left *before* the inserted text -
+        ;; measured on Emacs 31.1: `(insert-file-contents FILE)` at
+        ;; point 3 leaves point 3, and a visit into an empty buffer
+        ;; leaves point 1. This port inserted from a string, whose
+        ;; insertion moves point to the end; restoring the entry point
+        ;; is the C's rule. The REPLACE path is left alone: the C's
+        ;; point there follows its common-prefix replacement (a
+        ;; departure recorded in DEPARTURES.md).
+        (unless replace
+          (with-current-buffer ed (goto-char entry-point)))
         ;; the visit: the buffer is what the file is now, so there is
         ;; nothing in it the file does not have
         (when visit
@@ -3044,6 +3403,20 @@ If the current buffer now contains an empty file that you just visited
     ;; `revert-buffer'
     ;;------------------------------------------------------------------
 
+    (define *before-revert-hook* (make-parameter '()))
+    ;; ^ GNU Emacs's `before-revert-hook' (`files.el:7207`): "Normal hook
+    ;; for `revert-buffer' to run before reverting. The function
+    ;; `revert-buffer--default' runs this."
+    (define *after-revert-hook* (make-parameter '()))
+    ;; ^ GNU Emacs's `after-revert-hook' (`files.el:7212`): "Normal hook
+    ;; for `revert-buffer' to run after reverting."
+    ;;
+    ;; Both are `files.el`'s `defvar`s and both are run by
+    ;; `revert-buffer--default`; nor did the port run them. Auto-Revert
+    ;; Tail Mode runs them around its append (`auto-revert-tail-handler`).
+    ;; The `revert-buffer-restore-functions` machinery that sits between
+    ;; them in the C is still not carried.
+
     (define (revert-buffer--default ignore-auto noconfirm)
       ;; GNU Emacs's `revert-buffer--default' (files.el:7199): "Default
       ;; function for `revert-buffer'. The function returns non-nil if
@@ -3079,15 +3452,69 @@ If the current buffer now contains an empty file that you just visited
           (let* ((ed (current-buffer))
                  (old-point (point)))
             (with-current-buffer ed
+              ;; The C runs `before-revert-hook' here (`files.el:7353`).
+              (run-hooks *before-revert-hook*)
               (set!buffer-read-only ed #f)
-              (insert-file-contents file-name #t #t)
+              ;; Emacs's `revert-buffer-insert-file-contents--default-function`
+              ;; (`files.el:7422`) is `(insert-file-contents file-name
+              ;; (not auto-save-p) nil nil 'if-regular)` - VISIT and
+              ;; REPLACE, with BEG and END nil. The port had passed
+              ;; REPLACE in BEG's slot, which the argument-list fix
+              ;; (2026-12-05) turned into an error; this is the C's call.
+              (insert-file-contents file-name #t #f #f 'if-regular)
               (goto-char (min old-point (point-max)))
               ;; the visit-time messages and the read-only note, as
               ;; `after-find-file' does
               (set!buffer-read-only ed (file-write-protected? file-name))
-              (note-file-read-only! (*current-frame*)))
+              ;; ...and `after-revert-hook' once the text is in
+              ;; (`files.el:7382`).
+              (run-hooks *after-revert-hook*)
+              ;; "Note: file is write protected" goes to the echo area,
+              ;; which a frame owns; a caller with no frame (a script, a
+              ;; headless suite) has no echo area to say it in.
+              (when (*current-frame*)
+                (note-file-read-only! (*current-frame*))))
             #t)
           #t))))
+
+    (define (buffer-stale--default-function . rest)
+      ;; GNU Emacs's `buffer-stale--default-function' (`files.el:7164'):
+      ;; "Return non-nil if the current buffer is visiting a readable
+      ;; file whose modification time does not match that of the
+      ;; buffer." It ignores its argument.
+      ;;--------------------------------------------------------------
+      (and (buffer-file-name)
+           (file-readable-p (buffer-file-name))
+           (not (buffer-modified-p (current-buffer)))
+           (not (verify-visited-file-modtime (current-buffer)))))
+
+    ;; GNU Emacs's `buffer-stale-function' (`files.el:7178') is a plain
+    ;; `defvar' whose value modes make buffer-local with `setq-local'
+    ;; (`dired-mode' does). A global variable cannot carry that here, so
+    ;; the global lives beside the tree's buffer-local accessor pair -
+    ;; the `page-delimiter' shape, minus the defcustom (Emacs `defvar's
+    ;; this one).
+    (define *buffer-stale-function* buffer-stale--default-function)
+
+    (define (buffer-stale-function)
+      ;; The buffer's `buffer-stale-function', or the global default.
+      ;;--------------------------------------------------------------
+      (buffer-local-value (current-buffer) 'buffer-stale-function
+                          *buffer-stale-function*))
+
+    (define (set!buffer-stale-function value)
+      (set-buffer-local-value! (current-buffer) 'buffer-stale-function value))
+
+    ;; GNU Emacs's `buffer-auto-revert-by-notification' (`files.el:7193')
+    ;; is a `defvar-local': whether a non-file buffer can be watched
+    ;; through its directory.
+    (define (buffer-auto-revert-by-notification)
+      (buffer-local-value (current-buffer) 'buffer-auto-revert-by-notification
+                          #f))
+
+    (define (set!buffer-auto-revert-by-notification value)
+      (set-buffer-local-value! (current-buffer)
+                               'buffer-auto-revert-by-notification value))
 
     (define-command (revert-buffer . args)
       ;; GNU Emacs's `revert-buffer' (files.el:7189): "Replace current
@@ -3172,6 +3599,30 @@ Used only by `save-buffer'."
       "Normal hook that is run after a buffer is saved to its file.
 Used only by `save-buffer'."
       :type 'hook :group 'files)
+
+    (define-custom *find-file-hook* '()
+      "List of functions to be called after a buffer is loaded from a file.
+The buffer's local variables (if any) will have been processed before the
+functions are called.  This includes directory-local variables, if any,
+for the file's directory."
+      :group 'find-file
+      :type 'hook)
+    ;; ^ GNU Emacs's `find-file-hook' (`files.el:612'). Emacs runs it at
+    ;; the end of `after-find-file` (`files.el:3036`), with the buffer
+    ;; current, after `normal-mode`.
+    ;;
+    ;; **This closes a departure**: the port of `find-file-noselect`
+    ;; ran `normal-mode` and the visit-time final newline but never the
+    ;; hook, so nothing a user or a package put on `find-file-hook`
+    ;; ever ran - which is where Auto-Revert records a file's visited
+    ;; size (`auto-revert-find-file-function`) and where Global
+    ;; Auto-Revert adopts a buffer.
+
+    (define *after-set-visited-file-name-hook* (make-parameter '()))
+    ;; ^ GNU Emacs's `after-set-visited-file-name-hook' (`files.el:5211`):
+    ;; "Normal hook which is run after `set-visited-file-name'." It is
+    ;; run at the end of `set-visited-file-name` (`files.el:5333`) and is
+    ;; how Auto-Revert re-points a buffer's watch after `C-x C-w`.
 
     (define-command (save-buffer)
       ;; C-x C-s runs this. GNU Emacs's `save-buffer', which acts on
@@ -3307,6 +3758,8 @@ Used only by `save-buffer'."
           ;; away. `write-file' passes no ALONG-WITH-FILE and so clears
           ;; it; the save that follows records the new file's time.
           (or along-with-file (clear-visited-file-modtime))
+          ;; The C's last line of `set-visited-file-name` (`files.el:5333`).
+          (run-hooks (*after-set-visited-file-name-hook*))
           filename)))
 
     (define (clear-visited-file-modtime)
@@ -3551,18 +4004,6 @@ If called interactively, then PARENTS is non-nil."
                       #t))
             (delete-directory-internal directory))))))
 
-    (define-custom *byte-count-to-string-function* #f
-      "Function that turns a number of bytes into a human-readable string.
-It is for use when displaying file sizes and disk space where other
-constraints do not force a specific format."
-      :type '(radio (function-item file-size-human-readable-iec) (function-item file-size-human-readable) (function :tag "Custom function" :value number-to-string)) :group 'files :version "27.1")
-    ;; ^ GNU Emacs's `byte-count-to-string-function' (files.el:1740), a
-    ;; `defcustom': "Function that turns a number of bytes into a
-    ;; human-readable string. It is for use when displaying file sizes and
-    ;; disk space where other constraints do not force a specific format."
-    ;; Its default is `file-size-human-readable-iec', filled in below
-    ;; because that function is defined after it.
-
     (define (file-size-human-readable file-size . rest)
       ;; GNU Emacs's `file-size-human-readable' (files.el:1689): "Produce
       ;; a string showing FILE-SIZE in human-readable form." FLAVOR is
@@ -3614,7 +4055,18 @@ constraints do not force a specific format."
       ;;--------------------------------------------------------------
       (file-size-human-readable size 'iec " "))
 
-    (*byte-count-to-string-function* file-size-human-readable-iec)
+    ;; GNU Emacs's `byte-count-to-string-function' (files.el:1740), a
+    ;; `defcustom' whose default is `file-size-human-readable-iec'. The
+    ;; declaration is here, after that function, because the *standard*
+    ;; value must be the procedure itself: declared with a nil standard
+    ;; and filled in by calling the parameter below, it read as "changed
+    ;; outside Customize" to `customize-rogue' at startup.
+    (define-custom *byte-count-to-string-function*
+      file-size-human-readable-iec
+      "Function that turns a number of bytes into a human-readable string.
+It is for use when displaying file sizes and disk space where other
+constraints do not force a specific format."
+      :type '(radio (function-item file-size-human-readable-iec) (function-item file-size-human-readable) (function :tag "Custom function" :value number-to-string)) :group 'files :version "27.1")
 
     (define (get-free-disk-space dir)
       ;; GNU Emacs's `get-free-disk-space' (files.el:8242): "String
@@ -4583,7 +5035,7 @@ in `major-mode-remap-defaults') and means that we should call MODE."
       ;; appropriate for current buffer."
       ;;
       ;; The steps are the C's, in the C's order, with three named gaps:
-      ;; the `auto-mode-alist' entry of a `.dir-locals.el', the
+      ;; the `auto-mode-alist' entry a `.dir-locals.scm' may supply, the
       ;; `Local Variables:` block (`hack-local-variables`, which needs a
       ;; Lisp value reader this tree has not got), and the
       ;; `narrow-to-region` around the magic alists' scan (there is no
@@ -4704,13 +5156,15 @@ in `major-mode-remap-defaults') and means that we should call MODE."
     ;; File-local variables - `hack-local-variables' and its machinery
     ;;
     ;; The parser and the safety filter are Emacs's, step for step. Two
-    ;; named departures: a value is read with Scheme's reader and its
-    ;; `nil'/`t' symbols are turned into this tree's `#f'/`#t'
-    ;; (`%elisp-datum'); and `eval:' forms are not applied at all,
-    ;; because evaluating Emacs Lisp is not something this tree can do -
-    ;; the filter still classifies them, and applying one says so.
-    ;; Directory-local variables (`.dir-locals.el') are not ported; the
-    ;; variable is here and stays empty.
+    ;; named departures: a value is read with Scheme's reader and the
+    ;; local-variables text's `nil'/`t' are turned into this tree's
+    ;; `#f'/`#t' (`%file-local-variable-datum') - that text is Emacs's
+    ;; file format, not this tree's data; and `eval:' forms are not
+    ;; applied at all, because evaluating Emacs Lisp is not something
+    ;; this tree can do - the filter still classifies them, and applying
+    ;; one says so. Directory-local variables (`.dir-locals.scm', whose
+    ;; data is Scheme's) are ported below, after
+    ;; `hack-local-variables'.
     ;;----------------------------------------------------------------
 
     (define-custom *enable-local-eval* #t
@@ -4740,12 +5194,31 @@ filter's shape and its members are never run."
       :type '(repeat sexp)
       :group 'find-file)
 
-    (define ignored-local-variables
-      '(ignored-local-variables safe-local-variable-values
-        file-local-variables-alist dir-local-variables-alist))
+    (define-custom *safe-local-variable-directories* '()
+      "A list of directories where local variables are always enabled.
+Directory-local variables loaded from these directories, such as the
+variables in .dir-locals.scm, will be enabled even if they are risky.
+The names of the directories in the list must be absolute, and must
+end in a slash.  Remote directories can be included if the
+variable `enable-remote-dir-locals' is non-nil."
+      :version "30.1"
+      :type '(repeat string)
+      :risky #t
+      :group 'find-file)
+
+    (define *ignored-local-variables*
+      (make-parameter
+       '(ignored-local-variables safe-local-variable-values
+         file-local-variables-alist dir-local-variables-alist)))
     ;; ^ `files.el:3886`. The names are the symbols a *file* writes, which
     ;; is what the filter compares against; this tree's own parameters
     ;; carry the asterisks the convention gives them.
+    ;;
+    ;; **A parameter, not a plain define**: Magit's
+    ;; `magit-hack-dir-local-variables` `let`-binds it around
+    ;; `hack-dir-local-variables-non-file-buffer`, which is the test the
+    ;; convention gives (a variable a ported `let` binds is a parameter
+    ;; and cannot be anything else).
 
     (define (file-local-variables-alist . buffer)
       ;; GNU Emacs's buffer-local `file-local-variables-alist'
@@ -4762,8 +5235,12 @@ filter's shape and its members are never run."
        'file-local-variables-alist value))
 
     (define (dir-local-variables-alist . buffer)
-      ;; `files.el:4012`. No `.dir-locals.el` machinery is ported; the
-      ;; slot exists so the mode hooks that ask for it get an answer.
+      ;; GNU Emacs's buffer-local `dir-local-variables-alist`
+      ;; (`files.el:4012`): "Alist of directory-local variable settings
+      ;; in the current buffer. Each element is of the form (VAR .
+      ;; VALUE)." `hack-dir-local-variables` fills it; the filter reads
+      ;; it when file-local settings override a dir-local of the same
+      ;; name.
       ;;--------------------------------------------------------------
       (buffer-local-value (or (and (pair? buffer) (car buffer)) (current-buffer))
                           'dir-local-variables-alist '()))
@@ -4786,18 +5263,25 @@ filter's shape and its members are never run."
       ;; backslash, which is `\\\\` here.
       "[ \t]*\\([^][;\"'?()\\\\ \t\n]+\\)[ \t]*:[ \t]*")
 
-    (define (%elisp-datum datum)
-      ;; Read a file-local value the way Emacs's reader does: `nil' and
-      ;; `t' are this tree's `#f' and `#t', and every other symbol is the
-      ;; symbol it names. A Scheme reader cannot read Elisp's `?c' and
-      ;; `#<...>' forms; they are named departures of the value reader.
+    (define (%file-local-variable-datum datum)
+      ;; Turn the datum a file's local-variables text carries into this
+      ;; tree's object: the text writes Emacs Lisp's `nil' and `t', and
+      ;; they are this tree's `#f' and `#t'; every other symbol is the
+      ;; symbol it names. This is a data translation, not an Elisp
+      ;; evaluator - and it is only for the `-*-' line and the
+      ;; `Local Variables:' block, which are Emacs's *file format*.
+      ;; Directory-local files are Scheme data and take no translation.
+      ;; A Scheme reader cannot read Elisp's `?c' and `#<...>' forms;
+      ;; they are named departures of the value reader.
       ;;--------------------------------------------------------------
       (cond ((eq? datum 'nil) #f)
             ((eq? datum 't) #t)
             ((pair? datum)
-             (cons (%elisp-datum (car datum)) (%elisp-datum (cdr datum))))
+             (cons (%file-local-variable-datum (car datum))
+                   (%file-local-variable-datum (cdr datum))))
             ((vector? datum)
-             (list->vector (map %elisp-datum (vector->list datum))))
+             (list->vector (map %file-local-variable-datum
+                                (vector->list datum))))
             (else datum)))
 
     (define (%read-local-variable-value string)
@@ -4809,7 +5293,7 @@ filter's shape and its members are never run."
       ;;--------------------------------------------------------------
       (let* ((port (open-input-string string))
              (datum (read port)))
-        (values (%elisp-datum datum) (port-column port))))
+        (values (%file-local-variable-datum datum) (port-column port))))
 
     (define (hack-local-variables-prop-line . rest)
       ;; GNU Emacs's `hack-local-variables-prop-line' (`files.el:4159`):
@@ -4999,6 +5483,45 @@ filter's shape and its members are never run."
     (define hack-local-variables--warned-lexical #f)
     ;; ^ `files.el:4262`, a `defvar` warning once per session.
 
+    ;; GNU Emacs's `files.el:3982'-`:3995': the `safe-local-variable`
+    ;; properties for the variables the C defines. **Without these every
+    ;; `-*- lexical-binding: t -*-` and every `fill-column:` is "risky"**
+    ;; and visiting the file asks a question Emacs never asks. Measured:
+    ;; a custom file written by `custom-save-all' - whose first line is
+    ;; that cookie - hung in `hack-local-variables-confirm' under the
+    ;; test display, because the question has no one to answer it.
+    (for-each
+     (lambda (pair)
+       (put (car pair) 'safe-local-variable (cdr pair)))
+     (list (cons 'buffer-read-only boolean?)
+           (cons 'default-directory string?)
+           (cons 'fill-column exact-integer?)
+           (cons 'indent-tabs-mode boolean?)
+           (cons 'left-margin exact-integer?)
+           (cons 'inhibit-compacting-font-caches boolean?)
+           (cons 'no-update-autoloads boolean?)
+           ;; **`no-byte-compile`'s property is `bytecomp.el`'s
+           ;; `;;;###autoload(put ...)` (`bytecomp.el:2090`)**, and this
+           ;; tree has no byte compiler, so visiting an Emacs
+           ;; `.dir-locals.el` (whose header carries that -*- line) asked
+           ;; "unsafe variable" here. Measured on Emacs 31.1:
+           ;; `(get 'no-byte-compile 'safe-local-variable)` is
+           ;; `booleanp` after loadup, from that cookie.
+           (cons 'no-byte-compile boolean?)
+           (cons 'lexical-binding boolean?)
+           (cons 'tab-width exact-integer?)
+           (cons 'truncate-lines boolean?)
+           (cons 'word-wrap boolean?)
+           (cons 'bidi-display-reordering boolean?)))
+    (put 'c-set-style 'safe-local-eval-function #t)
+    ;; ^ `files.el:4003`.
+    (put 'bidi-paragraph-direction 'safe-local-variable
+         ;; Emacs's `(memq v '(nil right-to-left left-to-right))'; this
+         ;; tree has two nils, so both are accepted by name.
+         (lambda (v)
+           (or (not v) (null? v)
+               (memq v '(right-to-left left-to-right)))))
+
     (define (safe-local-variable-p sym val)
       ;; GNU Emacs's `safe-local-variable-p' (`files.el:4402`): "Return
       ;; non-nil if SYM is safe as a file-local variable with value VAL."
@@ -5092,7 +5615,7 @@ filter's shape and its members are never run."
           (cond
            ((pair? unsafe-vars)
             (insert "The local variables list in " name
-                    "\nor .dir-locals.el contains values that may not be safe (*)"
+                    "\nor .dir-locals.scm contains values that may not be safe (*)"
                     (if (pair? risky-vars)
                         ", and variables that are risky (**)."
                         ".")))
@@ -5164,7 +5687,7 @@ i  -- to ignore the local variables list, and permanently mark these
            (let ((var (car elt)) (val (cdr elt)))
              (cond
               ;; "Ignore any variable in `ignored-local-variables'."
-              ((memq var ignored-local-variables) #f)
+              ((memq var (*ignored-local-variables*)) #f)
               ;; "Ignore variables with the specified values."
               ((member elt (*ignored-local-variable-values*)) #f)
               ;; "Obey `enable-local-eval'."
@@ -5196,13 +5719,30 @@ i  -- to ignore the local variables list, and permanently mark these
                    (or (and (eq? (*enable-local-variables*) #t)
                             (null? unsafe-vars) (null? risky-vars))
                        (memq (*enable-local-variables*) '(:all :safe))
+                       ;; "Directories where local variables are always
+                       ;; enabled" - the C's
+                       ;; `(delq nil (mapcar (lambda (dir) (and dir-name
+                       ;; dir (file-equal-p dir dir-name)))
+                       ;; safe-local-variable-directories))'.
+                       (let loop ((dirs (*safe-local-variable-directories*)))
+                         (cond ((null? dirs) #f)
+                               ((and dir-name (car dirs)
+                                     (file-equal-p (car dirs) dir-name))
+                                #t)
+                               (else (loop (cdr dirs)))))
                        (hack-local-variables-confirm
                         all-vars unsafe-vars risky-vars dir-name)))
           (for-each
            (lambda (elt)
              (unless (memq (car elt) '(eval mode))
-               ;; No dir-locals here, so only the file's own alist is
-               ;; cleaned.
+               ;; The C's `(unless dir-name (setq
+               ;; dir-local-variables-alist ...))`: a *file's* setting
+               ;; replaces a dir-local of the same name, while a
+               ;; dir-local setting leaves the dir-local list alone.
+               (unless dir-name
+                 (set!dir-local-variables-alist
+                  (assq-delete-all (car elt)
+                                   (dir-local-variables-alist))))
                (set!file-local-variables-alist
                 (assq-delete-all (car elt) (file-local-variables-alist)))))
            all-vars)
@@ -5256,8 +5796,8 @@ i  -- to ignore the local variables list, and permanently mark these
       ;; GNU Emacs's `hack-local-variables' (`files.el:4254`): "Parse and
       ;; put into effect this buffer's local variables spec." HANDLE-MODE
       ;; t asks only for the major mode; INHIBIT-LOCALS ignores the file's
-      ;; settings. `hack-dir-local-variables` and connection-local
-      ;; variables are not ported.
+      ;; settings. Connection-local variables are not ported (there is no
+      ;; remote connection here for them to have criteria for).
       ;;--------------------------------------------------------------
       (let* ((handle-mode (and (pair? rest) (car rest)))
              (inhibit-locals (and (pair? rest) (pair? (cdr rest)) (cadr rest)))
@@ -5270,9 +5810,19 @@ i  -- to ignore the local variables list, and permanently mark these
                  (not (inhibit-local-variables-p))
                  (or (hack-local-variables-prop-line #t)
                      (hack-local-variables--find-variables #t)))
-            (begin
+            ;; Emacs's `let` binding of `enable-local-variables` is a
+            ;; `parameterize` of this tree's parameter, and it covers
+            ;; `hack-dir-local-variables` as well as the file's own
+            ;; settings - the C's comment: "We don't let
+            ;; inhibit-local-variables-p influence the value of
+            ;; enable-local-variables, because then it would affect
+            ;; dir-local variables."
+            (parameterize ((*enable-local-variables* enable))
               ;; "Normal handling of local variables."
               (set!file-local-variables-alist '())
+              ;; "Note this is a no-op if enable-local-variables is nil."
+              (with-demoted-errors "Directory-local variables error: %s"
+                (hack-dir-local-variables))
               ;; Emacs's `append` treats nil as the empty list; a Scheme
               ;; `append` treats it as an improper tail, so the -*- line's
               ;; nil is spelled `'()` here.
@@ -5295,6 +5845,624 @@ i  -- to ignore the local variables list, and permanently mark these
                               (cons elem (file-local-variables-alist))))))
                        permanently-enabled-local-variables)
                       (hack-local-variables-apply))))))))
+
+    ;;----------------------------------------------------------------
+    ;; Directory-local variables - `files.el:4700-5215'
+    ;;
+    ;; The registry of classes and directory instances, the reader that
+    ;; turns a `.dir-locals.scm' into one, and the two functions
+    ;; `hack-local-variables' calls. **The file is this tree's, and its
+    ;; data is Scheme's**: it is read with Scheme's reader and written
+    ;; with Scheme's `write', so `#f' is the all-modes key and `#t'/`#f'
+    ;; are values. That is the departure from Emacs's `.dir-locals.el'
+    ;; (Elisp syntax) - the same decision that makes the init file
+    ;; `init.scm' and the custom file `custom.scm' rather than their
+    ;; Emacs names. A named departure that remains: a merge of the two
+    ;; dir-locals files keeps the first file's key order where Emacs's
+    ;; `map-merge` goes through a hash table.
+    ;;----------------------------------------------------------------
+
+    (define *enable-dir-local-variables* (make-parameter #t))
+    ;; ^ GNU Emacs's `enable-dir-local-variables' (`files.el:705'):
+    ;; "Non-nil means enable use of directory-local variables. Some
+    ;; modes may wish to set this to nil to prevent directory-local
+    ;; settings being applied, but still respect file-local ones." A
+    ;; parameter because Emacs `let`-binds it (`tutorial.el:796`,
+    ;; `project.el:712`) around code that reads it below.
+
+    (define-custom *enable-remote-dir-locals* #f
+      "Non-nil means dir-local variables will be applied to remote files."
+      :version "24.3"
+      :type 'boolean
+      :group 'find-file)
+
+    (define dir-locals-class-alist '())
+    ;; ^ `files.el:4702`: "Alist mapping directory-local variable
+    ;; classes (symbols) to variable lists."
+
+    (define dir-locals-directory-cache '())
+    ;; ^ `files.el:4705`: a list of `(DIR CLASS MTIME)'. MTIME is a Lisp
+    ;; time or nil, nil meaning the entry was assigned directly and is
+    ;; always valid.
+
+    (define (dir-locals-get-class-variables class)
+      ;; GNU Emacs's `dir-locals-get-class-variables' (`files.el:4721`):
+      ;; "Return the variable list for CLASS."
+      ;;--------------------------------------------------------------
+      (let ((entry (assq class dir-locals-class-alist)))
+        (and entry (cdr entry))))
+
+    (define (dir-locals-collect-mode-variables mode-variables variables)
+      ;; GNU Emacs's `dir-locals-collect-mode-variables'
+      ;; (`files.el:4726`): "Collect directory-local variables from
+      ;; MODE-VARIABLES. VARIABLES is the initial list of variables.
+      ;; Returns the new list."
+      ;;
+      ;; "If variables are specified more than once, use only the last.
+      ;; The pseudo-variables mode and eval are different (bug#3430)."
+      ;; The new cons is made before the `set-cdr!` for the same reason
+      ;; the C's comment gives: a cons in a class's data must not be
+      ;; rewritten by a collection.
+      ;;--------------------------------------------------------------
+      (for-each
+       (lambda (pair)
+         (let* ((variable (car pair))
+                (value (cdr pair))
+                (slot (assq variable variables)))
+           (if (and slot (not (memq variable '(mode eval))))
+               (set-cdr! slot value)
+               (set! variables (cons (cons variable value) variables)))))
+       mode-variables)
+      variables)
+
+    (define (dir-locals--load-mode-if-needed key alist)
+      ;; GNU Emacs's `dir-locals--load-mode-if-needed' (`files.el:4741`):
+      ;; "If KEY is an extra parent it may remain not loaded (hence with
+      ;; some of its mode-specific vars missing their `safe-local-variable'
+      ;; property), leading to spurious prompts about unsafe vars
+      ;; (bug#68246)."
+      ;;
+      ;; The C guards on `(autoloadp (indirect-function key))`; here
+      ;; `%mode-function` resolves the mode through the command table,
+      ;; which loads its library on first use (`%autoload-mode`), and is
+      ;; a no-op for a mode that is already there or that this tree does
+      ;; not have.
+      ;;--------------------------------------------------------------
+      (when (symbol? key)
+        (let ((unsafe #f))
+          (for-each
+           (lambda (entry)
+             (let ((var (car entry)))
+               (unless (or (memq var '(mode eval))
+                           (get var 'safe-local-variable))
+                 (set! unsafe #t))))
+           alist)
+          (when unsafe
+            (ignore-errors (%mode-function key))))))
+
+    (define (dir-locals-collect-variables class-variables root variables . rest)
+      ;; GNU Emacs's `dir-locals-collect-variables' (`files.el:4751`):
+      ;; "Collect entries from CLASS-VARIABLES into VARIABLES. ROOT is
+      ;; the root directory of the project. Return the new variables
+      ;; list. If PREDICATE is given, it is used to test a symbol key in
+      ;; the alist to see whether it should be considered."
+      ;;--------------------------------------------------------------
+      (let* ((predicate (and (pair? rest) (car rest)))
+             (file-name (or (buffer-file-name)
+                            ;; "Handle non-file buffers, too."
+                            (expand-file-name (default-directory))))
+             (sub-file-name
+              (and file-name
+                   (file-name-absolute-p file-name)
+                   ;; "FIXME: Why not use file-relative-name?"
+                   (substring file-name (string-length root)))))
+        (guard (err ((quit-condition? err) (raise err))
+                    (else
+                     ;; "The file's content might be invalid (e.g. have a
+                     ;; merge conflict), but that shouldn't prevent the
+                     ;; user from opening the file."
+                     (message "%s error: %s" dir-locals-file
+                              (error-message-string err))
+                     #f))
+          (for-each
+           (lambda (entry)
+             (let ((key (car entry)))
+               (cond
+                ((string? key)
+                 ;; "Don't include this in the previous condition,
+                 ;; because we want to filter all strings before the next
+                 ;; condition."
+                 (when (and sub-file-name
+                            (>= (string-length sub-file-name)
+                                (string-length key))
+                            (string-prefix-p key sub-file-name))
+                   (set! variables
+                         (dir-locals-collect-variables
+                          (cdr entry) root variables predicate))))
+                ((if predicate
+                     (predicate key)
+                     (or (not key) (derived-mode-p key)))
+                 (let* ((alist (cdr entry))
+                        (subdirs (assq 'subdirs alist)))
+                   (when (or (not subdirs)
+                             (begin
+                               (set! alist (delq subdirs alist))
+                               (cdr-safe subdirs))
+                             ;; "TODO someone might want to extend this to
+                             ;; allow integer values for subdir, where N
+                             ;; means variables apply to this directory and
+                             ;; N levels below it (0 == nil)."
+                             (equal? root
+                                     (expand-file-name (default-directory))))
+                     (dir-locals--load-mode-if-needed key alist)
+                     (set! variables
+                           (dir-locals-collect-mode-variables alist
+                                                              variables))))))))
+           class-variables)
+          variables)))
+
+    (define (dir-locals-set-directory-class directory class . rest)
+      ;; GNU Emacs's `dir-locals-set-directory-class' (`files.el:4801`):
+      ;; "Declare that the DIRECTORY root is an instance of CLASS.
+      ;; DIRECTORY is the name of a directory, a string. CLASS is the
+      ;; name of a project class, a symbol. MTIME is either the
+      ;; modification time of the directory-local variables file that
+      ;; defined this class, or nil."
+      ;;--------------------------------------------------------------
+      (set! directory (file-name-as-directory (expand-file-name directory)))
+      (unless (assq class dir-locals-class-alist)
+        ;; the C's `(error "No such class `%s'" (symbol-name class))'
+        (error "No such class `~a'" (symbol->string class)))
+      (set! dir-locals-directory-cache
+            (cons (list directory class (and (pair? rest) (car rest)))
+                  dir-locals-directory-cache)))
+
+    (define (dir-locals-set-class-variables class variables)
+      ;; GNU Emacs's `dir-locals-set-class-variables' (`files.el:4816`):
+      ;; "Map the type CLASS to a list of variable settings."
+      ;;
+      ;; "An element in VARIABLES is either of the form `(MAJOR-MODE .
+      ;; ALIST)` or `(DIRECTORY . LIST)`" - the docstring's rules are
+      ;; `dir-locals-collect-variables`'.
+      ;;
+      ;; The C is `(setf (alist-get class dir-locals-class-alist)
+      ;; variables)`: replace the existing entry in place, or add one.
+      ;;--------------------------------------------------------------
+      (let ((entry (assq class dir-locals-class-alist)))
+        (if entry
+            (set-cdr! entry variables)
+            (set! dir-locals-class-alist
+                  (cons (cons class variables) dir-locals-class-alist)))
+        variables))
+
+    (define dir-locals-file ".dir-locals.scm")
+    ;; ^ `files.el:4852`'s defconst, "File that contains directory-local
+    ;; variables. It has to be constant to enforce uniform values across
+    ;; different environments and users." **The name is this tree's**:
+    ;; the file's data is Scheme (see the section header), so it carries
+    ;; the `.scm' extension `init.scm' and `custom.scm' do, and an Emacs
+    ;; `.dir-locals.el' beside it is not read - it belongs to Emacs. The
+    ;; `-2` file beside it is what a user overrides with.
+
+    (define (dir-locals--file-names)
+      ;; GNU Emacs's `dir-locals--file-names' (`files.el:4870`):
+      ;; "Return the two file names that can hold directory local
+      ;; variable settings. The returned list is sorted by increasing
+      ;; priority: values specified in the second file ... take
+      ;; precedence over those in the first."
+      ;;
+      ;; The C's MS-DOS `dosified-file-name` arm has no counterpart.
+      ;;--------------------------------------------------------------
+      (let* ((extension (file-name-extension dir-locals-file #t))
+             (file-1 dir-locals-file)
+             (file-2 (concat (file-name-sans-extension file-1)
+                             "-2" extension)))
+        (list file-1 file-2)))
+
+    (define (dir-locals-file-p filename)
+      ;; GNU Emacs's `dir-locals-file-p' (`files.el:4880`): "Return
+      ;; non-nil if FILENAME appears to be a \"dir-locals\" file."
+      ;;--------------------------------------------------------------
+      (seq-some (lambda (elt) (string-suffix-p elt filename))
+                (dir-locals--file-names)))
+
+    (define (dir-locals--all-files directory . rest)
+      ;; GNU Emacs's `dir-locals--all-files' (`files.el:4885`): "Return
+      ;; a list of all readable dir-locals files in DIRECTORY. The
+      ;; returned list is sorted by increasing priority."
+      ;;
+      ;; "Return nil if DIRECTORY does not exist."
+      ;;--------------------------------------------------------------
+      (let ((base-el-only (and (pair? rest) (car rest))))
+        ;; The answer is `#f` rather than the `when`'s unspecified value
+        ;; when the directory is unreadable: this is a predicate for
+        ;; `locate-dominating-file`, and an unspecified value is true.
+        (if (file-readable-p directory)
+            (let* ((files (dir-locals--file-names))
+                   (files (if base-el-only (seq-take files 1) files))
+                   (paths (mapcar (lambda (elt)
+                                    (expand-file-name elt directory))
+                                  files)))
+              (seq-filter (lambda (elt)
+                            (and elt
+                                 (file-readable-p elt)
+                                 (file-regular-p elt)))
+                          paths))
+            #f)))
+
+    (define (dir-locals--base-file directory)
+      ;; GNU Emacs's `dir-locals--base-file' (`files.el:4903`): "Return
+      ;; readable `dir-locals-file' in DIRECTORY, or nil."
+      ;;--------------------------------------------------------------
+      (dir-locals--all-files directory #t))
+
+    (define (dir-locals-find-file file)
+      ;; GNU Emacs's `dir-locals-find-file' (`files.el:4910`): "Find the
+      ;; directory-local variables for FILE. This searches upward in the
+      ;; directory tree from FILE. It stops at the first directory that
+      ;; has been registered in `dir-locals-directory-cache' or contains
+      ;; a `dir-locals-file'."
+      ;;
+      ;; It answers nil, a cache entry (a list), or the directory's full
+      ;; path. The Windows `string-prefix-p` case-folding argument is not
+      ;; carried (there is no `system-type` here), and neither is the
+      ;; cache's case-insensitivity on those systems.
+      ;;--------------------------------------------------------------
+      (set! file (expand-file-name file))
+      (let* ((locals-dir (locate-dominating-file
+                          (file-name-directory-part file)
+                          dir-locals--base-file))
+             (dir-elt #f))
+        ;; "`locate-dominating-file' may have abbreviated the name."
+        (when locals-dir
+          (set! locals-dir (expand-file-name locals-dir)))
+        ;; "Find the best cached value in `dir-locals-directory-cache'."
+        (for-each
+         (lambda (elt)
+           (when (and (string-prefix-p (car elt) file)
+                      (> (string-length (car elt))
+                         (if dir-elt
+                             (string-length (car dir-elt))
+                             0)))
+             (set! dir-elt elt)))
+         dir-locals-directory-cache)
+        (if (and dir-elt
+                 (or (not locals-dir)
+                     (<= (string-length locals-dir)
+                         (string-length (car dir-elt)))))
+            ;; "Found a potential cache entry. Check validity."
+            (if (or (not (%list-ref-safe dir-elt 2))
+                    (let ((cached-files (dir-locals--all-files (car dir-elt))))
+                      ;; "The entry MTIME should match the most recent
+                      ;; MTIME among matching files." `pair?` and not
+                      ;; `cached-files`: an empty list is Emacs's nil and
+                      ;; true in Scheme.
+                      (and (pair? cached-files)
+                           (time-equal-p
+                            (%list-ref-safe dir-elt 2)
+                            (let ((latest 0))
+                              (for-each
+                               (lambda (f)
+                                 (let ((f-time
+                                        (file-attribute-modification-time
+                                         (file-attributes
+                                          (file-chase-links f)))))
+                                   (if (time-less-p latest f-time)
+                                       (set! latest f-time))))
+                               cached-files)
+                              latest)))))
+                ;; "This cache entry is OK."
+                dir-elt
+                ;; "This cache entry is invalid; clear it."
+                (begin
+                  (set! dir-locals-directory-cache
+                        (delq dir-elt dir-locals-directory-cache))
+                  ;; "Return the first existing dir-locals file. Might be
+                  ;; the same as dir-elt's, might not (eg latter might
+                  ;; have been deleted)."
+                  locals-dir))
+            ;; "No cache entry."
+            locals-dir)))
+
+    (define (dir-locals--get-sort-score node)
+      ;; GNU Emacs's `dir-locals--get-sort-score' (`files.el:4981`):
+      ;; "Return a number used for sorting the definitions of dir
+      ;; locals. ... If it is a mode then the depth of the mode (ie, how
+      ;; many parents that mode has) will be returned. If it is a
+      ;; string then the length of the string plus 1000 will be
+      ;; returned. Otherwise it returns -1."
+      ;;--------------------------------------------------------------
+      (let ((key (car node)))
+        (cond ((not key) -1)
+              ((symbol? key) (length (derived-mode-all-parents key)))
+              ((string? key) (+ 1000 (string-length key)))
+              (else -2))))
+
+    (define (dir-locals--sort-variables variables)
+      ;; GNU Emacs's `dir-locals--sort-variables' (`files.el:5005`):
+      ;; "Sort VARIABLES so that applying them in order has the right
+      ;; effect." "Directory entries are then recursively sorted using
+      ;; the same criteria."
+      ;;
+      ;; `sort` is stable here as it is in Emacs (`Fsort`'s docstring),
+      ;; which is what keeps equal-score entries in their file's order.
+      ;;--------------------------------------------------------------
+      (set! variables
+            (sort variables
+                  (lambda (a b)
+                    (< (dir-locals--get-sort-score a)
+                       (dir-locals--get-sort-score b)))))
+      (for-each (lambda (n)
+                  (when (string? (car n))
+                    (set-cdr! n (dir-locals--sort-variables (cdr n)))))
+                variables)
+      variables)
+
+    (define (%dir-locals-merge-setting-lists old new)
+      ;; The function `dir-locals-read-from-dir` hands to
+      ;; `map-merge-with` (`files.el:5067`): "We want to make the
+      ;; variable setting from newvars (the second .dir-locals file) take
+      ;; precedence over the old variables, but we also want to preserve
+      ;; all `eval' elements as is from both lists."
+      ;;
+      ;; Emacs groups each list by `(eq (car e) 'eval)` with
+      ;; `seq-group-by`, merges the two non-eval groups with
+      ;; `(map-merge 'list ...)` (the second wins) and appends the two
+      ;; eval groups in order. `map-merge`'s answer comes out of a hash
+      ;; table there, so its *order* is unspecified; this keeps the old
+      ;; list's order and appends what is new, which reads the same.
+      ;;--------------------------------------------------------------
+      (let ((old-eval '()) (old-other '())
+            (new-eval '()) (new-other '()))
+        (for-each (lambda (e)
+                    (if (eq? (car e) 'eval)
+                        (set! old-eval (append old-eval (list e)))
+                        (set! old-other (append old-other (list e)))))
+                  old)
+        (for-each (lambda (e)
+                    (if (eq? (car e) 'eval)
+                        (set! new-eval (append new-eval (list e)))
+                        (set! new-other (append new-other (list e)))))
+                  new)
+        (append
+         (append
+          (seq-filter (lambda (e)
+                        (not (assq (car e) new-other)))
+                      old-other)
+          new-other)
+         old-eval
+         new-eval)))
+
+    (define (%dir-locals-merge-alists old new)
+      ;; `map-merge-with 'list` over the two files' top-level alists
+      ;; (`files.el:5064`): an entry in both is merged with the function
+      ;; above, and an entry in one is carried as it stands. Emacs goes
+      ;; through a hash table here too, so the key order is this tree's
+      ;; choice - the first file's order, then the new keys.
+      ;;--------------------------------------------------------------
+      (let ((result '()))
+        (for-each
+         (lambda (entry)
+           (let ((other (assoc (car entry) new)))
+             (set! result
+                   (cons (if other
+                             (cons (car entry)
+                                   (%dir-locals-merge-setting-lists
+                                    (cdr entry) (cdr other)))
+                             entry)
+                         result))))
+         old)
+        (set! result (reverse result))
+        (for-each
+         (lambda (entry)
+           (unless (assoc (car entry) old)
+             (set! result (append result (list entry)))))
+         new)
+        result))
+
+    (define (dir-locals-read-from-dir dir)
+      ;; GNU Emacs's `dir-locals-read-from-dir' (`files.el:5022`):
+      ;; "Load all variables files in DIR and register a new class and
+      ;; instance. DIR is the absolute name of a directory, which must
+      ;; contain at least one dir-local file (which is a file holding
+      ;; variables to apply). Return the new class name, which is a
+      ;; symbol named DIR."
+      ;;
+      ;; The C reads the first datum of each file with Elisp's reader
+      ;; and `read-circle` nil ("As a defensive measure, we do not allow
+      ;; circular data in the file/dir-local data"). The file here is
+      ;; `.dir-locals.scm', so the datum is Scheme data read with
+      ;; Scheme's reader and taken as it stands - no `nil'/`t'
+      ;; translation, because there is no Elisp in the file. A read
+      ;; error is demoted by the same `with-demoted-errors` the C uses,
+      ;; and end of file is the nil the C's `(end-of-file nil)` answers.
+      ;;--------------------------------------------------------------
+      (let* ((class-name (string->symbol dir))
+             (files (dir-locals--all-files dir))
+             ;; "If there was a problem, use the values we could get but
+             ;; don't let the cache prevent future reads."
+             (latest 0)
+             (success 0)
+             (variables #f))
+        (with-demoted-errors "Error reading dir-locals: %S"
+          (for-each
+           (lambda (file)
+             (let ((file-time (file-attribute-modification-time
+                               (file-attributes (file-chase-links file)))))
+               (if (time-less-p latest file-time)
+                   (set! latest file-time)))
+             (with-temp-buffer
+               (insert-file-contents file)
+               (let* ((datum (read (open-input-string
+                                    (buffer-substring-no-properties
+                                     (point-min) (point-max)))))
+                      (newvars (if (eof-object? datum) #f datum)))
+                 (unless (or (not newvars) (null? newvars) (pair? newvars))
+                   (message "Invalid data in %s: %s" file newvars)
+                   (set! newvars #f))
+                 (set! variables
+                       ;; "Try and avoid loading `map' since that also
+                       ;; loads cl-lib which then might hamper bytecomp
+                       ;; warnings (bug#30635)."
+                       (if (not (and (pair? newvars) (pair? variables)))
+                           (if (pair? newvars) newvars
+                               (if (pair? variables) variables #f))
+                           (%dir-locals-merge-alists variables newvars))))))
+           files)
+          (set! success latest))
+        (set! variables
+              (dir-locals--sort-variables
+               (if (pair? variables) variables '())))
+        (dir-locals-set-class-variables class-name variables)
+        (dir-locals-set-directory-class dir class-name success)
+        class-name))
+
+    (define hack-dir-local-variables--warned-coding #f)
+    ;; ^ `files.el:5092`, "warn once per session".
+
+    (define (hack-dir-local--get-variables . rest)
+      ;; GNU Emacs's `hack-dir-local--get-variables' (`files.el:5094`):
+      ;; "Read per-directory local variables for the current buffer.
+      ;; Return a cons of the form (DIR . ALIST), where DIR is the
+      ;; directory name (maybe nil) and ALIST is an alist of all
+      ;; variables that might apply. ... PREDICATE is passed to
+      ;; `dir-locals-collect-variables`."
+      ;;--------------------------------------------------------------
+      (let ((predicate (and (pair? rest) (car rest))))
+        ;; `#f`, not the `when`'s unspecified value, when the feature is
+        ;; off: `hack-dir-local-variables`' hook walk treats the answer as
+        ;; a list of items, and an unspecified value is true.
+        (if (and (*enable-local-variables*)
+                 (*enable-dir-local-variables*)
+                 (or (*enable-remote-dir-locals*)
+                     (not (file-remote-p
+                           (or (buffer-file-name) (default-directory))))))
+            ;; "Find the variables file."
+            (let* ((dir-or-cache (dir-locals-find-file
+                                  (or (buffer-file-name)
+                                      (default-directory))))
+                   (class #f)
+                   (dir-name #f))
+              (cond
+               ((string? dir-or-cache)
+                (set! dir-name dir-or-cache)
+                (set! class (dir-locals-read-from-dir dir-or-cache)))
+               ((pair? dir-or-cache)
+                (set! dir-name (%list-ref-safe dir-or-cache 0))
+                (set! class (%list-ref-safe dir-or-cache 1))))
+              (if class
+                  (cons dir-name
+                        (dir-locals-collect-variables
+                         (dir-locals-get-class-variables class)
+                         dir-name '() predicate))
+                  #f))
+            #f)))
+
+    (define *hack-dir-local-get-variables-functions*
+      (make-parameter (list hack-dir-local--get-variables)))
+    ;; ^ GNU Emacs's `hack-dir-local-get-variables-functions'
+    ;; (`files.el:5116`): "Special hook to compute the set of dir-local
+    ;; variables." A parameter, so `add-hook` can reach it.
+
+    (define (hack-dir-local-variables)
+      ;; GNU Emacs's `hack-dir-local-variables' (`files.el:5136`):
+      ;; "Read per-directory local variables for the current buffer.
+      ;; Store the directory-local variables in
+      ;; `dir-local-variables-alist` and `file-local-variables-alist`,
+      ;; without applying them. This does nothing if either
+      ;; `enable-local-variables` or `enable-dir-local-variables` are
+      ;; nil."
+      ;;--------------------------------------------------------------
+      (let ((items '()))
+        (when (and (*enable-local-variables*)
+                   (*enable-dir-local-variables*)
+                   (or (*enable-remote-dir-locals*)
+                       (not (file-remote-p
+                             (or (buffer-file-name) (default-directory))))))
+          (run-hook-wrapped
+           (*hack-dir-local-get-variables-functions*)
+           (lambda (fun)
+             (let ((res (fun)))
+               (cond ((not res) #f)
+                     ((pair? (car-safe res))
+                      (set! items (append res items)))
+                     (else (set! items (cons res items))))
+               ;; the C's wrapper answers nil, so the hook walk goes on
+               #f))))
+        ;; "Sort the entries from nearest dir to furthest dir."
+        (set! items
+              (sort (reverse items)
+                    (lambda (x y)
+                      (> (let ((d (car-safe x)))
+                           (if d (string-length d) 0))
+                         (let ((d (car-safe y)))
+                           (if d (string-length d) 0))))))
+        ;; "Filter out duplicates, preferring the settings from the
+        ;; nearest dir and from the first hook function."
+        (let ((seen '()))
+          (for-each
+           (lambda (item)
+             ;; "Special case seen=nil since it's the most common case."
+             (when (pair? seen)
+               (set-cdr! item
+                         (seq-filter
+                          (lambda (vv) (not (memq (car-safe vv) seen)))
+                          (cdr item))))
+             (set! seen (nconc (seq-difference (mapcar car (cdr item))
+                                               '(eval mode))
+                               seen)))
+           items))
+        ;; "Rather than a loop, maybe we should handle all the dirs
+        ;; together, e.g. prompting the user only once." The C's loop is
+        ;; kept: each dir's filter may ask its own question.
+        (for-each
+         (lambda (item)
+           (let ((dir-name (car item))
+                 (variables (cdr item)))
+             (when (pair? variables)
+               (for-each
+                (lambda (elt)
+                  (if (eq? (car elt) 'coding)
+                      (unless hack-dir-local-variables--warned-coding
+                        (set! hack-dir-local-variables--warned-coding #t)
+                        (display-warning
+                         'files "Coding cannot be specified by dir-locals"))
+                      (begin
+                        (unless (memq (car elt) '(eval mode))
+                          (set!dir-local-variables-alist
+                           (assq-delete-all (car elt)
+                                            (dir-local-variables-alist))))
+                        (set!dir-local-variables-alist
+                         (cons elt (dir-local-variables-alist))))))
+                variables)
+               (hack-local-variables-filter variables dir-name))))
+         items)))
+
+    (define (hack-dir-local-variables-non-file-buffer)
+      ;; GNU Emacs's `hack-dir-local-variables-non-file-buffer'
+      ;; (`files.el:5192`): "Apply directory-local variables to a
+      ;; non-file buffer. For non-file buffers, such as Dired buffers,
+      ;; directory-local variables are looked for in `default-directory`
+      ;; and its parent directories."
+      ;;--------------------------------------------------------------
+      (hack-dir-local-variables)
+      (hack-local-variables-apply))
+
+    (define (dir-locals--forget-directory-cache directory)
+      ;; **This tree's seam for a `setq` that crosses libraries.** GNU
+      ;; Emacs's `modify-dir-local-variable` (`files-x.el:571`) does
+      ;;
+      ;;   (setq dir-locals-directory-cache
+      ;;         (assoc-delete-all (file-name-directory variables-file)
+      ;;                           dir-locals-directory-cache))
+      ;;
+      ;; and `files-x.el` is a library of its own here. A `set!` on an
+      ;; imported binding would shadow it rather than set it (the tree's
+      ;; rule), so the body of that `setq` is this procedure, called by
+      ;; `(schemacs files-x)`.
+      ;;--------------------------------------------------------------
+      (set! dir-locals-directory-cache
+            (assoc-delete-all directory dir-locals-directory-cache)))
 
     (define (normal-mode . rest)
       ;; GNU Emacs's `normal-mode' (files.el:3040): "Choose the major mode
@@ -5445,6 +6613,17 @@ have fast storage with limited space, such as a RAM disk."
       :type '(choice (const nil) directory)
       :group 'files)
 
+    (define-custom *mounted-file-systems*
+      "^\\(?:/\\(?:afs/\\|m\\(?:edia/\\|nt\\)\\|\\(?:ne\\|tmp_mn\\)t/\\)\\)"
+      "File systems that ought to be mounted."
+      :group 'files
+      :version "26.1"
+      :type 'regexp)
+    ;; ^ GNU Emacs's `mounted-file-systems' (`files.el:1808'). The
+    ;; default is the GNU/Linux arm; Emacs's windows-nt/cygwin arm is dead
+    ;; here. `temporary-file-directory' and Auto-Revert's notification
+    ;; exclusion read it.
+
     (define-custom *temporary-file-directory*
       ;; The standard value `cus-start.el:283' computes. Its C variable
       ;; is `filelock.c`'s (`DEFVAR_LISP`, initialised nil); filelock
@@ -5466,13 +6645,42 @@ have fast storage with limited space, such as a RAM disk."
       ;;
       ;; There are no file name handlers here, so the handler arm is
       ;; Emacs's and unreachable (`find-file-name-handler` answers nil).
-      ;; `mounted-file-systems` is not ported - no `system-type` - so
-      ;; the answer is the variable, Emacs's for a normal directory.
       (let ((handler (find-file-name-handler (default-directory)
                                              'temporary-file-directory)))
         (if handler
             (handler 'temporary-file-directory)
-            (*temporary-file-directory*))))
+            (if (string-match (*mounted-file-systems*) (default-directory))
+                (default-directory)
+                (*temporary-file-directory*)))))
+
+    ;; `call-process-region' needs the temp directory too, and
+    ;; `callproc.c' reads the C variable Lisp sets here. `callproc.scm'
+    ;; is below this library, so it holds a seam and this install is the
+    ;; C's `Vtemporary_file_directory' write.
+    (*temporary-file-directory-function* temporary-file-directory)
+
+    (define (make-nearby-temp-file prefix . rest)
+      ;; GNU Emacs's `make-nearby-temp-file' (`files.el:1858'): "Create
+      ;; a temporary file as close as possible to `default-directory'.
+      ;; Return the absolute file name of the created file. ... PREFIX,
+      ;; DIR-FLAG and SUFFIX have the same meaning as in `make-temp-file'."
+      ;;
+      ;; The C's first arm is the file-name handler's, and
+      ;; `find-file-name-handler' answers nil for everything here, so the
+      ;; `else` is the whole behaviour - kept in the C's shape so the day
+      ;; a handler exists the test above it is already there. The C's
+      ;; `(let ((temporary-file-directory (temporary-file-directory)))'
+      ;; re-reads the directory so a handler-influenced answer sticks;
+      ;; there is one answer here, which `make-temp-file' reads through
+      ;; the same function.
+      ;;--------------------------------------------------------------
+      (let ((dir-flag (and (pair? rest) (car rest)))
+            (suffix (and (pair? rest) (pair? (cdr rest)) (cadr rest))))
+        (let ((handler (find-file-name-handler (default-directory)
+                                               'make-nearby-temp-file)))
+          (if (and handler (not (file-name-absolute-p (default-directory))))
+              (funcall handler 'make-nearby-temp-file prefix dir-flag suffix)
+              (make-temp-file prefix dir-flag suffix)))))
 
     (define (make-temp-file prefix . rest)
       ;; GNU Emacs's `make-temp-file' (`files.el:1838'): "Create a
@@ -5543,13 +6751,27 @@ have fast storage with limited space, such as a RAM disk."
                       (try (if (string? name)
                                (file-exists-p (expand-file-name name file))
                                (name file))))
-                 (cond (try (loop file file))
-                       ((equal? file (let ((next (file-name-directory-part
-                                                  (directory-file-name file))))
-                                       (set! file next)
-                                       next))
-                        (loop #f root))
-                       (else (loop file root))))))))
+                 ;; **A predicate's answer is Elisp truthiness**: `'()` is
+                 ;; Emacs's nil and this tree's second nil, so a predicate
+                 ;; that answers an empty list (`dir-locals--base-file`
+                 ;; when the directory has no `.dir-locals.scm`) must not
+                 ;; count as a match - it did, and `dir-locals-find-file`
+                 ;; answered every directory it started in.
+                 (cond
+                  ((not (or (not try) (null? try))) (loop file file))
+                  (else
+                   ;; The C's `(equal file (setq file (file-name-directory
+                   ;; (directory-file-name file))))` relies on `file` being
+                   ;; read before the `setq`. Scheme's argument order is
+                   ;; unspecified and the compiler evaluated the second
+                   ;; operand first, so the comparison saw the *parent* and
+                   ;; stopped the walk at the first directory it looked in.
+                   ;; The two steps are spelled out here.
+                   (let ((next (file-name-directory-part
+                                (directory-file-name file))))
+                     (if (equal? file next)
+                         (loop #f root)
+                         (loop next root))))))))))
 
     ;;================================================================
     ;; The backup machinery, symbolic file modes, and directory copying
@@ -5611,12 +6833,8 @@ source directory is a symbolic link.  If nil, it'll follow the
 symbolic link and copy the contents instead.")
     ;; ^ `files.el:6150'.
 
-    (define make-backup-file-name-function #f)
-    ;; A `defvar', not a defcustom (`files.el:5822'): the function
-    ;; `make-backup-file-name' delegates to. The self-assignment marks it
-    ;; mutable against the compiler's constant folding, the
-    ;; `*enable-disabled-menus-and-buttons*' rule.
-    (set! make-backup-file-name-function make-backup-file-name-function)
+    ;; `make-backup-file-name-function` is a `define-custom` below, after
+    ;; the default function whose procedure is its standard value.
 
     (define (make-backup-file-name file)
       "Create the non-numeric backup file name for FILE.
@@ -5624,7 +6842,7 @@ This calls the function that `make-backup-file-name-function' specifies,
 with a single argument FILE."
       ;; `files.el:5829'.
       ;;--------------------------------------------------------------
-      (funcall (or make-backup-file-name-function
+      (funcall (or (make-backup-file-name-function)
                    make-backup-file-name--default-function)
                file))
 
@@ -5638,6 +6856,31 @@ If the directory for the backup doesn't exist, it is created."
       ;; whole of it.
       ;;--------------------------------------------------------------
       (string-append (make-backup-file-name-1 file) "~"))
+
+    ;; **Defined after the function whose procedure is its standard
+    ;; value.** GITE's `files.el:5757' makes this a defcustom whose
+    ;; default is `#'make-backup-file-name--default-function'; a
+    ;; `define-custom` evaluates its standard value at declaration, so
+    ;; that function has to exist first (Emacs's `#'SYMBOL` is just the
+    ;; symbol there, but a procedure here - a definition is a value).
+    (define-custom make-backup-file-name-function
+      make-backup-file-name--default-function
+      "A function that `make-backup-file-name' uses to create backup file names.
+The function receives a single argument, the original file name.
+
+If you change this, you may need to change `backup-file-name-p' and
+`file-name-sans-versions' too.
+
+You could make this buffer-local to do something special for specific files.
+
+For historical reasons, a value of nil means to use the default function.
+This should not be relied upon.
+
+See also `backup-directory-alist'."
+      :version "24.4"
+      :group 'backup
+      :type '(choice (const :tag "Deprecated way to get the default function" #f)
+                     (function :tag "Function")))
 
     (define (make-backup-file-name-1 file)
       "Subroutine of `make-backup-file-name--default-function'.
@@ -6078,5 +7321,168 @@ as in \"og+rX-w\"."
                            (substring modes (match-end 1))
                            num-who num-modes)))
                   (error "Parse error in modes near `~a'" modes))))))
+
+    ;;----------------------------------------------------------------
+    ;; The user's own directory, and the file names Emacs puts in it
+    ;;------------------------------------------------------------------
+
+    (define-custom user-emacs-directory-warning #t
+      "Non-nil means warn if unable to access or create `user-emacs-directory'.
+Set this to nil at your own risk, as it might lead to data loss
+when Emacs tries to write something to a non-existent or
+inaccessible location."
+      :type 'boolean
+      :group 'initialization
+      :version "24.4")
+    ;; ^ GNU Emacs's `user-emacs-directory-warning' (`files.el:1295').
+    ;; Its `:initialize` is absent; startup re-evaluates it (Emacs's
+    ;; `custom-reevaluate-setting` at `startup.el:1745`, which this
+    ;; tree does not need - the standard is a constant).
+
+    (define-syntax with-file-modes
+      ;; GNU Emacs's `with-file-modes' (`subr.el:5804'): "Execute BODY
+      ;; with default file permissions temporarily set to MODES.
+      ;; MODES is as for `set-default-file-modes'."
+      ;;
+      ;; **Placement departure**: `subr.el` owns the macro, but its two
+      ;; primitives - `default-file-modes' and `set-default-file-modes'
+      ;; - are this library's and `fileio.scm`'s, and `subr.scm` is
+      ;; below both (it cannot import them without a cycle). The C's
+      ;; `unwind-protect` is the tree's `dynamic-wind`; the temporary
+      ;; binding is the C's `let` of a gensym, and needs no gensym here
+      ;; because the body is a `lambda` and cannot name it.
+      (syntax-rules ()
+        ((_ modes body ...)
+         (let ((%umask (default-file-modes)))
+           (dynamic-wind
+            (lambda () (set-default-file-modes modes))
+            (lambda () body ...)
+            (lambda () (set-default-file-modes %umask)))))
+        ((_ modes)
+         (let ((%umask (default-file-modes)))
+           (dynamic-wind
+            (lambda () (set-default-file-modes modes))
+            (lambda () #f)
+            (lambda () (set-default-file-modes %umask)))))))
+
+    (define (convert-standard-filename filename)
+      "Convert a standard file's name to something suitable for the OS.
+This means to guarantee valid names and perhaps to canonicalize
+certain patterns.
+
+FILENAME should be an absolute file name since the conversion rules
+sometimes vary depending on the position in the file name.  E.g. c:/foo
+is a valid DOS file name, but c:/bar/c:/foo is not.
+
+This function's standard definition is trivial; it just returns
+the argument.  However, on Windows and DOS, replace invalid
+characters.  On DOS, make sure to obey the 8.3 limitations.
+In the native Windows build, turn Cygwin names into native names.
+
+See Info node `(elisp)Standard File Names' for more details."
+      ;; `files.el:854'. The C's `cond` is
+      ;;
+      ;;   cygwin      - replace the characters Windows forbids with `!`
+      ;;   windows-nt  - `w32-convert-standard-filename`
+      ;;   ms-dos      - `dos-convert-standard-filename`
+      ;;   t           - FILENAME, unchanged
+      ;;
+      ;; This tree's `system-type` is the constant `gnu/linux`
+      ;; (`startup.scm`), where Emacs takes the `t` arm, and building
+      ;; the interpreter for another platform is a build decision this
+      ;; tree does not have. The three other arms are not carried; a
+      ;; port that needs one has the C's body in `files.el` to take it
+      ;; from.
+      ;;--------------------------------------------------------------
+      filename)
+
+    (define (locate-user-emacs-file new-name . rest)
+      "Return an absolute per-user Emacs-specific file name.
+If NEW-NAME exists in `user-emacs-directory', return it.
+Else if OLD-NAME is non-nil and ~/OLD-NAME exists, return ~/OLD-NAME.
+Else return NEW-NAME in `user-emacs-directory', creating the
+directory if it does not exist.
+
+NEW-NAME can also be a list, in which case consider all names in that
+list, from last to first, and use the first name that exists.  If none
+of them exists, use the `car' of that list."
+      ;; `files.el:1304'.
+      ;;
+      ;; The `home` Emacs builds is `(concat "~" (or init-file-user ""))`
+      ;; - a `-u USER` can ask for another user's home. There is no
+      ;; `-u` here (`init-file-user` is the boolean in `startup.scm`),
+      ;; so the home is always the current user's, `"~"`.
+      ;;
+      ;; `dump-mode` is Emacs's build-time flag; there is no dump here,
+      ;; so it is the constant `#f`. `noninteractive` is
+      ;; `dispnew.scm`'s - a batch editor creates no directory, which
+      ;; is the arm every suite takes.
+      ;;--------------------------------------------------------------
+      (let ((old-name (and (pair? rest) (car rest))))
+        (convert-standard-filename
+         (let* ((home "~")
+                (at-home (and old-name (expand-file-name old-name home)))
+                (bestname
+                 (abbreviate-file-name
+                  (if (listp new-name)
+                      ;; Emacs's `(or (car (seq-filter ...)) (expand-file-name
+                      ;; (car new-name) ...))'. `(car '())` is nil in Elisp;
+                      ;; the empty list is true here, so `or` would take it -
+                      ;; the `pair?` is the nil test.
+                      (let ((found (seq-filter
+                                    file-exists-p
+                                    (mapcar
+                                     (lambda (f)
+                                       (expand-file-name f (*user-emacs-directory*)))
+                                     (reverse new-name)))))
+                        (if (pair? found)
+                            (car found)
+                            (expand-file-name (car new-name)
+                                              (*user-emacs-directory*))))
+                      (expand-file-name new-name (*user-emacs-directory*))))))
+           (if (and at-home (not (file-readable-p bestname))
+                    (file-readable-p at-home))
+               at-home
+               ;; "Make sure `user-emacs-directory' exists, unless we're
+               ;; in batch mode or dumping Emacs."
+               (unless (or noninteractive #f) ; dump-mode: no dump here
+                 (let ((errtype #f))
+                   (if (file-directory-p (*user-emacs-directory*))
+                       (unless (file-accessible-directory-p
+                                (*user-emacs-directory*))
+                         (set! errtype "access"))
+                       ;; "We don't want to create HOME if it doesn't
+                       ;; exist."
+                       (if (and (not (file-exists-p "~"))
+                                (string-prefix-p
+                                 (expand-file-name "~")
+                                 (expand-file-name (*user-emacs-directory*))))
+                           (set! errtype "create")
+                           ;; "Create `user-emacs-directory'." The C's
+                           ;; `condition-case nil ... (error)` is
+                           ;; `ignore-errors`, which re-raises a quit
+                           ;; as Emacs's handler leaves it to escape.
+                           (unless (ignore-errors
+                                     (with-file-modes #o700
+                                       (make-directory
+                                        (*user-emacs-directory*) #t)))
+                             (set! errtype "create"))))
+                   (when (and errtype
+                              (user-emacs-directory-warning)
+                              (not (get 'user-emacs-directory-warning
+                                        'this-session)))
+                     ;; "Warn only once per Emacs session."
+                     (put 'user-emacs-directory-warning 'this-session #t)
+                     (display-warning
+                      'initialization
+                      (string-append
+                       "Unable to " errtype " `user-emacs-directory' ("
+                       (*user-emacs-directory*) ").\n"
+                       "Any data that would normally be written there may"
+                       " be lost!\n"
+                       "If you never want to see this message again,\n"
+                       "customize the variable"
+                       " `user-emacs-directory-warning'."))))
+                 bestname))))))
 
     ))

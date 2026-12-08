@@ -282,7 +282,7 @@ For a list of possible values of CODING-SYSTEM, use \\[list-coding-systems]."
     ;; map below, and why `find-file-other-window` is a flat `C-x 4 f`
     ;; rather than a submap of `C-x 4`.
     ;;
-    ;; `access-keymap'/'keymap-lookup' descend into a keymap-valued binding
+    ;; `access-keymap'/'%keymap-lookup' descend into a keymap-valued binding
     ;; now - that is `access_keymap_1''s recursion, and `define-as-prefix'
     ;; is what builds the map to descend into - so the flat pair is retired
     ;; and this map is bound the way Emacs binds it.

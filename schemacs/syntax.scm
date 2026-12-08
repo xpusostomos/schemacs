@@ -103,7 +103,7 @@
 
   (export
    ;; syntax.c's DEFUNs
-   syntax-table-p syntax-table standard-syntax-table copy-syntax-table
+   syntax-table-p syntax-table syntax-table standard-syntax-table copy-syntax-table
    set-syntax-table char-syntax char-syntax-in syntax-class-to-char
    ;; `BUFFER_SYNTAX' (`regex-emacs.c:51') / `syntax_property (c, 0)'
    ;; (`syntax.h:134'), with the table given explicitly.
@@ -336,6 +336,13 @@
       ;; syntax table."
       ;;--------------------------------------------------------------
       (and (char-table? obj) (eq? (char-table-subtype obj) 'syntax-table)))
+
+    (define (syntax-table)
+      ;; GNU Emacs's `syntax-table' (`syntax.c:1002`): "Return the
+      ;; current syntax table. This is the one specified by the current
+      ;; buffer."
+      ;;--------------------------------------------------------------
+      (%buffer-syntax-table (current-buffer)))
 
     (define (%buffer-syntax-table buffer)
       (buffer-local-value buffer 'syntax-table *standard-syntax-table*))

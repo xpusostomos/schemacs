@@ -72,6 +72,7 @@
           ;; `occur-1` messages with `ngettext`.
           buffer-substring buffer-substring-no-properties
           line-beginning-position line-end-position forward-line
+          delete-region region-beginning region-end point-max-marker point-marker
           propertize ngettext bolp eolp *inhibit-field-text-motion*
           ;; `replace-region-contents` and the narrowing the three
           ;; `subr.el` functions below open around their loops.
@@ -88,7 +89,7 @@
     (only (schemacs simple)
           deactivate-mark push-mark scroll-up-command
           scroll-down-command use-region-p use-region-beginning
-          use-region-end mark word-char?
+          use-region-end mark word-char? forward-char
           ;; Occur: the two modes, the region's bounds, the line count,
           ;; and the highlighting options `occur--highlight-occurrences`
           ;; reads.
@@ -116,7 +117,7 @@
     ;; so what is pushed back is an event, which is what the command
     ;; loop reads next and what `dispatch-input-event' takes.
     (only (schemacs keyboard)
-          *unread-command-events* read-key-event recursive-edit
+          *unread-command-events* read-key-event recursive-edit-1
           signal-quit
           ;; `occur-mode-goto-occurrence`'s interactive argument.
           *last-nonmenu-event*)
@@ -242,6 +243,10 @@
    ;; isearch.el's command, for the same placement reason as
    ;; `isearch-query-replace` above.
    isearch-occur
+   ;; `replace.el`'s keep/flush line commands - `log-edit-done-strip-
+   ;; cvs-lines` is the first caller here.
+   keep-lines-read-args keep-lines flush-lines
+   delete-matching-lines delete-non-matching-lines
    )
 
   (begin
@@ -1199,7 +1204,7 @@ re-executed as a normal key sequence.")
                                              (set!frame-message frame prompt)
                                              (render! frame)
                                              (let* ((key (read-key-event -1))
-                                                    (def (km:keymap-lookup
+                                                    (def (km:%keymap-lookup
                                                           map key)))
                                                (cond
                                                 ((eq? def 'help)
@@ -1354,7 +1359,7 @@ re-executed as a normal key sequence.")
                                                  (save-excursion
                                                    (parameterize
                                                     ((*current-keymap* #f))
-                                                    (recursive-edit frame)))
+                                                    (recursive-edit-1 frame)))
                                                  (if (and regexp-flag
                                                           nonempty-match)
                                                      (set! match-again
@@ -1406,7 +1411,7 @@ re-executed as a normal key sequence.")
                                                        (match-data))
                                                  (replace-dehighlight)
                                                  (save-excursion
-                                                   (recursive-edit frame))
+                                                   (recursive-edit-1 frame))
                                                  (set! replaced #t)
                                                  (response #t #t))
                                                 ((eq? def 'quit)
@@ -2860,14 +2865,15 @@ RESET non-nil means rewind to the first match."
         (if win (set-window-point! win (point))))
       (occur-mode-goto-occurrence #f)))
 
-    (define-custom occur-mode-hook '()
+    (define-custom occur-mode-hook (list turn-on-font-lock)
       "Hook run when entering Occur mode."
       :type 'hook :group 'matching)
     ;; ^ GNU Emacs's `occur-mode-hook' (`replace.el:1643'), a defcustom
-    ;; whose default is `(turn-on-font-lock)`. A `define-custom` like
-    ;; every Emacs mode-hook defcustom here; `define-derived-mode` hands
-    ;; the parameter to `run-mode-hooks`, and `run-hooks` dereferences it.
-    ;; Its default is set at the bottom of this section.
+    ;; whose default is `(turn-on-font-lock)` - the *standard* value,
+    ;; declared here. It used to be set by calling the parameter lower
+    ;; down, which made the standard nil and `customize-rogue' report the
+    ;; hook at startup. `define-derived-mode` hands the parameter to
+    ;; `run-mode-hooks`, and `run-hooks` dereferences it.
 
     (define-custom *occur-hook* '()
       "Hook run by Occur when there are any matches."
@@ -2907,11 +2913,6 @@ Alternatively, click \\[occur-mode-mouse-goto] on an item to go to it.
     (put 'occur-mode 'mode-class 'special)
 
     (define-alias list-matching-lines occur)
-
-    ;; Emacs's default `occur-mode-hook` runs `turn-on-font-lock`
-    ;; (`replace.el:1643`), which is why the occurrences' faces are
-    ;; there when the buffer is first shown.
-    (occur-mode-hook (list turn-on-font-lock))
 
     ;; The map's bindings, at the end because a binding holds the
     ;; command's value. What Emacs's map also binds and this does not:
@@ -2991,5 +2992,146 @@ Alternatively, click \\[occur-mode-mouse-goto] on an item to go to it.
                      ;; `isearch-no-upper-case-p' in `occur-1'.
                      (*search-upper-case* #f))
         (occur regexp nlines (if (use-region-p) (region-bounds) #f))))
+
+    ;;----------------------------------------------------------------
+    ;; `keep-lines` and `flush-lines` (`replace.el:1240-1390').
+    ;; `log-edit.el`'s `log-edit-done-strip-cvs-lines` is their first
+    ;; caller in this tree. `keep-lines` is ported whole because
+    ;; `flush-lines` is its sibling and they share the reader and the
+    ;; two aliases.
+    ;;----------------------------------------------------------------
+
+    (define (keep-lines-read-args prompt)
+      ;; GNU Emacs's `keep-lines-read-args` (`replace.el:1263`): "Prompt
+      ;; for a regexp with PROMPT. Value is a list, (REGEXP)."
+      ;;--------------------------------------------------------------
+      (list (read-regexp prompt) #f #f #t))
+
+    (define (%position thing)
+      ;; Emacs arithmetic coerces a marker; Scheme's does not.
+      (if (markerp thing) (marker-position thing) thing))
+
+    (define-command (keep-lines regexp . rest)
+      ;; GNU Emacs's `keep-lines` (`replace.el:1270`): "Delete all lines
+      ;; except those containing matches for REGEXP."
+      ;;--------------------------------------------------------------
+      (interactive
+       (begin
+         (barf-if-buffer-read-only)
+         (keep-lines-read-args "Keep lines containing match for regexp")))
+      (let ((rstart (if (pair? rest) (car rest) #f))
+            (rend (if (and (pair? rest) (pair? (cdr rest))) (cadr rest) #f))
+            (interactive (if (and (pair? rest) (pair? (cdr rest))
+                                  (pair? (cddr rest)))
+                             (caddr rest) #f)))
+        (if rstart
+            (begin
+              (goto-char (min rstart (%position rend)))
+              (set! rend
+                    (save-excursion
+                      (goto-char (max rstart (%position rend)))
+                      (unless (or (bolp) (eobp))
+                        (forward-line 0))
+                      (point-marker))))
+            (begin
+              (if (and interactive (use-region-p))
+                  (begin
+                    (set! rstart (region-beginning))
+                    (set! rend
+                          (begin
+                            (goto-char (region-end))
+                            (unless (or (bolp) (eobp))
+                              (forward-line 0))
+                            (point-marker))))
+                  (begin
+                    (set! rstart (point))
+                    (set! rend (point-max-marker))))
+              (goto-char rstart)))
+        (save-excursion
+          (or (bolp) (forward-line 1))
+          (let ((start (point))
+                (case-fold-search
+                 (if (and (*case-fold-search*) (*search-upper-case*))
+                     (isearch-no-upper-case-p regexp #t)
+                     (*case-fold-search*))))
+            (parameterize ((*case-fold-search* case-fold-search))
+              (let loop ()
+                (if (< (point) (%position rend))
+                    (begin
+                      ;; Start is first char not preserved by previous match.
+                      (if (not (re-search-forward regexp rend 'move))
+                          (delete-region start rend)
+                          (let ((end (save-excursion
+                                       (goto-char (match-beginning 0))
+                                       (forward-line 0)
+                                       (point))))
+                            ;; Now end is first char preserved by the new match.
+                            (if (< start end)
+                                (delete-region start end))))
+                      (set! start (save-excursion (forward-line 1) (point)))
+                      ;; If the match was empty, avoid matching again at same place.
+                      (and (< (point) (%position rend))
+                           (= (match-beginning 0) (match-end 0))
+                           (forward-char 1))
+                      (loop))
+                    #f))))
+          (set-marker rend #f))
+        #f))
+
+    (define-command (flush-lines regexp . rest)
+      ;; GNU Emacs's `flush-lines` (`replace.el:1340`): "Delete lines
+      ;; containing matches for REGEXP."
+      ;;--------------------------------------------------------------
+      (interactive
+       (begin
+         (barf-if-buffer-read-only)
+         (keep-lines-read-args "Flush lines containing match for regexp")))
+      (let ((rstart (if (pair? rest) (car rest) #f))
+            (rend (if (and (pair? rest) (pair? (cdr rest))) (cadr rest) #f))
+            (interactive (if (and (pair? rest) (pair? (cdr rest))
+                                  (pair? (cddr rest)))
+                             (caddr rest) #f)))
+        (if rstart
+            (begin
+              (goto-char (min rstart (%position rend)))
+              (set! rend (copy-marker (max rstart (%position rend)))))
+            (begin
+              (if (and interactive (use-region-p))
+                  (begin
+                    (set! rstart (region-beginning))
+                    (set! rend (copy-marker (region-end))))
+                  (begin
+                    (set! rstart (point))
+                    (set! rend (point-max-marker))))
+              (goto-char rstart)))
+        (let ((count 0)
+              (case-fold-search
+               (if (and (*case-fold-search*) (*search-upper-case*))
+                   (isearch-no-upper-case-p regexp #t)
+                   (*case-fold-search*))))
+          (parameterize ((*case-fold-search* case-fold-search))
+            (save-excursion
+              (let loop ()
+                (if (and (< (point) (%position rend))
+                         (re-search-forward regexp rend #t))
+                    (begin
+                      (delete-region (save-excursion
+                                       (goto-char (match-beginning 0))
+                                       (forward-line 0)
+                                       (point))
+                                     (begin (forward-line 1) (point)))
+                      (set! count (+ count 1))
+                      (loop))
+                    #f))))
+          (set-marker rend #f)
+          (when interactive
+            (message (ngettext "Deleted %d matching line"
+                               "Deleted %d matching lines"
+                               count)
+                     count))
+          count)))
+
+    (define-alias delete-matching-lines flush-lines)
+    (define-alias delete-non-matching-lines keep-lines)
 
     ))

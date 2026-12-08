@@ -26471,3 +26471,7630 @@ nothing complains. `window--resize-siblings` and
 `window--resize-child-windows-normal` were audited after this: they
 thread their loop variables and mutate the outer ones the C `setq`s,
 and are faithful.
+
+# The Customize widget toolkit: `widget.el` and `wid-edit.el' (2026-12-02)
+
+`schemacs/widget.scm` and `schemacs/wid-edit.scm` mirror
+`lisp/widget.el` and `lisp/wid-edit.el` in the tree's usual file
+correspondence, and are wired into `schemacs/loadup.scm`, the generated
+`schemacs/imports.scm`, and `test/wid-edit-test.scm` in
+`tools/run-suites.py`. This is stage one of the approved Customize
+work - the widget toolkit itself; `cus-face`/`cus-edit` (the actual
+Customize buffers) are the next stage and are not started here.
+
+## The object model is Emacs's
+
+A widget is `(TYPE . PLIST)`, TYPE a symbol with a `widget-type`
+property `(CLASS . ARGS)`; `widget-get' walks the instance plist and
+then each class's ARGS plist, `widget-put' is a `plist-put' on the
+cdr, `widget-member' the same walk as a predicate, `widget-apply'
+calls the method property. `define-widget' (widget.el) is the
+`put'-based definition; `widget-convert' is step for step the Elisp,
+including the two `:args' scans, the class-chain `:convert-widget'
+walk, and the keyword-argument loop that (as in Emacs) re-puts the
+raw `:args' after conversion.
+
+## Representation departures, each named at its definition
+
+- **A method property holds a symbol; there is no function obarray.**
+  `:create 'widget-default-create' is registered in `*widget-functions*'
+  as the library loads (`widget-register-function!'), and
+  `widget-apply' resolves a symbol through that table. A procedure is
+  accepted directly, which is the spelling `cus-edit' will use.
+- **`widget-get-indirect' resolves a symbol variable through the
+  tree's `define-custom' reader** (the `custom-reader' symbol
+  property), so `:button-prefix 'widget-push-button-prefix' reaches
+  the parameter. A symbol with neither a reader nor a registered
+  `widget-symbol-value' thunk signals Emacs's void-variable.
+- **An evaluated keyword is quoted here** (`':value 2`), since a Scheme
+  keyword written bare is an unbound variable. Keywords inside quoted
+  data (`'(integer :tag "One")`) are bare, as in Elisp.
+- **`(eval FORM t)' is `%widget-eval'**: a procedure is called with no
+  arguments and anything else is its own value - the convention the
+  menu machinery already uses for `:enable'/`:selected'. It keeps a
+  form from being read as Scheme by a library that cannot know the
+  caller's module.
+
+## Four host seams
+
+- `%widget-nil?': Emacs's `null' over this tree's two nils (`#f' is
+  the false one, `'()' the empty list). A `widget-get' miss answers
+  `#f', and Emacs's `(null (widget-get ...))' tests are `%widget-nil?'
+  here. Writing `null?' there made every unchosen checklist/radio item
+  look chosen (`(null? #f)' is false, so `(not ...)' was true) - the
+  radio children were all created as selected, `:choice' was never set
+  and the value came out as the raw character-code quirk Emacs has for
+  *unchosen* children.
+- `%widget-position': Emacs's arithmetic accepts markers where a
+  position is wanted; Scheme's does not. A field's endpoints are
+  markers inside the `:field-overlay' cons until `widget-setup'
+  replaces it with an overlay, so every comparison and subtraction in
+  the field code reads them through this (`widget-field-text-end',
+  `-value-get', `-value-set', `-find', `widget-specify-secret',
+  `widget-kill-line', the editable-list insert-before check). Without
+  it, creating a `color' widget - whose `:sample-face-get' calls
+  `widget-value' during creation - raised "`<': wrong type argument
+  marker".
+- `%widget-sexp-read': Elisp's `read' takes a string as an input
+  source; Guile's takes a port, so a string is wrapped in one. This is
+  the `(read value)' of `sexp's `:value-to-external'.
+- `%widget-functionp': Emacs's `functionp' asks the one obarray. Here
+  a value is a function if it is a procedure, a registered widget
+  method, a command, or a name bound in `wid-edit's own module
+  (captured at load). A user function only the caller's module knows
+  is not found - the same function-obarray departure the header names
+  for methods, now reaching the `function' widget's `:match' and so its
+  `:value-to-internal'. Before this, the default value `ignore' and a
+  value like `car' were not `functionp' and went into the field as
+  symbols; `insert' then iterated the symbol and raised.
+
+## The Emacs-nil traps this port hit
+
+All are the tree's recurring class, and each changed an answer rather
+than merely raising:
+
+- `'()` is true: every widget attribute that Emacs conses/nconcs/delqs
+  onto must coerce a `#f' miss to `'()' (`(cons button (or buttons
+  '()))', `(nconc (or children '()) ...)', `(delq x (or ... '()))',
+  `for-each' over `(or (widget-get ... ':children) '())'). Without it
+  the children list was improper and `nreverse' failed.
+- `(cdr nil)' is nil: `(cdr-safe (assq ...))' in
+  `widget-character--change-character-display' (a character not in the
+  escape alist), and `%c-cdr'-style nil-safe reads where Emacs cdr's a
+  possibly-nil answer.
+- `(listp nil)' is true and `(car nil)' is nil: `widget-match-inline's
+  list test accepts `#f' as the empty list and reads the car with
+  `car-safe'; `widget-checklist-match', `widget-editable-list-match',
+  `widget-group-match', `single-or-list-to-internal' and the plist/
+  alist option test all gained the same arm.
+- `(null? (widget-get widget :choice))' was false for the absent
+  property; see `%widget-nil?' above.
+- `(widget-convert)''s first scan tested `(cdr current)' on a current
+  that becomes `#f'; it now requires `(pair? current)' as well.
+- `(not (string? value))' / `string-empty-p' arms of restricted-sexp
+  only run with strings after the warning branch, as in Emacs.
+
+## Other bugs found and fixed on the way
+
+- **A local `insert' shadowed the `insert' procedure** in
+  `widget-editable-list-entry-create' (a Lisp-1). The escape variable
+  is `insert-button' now; the same for the loop variable, so a second
+  entry no longer applies a widget object.
+- **A vector's `:value-to-internal' used Scheme's `append'**, which
+  takes lists only. It converts a vector or string to a list first, as
+  Elisp's `append' takes any sequence.
+- **Nested quoted keywords** (`'(item ':format ...)', `'(sexp ':tag
+  "Key")', the whole `buffer-predicate' choice table) came from the
+  keyword-quoting sweep treating quoted data as evaluated code. They
+  are bare keywords inside the quote now, and the plan for `:type'
+  data is to keep that rule: only a *call*'s keywords are quoted.
+- **`widget-types-convert-widget''s conversion is discarded by
+  `widget-convert'** when the caller passed an explicit `:args'
+  keyword, because the keyword loop re-puts the raw list - measured in
+  Emacs 31.1 (`(widget-get w :args)' keeps `:value 1', not `"1"'), and
+  reproduced here. It is why an unchosen checklist/radio child inserts
+  its raw integer as a character code, exactly as Emacs does; the test
+  fixtures pin the control characters.
+
+## Not carried, each with what it would take
+
+- **Images in the buffer.** No renderer inserts an image; `widget-
+  image-insert' always inserts its text TAG. `widget-image-find'
+  still answers the image spec, so a caller can tell what would have
+  been used. A buffer-image display type is the prerequisite.
+- **Touch screens.** No front end makes touch events, so
+  `widget-button--check-and-call-button''s touchscreen arm is absent.
+- **`wid-browse.el'** (`widget-browse'/`widget-browse-other-window'
+  and the `widget-browse' widget): a separate package. `widget-
+  describe' is carried for its logic and signals "Unknown widget type"
+  without it.
+- **The colour registry.** `defined-colors', `color-defined-p',
+  `list-colors-display' and `facemenu-read-color' are not ported; the
+  `color' widget's `:completions' is `#f', its `Choose' action reports
+  "list-colors-display is not ported", and its `:size' is a fixed 20
+  where Emacs computes `1 + max (13, longest defined colour)'. The
+  value still round-trips and the sample face still resolves.
+- **Completion over the obarray.** The `symbol', `function' and
+  `variable' widgets' `:completions' are `#f' (their prompts read and
+  intern a name). There is no obarray to complete over; the same gap
+  `read-command' records.
+- **`widget-choose''s menu arm** uses the tree's `x-popup-menu'
+  protocol; a frame with no display falls back to the minibuffer read,
+  which is Emacs's own tty fallback.
+
+## The key-sequence and key widgets, and `key-description`'s string
+
+The coverage audit over `wid-edit.el`'s 343 top-level definitions found
+ten missing names, all the `key-sequence` and `key` widgets and their
+helpers; they are ported now and the audit is 343/343.
+
+- **`read-key` (`subr.el:3590`) is in `keyboard.scm`** - a placement
+  departure: Emacs's body temporarily installs an empty global map
+  (keeping the menu/tab/tool bars) and calls `read-key-sequence`, so a
+  prefix key cannot start a chord. This tree's `read-key-event` already
+  reads one event at a time, so `read-key` here is that read with the
+  input translation (`function-key-translate`, the tree's
+  `function-key-map`/`key-translation-map` step) and the prompt shown
+  and cleared around it. Not carried: splitting a mode-line/header/
+  tab-line/fringe click into its second (item) event, and the
+  `read-key-delay` idle timer - no caller reads a key from a click, and
+  a one-event reader has no ambiguity to resolve.
+- **`key-description` treated a *string* as a description to parse.**
+  Emacs's `key-description` takes a key *sequence*, so a string is a
+  sequence of character events: `(key-description "C-x C-f")` is
+  `"C - x SPC C - f"`, not `"C-x C-f"`. The port called `kbd' on a
+  string. This is a shared primitive (`keymap.scm`), so the change was
+  checked against every caller - `describe-bindings`, `where-is',
+  `help--key-description-fontified`, comint's and keyboard's messages
+  all pass vectors - and `keymap-test.scm` gained the measured row.
+  `(kbd ...)` remains the way a description becomes a sequence.
+- `widget-key-sequence-read-event` follows the Elisp including the
+  quoted-character escape (`read-quoted-char-radix`, now exported from
+  `keyboard.scm`), the function-key translation offer, and the invalid
+  character error; its `C-q` binding lives in `widget-key-sequence-map`,
+  whose parent is `widget-field-keymap`.
+- The method symbols the new widgets name were added to the
+  `*widget-functions*` registration list; a property naming a function
+  that list does not carry signals "Void function" at the first
+  `widget-apply', which is how the omission was found.
+
+# The Customize UI, staged: `cus-face` and the first half of `cus-edit`
+# (2026-12-02)
+
+Chris asked for the Customize UI and approved a full port in stages:
+`widget.el` + `wid-edit.el` (landed 2026-12-02, its own section above),
+then `cus-face` + `cus-edit`, then `cus-theme`. This is the middle stage's
+first half: `schemacs/cus-face.scm` whole, and `cus-edit.scm` ported in
+Emacs's file order through the `custom-comment` widget (to `:2723`). The
+Customize *commands*, the `custom-variable`/`custom-face`/`custom-group`
+widgets, the custom-file writer and Custom mode itself are **not carried
+yet**; each is listed in `cus-edit.scm`'s header with what it waits on.
+Everything landed compiles; the file is loadable and `(schemacs imports)`
+regenerates over it.
+
+## What landed
+
+| Emacs | here |
+|---|---|
+| `cus-face.el` (432 lines) | `schemacs/cus-face.scm`: `custom-face-attributes`, `-attributes-get`, `custom-reset-faces`, the obsolete `custom-facep` alias |
+| `cus-edit.el:159-734` | groups, `custom-mode-map`/`custom-mode-link-map`/`custom-field-keymap`, utilities, unlispify, guess, sorting |
+| `:735-977` | the Custom mode commands (`Custom-set`, `Custom-save`, `Custom-goto-first-choice`, `custom-reset`, `Custom-reset-current/-saved/-standard`, `custom-reset-standard-save-and-update`) |
+| `:1726-1988` | the Buffer section, including `custom-buffer-create-internal` |
+| `:1989-2087` | the Tree Browser |
+| `:2088-2119` | the basic-widget tweaks and `custom-manual` |
+| `:2120-2363` | the `custom-magic` widget, its alist and seven faces |
+| `:2364-2637` | the `custom` widget and its faces |
+| `:2638-2723` | the `custom-comment` widget |
+
+`(schemacs cus-face)` is added to `loadup.scm`'s library list, and
+`imports.scm` is regenerated.
+
+## Departures, each named where it is defined
+
+1. **`custom-file` is declared near the top of the file.** Emacs's
+   `ldefs-boot.el` predefines the option (`(defvar custom-file nil)`)
+   long before `cus-edit.el`'s `defcustom` at `:5027`, and four load-time
+   forms (the menu, `custom-commands`, `custom-reset-extended-menu`, the
+   buffer header) read it. This tree has no loaddefs, so the option is
+   declared early. Its **function** is `custom-file-name`: Emacs has a
+   variable and a function of the same name (Lisp-2) and a Scheme
+   library cannot. The two existing seams (`*custom-file-function*`,
+   `*custom-save-all-function*`) are kept and are what the writer tranche
+   will install.
+
+2. **`custom-commands`' VISIBLE slots hold thunks, not forms.** Emacs
+   writes `(or custom-file user-init-file)` and `eval`s it;
+   `custom-buffer-create-internal`'s button loop does the same. A quoted
+   form cannot be evaluated from a library that does not know the
+   caller's module, so the tree records a procedure and `%custom-form-value`
+   calls it. Everything else in the alist is data, as in Emacs.
+
+3. **`custom-group-names` (`custom.scm`) stands in for `mapatoms`.**
+   `custom-add-parent-links` finds a group's parents by sweeping the
+   obarray; this tree keeps a registry of the groups `defgroup` declares,
+   in declaration order, which is what the sweep examines. Faces and
+   variables have their own registries (`face-list`,
+   `custom-variable-names`), and the not-yet-ported parent walk will use
+   those.
+
+4. **`custom-unloaded-symbol-p` answers nil.** Emacs asks `featurep`,
+   `load-history` and `locate-library` whether a variable's
+   `custom-autoload` libraries are loaded. There is no
+   `custom-autoload`/`custom-load-symbol` here (a variable is declared by
+   a library that has necessarily loaded), so nothing is ever unloaded.
+   `custom-load-widget` is a no-op with the same reasoning.
+
+5. **`custom-raised-buttons`' default.** Emacs computes it from
+   `(face-valid-attribute-values :box)`; that function is not ported. The
+   question it asks - can this display draw a box? - is
+   `display-supports-face-attributes-p '(:box t)`, which the tree already
+   answers per front end, so the default uses it. The graphical/tty split
+   is the same one Emacs's expression produces.
+
+6. **`custom-show`'s `pp-to-string` is `prin1-to-string`.** Emacs's
+   `:custom-show` lambda for `editable-field` asks whether the printed
+   value has a newline or is longer than 40 characters. The tree has no
+   `pp`; its object printer answers the same two questions.
+
+7. **`widget-apply` resolves command symbols through the command
+   table** (`wid-edit.scm`). Emacs's `funcall` reaches a function or a
+   command through the one obarray. Cus-edit's actions name commands
+   (`:action Custom-set`) and ordinary functions
+   (`custom-toggle-hide-variable`) alike. The widget registry handles the
+   latter; the command table lookup is what makes the former work, and
+   it is the same obarray-replacement the tree uses everywhere.
+
+8. **A seam in `warnings.scm`.** `warnings-suppress` calls
+   `customize-save-variable`, which Emacs autoloads from `cus-edit.el`.
+   `warnings.scm` used to import `(schemacs cus-edit)` directly, and that
+   becomes a cycle as soon as cus-edit imports the widget library (which
+   imports warnings for `display-warning`). The call now goes through
+   `*customize-save-variable-function*`, which `cus-edit` installs as it
+   loads - the autoload, spelled the way this tree spells one. A warning
+   suppression used in a process that never loaded cus-edit now signals
+   that it needs it, where Emacs would autoload it.
+
+9. **Info links cannot be followed.** `custom-manual` derives from
+   `info-link`, whose action in `wid-edit.scm` says "Info is not ported";
+   the same applies to `Custom-help` (`(info "(emacs)Easy Customization")`
+   in Emacs), which messages the node instead.
+
+## Fixed on the way
+
+`cus-face.scm`'s `(define-obsolete-function-alias 'custom-facep 'facep
+"28.1")` passed *quoted* names to a macro whose arguments are identifiers;
+`define-alias` then did `symbol->string` on `(quote custom-facep)`. It is
+`(define-obsolete-function-alias custom-facep facep "28.1")`, and the
+library imports `facep` (the alias target) - the file had never been
+loaded by anything until this tranche, so neither fault had shown.
+
+`custom-mode-link-map`'s Emacs `(define-key map [down-mouse-2] nil)` is
+`%keymap-remove-binding!` on the copied map, because a binding stored as
+`nil` means "not bound here" to this tree's lookup.
+
+## Verification
+
+`cus-face.scm` and `cus-edit.scm` compile; the remaining compile warnings
+are exactly the forward references to the next tranche (`custom-save-all`,
+`custom-redraw`'s face helpers, `Custom-mode`, the `customize-*`
+commands). `schemacs/imports.scm` regenerated (162 libraries, 7407
+names). The Custom-mode map resolves `C-c C-c` to `Custom-set`, the
+`customize` group lists its ten members, `custom-unlispify-tag-name`
+answers "Fill Column", and `custom-sort-items` reproduces Emacs's ordering
+in a direct probe. The suite battery was not re-run in this pass.
+
+**A running editor keeps the code it started with** - restart before
+looking at any of it.
+
+# The Customize UI, second half of stage 2: the variable widget works
+# (2026-12-02)
+
+Continuing the staged `cus-edit` port: the `custom-variable` widget,
+`custom-visibility`, Custom mode and the option commands are in, and
+**`M-x customize-option` now builds a real Customize buffer and applies
+edits**. `test/cus-edit-ui-test.scm` (new, 12 assertions) drives it
+headlessly through `(schemacs test-display)` and is in the suite runner.
+
+## What landed
+
+| Emacs | here |
+|---|---|
+| `cus-edit.el:2724-3529` | `custom-variable-type`, `-value-create`, `-documentation`, `-state`, `-modified-p`, `-state-set`, `-standard-value`, `-current-value`, `-action`, `-edit`, `-edit-lisp`, `-set`, `-mark-to-save`, `-save`, `-reset-saved`, `-mark-to-reset-standard`, `-reset-standard`, `-backup-value`, `-reset-backup`, the extended menu, `custom-toggle-hide-variable`, `custom-toggle-hide-all-widgets`, the tag actions |
+| `:3530-3546` | the `custom-visibility` widget and face |
+| `:4557-4571` | the `custom-group-link` widget and its action (defined early; see below) |
+| `:5456-5607` | `Custom-no-edit`, `Custom-newline`, `Custom-goto-parent`, `Custom-mode-hook`, `custom-state-buffer-message`, `custom--initialize-widget-variables`, `custom--revert-buffer`, `define-derived-mode Custom-mode`, `(put 'Custom-mode 'mode-class 'special)` |
+| `:1256-1395` | `customize-option`, `customize-option-other-window`, and the `customize-variable`/`customize-variable-other-window` aliases |
+
+`custom-group-link` is defined ahead of its Emacs position because
+`custom-add-parent-links` (the `custom` widget) creates one whenever an
+option belongs to a group with parents; without it the first option in a
+nested group failed with `Invalid function: #f` (an undefined widget
+type resolves its methods to nil).
+
+## The wid-edit defects this first real use exposed
+
+Every one is an Elisp-nil or `set!`-value rule the stage-1 tests never
+reached, and each is now fixed where the C has the rule:
+
+1. **`widget-convert` kept the whole argument list for `:args`.** Emacs's
+   scan does `(setq args (cddr args))` as it walks keywords, so `:args`
+   receives only the *positional* tail. The port kept the original list,
+   and a documentation string passed after a keyword made `:indent` the
+   widget's value (`substitute-command-keys` then received `:indent`).
+   This was a real defect for every widget created with a positional
+   value after keywords.
+2. **`widget-docstring` treated a symbol as a property name.** Emacs's
+   `functionp` is true for a symbol naming a function, so
+   `:documentation-property 'custom-variable-documentation` calls the
+   function. The port used `procedure?` and fell into
+   `documentation-property` with the function's name as the property.
+   It now resolves through `%widget-functionp`/`%widget-function`.
+3. **`widget-field-start`/`-end` did `(car overlay)` on no overlay.**
+   A fresh editable field has no `:field-overlay` yet; Emacs's `(car nil)`
+   is nil, Scheme's is an error. Guarded with `pair?`/`overlayp`.
+4. **`widget-member` walked into `(cdr #f)`.** The widget-type chain ends
+   at nil in Emacs; the recursive call now tests `pair?` first.
+5. **`widget-field-validate` answered the unspecified value when the
+   value was valid** (an `unless` in value position, which is true in
+   Scheme). `custom-variable-set` read that as a validation failure and
+   called `goto-char` on nil.
+6. **`widget-default-value-set`'s `offset` had an `if` with no else.**
+   Emacs's is nil when point is outside the widget; Scheme's is the
+   unspecified value, which is true, and `(< offset 0)` then failed.
+7. **`set!` as a `cond` test is always true.** `custom-variable-set` and
+   `-mark-to-save` wrote `((set! val (widget-apply child :validate)) ...)`;
+   Guile's `set!` answers the unspecified value, so the validation branch
+   always ran and `goto-char` got nil. Both are
+   `((begin (set! val ...) val) ...)`. This is the same class as the
+   tree's earlier "`set!` is not `setq`" notes and will recur in any
+   ported Elisp that uses `setq` as a condition.
+8. **`(unless ...)` / `(when ...)` in value position** appeared twice
+   more: the validation predicate above, and `custom-add-see-also`'s
+   `(when links ...)` with `links` the empty list (true in Scheme),
+   which printed a bare "See also " heading.
+9. **A parameter was `set!`-en.** `custom--initialize-widget-variables`
+   wrote `(set! widget-mouse-face custom-button-mouse)`; a
+   `define-custom` parameter is set by calling it, and the `set!` replaced
+   the procedure with the face symbol, so the next `(widget-mouse-face)`
+   tried to apply `highlight`. It is `(widget-mouse-face custom-button-mouse)`
+   now.
+10. **`member` against a missing group property**, and **`(car (get
+    variable 'byte-obsolete-variable))`** - both Emacs nil cases (`(member
+    X nil)` and `(car nil)`) that the group/docstring paths hit.
+
+## Departures introduced, each named where it lives
+
+* **Custom mode's widget faces are set process-wide.** Emacs
+  `setq-local`s `widget-documentation-face`, `widget-button-face`,
+  `widget-button-pressed-face`, `widget-mouse-face`,
+  `widget-button-click-moves-point` and the widget button/link prefixes
+  so a Custom buffer draws differently from every other buffer. The
+  widget faces here are plain globals in `wid-edit.scm` (given the
+  compiler's constant-folding marker), so `custom--initialize-widget-variables`
+  sets them globally. With the two Custom buffers this tree can have, the
+  visible effect is the intended one; a program drawing widgets outside
+  Customize while a Custom buffer exists would see the Custom faces.
+* **`custom--hidden-state` is a parameter, not a buffer-local
+  variable.** `custom-toggle-hide-all-widgets` sets it process-wide.
+* **`custom-actioned-widget` is `*custom-actioned-widget*`.** Emacs
+  `let`-binds it around `widget-choose`; under the tree's convention a
+  dynamically bound variable is a parameter with stars.
+* **`custom-variable-documentation` drops Emacs's "automatically
+  becomes buffer-local" note**, because `local-variable-if-set-p` is not
+  ported. The docstring itself is the variable's own.
+* **`%custom-indirect-variable` is the identity.** `defvaralias` is not
+  ported, so `customize-option`'s alias branch and its "`X' is an alias
+  for `Y'" message cannot fire.
+* **Not carried in Custom mode**: the tool bar
+  (`custom-tool-bar-map`/`tool-bar-local-item-from-menu` over
+  `custom-commands`), `text-conversion-style`, the touch-screen keyboard
+  function, and Emacs's local `custom-options`/`custom-local-buffer`
+  bindings. `custom-options` remains the process-global variable the
+  buffer sets, which is Emacs's own (non-local) `defvar`, so a second
+  Custom buffer sees the first's list until it is created.
+* **Custom-help** still messages the manual node rather than opening
+  Info (not ported).
+
+## Verified
+
+* `test/cus-edit-ui-test.scm` (12): the option's buffer, its state line
+  `STANDARD`, the tag and boolean text, the docstring, the parent group
+  link, no false "See also"; then the boolean action toggles the widget,
+  marks the option `modified`, `Custom-set` changes the real option to
+  `#f`, and the state becomes `set`.
+* `test/cus-edit-test.scm` 32 (the groups/magic/utility rows from the
+  previous tranche).
+* The same path was driven in a live terminal editor through the REPL
+  back door, and the screen shows the Custom buffer with the mode line
+  `... (Custom)`.
+* `imports.scm` regenerated and compiled; the suite runner registers the
+  new test.
+
+# The Customize UI, third tranche: the custom-file writer (2026-12-03)
+
+`cus-edit.el:5024'-`:5340'` is in: `custom-file-name` (Emacs's
+`custom-file` function), `custom-save-all`, `customize-save-customized`,
+`custom-save-delete`, `custom-save-variables` and `custom-save-faces`.
+A save writes Emacs's two forms - the lexical cookie when the file is
+empty, `(custom-set-variables ...)` and `(custom-set-faces ...)` with
+the same comment headers - and a second save **replaces** the forms
+rather than appending. `test/cus-edit-ui-test.scm` is 29 (12 + 17).
+
+## What the tranche found, in the order it found it
+
+1. **`file-truename` raised for a file that does not exist yet.**
+   `custom-file-name` returns a truename, and a custom file's first
+   save is its first existence; the port was
+   `(canonicalize-path (expand-file-name filename))`, which raises
+   `No such file or directory`. Emacs's `file-truename` canonicalizes
+   the *existing* prefix and appends the missing tail; that is what
+   `files.scm` does now (a `catch 'system-error` around
+   `canonicalize-path` of each prefix, the missing components carried
+   down the recursion). Shared primitive, so its callers' suites were
+   run.
+2. **Visiting the written file hung in `hack-local-variables-confirm`.**
+   The cookie `;;; -*- lexical-binding: t -*-` was "risky", because
+   **the `safe-local-variable` table (`files.el:3982'-`:3995') was
+   never ported** - so every such cookie, every `fill-column:` and
+   every `tab-width:` asked a question Emacs does not ask, and under
+   the test display the question had no one to answer it. The table is
+   in `files.scm` now, with Scheme predicates (`boolean?`, `string?`,
+   `exact-integer?`), and `bidi-paragraph-direction`'s lambda accepts
+   both of this tree's nils.
+3. **`custom-save-delete` deleted the comments before the form.** The
+   Scheme reader skips comments invisibly, so the `start` recorded
+   before `(read port)` was *before* the cookie and the first
+   `;;; my custom file` header; Emacs's `forward-comment` calls are
+   what put its `start` after them. `%custom-datum-start` scans
+   whitespace, `;` line comments and nested `#| ... |#` blocks, and
+   only the datum is deleted. The regression: the Local Variables
+   fixture's own header and cookie survive a save.
+4. **The user-theme test compared the symbol with the whole entry.**
+   Emacs's `(eq 'user (caar (get symbol 'theme-value)))` was written
+   `(eq? 'user spec)` where `spec` is `(car-safe ...)` - so no variable
+   was ever "user", and the first save wrote an empty
+   `(custom-set-variables)`. It is `(eq? 'user (car spec))` now, in
+   both the variable and the face filters.
+5. **`old-buffer-name` was bound inside the `with-current-buffer` but
+   read outside it** - a scope slip the compiler's "possibly unbound"
+   warning named; it is in the outer `let*`, as Emacs's `let*` has it.
+6. **Guile has no `port-position`.** The position after `(read port)`
+   is `(file-position port)` from `(ice-9 ports)` on a string port
+   (measured: 0 before, 2 after reading `"ab"`).
+
+## Departures
+
+* **`custom-file` the function is `custom-file-name`**; the option is
+  the `define-custom` parameter `custom-file`. A Lisp-1 cannot hold
+  both names. `*custom-file-function*` is the seam the option's
+  callers use, and `custom-file-name` installs itself into it.
+* **`file-chase-links` is `file-truename`.** Both land on the same
+  file; Emacs's stops after a bounded number of links, Guile's
+  `canonicalize-path` has no such knob.
+* **`mapatoms` is the two registries**: `custom-variable-names` for
+  variables, `face-list` for faces. `customize-save-customized` walks
+  both.
+* **`pp`/`indent-pp-sexp` are not ported**, so a value whose printed
+  form is longer than 60 characters is written on one line where Emacs
+  re-indents it.
+* **`print-escape-control-characters` is not carried**, so
+  `custom-save-all`'s binding of it (bug#52554) is absent;
+  `print-length`/`print-level` are not carried either.
+* **`custom-save-icons` is not carried** (this tree has no icons
+  customization), and **`file-precious-flag` is not bound** because
+  this tree's `save-buffer` does not read it.
+* **`find-file-visit-truename` is not carried**; it is unnecessary
+  here because `custom-file-name` has already returned the truename
+  that `find-file-noselect` is given.
+* **`custom-save-delete` reads with the Scheme reader**, not Emacs's
+  `read` from a buffer port; the comment skip is the hand-written scan
+  above. `#;` datum comments are not handled (an Elisp custom file does
+  not use them).
+* **`user-init-file` and `init-file-had-error` moved down to
+  `dispnew.scm`** - `custom-file` reads them and `cus-edit.scm` sits
+  below `startup.scm` (which reaches it through `menu-bar`), so they
+  cannot stay in `startup.scm` and a seam could not be installed from
+  above. `startup.scm` imports and re-exports `*user-init-file*` and
+  `init-file-had-error`, so their Emacs-home readers are unchanged;
+  `load-init`'s handler sets `init-file-had-error` (a plain variable
+  with the mutability marker, as `after-init-time` has).
+* **The custom-file buffer is switched to `emacs-lisp-mode`** through
+  an import of `(schemacs progmodes elisp-mode)`, as Emacs's
+  `custom-save-all` does; the mode affects only that temporary buffer.
+
+## Still to come in `cus-edit.el`
+
+The group and face commands (`customize`, `customize-group`,
+`customize-face`, `customize-apropos`, ...); the
+`custom-face`/`hook`/`group` widgets; the Custom tool bar; and the
+directory-local section. `customize-save-customized` is in now.
+
+## Verified
+
+* `test/cus-edit-ui-test.scm` 29: the option UI (12, unchanged) and the
+  writer (17) - the cookie, one form of each kind, the saved value, a
+  second save replacing, the cookie surviving the replacement, a
+  visited buffer keeping its name and modified flag, a file's own
+  header surviving, the Local Variables block staying last, and the
+  `-q` refusals with and without NO-ERROR.
+* `test/startup-test.scm` 17 + 2: a successful init leaves
+  `init-file-had-error` false and a failing one sets it.
+* `test/files-test.scm` 64, `test/custom-test.scm` 43,
+  `test/loadup-test.scm` 16, `test/wid-edit-test.scm` 32,
+  `test/cus-edit-test.scm` 32 - all green after the shared
+  `file-truename` change.
+* `imports.scm` regenerated (162 libraries, 7464 names) and compiled.
+
+# The Customize UI, fourth tranche: the `custom-group` widget (2026-12-03)
+
+`cus-edit.el:4574'-`:5022'` and the commands that create it are in:
+`customize`, `customize-read-group`, `customize-group`,
+`customize-group-other-window`, the three group faces,
+`custom-group-tag-faces`, `custom-group-doc-align-col`, the
+`custom-group` and `custom-group-visibility` widgets,
+`custom-group-value-create` (the tree, hidden and visible branches),
+`custom-group-members`, `custom--filter-obsolete-variables`,
+`custom-group--draw-horizontal-line`, the action/set/save/reset/state
+functions and `custom-group-extended-menu`. The option buffer's
+`[Group]` links now work: activating one creates the group's buffer.
+
+## What it found, in the order it found it
+
+1. **`custom-sort-items` compared symbols with `string-lessp`.** The
+   port read `namea` as `(nth 0 a)` where Emacs reads
+   `(symbol-name (nth 0 a))`; with sorting off nothing happened, so the
+   first `customize-group` call was the first execution, and it died in
+   `compare-strings`. **Pre-existing** (the variable widget's buffer
+   never sorts). Fixed, and it makes
+   `custom-buffer-sort-alphabetically` actually work.
+2. **Guile's `length` is lists only**, and Emacs's `length` is any
+   sequence. The group's documentation test `(length doc)` (Emacs's own
+   shape) raised `string-length` on a string; so did the pre-existing
+   `:custom-show` predicate's `(length printed)`. Both are `%length`
+   (fns.c's `Flength`) now.
+3. **Every widget's `:buttons` could be an improper list.** The widget
+   code does Emacs's `(push BUTTON buttons)` after
+   `(let ((buttons (widget-get widget :buttons))) ...)`, where Emacs's
+   nil is `'()` and this tree's unstored widget property is `#f` - so
+   the first `cons` was `(button . #f)`. It is invisible until something
+   *deletes* the children (`custom-redraw` on a group), and then
+   `for-each widget-delete` raises "Not a list". All eight sites
+   (`cus-edit.scm` four, `wid-edit.scm` four) read
+   `(or (widget-get widget :buttons) '())` now.
+4. **`move-overlay` did not coerce markers.** The redraw's button
+   overlays are moved to marker positions
+   (`buffer.c:3717'` takes "a number or marker", as `make-overlay`
+   does), and the port's `(min beg end)` raised on the marker. It goes
+   through `*check-fixnum-coerce-marker-function*` now, beside
+   `make-overlay`'s - a shared primitive, so the buffer/textprop/mouse
+   suites were run.
+5. **The block defined `custom-group-link` a second time.** The earlier
+   port already had it (`:3244'` in this file, its Emacs position
+   before the group widget); the duplicate was dropped.
+
+## Departures
+
+* **`dolist-with-progress-reporter` is not ported.** The member walk is
+  a `for-each`, and the two `(message "Creating group...")` calls around
+  it are the visible part of the reporter this buffer needs; the
+  incremental percentage messages are absent.
+* **`custom-group-menu-create` is not carried.** The widget's
+  `:custom-menu` property names the symbol, but nothing defines it, so a
+  mouse context menu on a group widget is not available; the keyboard
+  action (the extended menu) is.
+* **A group whose members are faces cannot be expanded yet.** The group
+  list is correct - `defface`'s `:group` registers the face, and
+  `custom-faces`'s member list contains `custom-face` entries - but the
+  `custom-face` widget (`cus-edit.el:3826'-`:4556'`) is the next
+  tranche, and `widget-convert` raises "Invalid widget type
+  custom-face" when such a subgroup is opened. Hidden subgroups draw
+  fine; only the expansion is blocked. `customize-face` is blocked on
+  the same widget.
+* **The horizontal rule may not span the window.** Emacs spells it as
+  an overlay `before-string` with a `(space :align-to ...)` display
+  spec; this renderer draws overlay strings, but `:align-to` in buffer
+  text is not honoured (the mode line's is), so the rule is the newline
+  and its underline only. Named rather than faked.
+* **Not carried in the same section**: `customize-mode`,
+  `customize-changed`, `customize-face`, `customize-apropos`,
+  `customize-unsaved`, `customize-rogue`, `customize-saved`,
+  `customize-customized`, `customize-symbols`, `customize-browse` and
+  the tool bar.
+* **Placement departure**: `customize`, `customize-read-group` and
+  `customize-group` are `:1256'-`:1324' in Emacs, before the variable
+  widget; here they sit with the group widget they create because they
+  read its state functions. The file is still cus-edit's.
+
+## Verified
+
+* `test/cus-edit-ui-test.scm` 38 (12 option + 17 writer + 9 group): the
+  group buffer from the option buffer's parent link, the group widget
+  as the buffer's option, the aggregated `saved` state, the group's
+  documentation, a variable member's tag, the `Subgroups:` subtitle,
+  and the non-empty member list.
+* `test/cus-edit-test.scm` 32, `test/custom-test.scm` 43,
+  `test/startup-test.scm` 19, `test/loadup-test.scm` 16,
+  `test/files-test.scm` 64, `test/wid-edit-test.scm` 32,
+  `test/buffer-test.scm` 33, `test/textprop-test.scm` 51,
+  `test/mouse-test.scm` 90 - all green.
+* `imports.scm` regenerated (162 libraries, 7485 names) and compiled.
+
+## An audit catch from the same pass
+
+`make-backup-file-name-function` was a plain `defvar` here, citing the
+*installed* 31.1's source, while GITE's master (32.0.50) makes it a
+`defcustom` (`files.el:5757`). The port follows GITE: it is a
+`define-custom` whose standard value is the
+`make-backup-file-name--default-function` *procedure*, so the function
+is now defined before the declaration (Emacs's `#'SYMBOL` is the symbol
+there; a definition is a value here). `tools/defcustom-audit.py` is
+clean again - **run it after adding a variable**, it catches exactly
+this drift.
+
+# The Customize UI, fifth tranche: faces, and the `list-copy` that
+# broke compiled literals (2026-12-03)
+
+`customize-face` / `customize-face-other-window`, the `custom-face-edit`
+and `custom-display` widgets, the whole `custom-face` widget with its
+state/set/save/reset operations and menus, and the `face`, `hook` and
+`fringe-bitmap` widgets are in `schemacs/cus-edit.scm`. Under them the
+faces layer gained the spec functions the widget reads. Along the way a
+**shared primitive bug** was found and fixed, and it is the part of this
+section to read first.
+
+## `(srfi srfi-1)`'s `list-copy` mutates its argument
+
+This tree's `copy-sequence` used SRFI-1's `list-copy` (fns.scm's import
+said so in a comment). That implementation is:
+
+```scheme
+(let ((result (cons (car lst) (cdr lst))))
+  (let lp ((tail result))
+    (let ((next (cdr tail)))
+      (if (pair? next)
+          (begin (set-cdr! tail (cons (car next) (cdr next)))
+                 (lp next))
+          result))))
+```
+
+`lp` recurses on `next` - the *original* list - and `set-cdr!`s it from
+the second pair on. Measured:
+
+* on a mutable list the source's cdr chains are rewritten in place
+  (`(let* ((tail (list 'c 'd)) (x (cons 'a (cons 'b tail))))
+  (list-copy x) (eq? (cddr x) tail))` answers **#f**; a correct copy
+  leaves it #t);
+* on an **immutable** list - a compiled literal - it raises `Wrong type
+  argument in position 1 (expecting mutable pair)` at the third element,
+  or, in a compiled build, crashed the process: Guile compiled the
+  `set-cdr!` into a jump through a corrupt pointer (SIGSEGV, rip in an
+  unmapped page), which is what the editor showed.
+
+The crash happened at load time in
+`(define %custom-face-edit-widget (widget-convert 'custom-face-edit))`:
+`widget-convert` does `(copy-sequence type)` on a widget-type literal
+(`(choice :tag "Width" ...)`) that comes from `custom-face-attributes`
+in compiled `cus-face.scm`. It reproduced only when enough of the tree
+was compiled; a source-only tree reached the next form. Bisected to
+`fns.scm` (the bisect harness stashed whole `.go` sets; see the
+session). A minimal probe walked a copy of the width attribute and found
+alternate pairs immutable - the copy sharing the source's spine.
+
+Fixed at the source: `fns.scm` and `core/seq.scm` no longer import
+SRFI-1's `list-copy`; both already import `(scheme base)`, whose
+`list-copy` copies every pair and shares only the final non-cons tail
+(measured `(a b . c)` and non-mutation). `test/fns-test.scm` gained a
+`copy_sequence` group whose identity row **fails on the SRFI-1
+implementation** (`#f` instead of `#t`), so the bug cannot return
+quietly. This is a shared primitive: the full battery was run.
+
+## `face-modified` was set for every realized face
+
+`customize-face` reported "CHANGED outside Customize" for every face,
+even untouched ones. Emacs's rule (`faces.el:865`) is
+
+```elisp
+(let ((where (if (null frame) 0 frame)))
+  (if (memq where '(0 t)) (put (or (get face 'face-alias) face)
+                               'face-modified t)))
+```
+
+- a nil (or `t`) FRAME is a *new-frame-default* change and marks the
+  face; a frame's own realization does not. This tree has one set of
+  attributes, and both `face-spec-set-2` and `face-spec-reset-face`
+  realize a face - Emacs calls `set-face-attribute` there with the frame
+  being realized, so no mark. Here they call the new internal
+  **`%set-face-attribute-1`** (the attribute loop, background-mode hook
+  and garbage step, without the mark); `set-face-attribute` is the
+  public wrapper that marks for nil/`t` and then calls it. Measured
+  after: an untouched `region` is `standard` at `customize-face`, where
+  it was `changed`.
+
+## `(get face 'theme-face)` is `'()` after a reset - and `'()` is true
+
+`custom-push-theme`'s reset branch ends `(put symbol prop (delq setting
+old))`, and `delq` answers `'()`; Emacs's nil. `custom-face-state`'s
+`(cond (comment 'changed) (theme-face 'themed) ...)` therefore said
+`themed` for a face that had just been reset to standard. Every nil test
+in that function is a `%custom-nonnil` now (the file's existing helper).
+Measured: `state standard` after Reset to Standard, as Emacs answers.
+
+## The `-- Empty face --` placeholder
+
+The port inserted it once per *unused* attribute; Emacs's
+`custom-face-edit-value-create` (`cus-edit.el:3609-3615') has no else
+arm in the `dolist` - unused attributes are simply not shown - and
+inserts the placeholder once, only when the face has neither values nor
+defaults nor Show All. Fixed; the face UI test pins
+`count-substring "-- Empty face --" = 0` on an untouched face.
+
+## What was measured against Emacs, and how
+
+`emacs -Q --batch -l` a file: `customize-face 'region`, then read the
+widget's state, the child's `widget-value`, `custom-face-state`,
+`custom-face-widget-to-spec`, and the same after `custom-face-set` and
+`custom-face-reset-standard`. Notable answers of Emacs's own that are
+pinned in the test:
+
+* initial state `standard`, widget state `standard`;
+* after a Set, face state `set` and widget state `set`;
+* **after Reset to Standard, the face state is `standard` but the
+  widget's state is `modified`** - the reset redraws the magic line and
+  not the editor, whose value becomes an empty spec, so the widget's
+  own comparison fails. The port matches; do not "fix" it to
+  `standard`.
+
+## Faces-layer changes under the widget
+
+* `face-spec-set` is Emacs's now: the defface/override specs are stored
+  in this library's tables (`face-defface-spec`/`face-override-spec`
+  accessors - the tree's representation), `customized-face`/`saved-face`
+  as symbol properties, `face-modified` cleared, then `make-face` +
+  `face-spec-recalc`. Setting a face spec via Custom empties the
+  override spec, as `faces.el:1697` does.
+* `face-spec-choose` takes Emacs's `(SPEC FRAME NO-MATCH-RETVAL)`; the
+  theme application passes `#f no-match`.
+* Added `face-attr-construct`, `face-attr-match-p` (the full
+  face-attribute-name-alist walk, including :bold/:italic legacy),
+  `face-spec-match-p`, `face-default-spec` (through the accessor),
+  `face-user-default-spec`, `face-documentation`'s table read,
+  `face-documentation`.
+* `custom-fix-face-spec` (`custom.el:1012`) is in `custom.scm`
+  (`:bold`/`:italic`/`:reverse-video` conversion) and used by
+  `custom-face-edit-fix-value`.
+* `move-overlay` coerces marker BEG/END through the marker seam
+  (`CHECK_FIXNUM_COERCE_MARKER`): `face-attr-construct`-driven code
+  passes markers.
+
+## Lisp-1 renames and placement
+
+* Emacs keeps a *variable* `custom-face-edit` next to the widget type,
+  and the same for `custom-face-all`. The converted objects are
+  `%custom-face-edit-widget` and `%custom-face-all-widget` (the names
+  the code uses where Emacs says `(widget-apply custom-face-edit ...)`).
+* The per-widget menus are keymaps with procedures; the `custom-face-menu`
+  /`custom-face-extended-menu` entries are built where Emacs defines
+  them, with the same actions.
+* **`find-face-definition` is not ported** (`find-func.el`), so the face
+  link's action messages the face name instead of jumping to its
+  defface. Named in the source.
+
+## Still not carried
+
+*(Superseded by the sixth tranche below: `customize-apropos`,
+`customize-changed`, `customize-unsaved`/`-customized`, `-rogue`,
+`-saved` and `-mode` are all carried now. What is still missing is the
+Custom tool bar and the directory-local section.)*
+
+# The Customize UI, sixth tranche: the scanning commands, and the two
+# value-position bugs under them (2026-12-03)
+
+`customize-changed`, `customize-unsaved` (with `customize-customized`
+as its alias), `customize-rogue`, `customize-saved`,
+`customize-apropos` and its three type-specific wrappers are in
+`schemacs/cus-edit.scm`, on the pattern half of `apropos.el` in the new
+`schemacs/apropos.scm`. `customize-mode` is in too, its completion
+reading the command table - this tree's obarray of named commands,
+every mode being one - instead of Emacs's `obarray`. The Search field
+every Custom buffer carries
+now works - it had called an unbound `customize-apropos` since the
+buffer was ported, which was the file's one compile warning.
+
+## The obarray stand-in, named per command
+
+Emacs's `mapatoms` is this tree's registries: `custom-variable-names`,
+`face-list` and `custom-group-names`. Two differences are not
+observable and one is:
+
+* the registries can name a symbol twice, so every walk is
+  `delete-dups`ed first (an obarray has one entry per symbol);
+* enumeration order is the registry's, but every one of these commands
+  passes its findings through `custom-sort-items` before display;
+* **`custom-versions-load-alist` and `custom-load-symbol` are not
+  carried.** Emacs loads the libraries whose `:version` data lives in a
+  generated `cus-load.el` before `customize-changed` scans; this tree
+  has no loaddefs, and an option's `:version` is on its symbol as soon
+  as its defining library has loaded - which is the state the scan
+  reads. A test process (or an editor) that has loaded fewer libraries
+  therefore finds fewer changed options; that is what the version data
+  *is* here.
+
+`customize-version-lessp` reads its version numbers with
+`(read (open-input-string ...))`, as Emacs's `read` of a string; the
+wrong-type error is this tree's `(error "Wrong type argument: numberp,
+~s" ...)` spelling of `(signal 'wrong-type-argument (list 'numberp
+...))`.
+
+## `(srfi srfi-1)`'s `list-copy` mutates its argument - see the fifth
+## tranche above
+
+## Two value-position bugs this tranche's buffers walked into
+
+1. **`widget-docstring` answered the *unspecified value* when the
+   option had no documentation** (`(when (and (string? doc) ...) ...
+   doc)`). `widget-add-documentation-string-button`'s `(when doc ...)`
+   then made a `documentation-string` widget whose `string-match` raised
+   "Wrong type argument: #<unspecified>" - at the first
+   function-valued option in every `customize-changed`/`-rogue` buffer.
+   The Elisp `when` answers nil; the port is an `if` with `#f`.
+2. **The populate loop used `prog1` where Emacs has `prog2`.** The
+   Emacs code prints the progress message and *returns the widget*:
+
+       (prog2 (message "Creating customization items ...%2d%%" ...)
+              (widget-create ...)
+         ...)
+
+   `prog1` returns the message's value - so in any Custom buffer with
+   more than one item, `custom-options` was a list of the message
+   strings, `custom-magic-reset` never ran over a widget, and every
+   item's state read "UNINITIALIZED, you should not see this." One item
+   buffers took the other branch and were fine, which is why
+   `customize-option` tests never saw it. Measured: an eight-string
+   `custom-options` for `customize-rogue` before the fix.
+
+## Five standards that were placeholders
+
+`customize-rogue` reported eight options at every startup. Two were
+genuine (the test harness edits `default-frame-alist`), but five were
+options declared with a placeholder standard and given their real
+default *later by calling the parameter* - so `(get symbol
+'standard-value)` was not the default the option held:
+
+| option | was | now |
+|---|---|---|
+| `occur-mode-hook` | `'()` then `(occur-mode-hook (list turn-on-font-lock))` | standard `(list turn-on-font-lock)` |
+| `debug-ignored-errors` | `'()` then the `bindings.el` list | the list is the standard |
+| `*byte-count-to-string-function*` | `#f` then the procedure | declaration moved after `file-size-human-readable-iec`, standard the procedure |
+| `*fringe-indicator-alist*`, `*fringe-cursor-alist*` | `'()` then the alists | the alists are the standards |
+| `*adaptive-fill-function*` | `(lambda () #f)` - a *fresh closure* per standard-value call | `#f`, Emacs's default (the one caller guards) |
+
+`*mode-line-position*` is the subtler one: its standard expression
+contains `(:eval (lambda () ...))` entries, so re-evaluating the
+expression made fresh closures that were never `equal?` to the
+parameter's value. Emacs keeps a quoted form whose `:eval` entries are
+forms; here the default is computed once, before the declaration
+(`%mode-line-position-default`), and that object is the standard.
+After the fixes `customize-rogue` in a fresh editor lists only the
+harness's `default-frame-alist` edit.
+
+**The general rule**: a `define-custom`'s STANDARD must be the value
+the option actually holds; a later `(name value)` call is a user-style
+change outside Customize and *should* make the option rogue. When a
+default cannot be written at the declaration because its function is
+defined later, move the declaration down rather than call the parameter
+afterwards.
+
+## `completion--update-styles-options` and its seams
+
+`completion-category-overrides`'s `:type` (`minibuffer.scm`) names the
+converter `completion--update-styles-options` (`minibuffer.el:1217`),
+which was not ported - so building the Changed/Rogue buffers crashed in
+`widget-convert` with "Void function". The converter is in
+`minibuffer.scm` now. It needs `widget-put`/`widget-convert`, and
+**`wid-edit` imports `minibuffer`** - so those two arrive through the
+seams `*widget-put-function*` and `*widget-convert-function*`, which
+`wid-edit` installs (and registers the converter under its symbol) as
+it loads. Emacs needs neither seam because one obarray makes the widget
+functions reachable from `minibuffer.el`.
+
+## A third bug: `repeat` values never matched (two nils in the matchers)
+
+`customize-option '*completion-styles*` showed its value as a Lisp
+expression in the EDITED state instead of the repeat editor, because
+`widget-editable-list-match` answered `#f` for every value. Emacs's
+matchers test Elisp nil with `(listp value)`, `(null ...)` and
+`(while (and value ok))`; this tree has two nils and the value can be
+`#f` - `single-or-list` fills its unused slots with `#f' - so:
+
+* `widget-editable-list-match`'s `(or (pair? value) (null? value))` is
+  `%widget-nil?`-based, and its final `(null? (cdr ...))` too;
+* `widget-editable-list-match-inline`'s loop ends on
+  `(not (%widget-nil? value))`, not on `value` (an empty list is true);
+* `widget-group-match`'s `(or (pair? vals) (null? vals))` and its
+  `(null? (cdr match))` likewise.
+
+Measured on the converted `completion-styles` type:
+`((basic substring))`, `()`, `(basic)` and `#f` all answer `t`, as
+Emacs's do; before, all answered `#f`. The regression is in
+`test/cus-edit-ui-test.scm`'s commands group (STANDARD state, the
+`repeat` editor, value `(basic substring)`).
+
+## `apropos.el`'s pattern half
+
+`schemacs/apropos.scm` carries `apropos-read-pattern`,
+`apropos-parse-pattern`, `apropos-words-to-regexp`, `apropos-synonyms`
+and the six state variables. **Not carried**, and named in the file:
+the scanning commands (`apropos`, `apropos-command`, `apropos-value`,
+`apropos-documentation`, `apropos-internal`, ...), which all walk the
+obarray; `apropos-mode`, its keymap and button types; and the scoring
+machinery. `test/apropos-test.scm` pins Emacs 31.1's own answers for
+five patterns and the multiline wildcards.
+
+`apropos-read-pattern`'s `read-string` is `read-from-minibuffer`'s
+one-argument form, the tree's rule for that reader.
+
+# cus-theme: the theme editor, chooser and writer (2026-12-03)
+
+`schemacs/cus-theme.scm` is `lisp/cus-theme.el` whole: the
+`*Custom Theme*` editor (`customize-create-theme`, the mode and its
+map, the variable and face adders, the writer), the theme readers
+(`custom-theme-visit-theme`, `custom-theme-merge-theme`),
+`describe-theme` and its file reader, and the `*Custom Themes*`
+chooser (`customize-themes`, the checkbox toggles,
+`custom-theme-selections-toggle`, `custom-theme-save`). The Options
+menu's Customize submenu is ported with it.
+
+## The theme file format is this tree's
+
+Emacs's writer emits Elisp (`deftheme`, `custom-theme-set-variables`,
+`custom-theme-set-faces`, `provide-theme`); a theme here is a Scheme
+file (`schemacs/themes/NAME-theme.scm`, `load-theme`'s format), so
+`custom-theme-write` emits:
+
+    ;;; NAME-theme.scm --- created by Customize
+    (import (schemacs theme))
+
+    (define-theme NAME
+      "DOC")
+
+    (custom-theme-set-variables
+     'NAME
+     '(VAR VALUE))
+
+    (custom-theme-set-faces
+     'NAME
+     '(FACE SPEC))
+
+    (provide-theme 'NAME)
+
+The entries are data exactly as Emacs's theme files carry them (Emacs
+`prin1`s a quoted value, so a value that is not self-quoting is stored
+as `(quote VALUE)` and `custom-theme-recalc-variable` evaluates it -
+that part is unchanged and is why the written file reads back). The
+*written* entries' order is the section order; within a section the
+widget order is the buffer's, as in Emacs.
+
+`custom-theme-write-variables`/`-faces` print the theme name with a
+`princ` rather than `symbol->string`: `custom-theme-write` hands them
+the string the name field holds, as Emacs does, and `princ` prints a
+string's contents (a symbol's name) without quotes.
+
+A DOC containing a `"` (or a backslash before the closing quote) is
+inserted raw between quotes, which breaks the written file - and
+Emacs's writer does exactly the same (`(insert "  \"" doc "\"")`),
+so it is replicated rather than fixed.
+
+## The user's theme directory
+
+Emacs's writer expands into `custom-theme-directory`, a defcustom
+whose default is `user-emacs-directory/themes`. This tree's option
+`*custom-theme-directory*` defaults to `#f` ("unset"), and
+`custom-theme--load-path` falls back to `$XDG_CONFIG_HOME/schemacs`.
+`custom-theme--user-directory` is that fallback, now a named function
+in `theme.scm` (exported), used by both the load path and the writer -
+so a theme written by Customize is found again by `load-theme`.
+
+## The missing standard faces, and `facep` on strings
+
+Creating the theme buffer adds every face in
+`custom-theme--listed-faces`, and seven of Emacs's standard faces did
+not exist here: `variable-pitch`, `escape-glyph`, `homoglyph`,
+`secondary-selection`, `link-visited`, `mode-line-emphasis` and
+`isearch-fail`. `custom-face`'s value-create asks
+`custom-face-attributes-get`, which asks `face-attribute`, which
+signalled "Invalid face" - so `customize-create-theme` died on
+`variable-pitch`.
+
+The seven are now `defface`s in `faces.scm` with Emacs's specs
+(`variable-pitch`'s w32-only Arial workaround arm is dropped; there is
+no w32 build here). `isearch-fail` is `isearch.el`'s defface but lives
+with the other isearch faces in `faces.scm`, as `isearch` and
+`lazy-highlight` already did.
+
+`facep` now accepts a string as well as a symbol. Emacs's
+`internal-lisp-face-p` does - "A face name can be a string or a
+symbol" (`faces.el:269`) - and measured, `(facep "bold")` is non-nil
+while `(facep "BOLD")` is nil. This tree's `read-face-name` returns a
+symbol already, so the string arm is fidelity rather than a
+requirement of `cus-theme`.
+
+## Buffer-local state, and the mode maps' bindings
+
+The buffer's variables are accessor pairs over buffer slots
+(`custom-theme-name`, `custom-theme--save-name`, the two insert
+markers, ...), as the tree's convention requires;
+`custom-theme-allow-multiple-selections` is an Emacs defcustom, so its
+global value is a `define-custom` parameter and the chooser buffer's
+local slot is made where Emacs calls `make-local-variable` (from the
+global value when the buffer has none).
+
+Both mode maps get `:parent (make-composed-keymap widget-keymap
+special-mode-map)` (the primitive is `keymap.scm`'s, ported for this
+from `subr.el` because it needs `keymapp`) and `:suppress t` through
+`suppress-keymap`. `defvar-keymap`'s `:full t` is not modelled - this
+tree's keymaps carry no such flag, and nothing here reads it.
+
+**The key bindings are installed at the end of the library.** A
+`define-key` resolves its value when the form runs, and `C-x C-s` and
+`?` name commands defined below the maps; Emacs's `defvar-keymap`
+stores the *symbols* and the obarray resolves them at keypress time.
+The maps are made at the top (so the mode functions can use them) and
+the keys bound after the commands, with a comment at each map.
+
+## `describe-theme`'s buttons
+
+Emacs's `describe-theme-1` makes the file name a `help-theme-def`
+xref button and the word "customize" a `help-theme-edit` one. The
+`help-mode.el` button types are `define-button-type` forms, and that
+machinery is not ported, so both are plain text here: the file name is
+printed between `` ` `` and the substituted quote, and the last line
+reads "You can customize this theme." as text. Everything else in the
+description - the loaded/not-loaded sentence, the documentation and
+its `substitute-command-keys` pass - is the C's.
+
+## The Options menu's Customize submenu
+
+`menu-bar-custom-menu` (`menu-bar.el:670`) is ported whole: the
+eleven items (the three apropos scans, group/face/option, changed,
+saved, browse, the top-level group and Custom Themes) with Emacs's
+labels, display order and `:help` strings, bound in Options as
+`("Customize Emacs" ...)`. Emacs's display order was measured with
+`map-keymap` on a running 31.1 and is pinned in
+`test/menu-bar-menus-test.scm`. The item commands are ported; the
+five `;;;###autoload` commands of `cus-theme.el` are in
+`command.scm`'s `%command-autoloads`, so a keymap or M-x can name
+them before the library loads.
+
+## What is not carried
+
+Nothing of `cus-theme.el`: every function, variable, face and key in
+the file is ported, less the two xref buttons above. `cus-edit.el`'s
+Custom *tool bar* and its directory-local section
+(`dir-locals-customize` and friends) remain the Customize UI's
+outstanding items, as the previous handoff says.
+
+## Tests
+
+`test/cus-theme-test.scm` (new, 45) drives the whole file headlessly
+with `<test-display>`: the mode and its key bindings, the fresh
+buffer's 56 listed faces, adding a variable and a face, writing the
+`.scm` theme (every line asserted: header, import, `define-theme`,
+both `custom-theme-set-*` forms, `provide-theme`), loading it back,
+`describe-theme` (the file name, "It is loaded and enabled.", the
+documentation), `describe-theme-from-file`'s full and short answers,
+the chooser (mode, text, checkbox state, summary), toggling the
+checkbox off and on, visiting an existing theme into the editor,
+`custom-theme-revert`, merging a theme into a fresh buffer, and
+`customize-create-theme 'user`'s migration text and variable.
+`test/menu-bar-menus-test.scm` grew the Customize submenu group (5).
+`test/faces-test.scm` is unchanged and green with the seven new
+deffaces.
+
+# The Customize menu, the Custom tool bar, and `custom-options` per buffer
+# (2026-12-04)
+
+The last pieces of `cus-edit.el` that do not wait on the
+`.dir-locals.el` subsystem: Emacs's "Menu support" section
+(`:5330`-`:5448`), the Custom tool bar (`:5448`-`:5462`), and the two
+buffer-local variables the mode marks.
+
+## What landed
+
+- **`custom-menu-nesting`** (`:5336`, a defcustom -> `*custom-menu-nesting*`),
+  **`custom-face-menu-create`**, **`custom-variable-menu-create`**, the
+  `:custom-menu` method it puts on the `boolean` widget type,
+  **`custom-group-menu-create`**, **`custom-menu-create`** and
+  **`customize-menu-create`** (`:5330`-`:5423`), with the same names,
+  order and bodies as the C.
+- **`Custom-mode-menu`** (`:5425`), the `easy-menu-define` that puts the
+  "Custom" menu on `custom-mode-map` and `custom-field-keymap`.
+- **The Custom tool bar** in `Custom-mode`'s body: `custom-tool-bar-map`
+  built lazily from `custom-commands` with
+  `tool-bar-local-item-from-menu`, and installed as the buffer-local
+  `tool-bar-map` - which `tool-bar.scm`'s `%tool-bar-map` already reads
+  (it is what isearch's bar uses).
+
+## Three translation rules, and the bugs they fixed
+
+1. **An item whose command Emacs writes as an expression holds a
+   procedure here.** `custom-menu-create` and the `:custom-menu` methods
+   return *vectors whose second element is `(customize-group ',symbol)`
+   etc.* in Emacs; `easy-menu-make-symbol` turns such an expression into
+   an interactive lambda at menu-definition time. This tree's
+   `(easy-menu-make-symbol FORM)` evals a form in the module the menu is
+   being defined in - and the conversion runs inside `easy-menu`'s own
+   module when the menu is filtered, where `customize-group` is not
+   bound - so the vectors carry procedures (closures over the symbol)
+   instead. Same behaviour, and it is the tree's convention for actions
+   (`(lambda () ...)` in `menu-bar.scm`).
+2. **A `:filter` value is a procedure**, not an expression:
+   `easy-menu-create-menu` calls it (`(arg menu)`) and
+   `easy-menu-filter-return` converts its answer.
+3. **A `:selected` form cannot name the option symbol the way Emacs's
+   does.** Emacs's boolean item puts the *option's name* there, and
+   evaluating that symbol reads the variable. A user option here is an
+   accessor; the form emitted is
+   `((custom--getter 'symbol) 'symbol)`, so it reads the option's value
+   with the declaration's own reader.
+
+## The pre-existing bug in `custom-reset-extended-menu`
+
+The three `:enable` slots were **thunk procedures**
+(`(lambda () (seq-some ... (custom-options)))`). The menu machinery
+*evaluates* a `:enable` value with `menu-item-eval-property`; evaluating
+a procedure yields the procedure, which is true - so every item was
+enabled for ever and the thunk never ran (its `(custom-options)` call
+would have raised if it had: it was written as a call of the then-list).
+They are now the C's call forms, built with quasiquote:
+
+    :enable (seq-some (lambda (option)
+                        (eq? (widget-get option ':custom-state) 'modified))
+                      (custom-options))
+
+which the menu evaluates when it builds. The regression is in the new
+suite: the item is enabled for a widget whose state is `modified` and
+disabled for `standard`.
+
+## `custom-options` is a buffer-local again
+
+Emacs `defvar`s `custom-options` and `Custom-mode` calls
+`(make-local-variable 'custom-options)`; the port had made it a *global*
+list, so two Custom buffers shared one and the menus of one acted on the
+other's widgets. It is an accessor pair over the buffer slot now
+(`custom-options` / `set!custom-options`), the mode makes the slot, and
+its `:enable`/`:visible` forms call the accessor.
+
+`custom-prefix-list` was still a plain variable, and `custom-menu-create`
+and the two group value-creators `let`-bind it around the children they
+build - the convention's test for a parameter. It is
+**`*custom-prefix-list*`** now (exported under the starred name), with
+`parameterize` at those three sites. `custom-unlispify-menu-entry` reads
+it by calling.
+
+## The `:custom-menu` symbol methods had to be registered
+
+`custom-variable`, `custom-face` and `custom-group` name their
+`:custom-menu` methods as *symbols* (`:custom-menu custom-variable-menu-create`);
+`widget-apply` resolves symbols through
+`widget-register-function!`/the command table, and a plain function
+symbol was unbound there ("Void function: custom-group-menu-create" the
+first time a group menu was built). The three are registered after
+their definitions, as `cus-edit` registers its other method symbols.
+
+## The tool bar's seam, and why the import cannot be written
+
+`tool-bar.el`'s `tool-bar-local-item-from-menu` is what builds the bar.
+`(schemacs tool-bar)` imports `menu-bar`, and `menu-bar` imports
+`(schemacs cus-edit)` - so cus-edit cannot import tool-bar (a cycle;
+measured as "no code for module (schemacs tool-bar)" and a puzzling
+"no binding ... in module (schemacs tool-bar)" from the half-loaded
+interface). Emacs needs no seam because the obarray holds the function
+by the time a Custom buffer is made.
+
+The seam is **`*tool-bar-local-item-from-menu-function*`** in cus-edit,
+and `tool-bar.scm` installs its function as it loads. Unset - a process
+with no tool bar library - means no Custom tool bar, which is what a
+terminal frame shows anyway. The bar is built lazily by `Custom-mode`
+(Custom's own reason: a load-time map would answer
+`display-graphic-p` wrongly when compiled).
+
+**A load-order quirk the tests expose**: `Custom-mode-menu`'s `:visible`
+forms are evaluated *when the easy-menu definition runs* (Emacs's
+`(eval visible)`), so in a session where `custom-file` and
+`user-init-file` are both nil - a headless test - "Apply and Save" and
+"Erase Customizations" are absent from the menu and the bar (Emacs
+leaves their keys in the map bound to nil, which this port does too).
+A real editor sets `user-init-file`, so all eight items appear; the
+suite pins the nil-bound state with a comment saying so.
+
+## `custom-local-buffer` is not carried (named)
+
+`Custom-mode` makes `custom-local-buffer` buffer-local in Emacs, and
+`custom-set-default` writes the *local* binding in that buffer when it
+is set. This tree's user options are parameters with no per-buffer
+binding; the accessor-pair options do have a `set!NAME` beside their
+parameter, but `define-custom` records only the global writer, so the
+declaration cannot find the local one. The mode's
+`make-local-variable` is therefore left out (with a comment) and
+`custom-set-default`'s note names the gap - implementing it means
+recording a buffer-local setter in `define-custom`, which is a
+variable-system change, not a Customize one.
+
+## What remains of `cus-edit.el`
+
+The directory-local section (`customize-dirlocals`, `:6018` onward).
+It waits on the **`.dir-locals.el` subsystem of `files.el`**, which is
+not ported at all here (`files.scm` says so where Emacs reads it):
+`dir-locals-file`, `hack-dir-local-variables`, `dir-locals-find-file`,
+`dir-locals-read-from-dir`, `dir-locals-set-class-variables`,
+`dir-locals-set-directory-class`, and `add-dir-local-variable` /
+`delete-dir-local-variable`. Porting that comes first; the Custom UI
+for it is then the ~250 lines at the end of `cus-edit.el`.
+
+## Tests
+
+- `test/cus-edit-menu-test.scm` (NEW, 30) - a suite with its own process
+  because it imports `(schemacs tool-bar)` (which loads menu-bar): the
+  Custom menu's presence and Emacs-measured item order, a command item,
+  the nil-bound saving-only items, the filtered Customize submenu,
+  `customize-menu-create`/`custom-menu-create`'s shapes (including a
+  boolean member's toggle vector), the boolean `:selected` form reading
+  the option both ways, the face and group menu creators, the reset
+  menu's `:enable` form enabled/disabled, the tool bar map (six items
+  with images and labels in a no-save session), and `custom-options`
+  being per buffer.
+- `test/cus-edit-ui-test.scm` (72) updated to the `custom-options`
+  accessor; `cus-edit-test` 32, `cus-theme-test` 45, `custom-test` 43,
+  `menu-bar-menus-test` 39, `tool-bar-test` 36, `wid-edit-test` 32,
+  `core/easymenu-test` 52, `loadup-test` 16, `keymap-test` 120.
+
+# Directory-local variables: `files.el`, `files-x.el`, and the Customize
+# editor (2026-12-04)
+
+The last Customize item is in: `cus-edit.el`'s directory-local section
+(`customize-dirlocals`, `:6018`-`:6317`) over the directory-local
+variables of `files.el` (`:4700`-`:5215`) and the directory-local half of
+`files-x.el`. **The file is `.dir-locals.scm` and its data is Scheme** -
+a correction made the same day, after the first version read Emacs's
+`.dir-locals.el` through a `nil`/`t` translator; see "The
+`.dir-locals.scm` file" below.
+
+## What landed, file by file
+
+- **`schemacs/files.scm`** - `dir-locals-class-alist`,
+  `dir-locals-directory-cache`, `dir-locals-get-class-variables`,
+  `dir-locals-collect-mode-variables`, `dir-locals--load-mode-if-needed`,
+  `dir-locals-collect-variables`, `dir-locals-set-directory-class`,
+  `dir-locals-set-class-variables`, `dir-locals-file`,
+  `dir-locals--file-names`, `dir-locals-file-p`,
+  `dir-locals--all-files`, `dir-locals--base-file`,
+  `dir-locals-find-file`, `dir-locals--get-sort-score`,
+  `dir-locals--sort-variables`, `dir-locals-read-from-dir`,
+  `hack-dir-local-variables`, `hack-dir-local-variables-non-file-buffer`,
+  `hack-dir-local--get-variables`,
+  `*hack-dir-local-get-variables-functions*`,
+  `*enable-dir-local-variables*`, `*enable-remote-dir-locals*`,
+  `*safe-local-variable-directories*`. `hack-local-variables` calls
+  `hack-dir-local-variables` inside `with-demoted-errors`, and its
+  `let` binding of `enable-local-variables` is a `parameterize`.
+  `hack-local-variables-filter` gained the C's dir-name rule - a *file's*
+  setting deletes a dir-local of the same name; a dir-local setting
+  leaves `dir-local-variables-alist` alone - and the
+  `safe-local-variable-directories` arm. `file-chase-links` and
+  `files--splice-dirname-file` came with it (the cache's mtime check).
+- **`schemacs/files-x.scm`** (new) - the directory-local half of
+  `files-x.el`: `read-file-local-variable`,
+  `read-file-local-variable-value`, `read-file-local-variable-mode`,
+  `modify-dir-local-variable`, `dir-locals-to-string`,
+  `read-dir-locals-file`, `add-dir-local-variable`,
+  `delete-dir-local-variable`, `copy-file-locals-to-dir-locals`, and
+  the `set-variable-value-history` record.
+- **`schemacs/cus-edit.scm`** - the whole directory-local section:
+  the two buffer-local widget records, the two maps, the commands
+  list, the menu, the lazy tool bar, the `custom-dirlocals-key`,
+  `custom-dynamic-cons` and `custom-dirlocals` widget types, the
+  actions, `Custom-dirlocals-mode` (and its `derived-mode-add-parents`),
+  the `custom-dirlocals-with-buffer` macro,
+  `custom-dirlocals-get-options`, `custom-dirlocals-validate`,
+  `Custom-dirlocals-revert-buffer`, `Custom-dirlocals-save` and
+  `customize-dirlocals`.
+- **`schemacs/editfns.scm`** - `with-demoted-errors` (see the placement
+  note below).
+- **`schemacs/dired.scm`** - `hack-dir-local-variables-non-file-buffer`
+  in `dired-mode` ("before sorting", `dired.el:2944`) and in
+  `dired-revert` (`dired.el:2274`).
+- **`schemacs/command.scm`** - the four directory-local commands in
+  `%command-autoloads`.
+- **`schemacs/wid-edit.scm`** - one bug fix, below.
+
+## The `.dir-locals.scm` file
+
+**The file is this tree's, and its data is Scheme.** `dir-locals-file`
+is `.dir-locals.scm` (and `.dir-locals-2.scm`), read with Scheme's
+reader and written with Scheme's `write` - the same decision that makes
+the init file `init.scm` and the custom file `custom.scm` rather than
+their Emacs names. Emacs's `.dir-locals.el` is Elisp syntax and is not
+read at all: `dir-locals-file-p` answers nil for it, and a directory
+holding only one is a directory with no directory-local variables here.
+The two names are separate features with separate files, not two
+spellings of one file.
+
+So `#f` is Emacs's nil - including the all-modes key - and `#t`/`#f`
+are values; a list is `(1 2)`, a vector `#(1 2)`, a string is `"x"`.
+Nothing is translated: there is no Elisp in the file to translate. The
+read is still one datum of the file's first datum, as the C's is, and
+the C's `read-circle` defence has no counterpart because this reader
+has no `#N=` syntax. `test/files-x-test.scm` writes an Emacs
+`.dir-locals.el` beside the `.scm` one and asserts the collector never
+sees it.
+
+**The `nil`/`t` translation that remains is for the `Local Variables:`
+text only** - the `-*-` line and the block in a file of any format,
+which are Emacs's file format. Its helper is
+`%file-local-variable-datum` (private in `files.scm`); it was
+`%elisp-datum` and exported in the first version of this pass. Nothing
+in the directory-local path calls it now.
+
+**The two-file merge** is `map-merge-with`'s function. Emacs's answer
+comes out of a hash table, so the *key order* is unspecified there; the
+port keeps the first file's order and appends the new keys, and merges a
+key present in both with the C's function: the second file's non-`eval`
+settings win, and both files' `eval` entries are kept in order.
+
+## `files-x.el`'s scope
+
+This library is the **directory-local half** of files-x.el. Not
+carried, each with its reason in the header: the file-local commands
+(`add-file-local-variable`, the prop-line pair, and the two
+`copy-dir-locals-to-file-locals*`) which edit a `Local Variables:` block
+nothing here writes; the connection-local variables (~700 lines) which
+need remote connections this tree does not have (`file-remote-p` is nil
+for everything); and `read-dir-locals-file`'s `project-current` arm
+(project.el is unported).
+
+The writer's `dir-locals-to-string` is the C's shape over this tree's
+`prin1-to-string` (`(schemacs print)`, whose object printer is Guile's
+`write`), so it writes Scheme bytes: `#f` where Emacs writes `nil`.
+`pp-to-string`'s line breaking is not reproduced - one long line reads
+back the same - but the function's own `\n` separators plus
+`indent-sexp` produce a stable, readable file, and the write test pins
+it byte for byte.
+
+The file's header is the tree's own:
+
+    ;;; Directory Local Variables
+    ;;; This file is Scheme data; the all-modes entry is keyed by #f.
+
+Emacs's header also carries `-*- no-byte-compile: t -*-` and a pointer
+to its manual's Directory Variables node. There is no byte compiler
+here and the cookie would be false, so it is not written; and the
+manual documents Elisp syntax (`nil`, dotted pairs written with Emacs's
+conventions), so pointing a reader of a Scheme file at it would
+mislead. The second line says the one non-obvious rule instead.
+
+## Bugs found and fixed under it (each shared, measured, and pinned)
+
+1. **`locate-dominating-file` treated `'()` as a match.** The port read
+   the NAME predicate's answer with `(cond (try ...))`, and `'()` is
+   true in Scheme where the C's nil is false - so `dir-locals-find-file`
+   answered the directory it started in even when that directory had no
+   `.dir-locals.scm`. The predicate's answer is now tested with Emacs's
+   truth (`(not (or (not try) (null? try)))`), and
+   `dir-locals--all-files` answers `#f`, not the `when`'s unspecified
+   value, when the directory is unreadable.
+2. **`locate-dominating-file`'s walk read `file` after `set!`-ing it.**
+   The C's `(equal file (setq file (file-name-directory
+   (directory-file-name file))))` relies on left-to-right argument
+   evaluation; Scheme's order is unspecified and the compiler evaluated
+   the second operand first, so the comparison saw the parent and the
+   walk stopped at the first directory it looked in. The two steps are
+   spelled out. This is the `progn`-in-a-test trap AGENTS.md records,
+   in its argument-order form.
+3. **`widget-editable-list-value-create` looped once more on `'()`.**
+   The C's `(while value ...)` stops at nil; `'()` is true here, so
+   every editable list built one empty entry - the blank group at the
+   end of `(widget-value custom-dirlocals-widget)`, which Emacs's
+   one-entry answer does not have. The loop is `(and value (not (null?
+   value)))`.
+4. **`ftell`, not `port-column`, in `modify-dir-local-variable`.**
+   `port-column` is the column within the current line; a
+   `.dir-locals.scm` datum spans lines, so the delete that removes the
+   old datum removed only its last line's worth of characters from
+   `point-min` and left the file's head behind. `(ftell port)` is the
+   absolute consumed count (Guile 3.0.11, measured).
+5. **`kill-buffer` was `(kill-buffer buffer-or-name)`.** Emacs's is
+   `&optional`; `Custom-dirlocals-save` calls `(kill-buffer)` with none.
+   It takes a rest parameter now, answering the current buffer for a
+   nil or omitted argument.
+6. **`no-byte-compile` had no `safe-local-variable` property.** Emacs
+   gets it from `bytecomp.el`'s `;;;###autoload(put ...)`; this tree has
+   no byte compiler, so visiting an Emacs `.dir-locals.el` - whose
+   header carries `-*- no-byte-compile: t -*-` - asked the
+   unsafe-variable question and, headless, hung. (This tree's own
+   `.dir-locals.scm` writer no longer emits that cookie.) The property
+   is put in
+   `files.scm` with a comment naming where Emacs puts it.
+   `c-set-style`'s `safe-local-eval-function` (`files.el:4003`) came
+   with it.
+7. **`with-demoted-errors` had to live in `editfns.scm`.** It is
+   `subr.el`'s, but its body calls `message`, and `(schemacs subr)` is
+   below the library that has it. A named placement departure. A quit
+   is re-raised (the `ignore-errors` rule).
+
+## A measured Emacs behaviour the tests record
+
+`add-dir-local-variable` with a string MODE (a subdirectory) writes
+`("sub/" . ((fill-column . 60)))`, and the collector's recursion reads
+that as *rule* entries - the key is the symbol `fill-column`, which is
+no mode - so the setting does not apply. Measured on Emacs 31.1; a
+working subdirectory rule needs one more level, which the interactive
+command does not write. The port reproduces the answer, not the
+documentation, and `test/files-x-test.scm` records it with the
+measurement.
+
+## The Custom editor's key binding and interaction details
+
+- `(interactive)` after a docstring falls through `define-command`'s
+  spec patterns (there is no "docstring + empty specification" clause);
+  it was read as a *body form* and would have called an unbound
+  `interactive` at the keypress. The three commands use
+  `(interactive '())`, the empty specification, as `Custom-help` does.
+- The two widget method names (`custom-dynamic-cons-value-create`,
+  `custom-dirlocals-symbol-action`) are registered with
+  `widget-register-function!`; `widget-apply` resolves method symbols
+  through that registry.
+- The tool bar goes through `*tool-bar-local-item-from-menu-function*`
+  (the cus-edit -> tool-bar import is a cycle; the seam is documented at
+  its definition).
+- **After Save the window shows `*Messages*` here where Emacs shows the
+  `*Customize Dirlocals*` buffer.** The cause is a pre-existing,
+  already-named departure in `frame.scm`: `replace-buffer-in-windows`
+  chooses `other-buffer`, where Emacs's C calls
+  `switch_to_prev_buffer (window, Qkill)` and so returns to the window's
+  previous buffer. The buffer itself is untouched (the test asserts it
+  still exists); only the window's choice differs, and it is the window
+  code's to fix, not this section's.
+
+## Tests
+
+- `test/files-x-test.scm` (NEW, 17): the two file names,
+  `dir-locals-file-p` (including that an Emacs `.dir-locals.el` is not
+  one), the written Scheme file byte for byte, that only the `.scm`
+  file is read when an Emacs `.dir-locals.el` sits beside it, the
+  all-modes key written and collected as `#f`, the empty
+  `(mode . ())` delete form, `dir-locals-find-file`,
+  the class registry, the collector (including the measured
+  string-entry behaviour and the subdirectory recursion's
+  `setcdr!` override for a working rule), the two buffer alists and
+  their C push orders, the non-file buffer case, the printer, and the
+  cache invalidation.
+- `test/cus-edit-ui-test.scm` +9 (81): Emacs's measured
+  `customize-dirlocals` answers (buffer, mode, file field, widget value,
+  one setting) and a save that rewrites the same bytes and leaves the
+  Custom buffer alive - on a `.dir-locals.scm` fixture.
+- `test/dired-mode-test.scm` +1 (75): a Dired listing carries its
+  directory's `.dir-locals.scm`.
+- `test/files-test.scm` 64, `editfns-test` 81, `cus-edit-menu-test` 30,
+  `cus-edit-test` 32, `cus-theme-test` 45, `custom-test` 43,
+  `dired-aux-test` 43, `dired-test` 31, `menu-bar-menus-test` 39,
+  `tool-bar-test` 36, `wid-edit-test` 32, `easymenu-test` 52,
+  `loadup-test` 16, `keymap-test` 120, `subr-test` 127,
+  `command-test` 79, `tty-editor-test` 391, `buffer-test` 33 - all
+  green, and `imports.scm` regenerated (165 libraries, 7663 names) and
+  compiled.
+
+# The rest of Customize: `setopt`, the marking helpers, Save Options,
+# icons and the theme commands (2026-12-04)
+
+The items left after the directory-local section, in the order they were
+proposed and taken. Every Emacs line number is GITE's 32.0.50 source,
+which is what these follow.
+
+## `setopt` and `setopt-local` (`cus-edit.el:1076`-`:1170`)
+
+`setopt--set`, the `setopt` macro, `setopt-local-type-mismatch`,
+`setopt--set-local` and the `setopt-local` macro. Both macros are flat
+`(NAME VALUE NAME VALUE ...)` pairs, which is Emacs's shape:
+
+```elisp
+(defmacro setopt (&rest pairs) ... (setopt--set 'var value) ...)
+```
+
+and are recursive `syntax-rules` here rather than a single `dolist`
+because each pair is compiled by the macro.
+
+The two helpers cannot be Emacs's `symbol-value`/`set-default`:
+
+- the value is read through `(get symbol 'custom-get)` or the
+  `define-custom` reader (`%custom-default-value`);
+- it is written through `(get symbol 'custom-set)` or the writer
+  (`%custom-set-default-value`);
+- the type check is `widget-convert` plus `:match`, with Emacs's
+  `warn` on a mismatch (`setopt-local-type-mismatch` carries its
+  docstring, `:version "32.1"` and `:safe #'symbolp`).
+
+**`setopt-local` is carried as far as the variable system allows.**
+Emacs's `setopt--set-local` calls `(set-default symbol value t)` - the
+third argument being the buffer-local flag - and this tree has two
+kinds of option: a buffer-local accessor pair (`paragraph-start`, ...)
+and a bare parameter. For the first, `custom-local-setter` finds the
+`set!NAME` procedure with `module-ref` **in the module that declared
+the option** and calls it with the value; for the second there is no
+per-buffer binding to write, and it raises a named error rather than
+silently setting the global. Closing the second half means giving
+`define-custom` a buffer-local form, which is a variable-system change
+and is not this pass's.
+
+The module recording exists because a parameter's `set!NAME` accessor
+is a *different binding per declaring library*, and a compiled library
+resolves it at compile time; `define-custom` therefore ends with
+`(custom-record-declaring-module! 'name (current-module))`, and
+`custom-local-setter` reads that. Two spellings of the option are
+resolved (`*name*`, and the bare name a `MODE-hook`-style option has)
+by `%custom-variable-name`, which is the one entry point for a name
+that might be either.
+
+**A `define-custom` expansion change means every library using it must
+be recompiled** before a compiled editor is trustworthy - the standing
+rule this file has for macro changes.
+
+## The marking helpers and `customize-toggle-option`
+
+- `custom-note-var-changed` (`custom.el:708`), `customize-mark-to-save`
+  (`:797`) and `customize-mark-as-set` (`:823`) - the three properties
+  (`customized-value`, `saved-value`, `customized`) over the
+  tree's reader/writer.
+- `custom-add-choice` (`custom.el`'s choice machinery) and
+  `%custom-choice-key`, beside the other `custom-add-*` functions.
+- `customize-toggle-option` (`cus-edit.el:1342`), completing over the
+  boolean custom variables - which is `custom-variable-names` filtered,
+  since there is no obarray - with the `toggle-option` alias.
+
+## `copy-theme-options` (`custom.el:1829`)
+
+A **placement departure**: it calls `customize-save-variable` and
+`load-theme`, and `cus-edit.scm` is the only library that reaches both
+without a cycle, so it lives there and says so.
+
+## The theme commands (`custom.el:1435`-`:1850`)
+
+`theme-list-variants`, `theme-choose-variant` and its `toggle-theme`
+alias, `custom-reset-variables` (carried and `make-obsolete`d, as the C
+declares it obsolete since 29.1), and `custom-theme--user-directory` -
+the `$XDG_CONFIG_HOME/schemacs` fallback factored out of
+`custom-theme--load-path` so the theme writer and the load path agree
+on where a written theme goes.
+
+## The icon widgets (`cus-edit.el`'s icon section)
+
+`define-widget 'custom-icon` (its methods are **quoted symbols**
+registered through `widget-register-function!` - a scheme macro cannot
+be given method names as symbols and find procedures), the state,
+save, reset-saved and reset-standard methods, `custom-icon-extended-menu`
+(its `:enable` entries are thunks, because a `:filter`/`:enable` value
+is a procedure here), the four type selectors
+(`custom-icon--images/emojis/symbols/texts-sub-type`), `custom-icon--type`,
+`custom-icon-value-create`, `custom-icon-action`,
+`custom-toggle-hide-icon`, `custom--icons-widget-value`,
+`custom-icon-set`/`-save`, `customize-icon`, `custom-icon-state-set`/`-state`,
+`custom-theme-set-icons`, `custom-set-icons` and `custom-save-icons`
+(the `(custom-set-icons ...)` half of the Custom file, which
+`custom-save-all` now writes).
+
+**`custom-icon-names` is a registry walk**, not `mapatoms`: it scans
+`custom-group-names`' members for a `custom-icon` type. There is no
+obarray to sweep, and a declaration records itself in the group
+registry.
+
+`icon-complete-spec` (`icons.el`) gained the optional `inhibit-theme`
+and `inhibit-inheritance` arguments, and merges a `theme-icon` spec over
+the standard one at the highest precedence - which is what makes a
+`custom-set-icons` setting survive an opt-out and a custom-icon state
+read back as `themed`.
+
+## Save Options (`menu-bar.el`'s `menu-bar-options-save`)
+
+A `define-command`, and its two lists are Emacs's **less the options
+whose packages are not ported** (the global modes, the debugger, the
+line-number modes, `menu-bar-mode` and `tab-bar-mode`/`tool-bar-mode`
+except the two that exist here) - each omission is a comment at the
+list. `blink-cursor-mode` is deliberately out: it is a hand-written
+command over a parameter, not a `custom-set-minor-mode` variable, so
+`customize-mark-to-save` has nothing to file for it; the comment says
+what would change that.
+
+## The two bugs this tranche found
+
+1. **`custom-theme-recalc-variable` installed the standard-value
+   *thunk* as the option's value.** The standard is a thunk in this
+   tree (`custom-declare-variable` stores `(list standard)`), where
+   Emacs's property holds an expression and `(eval (car valspec))`
+   evaluates it. A theme whose value is nil falls back to the standard
+   (Emacs's own rule, `custom.el:1758`), and the fallback
+   `eval`ed the thunk - Guile answers the procedure itself - so the
+   option held a procedure. The visible damage:
+   `copy-theme-options` compared the theme's value with the procedure,
+   decided the user had customized it, and asked a `yes-or-no-p`;
+   on a `<test-display>` with no scripted input that read spins, which
+   is how a suite hung. The fix calls the standard when the spec came
+   from `standard-value` and `eval`s a theme's expression otherwise.
+   The suite's "the option starts at its standard value" is the
+   regression.
+2. **An emptied theme property was stored as `'()`, not `#f`.** Emacs's
+   `put` with nil leaves the property nil; `'()` is true in Scheme, so
+   `disable-theme`'s `(unless (get symbol 'theme-value) (put symbol
+   'saved-value #f))` never ran, and a reader that asked whether a
+   theme setting remained was told yes. Both the `custom-push-theme`
+   reset branch and `disable-theme` now store `#f` when the deletion
+   leaves nothing - the file's own convention, stated at the top of the
+   library.
+
+## Tests
+
+- `test/cus-theme-test.scm` 51 (was 45): the `schemacs_cus_theme_commands`
+  group - the alias, `theme-list-variants` over a synthetic family,
+  the no-active `user-error`, `custom-reset-variables` and
+  `copy-theme-options` applying the suite theme's `#f` to an option
+  whose standard is `#t`. The suite also **starts by clearing its own
+  `/tmp` theme directory**; a timed-out earlier run left the theme file
+  behind and `custom-theme-write`'s overwrite question hung the next
+  run with no input to answer it. The custom file is bound to that
+  directory too, so `copy-theme-options`' save cannot reach the user's.
+- `test/cus-edit-test.scm` 55 (a `setopt` group, with the `srfi 64`
+  quirk noted in the file: a direct call of an imported `%`-named
+  procedure inside `test-equal` returns a wrong value in that module; a
+  `let` binding is the workaround).
+- `test/cus-edit-ui-test.scm` 95 (the icon group: the declaration, the
+  state ladder, `customize-icon`'s buffer, the theme record and
+  `custom-save-icons`' written form).
+- `test/files-x-test.scm` 17, `test/dired-mode-test.scm` 75.
+- The affected suites (cus-edit, cus-edit-ui, cus-edit-menu, custom,
+  cus-theme, menu-bar-menus, tool-bar, loadup, tab-bar, tab-line,
+  startup) are run on the settled tree; `tools/gen-imports.scm --check`
+  is clean (165 libraries, 7703 names).
+
+## Not carried
+
+*(Corrected 2026-12-04: the first two items of this list - the
+`help-theme-def`/`help-theme-edit` xref buttons and
+`custom-load-symbol`/`custom-autoload` - are carried now; see "The
+xref buttons, button.el and custom-load-symbol" below.)*
+
+- `custom-local-buffer` for a bare parameter option (above) - the
+  accessor-pair options support it, the parameters do not.
+
+## The Customize button crash: a command symbol is its body, not its
+## interactive entry
+
+Pressing "[ Apply ]" in a Custom buffer raised
+
+    Wrong number of arguments to #<procedure ... at schemacs/command.scm:979:8 (uarg)>
+
+The widget machinery applies a widget's `:action` with the widget and
+the event. Cus-edit's command buttons set `:action` to a *command
+symbol* (`Custom-set`, `Custom-save`, `Custom-reset-*`, ...), exactly
+as `cus-edit.el` does, and `wid-edit.scm`'s `%widget-function` resolves
+such a symbol through the command table. It returned
+`command-procedure` - `interactive-proc`'s interactive entry - where
+Emacs's `funcall` reaches the command's *function cell*, which is the
+command's body: `command-api` here. Emacs's `Custom-set` is
+`(&rest _ignore)` and tolerates the widget's two arguments; the
+interactive entry takes exactly the prefix argument (the `(uarg)`
+lambda of a string or expression specification), so applying it to
+`(widget event)` raised the error above.
+
+**The fix** is one word: `%widget-function` answers
+`(command-api command)`. It is also what Emacs's `funcall` answers for
+every widget `:action`/`:notify` property that names a command.
+
+The regression tests are `wid-edit-test.scm`'s
+`schemacs_wid_edit_command_action` group (a command symbol resolves to
+the body, and `widget-apply-action` calls it with the widget and the
+event) and `cus-edit-ui-test.scm`'s Apply-button row (the buffer's
+first `custom-command-buttons` entry has `:action Custom-set` and
+applying it answers `t`). Both were run with the old resolver put
+back: the three wid-edit rows and the cus-edit-ui row fail.
+
+# The xref buttons, button.el and custom-load-symbol (2026-12-04)
+
+Chris: *"fix the blink-cursor-mode, xref buttons for describe-theme, and
+custom-load-symbol/custom-auto-load"* - the three Customize items the
+2026-12-04 handoff had named. The blink-cursor-mode half (its
+`custom-declare-variable` and its Save Options entry) and the
+`custom-load-symbol` half were already in from the earlier pass; this
+one is the xref machinery, `lisp/button.el` under it, and the tests for
+all three. The Emacs lines below are GITE's; the measurements are
+`emacs -Q --batch` 31.1's.
+
+## `button.el`
+
+`schemacs/button.scm` was a three-function stub (`buttonize`,
+`buttonize-region`, `unbuttonize-region`). It is now the file:
+
+- **the type system** (`button.el:113`-`:181`): a type's properties live
+  on an *uninterned* `NAME-button` symbol (`button-category-symbol`,
+  the C's `(make-symbol (concat (symbol-name name) "-button"))`), which
+  the `category` text/overlay property points at; `define-button-type`
+  copies its supertype's plist at definition time (later supertype
+  changes do not propagate - the C's docstring says so and the test
+  pins it), and `button-type-put/get`, `button-type-subtype-p` walk
+  through it. The default type's properties are `button.el:93`-`:112`'s
+  `put`s (`face`, `mouse-face`, `keymap button-map`, `type button`,
+  `action ignore`, `help-echo`, `evaporate`, `rear-nonsticky`).
+- **the constructors**: `make-button` (overlays), `make-text-button`
+  (text properties, `button (list t)` on the text - the one-element
+  list is what `button-at` tests), `insert-button`, `insert-text-button`,
+  and `buttonize`'s region forms. `make-text-button`'s BEG may be a
+  string, in which case a propertized copy comes back.
+- **`button-get`/`button-put`/`button-at`**, with Emacs's marker answer
+  from `button-at` for a text-property button.
+- **the commands**: `push-button` (including its mouse-event arm),
+  `button-activate`, `next-button`, `previous-button`, `forward-button`,
+  `backward-button`, `button-label`, `button-type`, `button-has-type-p`,
+  `button-mode`.
+- **the maps** (`button.el:58`-`:80`): `button-buffer-map` (TAB, ESC TAB,
+  backtab) with `button-map` as its child (RET, mouse-2,
+  `<mode-line> <mouse-2>`, `<header-line> <mouse-2>`, follow-link). The
+  touchscreen bindings are not carried - no front end makes the event.
+
+Three bugs the port had, each caught by the new test:
+
+1. **`buttonize` discarded the propertized string.** `propertize`
+   answers a *new* string; the first version called it for effect and
+   returned the argument, so `(buttonize "click" f)` had no properties.
+2. **`push-button`/`forward-button`/`backward-button` had required
+   parameters** where Emacs has `&optional` (`button.el:467`, `:527`,
+   `:574`). The interactive specs supply only POS (or only N), so a
+   keypress raised "Wrong number of arguments"; they are rest
+   parameters now, as the tree spells `&optional`.
+3. **`(+ button 1)` in `button-start`/`button-put`** - the button a text
+   button's caller holds is a *marker* (`button-at`'s answer), and
+   markers do no arithmetic here. They coerce with `marker-position`
+   first, as Elisp's `1+` does through `CHECK_FIXNUM_COERCE_MARKER`.
+
+## `overlay-get` resolves `category` and the alias alist
+
+The one *shared primitive* this pass changed, and it was a real
+departure: **`overlay-get` is `lookup_char_property (plist, prop,
+false)`** (`buffer.c:4067` -> `intervals.c:1712`), not a bare plist
+read. It answers, in order: the overlay's own property; the value the
+overlay's `category` symbol carries for PROP; and an alias from
+`char-property-alias-alist`. It does *not* consult
+`default-text-properties` (that arm is TEXTPROP only).
+
+Measured: Emacs's `(button-type o)` for a `(make-button ...)` overlay
+with no type is `button` - the `default-button` category's `type`
+property - where the port answered nil. The alias arm is what makes an
+overlay carrying `font-lock-face` answer `face`.
+
+`buffer.scm` cannot call `lookup-char-property` (that lives in
+`intervals.scm`, which is above it), so the alias reader arrives
+through the parameter `*overlay-property-alias-function*`, which
+`intervals.scm` installs as it loads. The category arm uses the
+symbol-property leaf directly.
+
+## The xref machinery - `help-mode.el`'s half
+
+`help.scm` (help.el here) got Emacs's xref *state* and the C's call
+site:
+
+- `help-xref-stack`, `help-xref-forward-stack` and
+  `help-xref-stack-item` are the C's `defvar-local`s: a parameter for
+  the global default plus an accessor pair over the buffer's slot.
+- **`(put KEY 'permanent-local t)` is honoured by
+  `kill-all-local-variables` now** - the C's `(put 'help-xref-stack
+  'permanent-local t)` (`help-mode.el:118`-`:135`) exists because
+  `help-setup-xref` re-runs the major mode, which kills the buffer's
+  locals, *before* it pushes. Without the property the second
+  description wiped the first's item and no [back] button ever
+  appeared (measured in the suite before the fix: stack `()` after two
+  descriptions). `buffer.scm`'s `kill-all-local-variables` now keeps a
+  slot whose key carries the property, in addition to its fixed list;
+  `buffer.scm` imports the symbol-property leaf to ask.
+- `help-setup-xref` is Emacs's whole body: re-enable the mode, push
+  `(cons (point) help-xref-stack-item)` unless the item is nil, clear
+  the forward stack, truncate at 10 entries when interactive, then set
+  the item.
+- `help--window-setup` calls `help-make-xrefs` where the C does
+  (`help.el:2261`), through the seam `*help-make-xrefs-function*`
+  (help-mode is above help here). Emacs calls it directly there, *not*
+  through `temp-buffer-show-hook`, which is why a `with-help-window`
+  buffer gets its navigation buttons even though this tree's
+  `help--window-setup` does not run that hook.
+- `help-xref-following` is a parameter (help-do-xref `let`-binds it).
+
+`help-mode.scm` got the other half:
+
+- `help-do-xref`, `help-button-action`, the button types whose help
+  functions exist here (`help-xref`, `help-function`, `help-variable`,
+  `help-face`, `help-symbol`, `help-back`, `help-forward`),
+  `help-xref-button`, `help-insert-xref-button`,
+  `help-xref--navigation-buttons`, `help-go-back`/`help-go-forward`
+  and the `help-xref-go-back`/`-forward` pair, `help-mode-revert-buffer`
+  (wired as the mode's `revert-buffer-function`), the `n`/`p` page
+  motions, and the map's keys (`l`, `r`, `C-c C-b`, `C-c C-f`, the two
+  XF86 keys).
+- The mode's keymap parent is `(make-composed-keymap button-buffer-map
+  special-mode-map)`, as the C's `defvar-keymap :parent` - which is
+  where TAB/backtab and the mode's scrolling come from.
+- **`help-make-xrefs` is the C's *tail* only** (the trailing-newline
+  trim, the final newline, and `help-xref--navigation-buttons`). The
+  docstring scan is not carried: it asks `intern-soft`/`boundp`/
+  `fboundp` of every quoted symbol, which is an obarray question this
+  tree cannot ask. The function keeps its name and its BUFFER argument.
+- **An xref item names its function as a *symbol*** in Emacs
+  (`(list 'describe-theme theme)`), resolved by `apply` through the
+  obarray. There is no obarray here, so `%help-xref-function` resolves a
+  symbol through the command table and answers the command's *body*
+  (`command-api`) - an xref calls the function, not its interactive
+  entry. A procedure is used as it stands.
+
+Placement departures, all named in the files:
+
+- The button types `help-theme-def` and `help-theme-edit` are
+  `define-button-type` forms in `cus-theme.scm`, beside the commands
+  they name (`find-file`, `customize-create-theme`). `help-mode.scm`
+  cannot define them: `cus-theme.scm` imports help-mode, so the other
+  direction is a cycle - the same problem Emacs solves with the symbol
+  in the obarray.
+- The xref stacks live in `help.scm` rather than `help-mode.scm`,
+  because `help-setup-xref` (which pushes) is this tree's `help.scm`
+  function.
+- `help-follow-symbol`, `help-view-source`, `help-goto-info`,
+  `help-customize`, the find-func/Info/man/URL button types, the
+  context menu, the tool bar map and the bookmark record are still not
+  carried (each needs find-func, Info, or an obarray walk). The file
+  header lists them.
+
+## The `custom-load-symbol` test, and why `%load-hook` was needed
+
+`custom-load-symbol` was implemented in the earlier pass; this one
+tests it. Two traps in *observing* it:
+
+- **A module probed with `(resolve-module NAME #f)` is not a valid
+  "not loaded" oracle for an autoload**: the probe creates an empty
+  module directory, and the later autoload's `define-library` then does
+  not populate it (measured: `module-ref` stayed unbound after the
+  autoload). The test asks for a *name the library exports* instead -
+  unbound before the load, bound after - and never probes first.
+- **`apropos-internal` is not an exported name** (the library's header
+  says the scans are not carried); the first version of the test used
+  it and read a successful load as a failure. `apropos-synonyms` is
+  exported.
+
+The group pins: `custom-autoload`'s two properties (the library consed
+onto `custom-loads`, `#t` or `noset`), the autoload pass in
+`custom-theme-set-variables` loading the library of a variable with no
+`standard-value`, and `register-custom-load!`'s mapping loading the
+module it names.
+
+## `blink-cursor-mode`
+
+The command and its `custom-declare-variable` were in from the earlier
+pass; this pass adds its tests: `(custom-variable-p 'blink-cursor-mode)`
+is true, `customize-mark-to-save` stores `(#f)` when the mode is off
+and answers `#t`, answers `#f` with nothing to save at the standard,
+and the Options menu's `:button` form reads the parameter. The mode's
+body calls `blink-cursor-suspend`, which needs a selected frame - a
+frameless batch probe crashes where a real editor always has one; the
+test binds a `<test-display>` frame.
+
+## Verified
+
+`test/button-test.scm` (new, 32) is in `tools/run-suites.py`;
+`test/cus-theme-test.scm` is 62 (the `schemacs_cus_theme_xref` group:
+the two button types and their help-args, the stack entry, the [back]
+button and its follow), `test/custom-test.scm` 50 (the
+`schemacs_editor_custom_load` group, 7), `test/menu-bar-menus-test.scm`
+43 (the `schemacs_editor_menu_bar_save_options` group, 4). All green
+on the settled tree, as are the overlay-sensitive suites the
+`overlay-get` change reaches (mouse 90, faces 44, font-lock 21,
+dired-mode 75, buffer 33, textprop 51, tty-editor 391, pgtk 225).
+**The full suite battery is owed**: two attempts were stopped short -
+one lost to a `tail` pipe, one killed for system memory pressure -
+so run `python3 tools/run-suites.py` alone when the machine is free.
+
+# The magit port's first two dependencies: llama and cond-let
+# (2026-12-04)
+
+`magit-section.el` is being ported, and it stands on packages this tree
+does not have. Two of them are in and verified; the rest are named in
+AGENTS.md's handoff.
+
+## `llama.el` 1.0.6 - `schemacs/external/llama/llama.scm`
+
+https://github.com/tarsius/llama, the `##' macro ("compact syntax for
+short lambda"). `magit-section.el` uses `##oref' and friends on every
+other line.
+
+### `##' is not readable in Guile
+
+Emacs reads `##' as the symbol whose name is the empty string, so
+`(##oref % hidden)' is the two-element list `(## oref % hidden)' and
+calls the macro named `""'. **Guile's reader rejects `##' in source** -
+measured: `Unknown # object: "##"' - so no Scheme file can write it.
+The port uses llama.el's own documented alternative name, which
+`llama.el:186' provides for exactly this ("if you prefer to not use this
+somewhat magical symbol at all, you can instead use the alternative
+name `llama'"): every `(## FN BODY...)' becomes `(llama FN BODY...)'.
+The expansion is identical.
+
+### Optional parameters are a rest parameter
+
+Emacs's generated `lambda' has `&optional'/`&rest'; Scheme's has rest
+parameters and no optionals. A form with optionals expands to
+
+    (lambda (MANDATORY... . G)
+      (let ((O1 (%llama-optional-argument G 0)) ...)
+        (FN BODY...)))
+
+so `%llama-optional-argument' and `%llama-rest-argument' are names an
+expansion can mention; a library whose llama forms use `&'
+placeholders must import them (a form with only `%' placeholders never
+does). An arity Elisp would reject - too many arguments with no
+`&rest' - is accepted and the extras are ignored; the tree's
+`&optional'-as-rest-parameter convention.
+
+### Not carried
+
+`llama-fontify-mode' and its font-lock keywords (`llama.el:287'-`:509'),
+the three `define-advice' forms that make `##' complete and fontify in
+Emacs Lisp buffers (`:256'-`:283'), and the `partial'/`rpartial' example
+block - editing conveniences for Emacs Lisp source, not behaviour of
+the macro. `llama--left-apply-partially' and
+`llama--right-apply-partially' are carried because upstream defines them
+for use with `##'.
+
+Verified by `test/external/llama/llama-test.scm` (25), every
+expectation measured on Emacs 31.1 with llama.el loaded, using the `##'
+spelling there.
+
+## `cond-let.el` 1.1.5 - `schemacs/external/cond-let/cond-let.scm`
+
+https://github.com/tarsius/cond-let, the binding conditionals - the
+`$'-threading macros and the `and-let'/`while-let*' that Emacs lacks -
+that magit-section.el and all of magit use. Verified by a 65-case
+differential against Emacs 31.1 with the upstream file loaded
+(`tools/cond-let-diff/', interpreted **and compiled**, identical)
+and by `test/external/cond-let/cond-let-test.scm` (82).
+
+### The private names are the interface
+
+The Emacs file defines `cond-let' and `cond-let*' under those names and
+everything else as `cond-let--...'; users reach the private names
+through each file's `read-symbol-shorthands' block (`and-let*' ->
+`cond-let--and-let*', `and$' -> `cond-let--and$', ...). Guile has no
+reader equivalent, so the port exports the private names - the ones the
+Emacs file defines - and a ported file spells the mapping in its
+import:
+
+    (import (rename (schemacs external cond-let cond-let)
+                    (cond-let--and-let* and-let*)
+                    (cond-let--and$ and$)))
+
+which is exactly what the shorthand block is. `cond-let--and>' is an
+export alias of `cond-let--and$', as `cond-let.el:564' defaliases it.
+
+### Truth: `%non-nil?'
+
+Every value test the file writes as an `if'/`when'/`and' is
+`%non-nil?' - the tree's `!NILP' (`(not (or (not x) (null? x)))`), the
+rule `subr-x.scm''s `when-let*'/`and-let*' use. A binding whose value
+is the empty list therefore fails, as Emacs's nil does, and `0' or `""'
+succeeds. The standing data-model gap remains at the *return* value:
+`(and$ 1 '())' answers `'()' here and nil in Emacs - the same object
+semantically, different under `(if ...)' - so a test of a result must
+use the tree's nil test, not `if'.
+
+### `t' is `#t'; `else' is not a clause head
+
+`cond-let.el:124' compares the clause head with the *symbol* `t'; the
+port treats a `t' clause head as the literal `#t' everywhere (Emacs
+evaluates the symbol to t and throws), which the differential pins for
+`(t)', `(t body)' final and `(t body)' with clauses after it. Ported
+code should write `#t'. `else' cannot be a clause head at all: it is
+auxiliary syntax to Scheme's `cond'/`case' and the expander rejects it -
+though Emacs signals void-variable there too.
+
+### `catch'/`throw' are Guile's
+
+Emacs's `(catch ',tag BODY...)' becomes a Guile `catch' of a thunk with
+a handler answering the thrown value, and the tag is a per-expansion
+`gensym'. **Guile's `catch' rejects a key that is not a symbol**
+(`boot-9.scm''s `wrong-type-arg 2', measured), so the tag cannot be the
+pair Emacs's gensym is; an uninterned symbol serves. Unobservable except
+in a backtrace.
+
+### Binding vectors are Scheme vectors; bindings may be lists
+
+An Emacs clause `([x 1] [y 2])' is `(#(x 1) #(y 2))' here. Inside
+`when-let*' and friends a binding element may be a vector or a list, as
+Emacs's `pcase-let' destructures both - which is what magit uses
+(`(when-let* ((_ (not ...))))').
+
+### The macro machinery, and the one thing it must not do
+
+The transformer builds the expansion as a datum in which the caller's
+forms are *marked* and library-generated names are not, then `%emit'
+gives marked pieces the call site's context (`datum->syntax' on the
+macro form) and every other symbol this library's. The result must be a
+**bare list**: wrapping the whole expansion in `datum->syntax' hides
+its identifiers from psyntax's marking, and a lexically bound variable
+in the caller's code then resolves as unbound (measured).
+
+### The bug the compiler's warning named
+
+The first version pushed a binding-vector clause's form onto the
+accumulated body; `cond-let.el:99' *replaces* it (`setq body ...'),
+with the old body spliced inside the `let'. The duplicate copy sat
+outside the `let' and made `(cond-let #(#(x 5)) (x))' a ghost reference
+to x - which Guile's "possibly unbound variable" warning named, and
+which the values of the differential's cases had hidden. The
+regressions are the `cond-global-lone', `cond-global-star-lone' and
+`cond-global-fall' rows of the differential and the tests
+"a lone condition in the let sees the binding" and "a failing later
+clause falls out of the let".
+
+### Not carried
+
+`cond-let-font-lock-keywords' and `cond-let-fontify-mode'
+(`cond-let.el:547'-`:560'), which highlight `$' in Emacs Lisp source.
+
+# The magit port, tranche 3: cl-lib's subset (cl-lib, cl-macs, cl-extra,
+# floatfns) (2026-12-04)
+
+The magit plan's third step, the `cl-lib' subset `magit-section.el'
+needs: `cl-pushnew' (`cl-lib.scm'), `cl-defun'/`cl-flet'/`cl-flet*'/
+`cl-do'/`cl-do*'/`cl-psetq'/`cl-block'/`cl-return'/`cl-return-from'/
+`cl-typecase'/`cl-etypecase'/`cl-assert'/`cl-typep' (`cl-macs.scm'),
+and `cl-coerce' (`cl-extra.scm'), with `float' (`floatfns.scm') under
+`cl-coerce`'s float arm. Every expectation in the three new suites and
+the cl-seq additions was measured on Emacs 31.1 first.
+
+## What the port had to decide, and why
+
+- **Keywords at a call site are quoted here.** Elisp's `:c' is a
+  self-evaluating keyword symbol; Guile's `:c' is an ordinary symbol
+  and therefore a variable reference, so ported code writes
+  `(f 1 ':c 3)' - the tree's existing convention (`cl-seq.scm` passes
+  `':test'). Inside `cl-pushnew`'s expansion the macro quotes the
+  caller's keyword forms itself, which is what Emacs's
+  self-evaluation gives for free; `%cl-lib-emit` and `%cl-emit` carry
+  that arm with the comment.
+- **A keyword is a key only in a key position**: `&key` lookup is
+  `plist-member` (`cl--plist-member`), not `memq`, so `(list 3 :c 4)`
+  finds no `:c` - measured Emacs behaviour that a `memq` port gets
+  wrong silently.
+- **`cl-typep`'s `satisfies` spec and `cl-deftype-satisfies` take a
+  procedure object**, where Emacs stores and resolves a predicate
+  symbol through the function obarray (there is none here). `defclass`
+  will register a procedure for the EIEIO shim.
+- **`cl-typep`'s `(integer MIN MAX)` range spec is not carried**
+  (`magit-section.el` does not use it); every other spec form is.
+- **`cl-assert''s `cl-assertion-failed' has no separate condition
+  type** - this tree signals through `error` - so the `signal' arm
+  renders Emacs's own message text, "Assertion failed: FORM" with the
+  form's SHOW-ARGS values appended comma-separated (measured:
+  `"Assertion failed: (integerp x), \"s\""`), and a string SHOW-ARGS
+  is formatted with the tree's `~` templates. The `debug-on-error`
+  arm is not carried: this library sits below the debugger.
+- **`cl-defun`'s block is keyed by the symbol `--cl-block-NAME--`**,
+  quoted - `cl-return-from` is a separate expansion and cannot see a
+  `let`-bound tag under Scheme hygiene. `cl-return` names the block
+  `nil`, as Emacs's does, so it is only caught by `(cl-block nil ...)`.
+- **`cl-defun`'s too-many-arguments message is Guile's** ("Wrong
+  number of arguments to #<procedure z (a)>"), not Emacs's ("Wrong
+  number of arguments: #[(a) ...], 2") - the extra-argument call never
+  reaches the port's own check because the generated procedure's
+  arity rejects it first.
+- **`cl-flet`'s functions do not see each other** (Emacs's own
+  docstring; `cl-flet*` nests them so a later definition sees the
+  earlier). The test pins the unbound-variable failure and the
+  `cl-flet*` success.
+
+## Bugs the port found
+
+- **`cl-remove` removed only the first match**: its walk compared every
+  position with `(car chosen)` and never stepped through `chosen`.
+  Emacs's `(cl-remove 2 '(1 2 3 2 4))` is `(1 3 4)`; the port answered
+  `(1 3 2 4)`, and `cl-remove-if`/`-if-not` (which delegate to it)
+  inherited it. Fixed; `cl-seq-test.scm` pins the three rows.
+- **`cond` in generated code is truthy when nothing matches** - the
+  `cl-typecase` expansion needed its `(else #f)` spelled out, exactly
+  the trap the tree's handoffs keep recording.
+- **`(car (cdr look))` on a key with no value** is Emacs's nil but an
+  error here; the expansion guards with `pair?` so the "Missing
+  argument" check reports the right message.
+
+## Placement and wiring
+
+`cl-lib` imports `cl-adjoin` from `cl-seq` (both live in cl-seq.scm;
+the header there says why the cycle forbids the mirror placement).
+`cl-extra` uses `(schemacs fns)`'s `concat`/`vconcat`, `(schemacs
+data)`'s `aref`/`bool-vector`, and `(schemacs floatfns)`'s `float`;
+`floatfns.scm` is new and carries only `float` (`floatfns.c:296`) with
+the rest of the file integrated from Guile, as AGENTS permits. All
+four libraries are in `loadup.scm`'s session list and `imports.scm` is
+regenerated.
+
+## Not carried
+
+`cl-lib.el`'s generalized-variable macros (`cl-incf`, `cl-decf`,
+`cl-rotatef`, `cl-shiftf`, `cl-remf`, `cl-callf`, `cl-defstruct`,
+`cl-deftype`, `cl-the`, the `cl-*' predicates); `cl-macs.el`'s
+`cl-defmacro`, `cl-destructuring-bind`, `cl-labels`, `cl-dolist`/
+`cl-dotimes` (Emacs's own are core here), `cl-loop`, `cl-the`,
+`cl-check-type`, `cl-deftype`, compiler macros; `cl-extra.el`'s
+`cl-equalp`, `cl-maphash`, `cl-hash-table-count`, `cl-floatp-safe`,
+`cl-remprop`, `cl-getf`, `cl-type-of`; `floatfns.c`'s rounding and
+float-introspection DEFUNs (Guile's values stand in).
+
+# The magit port, tranches 4-7: nadvice, eieio, cl-print, cursor-sensor
+# (2026-12-04)
+
+The plan's remaining dependencies before `magit-section.scm` itself.
+Every behavioural expectation in the four new suites was measured on
+Emacs 31.1 first; DEPARTURES' earlier cond-let/cl-lib section records
+the tranche before this one.
+
+## nadvice - `(schemacs core nadvice)`
+
+- **The advice object is a Guile procedure** carrying `(HOW FUNCTION
+  MAIN PROPS)` as a procedure property; Emacs conses an `advice` record
+  onto the function. Applying one is therefore the same `apply` as
+  applying the function it wraps.
+- **The "function cell" is the shared module variable** the symbol
+  names - `advice--function-cell` looks in the caller's module (which
+  `define-advice` passes, an extra fifth argument this port adds),
+  then `(schemacs imports)`, then `(guile-user)`. Measured: a
+  `variable-set!` through any module's binding is seen by every
+  importer, so this is Emacs's function-cell semantics over Guile's
+  live import variables.
+- **A symbol with no binding keeps its advice in `advice--pending`**,
+  as Emacs keeps its own; measured: `advice-add` on a void function
+  succeeds there, `fboundp` stays nil. **Nothing here re-installs
+  pending advice when the function is later defined** - Emacs hooks
+  `defalias`; a Scheme `define` has no hook.
+- Keyword HOWs are quoted at a call site unless the macro quotes them:
+  `add-function` quotes its HOW in the expansion, so `(add-function
+  :around (var f) g)` reads as written; `advice-add` is a procedure
+  and takes `':around`.
+- **Not carried**: macro targets, autoloads, the docstring and
+  interactive-spec composition, `(local VAR)' places (buffer-local
+  advice), `advice--called-interactively-skip`, and the
+  `:interactive-only` runtime check (the HOW behaves as `:override`).
+
+## eieio - `(schemacs core eieio)`
+
+- `defclass` defines the class *variable* `<NAME>` (GOOPS) and the
+  EIEIO-style *constructor* `NAME` in the calling library, registers
+  the class for `class-p`/`eieio-object-class`/`eieio-object-p`, and
+  puts `cl-deftype-satisfies` as `eieio.el:275` does. `cl-defmethod`
+  specializers name `<CLASS>`; every class with no superclass derives
+  from `<eieio-default-superclass>`.
+- **`:initform` values are the caller's code** (emitted with the
+  call-site context) and must be written in Scheme: `nil` is `#f` or
+  `'()`, `t` is `#t`.
+- `slot-boundp` is GOOPS's `slot-bound?` under Emacs's name.
+- **Not carried**: `defgeneric`/`defmethod` (the EIEIO spellings),
+  accessors, `:allocation`, `initialize-instance`, `clone`,
+  `object-add-to-list`, `oref-default`, a `&rest` method parameter,
+  and `with-slots` as a *settable* place (its bindings are read-only
+  `let`s; EIEIO makes them setf-able - nothing ported sets one, and a
+  setter must use `oset`).
+- **`auth-source.scm`'s private `oset`/`slot-value` are no longer
+  exported** (they are local procedures over its own record); the
+  export made them collide with eieio's `oset` in `(schemacs imports)`.
+  A future pass could put that backend on the shim instead.
+
+## cl-print - `(schemacs core cl-print)`
+
+`cl-print-object` (a GOOPS generic), `cl-prin1` and
+`cl-prin1-to-string`, with the default method delegating to print.c's
+`prin1` and a cons method that recurses through the generic (so a
+class's own method shows up inside a list; `'X` for quoted forms).
+Measured against Emacs's `cl-prin1-to-string` for lists, dotted pairs,
+strings, numbers and `()` (the tree's empty list prints `()` where
+Emacs prints `nil` - the standing print.c departure).
+**Not carried**: print-length/level truncation, `#N=` circular
+notation, compile/hash/char-table methods.
+
+## cursor-sensor - `(schemacs core cursor-sensor)`
+
+The whole of `cursor-sensor.el`: `cursor-sensor-inhibit` (a plain
+defvar), `cursor-sensor--intangible-p`, `cursor-sensor-tangible-pos`,
+`cursor-sensor-move-to-tangible`, `cursor-sensor--detect`,
+`cursor-intangible-mode` and `cursor-sensor-mode` (buffer-local, the
+state in the generated `MODE-variable` slot).
+- **The window object becomes its buffer** in property lookups (this
+  tree's `get-char-property`/`get-pos-property` take buffers and
+  strings), so an overlay with a `window` property is not consulted.
+- Two bugs found while porting: `with-current-buffer` was not imported
+  (a missing import swallowed by `with-demoted-errors`, so every
+  `--detect` call quietly did nothing and the frame showed only the
+  demotion message's template), and Emacs's nil `cursor-sensor-
+  functions` had to be normalised to `'()` before `memq`/`dolist` -
+  `(cdr old)` is `#f` when the previous state held no functions, and
+  `(memq f #f)` raises here where Elisp answers nil.
+- Measured rows (all matching Emacs): move-to-tangible from six
+  (last-point, point) pairs on "abcdef" with [2,5) intangible, and
+  `--detect` logging `((1 entered))`, `((3 moved))`, `((4 left))` for
+  points 3, 4 and 6.
+
+## magit-section - `(schemacs external magit magit-section)`
+
+GNU Magit's `lisp/magit-section.el` (Magit 4.x, 2,722 lines), ported in
+the file's own order with its docstrings and on the four dependencies
+ported for it (`llama`, `cond-let`, cl-lib's subset, nadvice, the EIEIO
+shim, cl-print and cursor-sensor). Upstream:
+https://github.com/magit/magit. The test file's header records the
+Emacs-side harness; every differential was run against Emacs 31.1 with
+`(require 'magit-section)` on the same fixture, and the section trees,
+positions, idents, region selections, match answers, hook orders,
+cancellation, header merging, and per-position `magit-section`/`keymap`
+text properties all agree.
+
+### Representation departures
+
+- **A section hook is a parameter, not a symbol whose value is a list.**
+  `magit-register-section-hook!` maps the Emacs symbol to the parameter
+  both ways, so `magit-add-section-hook` and `magit-run-section-hook`
+  accept either spelling, and `magit-describe-section` prints the
+  symbol. Emacs's `boundp`/`default-boundp` walks in
+  `magit-add-section-hook` become `%hook-parameter`'s lookup.
+- **`magit-region-highlight-hook` is declared here, not in
+  magit-mode.el** (a placement departure): magit-mode is not ported and
+  this library is its only reader here. The option keeps Magit's name
+  and is a `define-custom`.
+- **`magit-thing-at-point` reads through `*thing-at-point-function*`**,
+  because `thingatpt.el` is not ported; a port of it installs the
+  function.
+- **`magit-section-any-region-invisible-p` reads through
+  `*isearch-range-invisible-function*`**, because `isearch.el`'s
+  `isearch-range-invisible` is not ported (this tree's isearch has
+  `search-invisible` but not that function). A port installs it; until
+  then the default answers nil ("visible"), which is Emacs's answer
+  with `search-invisible` nil.
+- **A keymap slot is looked up by name.** Emacs stores the *symbol* of
+  a variable holding the section's keymap and reads it with
+  `symbol-value`; here `%keymap-value` accepts a keymap object or a
+  symbol the tree's keymap registry knows (`keymap-by-name`), which is
+  what a library-level keymap made by the `keymap` constructor is.
+- **Two Lisp-1 splits.** `magit-section-cache-visibility` and
+  `magit-section-highlight-selection` are each an option *and* a
+  function in Emacs. The options keep their bare user-visible names
+  (they are `define-custom`s) and the functions of those names are
+  `magit-section--cache-visibility` and
+  `magit-section--highlight-selection`. The same split the earlier
+  handoff recorded for `magit-menu-common-value`/`magit-menu--desc-values`
+  (the variables there are `-cache` names).
+- **`#f` is Emacs's nil and `'()` is also nil.** Every truth test on a
+  slot or an answer that Emacs writes as a bare `(if X ...)` goes
+  through `%magit-nonnil`; `(not '())` is `#f` here, and two functions
+  (`magit-section-match-2` and `magit-section-position-in-heading-p`)
+  answered wrongly before it. Section positions are markers, and every
+  arithmetic use coerces with `%pos`.
+- **An ident's nil is `#f`.** `magit-section-ident` answers the same
+  conses Emacs does (`(TYPE . VALUE)`, chained child-first) with `#f`
+  for a nil value, and `magit-get-section` accepts it back.
+- **`magit-section-mode` is defined at the end of the library**: its
+  body names commands the file defines later, and a `define` may not
+  refer to a binding the same library has not yet made without a
+  "possibly unbound" warning. The keymaps and faces stay in the C's
+  place, because a binding is data.
+
+### Shared primitives ported or fixed for it
+
+- **`xor` (`subr.el:379`)** is `schemacs/subr.scm`'s, with Elisp's nil
+  answer `#f`.
+- **`where-is-internal` takes its optional arguments now**
+  (`keyboard.scm`): it had four required parameters where Emacs has
+  `(DEFINITION &optional KEYMAP FIRSTONLY NOINDIRECT NO-REMAP)`, and
+  magit-section calls it with one. This is the arity class: a ported
+  C function's `&optional` arguments are rest parameters here.
+- **`search-invisible`** (`isearch.el:264`) is a `define-custom` in
+  `schemacs/isearch.scm`. Magit's invisibility code reads it.
+- **The EIEIO shim's initforms were wrong, and the fix is in the
+  shim**: `:initform #f` was indistinguishable from *no* `:initform`,
+  so a slot written `:initform nil` was left unbound and every
+  `slot-boundp` test on it - `magit-section-maybe-paint-visibility-
+  ellipses` and friends - took the other branch. `defclass` now
+  distinguishes the two with a sentinel (`%eieio-no-initform`) and
+  emits GOOPS's `#:init-thunk (lambda () FORM)` (evaluated when the
+  instance is made, as EIEIO's initform is) rather than
+  `#:init-form`, which is not a GOOPS class option. The seam is
+  visible in magit-section's own code: a slot's absence is a fact the
+  file reads.
+
+### Named gaps
+
+Each is something this tree does not have; the file's header lists them
+with the code that carries them:
+
+- `magit-define-section-jumper` expands to a plain command:
+  `transient-define-suffix`'s decoration (`:description`,
+  `:inapt-if-not`, `:if`) is transient.el's, which is not ported.
+- `magit-section-context-menu` is defined but not wired to a menu
+  (`context-menu-functions`/`context-menu-mode` are not ported).
+- `magit-section-mode`'s `display-line-numbers-mode` block does
+  nothing.
+- The bookmark integration is the five generic functions only
+  (`bookmark.el` is not ported), and the graphical visibility
+  indicator always answers the ellipsis pair (this renderer draws no
+  `(left-fringe BITMAP FACE)` `display` spec).
+- Both `define-advice` forms are carried verbatim and sit pending:
+  their targets (`context-menu-region`, `isearch-clean-overlays`) are
+  not ported.
+
+### Verification
+
+`test/external/magit/magit-section-test.scm` (60 assertions, five
+groups) is in `tools/run-suites.py`: the section tree (positions,
+content, values, hidden), child counts and the lazy washer, idents and
+region selection, the text properties, match/case/value-if/siblings,
+and the hooks' ordering, cancellation and header merging. The full
+per-position differentials against Emacs 31.1 are recorded in the test
+file's header. All affected suites pass (`loadup-test` 16,
+`eieio-test` 18, `subr-test` 127, `tool-bar-test` 36, `help-test` 57,
+`menu-bar-menus-test` 43, `command-test` 79, `tty-editor-test` 391);
+`schemacs/imports.scm` is regenerated and up to date (`--check`), and
+is not given the magit library - external packages are not part of the
+session's editor namespace, as the Groovy modes are not; a session
+imports `(schemacs external magit magit-section)` by name.
+
+## magit-base - `(schemacs external magit magit-base)`
+
+GNU Magit's `lisp/magit-base.el` (Magit 4.x, 1,241 lines), ported whole
+in the file's own order with its docstrings. Upstream:
+https://github.com/magit/magit. Every behavioural expectation in
+`test/external/magit/magit-base-test.scm` was measured on Emacs 31.1
+with `(require 'magit-base)` on the same call.
+
+### Representation departures
+
+- **A `defcustom` is a parameter read by calling it**, and
+  `magit-completing-read-function`'s declaration sits *after*
+  `magit-builtin-completing-read` (a placement departure): Emacs's
+  `defcustom` stores its standard as an unevaluated form, while
+  `define-custom` makes the parameter from its standard immediately.
+- **`magit-completing-read-multiple` signals**: its read is
+  `completing-read-multiple` (`crm.el`), whose completion commands are
+  built on `completion-in-region` - the in-region completion machinery
+  is not ported (COMPLETION-PLAN step G). The C's `cl-letf*` half is
+  workarounds for helm/ivy/selectrum, none of which exists here, so
+  none of it is carried.
+- **A HISTORY argument is a `<history>` record**, not the symbol of an
+  Emacs history variable: a symbol cannot be resolved to a binding.
+  A caller ported from Magit passes its library's record.
+- **`this-command` is the command procedure** the dispatcher bound,
+  where Emacs holds a symbol. `magit-completing-read`'s
+  `magit-dwim-selection` comparison resolves both sides through the
+  command registry (`%this-command-is?`); an unknown name is not a
+  match.
+- **`magit-emacs-Q-command` is not carried**: it builds a shell command
+  from `invocation-directory`/`invocation-name` and `locate-library`
+  over Emacs's package directories, none of which this editor has.
+- **`magit-which-function` signals**: `which-function` is
+  `which-func.el`'s and that package is not ported.
+- **The two autoloaded advice forms - `Info-follow-nearest-node` and
+  `org-man-export` - are not carried**: their targets and the packages
+  their bodies call (`info.el`, `man.el`, `woman.el`, `ol`) are not
+  ported.
+- **The `static-when (version< emacs-version "31.1")` backport of
+  `dabbrev-capf`** is not carried: `dabbrev.el` is not ported.
+- **`magit-hook-custom-get`'s `symbol-file` test is not carried**: a
+  hook parameter is always made by its declaration, so the
+  already-had-a-value arm it selects between cannot arise. **The
+  declaration-time value differs from Emacs's for the standing custom
+  reason**: a parameter is bound from the moment it is made, so the
+  initializer calls the `:get` and the declared value is the combined
+  one, where Emacs's initializer does not call the `:get` while the
+  defvar is unbound and the value stays the standard. The function's
+  own direct call matches Emacs's (`(b a)` for standard `(a b)` and
+  options `(b c)`).
+- **`magit--chase-links`' straight/Elpaca arm cannot trigger**: those
+  package managers' variables do not exist here, so the C's
+  `when-let*` fails at its first clause and its fall-through to
+  `file-chase-links` is the whole behaviour.
+- **`magit-set-header-line-format` records the value and nothing draws
+  it**: this renderer has no header line (`window-header-line-height`
+  is 0).
+- **Two C parameter names are renamed for the Lisp-1**: `format` ->
+  `fmt` in `magit--format-spec` (it would shadow the procedure the
+  substitutions are built with) and `list` -> `lst` in
+  `magit--separate` (same reason). The same class as `ooset`'s
+  `object`/`value`.
+- **`characterp` in `magit--ellipsis` is `char?`**: Emacs's
+  characters are integers and its `characterp` is the C's range test;
+  this tree's characters are characters, so the option's alist holds
+  `#\…`.
+- **`magit--ext-regexp-quote` raises, as it does in Emacs**: the C's
+  `dolist` over a string signals `wrong-type-argument listp` (measured,
+  Emacs 31.1), and the explicit `car`/`cdr` walk reproduces the error
+  rather than silently iterating characters, which this tree's
+  `dolist` would do (it stops on a non-pair).
+- An error template uses `~a` where the C uses `%c`/`%s`: `error` here
+  formats with `~`, not Emacs's `%`.
+
+### Shared primitives ported for it
+
+- `string-join` (`subr-x.el:106`) in `(schemacs core subr-x)`.
+- `alist-get` (`subr.el:1107`), `version-to-list`/`version-list-<`/
+  `version-list-=`/`version-list-<=`/`version-list-not-zero`/`version<`/
+  `version<=`/`version-separator`/`version-regexp-alist` (`subr.el:7384`-
+  `:7612`), `plusp`/`zerop` (`subr.el:631`-`:643`) in `(schemacs subr)`.
+  `version-to-list`'s `(aref (downcase (match-string 1 s)) 0)` is a
+  `char-downcase` of the matched letter, because `casefiddle.scm` is
+  above `subr.scm` and the match is one letter.
+- `stringp` (`data.c:414`) in `(schemacs data)`.
+
+### `insert-file-contents`: two real departures fixed
+
+Porting `magit-file-line` found that `insert-file-contents`
+(`fileio.c:4075`) had two departures, both measured on Emacs 31.1:
+
+1. **Point was left after the inserted text.** The C reads the file
+   into the gap at point and never moves point, so point stays
+   *before* the inserted text: `(insert-file-contents FILE)` at point 3
+   leaves point 3, and a visit into an empty buffer leaves point 1.
+   The port inserted from a string, whose insertion moves point to the
+   end. Non-replace calls now restore the entry point. That also fixes
+   `insert-file`'s mark: `insert-file-1` pushes it at `point + size`,
+   which was past the inserted text while point was at its end.
+2. **The argument list was wrong.** Emacs's is `(FILENAME &optional
+   VISIT BEG END REPLACE)`; the port read REPLACE out of BEG's slot and
+   did not carry BEG/END at all. BEG and END are 0-based *byte*
+   offsets (measured: `(insert-file-contents FILE nil 1 3)` inserts the
+   second and third bytes), a negative or non-integer offset signals
+   `file-offset`, and VISIT with BEG or END signals "Attempt to visit
+   less than an entire file". All are carried now.
+
+   **The one caller that used the old shape was `revert-buffer--default`**:
+   it passed `#t #t` meaning VISIT and the port's REPLACE, which under
+   the corrected signature is VISIT + BEG and would signal. It now makes
+   Emacs's own call - `(insert-file-contents file-name (not
+   auto-save-p) nil nil 'if-regular)` (`files.el:7422`) - and
+   `test/files-test.scm`'s `schemacs_editor_files_revert` group is the
+   regression (text restored, point kept).
+
+**Still departing, and pre-existing**: the REPLACE path. The C replaces
+the accessible portion by its common prefix/suffix, which keeps markers
+in the unchanged parts and places point by its own rule (measured:
+old "hello\nworld\n" at point 5 replaced by a 6-byte file leaves point
+3; replaced by a 24-byte file leaves point 9; ours erases and inserts,
+leaving point at the end). The text is right; marker preservation and
+the point rule are not. This wants its own pass (`replace_range`'s
+marker adjustment, `fileio.c`'s `same_at_start`/`same_at_end`).
+
+# The magit-git primitives pass (2026-12-05)
+
+`magit-git.el` was surveyed before being ported, and its needs that this
+tree did not have were ported first, as their own small libraries, per
+the standing rule that a missing primitive is ported rather than worked
+around. Each is below with what it stands on and every departure it
+carries. `magit-git` itself was not started in this pass.
+
+## `(schemacs lread)' - `read-from-string'
+
+`lread.c:4012`, with the C's `(OBJECT . FINAL-STRING-INDEX)' answer,
+START/END clipping (negative values count from the end), and its three
+errors, all measured against Emacs 31.1: `"End of file during parsing"`,
+and `Args out of range: "abc", 9, nil`.
+
+Departures:
+
+- **The reader is Scheme's**, exactly as `eval-expression`'s is: `?a`
+  is not a character literal here, `#'x` is not a function quote, and
+  `#t`/`#f` stand where Elisp has `t`/`nil`. The C's `read' function
+  is not ported (the host's reader is called through a string port).
+- **An absent optional argument is both of this tree's nils** (`#f` and
+  `'()`), since neither is a valid position; Emacs has one nil.
+- **Guile's reader errors are mapped, not reproduced.** An unterminated
+  datum (`"abc`, `(a .`, `#(`) is a Guile reader error whose message
+  says the input ended; that becomes the C's end-of-file condition.
+  Anything else becomes `Invalid read syntax: "TEXT"` where TEXT is
+  the substring the read began on - Emacs quotes the *offending token
+  from the failure point* (`(read-from-string "x )" 2)' answers
+  `(invalid-read-syntax ")")'; ours would say `"x )"' if the read
+  began at 0 over the whole text). Same answer whenever the caller
+  hands exactly one datum, which is the use.
+- `read-symbol-shorthands` translation is not applied by this reader
+  (the C's reader applies it); `(schemacs core shorthands)' translates
+  names after the fact, for the callers that need it.
+
+## `(schemacs thingatpt)' - `thingatpt.el'
+
+The whole file, on its provider alists (thing names -> bounds/beginning/
+end/forward-op properties) and `bounds-of-thing-at-point',
+`thing-at-point', `forward-thing', `beginning-of-thing',
+`end-of-thing', `thing-at-point-looking-at`, `symbol-at-point',
+`number-at-point', `list-at-point`, the URL and UUID things, and the
+`thing-at-point-provider-alist` / `bounds-of-thing-at-point-provider-
+alist` / `forward-op' extension points.
+
+Departures:
+
+- **Property values are Scheme procedures, not symbols.** Emacs's
+  `forward-op` is a function *symbol* resolved through the obarray;
+  here it is the procedure. A symbol stored by ported code is still
+  resolved through a small mover registry (`%forward-thing-movers':
+  `forward-word', `forward-list', `forward-sexp', ...), which is the
+  set Emacs's documented things reach.
+- `bound-and-true-p`, `static-if` and `fboundp' cannot be evaluated
+  (there is no obarray/symbol-value); the branches they guard are
+  written as the facts they are.
+- `(thing-at-point 'sentence)`'s `forward-sentence` and
+  `(thing-at-point 'defun)`'s mover are whatever `forward-op` names;
+  the ones Emacs documents are in the registry.
+- Verified by a whole-input differential against Emacs 31.1 (20
+  positions x 10 fields, two movers at 7 positions, the anchored
+  search) - identical; `test/thingatpt-test.scm` pins 23 rows.
+
+## `(schemacs core shorthands)' - `shorthands.el'
+
+`shorthands-of-symbol', `shorthands-to-longhand', `shorthands-intern',
+`shorthands-intern-soft', `shorthands-unintern',
+`elisp-shorthand-font-lock-face' and the font-lock matcher.
+`read-symbol-shorthands' is the parameter `*read-symbol-shorthands*`
+over a buffer-local slot, read by `(read-symbol-shorthands)' - the
+tree's accessor-pair spelling of a C `DEFVAR_LISP` that
+`hack-local-variables' writes.
+
+Departures:
+
+- **`shorthands-unintern` signals**: it needs `unintern` and an
+  obarray, neither of which exists here.
+- **The mode registration at the end of the file is not carried**:
+  `(font-lock-add-keywords 'emacs-lisp-mode ...)` needs font-lock's
+  MODE arm, which this tree does not have (`font-lock-keywords-alist'
+  is not ported). The matcher itself works when a mode puts it in
+  `font-lock-keywords' by hand.
+- `shorthands-intern-soft` inherits `intern-soft`'s departure: every
+  symbol is interned here, so the nil answer for a never-interned name
+  cannot occur (Emacs's answer for the same name is nil).
+- `hack-read-symbol-shorthands` and its hook are not carried; there is
+  no `lread.c` file loader here.
+
+## `cl-letf' / `cl-letf*' (`cl-macs.el')
+
+Places supported: a variable, and `(get SYM PROP)` over `fns.c`'s
+symbol properties. The expansion is nested `let*`s for the place
+expressions plus a `dynamic-wind' that saves and restores each place,
+which is Emacs's gv-letplace save/restore with the C's unwind-protect
+as a wind. Any other place signals, naming itself.
+
+Departures:
+
+- **A symbol-property place takes the property name as data.** Emacs's
+  gv place for `(get sym prop)` reads both at run time; ours evaluates
+  both and stores the pair.
+- Other gv places (`(car x)`, `(aref v i)`, `symbol-function`, ...)
+  are not carried; nothing in the tree or in magit-section/magit-base
+  uses one. `magit-git.el`'s uses are all variables and `(get ...)`.
+- Verified against Emacs 31.1 on the five measured behaviours (body
+  sees the new value, old restored, setq inside seen, cl-letf* nesting,
+  nested restore); `test/core/cl-macs-test.scm`'s letf group pins
+  them.
+
+## `process-lines' and its two relatives
+
+`subr.el' owns them; they live in `(schemacs callproc)' because
+`subr.scm' is below that library and cannot call `call-process'
+(named placement, `locate-file-internal`'s shape). The port had
+**two real bugs**, both fixed: the walk never called `(forward-line
+1)' between lines, so any program with output looped forever over
+the first line; and the error text is the C's
+`"%s exited with status %s"' rendered with `~a'.
+
+## `user-emacs-directory' and `locate-user-emacs-file'
+
+`user-emacs-directory' is `(schemacs subr)'s **parameter**
+`*user-emacs-directory*', not the plain variable the C's
+`DEFVAR_LISP`-only reading suggests: `startup.scm' assigns it from
+another library and `files.scm', `theme.scm' and the external packages
+read it, and a plain variable set across a library boundary is
+invisible to a compiled reader. Its default is `#f' (the C's `defvar'
+is nil, "the value does not matter since Emacs sets this at startup").
+
+The boot (`startup.scm`'s `command-line-1', this tree's
+`normal-top-level') sets it from `$XDG_CONFIG_HOME/schemacs/' or
+`~/.config/schemacs/', always ending in a separator - Emacs's two
+constants with this tree's directory name. **`startup--xdg-or-homedot'
+is not ported**: it chooses between the XDG directory and
+`~/.emacs.d'`, preferring the latter when it (or `~/.emacs') exists.
+This tree has no `~/.emacs.d' convention - its old spelling is the
+*file* `~/.schemacs', which `init-path' loads directly and which is not
+a directory `user-emacs-directory' could name - so only the XDG
+candidate is left and it always answers.
+
+`(schemacs theme)'s `custom-theme--user-directory' and the theme load
+path now read `user-emacs-directory' first (Emacs's `custom-theme-
+directory' default is `user-emacs-directory'), falling back to the
+inlined XDG lookup only for a caller that never ran the boot.
+
+`locate-user-emacs-file' (`files.el:1304') is ported whole.
+Departures, all named in the source:
+
+- `home' is always `"~"': Emacs's `(concat "~" (or init-file-user ""))'
+  exists for a `-u USER' that reads another user's init file, and there
+  is no `-u' here (`init-file-user' is the boolean).
+- `dump-mode' is the constant `#f': there is no dump.
+- `convert-standard-filename' is the identity: Emacs's `cond' takes the
+  `t' arm for `system-type' `gnu/linux', which is this tree's constant;
+  the cygwin, windows-nt and ms-dos arms are not carried.
+- `with-file-modes' (`subr.el:5804') is in `(schemacs files)' because
+  the two primitives it needs (`default-file-modes',
+  `set-default-file-modes') are `fileio.c`'s and `subr.scm' is below
+  them; the C's unwind-protect is a `dynamic-wind'. Emacs's nil answer
+  for an empty body is explicit.
+
+Measured against Emacs 31.1: the identity conversion; with-file-modes
+`(448 493 493)'; a name in the directory; a list taking the last
+existing name (`c.txt') and the first when none exists; and - Emacs's
+batch arm skips it - the 0700 directory creation, from the C.
+`test/files-test.scm`'s `schemacs_editor_files_user_directory' group
+pins them. The boot assignment was verified live through the back door:
+an editor started with `XDG_CONFIG_HOME=/tmp/...` answers
+`(*user-emacs-directory*)` = `"/tmp/.../schemacs/"`.
+
+## `recursion-depth'
+
+`keyboard.c:12890', `command_loop_level + minibuf_level'. The tree now
+has the C's two counters in the C's places:
+
+- `command-loop-level' is a plain variable, changed only by the Lisp
+  `recursive-edit' command (`Frecursive_edit'): our internal
+  `recursive-edit' was renamed **`recursive-edit-1'** (`recursive_edit_1'
+  has no Lisp name; the Lisp name belongs to the command) and the
+  command is new. The C's interpretation of what the nested loop left
+  (t -> quit, string -> error, function -> call, else nil) is in the
+  command; this tree's quit-thunk convention (`abort-recursive-edit'
+  passes `signal-quit') falls into the function arm exactly as the C's
+  would.
+- `minibuf_level' arrives through **`*minibuffer-depth-function*'**, a
+  seam declared in `keyboard.scm' and installed by `minibuffer.scm' as
+  it loads (`minibuf.c' is above `keyboard.scm').
+- `input_blocked_p' is not carried: this tree's Gtk front end already
+  defers an event that arrives during `*redisplay-in-progress*', so a
+  command never runs in that state; `temporarily_switch_to_single_kboard'
+  has no counterpart (one keyboard).
+
+Measured on Emacs 31.1 in a pty - an ordinary command 0, a prompt 1,
+`(recursive-edit)` 1 - and pinned in `test/apps/tty-editor-test.scm`'s
+`recursion_depth' group, which runs the real command loop and a real
+prompt.
+
+## `minibuffer-default-add-function' and `goto-history-element'
+
+`simple.el:3017' and `:3059', ported clause for clause, plus
+`minibuffer-default-add-completions', `minibuffer-default-add-done',
+`minibuffer-temporary-goal-position' and `minibuffer-history-value'.
+The minibuffer's record already held the two variables the C's
+`goto-history-element` uses that this tree does not have as variables
+(`minibuffer-history-position' is the record's `position' slot and
+`minibuffer-text-before-history' its `typed-content' slot), so the
+function reads and writes those.
+
+Departures:
+
+- **Placement**: the three are `simple.el`'s; they live in
+  `minibuffer.scm' because `minibuffer-default-add-completions' reads
+  `minibuffer-completion-table`/`-predicate', this library's
+  parameters, and `simple.scm' is below it. The rest of the history
+  commands were already there for the same reason.
+- `minibuffer-default-add-function' is a **parameter** (Emacs
+  `let`-binds it, as magit does) plus a buffer-local accessor pair, so
+  `setq-local` wins in that buffer as Emacs's buffer-local value does.
+  `minibuffer-default-add-done' and
+  `minibuffer-temporary-goal-position' are `defvar-local`s, so both
+  are buffer-local accessor pairs with no global.
+- `minibuffer-default` is the prompt record's slot; the function reads
+  it with the record accessor rather than a variable (the tree's
+  representation).
+- `minibuffer-history-sexp-flag' is not ported (every history here
+  holds strings), so the C's `prin1' arm and the variable only it uses
+  (`minibuffer-returned-to-present') are not carried.
+- The default `:type` of `minibuffer-default-add-function' is the
+  procedure object, where Emacs stores the symbol
+  `minibuffer-default-add-completions'; `functionp' is `procedure?'.
+- **`read-file-name` does not yet install the file-name default
+  provider** (`minibuffer.el:4138`): that needs `read-file-name--
+  defaults', which reads `file-name-at-point-functions' whose default
+  is `ffap-guess-file-name-at-point' (ffap is not ported). Named gap.
+- Verified through a fabricated prompt (`test/minibuffer-test.scm`'s
+  `schemacs_editor_minibuffer_defaults' group): history stepping, the
+  defaults, the two user-error messages, the add function running once,
+  and a buffer-local add function winning. Emacs cannot be driven
+  through its own history commands in batch (the noninteractive
+  minibuffer arm bypasses them), so the expectations are the C's, read
+  clause for clause.
+
+# magit-git, tranche 1: options, plumbing, version (2026-12-05)
+
+`schemacs/external/magit/magit-git.scm` is new: Magit 4.7.2's
+`magit-git.el:1-876` in the file's order - the option and variable
+block, `magit--early-process-lines`, the two git executables and the
+githook directory, `magit-git-debug` and its toggle, the refresh
+cache and its macro, `magit-with-editor`, the temp-process macro,
+`magit--git-executable`, the argument splitting and preparation, the
+whole runner cluster (`magit-git-exit-code` through
+`magit-git-executable-find`), and the Git-version cluster through
+`magit-debug-git-executable`. `test/external/magit/magit-git-test.scm`
+(24) drives it against a real temporary git repository and is in
+`tools/run-suites.py`.
+
+## The seams, and why they are Emacs's own structure
+
+`magit-git.el` requires only `magit-base` (and `server` for the
+githook client); `magit-process-git`, `magit-call-git`, `magit-git`,
+`magit-process-buffer`, `magit-process-file`, `magit-process-insert-
+section`, `magit-process-finish-section`, `magit-process-environment`,
+`magit-get-mode-buffer` and `magit-maybe-make-margin-overlay` are
+`declare-function`s, resolved at call time. The port is the same shape
+with parameters (`*magit-process-git-function*` and friends, exported)
+whose default **signals, naming the missing library**; `magit-process.scm`,
+`magit-mode.scm` and `magit-margin.scm` will install themselves when
+they are ported. The test installs a `call-process` stand-in, which is
+why every runner row above is exercised for real.
+
+`magit-process-git`'s callers pass the arguments either as a list or
+spread (`(magit-process-git t "version")`); the wrapper forwards the
+same shape to the seam, which flattens as `magit-process.el` does.
+
+## Departures, each named in the source
+
+- **`magit-git-executable` is two things in Elisp** - the defcustom
+  and the `defsubst` that picks local vs remote by
+  `default-directory`. The option keeps the name and is a parameter;
+  the defsubst is `magit--git-executable` (the `comment-add-count`
+  precedent).
+- **The githook arm of `magit-process-git-arguments` is not
+  carried.** It appends `-c include.path=.../githooks/config`, whose
+  hooks invoke `magit-run-git-hook` - needing `server-eval-at` and
+  with-editor, both unported. With no client, the configuration would
+  make every async git invocation fail. `magit-githook-directory` and
+  `magit-run-hooks-from-githooks` are carried so the arm can be
+  restored when the client lands; `locate-library`, which the arm
+  needs, is not ported either.
+- **`magit-with-editor` runs through `*magit-with-editor-function*`**
+  (env-var name and a thunk); the default signals "with-editor is not
+  ported". The Windows `shell-file-name` kludge is dead here.
+- **All `windows-nt` arms are dropped**: the w32 default of
+  `magit-git-executable`, `magit--git-w32-path-hack`, the
+  `magit-cygwin-mount-points` standard (nil on `gnu/linux`, where the
+  C's `and` never reaches the sort) and the `w32-ansi-code-page`
+  encoding.
+- **`magit--with-temp-process-buffer` is `with-temp-buffer`.** The
+  Emacs macro exists to defeat a *buffer-local* `process-environment`;
+  this tree's is the parameter `*process-environment*`, inherited by
+  any `with-temp-buffer` body.
+- **`magit-invalid-git-boolean` is `error`**, with the C's rendered
+  text (`Not a Git boolean: "x"`): `define-error` has no counterpart
+  and the tree has one error type.
+- **`magit--with-refresh-cache`'s `incf`/`push`** on `(caar cache)`
+  and `(cdr cache)` are written with `set-car!`/`set-cdr!`: this
+  tree's `incf`/`push` macros take only a variable. `magit--refresh-cache`
+  is `*magit--refresh-cache*`, a parameter - magit-status and
+  magit-mode `let`-bind it.
+- `magit-process-popup-time` and `magit-process-error-message-regexps`
+  (a hook of *regexp strings*, run through `run-hook-wrapped`) are
+  declared here because `magit-with-editor` and
+  `magit--locate-error-message` need them now; `magit-process.scm`
+  imports and re-exports them when it lands.
+- `magit-this-error` is a buffer-local written through the store
+  (`set-buffer-local-value!`), not a variable.
+
+## Two shared primitives this tranche changed
+
+1. **`with-temp-buffer` now inherits `default-directory`.** `reset_buffer`
+   (`buffer.c:1093`): "bset_directory (b, current_buffer ?
+   BVAR (current_buffer, directory) : Qnil)" - a new buffer takes the
+   *current* buffer's directory, which is what makes
+   `(with-temp-buffer default-directory)` answer the outer one
+   (measured on Emacs 31.1). Every Magit plumbing function runs git
+   inside `with-temp-buffer`, and without the rule they all ran in the
+   editor's own directory - the symptom was the test repository's
+   `git status` reporting schemacs' own dirty tree. Fixed in
+   `init-buffer!` (so `get-buffer-create` inherits too, as the C's
+   `reset_buffer` gives it).
+2. **`user-emacs-directory`'s parameter default is the value the boot
+   assigns** (the XDG rule), not `#f`. A running editor always has the
+   value - `startup.scm` re-assigns the same one - but a library loaded
+   alone (a test importing Magit, whose `magit-user-githook-file`
+   default is a `locate-user-emacs-file` call evaluated at load) has no
+   boot, and `locate-user-emacs-file` on nil raised. The C's
+   `defvar` nil is unobservable in a running Emacs for the same reason.
+
+`make-nearby-temp-file` (`files.el:1858`) was ported for
+`magit--git-insert`; its file-name-handler arm is this tree's honest
+nil test and the live arm is `make-temp-file`.
+
+# The primitives for magit-git's second tranche, and the tranche itself
+# (2026-12-05)
+
+Two records: the shared primitives ported for `magit-git.el`'s config,
+repository and file queries, and the tranche that uses them.
+
+## The primitives
+
+**`fns.scm` gained the hash-table API** (`make-hash-table`, `gethash`,
+`puthash`, `hash-table-p`) - `fns.c:4610`'s. **The representation and
+the one rule it imposes**: a table is a Guile hash table, and its
+`:test` is kept *beside* it in a `make-object-property` slot, because
+Guile tables do not record one - each of `hash-ref`, `hashq-ref` and
+`hashv-ref` hashes and compares with its own function, so a lookup
+finds an entry only if the same family inserted it. Measured: after
+`(hashq-set! t (list 1) 7)`, `(hash-for-each ...)` sees the entry but
+`(hash-ref t (list 1))` misses, and after `(hash-set! t s 3)` even
+`(hashq-ref t s)` misses the very object it inserted. `gethash` and
+`puthash` therefore dispatch on the remembered test; `maphash` needs no
+dispatch (`hash-for-each` walks the buckets whatever put the entries
+there). `:size` is passed to Guile, `:rehash-size`,
+`:rehash-threshold` and `:purecopy` are accepted and ignored (they
+tune Emacs's own resizing and have no observable effect here),
+`:weakness` maps to Guile's weak tables except `key-or-value`, which
+signals (no Guile counterpart), and `:test` accepts `eq`/`eqv`/`equal`
+(procedure or symbol) and signals for anything else - Emacs's
+`define-hash-table-test` is not ported. **`hash-table-p` answers `t`
+for every Guile table**, which is the honest answer in a tree with one
+table representation. **Not carried**: `remhash`, `clrhash`,
+`hash-table-count`, `hash-table-keys`/`-values`, `hash-table-size`, the
+weakness/size readers, `sxhash`/`sxhash-equal`, `define-hash-table-test`.
+The Guile names are imported renamed (`%guile-make-hash-table`,
+`%guile-sort`) because the Lisp-facing functions keep Emacs's names.
+
+**`fns.scm` gained `sort`** (`fns.c:2448'): stable, the `:key`,
+`:lessp`, `:reverse` and `:in-place` keywords, and the old two-argument
+form's in-place semantics (the C copies the sorted vector back into the
+original conses; so does the port). Guile's `sort` is the engine, and
+it is stable - measured on tied keys - which is the property that makes
+it the same answer as Emacs's TimSort. **Not carried**: the vector arm
+(no ported caller passes one) and the default `:lessp` `value<`, which
+this tree does not have; a call with neither signals.
+
+**`string<`** (`subr.el:2262`'s `(defalias 'string< #'string-lessp)`)
+lives in `fns.scm` beside `string-lessp` - a placement departure,
+because `subr.scm` is below that library.
+
+**`files.scm` gained `file-name-split` and `file-name-parent-directory`**
+(`files.el:5710`, `:5737`), bodies clause for clause, with
+`file-name-directory`/`file-name-nondirectory` imported from
+`fileio.scm` for their nil answers. Measured against Emacs 31.1:
+`"a/b"` -> `("a" "b")`, `"/a/b"` -> `("" "a" "b")`, `"/a/b/"` ->
+`("" "a" "b" "")`, `"/"` -> `("" "" "")` (the root is visited twice by
+the C's loop), `"//"` -> `("/" "" "")`, `""` -> `()`;
+`file-name-parent-directory` of `"/"` is nil, of `"/a/b"` `"/a/"`, of
+`"a"` `"./"`.
+
+**`find-file-visit-truename`** is a `define-custom` (bare name; it is a
+user option in Emacs and `magit-toplevel` reads it). Its sibling
+`find-file-existing-other-name` is not carried - nothing has needed it.
+
+**`cl-seq.scm` gained `cl-delete`, `cl-assoc` and `cl-rassoc`**
+(`cl-seq.el:297`, `:795`, `:831`). `cl-delete` answers exactly what
+Emacs answers, because Emacs's own `cl-remove` slow path is `cl-delete`
+on a copy and this tree's `cl-remove` already answers a new list (the
+`cl-delete-duplicates` departure); it is that call. `cl-assoc` and
+`cl-rassoc` keep the C's non-cons-skipping walk and its no-keyword
+fallbacks (`assq`/`assoc`, and `rassq` for `cl-rassoc` unless the item
+is a number). **A nil alist was `#f`** - Emacs's `(while (and alist
+...))` treats both nils as false, and the port's `(null? alist)` test
+did not, so `(cl-assoc FILE nil ...)` raised `car: expecting pair: #f`
+from `magit-expand-git-file-name`; the two walks now test `(or (not
+alist) (null? alist))`.
+
+**`core/seq.scm` gained `seq-empty-p` and `seq-partition`**
+(`seq.el:271`, `:540`); `seq-partition`'s `n < 1` answer is `'()`, not
+Scheme's unspecified value.
+
+**`subr.scm` gained `delete-consecutive-dups`** (`subr.el:944`), the
+walk with the circular last-first comparison, spelled with an explicit
+pair test where the C relies on `(cdr nil)`.
+
+**`buffer.scm` gained `buffer-base-buffer`** (`buffer.c:1342`). There
+are no indirect buffers in this tree (`make-indirect-buffer` is not
+ported and nothing writes the base half), so every buffer is its own
+base and the answer is nil - the C's nil branch, reached for every
+buffer that can exist here.
+
+**`core/eieio.scm`'s `cl-defgeneric` default method was wrong.**
+`cl-generic.el` expands a `cl-defgeneric` body into a `cl-defmethod`;
+the port emitted a GOOPS `define-method` with the arglist taken at face
+value, so `(cl-defgeneric magit-bare-repo-p (&optional noerror) ...)`
+would have defined a method with a formal *named* `&optional`.
+`magit-bare-repo-p` is the first default method with an optional
+argument. The default method is now emitted as `cl-defmethod`, which
+splits `&optional`/`&rest` exactly as every other method's is -
+measured before/after: `(my-opt)` and `(my-opt #t)` answer the default
+body's two values, and a specializer on an EIEIO class still wins.
+
+## magit-git tranche 2 - the record
+
+**Two new seams** in the seam block: `*magit-call-git-function*`
+(`magit-set-all`) and `*magit-buffer-file-name-function*`
+(`magit-file-relative-name`). Both are `declare-function`s in the C and
+signal naming their library until it lands.
+
+**`magit-status-show-untracked-files` is declared in `magit-git.scm`**
+(mag-it-status.el:147's defcustom). **A placement departure**: the
+option belongs to `magit-status.el`, but `magit-list-untracked-files`
+reads it and magit-git is the lower library; when magit-status.scm
+lands it imports the option from here (the `*minor-mode-alist*`
+precedent). The C's `(and (local-variable-p ...) VARIABLE)` reads the
+variable *as the buffer sees it*; here the buffer-local read is
+explicit (`buffer-local-value` with the parameter as its default),
+because a `define-custom` parameter has no per-buffer binding - the
+`custom-local-buffer` gap. Its `:safe` is not carried (no
+safe-local-variable predicate over custom options).
+
+**The three `define-error` conditions are `error`s** with the exact
+text Emacs renders, measured:
+`Not inside Git repository: "/z"`, `Git executable cannot be found:
+"git"`, `Corrupt Git configuration: "/d: boom"` (the data printed with
+`prin1`, so `~s`). A `condition-case` that catches one of them by name
+is a named departure wherever it occurs. `magit--assert-default-
+directory`'s `file-error`/`file-missing` signal renders (measured)
+`Running git in directory: Not a directory, /x` and `...: No such file
+or directory, /x`, and is a `error` with that text.
+
+**`magit-inside-worktree-p` and `magit-bare-repo-p` catch every error**
+where the C catches `magit-invalid-git-boolean` by name - the widened
+catch is named at both sites; `magit-git-true`'s non-boolean signal is
+the one that can occur.
+
+**`magit-toplevel` is written with `if`/`or`/`and` where the C has
+`cond-let*`.** The cond-let* spelling went wrong twice in this one
+function (a balanced file with the wrong shape, then a stray close that
+masked an unclosed `(begin` elsewhere), and the C's clauses are exactly
+"each binding non-nil, then the body's value" (an `and`) and "test,
+then value" (an `or`). The order, tests and values are the C's; every
+clause's success value is non-nil in the C too, which is what makes
+`or` faithful here. **The bindings of `default-directory` are
+`call-with-buffer-local`** - Emacs's `let` of a buffer-local is
+`specbind`; the submodule clause therefore nests one call per binding,
+and its body's final read of `default-directory` happens inside the
+innermost call.
+
+**`magit-decode-git-path`** decodes git's C-quoted path. The C's
+`(read path)` is `read-from-string`'s object (the reader is Scheme's;
+its octal escapes give the same code points); the bytes are made a
+bytevector and handed to `decode-coding-string`, whose answer here is a
+`u32vector` of code points (the eight-bit rule), converted back to a
+string with `code-point->char` - a byte character would become U+FFFD,
+which no git path contains.
+
+**`magit-file-status` stores integer character codes** (converted with
+`char->integer`), because Emacs's `char-after` answers an integer and
+the returned pairs are compared with `?R`/`?C` by its callers; this
+tree's `char-after` answers a character object. The C's second `cond`
+clause is a `push` used as an always-true test, written as an `if`.
+
+**A tranche-1 bug this tranche found**: `magit-git-str` ended in
+`(unless (bobp) ...)`, and Scheme's `unless` answers the *unspecified*
+value when the buffer is empty - truthy. A failed git run with no
+output (`magit-toplevel` outside a repository) therefore answered
+`#<unspecified>` where Emacs answers nil, and `magit-toplevel` treated
+it as a gitdir (`file-name-absolute-p` then raised on the unspecified
+value). It is an `if` with an explicit `#f`.
+
+**Two `magit-cygwin-mount-points` reads** passed the *parameter object*
+to `cl-assoc`/`cl-rassoc` (the C reads the variable); the parameter is
+read by calling it. The Cygwin arms themselves are dead here (the
+option's standard is nil on this platform) and stay written out.
+
+## Tests
+
+`test/external/magit/magit-git-test.scm` grew three groups - the config
+accessors, the repository queries and the file queries - 79 assertions
+in all, against real temporary repositories (one clean, one left dirty
+with a staged and an unstaged change), every expectation measured on
+Emacs 31.1 with Magit 4.7.2. The staged/modified *listings*
+(`magit-staged-files`, `magit-modified-files`) read `magit-headish`,
+which is in the Revisions section and not yet ported; their rows join
+the files group when it lands.
+
+# magit-git tranches 3 and 4: the revisions, the branch queries and the
+# ref listings (2026-12-05)
+
+`schemacs/external/magit/magit-git.scm` now carries `magit-git.el:1599`-
+`:2360` in the file's order: the rest of `;;; Revisions and References`
+through `magit-headish` (tranche 3), then the branch-at-point readers,
+the branch queries and the upstream cluster (`magit-branch-at-point`
+through `magit-branch-merged-p`), and the ref listings
+(`magit-get-tracked` through `magit-remote-head`) (tranche 4). Every
+expectation in the suite's two new groups is what Emacs 31.1 with
+Magit 4.7.2 answers for the same repository.
+
+## Tranche 3 - the revisions, the names and the refs
+
+**The C's `(substring STRING START)' with a negative index is
+`%substring'** (Guile's `substring' takes no negative indices):
+`magit-name-tag`'s `(substring name 0 -2)` (strip a trailing `^0`) and
+`magit-name-remote-branch`'s `(substring $ 8)` are that; the one- and
+two-argument forms that never see a negative index stay plain
+`substring`.
+
+**`match-str` is the file's `read-symbol-shorthands` rename of
+`match-string-no-properties`** (`magit-base.el:1239`); every use here
+is written out with the string argument the C passes
+(`(match-str 1 str)` -> `(match-string-no-properties 1 str)`).
+
+**`magit-ref-ambiguous-p`'s error** is `(error "~s has an unrecognized
+format" refname)` - a `~s` template, which this tree's reporter
+formats (it is one of the tree's own messages, not an Emacs one being
+reproduced).
+
+**Forwards**: `magit-rev-author-p` calls `magit-rev-format` and
+`magit-ref-eq` calls `magit-symbolic-ref-p`; both are later in
+magit-git.el and not yet ported, so their rows are deferred in the
+suite and the compiled library warns. The same is true of
+`magit-object-type`, `magit-commit-parents`, `magit-branch-p`,
+`magit-main-branch`, `magit-main-branch-names` and
+`magit-rev-diff-count`.
+
+## Tranche 4 - the branch queries and the ref listings
+
+**Placement: `magit-git` and `*magit-process-raise-error*`.** The C's
+`magit-git` is `magit-process.el:448`; it `let`-binds
+`magit-process-raise-error` to t and calls `magit-call-git`. Neither
+the file nor the variable is ported, and magit-git.scm's own callers
+need the function, so both live beside the process seams in
+magit-git.scm - the variable as a parameter, the function over the
+existing `*magit-call-git-function*` seam. magit-process.scm imports
+them from here when it lands.
+
+**Placement: two defcustoms from magit-branch.el.**
+`magit-branch-prefer-remote-upstream` (`:60`) is read by
+`magit-get-indirect-upstream-branch` and `magit-published-branches`
+(`:206`) by `magit-list-publishing-branches`; magit-branch.scm is not
+ported, so both are `define-custom`s in magit-git.scm with Emacs's
+docstrings, types and groups, and magit-branch.scm imports them later.
+This is the `magit-status-show-untracked-files` precedent.
+
+**The `magit-current-blame-chunk` seam.**
+`magit-commit-at-point` and `magit-branch-or-commit-at-point` call
+`magit-current-blame-chunk` when the buffer's `magit-blame-mode` is on;
+magit-blame.el is not ported, so the function is a parameter
+(`*magit-current-blame-chunk-function*`) whose wrapper signals, the
+laziness the C gets from `declare-function`.
+
+**`\s` in an Emacs string literal is a SPACE** (measured once more
+here: `(string-to-list "\s")` is `(32)`), so `magit-remote-head`'s
+regexps `[^\s\t]` and `[\s\t]` are `[^ \t]` and `[ \t]` in Scheme, with
+a comment saying why. (Elisp's `\s` is not the regexp syntax-class
+introducer; inside a string it is the whitespace character.)
+
+**The form-feed separator.** `magit-list-refs` asks git for
+`--format=%(symref)<FF>%(refname)` and `magit-format-refs` tests for a
+form feed in FORMAT; the C strings hold a literal ^L, and the Scheme
+strings spell it `\f` (Guile's string reader accepts `\f`).
+
+**NIL tests that are not `not` tests.** `magit-list-refs`'s
+`(and (not sortby) (equal ns "refs/tags"))` is `(null? sortby)` here:
+`mapcar`'s empty answer is `'()`, which is true in Scheme.
+`magit-primary-remote`'s `(delq nil ...)` is `(delq #f ...)`, and
+`magit-branch-merged-p`'s `(eq target t)` is `(eq? target #t)` - `t`
+is unbound in Scheme.
+
+**Value-position `when`/`unless` again.** `magit-get-next-tag`'s
+`(when (string-match ...) ...)` and the `unless` inside it are the
+group's values, and Scheme's `when`/`unless` answer the unspecified
+value on failure - both are explicit `if`s with `#f`.
+`magit-module-at-point` takes the same treatment.
+
+**`setq` in value position.** `magit-get-push-remote`'s and
+`magit-get-remote`'s `(or branch (setq branch (magit-get-current-branch)))`
+read the new value of `branch`; here `set!` answers the unspecified
+value, so each is `(begin (set! branch ...) branch)`.
+
+**Parameters read by calling.** `(magit-list-refs-sortby)`,
+`(magit-branch-prefer-remote-upstream)` and `(magit-published-branches)`
+are `define-custom` parameters; `magit-primary-remote-names` and
+`magit-special-refnames` are plain defvars a user may `setq`, carried
+with the self-assignment against the compiler's constant folding.
+
+**`magit-get-@{push}-branch` keeps Emacs's name.** The Scheme reader
+reads `{`/`}` inside a symbol (printed back as `\x7b;`/`\x7d;`
+escapes), so the function, its export and every caller use the C's
+spelling unchanged.
+
+**`tabulated-list-get-id` takes ED in this tree** (the port's signature,
+because the row's ID is a text property read from a named buffer), so
+`magit-repository-at-point` passes `(current-buffer)` where the C passes
+nothing.
+
+**`magit-get-previous-branch`'s `while`-over-`cond`** is a named loop;
+the `float-time` it measures with is `timefns.scm`'s.
+
+**`magit-branch-merged-p`'s cond-let clause `[target EXPR]`** is a
+vector (Elisp's square brackets are a vector literal): written
+`#(target (or target (magit-get-current-branch)))`. The C's `if-let`
+with an else arm is cond-let's else arm.
+
+**The `thingatpt` seam is installed.** `magit-section.scm` declared
+`*thing-at-point-function*` empty when `thingatpt.el` was not ported;
+it now imports `(schemacs thingatpt)` and installs `thing-at-point` at
+the end of the library, so `magit-thing-at-point` (and the at-point
+readers that use it) reach the real function.
+
+**New imports the tranche needed**: `string-to-number`, `float-time`,
+`ensure-list`, `string-replace`, `delq`, `delete-dups`, `caddr`,
+`cdr-safe`, `mapcan`, `delete`, `length=`, `string-search`,
+`seq-some`/`seq-find`/`seq-remove`, `cl-remove-if-not`,
+`pcase-let*`/`pcase-dolist`, `(schemacs textprop)`'s
+`get-text-property`, `(schemacs thingatpt)`'s `thing-at-point`, and
+`(schemacs core tabulated-list)`'s `tabulated-list-get-id`.
+
+## Tests
+
+The suite grew two groups: the third-tranche revisions group (21) and
+`schemacs_external_magit_git_branches` (78). The branches fixture adds
+`origin` as the repository's own path, so fetch, `ls-remote` and the
+remote-tracking refs all work with no network; because the remote *is*
+the repository, `magit-remote-list-refs` also lists the
+`refs/remotes/origin/*` refs the fetch created, and the row says so.
+The at-point rows build real magit-sections (`magit-insert-section`)
+and move point onto each heading, so they exercise the same
+`magit-current-section`/`magit-section-case` path a Magit buffer does.
+Rows that need `magit-branch-p` (`magit-get-local-upstream-branch`,
+`magit-branch-merged-p`) and `magit-main-branch`
+(`magit-get-some-remote` without a remote) are deferred with comments
+until those definitions land. The suite is 181 assertions and passes
+through the runner.
+
+## magit-git tranche 5 - the modules, the worktrees and the predicates
+
+`magit-git.el:2332`-`:2543` (through `magit-rev-diff-count`) in the
+file's order: the module-path/name readers, `magit-list-worktrees`, the
+ref/branch/tag/remote predicates, `magit-branch-set-face`,
+`magit-main-branch-names`/`magit-long-lived-branches`/`magit-main-branch`
+and `magit-rev-diff-count`. Two pieces of Emacs's own behaviour that the
+port reproduces are worth recording:
+
+**`(setf (nth N LIST) V)` has no counterpart here**; `%magit-set-nth!`
+is a local helper that walks the conses with `set-car!` and answers
+VALUE, which is what `magit-list-worktrees` builds its mutable list
+with. `default-directory` in its "bare" arm is `call-with-buffer-local`,
+as elsewhere.
+
+**`magit-main-branch` mutates `magit-main-branch-names` in Emacs too.**
+The C does `(cons (magit-get "init.defaultBranch") magit-main-branch-names)`
+- sharing the variable's tail - and then the destructive `delete-dups`
+splices cells of that shared tail when the repository's
+`init.defaultBranch` repeats a name later in the list. Measured on this
+machine (whose global git config sets `init.defaultBranch=master`):
+after one `(magit-main-branch)` the list is `("main" "trunk"
+"development")`. The port reproduces it exactly (the test reads the
+variables before calling the function and says why); it is upstream's
+bug, not a departure.
+
+**`magit-branch-p` on a tag name raises `args-out-of-range`**, here as
+in Emacs: `magit-remote-branch-p` takes `(substring ref 13)` of every
+`show-ref` answer and a tag ref is shorter than 13 characters. Measured
+in Emacs 31.1: `(substring "refs/tags/v1" 13)` signals. The test pins
+that the port raises too.
+
+The two name lists are plain defvars with the self-assignment against
+the compiler's constant folding; `magit-long-lived-branches` is an
+`append` evaluated at load, a snapshot of the names list, exactly as
+the C's `defvar` is.
+
+Tests: the branches group grew eleven predicate/constant rows and the
+two deferred `magit-branch-p`/`magit-branch-merged-p` rows returned
+(the first with its expectation corrected to "main" - the function
+answers the local branch with the upstream's name). The suite is 211
+assertions and passes through the runner.
+
+## magit-git tranche 6 - the abbreviations, the formats and the process file
+
+`magit-git.el:2533`-`:2730` in the file's order: `magit-abbrev-length`
+through `magit-object-type` (the abbreviation family, the commit
+children/parents, `magit-patch-id`, `magit-rev-format`/`-insert-format`,
+`magit-format-rev-summary`, `magit-ref-namespaces`,
+`magit-format-ref-labels`), plus the `magit-process.el` pieces
+`magit-patch-id` stands on.
+
+**`cl-case` is ported into `cl-macs.scm`.** `magit-format-ref-labels`
+is its first caller. The C's catch-all is `t`/`otherwise` - **not
+Scheme's `else`**: the first translation wrote the C's `(t (push ...))`
+as `(else (push ...))`, and the macro (correctly) treated `else` as a
+key atom, matched nothing, and the formatter answered "". The bodyless
+clause's body is Emacs's `(nil)` (`cl-macs.el:847`), so it answers nil,
+and the misplaced-`otherwise` error is an expansion-time `error` the
+same file cannot catch with `guard`. Keys compare with `memv` (Emacs's
+`eql` for the values used).
+
+**`with-connection-local-variables`** is `files-x.scm`'s now, expanding
+to its body: connection-local profiles are keyed by connection criteria
+and this tree has no remote file names, so no profile can apply. Named
+in that file's header.
+
+**`magit-process-file` and its neighbours are placement departures**:
+`magit-process.el`'s `magit-process-file`, `magit-toggle-subprocess-
+record`, `magit-process--format-arguments`,
+`magit--process-coding-system`, `magit-process-ensure-unix-line-ending`
+and the three recording variables are carried in magit-git.scm, because
+`magit-patch-id` calls the file function and magit-process.scm is not
+ported. `messages-buffer-name` and `inhibit-message` are parameters
+here, so the C's `let` is a `parameterize`.
+
+**`magit-patch-id`'s `(car (split-string ...))` is `car-safe`**: on a
+root commit `git diff-tree -u` prints nothing (measured: the pipeline
+is empty and exits 0), so Emacs's `car` of the empty answer is nil
+where Scheme's `car` raises. The test pins the nil.
+
+**Emacs's `length` is polymorphic; Scheme's is lists-only.** In
+`magit-abbrev-length`, `(length head)` of the short hash is a string -
+the first run raised "Wrong type argument ... (1 \"feea451\")". `%length`
+(fns.scm, `fns.c:211`) is the C's function here. Any ported `(length
+STRING)` needs it.
+
+**Testing the recorder** showed `magit-process-file` writing into the
+current buffer and the environment seam supplying this process's own
+environment; the `magit-process-file` row asserts `(0 \"true\\n\")` for
+`git rev-parse --is-inside-work-tree`.
+
+## Found, not fixed: `call-process` ignores `*process-environment*`
+
+Writing the tests exposed that `callproc.scm`'s `call-process` (and
+therefore `process-file`, `magit-process-file` and `shell-command`)
+builds its command and runs it through `open-input-pipe`, which
+inherits **Guile's** process environment. Emacs's `call-process`
+constructs the child's environment from `process-environment`, and
+`with-environment-variables` (env.el) exists to bind it around a call -
+so in this tree that binding reaches nothing for the call-process path
+(the asynchronous `process.scm` layer does build an exact envp from
+`*process-environment*`, so the two layers disagree). Nothing in this
+tranche needs it - `magit-patch-id` only needs PATH - but
+`magit-with-temp-index` (next tranche) sets `GIT_INDEX_FILE` that way
+and will not work until it is fixed. It wants its own pass: either
+`call-process` builds the environment (e.g. the `env -i` program with
+the parameter's entries, or the posix_spawn path), or the parameter is
+threaded through `open-input-pipe` another way. Recorded here so the
+next session does not discover it again.
+
+**Update, 2026-12-05: fixed.** `*process-environment*` moved to
+`schemacs/env.scm` (env.el is its Emacs home) with `setenv`,
+`getenv`, `setenv-internal` and `with-environment-variables`, and
+`callproc.scm`'s `call-process` now builds the child's environment -
+`%child-environment` is `make_environment_block`'s rules (entries
+without "=" dropped, the first duplicate of a name winning, `PWD`
+replaced with the buffer's directory and its trailing slashes
+stripped except "/" and "//") - and hands it to the child as `env -i
+NAME=VALUE ... PROGRAM ARGS`. One named sub-departure: GNU `env`
+refuses a bare name, where the C's environment vector can contain one
+(a child's libc reads it as "unset"); the port filters them, which is
+what the C's removal of entries without "=" means. The asynchronous
+`process.scm` layer was already exact. `magit-with-temp-index`
+depends on this and works now.
+
+## Tests
+
+`test/core/cl-macs-test.scm` grew a `cl-case` group (7), and
+`test/external/magit/magit-git-test.scm`'s branches group grew the
+tranche's rows - the abbreviations, `magit-object-type`, the
+annotated/lightweight tags, `magit-commit-parents`/`-children` (after a
+second commit and an annotated tag v2 are made), `magit-patch-id` (nil
+for the root commit, 40 hex characters for the second),
+`magit-rev-format`/`-insert-format`, `magit-format-rev-summary`,
+`magit-ref-namespaces`, `magit-format-ref-labels`
+("origin/main v1 main"), the recorder toggle and `magit-process-file`.
+The suite is **235 assertions**. Affected suites: cl-macs 55,
+files-x 17, cus-edit-ui 97, magit-git 235, magit-section 60,
+magit-base 37, loadup 16 - all green.
+
+## magit-git tranche 7 - the tree macros, the ranges and the thingatpt providers
+
+`magit-git.el:2726-2890`, in the file's order: `magit-with-blob`,
+`magit-with-temp-index`, `magit-commit-tree`, `magit-commit-worktree`,
+`magit-update-files`, `magit-update-ref`; `magit-range-re`,
+`magit-split-range`, `magit--split-range-raw`, `magit-hash-range`;
+`magit-revision-faces`; `magit-thingatpt--git-revision`,
+`magit-thingatpt--git-revision-range` and the two
+`(put '... 'thing-at-point ...)` forms.
+
+**`cond-let` must not be used inside a macro template over the
+caller's identifiers.** `magit-with-temp-index`'s `when-let*` is
+written out as a `let` and an `if` instead. cond-let reads its whole
+input through `syntax->datum` and re-emits every caller piece with the
+context of the *macro call form*, not of the subform; in a template
+that form was built by the port's own `quasisyntax`, so its context is
+magit-git's, and `arg` (a caller local) and the generated file name
+came out as references to unbound magit-git variables - the compile
+warned `possibly unbound variable 'arg'` / `'file384'`, and at run time
+a call would raise "Unbound variable: arg". Written as `(let ((tree
+tree)) (if (and tree (not (magit-git-success ...))) (error ...) #f)
+...)` each pattern variable keeps its own syntax and the expansion is
+hygienic (verified with a caller-local `arg`). The general rule for
+any future macro: cond-let and `(schemacs core subr-x)`'s `when-let*`
+are for code written directly, not for a template that must splice the
+caller's expressions.
+
+**`magit-with-blob`'s `buffer-file-name` binding is a field
+save/restore.** Emacs's `(let ((buffer-file-name ,file)) ...)` binds a
+buffer-local variable that the C's readers see. Here `buffer-file-name`
+is a stored field of the buffer record, read by `(buffer-file-name)`;
+`call-with-buffer-local` - the tree's usual spelling for a dynamic
+binding of a buffer-local - writes the symbol-keyed slot table, which
+that reader does not consult. The first version bound it that way and
+`cat-file -p` was handed `"HEAD:"`, printing the commit's *tree*
+listing instead of the blob. It is now a `dynamic-wind` saving and
+restoring the field through `set!buffer-file-name`, the values read
+back with `(buffer-file-name)`; the import gained both names. The
+C's `decode-coding-inserted-region` remains a named no-op (a buffer is
+code points; there is no unibyte text to convert).
+
+**Measured Emacs 31.1 answers** (Magit 4.7.2, `magit-process` and
+with-editor loaded, in the test fixture repository):
+
+| call | answer |
+|---|---|
+| `(magit-split-range "HEAD...HEAD")` | `(FULL-OID . "HEAD")` |
+| `(magit-split-range "HEAD...HEAD" t)` | `("c1809cf" . "c1809cf")` |
+| `(magit-split-range "..HEAD")` | `("HEAD" . "HEAD")` |
+| `(magit-hash-range "HEAD..HEAD")` | `"FULL..FULL"` |
+| `(magit-hash-range "..HEAD")` | `"..FULL"` |
+
+The ABBREV row is the one that surprises: the abbreviation is applied
+to BEG and END **before** the merge base is taken, so the right side
+is abbreviated too, not the literal `"HEAD"`.
+
+**The thingatpt range provider needs delimiters.** Its `end-op` parks
+the cursor on the first character that is not `[a-z0-9.]`; with a bare
+`HASH..HASH` and nothing after it the search fails, `bounds-of-thing-at-point`
+answers nil, and the provider answers nil - Emacs 31.1 measured the
+same `nil` for the bare text. The test fixture surrounds the range
+with spaces. Also recorded while measuring: `re-search-forward` with
+NOERROR `t` leaves point where it was on failure; only a *non-t*
+non-nil NOERROR moves it to the limit (Emacs measured: `t` -> point 1,
+`'limit` -> point 4). The port already had that rule.
+
+## Tests
+
+`test/external/magit/magit-git-test.scm` is **271 assertions**: the
+new `schemacs_external_magit_git_trees` group (26) drives the range
+functions and the two macros against the same fixture repository - the
+temp index's `GIT_INDEX_FILE` set and removed, the `Cannot read tree`
+error, a parentless and a one-parent commit from `magit-commit-tree`,
+`magit-commit-worktree` leaving the real index matching HEAD,
+`magit-update-ref`, `magit-update-files`, and the four thingatpt
+answers (a hash in text, a face-carrying ref, an unfaced word, a hash
+range). magit-section 60, magit-base 37, loadup 16. `imports.scm` had
+been stale since the environment pass and `thread-first`: the
+regenerated file (176 libraries, 7948 names) adds `getenv`, `setenv`,
+`setenv-internal`, `initial-environment`, `with-environment-variables`
+and `thread-first` to the user environment, and drops the re-exported
+`*process-environment*` from the `(schemacs process)` import line
+(`except`); compiled, `--check` clean. The pty checks `imports` and
+`scratch` pass 2/2.
+
+## magit-git tranche 8 - the completion readers, the Git hooks and the
+## obsolete aliases (2026-12-05)
+
+`magit-git.el:2892-3247` is in, in the file's order: `magit-revision-
+history`, `magit--minibuf-default-add-commit`, the whole `magit-read-*`
+family, `magit--default-starting-point`, `magit-module-confirm`, the
+Git Hooks pair and the four obsolete aliases. **`magit-git.el` is now
+ported whole** (75-3247); the only parts not carried are the two Git
+Hook functions below and the seams its header already lists.
+
+Representation departures, each forced by a tree type:
+
+- **`magit-revision-history` is a `<history>` record**, not a list
+  variable: this tree's histories are records the prompt is handed
+  directly (minibuffer.scm), so every call site passes the value where
+  the C passes the symbol. `completing-read` would not read a symbol's
+  value, and a raw symbol in the HISTORY slot would reach the history
+  recorder as a non-record.
+- **`functionp` is `procedure?`** in `magit--minibuf-default-add-commit`
+  - a function value here is a procedure, and there are no function
+  symbols to look up.
+- **`(minibuffer-default)` is the prompt record's field**, read as
+  `(let ((mb (*minibuffer*))) (and mb (minibuffer-default mb)))` -
+  Emacs's variable holds the default list of the prompt in progress;
+  here that is the `<minibuffer-type>` record's slot (`*minibuffer*` is
+  `frame.scm`'s parameter).
+- **`setq-local minibuffer-default-add-function` is
+  `set!minibuffer-default-add-function`**, the accessor pair
+  `minibuffer.scm` defines for the buffer-local half of the variable.
+- `minibuffer-with-setup-hook` takes `(FUNCTION THUNK)` here, so the
+  C's `(minibuffer-with-setup-hook FN BODY...)` is the lambda form.
+- **`crm-separator` is written as a buffer slot key** (key
+  `'crm-separator`); `crm.el` is not ported, so nothing reads it, and
+  `magit-completing-read-multiple` (magit-base.scm) signals naming
+  `completion-in-region` as what it waits for. `magit-read-range` and
+  `magit-read-other-branches-or-commits` therefore signal when reached;
+  recorded as the crm gap rather than improvising a comma split.
+- **`(bound-and-true-p ivy-mode)` is the fact `#f`** in
+  `magit-read-starting-point`: ivy is not ported and cannot be loaded,
+  so the face-carrying prompt arm is the one taken, as in an Emacs
+  without ivy.
+- `magit-read-module-path`'s `(let ((default-directory dir)) ...)` is
+  `call-with-buffer-local` - the tree's dynamic binding of a
+  buffer-local.
+- `magit-module-confirm`'s `(let ((magit--refresh-cache ...)) ...)` is
+  a `parameterize` of `*magit--refresh-cache*`; its two `user-error`
+  templates carry `~a` (an `error` here formats with Guile's `format`,
+  where `message`/`format` take Emacs's `%`).
+- `magit-read-stash`'s `" "` separator is written `"\x00;"`; its
+  `match-str` shorthand is `match-string-no-properties` with the
+  STRING argument, which this tree's `search.scm` carries.
+
+**The Git Hooks pair is a signalling gap.** `magit-run-git-hook`
+interns the hook's name and asks `boundp`/`symbol-value` - Emacs's
+obarray, which this tree does not have - and overrides `message` with
+`advice-add` by symbol; `magit--client-message` sends through
+`server-clients`/`server-send-string`/`server-quote-arg`, and
+`server.el` is not ported. Both keep Emacs's docstrings and signal
+naming what they wait for; the C bodies are in the comments so the port
+is a transcription when an obarray or server.el lands. Both run only
+under `emacsclient` from Git hooks.
+
+The four obsolete aliases are `define-obsolete-function-alias` from
+`(schemacs core byte-run)`; the docstring arm of the macro is accepted
+and dropped (the alias's documentation is its target's), which loses
+`magit-rev-hash`'s replacement text - recorded by the macro itself.
+
+## Tests
+
+`test/external/magit/magit-git-test.scm` is **278 assertions**: the new
+`schemacs_external_magit_git_completion` group (7) covers the rows that
+need no minibuffer - `magit-read-remote`'s one-remote arm ("origin"),
+`magit--default-starting-point` on the branch and commit sections of
+the at-point fixture (its composition's answers are the sections'
+values), the buffer-local default adder installed by
+`magit--minibuf-default-add-commit` (a fresh procedure in the buffer),
+and the three aliases agreeing with their targets
+(`magit-git-string-p`, `magit-rev-hash`, `magit--abbrev-if-hash`).
+magit-section 60, magit-base 37, loadup 16 - all green;
+`tools/gen-imports.scm --check` is clean (the magit libraries are
+deliberately outside the user environment).
+
+# The transient prerequisites: `gv` and `pp` (2026-12-05)
+
+Magit's remaining files all need `magit-mode`, which needs transient, so
+the next port is **transient** - and its two leaf dependencies,
+`lisp/emacs-lisp/gv.el`'s `incf`/`decf` and `lisp/emacs-lisp/pp.el`,
+plus the primitives each stands on. This section is those two
+libraries and the primitives; transient itself is the next tranche.
+
+## Which transient, and why
+
+There is one transient project (Jonas Bernoulli's,
+<https://github.com/magit/transient>), distributed twice: GNU Emacs
+bundles it in `lisp/` (Emacs 31.1 ships 0.13.x; GITE's master is
+`v0.13.9-11-gc851a68-builtin`), and the upstream checkout is
+`~/GITE/transient` (0.13.9, requiring `compat`, `cond-let` and
+`llama`). **The Emacs built-in copy is what is ported**, to
+`schemacs/transient.scm` by the mirror rule: it is what an ordinary
+Magit install loads, and its `require`s are `cl-lib`, `eieio`,
+`edmacro`, `pcase`, `pp` and `seq` - all present here - where the
+upstream checkout would need `compat`, which is not. `edmacro`'s
+`edmacro-parse-keys` is this tree's `kbd` already; only edmacro's
+interactive editor (which needs `kmacro.el`) is left out, named in the
+transient header when it lands.
+
+## `(schemacs core gv)` - `gv.el`'s `incf`/`decf`
+
+`incf` and `decf` (`gv.el:319`, `:334`) over the two kinds of place
+this tree's `cl-macs.scm` `cl-letf` carries: a variable and
+`(get SYMBOL PROPERTY)`. The return values are Emacs's (the
+incremented/decremented value), the DELTA is evaluated once (Emacs's
+`macroexp-let2 macroexp-copyable-p`), and `(incf place)` is
+`(incf place 1)`.
+
+**Not carried**: `gv-letplace` (`gv.el:175`) and its expander table
+(the places `setf` and the `cl-callf` family use), `setf` itself,
+`gv-define-simple-setter`/`gv-define-expander`, `push`/`pop` over
+generalized places, `rotatef`/`shiftf`. A place that is neither a
+variable nor `(get SYM PROP)` has no expander here and the macro's
+expansion names it with a `set!` syntax error, where Emacs's
+`gv-letplace` would find one.
+
+**`incf`/`decf` are `gv.el`'s, not `subr.el`'s.** `syntax-macros.scm`
+had carried stand-ins since before gv existed ("This tree has no gv,
+so they take a *symbol*"). Those definitions are **deleted**;
+`syntax-macros` imports gv's macros and re-exports them under the same
+names, so every importer is unchanged and the clash census sees one
+binding offered twice. `push`/`pop` remain there and remain
+symbol-only - Emacs's take a generalized place through
+`gv-letplace`, which is not carried; no ported Elisp here passes one
+anything else.
+
+## `(schemacs core pp)` - `pp.el` whole
+
+`pp-28` (the Emacs<30 algorithm), `pp-fill` (the default), `pp-29`
+(the dispatcher), `pp-emacs-lisp-code` (the code formatter),
+`pp-to-string`, `pp-buffer`, `pp`, `pp-display-expression`, the four
+`pp-*` defcustoms, `pp-insert-short-sexp`, `pp-last-sexp`,
+`pp-eval-expression`, `pp-macroexpand-expression`,
+`pp-eval-last-sexp`, `pp-macroexpand-last-sexp`.
+
+### The printer and the reader are the host's
+
+pp prints a value with `prin1` and reads the printed text back to
+reformat it. This tree's printer is `print.scm`'s (Guile's `write`
+for the object printer) and its reader is Scheme's, the same departure
+`eval-expression` names. Consequences, each observable:
+
+- **`print-escape-newlines` and `print-quoted` have no counterpart.**
+  `pp--object` and `pp--insert-lisp` bind them in the C; print.scm
+  does not carry the `print_*` variables, Guile's `write` always
+  escapes newlines in strings, and a quoted form prints
+  `(quote a)` from `prin1` rather than `'a`. pp's output is still
+  readable by this tree's reader, which is what it is for here;
+  `pp-escape-newlines` is carried for the custom interface alone.
+  Measured: `pp-to-string "x"` is `"\"x\"\n"` in both, and
+  `pp-emacs-lisp-code "a\nb"` is `"\"a\\nb\"\n"` in both.
+- **`pp--quoting-syntaxes` holds the Scheme reader's symbols** -
+  `quote` -> `'`, `syntax` -> `#'`, `quasiquote` -> ``` `` ```,
+  `unquote` -> `,`, `unquote-splicing` -> `,@` - where Emacs's holds
+  `backquote-backquote-symbol` and friends. `pp-emacs-lisp-code` of
+  `(quasiquote (a (unquote b)))` is `` "`(a ,b)\n" `` and reads back
+  to the same form; `(syntax foo)` is `"#'foo\n"`.
+- **`macroexpand-1` does not exist in Guile**, and psyntax has no
+  public one-step expansion: its `macroexpand` answers an internal
+  expansion record, not a form (measured: the reply is a struct with
+  procedure fields, not a pair, and `syntax->datum` of it is the same
+  struct). `pp-macroexpand-expression` and
+  `pp-macroexpand-last-sexp` therefore **signal**, naming the gap,
+  rather than answer something that is not Emacs's. Nothing in this
+  tree calls them; transient's use of pp is the printer alone.
+- **`elisp--eval-defun-1`** (the pre-pass `pp-eval-last-sexp` runs
+  before `eval`) is not carried - Scheme has no `defvar` - so the
+  form is evaluated as read. `lexical-binding` does not exist and
+  `pp-display-expression` drops the two lines that save/restore it.
+  The `(require 'edebug)` in `pp-emacs-lisp-code` is not carried
+  (edebug is not ported); the `edebug-form-spec` property it reads is
+  a property nothing here writes.
+- **Markers coerce in Emacs's arithmetic and not in Scheme's.**
+  `pp-fill` passes `1+`/`1-`, `<`, `char-after` and `scan-sexps` a
+  marker (`copy-marker`); `%pp-pos` is the
+  `CHECK_FIXNUM_COERCE_MARKER` those C functions apply. Measured in
+  Emacs: `(< (point) (copy-marker 10))` is fine there and a type error
+  in Scheme.
+
+### A `when` as a value, again
+
+`pp-fill`'s `paired` binding was first a `(when (looking-at ...)
+(match-beginning 1))`; a `when` whose test fails answers the
+*unspecified* value, which is true, and it reached `scan-sexps` as a
+position (`Wrong type argument: fixnump`). It is an `if` with an
+explicit `#f` - the file's oldest trap, in its pp spelling.
+
+### `pp--region` reproduces an Emacs 31.1 bug, on purpose
+
+The C catches `(ignore-error end-of-buffer ...)` around
+`(read (current-buffer))`, but Emacs's `read` signals **`end-of-file`**
+at the end of its input (measured, with and without a narrowing), and
+the wrapper list `(list (read ...))` is always a cons - so the loop
+only ends by that error. **Every region read therefore signals in
+Emacs 31.1 and in Emacs 32's source alike**, which makes
+`pp-emacs-lisp-code` with two arguments, and `pp-29` with
+`pp-use-max-width` non-nil, unusable. The port copies the loop and
+signals the same way; the error's text is the Scheme reader's. This is
+a copy-the-C decision, not a host gap: the intended catch (had it been
+`end-of-file`) would have ended the walk cleanly.
+
+### The one placement departure
+
+`pp-default-function` (`:56`) is declared **after `pp-fill`**: its
+standard value is the *procedure*, and `define-custom` evaluates
+STANDARD when the declaration runs (Elisp's defcustom keeps the form
+unevaluated). The name is Emacs's, unstarred: transient.el
+`let`-binds it (`transient--pp-to-file`), and a ported `let` of a
+dynamic variable is a `parameterize` of its name.
+
+## The primitives, each at its Emacs home
+
+- `data.scm`: `type-of` (`data.c`'s `cl_type_of`, mapped to the
+  tree's data model and named in its comment; a `record` answers
+  `record`, a `bytevector` `string`, a char `integer`).
+- `lread.scm`: `values` (the obsolete `lread.c:5562` defvar) and
+  `values--store-value` (a placement departure from `subr.el:2152`).
+- `lisp-mode.scm` / `elisp-mode.scm`: `prin1-char`
+  (`elisp-mode.el:1920`). Its read-back check (`(read (prin1-char c))`
+  equal to c) is not carried: the reader is Scheme's, so `?A` is not a
+  character literal. Measured: 65 -> `?A`, 1 -> `?\C-a`, 127 ->
+  `?\C-?`, 59 -> `?\;`, `M-x` -> `?\M-x`; the shift form answers
+  `?\S-a` here where Emacs answers nil (the read-back).
+- `editfns.scm`: `insert-into-buffer` (a placement departure from
+  `subr.el:4940`).
+- `frame.scm`: `make-frame-visible` (`frame.c:3501`), with
+  `make_frame_visible_1`'s buffer `display_time` walk; the
+  `frame-visible-p` parameter is set, and `display-raise-frame` is
+  the display hook.
+- `font-lock.scm`: `*font-lock-verbose*` as a `define-custom`
+  (default nil, `:type 'choice'`).
+- `subr.scm`: `temp-buffer-show-function` was a plain variable and is
+  now the parameter `*temp-buffer-show-function*` (a `defvar`
+  `pp-display-expression` `let`-binds in Elisp - the tree's test for a
+  parameter); `help.scm`'s `internal-temp-output-buffer-show` reads
+  the parameter.
+- `syntax.scm`: public `syntax-table` (`syntax.c:1002`).
+- `minibuffer.scm`: `%eval-expression-environment` exported (the
+  evaluator `pp-eval-expression` uses, as `M-:` does).
+
+## Tests
+
+`test/core/pp-test.scm` (58) and `test/core/gv-test.scm` (12), every
+expectation Emacs 31.1's own answer measured first (the quoting rows
+are checked by reading this tree's own output back, since the reader
+symbols differ). `tools/run-suites.py` runs both. The full suite
+battery on the settled tree: **158 suites, exit 0**. The pty battery
+is owed - it runs alone, on request.
+
+## Handoff for the transient port
+
+`schemacs/transient.scm` is next, from
+`~/GITE/emacs/lisp/transient.el`, in the file's order. In place for
+it: this pp and gv; `edmacro-parse-keys` (= `kbd`); `cl-lib`,
+`eieio`, `pcase`, `seq` (its `take`/`drop`/`seq-some` are there).
+Things to carry into it:
+
+- `sort`'s keyword interface is `(sort seq ':lessp f ':key g)` -
+  keywords are quoted as data here (Emacs 30's `:lessp`/`:key` form;
+  measured present in `fns.scm`).
+- `transient--read-file-contents` is `insert-file-contents` plus one
+  `read` from the buffer: use `read-from-string` over
+  `(buffer-substring (point) (point-max))` like `%pp-read-from-buffer`
+  (the data transient persists is strings/symbols/lists, readable by
+  the Scheme reader).
+- `transient--pp-to-file` `let`-binds `print-level`, `print-length`,
+  `pp-default-function` (to `pp-28`) and `fill-column`; here that is
+  `parameterize` of `pp-default-function` and the tree's
+  `*fill-column-override*` (print-level/length have no counterpart in
+  print.scm - named there already).
+- `(let ((noninteractive ...))`/`bound-and-true-p`/`fboundp` idioms
+  become the facts they test, as in the Magit ports.
+
+## Addendum: `keymap.el`'s name lookup, and the `keymap-lookup` rename
+
+transient.el defines its maps with `keymap-set`/`keymap-lookup`
+(`keymap.el:44`, `:489`), none of which existed here. Ported:
+
+- **`key-parse`** (`keymap.el:235`) - Emacs's `kbd` delegates to it and
+  then rewrites the historical `C-x ( ... C-x )' form; this tree's `kbd`
+  (character.scm) is that parser with no rewrite and answers a vector,
+  which is `key-parse`'s answer, so `key-parse` is `(kbd keys)`.
+- **`keymap-set`** (`:44`) in `keymap.scm`, its Emacs file: a string
+  DEFINITION is parsed too, as the C's second half does. **`keymap--check`
+  is not carried**: it calls `key-valid-p`, which lives in `help.scm`
+  (it needs `string-match`/`split-string`, above keymap.scm), so a
+  malformed key raises from `kbd` with the parser's text instead of
+  "KEY is not a valid key definition".
+- **`keymap-lookup`** (`:489`) in `keyboard.scm` - a placement
+  departure: its no-keymap arm calls `key-binding` and its remap arm
+  `command-remapping`, both keyboard.c's and both defined there, below
+  which keymap.scm cannot reach. `keymap--check` is skipped for the same
+  reason as above. The `no-remap`/`position` arguments reach this tree's
+  `key-binding` only as far as it takes them - it reads ACCEPT-DEFAULT
+  alone - so with no KEYMAP the last two are ignored (named in the
+  library). With a KEYMAP they are honoured.
+
+**The name collision, and why `%keymap-lookup`.** `keymap.scm` already
+had an internal helper called `keymap-lookup` - the `access_keymap` walk
+of `Flookup_key` that answers the bound command where the C answers a
+"too long" count. Emacs has no second Lisp name for that function (its
+Lisp name is `lookup-key`, ported at `keymap.scm:1223`), and keymap.el's
+`keymap-lookup` needs the plain name, so **the helper was renamed
+`%keymap-lookup`** across the tree and its tests (43 references in ten
+libraries, mechanically). Its behaviour is unchanged; the `%` says it is
+the internal spelling (the `%kill-buffer`/`%assq` rule).
+
+Tests: `test/keymap-test.scm`'s `schemacs_keymap_keymap_el` group (10),
+every expectation Emacs 31.1's measured (`key-parse` of `C-x`, `C-x
+C-f`, `<kp-equal>`; `keymap-set` with a symbol and with a string
+DEFINITION; a `[remap ...]` honoured through `*current-keymap*` and the
+same lookup with NO-REMAP; the KEYMAP+POSITION error). `keymap-test` is
+130 passes; the affected suites (keymap, subr, loadup, tty-editor,
+menu-bar-menus, tab-bar, tab-line, help, easymenu, map-ynp, replace,
+mule-cmds, narrow) are green, and **the full battery on the settled tree
+is 158 suites, exit 0**, `imports.scm` regenerated (178 libraries, 7994
+names) and compiled.
+
+# The transient prerequisites: `macroexp.el` and `cond-star.el` (2026-12-05)
+
+`transient.el` writes its selector chains with Emacs 30+'s `cond*`
+macro (`bind*`, `bind-and*` clauses), which lives in
+`lisp/emacs-lisp/cond-star.el` and is built on helpers from
+`lisp/emacs-lisp/macroexp.el`. Neither was in the tree, so both were
+ported before transient itself, bottom-up.
+
+## `schemacs/core/macroexp.scm`
+
+The subset of `macroexp.el` other code stands on:
+`macroexp-progn`, `macroexp-unprogn`, `macroexp-let*`,
+`macroexp-if`, `macroexp-quote`, `macroexp-warn-and-return` and
+`macroexp--fgrep`, with Emacs's argument lists and answers.
+
+Departures:
+
+- **The byte compiler does not exist here**, so
+  `macroexp-warn-and-return` has only its uncompiled arm: message the
+  warning unless COMPILE-ONLY, answer FORM unchanged. Emacs's
+  `macroexp--warn-wrap` compiled arm has no counterpart.
+- `macroexp-quote` answers `(quote ())` for the empty list, where
+  Emacs answers nil: `()` is not a self-evaluating *expression* in
+  Scheme, and Elisp's nil is one. That is the library's only
+  data-model departure.
+- `macroexp-if` emits an explicit `#f` where Elisp emits an `if` with
+  no else (which Elisp answers nil for), and a `begin` for Elisp's
+  `if` with several ELSE forms. The *algorithm* - the else-is-if
+  sharing rules, the cond conversion - is `macroexp.el:682`'s, and
+  its shapes are pinned in `test/core/macroexp-test.scm` (29).
+- `macroexp--fgrep`'s `seen` table is a list searched with `memq`
+  rather than an `eq` hash table (a cyclic datum hashed by value
+  would not terminate); the traversal order is Emacs's - the pushed
+  answer list is unreversed, which is what makes
+  `cond*-bind-around`'s `nreverse` produce Emacs's `let*` order.
+- **A parameter named `else` shadows the auxiliary syntax in a
+  `cond`** (this cost the first rounds): `macroexp-if`'s ELSE is
+  `else-exp` here, and Emacs's final `(else ...)` clause was silently
+  unrecognised while it was `else`, making the function answer the
+  unspecified value.
+
+## `schemacs/core/cond-star.scm`
+
+`cond-star.el` whole: `cond*`, the four powerless pseudo-form macros
+(`match*`, `bind*`, `bind-and*`, `pcase*`), the conversion functions
+(`cond*-convert`, `-convert-clause`, `-convert-condition`,
+`cond*-non-exit-clause-p`/`-substance`), the `match*` engine
+(`cond*-match`, `cond*-subpat`, `cond*-bind-pattern-syms`,
+`cond*-bind-around`, `cond*-and`, `cond*-un-backquote-list*`).
+
+The port's shape decision: the conversion functions build code as
+*data*, exactly as the Elisp ones do; the `cond*` macro is a
+procedural transformer, and the user's code is marked `%user` as it is
+copied into the output so that `%emit` can give it the call site's
+lexical context while everything synthesized gets this library's
+context (where `let*`, `setq`, `string-match`, `%nil?` and friends are
+bound). That is `cond-let.scm`'s mechanism, adopted for the same
+reason - Guile has one namespace per module, Emacs has one obarray.
+
+Measured departures:
+
+- **`macrop`/`macroexpand` are not carried.** Guile's `macroexpand`
+  answers an internal expansion record, not a form (measured; see
+  `pp.scm`). A pattern whose head names a macro therefore takes the
+  constrained-variable arm and fails at run time rather than being
+  expanded first.
+- **`functionp` has no function obarray to ask**, so any symbol that
+  is not a structural pattern word is taken to name a function. Emacs
+  would macroexpand it or warn; a malformed pattern reaches an
+  undefined call at run time here.
+- `byte-compile-warn-x` is a `message` (no byte compiler); its answer
+  is nil, as the function's is, so a malformed arm still answers nil.
+- Elisp's `if` takes any number of ELSE forms and answers nil for a
+  missing else; emitted `if`s are three-armed (`#f` where Emacs has
+  nil) and a multi-form else is a `begin`. Elisp's `when` in value
+  position is likewise an `if` with `#f`; `%begin` is `progn`'s
+  no-forms/one-form answer because `(begin)` is the unspecified value.
+- Elisp's `setq` in the emitted code is the tree's `setq` macro, which
+  answers the value it set (Emacs's `setq` is read in value position
+  by `cond*-subpat`'s `or` clearing).
+- Nil is two objects here: every Emacs nil test on a clause list or
+  binding is `%non-nil?`/`%nil?` (the `'()`-is-true class this tree
+  keeps meeting). A quoted nil pattern matches both #f and '().
+  Bindings keep Emacs's `(VAR VALUE)` two-element spelling, so the
+  value is `cadr`, never `cdr`.
+- **A `cond*` expansion that recurses (the `pcase*` arm's
+  `(cond* . clauses)`) is emitted wholly with the user's context**,
+  because the inner expansion's own "user context" is whatever syntax
+  carries it; the call site imported `cond*`, so the identifier
+  resolves there. A caller that reaches `cond*` only through another
+  macro's expansion would need `cond*` imported at its own site.
+- **Emacs 31.1's cond-star has a bug the source in `GITE/emacs` does
+  not**: its `cond*-subpat` writes `` `(aref ,i ,data)``
+  (`cond-star.el:668` in the installed 31.1), so every `(vector ...)`
+  pattern raises `wrong-type-argument`. The port follows the 32.0.50
+  source's `` `(aref ,data ,i)``, and the test row is marked as such.
+
+Verified: `test/core/macroexp-test.scm` (29) and
+`test/core/cond-star-test.scm` (34), every expectation Emacs 31.1's
+measured answer except the vector row, which is Emacs 32's source
+behaviour. Both libraries are in `loadup.scm`'s editor list;
+`schemacs/imports.scm` is regenerated and compiled.
+
+# Transient, tranche 1: options, faces, persistence, classes (2026-12-05)
+
+`schemacs/transient.scm` now carries the first tranche of GNU Emacs's
+built-in `lisp/transient.el` (v0.13.9-11-gc851a68-builtin; upstream
+<https://github.com/magit/transient>): the version constant and the
+emergency-exit macro, the 29 options, the 22 faces, the persistence of
+values/levels/history, and the 22 object classes. The Define macros,
+keymaps, setup/display machinery, infix types and pre-commands follow
+in the file's own order in later tranches.
+
+## Representation decisions
+
+- **Options are `define-custom` parameters with Emacs's bare names**,
+  read by calling: `(transient-show-menu)`, `(transient-default-level)`.
+  That is the tree's convention for a user option whose name is what a
+  user writes in an init file.
+- **`transient-values`, `transient-levels`, `transient-history`** are
+  Emacs `defvar`s that are only `setq`ed - plain defines.
+- **A Lisp-1 collision**: Emacs has both an option and a function
+  called `transient-save-history`. The option keeps the name; the
+  function is `transient--save-history` here.
+- **The obsolete variable aliases follow their targets** (a named
+  ordering departure): the tree's `define-obsolete-variable-alias`
+  shares the *parameter object* with a `define`, so the new name must
+  already exist. Emacs's `defvaralias` accepts an undefined target.
+- **`transient--pp-to-file`'s `print-level`/`print-length` bindings
+  are dropped**: `print.scm` does not carry truncation. `fill-column`'s
+  dynamic binding is the fill library's `*fill-column-override*`, and
+  `pp-default-function` is a parameter, bound with `parameterize`.
+- **`defface` is a procedure here**, so its `:group` keyword is passed
+  quoted (`':group 'transient-faces`), where Emacs's macro takes it
+  bare.
+- **Class slot initforms are Scheme expressions.** EIEIO treats a
+  symbol initform as a literal value; here every such initform is
+  quoted at the port (`rest`, `transient-read-files`,
+  `transient--do-suspend`, ...). `:allocation :class` and
+  `:documentation` are accepted and do not have their EIEIO effect (see
+  `eieio.scm`'s header).
+- **`transient-files` reproduces an Emacs latent bug**: its defclass
+  passes an *empty* slot list and then a list that looks like a second
+  slot list; EIEIO takes the first as the slots and the second as a
+  class option, so those defaults are dead and `key`/`argument` are
+  unbound on a fresh object. Measured on Emacs 31.1:
+  `((key) (argument) (multi-value . t) (reader . t) (command . t))`.
+  The test pins that, not the apparent intent.
+- **`transient--with-emergency-exit`** is carried now because the rest
+  of the file is written around it. It is a `guard` that re-signals
+  quits untouched (Emacs's handler list is `(debug error)`, and a quit
+  is not an error) and calls `transient--emergency-exit` - which
+  arrives with the exit machinery; a use before then is an unbound
+  variable, not a load error. Emacs's compiled-arm warning wrapper is
+  not carried (no byte compiler).
+
+## A shared primitive fixed on the way
+
+**`string-lessp`/`string<` accept symbols** (`fns.c:559`'s
+`(if (SYMBOLP string) string = SYMBOL_NAME (string))` before
+`CHECK_STRING`). The port's `string-lessp` went straight to
+`compare-strings`, so `(string< 'a 'b)` raised. Transient's
+persistence sorts alists keyed by command *symbols* with
+`:lessp #'string< :key #'car`, which is how this surfaced; the fix is
+at the primitive in `fns.scm`.
+
+## Verification
+
+`test/transient-test.scm` (26) is in `tools/run-suites.py`: the
+options' defaults and custom-variable registration, the two obsolete
+aliases sharing their parameter objects, the faces, the persistence
+round trip - including the exact bytes `pp-28` writes, measured on
+Emacs 31.1 - and the class defaults, a `:=` initarg, an abstract
+class refusing, and the swallowed `transient-files` slot list.
+`(schemacs transient)` is in `loadup.scm`'s editor list;
+`schemacs/imports.scm` is regenerated and compiled; `fns-test` is 80.
+
+# Transient tranche 2: the Define section (`transient.el`'s macros, the parser, Edit)
+
+`transient.el:1134-1905` is ported into `(schemacs transient)`: the six
+definition macros, `transient--expand-define-args`, the three parse
+functions, layout storage and the Edit commands. Every observable
+answer was measured on Emacs 31.1 with `(require 'transient)` first -
+the expander's rows, the layout of a representative prefix, the
+conflict/keep-other insert rules, the runtime parser's conses and the
+three legacy-layout upgrades are byte-compared in
+`test/transient-define-test.scm`.
+
+## The representation departure: marked descriptions, not forms
+
+Emacs's parser returns **forms** - `(list 'vector (list 'quote class)
+...)` - which `transient-define-prefix` splices into its expansion and
+`transient-parse-suffix` `eval`s. This tree's macro output must be
+syntax with the **caller's** context for the caller's code and this
+library's for generated code, so the parsers return a *marked
+description*:
+
+- `%s-quote` - a literal datum (emitted as `(quote datum)`);
+- `%s-expr` - the caller's code (emitted with the macro call's context);
+- `%s-value` - an object that is already a value (a procedure handed to
+  the runtime parser);
+- `%s-list`/`%s-vector`/`%s-cons` - the layout constructors.
+
+`%spec->code`/`%emit` turn the description into syntax for a macro
+expansion; `%spec-realize` turns it into values for the runtime entry
+points, `(eval form (current-module))` standing in for Emacs's `eval`.
+`*transient--parse-phase*` is the flag that says which is being done -
+the port's addition, because a Scheme procedure cannot be a source
+constant (the rx lesson), so a runtime spec that holds one must not be
+emitted as code.
+
+The user-context/lib-context split is cond-let's `%user`/`%emit`
+mechanism. Two consequences worth knowing:
+
+- **Generated commands are Emacs's interned symbols.** Emacs interns
+  `transient:PREFIX:KEY[:N]` for an inline lambda and
+  `transient:PREFIX:ARGUMENT` for a bare argument, `defalias`es the
+  command and stores the **symbol** in the layout
+  (`transient.el:1454-1472`, `:1494`, `:1523`). This port does the
+  same: `*transient--gensym-counter*` stands in for
+  `gensym-counter`; a parser call during macro expansion adds the
+  command's `define-command` (inline lambda) or `define-alias`
+  (infix/`:cons`) to `*transient--generated-definitions*`, which the
+  macro emits as **top-level forms beside the layout**. Two Scheme
+  facts force the placement: a `define` cannot sit inside the layout
+  expression where Emacs's `defalias` call does, and a Scheme closure
+  carries no interactive form for `commandp` to read, so the command
+  must be defined from the lambda's *source* at macro-expansion time.
+  The `interactive-only`/`completion-predicate` puts are emitted with
+  it. **This is not only fidelity: the first version stored the lambda
+  as a procedure, and such a command could not run at all** - its
+  `(interactive ...)` body form is an unbound Scheme call when the
+  closure is invoked. With the generated symbol the inline command has
+  a command record and a real interactive entry.
+- **A runtime-parsed inline command remains a procedure.** Emacs's
+  runtime parser `eval`s a form that `defalias`es the lambda; a
+  Scheme closure made then has no source from which to build an
+  interactive entry, so `transient-parse-suffix` stores the procedure
+  when the spec carries a lambda form or a function object. This is
+  the one residual of the generated-command representation.
+  Runtime-parsed *arguments* do get an alias symbol:
+  `%register-runtime-infix-command!` evaluates the `define-alias` form
+  in this library's module, where the macro and
+  `transient--default-infix-command` are bound.
+
+## `define-command` is this tree's `defalias`
+
+Emacs's `defalias` does two jobs: it **defines** a function when given
+a lambda, and it **aliases** an existing function when given one. This
+tree spells those two jobs `define-command` and `define-alias`, so
+`transient-define-prefix`/`-suffix` emitting `define-command` for the
+command half is not a behavioural departure - the command is defined
+with the same body, docstring and interactive form and registered in
+`*command-table*`, which is what Emacs's obarray entry does.
+`(put NAME 'interactive-only ...)`, `(put NAME
+'function-documentation ...)` and the `transient--prefix`/
+`transient--suffix` objects are Emacs's lines.
+
+**A bodyless suffix with no class default** expands in Emacs to
+`(lambda ARGLIST)` - a function that is not a command (measured:
+`fboundp` t, `commandp` nil, calling it answers nil) - and here to
+`(define (NAME ARGLIST) #f)`, the same three facts. A bodyless suffix
+with a class default is `define-alias NAME (oref-default 'CLASS
+definition)`, which is Emacs's `(oref-default ',class definition)`
+evaluated at load.
+
+`transient-define-infix` emits `define-alias NAME
+transient--default-infix-command`. The base command
+(`transient.el:1324`) is ported ahead of its runtime dependencies so
+aliases can be made now; its body references
+`transient-suffix-object`, `transient-infix-read`,
+`transient-infix-set` and `transient--show`, which arrive with the
+runtime tranche (the compiler's forward-reference warnings).
+
+## Other departures, each measured or read from the C
+
+- **`transient--suffix-prototype`** (`transient.el:2141`) also walks
+  `(function-alias-p command)`. There is no function obarray here, so
+  only the name itself is read; an alias created by `define-alias` is
+  found under the alias's own name because `define-alias` files the
+  name in `*command-table*` against the target's record.
+- **`transient--get-layout`'s legacy migration arm** - a prefix symbol
+  whose *symbol-value* holds an unparsed group definition - has no
+  counterpart (library bindings have no `symbol-value`). The
+  version-1 upgrade below it is ported and pinned.
+- **`transient--suffix-predicate` is placed early** (its Emacs home is
+  `transient.el:2773`, the Predicates block) because
+  `transient--insert-suffix` reads it.
+- **`%assq`** (fns's Emacs-`assq`, which ignores non-cons alist
+  elements) is used for the `interactive-only` lookup in
+  `transient--expand-define-args`; Guile's core `assq` raises on
+  `(declare ...)`'s elements.
+- Emacs's `(append VECTOR nil)` converts a vector's elements to a list;
+  Scheme's `append` refuses it. `transient--parse-group` and
+  `transient--locate-child` use `vector->list`.
+- Emacs's conflict/keep-other logic treats nil KEEP-OTHER as false;
+  this tree's optional argument arrives as `'()` when omitted, which is
+  true in Scheme, so `transient--insert-suffix` normalizes `'()` to
+  `#f`. (A first version kept both conflicting bindings because of
+  exactly that.)
+- The insert-failure reporter is `error` when
+  `transient-error-on-insert-failure` is non-nil and `message`
+  otherwise, as Emacs's `funcall`; the two reporters format
+  differently here (`~a`/`~s` versus Emacs's `%s`/`%S`), so each has
+  its own template.
+- `(quote ())` cannot be emitted as a syntax object: Guile's
+  `datum->syntax` of the empty list *is* the empty list, and `quote`
+  loses its datum (`bad syntax in form quote`). An empty plist is
+  emitted as `(list)` - the same value by a call.
+- **The definition macros must appear at top level.** Their generated
+  commands are `define`s beside the layout; Emacs's `defalias` is a
+  function call and works in any expression position. A
+  `transient-define-prefix` inside a function body would put a
+  definition in expression context and fail.
+- Generated names are real top-level bindings in the caller's module
+  (Emacs's are obarray entries). Our M-x does not yet honour
+  `interactive-only`/`completion-predicate`, so the generated
+  `transient:...` names would be offered there until
+  `read-extended-command-predicate` is ported; Emacs hides them.
+- **A bare symbol used as a description needs the SAME command to be
+  `commandp` when the macro expands**, because that is the test that
+  tells a description from a command (`transient.el:1463-1470`). A
+  file that defines the command earlier in the same file compiles
+  under neither editor - measured on Emacs 31.1: byte-compiling
+  `[("d" Description my-cmd)]` with `my-cmd` defined above by `defun`
+  or `transient-define-suffix` answers `Need keyword, got my-cmd`.
+  `test/transient-define-test.scm` deliberately uses that shape, so
+  the script cannot be compiled (it runs interpreted, as the suite
+  runner does); the equivalent Elisp cannot be byte-compiled either.
+
+## `drop`
+
+`(defalias 'drop #'nthcdr)` (`subr.el:2258`) is `(define drop nthcdr)`
+in `fns.scm`, beside `nthcdr` (fns.c's), exported from there - a
+placement departure like `string<`.
+
+## Verification
+
+- `test/transient-define-test.scm` (54) - the expander, the helpers,
+  every macro, the rich specification, runtime parsing, the Edit
+  commands, and the three version-1 layouts - is in
+  `tools/run-suites.py`. Every Emacs-measured row says so in a comment;
+  the generated names are Emacs's (`transient:tdc-rich:--opt=`,
+  `transient:tdc-inline:i:0` modulo the counter), the inline command
+  is run through `call-interactively`, and the argument aliases share
+  the base command's record.
+- A **compiled consumer library** using all the macros was built and
+  loaded (`compile-file` with no warnings, then the suffix call and a
+  `get-suffix` lookup); that is what caught the generated no-body body
+  being wrapped in a user marker and leaking `transient-library-code`
+  into compiled output.
+- **The default optimization level was checked, and it found a real
+  fold**: `transient-values`/`transient-levels`/`transient-history` are
+  plain `defvar`s that the test (and a user's init file) `set!` from
+  another module. Compiled at Guile's default level,
+  `transient-save-values` read the value folded at load time and wrote
+  nothing; the interpreted run hid it (the suite runner compiles
+  nothing), and an earlier `-O1` manual compile did too. The cure is
+  the tree's standing one: one assignment in the defining library
+  (`(set! transient-values transient-values)`, and the same for the
+  other two). Both transient suites pass against a default-level
+  compiled `transient.scm` now, not just against source.
+- Full suite battery, re-run after the interned-symbol change:
+  **162 suites, exit 0**. `tools/pty-check.py imports scratch`, run
+  alone on the warmed tree: **2/2**. (The first pty attempt failed on
+  a cold cache - Guile's auto-compile notes were the screen; the
+  standing rule is to compile the tree before a battery run.)
+- **Five compiler warnings remain, all forward references to the
+  runtime/Variables tranches**: `transient-common-command-prefix` (the
+  defcustom at `:2248`, used by the `{p}' key rule; Emacs has a
+  `defvar` for it at `:68`, but a Scheme forward declaration would be
+  a second, different binding) and the four dependencies of
+  `transient--default-infix-command`'s body (`transient-suffix-object`,
+  `transient-infix-set`, `transient-infix-read`, `transient--show`,
+  all later in `transient.el`).
+
+# Transient tranche 3: Variables, Identities, Keymaps (2026-12-06)
+
+`transient.el:1899`-`:2509` is ported into `(schemacs transient)` in the
+file's order: the Variables, Identities and Keymaps sections. Every
+expectation in the new test group is Emacs 31.1's answer, measured with
+`emacs -Q --batch` on the same values. What follows is every departure
+and the primitives that had to land underneath.
+
+## Storage and names
+
+- **Five of Emacs's `defvar`s are `let`-bound there and are parameters
+  here** - the tree's test for dynamic binding: `transient--prefix`,
+  `transient--shadowed-buffer`, `transient--pending-suffix`,
+  `transient--pending-group` and `transient--history`. Everything else
+  is read and `setq`ed only, so it is a plain `define` under its Emacs
+  name.
+- The three hooks (`transient-exit-hook`, `transient-post-exit-hook`,
+  `transient-setup-buffer-hook`) are parameters with the tree's star
+  spelling; `add-hook` takes the parameter object.
+- **Two Emacs Lisp-2 collisions are renamed on the variable side**, the
+  function keeping the Emacs name: the variable `transient--pre-command`
+  is `transient--selected-pre-command`, and the variable
+  `transient--debug` is `transient--debug-enabled`. The function-side
+  names are what the hook lists and the logging calls need.
+- **`transient--suffix-prototype` stays where the Edit tranche put it**
+  (ahead of its Emacs section), because `transient--insert-suffix`
+  reads it.
+
+## Identities
+
+- **`transient-suffix-object`'s `(cl-check-type command command)` is
+  written out.** `cl-check-type` is not carried (`cl-macs.scm`'s
+  header), so the expansion is the tree's `%commandp` plus the same
+  `wrong-type-argument` text; measured against Emacs:
+  `Wrong type argument: command, nope, command`.
+- `this-command` may be a *symbol* (a symbol key binding is what
+  `dispatch-action` puts there) or a *procedure*; the
+  `transient-set-level` comparison tests both, and only evaluates the
+  command procedure when the value is a procedure (the procedure is
+  defined in a later tranche).
+- `transient-active-prefix`'s `pre-command-hook` test is Emacs's
+  two-arm rule over this tree's hook model: `hook-value` for the merged
+  list, and the buffer-local `#t` marker for the global half.
+
+## Keymaps
+
+- **A runtime `#'FOO` in Scheme is a syntax object**, not the symbol
+  Emacs's reader makes. The static maps are built with `defvar-keymap`,
+  whose macro now unwraps `#'FOO` (and `'FOO`) to the symbol - the
+  shared fix that makes an Emacs-transcribed map work at all. In
+  ordinary function bodies (`transient--make-transient-map`,
+  `transient--make-predicate-map`, `transient--make-redisplay-map`)
+  the port stores the quoted symbol, because these maps hold command or
+  pre-command *symbols* in Emacs too.
+- **`transient-common-commands`' nested groups are vectors
+  `#(...)`.** Emacs writes them `[...]`; Guile's reader turns `[` into
+  an ordinary parenthesis, so a literal transcription gives lists and
+  `transient--parse-child` reads them as suffixes. This cost a load
+  failure before it was spotted.
+- The `:hide` lambda's source (a datum, `eval`ed by the runtime parse)
+  is adapted for the module it runs in: `read-kbd-macro` is `kbd`,
+  `equal` is `equal?`, and the option `transient-show-common-commands`
+  is read by calling it. Emacs's `(defvar transient--redisplay-key)`
+  declaration is dropped (no unbound defvar here).
+- `transient--push-keymap`/`-pop-keymap` take the *map*, not the
+  variable named by a symbol: there is no `symbol-value` for a Scheme
+  binding (`internal-push-keymap` already makes the same adaptation).
+- `transient--make-predicate-map` writes Emacs's two `pcase` chains as
+  `cond`s with `%non-nil?`, because Elisp's nil is two objects here; the
+  truth table is the same, and the measured map lookups pin it.
+- `transient--make-redisplay-map` compares `this-command` with the
+  *command procedures* rather than symbols, pushes bare events onto
+  `unread-command-events` (Emacs's `(t . KEY)` marker suppresses an
+  input-method re-read, and there are no input methods here), and
+  translates with this tree's `function-key-translate` where Emacs
+  consults `local-function-key-map`. `map-keymap-internal` over #f is
+  guarded: Emacs's nil is an empty keymap, this tree's keymaps are
+  records.
+- `transient-common-command-prefix`'s `:set` writes through the
+  recorded `custom-writer` (a parameter is set by calling it) and then
+  re-initializes the layout, as Emacs's `set-default` plus
+  `transient--init-common-commands` does.
+
+## Shared primitives ported or fixed for this tranche
+
+- **`defvar-keymap` stores a `#'FOO` definition as the symbol** (a
+  Guile syntax object reached the keymap before). `test/keymap-test.scm`
+  pins it.
+- **`listify-key-sequence`** (`subr.el:1803`) in `subr.scm`; its
+  unibyte high-byte arm is not carried (no unibyte strings).
+- **`this-command-keys`** and **`this-single-command-keys`**
+  (`keyboard.c:12784`, `:12845`). The single-command slice starts at 0
+  here: the whole recorded chord is what a dispatch records, where the C
+  tracks `this_single_command_key_start` across a `read_key_sequence`
+  call. Named departure.
+- **`this-original-command`** (`keyboard.c:14397`) as the parameter
+  `*this-original-command*` in `simple.scm`, set in `dispatch-action`
+  before `remapped-command` resolves the binding - the C's `:1493`
+  order.
+
+## Verification
+
+- `test/transient-test.scm` gains the `schemacs_transient_tranche3`
+  group (29; the file is 26 + 29), `test/transient-define-test.scm` is
+  54, `test/keymap-test.scm` 137 (the new `#'` row), `test/subr-test.scm`
+  131, `test/apps/tty-editor-test.scm` 394.
+- Full suite battery: **162 suites, exit 0**, no failures and no
+  DID NOT RUN. `schemacs/imports.scm` regenerated and compiled;
+  `tools/gen-imports.scm --check` clean.
+- **Twelve compiler warnings remain in `transient.scm`, all forward
+  references to the Setup, Flow-Control, Value and Commands tranches**:
+  `transient--debug`, `transient--lookup-key`,
+  `transient--resolve-pre-command`, `transient--pre-command`,
+  `transient-set-level`, `transient-update`, `transient-quit-seq`,
+  `transient-init-scope`, `transient-init-value`,
+  `transient-infix-read`, `transient-infix-set`, `transient--show`.
+- The pty battery (`imports`, `scratch`), run alone on the warmed
+  tree: **2/2**.
+
+# The command advice substrate, and `this-command` after `pre-command-hook`
+# (2026-12-06)
+
+Transient's runtime needs two things GNU Emacs's command loop has and this
+tree did not, so both were ported before the runtime that uses them
+(Chris's scope call: "A: Port the primitives").
+
+## `Vthis_command` is read after `pre-command-hook`
+
+GNU Emacs sets `this_command` to the command it looked up, runs
+`pre-command-hook`, and only *then* runs `this_command` - and a hook
+function may replace it (`keyboard.c:1493` sets `Vthis_command = cmd`;
+`:1539` reads it back after `safe_run_hooks (Qpre_command_hook)`).
+Transient is built on that: its `transient--pre-command` sets
+`this-command` to `transient-noop`, `transient-undefined`,
+`transient-set-level` or a wrapped suffix, and to `this-original-command`
+when a remapped suffix must be undone.
+
+The port read the *binding it looked up* when it ran the command. Now
+`dispatch-action`'s guarded lambda reads `(*this-command*)` at that point
+(`keyboard.scm`), with the C's comment on it. `this-original-command` was
+already carried (`*this-original-command*`, set before remapping - see the
+tranche-3 section), so a hook can undo a remap as transient's does.
+
+The `last-command` promotion already read `(*this-command*)`, so a
+replacement command is also what becomes `last-command`, as in the C
+(`Vlast_command = Vthis_command`, `keyboard.c:1592`).
+
+## Command advice on the command record
+
+Emacs advises a command through its *function cell*: `add-function` on
+`(symbol-function CMD)` (or on the function object), and
+`call-interactively` then asks the advised object for its interactive
+form (`advice--interactive-form`, `nadvice.el:172`). A `<command-type>`
+record is this tree's function cell, and the record's `procedure` is the
+interactive entry, so the substrate lives in `command.scm`:
+
+- **`<command-type>` carries two more fields**: `specform` (the raw
+  interactive specification - the string of codes, or the expression
+  form - which Emacs's advice needs to re-run) and `module` (the module
+  it was defined in, which the specification's expression evaluates in).
+  `register-command!` passes both; the five-argument constructor derives
+  `specform` from the older flag.
+- **`command-advice-add! COMMAND HOW FUNCTION [PROPS]`** and
+  **`command-advice-remove! COMMAND FUNCTION`** keep the chain beside
+  the record (`%command-advice`, a hash keyed by the record; only the
+  `hashq` family is used on it). COMMAND may be a record, a command
+  procedure or a symbol naming one. PROPS is optional, as `add-function`'s
+  is; `(props . name)` is what `command-advice-remove!` matches, through
+  `advice--remove-function`.
+- **`advice-eval-interactive-spec SPEC`** is `nadvice.el:172`'s: a nil
+  SPEC is no arguments, a list is the expression (`eval`ed in the
+  command's module), a string runs the codes against
+  `current-prefix-arg`. The module is the parameter
+  `*command-eval-module*`, which an advised execution binds to the
+  record's module; a direct call uses the current module, as Emacs's
+  `eval` does.
+- **An advice's own interactive form** is the procedure property
+  `'interactive` on the advice function. `advice--interactive-form`
+  searches the chain for one; a procedure value is called with the
+  command's original specification and answers the argument list (the
+  shape transient's wrapper uses), anything else is itself a
+  specification.
+- **`%run-advised-command`** computes the real arguments - through the
+  advice's interactive function when there is one, else from the
+  record's raw specification - and applies the chain. `%run-command`
+  consults the chain; an unadvised command still calls its interactive
+  entry exactly as before.
+
+### Named departures
+
+1. **A direct Scheme call `(NAME ...)` does not run the advice.** The
+   name is bound to the command's procedure and that binding is not
+   mutated; command execution (`run-command`, `call-interactively`, a
+   key) runs the chain. Emacs's advice affects both, because the advice
+   is on the only function cell.
+2. **The interactive form of an advice is a procedure property, not a
+   `(interactive ...)` source form**, because a Scheme closure keeps no
+   source. The property is what the chain search reads; there is no
+   `interactive-form` walk of function objects.
+3. **`:depth` is accepted and does not order the chain.** `nadvice`'s
+   port conses a new advice in front and has never sorted by depth (its
+   own header says so); transient's wrapper is the only user here and it
+   is added once per command.
+4. **Advising a command that is a bare procedure with no record is an
+   error** ("Not a command"). Emacs falls back to advising the function
+   object; this tree has no object identity for that, and every Magit
+   suffix is a registered command.
+
+## Tests
+
+`test/command-test.scm` gains the `advice` group (14): the raw
+specification and module fields, `advice-eval-interactive-spec` for
+`"p"` with and without a prefix, an expression and nil, an `:around`
+advice around a command's body, its removal, an advice's interactive
+function replacing the arguments and receiving the original
+specification, an expression-specified command, removing advice that is
+not there, and advising a non-command. `test/apps/tty-editor-test.scm`
+gains `schemacs_ncurses_editor_this_command` (3): a pre-command function
+that replaces `*this-command*` makes the loop run the replacement (and
+the identity of the original remains in `this-original-command`), and
+removing the hook restores the key's own command.
+
+The full suite battery on the settled tree is **162 suites, exit 0**
+(`command-test` 93, `tty-editor-test` 397); `tools/pty-check.py
+imports scratch`, run alone on the warmed tree, is **2/2**.
+`imports.scm` was regenerated and compiled.
+
+# Transient tranche 4: Setup, Flow-Control and Pre-Commands (2026-12-06)
+
+The runtime's first half - `transient.el:2510'-`:3441' - is in, with the
+later sections (Value, Return, Scope, History, Display, Delete, Format,
+Commands, Compatibility) still forward references. Every departure this
+needed, and the two that were primitives underneath:
+
+## The primitives
+
+* **`command-error-function` and `command-error-default-function`**
+  (`keyboard.c:14862`, `:1052`) in `keyboard.scm`. The command loop's
+  error path (`report-command-error!`, the C's `cmd_error_internal`)
+  now calls the variable when it is set, with
+  `(CONDITION-SYMBOL EX)` data whose car is `quit` for a quit - the one
+  field transient's kludge reads. It is a **plain variable** (Emacs
+  `defvar`s it; `add-function` writes the variable, which a parameter
+  cannot spell), marked mutable with the self-assignment against the
+  compiler's constant folding.
+* **`this-command-keys-vector`** (`keyboard.c:12830`) in
+  `keyboard.scm`, the whole recorded chord as a vector.
+* **EIEIO**: `slot-makeunbound` (GOOPS's private `*unbound*` sentinel
+  written through `slot-set!`; `(oop goops)` exports no spelling and
+  `slot-bound?` tests exactly that value), `child-of-class-p`
+  (membership in `class-precedence-list`, so a class is its own child -
+  Emacs-measured), the generated `NAME-p` / `NAME--eieio-childp`
+  predicates `defclass` makes (`eieio.el:127`), and
+  **`cl-call-next-method`** in `cl-defmethod` (a local procedure over
+  GOOPS's `next-method`, with the call site's lexical context so the
+  body's own spelling of the name resolves).
+
+## The hazards, each worth a line
+
+* **A formal parameter named `if` shadows the conditional syntax.**
+  `transient--do-suffix-p`'s Emacs signature names its first argument
+  `if`; in Scheme that binds the identifier over the syntax, so the
+  body's `(if TEST THEN ELSE)` became a *call* of the argument - and
+  because operands are evaluated before the apply, the `memq` in the
+  then-branch ran with the argument list and signalled "Wrong type
+  argument ... expecting list". The parameter is `if-pred`; the slot
+  names stay Emacs's. (`else`, `cond` and `case` the same.)
+* **The emergency-exit macro is `quasisyntax`, not a backquoted
+  datum.** Adding `parameterize` to it put a raw symbol in a binding
+  position and psyntax refused it ("encountered raw symbol in macro
+  output"); the template also now quotes the ID keyword, which a datum
+  macro passed through unquoted (a keyword literal is an unbound
+  variable in Scheme).
+* **`add-function`'s HOW is a macro argument, so it is written bare**
+  (`(add-function :around ...)`, not `':around`), or the expansion
+  quotes it twice and `advice--make-advice` takes the `unknown
+  add-function location` arm.
+
+## Representation departures
+
+1. **A pre-command or `:if` function name is resolved through symbol
+   properties.** Emacs's `funcall` reaches the obarray; this tree has
+   no function obarray. `transient--parse-suffix` emits, beside the
+   layout, `(put NAME 'transient--function (lambda args (apply NAME
+   args)))` at the call site, so a bare symbol in `:if`/`:if-not` (and
+   the inapt pair) keeps Emacs's data in the slot and resolves late,
+   even for a function defined further down the same file. The
+   pre-command map's own symbols are registered by
+   `transient--register-function!` at the end of Pre-Commands.
+2. **`transient--symbol-value` reads three sources**: the current
+   buffer's slot for the symbol (a minor-mode variable), a
+   `define-custom` option's `custom-reader`, and `buffer-file-name`
+   (the buffer's field). These are what Magit's `:if-nil`/
+   `:if-non-nil` name; anything else signals, naming the variable.
+3. **A predicate answering `'()` is normalised to #f** in
+   `transient--do-suffix-p`, since Emacs's `cond` tests `!NILP`.
+4. **`transient--refresh-transient`'s universal-argument re-install is
+   a no-op**: Emacs pops `universal-argument-map` and calls
+   `universal-argument--mode`; this tree's prefix digits are the
+   command loop's `pending-uarg` state, not a keymap.
+5. **`transient--edebug-command-p`, `transient--suspend-text-
+   conversion-style` and `transient--suspend-which-key-mode` are
+   forward references** (Compatibility, not yet ported); Edebug,
+   text-conversion-style and which-key are all absent here, so their
+   Emacs bodies take the false branch.
+
+## Verification
+
+`test/transient-test.scm` grows `schemacs_transient_tranche4` (20):
+predicates over function symbols and lambdas, `:if-nil`/`:if-non-nil`,
+`:if-mode` (symbol and list), `:if-derived`, levels and edit/all-levels,
+`:inapt-if`, `transient--suffix-predicate`, pre-command resolution
+(booleans, `"stay"`, an unknown spelling's string, return→exit without
+a stack), the predicate-map lookup by command name, the two
+`transient--init-suffix-key` methods (missing key, shortarg derivation),
+`transient-setup-children`, and the quit kludge (C-g pushed on the
+first quit; disable restores the default). `test/core/eieio-test.scm`
+grows the class group (8). `test/apps/tty-editor-test.scm` is 400 with
+the error-hook group.
+
+The full suite battery on the settled tree is **162 suites, exit 0**
+(`transient-test` 75, `transient-define-test` 54, `eieio-test` 33,
+`tty-editor-test` 400, `magit-git-test` 278). `tools/pty-check.py
+imports scratch`, run alone on the warmed tree: **2/2**. `imports.scm`
+regenerated and compiled. **22 compiler warnings remain in
+`transient.scm`, every one a forward reference to a later section**:
+`transient--delete-window`, `--edebug-command-p`, `--fit-window-to-
+buffer`, `--get-extended-value`, `--history-init`, `--history-push`,
+`--lookup-key`, `--maybe-set-value`, `--preserve-window-p`, `--show`,
+`--show-hint`, `--suspend-text-conversion-style`, `--suspend-which-key-
+mode`, `transient-help`, `transient-infix-read`, `transient-infix-set`,
+`transient-init-return`, `transient-init-scope`, `transient-init-value`,
+`transient-quit-seq`, `transient-set-level`, `transient-update`.
+
+# Transient tranche 5: the Commands section, and Emacs lambda lists in
+# the definition macros (2026-12-06)
+
+`transient.el:3443`-`:3762` is ported: Noop, Core, Suspend, Help,
+Level, Value and Auxiliary, in the file's order. Two host-language
+constraints shaped it, and both are named departures.
+
+## `&optional`/`&rest` in `transient-define-suffix`'s ARGLIST
+
+`define-command` takes Scheme parameters, and Emacs suffix commands
+write Emacs lambda lists (`(&optional args files)` - Magit has 49 of
+them). `%define-command-code` now splits the arglist with
+`%transient-arglist-split` and, when it has optionals or a `&rest`,
+emits a Scheme rest parameter plus a `let*` that unpacks the Emacs
+names:
+
+    (define-command (NAME . REST-ID) DOC (interactive ...)
+      (let* ((N (length REST-ID))
+             (OPT (if (> N I) (list-ref REST-ID I) DEFAULT))
+             ...
+             (&rest-VAR (drop NO-OPTIONALS REST-ID)))
+        BODY ...))
+
+`let*` and not `let`: a later optional's default may name an earlier
+one, and the `&rest` binding follows them all. Every generated
+identifier is emitted with the call site's context, consistently at
+the binding and at every use - a library-context gensym of the same
+name is unbound. Optional defaults are caller expressions
+(`datum->syntax` of the call site), as Emacs evaluates them there.
+`&optional`/`&rest` remain Emacs spellings in the source; the
+command's *procedure* takes the fixed arguments plus one rest list,
+which is what `call-interactively`/`run-command` pass.
+
+A plain `define-command` (not through these macros) has no optional
+support: the Commands section's own `(transient-help (&optional
+interactivep))`, `(transient-set-level (&optional command level))` and
+`(transient-toggle-docstrings (&optional permanent))` take `. rest`
+and read `list-ref-safe` of it, with a comment - the AGENTS convention
+for optional arguments.
+
+## A macro cannot be used in the library that defines it
+
+`compile-file` expands a library's forms without evaluating its
+`define`s, so `transient-define-suffix`'s transformer (and the helpers
+it calls: `transient--expand-define-args`, `%object-code`,
+`list-ref-safe`, ...) is unbound while a use *inside transient.scm* is
+expanded. Emacs has no such limitation, so its six suffix commands in
+`transient.el` are `transient-define-suffix` forms. Here they are
+`define-command` plus `transient--register-suffix!`, the runtime half
+of the expansion: it stores the class's constructor instance on
+`'transient--suffix` with `:command`, and sets `'interactive-only` and
+`'function-documentation` from the command record - exactly what
+`%object-code` and the two `%put-code`s emit. The six are
+`transient-describe`, `transient-toggle-level-limit`,
+`transient-preset`, `transient-toggle-common`,
+`transient-toggle-docstrings` and `transient-echo-arguments`; all
+other suffix definitions in the tree go through the macro.
+
+## Return values
+
+The empty Emacs bodies (`transient-noop`, the three `transient-quit-*`,
+`transient-push-button`, `transient-suspend`) answer `#f`, Emacs's
+nil, and the commands whose last form Emacs writes as a `setq` answer
+the new value (`transient-show`, the interactive branch of
+`transient-help`, `transient-toggle-level-limit`,
+`transient-toggle-common`, `transient-toggle-docstrings`). This
+matters at the back door, where the value is printed.
+
+## Verification
+
+`test/transient-test.scm` 103 (the new `schemacs_transient_commands`
+group is 28: the `&optional`/`&rest` translation with defaults and a
+rest list, the six suffix objects' classes and slots, and the state
+toggles with their return values); `transient-define-test` 54,
+`loadup-test` 16, `eieio-test` 33, `command-test` 93. The compiled
+consumers (`(&optional a (b 10) &rest r)`, and a fixed argument with
+both) were built with `compile-file` in a scratch tree and run from
+the `.go` - the interpreted suite cannot see a compile-time macro
+fault. `transient.scm` compiles with **24 warnings, every one a
+forward reference** to a later section: `transient-infix-set`,
+`transient-infix-read`, `transient--show`, `transient-init-scope`,
+`transient-init-value`, `transient--lookup-key`,
+`transient--history-init`, `transient--suspend-text-conversion-style`,
+`transient--suspend-which-key-mode`, `transient--get-extended-value`,
+`transient-init-return`, `transient--edebug-command-p`,
+`transient--maybe-set-value`, `transient--delete-window`,
+`transient--history-push`, `transient--preserve-window-p`,
+`transient--fit-window-to-buffer`, `transient--show-hint`,
+`transient--display-help`, `transient-show-help`,
+`transient-set-value`, `transient-save-value`, `transient-reset-value`,
+`transient-prefix-set`. `imports.scm` is regenerated (181 libraries,
+8274 names) and compiled; `tools/pty-check.py imports scratch` 2/2
+alone on the warmed tree.
+
+The next tranche is `;;;; Value` (`transient.el:3763`): the
+`transient-init-value`/`-default-value`/`-infix-read`/
+`-infix-set`/`-prompt` generic families with their methods, the
+readers (`transient-read-file`, `-existing-file`, `-directory`,
+`-existing-directory`, `-number-N0`, `-number-N+`,
+`transient--read-number-N`, `-date`, `-string-from-buffer`), history
+(`transient--history-init`, `-push`, `transient-get-value`,
+`transient-args`, `transient-arg-value`), and Set/Save/Reset
+(`transient-set-value`, `-save-value`, `-reset-value`,
+`transient-prefix-set`, `transient--maybe-set-value`,
+`transient--get-extended-value`). It carries named gaps for
+`ivy-mode`, `completing-read-multiple` (crm is not ported),
+`string-edit`/`string-edit-at-point`, and `org-read-date`.
+
+# Transient tranche 6: the Value section (2026-12-06)
+
+`transient.el:3763`-`:4381` - Init, Default, Read, Readers, Prompt,
+Set, Save, Reset, Get and Utilities - is in, in the file's order.
+The things to know before building on it:
+
+## Method qualifiers are emulated, not carried by the EIEIO shim
+
+GOOPS's method combination is `next-method`, not CLOS's separate
+around/before/after chains, and `cl-defmethod` here has no
+`:around'/`:after' syntax.
+
+- The one `transient-infix-set :after` is a method on
+  `transient-argument`, a subclass of the class holding the primary
+  (`transient-infix`), so `(cl-call-next-method)` runs the primary
+  `oset` and the incompatible-argument cleanup follows - `:after` in
+  GOOPS's own spelling.
+- The `:around` methods cannot be recovered with `next-method`: GOOPS
+  dispatches to the most specific applicable method, and a superclass
+  method runs only when the subclass method calls `next-method`
+  itself, by which point it cannot wrap it. Emacs's two
+  `transient-init-value` arounds (same class as the methods they wrap,
+  which GOOPS would replace) are inlined at the top of those methods;
+  `transient-infix-read`'s around is the helper
+  `transient--infix-read-around`, called by the infix/switch/switches
+  methods.
+
+**A third-party `transient-infix` subclass's own primary methods would
+not get the around behaviour** - the Emacs contract - because there is
+no around chain to run them through; none exists in this tree.
+`cl-defmethod` does support GOOPS primitive classes as specializers
+(`(command symbol)` is `<symbol>`), which the symbol method of
+`transient-infix-read` uses.
+
+## Function-valued slots
+
+There is no function obarray: a slot holding `transient-read-number-N0`
+(the symbol, as Emacs stores it) resolves through `%transient-functions`
+(`transient--function-value`), and the readers of this section register
+themselves at the end of the block. `choices', `prompt', `init-value'
+and `default-value' go through the same resolver.
+
+## The read's history
+
+This one is an API-shape departure in the *caller*, not in the data.
+Emacs keeps the transient history in the variable `transient--history`
+and passes the **symbol** `transient--history` (or
+`(transient--history . 1)`, a symbol and a position) as the HISTORY
+argument of `read-string`/`completing-read`; Emacs's minibuffer then
+reads and updates that variable's value. This tree's
+`read-from-minibuffer` takes a `<history>` **record**
+(`(make<history> entries)`), the shape `minibuffer-history`,
+`file-name-history` and the rest use. So the caller wraps the alist
+entry in a record for the read, and copies `(history-entries record)`
+back into `transient-history` afterwards. Behaviour (the entries are
+offered and the typed input is recorded) matches; any ported caller
+that passes a dynamic history *symbol* to Emacs's reader needs the
+same wrap/unwrap.
+
+## The macro bug this section found
+
+`transient--with-suspended-override` had never been *expanded* before
+(the Value section is its first use) and could not compile: its
+template spliced raw `gensym`s ("encountered raw symbol in macro
+output") and it had no ELSE branch, so a read with no transient map
+active would have skipped its body entirely. Both fixed; the gensyms
+are `datum->syntax`'d and `body ...` is the `if`'s else.
+
+## Nil guards found by the tests
+
+- `transient--suffixes` is `#f` with no transient active; the
+  `transient-infix-set` argument cleanup iterates `(or ... '())`.
+- `transient--maybe-set-value`: a `remember-value` symbol that holds
+  `#f` must not reach `memq` (Elisp's `(memq x nil)` is nil).
+- `(length "--x")` is `%length` (Scheme `length` is lists only), and
+  `(substring s 0 -1)` is `%substring` (fns' Emacs-semantics one).
+
+## Named gaps
+
+- `completing-read-multiple` (crm is not ported; the multi-value
+  branch signals).
+- `transient-read-string-from-buffer` (`string-edit` is not ported).
+- `transient-read-date` (org is not ported).
+- The `bound-and-true-p ivy-mode` text-property cleanup (ivy is not
+  ported).
+- The `cl-letf` of `(symbol-function #'transient--show)` in the
+  symbol method of `transient-infix-read` (no such place in the shim):
+  the menu may be shown before the shared reader runs.
+- `transient-prompt`'s `ignore-error (invalid-slot-name unbound-slot)`
+  is `slot-exists-p`/`slot-boundp` tests.
+
+## Verification
+
+`transient-test.scm` 126 (the new `schemacs_transient_value` group is
+23: defaults, prompts including a function-valued one, infix values
+and multi-value wrapping, setting with the active prefix, argument
+values and both extraction branches, the remember-value gate and the
+non-prefix error); `transient-define-test` 54, `loadup` 16, `eieio`
+33, `command` 93. `transient.scm` compiles with **15 warnings, all
+forward references** to `transient--show`, `transient-init-scope`,
+`transient--lookup-key`, `transient--history-init`,
+`transient--suspend-text-conversion-style`/`-which-key-mode`,
+`transient-init-return`, `transient--edebug-command-p`,
+`transient--delete-window`, `transient--history-push`,
+`transient--preserve-window-p`, `transient--fit-window-to-buffer`,
+`transient--show-hint`, `transient--display-help`,
+`transient-show-help`. `imports.scm` regenerated (181 libraries, 8311
+names) and compiled; `tools/pty-check.py imports scratch` 2/2 alone on
+the warmed tree.
+
+The next tranche is `;;;; Return` (`transient.el:4382`), then Scope,
+History, Display, Delete, Format, Help, Menu Navigation and
+Compatibility.
+
+# The qualifier census, and the qualified-generic pass not taken
+# (2026-12-06)
+
+Chris asked how often the qualified methods actually occur, and then
+to record the answer and defer the metaprogramming. This is that
+record, and it supersedes the "why" paragraph of the Value tranche's
+"Method qualifiers are emulated" section with measured numbers.
+
+## The census
+
+| | `:after` | `:before` | `:around` |
+|---|---|---|---|
+| `transient.el` | **1** - `transient-infix-set ((obj transient-argument) value)`, `:4105` | 0 | 7 |
+| Magit (`*.el`) | 0 | 0 | 2 - both `transient-infix-read` on Magit's own infix subclasses (`magit--git-variable`, `magit--git-variable:urls`), `magit-transient.el:92`/`:101` |
+
+The two Magit arounds and `transient-format-key :around
+((obj transient-argument))` (`:4900`) are expressible with GOOPS's own
+method combination exactly as the `:after` is: the method sits on a
+subclass of the class holding the primary, so `(cl-call-next-method)`
+runs the primary and the wrapper's own work surrounds that call.
+
+Of the seven transient arounds, three are already handled and three
+need either the AMOP combination or call-site restructuring:
+
+- `transient-init-value :around ((obj transient-prefix))` (`:3774`) and
+  `:around ((obj transient-infix))` (`:3783`), and
+  `transient-infix-read :around ((obj transient-infix))` (`:3887`) -
+  **already handled by folding**: the two init-value arounds are on the
+  same class as the method they wrap (GOOPS would replace it, not wrap
+  it), and infix-read's wraps subclass primaries, which `next-method`
+  cannot reach without the cycle described below.
+- `transient--insert-group :around ((group transient-group) ...)`
+  (`:4730`) - arounds subclass primaries; `next-method` from a subclass
+  method calling back into the superclass "around" would re-enter the
+  subclass primary, not wrap it.
+- `transient-format :around ((obj transient-suffix))` (`:4811`) and
+  `transient-format-description :around ((obj transient-suffix))`
+  (`:4952`) - an around and a primary share the same class, and the
+  around also wraps the primitive-type primaries (`string`, `null`,
+  `integer`), so GOOPS cannot hold both as methods and folding has no
+  single place to live.
+
+So `:after` is not the reason any machinery would be needed; the
+single occurrence is handled natively by GOOPS. The pressure is the
+three hard arounds, all in the not-yet-ported Display/Format sections.
+
+## Why a `<qualified-generic>` metaclass does not work on this Guile
+
+The AMOP route would be: subclass `<generic>`, override
+`compute-applicable-methods`/`apply-generic`, and partition the
+methods into around/before/primary/after buckets. `(oop goops)` does
+expose `<generic>`, `apply-generic`, `compute-applicable-methods`,
+`apply-method`, `apply-methods`, `method-procedure`,
+`generic-function-methods` and `add-method!`, and `(make <generic>)` +
+`add-method!` work - but **the standard dispatch never calls the
+Scheme `apply-generic`**. Guile's own source says so
+(`/usr/share/guile/3.0/oop/goops.scm:3093`): "`apply-generic' isn't
+called currently; the generic function MOP was never fully implemented
+in GOOPS." Measured: a `<qg>` subclass of `<generic>` with a method on
+`apply-generic` that prints, a generic made with it and a method
+added - calling the generic returns the method's value and the hook
+never fires. A metaclass hook therefore cannot intercept dispatch
+without patching GOOPS itself.
+
+The route that *would* work with the exposed pieces is to stop relying
+on GOOPS's callable generic: `cl-defgeneric` would define a hidden
+generic plus a plain procedure wrapper, `cl-defmethod` would
+`add-method!` and record the qualifier in a side table, and the
+wrapper would compute and sort applicable methods, partition them, and
+chain through `method-procedure` with its own `next-method`
+continuation. That is a primitive-level change to the shared EIEIO
+shim (every `cl-defgeneric` in the tree, including Magit's, becomes a
+procedure; method introspection moves to the hidden generic), so it is
+a pass of its own, not a tail on another tranche.
+
+## Decision
+
+**Deferred.** The current emulation is kept: `:after` via
+`cl-call-next-method` (GOOPS's own combination), the
+`transient-init-value`/`transient-infix-read` arounds folded at the
+top of the methods they wrap, and `transient-format-key` and Magit's
+two arounds to be ported as subclass methods calling
+`cl-call-next-method` when their sections arrive. Revisit when
+`;;;; Display`/`;;;; Format` are ported - `transient--insert-group`,
+`transient-format` and `transient-format-description` are the three
+places where the workaround would become a restructure rather than a
+fold, and where the AMOP wrapper earns its cost.
+
+# Transient tranche 7: Return, Scope and History (2026-12-06)
+
+`transient.el:4382`-`:4501` is in, in the file's order.
+
+- **Return**: `transient-init-return`. The `when-let*` is written as
+  the same conjunction with explicit bindings; `(list t 'recurse ...)`
+  is `(list #t 'recurse ...)`.
+- **Scope**: `transient-init-scope` with its two noop methods, and
+  `transient-scope` with `&optional prefixes classes` as a rest
+  parameter. Emacs's `(cons 'or classes)` cl-typep type is a loop over
+  the class list here (this shim's `cl-typep` does not carry compound
+  `or` types).
+- **History**: `transient--history-key`, `transient--history-push`
+  (with its `&optional (value (transient--get-savable-value))` - the
+  shim's cl-defmethod supports optional init forms), and
+  `transient--history-init`. `(setf (alist-get ...))` is the same
+  in-place `set-cdr!'/cons update the Value section uses; `delete` is
+  `subr.scm`'s.
+
+`transient.scm` compiles with **11 warnings**, all forward references:
+`transient--show`, `transient--lookup-key`,
+`transient--suspend-text-conversion-style`/`-which-key-mode`,
+`transient--edebug-command-p`, `transient--delete-window`,
+`transient--preserve-window-p`, `transient--fit-window-to-buffer`,
+`transient--show-hint`, `transient--display-help`,
+`transient-show-help`.
+
+`test/transient-test.scm` is 133 (a 7-assertion Return/Scope/History
+group: the history key default and override, push ordering and
+dedupe, `history-init`'s slot versus the alist, scope with no prefix,
+and init-return's no-op without a stack). `transient-define-test` 54,
+`loadup` 16. `imports.scm` regenerated (181 libraries, 8317 names)
+and compiled; `tools/pty-check.py imports scratch` 2/2 alone.
+
+Next: `;;;; Display` (`transient.el:4502`), then Delete, Format,
+Help, Menu Navigation and Compatibility - where the three hard
+`:around` cases are (see the qualifier census above).
+
+# The HISTORY argument is Emacs's shape now (2026-12-06)
+
+Chris: "fix the history/minibuffer departure". Done. The old shape -
+callers had to hand `read-from-minibuffer` a `<history>` record - is
+still accepted, but the argument is now Emacs's (`minibuf.c:1371`):
+
+- `nil` -> `minibuffer-history`;
+- a **symbol** -> the history variable of that name (a registry,
+  `*history-variables*`; created empty on first use);
+- `(SYMBOL . POSITION)` -> the same history, with the prompt's
+  `history-position` starting at POSITION (it used to be always 0);
+- `t` -> no history recorded (unchanged);
+- a `<history>` record -> itself, for existing callers.
+
+A history kept in a **parameter** (one that is dynamically bound per
+read, as transient's `transient--history` is) registers a getter/setter
+cell with `register-history-parameter!`; the minibuffer's two use sites
+(add the answer, read the entries) go through `%history-cell-add!` /
+`%history-cell-entries`, so a parameter-backed cell writes through the
+binding. `minibuffer-history-value` was switched to the same accessor.
+
+**Transient reverted to Emacs's code**: it now passes
+`'transient--history` or `(cons 'transient--history 1)` exactly as the
+C does, registers the parameter once at the end of the Value block, and
+the record wrap/unwrap is gone. The alist update after the read reads
+`(*transient--history*)` - which the minibuffer has just updated.
+
+Tests: `test/minibuffer-test.scm` 33 (a new group: symbol identity,
+cons position, nil/t/record arms, prepend order, and a parameter-backed
+cell writing through its parameter); `transient-test` 133,
+`transient-define-test` 54, `loadup` 16. `imports.scm` regenerated and
+compiled; pty `imports scratch` 2/2.
+
+Supersedes: the Value tranche's "The read's history" paragraph (which
+described the wrap/unwrap) and the minibuffer comment that presented
+passing a record as the only shape.
+
+# Transient tranche 8: Display and Delete, and the frame geometry under
+# them (2026-12-06)
+
+`;;;; Display` (`transient.el:4502`) and `;;;; Delete` (`:4576`) are
+ported - `transient--show-hint`, `transient--show`,
+`transient--display-action`, `transient--fit-window-to-buffer`,
+`transient--delete-window` and `transient--preserve-window-p`.
+`transient--insert-menu`, `transient--format-hint` and
+`transient--goto-button` are the Format section's (later in the file,
+as they are in Emacs), so they are forward references until that
+tranche lands.
+
+`transient--fit-window-to-buffer` is what forced the rest of this
+section: its first arm calls `fit-frame-to-buffer`, which was not
+ported, and that stands on frame geometry this tree did not have. So
+the primitives came first, bottom up:
+
+## `buffer-line-statistics` (`fns.c:6499`)
+
+- **A departure: lengths are characters, not bytes.** The C counts its
+  buffer's bytes; `buffer-text` holds one code point per element. The
+  one caller - `transient--display-action`'s `pop-up-frame-parameters`
+  sizing - wants a line and a column count, which is characters.
+  Measured: `emacs -Q --batch` answers `(1 2 2.0)` for `"é"`, this
+  tree `(1 1 1.0)`.
+- **The C's two passes are one.** The C walks the text before the gap
+  and then after it, carrying a split line in `pre_gap`; `buffer-text-ref`
+  steps over the gap itself, so a single walk sees the same characters.
+  The mean is Blame-Knuth's running average in floating point from the
+  start, so the doubles agree with the C's.
+
+## The frame geometry (`frame.c`, `frame.el`)
+
+- `frame-text-width`/`-height` and `frame-native-width`/`-height`
+  (frame.c:4747-4673), `frame-position`/`set-frame-position`
+  (`:4916`, `:4934`), `frame-edges` (`frame.el:2302`), `frame-parent`
+  (`:2176`), `frame-resize-pixelwise` (`:7729`),
+  `display-monitor-attributes-list` (`frame.el:2980`) and
+  `frame-monitor-attributes` (`:2389`).
+- **`frame-text-width`/`-height` are the drawing area here, not the
+  C's text area.** Measured on Emacs 31.1 under Xvfb: 1920 native,
+  1888 text (one 16-pixel scroll bar plus two 8-pixel fringes). This
+  tree draws a window's scroll bar and fringes *inside* its own box,
+  has no internal border, and its `adjust-frame-size!` takes the native
+  size, so its "text" size is the drawing area's. The decorations it
+  does not subtract reappear in `window-body-width`, and
+  `fit-frame-to-buffer`'s conversions (`outer-minus-body-*`) cancel
+  either way - the fitted frame comes out the same; only the reported
+  number differs.
+- **The position is a parameter, not a field.** `f->left_pos`/`top_pos`
+  have no counterpart, so `left`/`top` are stored as frame parameters
+  (which Emacs's `frame-parameters` also reports - measured under
+  Xvfb) and `set-frame-position` asks the display through the new
+  `display-set-frame-position` generic (`pgtk.scm`'s method is
+  `gtk_window_move`, the C's `set_frame_offset_hook`). A Wayland
+  compositor ignores window moves; the numbers are still answered.
+- **`frame-edges`:** outer and native edges are one rectangle (no
+  decorations are known, and the internal border is 0), and inner
+  edges start below `FRAME_TOP_MARGIN` - the tab bar, and on a
+  terminal the menu bar. Both are the measured Emacs answers: a batch
+  (tty) frame with its menu bar answered inner `(0 1 80 24)`, a pgtk
+  frame with its tab bar `(0 20 ...)`.
+- **`frame-parent` answers nil always**: this tree has no child frames.
+- **`frame-resize-pixelwise` is a plain variable** (a `DEFVAR_BOOL`,
+  not a defcustom; `custom-variable-p` is nil in Emacs too), with the
+  self-assignment that marks it mutable to Guile's compiler.
+- **`modify-frame-parameters` gained the C's size and position
+  handling** (`gui_set_frame_parameters_1`, `frame.c:5302`): an integer
+  width/height is a character count, `(width . (text-pixels . N))` is
+  pixels (the dotted shape the C reads with `XCDR`), and the size goes
+  through `adjust-frame-size!` with inhibit 1. `left`/`top` are parsed
+  (integer, `(+ N)`, `(- N)`), stored and handed to the display.
+  **Not carried**: the float forms (relative to a parent frame - there
+  are none), and applying a size to a *terminal* frame: this tree's
+  terminal front end owns the screen, so the request is dropped by the
+  display default; the C resizes the frame logically inside the
+  terminal.
+- **`display-monitor-attributes` is the display generic** standing in
+  for `terminal->get_monitor_attributes_hook`. Its default method is
+  the tty backend's answer (measured: one monitor whose geometry and
+  workarea are the screen in canonical units). `pgtk.scm` answers GDK's
+  real monitors through `dynamic-func` (`gdk_monitor_get_geometry` and
+  friends into a `GdkRectangle`), and there the coordinates are GDK's
+  **logical** pixels, not multiplied by the scale factor as the C does:
+  this tree renders in logical coordinates, so that is the space
+  `frame-edges` and `frame-position` speak.
+- **`display-monitor-attributes-list` fills the `frames` key here**
+  rather than in each backend: a frame belongs to the monitor whose
+  geometry contains its centre, and a frame outside every monitor to
+  the first. The C asks GDK's monitor-at-window, which is the same
+  assignment for a frame entirely on a monitor. The primary monitor is
+  not moved to the front; GDK lists it first in practice.
+- `frame-monitor-attributes`' `cl-loop` is a named let: the monitor
+  whose `frames` holds FRAME, else the last monitor (Emacs's
+  `finally return attributes`).
+- `display-set-size!` gained a default method answering `#f`: a
+  display that cannot be asked keeps its size. That is what makes
+  `adjust-frame-size!` safe on a terminal (whose rows and columns it
+  reads back unchanged) while a test display applies the request.
+
+## `fit-frame-to-buffer` (`window.el:10089`)
+
+- Ported whole (`fit-frame-to-buffer`, `fit-frame-to-buffer-1`,
+  `fit-mini-frame-to-buffer`, the three defcustoms), **placed in
+  `xdisp.scm`** beside `fit-window-to-buffer` for the same reason that
+  function is there: it measures with `window-text-pixel-size` and
+  `window.scm` is below the face layer.
+- **The Lisp-1 collision**: Emacs has a variable and a function named
+  `fit-frame-to-buffer`. The command keeps the Emacs name (it is what
+  `fit-window-to-buffer` and M-x call); the option is
+  `*fit-frame-to-buffer*`, read through `fit-frame-to-buffer-value` -
+  the `fringe-mode` precedent.
+- `window-size-fixed`'s dynamic binding is not carried: this tree's
+  readers take a buffer's missing slot as nil already, and Emacs's
+  `let` of a `defvar-local` does not override a buffer that really
+  sets one either.
+- The C's `(fboundp 'display-monitor-attributes-list)` guard is not
+  carried: the function is defined unconditionally here, and on a
+  terminal it answers the screen the way Emacs's tty backend does.
+- `window-body-width` with PIXELWISE is `window-box-width` here (the
+  tree's `window-body-width` answers columns), likewise the height.
+- `window-normalize-frame` is `frame.el`'s but lives in `window.scm`:
+  it needs `window-normalize-window`, and `frame.scm` is below it.
+- `window--sanitize-margin` is `window.el:10071`'s, placed in
+  `window.scm` with the other window arithmetic (the fit code that
+  reads it is in `xdisp.scm`).
+- `fit-window-to-buffer`'s frame-root branch is carried now: with the
+  option non-nil it calls `fit-frame-to-buffer` on the window's frame.
+
+## `window-resize-pixelwise` is a parameter now
+
+`transient--fit-window-to-buffer` `let`-binds it (as Emacs's does), and
+a `let` of a plain variable's name binds nothing in Scheme. By the
+tree's convention - a variable the ported Elisp `let`-binds is a
+parameter - it is `*window-resize-pixelwise*` now; its readers in
+`window.scm`, `mouse.scm` and `xdisp.scm` call it. That is the only
+variable this tranche changed the kind of.
+
+## Transient's two sections
+
+- `(set-window-parameter nil ...)` is `(selected-window)` here (the
+  C's nil means the selected window; this library's setter takes a
+  window object). Same for `window-parameter`.
+- `(lookup-key transient-predicate-map [other-window])` is compared
+  with the symbol `'transient--do-move`, which is what the predicate
+  map stores (Emacs's pre-command symbols are resolved where they run).
+- `transient--display-action`'s `(setf (alist-get 'height params) ...)`
+  is `%transient-action-param-set!`: the `pop-up-frame-parameters`
+  entry's cdr is the parameter alist, whose first element is the symbol
+  and which `alist-get` walks skipping non-cons elements.
+
+## Tests and batteries
+
+- `test/frame-test.scm` (new, 37) - the geometry group (sizes, edges,
+  position, inner edges below the tab bar), the monitor group, the
+  `modify-frame-parameters` group (integer, text-pixels, left/top) and
+  the fit group (a three-line buffer fits an 80x24 frame to 3x5 with a
+  3-row body; the option makes `fit-window-to-buffer` do it; with the
+  option off a root window is left alone). Registered in
+  `tools/run-suites.py`.
+- `test/fns-test.scm` 88 - `buffer-line-statistics`, every expectation
+  Emacs's own except the multibyte row explained above.
+- `transient-test` 133, `transient-define-test` 54, `window-test` 35,
+  `loadup-test` 16 - unchanged and green.
+- `imports.scm` regenerated (181 libraries, 8346 names) and compiled;
+  the tree's touched libraries compile with only the pre-existing
+  warnings (xdisp's format strings, syntax.scm's shadowed
+  `syntax-table`).
+- Full suite battery on the settled tree: **163 suites, exit 0**
+  (`mouse-test` 90, `mode-line-test` 98). The two display suites went
+  red first: the bulk rename of `window-resize-pixelwise` had
+  double-starred the definition (`**window-resize-pixelwise**`, because
+  the replacement ran over the already-renamed spelling), so the
+  export named an unbound variable and `mouse-drag-line` died before
+  installing its map. See AGENTS.md's method note; the compile cannot
+  see this class (an export of a name a library lacks is silent).
+- `tools/pty-check.py imports scratch` on the settled tree: 2/2, run
+  alone.
+
+**Resume**: `;;;; Format` (`transient.el:4612`), which defines the three
+forward references this tranche left.
+
+# Transient tranche 9: method qualifiers, and the Format section
+# (2026-12-07)
+
+`transient.el:4612`-`:5165` (Format) is ported, with the Help, Menu
+Navigation and Compatibility *pieces* it calls. Porting it needed the
+deferred qualified-generic pass: `:around`, `:before` and `:after` are
+real now.
+
+## The EIEIO shim's generic is a wrapper over a method registry
+
+GOOPS' method table holds **one method per specializer list** -
+measured: adding a second method with the same specializers replaces
+the first, whatever its body. Transient's `transient-format` has a
+primary on `transient-suffix` *and* an `:around` on `transient-suffix`,
+and magit adds primaries on its own subclasses that the arounds must
+wrap; a GOOPS generic cannot hold both. So `(schemacs core eieio)` now
+does what `cl-generic.el` does - "the function in the symbol's function
+cell is not the dispatch table":
+
+- `cl-defgeneric` binds the name to a **wrapper procedure** over a
+  registry entry (`#(WRAPPER (RECORD ...))` in `%eieio-generics`);
+- a RECORD is `#(QUALIFIER PROCEDURE FIXED OPTIONAL REST SPECIALIZERS)`;
+- applicability is GOOPS' rule over the *classes* (a required
+  argument's class precedence list contains the specializer), plus the
+  declared lambda list's arity;
+- ordering is GOOPS' `%method-more-specific?` ported, with CLOS's
+  combination: arounds most specific first, `:before` most specific
+  first, the primaries, `:after` least specific first; an around wraps
+  the lot;
+- `cl-call-next-method` with no arguments reuses the current
+  arguments, and with arguments passes them to the next method - both
+  measured on Emacs 31.1: with an around wrapping before/primary/after,
+  `(qb)` gives `(around-b around-a before-b before-a primary-b after-a
+  after-b)`.
+
+`cl-defmethod` on a name with no `cl-defgeneric` **defines the
+generic** into the current module, as `cl-generic-ensure-function` and
+Guile's `define-method` (via `toplevel-define!`) do; a later
+`cl-defgeneric` reuses the entry, so its methods survive (measured on
+Emacs: redefining a generic does not lose methods). A method is
+identified by its specializers *and* qualifier (`cl--generic-member-
+method`), so a redefinition replaces it.
+
+Specializers: `(var CLASS)` is the class variable `CLASS` names in the
+caller's module (unchanged); a plain parameter is `<top>`; Emacs's `t`
+type is `<top>`; Emacs's **`null` type is a marker matching both of
+this tree's nils** (`#f` and `'()`), because GOOPS' `<null>` class
+matches only the empty list and this tree's nil is two objects.
+Transient's `(cl-defmethod transient-format ((_ null)) "\n")` is the
+method that needs it.
+
+**Departures**: the condition types `cl-no-applicable-method` and
+`cl-no-next-method` collapse to `error` strings (one condition type in
+this tree); a *symbol* naming a plain function is not a generic (there
+is no function obarray, so the name only exists if the library bound
+it); `&context` specializers are not supported (they need the
+Emacs 29+ generalizer machinery, and the magit files that use them -
+bookmark/stale - are not ported).
+
+`slot-value` is ported too (`transient--get-face` reads a slot named by
+a variable), and `(schemacs core cl-print)` was converted to
+`cl-defgeneric`/`cl-defmethod` - it had used a GOOPS `define-generic`
+consumed by `cl-defmethod`, which the new dispatch would not find.
+
+## `cl-seq`: keyword precedence, and the substitute family
+
+`%cl-parse-keywords` gave **later** duplicates the last word; Emacs's
+`cl--parsing-keywords` reads each slot with `(memq KEYWORD cl-keys)`
+and takes the **first**. Fixed, and it matters: `cl-substitute`
+prepends its own `:count`/`:start` to the caller's keyword list, and
+Emacs's measured `(cl-substitute 'x 'a '(a b a a) :start 1 :end 3
+:count 2)` is `(a b x a)` only under first-wins.
+
+`cl-substitute` and `cl-nsubstitute` are ported whole. Two Emacs
+quirks are copied deliberately: a string's elements are character
+**codes** (so `(cl-substitute ?x ?1 "1211")` matches, and a vector of
+Guile characters would not - `string-to-vector` here is a map over
+`char->integer`), and a *list* with `:from-end t` and a count over half
+the length substitutes **from the front**, where a vector substitutes
+from the end (measured: `(x x x a)` vs `[a x x x]`).
+
+## The smaller primitives
+
+- `seq-set-equal-p` (`seq.el:458`) in `(schemacs core seq)`.
+- `if-let*` (`subr.el:2864`) and `thread-last` (`subr-x.el:42`) in
+  `(schemacs core subr-x)`.
+- `face-attribute-specified-or` and `face-foreground` (`faces.el:518`,
+  `:526`) in `(schemacs faces)`.
+- `prin1-to-string` grew its NOESCAPE argument (`print.c:795`):
+  `print(..., !NILP(noescape))` is Guile's `write` vs `display`. The
+  third argument, print OVERRIDES, is not carried (the print variables
+  are not).
+
+## `mode-line-format` is buffer-local, as Emacs's is
+
+Transient turns the menu buffer's mode line off by `setq-local
+mode-line-format nil`; the tree read only the global `*mode-line-format*`
+parameter, so there was nothing to turn off. Now:
+
+- `frame.scm`'s `window-wants-mode-line` consults a seam,
+  `*window-mode-line-format-function*`, which `xdisp.scm` installs;
+  `xdisp.scm`'s `window-mode-line-format` resolves the window parameter
+  `mode-line-format` first, else the buffer's own slot, else the global
+  parameter - `display_mode_lines`' choice - and
+  `window-mode-line-format-present?` is `window_wants_mode_line`
+  (`window.c:5980`): the parameter must not be `none`, and either the
+  parameter or the buffer's format must be non-nil.
+- The geometry follows for free: `window-body-height` subtracts a mode
+  line only when `window-wants-mode-line` says so.
+- `mode-line-buffer-identification` is a buffer slot the mode line's
+  symbol lookup already reads, so transient's second `setq-local`
+  needed only the slot write.
+
+## Format: what is carried, and what is not
+
+Ported in Emacs's order: `transient--format-hint`, `--insert-menu`,
+`--mode-line-format`, `--separator-line`, `--prefix-color`,
+`transient-with-shadowed-buffer`, `--insert-groups`, `--active-suffixes`,
+`--max-group-level` (a parameter - the around `let`-binds it), the
+`transient--insert-group` generic with its around and the four
+primaries, the `transient-format` generic with string/null/integer
+primaries and its suffix around, `transient-format-key` (+ the
+argument around), `transient-format-description` (+ the suffix around
+and the value-preset and group primaries), `transient-format-value`
+(three primaries), `transient-format-inapt`, `transient-argument-face`,
+`transient-value-face`, the three `--get-*` generics, `--add-face`,
+`--key-face`, `--key-unreachable-p`, `--lookup-key`,
+`--maybe-pad-keys`, `--column-stops`, `--align-to` and
+`transient-command-summary-or-name`.
+
+From the later sections, only the pieces Format calls, placed with
+their section names in the file: `transient--insert-help` and
+`transient-get-summary` (Help), `transient-buttonize`,
+`transient--goto-button`, `transient--match-button`,
+`transient--button-help-echo` and the `transient` button type (Menu
+Navigation), `transient--force-fixed-pitch`,
+`transient--seq-reductions-from` and `transient--mapn`
+(Compatibility). **The rest of those three sections is not ported yet.**
+
+Deviations, each in place in the source:
+
+- `(space :height (H))` on the graphical separator is not honoured by
+  the renderer, which reads `(space :align-to N)` only; the "__" is
+  drawn in its own row instead of being raised to a line's height.
+- `(space :align-to N)` is written with the number directly - Emacs's
+  spec is a list because it is evaluated.
+- `edmacro-parse-keys key t` is this tree's `kbd` (a vector), coerced
+  with `vector->list`.
+- `function-alias-p` has no counterpart (no function obarray); the
+  question transient asks - "is this command the default infix
+  command?" - is answered by comparing command *records*, since an
+  alias shares its target's record.
+- `header-line-format` (there is no header line) and
+  `display-line-numbers` (no line numbers) are not set; the buffer's
+  `show-trailing-whitespace`/`cursor-type`/`cursor-in-non-selected-
+  windows` slots are set directly with `set-buffer-local-value!`.
+- `ignore-errors` around `(documentation cmd)` and the "call with one
+  argument, else with none" retries in `--get-description`/`--get-face`
+  catch every error, because the tree has one error condition type;
+  Emacs catches `wrong-number-of-arguments` (and `invalid-slot-name`/
+  `unbound-slot` for the oref). The retry can therefore also catch an
+  error from inside the function, as Emacs's cannot.
+- `transient--goto-button`'s Emacs `while` over `ignore-errors
+  forward-button` is a named loop (Scheme has no `while`), and
+  `transient--mapn`'s loop tests `pair?` where Elisp tests the
+  list's truth (an empty list is true here) and uses Elisp's
+  `(cdr nil)` rule for exhausted lists.
+
+Compile warnings still in transient.scm's new code are forward
+references within the file (`transient--get-format`,
+`transient-format-inapt`, `--get-description`, `--get-face`, used
+before their definitions as Emacs's file does) and the not-yet-ported
+Help/Setup names (`transient-show-help`, `--display-help`,
+`--suspend-*-style`, `--edebug-command-p`).
+
+## The EIEIO default `:after` fold, still to be undone
+
+The Value tranche (2026-12-06) folded transient's `transient-init-value`
+and `transient-infix-read` `:around`s and `transient-infix-set`'s
+`:after` into primary methods, because the shim had no qualifiers.
+The dispatcher now supports them; restoring Emacs's four shapes is a
+cleanup pass of its own, and DEPARTURES' earlier section names the
+sites. Nothing behaviourally changes until it is done.
+
+## Tests
+
+- `test/transient-test.scm` 142 (was 133): the Format group - string/
+  integer/both-nils formatting, key+description substitution in an
+  infix's format, the row layout with its three-space separator,
+  `--column-stops`'s `(0 4 10)`, `--align-to`'s padding, `--mapn`
+  (shortest and exhausted lists) and `--seq-reductions-from`.
+- `test/core/eieio-test.scm` 37 (was 33): the qualifier group -
+  CLOS's order, `:around` passing new arguments, a `cl-defmethod` that
+  defines its generic, and methods surviving a later `cl-defgeneric`.
+- `test/core/cl-seq-test.scm` 66 (was 63): the substitute family,
+  first-wins keywords, strings-as-character-codes, and the
+  list/vector `:from-end` asymmetry.
+- `test/core/seq-test.scm` 30, `test/external/magit/
+  magit-section-test.scm` 60, `transient-define-test` 54: green.
+- The full suite battery on the settled tree: see the commit-less note
+  in AGENTS.md's handoff for the count.
+
+**A running editor keeps the code it started with**, and `se` in
+`~/.local` is a snapshot: `make -j8 all && make install-local` and a
+restart before judging any of this.
+
+## `bind-and*`'s later values could not see earlier bindings (2026-12-07)
+
+Found while testing `transient-get-summary`, which Emacs writes as a
+`cond*` with `(bind-and* (summary (cond* ...)) (_ (stringp summary))
+...)`. A direct probe showed the scope bug in the tree's cond-star
+port, not in transient:
+
+    (cond* ((bind-and* (a 5) (b (+ a 1))) b) (#t 'no))
+    ;; Emacs: 6.  Ours: Unbound variable: a.
+
+`cond*-convert-clause`'s `bind-and*` arm builds the checks as
+`(and PREV VALUE)` but used the user's `VALUE` expression directly.
+Emacs wraps each value with `(cond*-bind-around rebinds VALUE)`
+(`cond-star.el:407`), which is what makes the earlier user bindings
+visible inside a later binding's value expression. Ported; a nested
+`cond*` as a value (transient's exact shape) is pinned too.
+
+`test/core/cond-star-test.scm` 36 (two new rows, the Emacs answers
+measured first). Transient's `transient-get-summary` now runs: a
+suffix with a `summary` slot answers it, one without answers the first
+line of its command's docstring (measured: "Write the buffer back to
+its file" for `save-buffer`), and `test/transient-test.scm` pins it
+(143).
+
+# Transient tranche 10: Help, Menu Navigation, Compatibility, Auxiliary
+# Classes (2026-12-07)
+
+`transient.el:5167`-`:5737` is in: the Help section
+(`transient-show-help`, its four methods, `transient-with-help-window`,
+`transient--display-help`, `transient--describe-function`,
+`transient--show-manual`/`-show-manpage`,
+`transient--goto-argument-description`), the Menu Navigation commands
+(`transient-scroll-up`/`-down`, `transient-backward-button`/
+`-forward-button`, `transient--button-move-echo`; the button machinery
+was ported earlier, under Format, because Format names it), the
+Compatibility section (the isearch wrappers, `transient--edebug-command-p`,
+the text-conversion/which-key suspensions, `transient-bind-q-to-quit` and
+`transient-rebind-quit-commands`), the Font-Lock constant, and the two
+auxiliary classes (`transient-lisp-variable`, `transient-cons-option`).
+**`transient.el` is now ported whole**, apart from the named gaps below.
+
+## The shim method dispatcher's shapes
+
+- **`this-command` is a procedure here**, where Emacs's is a symbol.
+  `transient-show-help`'s suffix method compares it with
+  `'transient-help` and with the layout's command symbol through
+  `%transient-command-symbol`/`%transient-command-named?` - the same
+  helper the predicate machinery uses.
+- **A slot holding a function** is a procedure (a lambda the parser
+  evaluated) or the symbol whose calling closure the parser put on it
+  (`'transient--function`, `transient.el:2154`). `%transient-call-slot`
+  resolves both and calls it with the object; Emacs's `(funcall SLOT
+  obj)` has one shape because it has an obarray.
+
+## `help-window-select`, and the help window's selection
+
+`transient--describe-function` and `transient-with-help-window` bind
+`help-window-select` t, and this tree did not have the option. It is in
+`help.scm` now with Emacs's docstring and `:type`, and
+`help--window-setup` ends in a `help-window-setup` port:
+
+- **carried**: the selected-frame arm of `help-window-setup`
+  (`help.el:2179`): select the window when `help-window-select` is t, or
+  `'other` and the frame has more than two non-minibuffer windows. With
+  the default nil nothing is selected, as before.
+- **not carried**: the cross-frame arm (`help-window-old-frame`,
+  `select-frame-set-input-focus` - this tree selects frames explicitly),
+  `help-window-display-message` (the "Type ... to delete help window"
+  echo), and the `quit-restore` window parameter the `'other` test also
+  reads (`help-setup 'same`), so a window that showed the same buffer
+  before is selectable here where Emacs would not select it.
+  `help-window-keep-selected` is not carried either.
+
+`*temp-buffer-window-setup-hook*` (defined in `window.scm`, where the
+temp-buffer machinery lives) is exported now, for
+`transient--describe-function`'s callback.
+
+**A latent bug this exposed**: `transient-resume` read
+`transient--restore-winconf` as a plain variable, but `transient--display-help`
+`setq-local`s it (Emacs), so the write was a buffer slot the read never
+saw. It reads the slot with `buffer-local-value` now.
+
+## The unported viewers are signalling stubs
+
+`transient--show-manual` is `(info MANUAL)` and `transient--show-manpage`
+drives the `man` viewer; **neither Info nor `man` is ported**. They
+signal, naming the gap, rather than opening nothing.
+`transient--goto-argument-description` is ported whole (two regexps, the
+numbered group, `string-remove-suffix`) and tested against Emacs 31.1's
+own answers, so it works the day a viewer arrives.
+
+## Isearch compatibility: no map to parent
+
+Emacs's `transient--isearch-mode-map` is a copy of `isearch-mode-map`
+parented on it, remapping RET and three abort keys. **Not carried**:
+this tree's isearch reads its own keys in a loop and consults no keymap
+(`isearch.scm`'s header), and `isearch-exit`/`isearch-cancel`/
+`isearch-abort` are codes that loop answers, not commands. The wrappers
+therefore run `(isearch FORWARD? REGEXP? #f)` and resume the transient
+in a `dynamic-wind` after it returns, whichever key ended the search -
+the effect Emacs's three exit commands have - and the search is in the
+menu buffer, as Emacs's is (the transient window is selected first).
+
+## The absent systems are #f, not stubs that pretend
+
+`transient--edebug-command-p` is #f (`edebug-active` is unbound - Edebug
+is not ported). `transient--suspend-text-conversion-style` is #f (no
+`text-conversion-style`/`overriding-text-conversion-style` exist), and
+`transient--suspend-which-key-mode` is #f (which-key is not ported);
+`transient--resume-which-key-mode` keeps only the hook removal, which is
+all that can have an effect. Each says so in its comment.
+
+The `lisp-imenu-generic-expression` push is not carried:
+`lisp-mode.scm` names the variable as unported, so there is no list to
+add the `transient-define-*` pattern to.
+
+## Font-Lock
+
+`transient-font-lock-keywords` is carried and equals Emacs 31.1's own
+(the regexp is `regexp-opt`'s output for the five form names, which this
+tree's `(schemacs core regexp-opt)` produces byte for byte - pinned in
+the test). **The `(font-lock-add-keywords 'emacs-lisp-mode ...)` call
+that follows it is not carried**: this tree's `font-lock-add-keywords`
+refuses a MODE (the mode-indexed `font-lock-keywords-alist` is not
+ported), so an elisp buffer does not get the faces.
+
+## The auxiliary classes
+
+- **`transient-lisp-variable`** reads through `transient--symbol-value`
+  (the buffer-local slot / `define-custom` reader / `buffer-file-name`
+  sources), and its setter is a new `transient--set-symbol-value!` - the
+  write half of the same three sources, through `custom--setter` for an
+  option. Emacs's default setter is `#'set`, which has no counterpart
+  in a tree with no obarray. Its `reader` slot is
+  `transient-lisp-variable--reader`, which calls this tree's
+  `read--expression`; **that function takes only PROMPT here** (the
+  initial-contents argument was not carried with it), so `initial-input`
+  is ignored - a named departure.
+- **`transient-cons-option`** is a straight port; its `value` slot has
+  no `:initarg` in Emacs either (a constructor with `:value` is an
+  `invalid-slot-name` error there; the tests `oset` it, as Emacs
+  requires).
+- The closing `(add-to-list 'customize-package-emacs-version-alist ...)`
+  is **not carried**: this tree's `add-to-list` takes the parameter
+  object rather than a symbol (no `symbol-value`), and the variable is a
+  plain `define` of `cus-edit.scm`. The data only feeds Customize's
+  "introduced in version" line.
+
+## Shared primitives this tranche added
+
+- `(schemacs core subr-x)`'s **`string-remove-suffix`** (`subr-x.el`),
+  over `subr.scm`'s `string-suffix-p`, using `%substring` so properties
+  are kept as Emacs's `substring` keeps them.
+- `help.scm`'s **`help-window-select`** and **`help-window-setup`**,
+  exported; `window.scm` exports `*temp-buffer-window-setup-hook*`.
+- Emacs's `(frame-height)`/`(window-height)` with no argument are the
+  selected frame's/selected window's; this tree's are record accessors
+  that take the object, so `transient--display-help` passes
+  `(selected-frame)`/`(selected-window)` explicitly - a standing
+  arity departure in the frame library, noted at the call site.
+
+## Tests
+
+`test/transient-test.scm` grew `schemacs_editor_transient_help` (10):
+the show-help slot dispatch, both unported-viewer signals, the
+`--goto-argument-description` position table (8/12/25/53, Emacs 31.1's
+own on the same fixture), `transient-rebind-quit-commands`' three
+answers, `transient-bind-q-to-quit`'s two bindings and installed
+function, the three #f systems, the font-lock regexp and face specs
+equal to Emacs's, the cons-option's answers, and the lisp-variable's
+read/description/prompt/write round trip through a buffer-local slot.
+The suite is 154 assertions. `transient.scm` compiles warning-free, and
+the full suite battery is **163 suites, exit 0** on the settled tree.
+
+# benchmark.el, alloc.c's counters, and the display-buffer action protocol
+# (2026-12-07)
+
+## `benchmark.el`, whole
+
+`schemacs/core/benchmark.scm` is `lisp/emacs-lisp/benchmark.el` whole.
+`alloc.c`'s `gcs-done` and `gc-elapsed` are `schemacs/alloc.scm`'s -
+**procedures**, not variables: there is no C variable to read, and a
+plain Scheme variable would be a stale copy of a moving counter. They
+answer a live reading of Guile's `(gc-stats)`: `gc-times` and
+`gc-time-taken` (microseconds), the latter scaled to the seconds Emacs
+documents.
+
+`benchmark-run-compiled` has no byte compiler to call. Emacs funnels the
+forms through `byte-compile`/`native-compile`; this port hands the same
+lambda (built as data from the body forms) to Guile's compiler
+`(system base compile)`. The macro's expansion names `current-module`,
+so **a caller of `benchmark-run-compiled` must import `(guile)`'s
+`current-module`** - the body is compiled in the calling module and
+sees module bindings, not a lexical environment, which is Emacs's
+byte-compiled-lambda behaviour too (a `let`-bound name is
+`Unbound variable` in both editors).
+
+`benchmark`'s interactive spec is Emacs's (`"p\nxForm: "`); the form is
+read by this tree's `x` code and evaluated the way `eval-expression`
+evaluates one (in the current module).
+
+Two timing properties were measured against Emacs 31.1 and are worth
+knowing before trusting `benchmark-call`'s adaptive (float
+REPETITIONS) arm:
+
+- Emacs's first single-call reading is routinely inflated by start-up
+  noise (2-4 ms measured in `--batch`), so its adaptive loop usually
+  stops at REPETITIONS 1. This tree's `current-time` has microsecond
+  resolution, so a function as cheap as `benchmark-call`'s `empty-func`
+  measures 0 on both sides and the loop doubles until it is positive.
+- Emacs's own update `(max repetitions (min (ceiling missing-iter)
+  (* 10 repetitions)))` can settle below the target and repeat the same
+  count for ever when the measured per-call time is stable; Emacs is
+  saved from it only by timing noise. The algorithm is copied as it
+  stands (this tree cannot invent a progress rule Emacs does not have);
+  the suite pins only a target below one measured call.
+
+## `current-time`'s sub-second field was a thousand times too large
+
+`timefns.scm`'s `%now-arguments` returned `(SECONDS . PICOSECONDS)`
+while `make-lisp-time` takes **nanoseconds** (`timefns.c`'s
+`struct timespec`, which `diredc.scm` and `fileio.scm` also pass to
+it). The result: `(current-time)`'s microsecond field was 1000x too
+large, and `(time-since (current-time))` came back negative by up to a
+second (measured -0.68 s), because `lisp-time-arguments` read that field
+as microseconds while `%time-arith` took the `nil`-time path in
+picoseconds. Fixed by making `%now-arguments` nanoseconds and scaling
+`lisp-time-arguments`' nil arm from nanoseconds to the internal
+picoseconds. `timefns-test` 18 and `time-date-test` 19 still pass.
+
+## `cl-mapcar`, and the circular list it maps
+
+`cl-mapcar` (`cl-lib.el:363`) and its many-sequence worker
+`cl--mapcar-many` (`cl-extra.el:94`) are ported. `cl-mapcar` takes
+**procedures** here; Emacs's funcall-through-the-obarray is this tree's
+usual named gap. The two-sequence fast path tests "is a list" with
+Emacs's `listp` meaning (a cons or nil, so a **circular** list takes the
+fast path) rather than Scheme's `list?` (proper list), because
+`benchmark--adaptive` hands it a circular first sequence on purpose.
+
+## The `display-buffer` action protocol
+
+`window.scm` now carries the core of `window.el`'s buffer display:
+
+- the action functions `display-buffer-same-window`,
+  `-reuse-window`, `-pop-up-window`, `-use-some-window`,
+  `-below-selected`;
+- their helpers `get-lru-window`, `get-mru-window`,
+  `get-largest-window`, `display-buffer--lru-window`,
+  `split-window-sensibly`, `window--try-to-split-window`,
+  `window-splittable-p`, `window--even-window-sizes`,
+  `delete-other-windows-vertically`, `window-in-direction`, and the
+  options they read (`pop-up-windows`, `pop-up-frames`,
+  `display-buffer-reuse-frames`, `split-*`, `even-window-sizes`,
+  `ignore-window-parameters`);
+- `display-buffer` now tries ACTION's functions in order and falls back
+  to the tree's one-policy display (the stand-in for
+  `display-buffer-fallback-action`). The two display alists and
+  `display-buffer-base-action` are not modelled: nothing here sets them,
+  and a list naming a function would resolve through the registry.
+
+Departures, all named in the source:
+
+- **No obarray**: a *symbol* in an action list is resolved through
+  `register-display-buffer-action!`, which the library that defines the
+  function fills as it loads. A procedure needs no registration. magit's
+  display functions will register their three symbols.
+- **A procedure ACTION is one action function.** Emacs's rule is
+  "non-list ACTION means another window" (`display-buffer` sets
+  `inhibit-same-window` and nils the action). This tree has callers
+  (`dired-mark-pop-up` passes `display-buffer-below-selected`) that pass
+  a function value, and `display-buffer-below-selected` is a real
+  function now rather than the data list the tree used to recognise by
+  name. Both are the same window choice the old list asked for.
+- `display-buffer-same-window` in an action list is still left to the
+  fallback's same-window path, which is what the existing callers were
+  written against.
+- `display-buffer-reuse-window`'s `reuse-indirect` is not carried (no
+  indirect buffers); `window--maybe-raise-frame` omits its
+  minibuffer-selected-window arm (that function is above this library).
+- `window-in-direction` needs `posn-at-point` (xdisp) and
+  `active-minibuffer-window` (minibuffer); both arrive through seams
+  (`*posn-at-point-function*`, `*active-minibuffer-window-function*`).
+  The former is installed by xdisp at load; the latter is left #f until
+  minibuffer.scm grows an install (the wrap arm then takes Emacs's
+  no-active-minibuffer branch).
+
+## Two shared bugs found under it
+
+1. **`window-list-1` returned internal windows.** `%candidate-window-p`
+   (`frame.scm`) tested `(not (window-buffer window))`, and an internal
+   window's buffer is the **empty list**, which is true in Scheme. So
+   `get-largest-window` could answer the frame's root. The test now
+   treats both `#f` and `'()` as not-live, as Emacs's `WINDOW_LIVE_P`
+   is "has a buffer".
+2. **`split-window-below` and `split-window-right` required both
+   arguments**, where Emacs's are `(&optional size window-to-split)`.
+   They are rest-taking now; a nil WINDOW-TO-SPLIT is resolved to the
+   selected window here because this tree's `split-window` requires the
+   window object.
+
+`visible-frame-list` and `last-nonminibuffer-frame` are new in
+`frame.scm`. Every live frame here is drawn, so the visible list is a
+reversal of the frame list; no frame is minibuffer-only, so the last
+non-minibuffer frame is the selected frame.
+
+## Tests
+
+`test/core/benchmark-test.scm` (27) and
+`test/window-display-test.scm` (27) are in `tools/run-suites.py`.
+Targeted regression runs on the settled tree: window 35, window-state
+65, scroll-bar 73, mode-line 98, help 57, tab-bar 54, tab-line 38,
+dired-mode 75, occur 19, buffer 33, tty-editor 400, simple 38, mouse 90,
+faces 44, font-lock 21, compile 1348, transient 154,
+transient-define 54, comint 58, coding 76, editfns 81, search 137,
+textprop 51, fringe 33, loadup 16, benchmark 27, window-display 27.
+`imports.scm` regenerated (183 libraries, 8467 names) and compiled.
+The full suite/pty batteries were not run in this pass.
+
+## An attempt that was reverted: `define-derived-mode` keywords
+
+Porting `magit-mode` needs `:interactive nil` and `:group`, which this
+tree's `syntax-rules` `define-derived-mode` does not read. Rewriting the
+macro with `syntax-case` was attempted and **reverted**
+(`schemacs/core/derived.scm` is unchanged from HEAD). What was measured,
+so it is not repeated blind:
+
+- this Guile expands a `quasisyntax` that appears **directly inside a
+  `define-syntax` transformer lambda** with pattern-variable-only rules;
+  the lexical variables the template needs are refused with "source
+  expression failed to match any pattern in form (quasisyntax ...)".
+  `keymap.scm` gets away with `quasisyntax` because it lives in a
+  top-level procedure, not in the transformer.
+- moving the expansion into a top-level procedure compiles, but the
+  patch ended in a structural paren mistake (balanced file, two extra
+  opens around the two definitions) and was abandoned rather than
+  chased - AGENTS.md's instruction about paren spinning. The next
+  attempt should extend the existing `syntax-rules` macro with
+  *normalised* keyword clauses, or rewrite it wholesale and test against
+  the full suite battery before touching a single mode.
+
+## `define-derived-mode`'s keyword arguments, done (2026-12-07)
+
+The earlier attempt in this section was reverted; this is the working
+one. `schemacs/core/derived.scm` now reads Emacs's keyword list -
+`:group`, `:syntax-table`, `:abbrev-table`, `:after-hook`,
+`:interactive` - in any order after an optional docstring, and the two
+magit-mode needs (`:interactive nil`, `:group`) change the generated
+mode as Emacs's do. `:abbrev-table` is not carried (its table is
+`abbrev.scm`'s, and importing that here would close a cycle through
+easy-mmode); a non-nil one signals at expansion.
+
+The technique is the tree's two-context emitter (cond-let.scm's), not a
+template:
+
+- the expansion is built as **data**: plain symbols are identifiers
+  this library introduces, `(%define-derived-mode-user FORM)` marks the
+  caller's syntax, and literals pass through;
+- `%define-derived-mode-emit` turns library symbols into
+  `datum->syntax` of a *library* context identifier and unwraps the
+  caller's syntax unchanged, so `kill-all-local-variables`,
+  `set!mode-name`, `register-command!` and the rest resolve in
+  derived.scm while `child`, `parent`, `map`, the body forms and the
+  keyword values resolve at the call site.
+
+Four traps, each measured:
+
+1. **A pattern variable cannot appear in expression position.** Inside
+   a `syntax-case` clause `child` is a pattern variable; `(U child)`
+   raises "reference to pattern variable outside syntax form". Use
+   `(syntax child)` (its `#'child` spelling) wherever it is used as a
+   runtime value.
+2. **A local variable named `syntax` shadows the `syntax` macro**, so
+   `(syntax #f)` tries to apply the variable: "Wrong type to apply:
+   #<syntax #f>". The syntax-table argument is `syntax-table`.
+3. **A local variable named `map` shadows `map`**, so `(map U forms)`
+   applies the keymap syntax object: "Wrong type to apply: #<syntax m>".
+   The keymap argument is `keymap`.
+4. **`(list 'define (list name) body-list)` makes the body one
+   element.** The define form is `(cons 'define (cons (list name)
+   body-list))`; the same splice applies to the lambda body, which is
+   `(append (list 'lambda '()) forms)`.
+
+`test/core/derived-test.scm` gained a `derived_keywords` group (43
+assertions in the file): the body→hook→after-hook order, the syntax
+table and group keywords, `:interactive nil` not registering a command,
+and the two default cases still registering.
+
+## `uniquify.el`, whole, and `find-file-noselect`'s old bare-name bug
+## (2026-12-07)
+
+`schemacs/uniquify.scm` is `lisp/uniquify.el`. `uniquify-item` is a plain
+Scheme record (this tree has no `cl-defstruct`; `text-property-search`
+made the same choice). The options are `define-custom` parameters read
+by calling; `uniquify-managed` is a buffer-slot accessor pair and has
+Emacs's `(put 'uniquify-managed 'permanent-local t)` - a buffer visited
+by `find-file` runs its major mode after `create-file-buffer` recorded
+the list, and without the property `kill-all-local-variables` erased it.
+
+**`uniquify-list-buffers-directory-modes` is a reader and a
+`set!` writer**, not a plain define: Magit `cl-pushnew`s onto it, and a
+cross-module `set!` of a plain define is folded at compile time (and an
+imported binding cannot be `set!`). `set!uniquify-list-buffers-directory-modes`
+is that spelling.
+
+### The two hooks
+
+Emacs 31 has no advice: `Frename_buffer` calls
+`uniquify--rename-buffer-advice` directly (`buffer.c:1742`) and
+`create-file-buffer` calls `uniquify--create-file-buffer-advice`
+(`files.el:2348`). Here:
+
+- `buffer.scm` has the seam
+  `*uniquify--rename-buffer-advice-function*`, called with
+  `(requestedname unique)` at the C's place; `uniquify.scm` installs it
+  as it loads (buffer.scm is below uniquify, which renames buffers);
+- `files.scm` imports uniquify and calls
+  `uniquify--create-file-buffer-advice` itself. There is no cycle:
+  uniquify needs fileio, buffer, search, subr, fns, textprop, custom and
+  xdisp's `file-remote-p`, and none of them reaches files.scm.
+
+### `find-file-noselect` made the second same-named file reuse the first
+### file's buffer
+
+The port made its buffer with
+`(get-buffer-create (file-name-nondirectory-part path))`. Emacs names it
+with `(create-file-buffer filename)` (`files.el:2796`), so two files with
+the same base name in different directories got *one* buffer here, whose
+`buffer-file-name` was then overwritten by the second visit. It now calls
+`create-file-buffer`, and the uniquify advice gives `same.txt<a>` /
+`same.txt<b>` exactly as Emacs 31.1 does (measured in `-Q --batch`).
+
+### Two shape bugs the port of the algorithm had, both `nil`-tests
+
+- `(or (cdr conf-list) ...)` treats the empty list as true: a
+  single-item sublist looked like a conflict and escalated for ever.
+  Emacs's nil test for a list is `(pair? (cdr conf-list))`.
+- The `(unless (string=? old-name "") (rename-buffer-fn ...))` is the
+  **else arm** of the conflict `if`, not a form after it. Outside the
+  `if`, a conflicting sublist was renamed as well as escalated.
+- The same class in the strip loop: `(when (and (cdr fix-list) ...))`
+  must be `(pair? (cdr fix-list))`, and the while condition must answer
+  nil once `base` is empty - answering `strip` loops for ever.
+
+`remhash` (`fns.c:5956`) was ported for `uniquify-get-unique-names`.
+`test/uniquify-test.scm` (16) holds the measured naming table - the four
+`uniquify-rationalize-file-buffer-names` cases, `create-file-buffer`, a
+real two-file `find-file-noselect`, `get-unique-names` with its
+`uniquify-orig-buffer` property, rename and kill rerationalization -
+every expected name Emacs 31.1's own answer.
+
+## `defvaralias`, the Magit faces, and `display-supports`'s argument shape
+## (2026-12-07)
+
+**`defvaralias`** is `eval.scm`'s (its home is `eval.c:631`). A variable
+here is a buffer slot keyed by name, so the alias is a second name for
+the same slot: `buffer.scm` owns a hash table, and both
+`buffer-local-value` and `set-buffer-local-value!` (and
+`kill-local-variable`) resolve through it, as the C's
+`buffer_local_value` goes through `indirect_variable`. The C's
+docstring copy, its losing-value warning and the boundp transfer are
+not carried; a cycle is refused with the C's error name. Parameters are
+aliased by sharing their object (`define-obsolete-variable-alias`), so
+`defvaralias` is not used on them.
+
+**`schemacs/external/magit/magit.scm`** is the face section of
+`magit.el` (one option and the 28 deffaces), because `magit-mode`'s
+body puts `magit-header-line` on the header line and this tree's
+converted themes already carry those face names. The rest of magit.el
+(the global keys, `magit-version`, the OpenPGP helpers and the status
+entry points) waits on the status/transient stack and is named in the
+library header.
+
+**`display-supports-face-attributes-p` took a flat plist**, while
+Emacs's docstring says OPTIONS is a *list of attribute plists* - and
+Magit's specs spell it `(supports (:box t))`. With a flat-only parser
+that nested form fell through to "supported", choosing the `:box`
+branch on a terminal where Emacs picks `:inverse-video`. The function
+now accepts both spellings: a first element that is a list means the
+list-of-plists form, and every set must be supported.
+
+## `magit-mode.scm`, and the Lisp-1 collisions under it (2026-12-07)
+
+`schemacs/external/magit/magit-mode.scm` is `magit-mode.el` (Magit 4.7.2)
+ported in the file's order: the options, the keymap and its menu, the
+abstract major mode, the local-variable functions, `magit-setup-buffer`,
+the display functions, buffer lookup and naming, buffer lock, bury,
+refresh, save-file-visiting-buffers, the window-configuration and xref
+helpers, the repository-local cache and the utilities. Each departure is
+in the library header; this section records the ones that touch other
+libraries.
+
+**`save-some-buffers-action-alist` is a parameter.**
+`*save-some-buffers-action-alist*` (files.scm) replaces the plain
+`define` with the self-assignment, because `magit-save-repository-buffers`
+`let`-binds it around `save-some-buffers` - the convention's test for a
+dynamically bound variable. `save-some-buffers` reads it by calling it.
+
+**`ignored-local-variables` is a parameter too.** `*ignored-local-variables*`
+(files.scm), for the same reason: `magit-hack-dir-local-variables`
+parameterizes it around `hack-dir-local-variables-non-file-buffer`.
+
+**`set-local`** (`subr.scm`, Emacs 32's `subr.el:163`) is `(set
+(make-local-variable VARIABLE) VALUE)`, written with the two steps.
+`magit-setup-buffer-internal` applies its bindings with it.
+
+**`purecopy`** (`subr.scm`) is Emacs 31.1's `(define-obsolete-function-alias
+'purecopy #'identity "31.1")` - the identity alias, not a pure-storage
+copy (there is no dump here). Magit's two uses are button `help-echo`
+strings.
+
+**`framep` and `select-frame-set-input-focus`** (`frame.scm`). `framep`
+answers `t` for any frame record. `select-frame-set-input-focus` is
+`select-frame` + `raise-frame`; `x-focus-frame` is not carried (there is
+no display-focus API), and `mouse-autoselect-window` is nil, so those
+arms would not run anyway. `magit-display-buffer` calls it when the
+displayed window is on another frame.
+
+**`(schemacs net browse-url)`** is a new library: the `browse-url`
+dispatch `magit-visit-thing`/`magit-browse-thing` need, with
+`browse-url-browser-function`, `browse-url-handlers`,
+`browse-url-xdg-open` and a reduced `browse-url-default-browser`. The
+browser-specific launchers, EWW and the file/mailto/man/irc handlers are
+not ported and are named in the library header. It is in `loadup.scm`.
+
+**`magit-save-repository-buffers` is an option and a command**, as in
+Emacs. A custom is a parameter like every other dynamically bound
+variable, so the option is `*magit-save-repository-buffers*` (read/set
+by calling it) and the command keeps Emacs's plain name - no
+`-command` spelling and no second M-x entry. This is the
+`tab-bar-separator`/`comment-add` collision class, resolved on the
+option's side because a custom is an interface too.
+
+**Two more Lisp-2 collisions in this file.** `magit-buffer-file-name`
+is a variable and a function in Emacs; magit-git.scm already owns the
+function name (its seam caller), so the variable's accessor pair here is
+`magit-buffer-file-name-value`/`set!magit-buffer-file-name-value` and
+the function is `magit--buffer-file-name` (installed on
+`*magit-buffer-file-name-function*`). `magit-buffer-revision` keeps the
+accessor name and its function is `magit--buffer-revision`.
+
+**`magit--refresh-buffer-function`** is a registry
+(`register-magit-refresh-buffer!`, keyed by major-mode), because there
+is no obarray for Emacs's `intern`/`functionp`. A mode library registers
+its `MODE-refresh-buffer` as it loads.
+
+**`magit-refresh-buffer`** is a `cl-defun` with `&optional`/`&key`, and
+this tree's `interactive` is a `define-command` literal, not a special
+form usable in a `cl-defun`. It is `%magit-refresh-buffer`, and a thin
+`define-command magit-refresh-buffer` applies its arguments; the command
+name is Emacs's.
+
+**Options whose standard is a procedure defined later** are declared
+empty and have the standard installed after the definition (the
+`magit-section-set-visibility-hook` precedent): `magit-display-buffer-
+function`, `magit-pre-display-buffer-hook`, `magit-post-display-buffer-
+hook`, `magit-generate-buffer-name-function`, `magit-bury-buffer-
+function`, `magit-setup-buffer-hook` and `magit-pre-refresh-hook`.
+`magit-post-refresh-hook` and `magit-region-highlight-hook` name
+functions from unported libraries, so their standards are empty until
+those libraries install theirs.
+
+**`define-derived-mode` is given `magit-mode-map` and `magit-mode-hook`
+in the header**, because this tree's macro reads the names rather than
+inventing them (the map and hook are defined just above in the file).
+`:interactive nil`, `:group` and the body are Emacs's.
+
+**Named gaps**, all in the header: `info` (magit-info signals), `elp`
+(the two profiling commands signal), hi-lock (the buffer slots are set
+and `hi-lock-revert-buffer-rehighlight` is a seam), bookmark.el (the
+slot holds the symbol; `magit--make-bookmark` is magit-section's named
+gap), `isearch-filter-predicate` (set but this tree's isearch does not
+consult it - the standing departure), and magit-wip (two seam
+parameters plus `*magit-wip-mode*`).
+
+## `ansi-color.scm`, and the search bound that took a marker (2026-12-07)
+
+`schemacs/ansi-color.scm` is the modern half of `lisp/ansi-color.el`:
+the 22 SGR faces, the basic/normal/bright face vectors, the SGR
+parameter parser and face-vector updater, `ansi-color-apply` (string,
+via `font-lock-face` text properties), `ansi-color-filter-apply`,
+`ansi-color-apply-on-region` over the overlay or text-property face
+function, and the comint/compilation hooks. Not carried, each obsolete
+or XEmacs-only in Emacs and named in the library header: the old
+`ansi-color-map`, the extent functions, and `ansi-color-apply-sequence`
+is carried only as the obsolete API.
+
+Three things worth knowing:
+
+* **`ansi-color-apply-face-function` is a parameter**
+  (`*ansi-color-apply-face-function*`): Magit's log buffer `let`-binds
+  it to `ansi-color-apply-text-property-face`, which is the test the
+  convention gives. The parameter is declared after the two functions
+  it can hold, because an interpreted load evaluates the default.
+* **`substring` and `string-append` lose text properties.** Emacs's
+  apply builds the result with `concat` over Emacs `substring`s; the
+  port uses `(schemacs fns)`'s `concat` and `%substring` for exactly
+  that reason - with Guile's, the faces vanished on the way out.
+* **A search BOUND can be a marker** - Emacs's `search_command` runs
+  `fix_position` on it (`search.c:1057`). `search.scm`'s `%search-limit`
+  compared the marker with `<` and raised; it coerces markers now. That
+  is a shared-primitive fix, and `re-search-forward`'s BOUND is a marker
+  in `ansi-color-apply-on-region` as written in the C.
+
+`face-background` was missing from `faces.scm` (Magit's colour vector
+uses it); it is `face-foreground`'s sibling over `:background`.
+
+Tests: `test/ansi-color-test.scm` (19), every expectation measured on
+Emacs 31.1 first (`ansi-color--code-as-hex`, the string/region
+properties, the overlay path, filter context across calls). The
+affected suites pass (`faces-test` 44, `pgtk-test` 225, `xterm-test`
+22, `comint-test` 58, `search-test` 137).
+
+## `magit-process.scm`, tranche 1: the synchronous half (2026-12-07)
+
+`schemacs/external/magit/magit-process.scm` now carries Magit 4.7.2's
+`magit-process.el` through the error summaries and the prompt helpers:
+the options (starred `define-custom`s), the faces, the
+`magit-process-mode` derived mode and map, the process buffer and its
+kill command, the synchronous runners (`magit-git`, `magit-run-git`,
+`magit-call-git`, `magit-call-process`, `magit-process-git`,
+`magit-process-environment`, `magit-run-git-with-input`), the internal
+setup/insert/finish/section functions, the mode-line process status,
+the log truncation and the prompt matchers. The asynchronous half
+(start-process, the sentinel and filter, the credential daemon, the
+keymap and display hooks) is the next tranche.
+
+What a reader must know:
+
+* **`with-editor` is a seam, not a port.** It requires Emacs's
+  `server.el`, which this tree does not have; `*with-editor*-function*`
+  and `*with-editor-set-process-filter-function*` default to `#f` and
+  `with-editor*-available?` answers whether a caller installed them.
+  Nothing in the synchronous half calls them.
+* **`define-error` is not ported**, so `magit-git-error` is not a
+  condition type: the failing runner signals `(error "Git error: ~a"
+  MSG)` - the same text `magit-process-finish` messages when
+  `magit-process-raise-error` is nil - and a `condition-case` on the
+  C's condition name has no counterpart. Named at the raise site.
+* **The synchronous bodies live here; `magit-git.scm` still holds its
+  placement copies.** `magit-process-file`, `magit-process--format-
+  arguments`, `magit-toggle-subprocess-record` and the recorder
+  variables were ported in magit-git.scm for `magit-patch-id` before
+  this library existed. This library imports them; they move home
+  when magit-git is next touched.
+* **`magit-this-error` is a `defvar-local`**, so it is an accessor
+  pair (`magit-this-error` / `set!magit-this-error`) over the buffer's
+  slot, not a parameter; `magit-git.scm` writes the slot through
+  `set-buffer-local-value!` with the plain symbol.
+* **The three hooks and the credential hook are parameters**
+  (`*magit-pre-call-git-hook*`, `*magit-post-call-git-functions*`,
+  `*magit-pre-start-git-hook*`, `*magit-credential-hook*`) - Emacs
+  runs them where a `let` could bind them - and the mode hook is
+  `*magit-process-mode-hook*`.
+* **Emacs's `insert-section` binds the section machinery to the
+  root** (`magit-insert-section--current`/`--parent`/`--oldroot`), so
+  a process section started during another section's insertion is a
+  child of the root; the port reproduces that with
+  `call-with-buffer-local`, and `magit-section.scm` now exports the
+  three variables.
+* **Marker arithmetic is explicit.** The section's `start`/`end` are
+  markers where Emacs's `=`/`+`/`>` coerce them; `%pos` here does what
+  `magit-section.scm`'s does at every arithmetic use.
+* **`magit-process-yes-or-no-prompt` cannot rebind the minibuffer
+  maps**: this tree has no `y-or-n-p-map` variable and
+  `minibuffer-local-map` is a plain keymap, not a parameter, so the
+  C-g-kills-process map is not carried; the question is answered in
+  the ordinary minibuffer and C-g aborts the read. `match-str` (a
+  compat function) is `match-string-no-properties`.
+
+### The shared primitives this tranche changed
+
+* **`call-process-region` made its temp file relative**, and the child
+  runs after a `cd` to `default-directory`, so the redirection missed
+  it in every directory but the process's own. The C expands its
+  pattern in `temporary-file-directory` (`create_temp_file`,
+  `callproc.c:962`); `callproc.scm` now takes the directory through
+  `*temporary-file-directory-function*` (its seam, because
+  `files.scm` - which owns `temporary-file-directory` - is above it),
+  installed by `files.scm` as the C's variable write. Until the
+  install the default is the C's own fallback, `$TMPDIR` or /tmp.
+  `files-test`, `callproc-test`, `comint-test` and the Magit suites
+  pass on it.
+* **A buffer's visibility cache can be `#f`.** Emacs's
+  `magit-restore-section-visibility-cache` stores the repository-local
+  answer, which is nil when nothing was preserved, and `assoc` over nil
+  is nil in Elisp; here `assoc` over `#f` raised. `magit-section.scm`
+  normalizes the cache to `'()` at its two readers, which is what the
+  process buffer had to hit before the section machinery would insert
+  the root at all.
+* **`text-property-default-nonsticky` localisation**: Emacs's
+  `(make-local-variable 'text-property-default-nonsticky)` only
+  localises it; the port had written `#t` into the slot, which made
+  every interval's plist `#t` and the property walk raise in `assq`.
+  The local value is `'()`, the empty alist.
+
+Tests: `test/external/magit/magit-process-test.scm` (37) - the option
+values, the process-section registration, the command formatting, the
+prompt matching, a real successful and a real failing git call with
+their measured buffer text and error summary/tooltip, the raising
+variant, `magit-call-process`, `magit-run-git-with-input`'s
+`hash-object` round trip, the environment's first entry, and the log
+truncation (four calls at a limit of two leave one section, Emacs
+31.1's own answer). The touched suites pass: magit-process 37,
+magit-mode 33, magit-git 278, magit-section 60, magit-base 37,
+callproc 13, files 85, comint 58, process 36, loadup 16.
+
+## `magit-process.scm`, tranche 2: the asynchronous half, and the pty's
+## termios (2026-12-07)
+
+`magit-process.el`'s Asynchronous section and the sentinel/filter and
+credential parts of Process Internals are in: `magit-run-git-async`,
+`-with-editor`, `-sequencer`, `magit-start-git`, `magit-start-process`,
+`magit-parse-git-async`, `magit-process-sentinel`,
+`magit-sequencer-process-sentinel`, `magit-process-filter`,
+`magit-process-git-credential-manager-core`,
+`magit-maybe-start-credential-cache-daemon` and the computed
+`magit-credential-cache-daemon-socket` standard.
+
+Departures, each at its site:
+
+* **`with-editor` is the seam** (`*with-editor*-function*`,
+  `*with-editor-set-process-filter-function*`,
+  `*with-editor-emacsclient-executable*`, the last `#f` because nothing
+  installs with-editor). `magit-run-git-async` takes the non-editor
+  branch when it is `#f`; `magit-run-git-with-editor` goes through
+  `magit-git.scm`'s `magit-with-editor`, which signals until a
+  with-editor port installs `*magit-with-editor-function*`.
+* **`magit-parse-git-async` does not pass `:stderr`**:
+  `process.scm` does not carry that keyword (its own header's
+  departure); the stderr buffer is still made and put on the process,
+  and standard error goes to the mixed output. Nothing in the ported
+  tree calls this function yet (magit-blame is its only caller).
+* **`magit-process-kill-on-abort` is not carried**: it rebinds
+  `minibuffer-local-map`, which is a plain keymap here rather than a
+  parameter, and Emacs declares the macro obsolete.
+* **The sequencer sentinel's `pcase` has no else arm in Emacs**, and
+  its value is the *local arguments list* while its patterns are
+  strings, so a real rebase would reach `pcase`'s no-clause error. The
+  port matches with `member` and answers `#f` for no match (no section
+  update), which is the effect Emacs's author intended; named here
+  rather than reported as behaviour.
+* `magit-process-filter`'s carriage-return position is `13`, not
+  `#\return`: a string's elements are code points here, and
+  `cl-position` compares with `eql`.
+* `magit-process-git-credential-manager-core`'s `read-char-choice`
+  choices are the integers 13, 10, 49 and 50, Emacs's `?\r`, `?\j`,
+  `?1`, `?2`.
+* `magit-process-password-prompt` passes `match-string 99` to
+  `magit-process-find-password-functions`, as Emacs's `and$`/`$` does,
+  so an auth-source hook receives the key, not the prompt.
+
+### The shared primitives this tranche changed
+
+* **`list-system-processes` and `process-attributes` are ported**
+  (`process.c`'s DEFUNs over `sysdep.c`'s GNU/Linux arms), with the
+  same attribute keys and order Emacs answers (measured on 31.1):
+  `args` through `euid`. `_SC_CLK_TCK` and `CLOCK_BOOTTIME` are libc
+  calls through the FFI the spawn path already uses, and the
+  `/proc/PID/stat`, `statm`-free arithmetic, `cmdline` escaping and
+  `procfs_ttyname` device lookup are the C's. Named gaps: the
+  file-name-handler arm (no handlers here) and non-Linux platforms.
+  `pcpu` answers 0.0 instead of dividing by a zero elapsed time.
+* **The pty child's termios is Emacs's `child_setup_tty`**
+  (`sysdep.c:528`): output postprocessing on, NL-to-CR-NL mapping
+  **off**, output delays off, echo off, ISIG on, eight bits. Without
+  it every newline a pty child wrote arrived as CR LF, so Magit's
+  process filter - which drops everything before the last CR in a
+  chunk - discarded the chunk's real text. This is a fidelity fix to
+  `process.scm`'s pty branch, not a Magit workaround.
+* **`shell-file-name` is initialised from `$SHELL`** (`callproc.c`'s
+  `init_callproc`, `:2038`), with `/bin/sh` only as the fallback. It
+  had been hardcoded to "/bin/sh", which changes every
+  `shell-command`, every comint default and the way Magit names a
+  shell command in its process buffer (`sh -c ...` versus Emacs's
+  `/usr/bin/bash -c ...` branch).
+
+Tests: `test/external/magit/magit-process-test.scm` is **51** - the
+asynchronous run's process buffer text ("  0 git … status --short"),
+the editor and sequencer variants, `magit-start-git` with a buffer as
+stdin (the `hash-object` hash), the carriage-return filter rule (the
+buffer holds `world`, not `hello`), `magit-parse-git-async`'s stdout
+buffer and process properties, and the credential helpers (the daemon
+is on the hook, does nothing without a socket, and the manager ignores
+other prompts). `test/process-test.scm` is **50** with the new
+`list-system-processes`/`process-attributes` group (key order,
+comm/user/euid/state/ppid/args/rss/pmem/start/etime shapes, and the
+empty answer for an unknown pid). Affected suites pass: process 50,
+comint 58, callproc 13, simple 38, compile 1348, magit-git 278,
+magit-mode 33, loadup 16; pty `process-output`, `comint` and
+`compile` pass 3/3.
+
+## `magit-transient.scm` and `magit-margin.scm` (2026-12-07)
+
+Two more Magit libraries are ported: `magit-transient.el` whole (the
+five `transient-variable` subclasses and their init/read/set/draw
+methods) and `magit-margin.el` whole (the margin settings, the
+transient commands that change them, the window-margin walk, the
+margin overlay and the age formatter), with tests. DEPARTURES here are
+the representation choices and two real bugs in `magit-git.scm` the
+transient work exposed.
+
+### `magit-transient.scm`
+
+* `transient--prefix` is the parameter `*transient--prefix*`; the
+  option `transient-prefer-reading-value` is a `define-custom` read by
+  calling it.
+* The cond-let clauses that Emacs writes as *binding* clauses
+  (`[_(eq location 'worktree)]`, `[local (...)]`) are written as
+  `#(_ ...)` / `#(local ...)` binding clauses; the default clause is
+  `#t`, not `else` (Scheme auxiliary syntax, which cond-let does not
+  read).
+* `##` forms are `(llama ... % ...)`.
+* `match-str` (a compat function) is `match-string-no-properties`.
+* `transient--with-emergency-exit` is now **exported** from
+  `(schemacs transient)`; a library defines it with `define-syntax`
+  and Guile exports syntax from a `define-library` body.
+
+### `magit-margin.scm`
+
+* `magit--right-margin-delayed` and `magit--right-margin-config` are
+  `defvar-local`s. They are read from outside the defining library
+  (magit-log), so each is a parameter + buffer-slot accessor pair, the
+  tree's spelling for "both dynamically bound and buffer-local".
+* `(symbol-value OPTION)` is `((custom--getter SYMBOL) SYMBOL)`, the
+  reader `define-custom` records; the `magit-*-margin` options are
+  `define-custom` parameters in the libraries that own them.
+* `setf` of list elements is `set-car!`/`list-set!` on the buffer's own
+  copy (`copy-sequence` when the config is made).
+* **Margin-width functions are a registry.** The options name their
+  width calculator by *symbol* (`magit-log-margin-width`) and Emacs
+  resolves it with `functionp`. There is no function obarray here, so
+  `*magit-margin-width-functions*` maps a symbol to the procedure and
+  `register-magit-margin-width-function!` fills it; a symbol nothing
+  registered is treated as non-functions, which is `functionp`'s answer
+  for an unbound symbol. `magit-log-margin-width` itself is ported
+  **in magit-margin.scm as a named placement departure** (it lives in
+  the unported magit-log.el; every margin option's default names it),
+  with its `magit-log-margin-show-shortstat` defvar. Move it home when
+  magit-log lands.
+* `magit-margin-set-variable` calls Custom's recorded writer, not
+  `set-default` (same no-obarray reason).
+
+### The bugs in `magit-git.scm`
+
+`magit-set`, `magit-set-all` and `magit-get-all` each bound their
+`--option` argument to
+
+    (and (or (null? keys) ...) (begin (car keys) (set! keys (cdr keys))))
+
+Emacs's `(setq keys ...)` answers the *new* list; Scheme's `set!`
+answers the unspecified value, which is truthy but not a string - and
+`call-process`'s environment builder raised `string=?: #<unspecified>`.
+The bindings are now `(arg ...)` then `(keys (if arg ...))`, the shape
+`magit-get-boolean` already had. Found because `magit--git-variable-get`
+calls `magit-get` on every transient init; the magit-git suite passed
+before because its callers used the no-`--option` path.
+
+### Tests
+
+`test/external/magit/magit-transient-test.scm` (17): the boolean
+subclass's choices and scope, init from the repository, description and
+value drawing (plain `[true|false]` and its inactive face), the
+choices list and its nil fallback, set writing `branch.main.remote`
+then unsetting it, `magit-list-people`, and a plain `user.name`
+variable. `test/external/magit/magit-margin-test.scm` (17): the age
+spec and custom type, the width calculator's four measured answers, the
+age table and its abbreviated forms, the margin overlay's measured
+`("o" 2 4 ((margin right-margin) "hello") t)` (and the matching-section
+rule), the major-mode option dispatch, the measured command sequence
+(`(t age 11 #f 20) t` -> `(#f age 11 #f 20) #f` ->
+`(#f age-abbreviated 4 #f 20)` -> `(#f age-abbreviated 25 #t 20)`), and
+`magit-margin-set-variable`. All Magit suites pass: margin 17,
+transient 17, process 51, git 278, mode 33, section 60, base 37;
+transient 154, transient-define 54, eieio 37, cl-macs 55; loadup 16.
+
+## `magit-gitignore.scm`, and `length` on strings (2026-12-07)
+
+`schemacs/external/magit/magit-gitignore.scm` is `lisp/magit-gitignore.el`
+whole: the `magit-gitignore` transient, the four gitignore commands,
+`magit--gitignore`, the pattern reader, the offered-pattern builder, and
+the skip-worktree / assume-unchanged commands. The one placement
+departure: **`magit-read-file-choice` and `magit-read-file-hist`**
+(`magit-files.el:756`, `:801`) live here with their first caller
+because magit-files is not ported; the history is a `<history>` record,
+not Emacs's history symbol (magit-base's stated convention), and the
+function moves home with magit-files.
+
+### The bug this found in `magit-git.scm`
+
+`magit--untracked-directories` computed the last-character index with
+`(length %)`, and the tree's `length` is list-only: every call raised
+"Wrong type argument ... string". Nothing had called it before -
+`magit--gitignore-patterns` is its first caller - so the ported
+line had never run. It is `(%length %)` (and three other string
+`length`s in the same file: `magit-convert-filename-for-git`'s two
+Cygwin arms and `magit-format-ref-labels`' two
+`magit--add-face-text-property` ranges, which would have failed the
+same way when reached). Emacs `length` is `%length` here wherever the
+argument may be a string.
+
+Tests: `test/external/magit/magit-gitignore-test.scm` (12) - the
+pattern list (`("*.log" "*.txt" "/b.log" "/c.txt")` and, limited to
+the toplevel, `("/log" "/txt")`, Emacs's answers on the same fixture),
+rules appended one per line, a missing directory made, the staged arm
+running `git add`, the two `update-index` flag commands in both
+directions, the file-choice reader's zero/one answers, and the prefix's
+registration. Magit suites all pass (gitignore 12, git 278, process 51,
+mode 33, section 60, base 37).
+
+# File notification: inotify, filenotify and autorevert (2026-12-07)
+
+The chain Magit's `magit-core` waits on: `src/inotify.c`,
+`lisp/filenotify.el` and `lisp/autorevert.el`, plus the front-end
+plumbing that puts the inotify descriptor in the editor's wait. The
+kernel interface itself is `(scheme-utils inotify)`
+(`inotify_init1`/`add_watch`/`rm_watch`/a non-blocking event reader);
+what is ported is everything Emacs has around it.
+
+## `src/inotify.c` -> `schemacs/inotify.scm`
+
+- The watch table is Emacs's `watch_list`: `(WD . ((ID FILENAME
+  CALLBACK MASK) ...))`, IDs assigned into the first gap, the descriptor
+  an `(WD . ID)` pair, `IGNORED` dropping the watch from the list.
+- **The callback is called with the event's *fields*** (`(apply CB
+  (DESC ASPECTS NAME COOKIE))`), as Emacs's C `calln`s the watch's Lisp
+  callback with them - not with one list. `filenotify`'s backend callback
+  is what receives them.
+- **Departure: no `kbd_buffer`.** Emacs stores a `FILE_NOTIFY_EVENT` and
+  the command loop calls `file-notify-handle-event` later. This tree has
+  no generic input-event queue, so `inotify-service!` calls the callback
+  directly, from the same places process filters and sentinels run
+  (inside the command loop's read). A callback may therefore not assume
+  command-loop top level.
+- **Departure: the wait's registration is a function, not a mask.**
+  Emacs adds the fd to `input_wait_mask`; here `inotify-wait-descriptors`
+  is what the terminal's `select` watches alongside the keyboard,
+  process output and the REPL pipe, and `inotify-service-ready!` runs
+  the drain for whatever `select` reported. The Gtk front end has no
+  arbitrary-fd select, so it services through a 0.2 s repeating timer -
+  the same shape `process.scm` already uses there (`ensure-process-poll!`).
+- Event names are decoded as UTF-8 by the port; Emacs uses `DECODE_FILE`.
+- Errors are `error`; there is no `file-notify-error` condition type to
+  signal by name (the tree's standing `define-error` departure).
+
+## `lisp/filenotify.el` -> `schemacs/filenotify.scm`
+
+- `file-notify--library` is `'inotify`, as a GNU/Linux Emacs built with
+  inotify has.
+- The watch and event objects are records standing in for Emacs's
+  `cl-defstruct`s; `file-notify-descriptors` is an `equal?` hash table,
+  `file-notify--handle-event`'s pending-rename/0.1 s timer and stop
+  rules are Emacs's line for line.
+- **`file-notify-handle-event` `apply`s the event's fields** - the C
+  `(apply (file-notify--callback object) (file-notify--event object))` -
+  not `funcall` with one list. `rm-watch`'s synthesized `stopped` event
+  is delivered through it, and the watch's callback is cleared in a
+  `dynamic-wind` (Emacs's `unwind-protect`) whatever happens.
+- Two Elisp-nil fixes: `(null filename)` answered #f for the port's #f
+  (so a directory watch never passed the handler's first test), and the
+  directory watch's stored filename was the *unspecified* value from a
+  `when`-with-no-else. Both are `#f` now.
+- Errors are `error` with the C's message, not `file-notify-error`.
+
+## `lisp/autorevert.el` -> `schemacs/autorevert.scm`
+
+The file is ported whole: options, the two local modes, the global
+mode, the polling timer, the notification handler and lockout, tail
+mode, `auto-revert-buffer(s)` and `inhibit-auto-revert`.
+
+Departures and host-language necessities:
+
+- **`auto-revert-interval`'s `:set`** and the `avoid-polling` setter
+  call `auto-revert-set-timer`, which Emacs guards with `fboundp` at
+  load time. Mentioning an unbound Scheme module variable raises, so the
+  guard is `%auto-revert-loaded?`, set at the end of the library. The
+  interval setter's `(and auto-revert-timer ...)` guard needs no flag:
+  the timer variable is defined (nil) before the defcustom, exactly as
+  in Emacs.
+- **The two `add-hook`s are at the end of the file**, not where Emacs
+  has them: Emacs adds the *symbol* and resolves it through the obarray
+  at call time; `add-hook` here stores the procedure and a name is
+  resolved when the form runs, so `auto-revert-set-visited-file-name`
+  must already exist.
+- **`auto-revert-tail-mode`'s `(let ((auto-revert-tail-mode t))
+  (auto-revert-mode 1))`** is a dynamic binding Emacs uses to keep
+  `auto-revert-mode`'s own `(setq auto-revert-tail-mode nil)` from
+  clearing the buffer-local value. A buffer slot cannot be shadowed, so
+  the port saves the value, sets it, calls the mode, and restores it -
+  same visible behaviour (`auto-revert-tail-mode` t, `auto-revert-mode`
+  nil afterwards; Emacs's last line clears the *auto-revert-mode*
+  variable, which the port used to get backwards).
+- **`:lighter` names the `define-custom` parameters** by symbol, so the
+  mode line reads them by calling (`mode-line-symbol-value`).
+- **`inhibit-auto-revert`'s writes go through two library procedures**
+  (`%inhibit-auto-revert-add!` / `-remove!` / `-cleanup!`): a `set!` in a
+  macro template expanded in the caller's module writes a module-local
+  shadow of an imported variable, not the library's (the tree's
+  documented `set!`-of-an-import hazard). This is why the first version
+  added the buffer to a list nobody read.
+- **`vc-refresh-state` is a seam** (`*vc-refresh-state-function*`); vc
+  is not ported. `remote-file-name-inhibit-cache` has no counterpart.
+  `noninteractive` does not exist and every editor has a display, so the
+  C's noninteractive arms are unreachable.
+- `alist-get` with `equal?`, `input-pending-p`, `timerp`, `cl-some` are
+  the primitives the file reads; all ported with it.
+
+## The primitives the chain found missing or wrong
+
+- **`find-file-hook` did not exist**, so nothing a user or a package put
+  on it ever ran - and Auto-Revert records the visited size there and
+  Global Auto-Revert adopts buffers there. Ported into `files.scm` and
+  run where `after-find-file` runs it (`files.el:3036`), with the buffer
+  current, after `normal-mode`. **`after-set-visited-file-name-hook`**
+  likewise (run at the end of `set-visited-file-name`,
+  `files.el:5333`); the `add-hook` for it is the one autorevert places
+  at the file's end.
+- **`before-revert-hook` / `after-revert-hook`** did not exist and
+  `revert-buffer--default` ran neither. Both are parameters now and are
+  run at the C's points (`files.el:7353`, `:7382`); the
+  `revert-buffer-restore-functions` machinery between them is still not
+  carried.
+- **`buffer-stale-function`, `buffer-stale--default-function` and
+  `buffer-auto-revert-by-notification`** (`files.el:7164`, `:7178`,
+  `:7193`) are in `files.scm`. `buffer-stale-function` is a plain
+  `defvar` modes `setq-local`, so the global lives beside the tree's
+  buffer-local accessor pair.
+- **`mounted-file-systems`** (`files.el:1808`) was missing, and
+  `temporary-file-directory` said so in a comment (`"no `system-type`"`).
+  It is a define-custom with Emacs's GNU/Linux regexp, and
+  `temporary-file-directory` now makes the C's test. Auto-Revert's
+  notification-exclusion regexp is built from the same variable.
+- **`save-selected-window` did not save the current buffer.** Emacs's
+  macro wraps its body in `save-current-buffer` (`window.el:70-79`) for
+  a stated reason: restoring the selected window runs `select-window`,
+  whose first act is `Fset_buffer (w->contents)`. Without the wrapper,
+  `walk-windows` in `auto-revert-handler` left the *window's* buffer
+  current and the revert acted on the wrong buffer; it surfaced as
+  `auto-revert-tail-mode` saying "This buffer is not visiting a file".
+  The tree's macro now wraps with `save-current-buffer`, as Emacs's does.
+- **`input-pending-p`** (`keyboard.c:12616`) is ported in
+  `keyboard.scm`, with `*input-pending-p-function*` as the front ends'
+  statement of whether *their* event stores have input (the terminal:
+  queued bytes, readable descriptor or an inotify watch; Gtk: the
+  event queue). `check-timers` runs `timer-check!` first, as the C's
+  `READABLE_EVENTS_DO_TIMERS_NOW` does.
+- `timerp` (timer.el) is in `core/timer.scm`; `cl-some` in
+  `core/cl-seq.scm` (lists only, like the library's `cl-every`).
+- **`note-file-read-only!` needs a frame for its echo area**;
+  `revert-buffer--default` now skips it when there is none, so a script
+  or headless suite can revert.
+
+## Tests
+
+`test/filenotify-test.scm` (12): the file watch's valid descriptor,
+`changed` on write, the `renamed` pair with both names, the watch's
+automatic removal and the `stopped` event that follows, the directory
+watch's events, and `rm-watch`'s `stopped`. `test/autorevert-test.scm`
+(23): polling (with `auto-revert-use-notify` nil) reverts unless the
+buffer is modified; the notification path reverts at once, notes but
+waits during the lockout and reverts when it ends; tail mode appends and
+advances its position; global mode adopts and drops a buffer;
+`inhibit-auto-revert` hides the activity.
+
+`tools/pty-check.py`'s **`auto-revert`** is the end-to-end one: an init
+file turns Auto-Revert Mode on from `find-file-hook`, the check writes
+the visited file from outside while the editor is idle, and the screen
+must show the new text. It exercises the terminal's `select` on the
+inotify descriptor, the callback, the revert and the redisplay.
+
+## `magit-autorevert.el` and `magit-core.el` over it (same pass)
+
+`lisp/magit-autorevert.el` and `lisp/magit-core.el` are ported
+(`schemacs/external/magit/magit-autorevert.scm`, `magit-core.scm`).
+`magit-core` is the groups-and-requires file: every Magit core library
+is now imported there, so the file `magit.el` requires is in place.
+
+Departures in magit-autorevert:
+
+- **The mode's initializer.** Emacs's `magit-auto-revert-mode--initialize`
+  is built for autoloaded/package-managed code
+  (`internal--define-uninitialized-variable`, `load-file-name`,
+  `after-load-functions`, `fmakunbound`), none of which exists here - a
+  library is loaded directly. The observable rule is kept: the mode is
+  on unless `global-auto-revert-mode` is on; when the library is loaded
+  before `after-init-time` the activation waits for `after-init-hook`,
+  so an init file can turn it off again; and an explicit call of the
+  mode command during startup wins (a `:before` advice records it,
+  standing in for Emacs's "the variable is bound now" test).
+- **`auto-revert-buffer-list` is a parameter** in autorevert now
+  (`*auto-revert-buffer-list*`), because Magit's advice `let`-binds it -
+  the tree's test for a dynamically bound variable. Every read and write
+  in autorevert calls it.
+- The advice on `auto-revert-buffers` is `define-advice`'s `:around`; its
+  lambda list in the spec is the symbol `args`, because Guile has no
+  `&rest` in a lambda list. The filtered list is bound with
+  `parameterize`.
+- `(require 'magit-process)` in `magit-turn-on-auto-revert-mode-if-desired`
+  and the predicate is satisfied by the library's imports.
+- `(bound-and-true-p magit-auto-revert-mode)` in the tracked-only
+  `:set` is the variable accessor, guarded by a load flag first because
+  the command is defined later in the file.
+- `buffer-local-value 'default-directory buffer` is
+  `with-current-buffer` + `(default-directory)`: the directory is
+  computed there, not a stored slot.
+- `magit-auto-revert-counter` is a plain variable; only this library's
+  advice and predicate read it.
+
+Also fixed in this pass, found by the compile sweep, were missing
+imports in earlier Magit work: `split-string` and `ansi-color-apply` in
+magit-process, `caddr` in magit-margin, `format` in magit-gitignore,
+`start-process` in magit-process's imports, quoted `:max`/`:secret`
+keywords in the auth-source call, and a `let*` self-referencing lambda
+(`unset` in `magit-process-unset-mode-line`) that needs `letrec` in
+Scheme. One warning class remains and is *not* ours to fix here: every
+`cond-let` binding clause emits a macro-expansion reference that Guile
+reports as "possibly unbound" at an unknown location (reproduced in a
+five-line library). It is the cond-let transformer's existing behaviour
+and the clause runtime is correct.
+
+Tests: `test/external/magit/magit-autorevert-test.scm` (17) and
+`magit-core-test.scm` (8), both in `tools/run-suites.py`.
+
+## The two regressions the first green-looking tree still had (same day)
+
+Putting `find-file-hook` and `resize_mini_window`'s start rule into the
+editor exposed two older omissions; both are fixed at the primitive.
+
+1. **`file-attribute-size` (and its siblings) used `list-ref`.** In
+   Emacs every `file-attribute-*` accessor is `(nth N attributes)`, and
+   `nth` answers nil past the end *and for nil attributes* -
+   `file-attributes` answers nil for a file that does not exist.
+   `list-ref` raises on both. With `find-file-hook` now running,
+   `auto-revert-find-file-function` asked for the size of a file that
+   does not exist yet and the visit died with `list-ref #f 7`; the
+   editor showed the backtrace instead of the file, which is what lay
+   behind three pty checks failing at once. `diredc.scm`'s eleven
+   accessors are `nth` now.
+2. **`resize_mini_window` sets the window's start itself**, and the
+   port did not. `xdisp.c:13326` - "By default, start display at the
+   beginning" - sets `w->start` to BEGV at entry when
+   `redisplay_adhoc_scroll_in_resize_mini_windows` is true, and after
+   measuring the text it sets BEGV again when the text fits within
+   `max-mini-window-height` (or backs up from ZV by one row less than
+   the maximum when it does not). Without that, a long prompt that had
+   been recentred while the minibuffer was still one or two rows kept
+   its scrolled start after `grow_mini_window` gave it the third row:
+   the prompt's first row was never shown and the last row was blank.
+   `resize-mini-window!` ports the block, including the variable.
+
+Also: `find-file-hook` is a `defcustom` in Emacs (`files.el:612`), so
+it is one here (`tools/defcustom-audit.py` had caught it).
+
+# `tabulated-list.el`, extended toward the whole file (2026-12-08)
+
+Magit's `magit-repos.el` (the last core library `magit-core` does not
+cover) is written against `tabulated-list-mode`: the mode, its keymap,
+the buffer-local `tabulated-list-padding`/`-sort-key`/`-revert-hook`,
+`tabulated-list-init-header`/`-print` with sorting, `-put-tag` and the
+entry accessors with no buffer argument. The tree's library was the
+subset `buff-menu.scm` needed; this pass adds those, in Emacs's shapes
+where the renderer allows it. DEPARTURES names each departure:
+
+- **There is no header line**, so `tabulated-list-use-header-line`
+  defaults to nil and the titles are the buffer's first line - the
+  layout Emacs itself uses with that variable nil. A buffer that sets
+  it true still gets the first line: the renderer has nowhere else.
+- **Alignment is by characters**, not `display` `:align-to` specs; a
+  terminal has no pixels and the renderer does not honour them in
+  buffer text.
+- **`bidi-string-mark-left-to-right` and the glyphless-char sort table
+  are not carried** (no bidi reordering, no glyphless display here); the
+  indicators are the tty `^`/`v`.
+- **`tabulated-list-print`'s UPDATE arm redraws fully.** The C's row
+  diff - and the "tags survive an update" property - is not carried;
+  every mode here passes remember-pos (`t`), not update.
+- **The entry tuples are both shapes**: Emacs's proper `(ID [DESC...])`
+  and the dotted `(ID . DESCS)` that `buff-menu.scm` builds. Both are
+  read by `%tabulated-list-entry-cols`.
+- **The editing functions keep the buffer argument this library used**
+  (`(tabulated-list-get-id ED)`, `-print ED`, ...): a buffer first
+  argument means that buffer's point, a number Emacs's POSITION, and no
+  argument the current buffer. `buff-menu.scm` is unchanged.
+- **Not carried**, each with what it needs: `tabulated-list-groups`
+  (+ `-categorize`/`-sort`/`-flatten`, ~90 lines over `cl-labels`),
+  `tabulated-list-print-fake-header`'s overlay and
+  `tabulated-list-header-overlay-p` (the first line is written by
+  `print` instead), the header-line indentation mode, the obsolete
+  aliases, and the mouse header-line positions (the sort keymap is
+  carried and `col-sort` reads a posn, but a first-line title has no
+  header-line event here).
+
+Tests: `test/core/tabulated-list-test.scm` (9) pins the mode, layout,
+both entry shapes, `put-tag`, sorting on the sort key, and
+remember-pos. All 177 suites pass and the pty checks `buffer-menu`,
+`completion-choose`, `tab-bar` and `auto-revert` are green.
+
+## Where this puts Magit
+
+`magit-core` is ported; the file it was blocking (`magit-repos.el`,
+602 lines) now has every primitive it names in `tabulated-list`. The
+next tranche is porting it, with `magit-status-setup-buffer` and
+`magit-dired-jump` as its two seams (magit-status and magit-dired are
+not ported yet).
+
+# magit-repos (2026-12-08)
+
+`schemacs/external/magit/magit-repos.scm` is Magit 4.7.2's
+`lisp/magit-repos.el` whole, in the file's order: the options, the
+repository-list commands, the mode over `tabulated-list-mode`, the
+columns and the readers. Every departure is named in the file header and
+the test's header; in full:
+
+* **The two commands whose libraries are not ported go through
+  parameters.** `magit-status-setup-buffer` and `magit-dired-jump`
+  (and `find-file-other-frame`) are `declare-function` in Emacs - lazily
+  resolved through the obarray. Here the same laziness is
+  `*magit-status-setup-buffer-function*`,
+  `*magit-dired-jump-function*` and
+  `*magit-find-file-other-frame-function*`, `#f` by default, with the
+  command signalling a named error ("magit-status is not ported to this
+  editor") when nothing has installed one.
+* **A column inserter is a symbol in the option's data, as Emacs's
+  `#'foo` is**, and is resolved through
+  `%repolist-column-functions` (a table filled at the end of the
+  library, `register-repolist-column-function!`). This tree has no
+  function obarray; a defcustom whose standard names a function defined
+  later cannot hold the procedure. The same registry resolves the
+  flag-alist's `magit-untracked-files`/`magit-unstaged-files`/
+  `magit-staged-files` predicates.
+* **`magit-repolist-columns` is a parameter plus a buffer-local
+  accessor pair.** Emacs's `setq-local` in `magit-repolist-setup` needs
+  a buffer-local; the global is the `define-custom` parameter
+  `*magit-repolist-columns*`, and `magit-repolist-columns` /
+  `set!magit-repolist-columns` read/write the buffer slot with the
+  parameter as the default, the pattern `tabulated-list-padding` uses.
+* **`magit-repolist-mode-hook` defaults to `()`** because `hl-line.el`
+  is not ported; Emacs's default is `(list #'hl-line-mode)`. Named gap,
+  not a stand-in.
+* **`default-directory` is a buffer-local slot here**, not a variable a
+  `let` can bind, so `magit-repolist--format-entry` calls the column
+  functions inside `%with-default-directory`, which saves/sets/restores
+  the slot. Everything the columns read (`magit-git-*`, the branch and
+  stash lists, `abbreviate-file-name`) therefore sees the repository's
+  directory, as in Emacs.
+* **nil-safe alist reads.** Emacs's `(cadr (assq :normal-count spec))`
+  on an absent key is nil; Scheme's `cadr` of `#f` raises, so
+  `magit-repolist-insert-count` and `-ident` test the cell first (the
+  same class as the tree's `%c-cadr`, but local - cc-defs' helper is
+  above this library's dependency set).
+* **`("Path" . nil)` is `'("Path")`:** the sort key's FLIP is
+  `%repolist-flip`, which answers the cdr only when the key is an
+  improper cons - `(cdr '("Path"))` is `'()`, which is true here.
+* The `keep-lines`/`wgrep`-style arms Emacs guards with
+  `bound-and-true-p` (none in this file) are absent; `uniquify-separator`
+  is read as the parameter `(uniquify-separator)`, default `#f` meaning
+  `"\\"`, exactly the `(or (bound-and-true-p uniquify-separator) "\\")`
+  fallback.
+* The `<remap> <dired-jump>` binding is not made: `magit-dired-jump` is
+  not ported, so the remap would resolve to nothing. The keymap's other
+  five keys are bound.
+
+`test/external/magit/magit-repos-test.scm` (37 assertions) builds
+repository trees on disk (including two same-named repositories for the
+uniquifier and a repository inside another one for the depth rules) and
+drives git through the same `call-process` stand-in magit-git-test uses;
+the suite is registered in `tools/run-suites.py`. The Magit suites are
+green (`magit-repos-test` 37, `magit-git-test` 278, `magit-mode-test`
+33, ... `loadup-test` 16).
+
+# Network processes, server.el and with-editor (2026-12-08)
+
+The chain the Magit UI stands on, bottom up: `make-network-process`,
+`server.el`, `with-editor.el`.  Each is faithful in algorithm; the
+departures are named here and in the files.
+
+## `process.scm`: the network half
+
+* **`make-network-process` is carried for streams.**  `:family local`
+  (AF_UNIX) and `ipv4`, a listening `:server t` process and client
+  connections, `:coding`, `:filter`, `:sentinel`, `:plist`, `:noquery`
+  are read; datagram and serial processes are not.  The mechanism is
+  Guile's socket layer (`bind`, `listen`, `accept`, `connect`), the
+  status/accept/filter/sentinel flow is the C's
+  (`server_accept_connection`), and the descriptor is what the existing
+  read/write/select paths use.
+* **A client `:nowait` is synchronous here**: the connection is
+  complete before `make-network-process` answers, where Emacs can answer
+  a `connect` status first.
+* **The accepted connection's status is `run` internally and `open`
+  through `process-status`,** as the C's NETCONN1_P remapping is; a
+  server is `listen`, and a deleted or EOF connection is `(exit 0)` /
+  `closed`.
+* **`process-contact` and `format-network-address` are carried**;
+  `:server` is t only for the listening process.  A local address is
+  its path, an ipv4 one the `[ADDR PORT]` vector.
+* **A server's fd is in `process-wait-descriptors`**, and the service
+  loop accepts on it; `accept-process-output` with a zero timeout now
+  makes the C's ONE zero-timeout select pass (it returned without
+  selecting before, dropping already-waiting output and pending
+  connections).
+* **`%string-array` keeps its strings alive.**  `string->pointer`
+  answers GC-managed memory, so the `char *[]` it built could hold
+  dangling pointers once a collection ran between building it and the
+  spawn - measured as a child's environment entry truncated to two
+  characters.
+* **The pty child used `execv`, which ignores the environment array.**
+  It is `execve` now; before this, every pty subprocess inherited the
+  *editor's* `environ` and none of `process-environment` - a new
+  variable in `process-environment` was simply unset in the child.
+  The file header's claim that the envp was exact was true of the
+  pipe branch only.
+
+## `server.scm`
+
+`schemacs/server.scm` is `lisp/server.el` (Emacs 31.1) in the file's
+order.
+
+* **No terminals and no tty frames.**  There is one terminal per
+  process and frames are windows on it; `server-create-tty-frame`
+  signals, and the client is told `-window-system-unsupported` where
+  Emacs answers a window system it cannot use.  The terminal delete,
+  suspend and resume arms are correspondingly not carried.
+* **`make-frame-on-display` has no counterpart**, so
+  `server-select-display` is a no-op and `-display` only reaches the
+  frame parameters.
+* **Daemon mode is the constant `#f`**: `server-stop-automatically`
+  and its timer/delete-frame helper are carried for shape but cannot
+  fire.
+* **The single error type means every `condition-case` is a `guard`.**
+  `server-running-external` is a record with a predicate, not a symbol
+  condition, because a symbol condition cannot be caught by name here;
+  `server-start`'s handler tests that predicate.
+* **`kill-emacs` is not ported**, so the automatic-stop helpers call
+  `save-buffers-kill-emacs`.
+* **`insert-file-contents-literally` is not ported**; the auth file is
+  ASCII and `insert-file-contents` is used.
+* **`C-x #` is bound flat** on `*default-keymap*`: this tree has no
+  `ctl-x-map`, as AGENTS's `mule-keymap` note records.
+* **`server-eval-and-print` evaluates in `(guile-user)`,** the module
+  the REPL/init-file environment is given, where Emacs evaluates in the
+  obarray.  The expression is Scheme, the same departure
+  `eval-expression` carries.
+* `server-switch-buffer` and `server-visit-files` are carried whole
+  (buffer lists, line/column, quit-window restore, save/kill rules);
+  the terminal/frame comparisons in `server-switch-buffer` reduce to
+  the selected-frame arm.
+
+## `schemacs/external/with-editor/with-editor.scm`
+
+with-editor.el (20261009.1315, upstream
+https://github.com/magit/with-editor) in the file's order.
+
+* **`with-editor--export-editor` is one dispatch on `major-mode`.**
+  Emacs's `cl-defgeneric` has a method per editor; only `comint-mode`
+  is ported here, and term/eshell/vterm/eat name their absence.
+* **Advice is attached to the defining library's module**
+  (`(schemacs server)`, `(schemacs process)`, `(schemacs minibuffer)`):
+  this tree calls procedures, so the shared module variable is the only
+  place advice takes effect.  The advice lambdas take `(fn . args)` or
+  the fixed arguments, not Emacs's `&optional`/`&rest` lambda lists.
+* **`with-editor--envvar` is a parameter**, and the macros expand to a
+  call of `%with-editor-runtime` whose head/lambda resolve in this
+  library while the body forms are spliced with the call site's
+  context.
+* `server-use-tcp`, `server-name` et al are parameters set by calling.
+* `cl-mapcon` was corrected: it maps over the successive *tails*, not
+  the elements (mapcar+nconc is `cl-mapcan`); with-editor's
+  emacsclient-version walk depends on that.
+* `cl-remove-duplicates` is carried for lists with `:test`/`:key`
+  (without `:from-end`/`:count`), which is what with-editor and the
+  version walk use.
+* Not carried: the remote-file arm of the wrappers (no file-name
+  handlers here, so `file-remote-p` is always false), the
+  `add-function` on process filters (composed with
+  `set-process-filter` instead), and the font-lock keywords (no
+  registration for a mode this tree does not have).
+
+# log-edit, add-log and pcvs-util: the commit-message layer (2026-12-08)
+
+The chain to Magit's `git-commit.el` started with its Emacs dependency,
+`lisp/vc/log-edit.el`, and the two libraries it names at the top:
+`schemacs/vc/add-log.scm` and `schemacs/vc/pcvs-util.scm`. All three are
+in, in the Emacs files' own order, and `(schemacs vc log-edit)` loads and
+compiles warning-free.
+
+## What each file is
+
+- **`schemacs/vc/log-edit.scm`** — `log-edit.el` whole, less the vc and
+  diff-mode arms named below: the comment ring, the ChangeLog insertion
+  and extraction, the mode and its font-lock keywords, the message
+  template, the CVS helpers, the header editor, `log-edit-done` and the
+  extract/amend helpers.
+- **`schemacs/vc/add-log.scm`** — the part of `add-log.el` that
+  `log-edit.el` uses and the Change Log mode itself: `add-change-log-entry`,
+  `find-change-log`, `add-log-find-changelog-buffer`, the entry readers
+  (`change-log-read-defuns`, `change-log-insert-entries`), the defun
+  guesser, the time formats, the mode, its map and menu. **Not carried**,
+  each named at its place: `change-log-goto-source` and its helpers
+  (diff-mode), `change-log-resolve-conflict`/`change-log-merge`
+  (smerge-mode), `change-log-version-number-search`'s
+  `vc-working-revision` arm (vc.el), and the obsolete variable alias.
+- **`schemacs/vc/pcvs-util.scm`** — only `cvs-bury-buffer` and
+  `cvs-insert-strings`; the pcl-cvs flag machinery has no caller because
+  no pcl-cvs UI is ported. The omission is in the file's header.
+
+## Named departures in log-edit
+
+- **The vc arms signal or are skipped.** `log-edit-diff-fileset` and
+  `log-edit-diff-patch` reach vc.el through parameters that are `#f`
+  until vc is ported (they signal); `log-edit-insert-changelog-entry`
+  skips the "file not in the changeset" warning when
+  `*vc-deduce-fileset-function*` is unset. `log-edit-generate-changelog-
+  from-diff` signals the same way until diff-mode's
+  `diff-add-log-current-defuns` exists.
+- **The defcustoms are parameters read by calling them**, and the
+  `defvar-local`s are buffer-slot accessor pairs (`log-edit-callback`,
+  `-listfun`, `-diff-function`, `-parent-buffer`, `-vc-backend`,
+  `-initial-files`, `-comment-ring-index`); the comment ring itself is a
+  global ring with a per-buffer override, because `git-commit-mode`
+  gives a buffer its own.
+- **The Lisp-2 collision is split**: `log-edit-font-lock-keywords` is the
+  *function* (the name font-lock's default names), and the data is
+  `*log-edit-font-lock-keywords*`.
+- `ding` is not ported, so "Empty comment ring" is a message only.
+- `log-edit-extract-headers` accepts a function-valued header using
+  `procedure?` where Emacs uses `functionp` (no function obarray).
+
+## Bugs and primitives this pass found
+
+1. **`rfc822-goto-eoh`'s newline was escaped twice.** The Elisp regexp
+   has a real newline in its bracket expression; the first port wrote
+   `\\n` in the Scheme string, which Emacs's regexp engine reads as a
+   literal `n`, not a newline (measured: `(string-match "[\\n]" "\n")`
+   is nil in Emacs). The header/body boundary therefore skipped the
+   blank line and landed on the next line, and `log-edit-set-header`
+   inserted an extra blank line. Fixed in `simple.scm`.
+2. **`set!` as a value is the unspecified value, not the set value.**
+   Three sites were wrong: `log-edit-set-header`'s toggle test always
+   took the "set" branch (so toggling off appeared to do nothing),
+   `log-edit-hide-buf`'s `when` always ran, and
+   `log-edit-insert-changelog-entries` treated every entry as already
+   present. All now compute the value first, then test it.
+3. **`define-custom` evaluates its STANDARD**, so the hook whose default
+   names functions defined later in the file is declared empty and given
+   its real default at the end.
+4. **An easy-menu item written `[...]` is a list, not a vector** -
+   `[` is a parenthesis in Scheme. Both menus are `#(...)` items now.
+
+## Primitives ported or repaired for it
+
+`rfc822-goto-eoh` and `hard-newline` (`simple.scm`), `system-name`
+(`editfns.scm`), `mail-host-address` and `user-mail-address`
+(`startup.scm`), `length<` (`fns.scm`), `seq-random-elt`
+(`core/seq.scm`), `cl-subsetp` (`core/cl-seq.scm`),
+`quit-windows-on` and `display-buffer-no-window` (`window.scm`),
+`keep-lines`/`flush-lines` (`replace.scm`, with Emacs's optional
+RSTART/REND/INTERACTIVE as a rest parameter; `just-one-space` likewise
+got its optional N back). `fill-forward-paragraph-function` and
+`fill-indent-according-to-mode` became the parameter + buffer-local
+pair pattern (Change Log mode sets both); `font-lock-extra-managed-props`
+likewise, and the jit-lock setter is exported.
+
+## Tests
+
+`test/vc/log-edit-test.scm` (16), every expectation measured on
+Emacs 31.1 first: header set/toggle (both directions and point), the
+filled function list, the empty-buffer predicate, `extract-headers`,
+comment-ring indices and movement, the message template and point,
+the mode and its `C-c C-c` binding, the Change Log readers/inserters,
+the defun heuristic, `add-log-file-name` and the mode's margins.
+Right-sized runs on the settled tree: log-edit 16, loadup 16, replace 23,
+fill 39, window 35, seq 30, fns 88, cl-seq 66, font-lock 21, jit-lock 21,
+startup 19, simple 38, cmds 37, buffer 37, editfns 81.
+
+**Resume**: `git-commit.el` itself, which requires `magit-git`,
+`magit-mode`, `magit-process`, `log-edit`, `ring`, `server`, `transient`
+and `with-editor` - all now present.
+
+## log-edit residual: `log-edit-fill-entry`'s NBSP spacing
+
+`log-edit-fill-entry` is ported with its NBSP substitution (spaces inside
+a defun list are replaced by U+00A0 so fill cannot break them, then
+restored). On a measured ChangeLog entry the fill output otherwise
+matches Emacs, but ours leaves **two** spaces between the defun list's
+colon and the first prose word where Emacs leaves one. The ported code is
+Emacs's; the difference is in this tree's `fill-region` handling of the
+non-breaking space at the join, not in log-edit. Left standing and
+recorded rather than patched in log-edit, because patching here would
+depart from the Emacs algorithm. Measured text:
+
+    Emacs: "\t* foo.el (aaa, bbb): A very long comment ..."
+    ours:  "\t* foo.el (aaa, bbb):  A very long comment ..."
+
+# git-commit.el: the commit-message editing core (2026-12-08)
+
+`schemacs/external/magit/git-commit.scm` is Magit 4.7.2's
+`lisp/git-commit.el`, carried as the editing core: the options, faces,
+keymaps and menu, `global-git-commit-mode`, `git-commit-setup` and the
+setup helpers that stand only on this tree's libraries, the style
+checks, the message ring, the trailer commands, the font-lock setup,
+`git-commit-elisp-text-mode` and the post-finish hook. It compiles with
+no warnings and loads; its suite is 6 passes, and the Magit suites
+(magit-git 278, magit-mode 33, magit-process 51) plus with-editor 12 and
+log-edit 16 remain green.
+
+## Named gaps
+
+- `git-commit-setup-capf` (dabbrev), `-flyspell`, `-orglink`,
+  `-bug-reference`, `git-commit-propertize-diff`, `git-commit--
+  modified-defuns` and the two `insert-changelog` commands: their
+  dependencies (dabbrev, flyspell, orglink, bug-reference-mode,
+  diff-mode, magit-diff/magit-commit) are not ported. The setup hook's
+  default is therefore the subset that is.
+- **The transient trailer menu.** `git-commit-insert-trailer` is a plain
+  command that asks which trailer to insert with `completing-read`, not
+  a `transient-define-prefix`. The trailer commands themselves are ports;
+  the transient layout is the only thing lost.
+- The obsolete aliases at the end of the file (the face-alias machinery
+  is not ported).
+
+## Representation departures
+
+- `git-commit-setup`'s dir-locals/`auto-mode-alist` trick is reduced to
+  calling `git-commit-major-mode` directly: this tree's `normal-mode`
+  has no temporary-alist entry point, and the buffer-file-name/major-mode
+  spoofing for `hack-dir-local-variables` is not carried.
+- `git-commit-run-post-finish-hook`'s `with-timeout` is a bounded
+  polling loop over `current-time`.
+- `log-edit`'s search commands are called directly; Emacs's `cl-letf`
+  of the function cell in `git-commit-search-message-*` has no Scheme
+  equivalent, so those two use log-edit's own previous-comment mover.
+
+## Bugs and shared primitives this pass found
+
+1. **The file-name regexp was one group short.** Magit's regexp is split
+   across three source lines; the first transcription kept two of the
+   three `\(` groups, so every match raised "Unmatched ) or \)" from the
+   engine. Fixed; the suite pins four names.
+2. **`with-editor-pre/post-finish`/`pre/post-cancel-hook` were plain
+   lists**, so a library above them could not add a hook through
+   `add-hook` (which requires a parameter object). They are parameters
+   now, and with-editor's finish/cancel paths call them. with-editor's
+   own suite stays green.
+3. **`git-commit-finish-query-functions`' default named a function
+   defined later**; `define-custom` evaluates STANDARD, so it is
+   declared empty and given the real default after the function, as
+   log-edit's hook is.
+4. **`flush-lines`/`keep-lines` compared markers with `<`.** Their
+   REND is a marker; Emacs's arithmetic coerces it and Scheme's does not.
+   The two functions now coerce with a local `%position`, which is what
+   `git-commit-buffer-message`'s `flush-lines` call required.
+5. Keymaps/menu are defined at the end of the library, because a
+   `define-key` resolves its command as the form runs.
+
+`git-commit` imports `magit-process` for load-time effect: without it
+`magit-get` reached the unported-process seam and setup failed.
+
+# magit-diff.el, tranche 1: the buffer-local state and the argument reader (2026-12-08)
+
+`schemacs/external/magit/magit-diff.scm` is started. This tranche carries
+the seven buffer-local diff variables (as accessor pairs), the
+`magit-status-use-buffer-arguments` default, `magit-diff-arguments` and
+`magit-diff--get-value`. It compiles with no warnings; its suite is 3
+passes.
+
+## Named departures and gaps
+
+- `magit-status-use-buffer-arguments` is a `define-custom` here because
+  its home, `magit-status.el`, is not ported; it moves there. Placement
+  departure, recorded in the source.
+- `get` here has no default value, so an explicit nil symbol property and
+  an absent one are both false; Emacs's `plist-member` distinguishes
+  them. The `magit-diff-current-arguments` arm therefore treats a
+  recorded nil as absent.
+- `transient-values` is `#f` until a values file exists; it is coerced to
+  `'()` before `assq` (Emacs's nil is an empty list).
+- Deferred to later tranches: the option/face tables, the transient
+  prefix classes and commands, `magit-diff--set-value`, the section
+  inserters/washers and all hunk highlighting/refinement/visiting
+  (diff-mode, smerge-mode, image and which-func are not ported).
+
+## Verified
+
+magit-diff 3, git-commit 6, magit-git 278, through the runner. Full
+suite and pty batteries not run in this pass.
+
+# magit-diff.el, tranche 2: the options, the faces and the prefix classes (2026-12-08)
+
+This tranche ports Magit 4.7.2's `magit-diff.el:114-1078` in the file's
+order: the two custom groups, all 31 `defcustom`s of the Options
+section, the 36 `defface`s of the Faces section (with the two options it
+defines), the two transient prefix classes, the four prefix methods and
+`magit-diff--set-value`. It compiles warning-free and the suite is 18
+passes.
+
+## Naming
+
+- Hooks keep Emacs's unstarred names (`magit-diff-mode-hook`,
+  `magit-diff-sections-hook`, `magit-revision-mode-hook`,
+  `magit-revision-sections-hook`, `magit-revision-wash-message-hook`,
+  `magit-diff-highlight-hunk-region-functions`): they are what an init
+  file hands to `add-hook`, and `magit-mode.scm`'s own
+  `magit-mode-hook` is unstarred for the same reason. Every other option
+  is a starred parameter read by calling it.
+- `magit-diff-expansion-threshold` and `magit-diff-paint-whitespace` are
+  an option *and* a function in Emacs (a Lisp-2). Here the option is
+  starred and the function keeps the plain name.
+- `magit-format-file-function` has no function of that name in Emacs and
+  is simply a starred parameter.
+
+## Defaults that name later functions - placeholders, named
+
+Emacs's `defvar`/`defcustom` store *symbols* for hook and function
+standards; a `define-custom` evaluates STANDARD when the declaration
+runs, so a standard naming a procedure defined further down the file
+cannot be written yet. These are declared with a placeholder and will be
+re-declared with their real standards in the tranche that defines the
+functions:
+
+- `magit-diff-sections-hook` - `'()`, Emacs:
+  `(magit-insert-diff magit-insert-xref-buttons)`.
+- `magit-revision-sections-hook` - `'()`, Emacs: six inserters.
+- `magit-revision-wash-message-hook` - `'()`, Emacs:
+  `(magit-highlight-squash-markers magit-highlight-bracket-keywords)`.
+- `magit-revision-mode-hook` - `'()`, Emacs:
+  `(bug-reference-mode goto-address-mode)`; neither library is ported.
+- `magit-diff-highlight-hunk-region-functions` - `'()`, Emacs: the
+  dim-outside and using-overlays functions.
+- `magit-format-file-function` - a signalling placeholder procedure
+  until `magit-format-file-default` lands.
+
+Two more standards were measured rather than transcribed:
+`magit-diff-refine-ignore-whitespace` defaults to
+`smerge-refine-ignore-whitespace`'s value (t; smerge-mode is not
+ported), and `magit-diff-hide-trailing-cr-characters` is `#f` (the
+C's `(memq system-type '(ms-dos windows-nt))` is false on gnu/linux,
+and there is no `system-type` here).
+
+## The option layer's own departures
+
+- `:local 'permanent-only` is recorded by the `define-custom` clause
+  handler (the `permanent-local` symbol property), which is what
+  `kill-all-local-variables` honours; the `(put ... 'permanent-local t)`
+  forms the C repeats after the declarations are not carried again.
+- `:safe` predicates are written as procedures here (`(lambda (x) (memq x
+  '(#f #t all)))`) because a symbol has no function cell to resolve;
+  Emacs's `##memq % '(nil t all)` is the same test over the C's nil.
+- Type data is transcribed as Emacs writes it, so a `t`/`nil` inside a
+  `(choice ...)` stays the *symbol* it is in Emacs's type data (the
+  reader of a type is Customize's, not the evaluator's).
+
+## `magit-diff--get-value` - a real bug fixed
+
+The tranche-1 port collapsed Emacs's two cond-let clauses
+
+    ([_(memq use-buffer-args '(always selected))]
+     [buffer (magit-get-mode-buffer mode nil ...)])
+      (list ...)
+
+into one binding clause, so `'never`/`'current` still called
+`magit-get-mode-buffer` (and raised outside a full process layer), and a
+missing buffer would have stopped the clause with #f instead of falling
+through. It is `cond-let` now, with the test-only binding `#(_ (memq
+...))` followed by the binding `#(buffer ...)` in the same clause, as
+Emacs has it. The suite's "with no other buffer, 'always falls through
+to the default" is the regression: `(#f #f)`, a two-element list, not
+`#f`.
+
+## Primitive changes made for this tranche
+
+1. **`alist-get` now takes the missing alist.** `(assq KEY nil)` is nil
+   in Emacs; an unset transient variable is `#f` here and the raw
+   `assq` raised - reached while `transient--init-prefix` set up a real
+   prefix with no levels file. `alist-get` coerces the alist to `'()`
+   (subr.scm; `subr-test.scm` has four measured rows).
+2. **`atom` is ported** (`data.c:597`) because `transient-prefix-value`'s
+   method filters the infix values with it (`seq-filter atom`). New
+   `test/data-test.scm`.
+3. **A class *symbol* in a transient layout had no function cell.** Emacs
+   applies the symbol (`(apply class ...)`) and the obarray resolves
+   the constructor; here a layout holds the class *name* and `apply`
+   raised "Wrong type to apply: transient-column". `(schemacs core
+   eieio)` gained `%eieio-class-constructor` (name -> constructor; a
+   procedure answers itself) and `transient--init-group`/`-init-suffix`
+   resolve through it. This is also why no transient prefix had ever
+   been set up at run time before: the first real one reaches here.
+4. **`transient--init-prefix` read `transient-default-level` bare** - a
+   `define-custom` parameter - and passed the parameter object as the
+   level (`(< level ...)` then raised). It is `(transient-default-level)`.
+5. **`transient-values`/`transient-levels`/`transient-history` are `#f`
+   until their files exist.** Emacs's `assq`/`alist-get`/`assq-delete-all`
+   take nil; Scheme's `assq` raises on `#f`. The five `assq` sites in
+   `transient.scm` (history push/init, init-value's saved lookup, the
+   level editor, save/reset-value) and the `thistory` lookup now coerce
+   with `(or ... '())` before reading.
+6. `magit-diff--set-value`'s own alist write coerces the same way
+   (`%set-transient-value!`), and its `transient-args` may answer a
+   two-element `(ARGS FILES)` list - `transient-prefix-value`'s method -
+   or no `"--"` entry at all, where Emacs's `(cdr nil)` is nil.
+
+## Verification
+
+`magit-diff-test.scm` is 18 passes: the 21 option defaults (identical
+to Emacs 31.1's answers), the two permanent-local marks, the
+placeholder hook standards, four faces and two `face-defface-spec`
+tables (Emacs-measured), the class names and slot defaults, the
+buffer-local state, the four `magit-diff--get-value` branches, the
+fall-through regression, and `magit-diff--set-value` with and without
+SAVE against a real temporary repository and a real transient prefix
+defined in the suite. `transient-test` 154, `transient-define-test` 54,
+`eieio-test` 37, `subr-test` 135, `data-test` 1, and the other Magit
+suites (magit-git 278, magit-mode 33, magit-section 60,
+magit-transient 17, magit-margin 17, loadup 16) are green.
+`imports.scm` is regenerated (`atom`, `%eieio-class-constructor`) and
+compiled.
+
+Named gaps in the file header: the infix argument commands and the two
+prefix commands (next tranche), the section inserters/washers, hunk
+highlighting/refinement and the visit commands.
+
+## Tranche 2b: the infix argument commands, and two transient machinery bugs
+
+`magit-diff.el:1149-1304` is in: the eleven
+`transient-define-argument` forms (`magit:--`, `magit-diff:-U`,
+`-M`, `-C`, `--diff-algorithm`, `--diff-merges`, `--ignore-submodules`,
+`--color-moved`, `--color-moved-ws`, `-R`, `--no-ext-diff`, `--stat`,
+`--show-signature`), the five `magit-diff-select-*` readers,
+`magit-read-files`, `magit-read-similarity-index` and
+`magit-diff-argument-predicate`.
+
+- **Placement**: the reader procedures come *before* the argument
+  definitions. Emacs's `:reader #'magit-read-files` stores a symbol and
+  resolves it at call time; a Scheme `:reader` slot is the procedure, so
+  it must exist when the macro form runs (the tree's `define-key` rule).
+- `magit-read-files` goes through `magit-completing-read-multiple`,
+  which signals until `crm.el` lands - the same named gap as in
+  magit-base.
+- `magit-read-similarity-index`'s `catch`/`throw` is Guile's: the
+  handler receives `(KEY . THROWN-VALUES)` and answers the thrown
+  string. The C's `progn` arm of the `if` is a `begin`.
+- The `magit-read-char-case` clauses pass `#\u`-style characters (the
+  tree's character objects), and `read-char-choice` answers one.
+
+### Three transient machinery bugs this exposed
+
+1. **A symbolic `:if` in a `transient-define-infix`/`-suffix` slot had
+   no function cell.** Emacs `funcall`s the symbol through its obarray;
+   here `%object-code` now puts the same `transient--function` calling
+   closure on a quoted predicate name that the layout parser already
+   put on a prefix's `:if`, and the definition macros collect the
+   generated forms (they are top-level forms in the caller's module).
+   The macro must build the object code *before* reading
+   `*transient--generated-definitions*` - the collection is a side
+   effect of building it.
+2. **That calling closure took one required argument.** It is a *rest*
+   parameter (`(lambda args (apply PROC args))`): `transient-predicate-
+   call` calls it with no arguments, so the old required formal raised
+   "Wrong number of arguments" the first time any symbolic predicate
+   was actually called.
+3. `transient-augment-suffix` emitted a bare list of forms; it needs
+   the `begin` wrapper the other two macros have.
+
+The suite grew to 24 passes: the argument slots of three commands, the
+predicate closure's presence and answers with an active prefix, the four
+one-character readers driven through a `<test-display>`, and a
+similarity index read and validated. The full suite battery on the
+settled tree is **185 suites, exit 0** (no failures, no DID NOT RUN).
+The pty battery was not run in this pass.
+
+## Tranche 2c: the prefix commands, and nadvice reaching imported variables
+
+`magit-diff.el:1076-1148` is in: `magit-diff-infix-arguments` (the
+shared three-section group), `transient-define-prefix magit-diff` (no
+body, so the macro's `transient-setup` form) and
+`transient-define-prefix magit-diff-refresh` (with the C's body:
+`derived-mode-p` on `magit-merge-preview-mode`, `user-error`, the
+`pcase-let` over `magit-diff-arguments`, the two buffer slots and
+`magit-refresh`). The suite is now 34 passes.
+
+- `(magit-diff-mode magit-revision-mode magit-stash-mode)` in
+  `:if-mode` is *data*: Emacs's parser `macroexp-quote`s a non-lambda
+  list, and the port's `%macroexp-quote-code` does the same, so the slot
+  holds the list of mode symbols and `transient--do-suffix-p`'s
+  `memq`/`eq` pair sees it.
+- The action keys name commands that arrive with the Setup/Visit
+  tranches. Until then setting the menu up stops at the first missing
+  one with Emacs's "Suffix command X is not defined or autoloaded" -
+  the layout itself is complete, and the tests pin its classes, slots,
+  section descriptions, entries and `:if-mode` lists.
+
+### The nadvice fix: a place follows imports
+
+`transient--quit-kludge` does `(add-function :around
+command-error-function ...)`, and it failed with "add-function: ~a has
+no variable cell": `add-function` expands to the *caller's module name*
+plus the symbol, and `advice--variable-in` looked the name up with
+`module-variable`, which sees only a module's own definitions - an
+imported (or re-exported) variable is invisible to it. Emacs has one
+obarray, so any file can add-function to any global.
+
+`advice--variable-in` now walks the caller module's `module-uses`
+transitively (a seen-list guards cycles) and answers the defining
+module's *variable cell*, so `variable-set!` writes the one binding
+every importer reads. Transient also *imports* `command-error-function`
+from keyboard.scm (a comment at the import says why): the walk starts
+from the caller's imports, so a library that names the global must
+import it, exactly as every other name in this tree.
+
+New rows in `test/core/nadvice-test.scm` (17 passes): `add-function`
+on an imported variable installs advice and `remove-function` removes
+it. `magit-diff-test`'s "the quit kludge enables and disables" is the
+end-to-end regression.
+
+## `&context` methods, and Diff Mode (2026-12-08)
+
+Two tranches in one: the eieio shim gained cl-generic's `&context`
+specializers, and `magit-diff.el:2370-2500` (Diff Mode) is ported on top
+of them.
+
+### `&context` in the eieio shim
+
+Emacs's `cl-defmethod` takes context arguments - `(&context (major-mode
+MODE))` - that dispatch on a special variable rather than on a
+parameter. `cl-generic.el:1514` rewrites a bare mode to a
+`(derived-mode MODE . PARENTS)` specializer matched against the
+variable's value. Magit uses exactly one context variable across 33
+methods (`major-mode`, in magit-diff/log/refs/reflog/stash/bookmark).
+
+Ported: `%eieio-context-spec` (the rewrite and the refusal of anything
+else), `%eieio-context-match?` (membership of the method's mode in
+`(derived-mode-all-parents VALUE)`), the method record's seventh slot,
+identity by contexts as well as specializers, and specificity. The
+shim's `%eieio-method-split` now answers four values, and
+`%eieio-method-more-specific?` lets the contexts decide when both
+argument-specializer lists are exhausted.
+
+Measured on Emacs 31.1 and pinned in `eieio-test`'s new group: a child
+mode's method beats its parent's, a mode derived from the named mode
+matches, a stranger runs the plain method, and a method with an added
+context is more specific than the same method without one.
+
+Named gaps: only `major-mode` is a known context *variable* (a
+definition naming another signals), only the `(major-mode MODE)` form
+is rewritten, and non-class type specializers (`(x string)`) remain
+unsupported by the shim (no Magit method uses one).
+
+**A macro change recompiles its users.** Libraries compiled before this
+one call a seven-argument `%eieio-add-method!`; loading them after the
+change fails with "Wrong number of arguments". The whole tree was swept
+with `compile-file`.
+
+### `magit-setup-buffer` takes a mode *symbol*
+
+Emacs's callers pass `#'magit-diff-mode`, a function designator whose
+value is the symbol, and the internal function's buffer lookups need
+the symbol. This tree's `funcall` refuses symbols, and a `:interactive
+#f` mode is not in the command table either, so
+`(schemacs external magit magit-mode)` gained
+`*magit-mode-functions*` and `register-magit-mode-function!` - a mode
+library registers its own mode function by name, the same pattern as
+`register-magit-refresh-buffer!` - and
+`magit-setup-buffer-internal` resolves a symbolic MODE through it
+(falling back to the command table, then signalling).
+
+### Diff Mode
+
+`magit-diff-mode-map`, `magit-diff-mode` (`:interactive #f`,
+`:group 'magit-diff`, the `magit-hack-dir-local-variables` body and
+`magit--imenu-item-types`), the `(put 'magit-diff-mode
+'magit-diff-default-arguments '("--stat" "--no-ext-diff"))`,
+`magit-diff-setup-buffer`, `magit-diff-refresh-buffer`, and the
+`magit-buffer-value` `&context` method.
+
+- The map binds this tree's scroll *commands* where Emacs binds the C
+  primitives `scroll-up`/`scroll-down` (not ported; the same departure
+  help.scm records). `C-c C-d`, `j`, `<remap> <write-file>` bind
+  symbols whose libraries (`magit-diff-while-committing`,
+  `magit-jump-to-diffstat-or-diff`, `magit-patch-save`) are not ported
+  yet; a key bound to an unported command reports the missing command
+  when pressed.
+- `(and magit-buffer-diff-files ...)` is `(pair? ...)`: the empty list
+  is true in Scheme, and with it `magit-buffer-value` answered
+  `(unstaged #f --)` where Emacs answers `(unstaged nil)`.
+- `magit-diff-refresh-buffer` runs `magit-diff-sections-hook` through
+  `magit-run-section-hook`, so the hook pair is registered
+  (`magit-register-section-hook!`), as magit-section's own are. Its
+  standard is still the placeholder `'()` (the inserters are later in
+  the file).
+- Deferred with the sections they belong to: the
+  `magit-diff-section-map`/`magit-file-section-map`/
+  `magit-hunk-section-map` family (it needs `magit-menu-item`, the
+  `smerge-command-prefix` description, and commands from magit-apply)
+  and `magit-menu-common-value`'s method (its body is
+  `magit-diff-scope`, `;;; Diff Information`'s).
+
+Verified: `magit-diff-test` **39** (the mode, its default arguments,
+its map's three bindings including the remap, `magit-buffer-value`'s
+four measured rows, and `magit-diff-setup-buffer` end to end against a
+real repository through a test display); `eieio-test` 40 (the context
+group), `nadvice-test` 17, `cl-print-test` 9, `transient-test` 154,
+`transient-define-test` 54, magit-mode 33, magit-section 60,
+magit-autorevert 17, magit-git 278, magit-transient 17, magit-margin
+17, loadup 16. **The full suite battery on the settled tree is 185
+suites, exit 0** (no failures, no DID NOT RUN). The pty battery was not
+run.
+
+# Diff Insert and Diff Wash, landed — and the four translation bugs
+# (2026-12-08)
+
+The wash block the previous session wrote and reverted is in
+`schemacs/external/magit/magit-diff.scm` after `;;; Diff Mode` in
+Emacs's order (`magit-diff.el:2471-3020`): the diff/hunk/file section
+keymaps, `magit-diff-wash-diffs` and the signature, diffstat, diff,
+submodule and hunk washers, `magit-diff-insert-file-section`,
+`magit-format-file` and its two all-the-icons stubs, the
+`*magit-format-file-function*` re-declaration with the real standard,
+`magit-diff-expansion-threshold`, `magit-diff--reset-non-color-moved`,
+`magit-insert-diff`/`magit--insert-diff`,
+`magit-diff--maybe-add-stat-arguments` and
+`magit-diff-use-window-width-as-stat-width`. `magit-diff-test` is 42
+(three new wash rows, measured on Emacs 31.1 with Magit 4.7.2).
+
+## The method that worked
+
+The earlier attempts spliced the block into the library and chased the
+resulting shape errors. This time the library was never in a broken
+state: the block lives in `/tmp/block.scm`, a Python assembler inserts
+it into a copy of the *pristine* library at the last depth-2 point
+(inside `(begin`, before the trailing comment block), and the result is
+compiled from `/tmp` until it is warning-free; only then is it copied
+over the repo file. Each compile error then named one translation
+mistake, in order. Re-running that loop after every fix is the whole
+recipe; a mid-file splice never happens.
+
+Note that the insertion point is at the *end* of the library body,
+which is also Emacs's order: `;;; Diff Insert` (`:2535`) and
+`;;; Diff Wash` (`:2595`) come after everything already ported, and
+Guile resolves a procedure-body forward reference across the library
+body without a warning (the block's own `magit-diff-wash-hunk` is
+defined after `magit-diff-wash-diffs`, as in Magit).
+
+## The four translation bugs the compile/tests named
+
+1. **`(define name value "doc")` is not Scheme** - the docstring is a
+   comment (`magit-hunk-section-map`).
+2. **`cond-let`'s bare binding clause is a vector of *bindings***:
+   Magit's `[[file (match-str 1)]]` is `#(#(file EXPR))` here, not
+   `#(file EXPR)` (which the transformer rejects as an invalid
+   binding).
+3. **`while` is not Scheme.** The tree's `while-e`
+   (`core/syntax-macros.scm`, `subr.el`'s loop) is used at the seven
+   sites; it answers `#f` at the end, as Emacs does, which matters
+   where a caller reads the loop's value.
+4. **`when`/`cond` used as values.** Two of the block's selectors
+   answered the *unspecified* value where Emacs answers nil, and
+   `magit-wash-sequence` treats that as true:
+   - `magit-diff-wash-hunk`'s `t` was outside its `when`, so the
+     function answered true after the last hunk and the sequence spun
+     for ever on a multi-file diff (a one-file diff hid it, because
+     the loop stops at `eobp`);
+   - double-checking the source, the `when` that *contains* the `t`
+     still answers the unspecified value when its test fails, so the
+     function is `when-e`;
+   - `magit-diff-wash-diff`'s outer `cond` has no `else` in Magit and
+     answers nil when it matches nothing; it is `cond-e` here, or
+     unexpected text would spin the washers instead of stopping.
+
+The same class bit the diff's file-heading `cond` (`:2024`), which
+lists Emacs's two binary-suffix arms and no else; `concat` refuses the
+unspecified value, so that one has an explicit `(else #f)`.
+
+## The block's named departures (recorded in the source)
+
+- `%magit-log-heading-re` is `magit-log.el:1340`'s constant, carried in
+  this library (a placement departure) because the washer scans for it
+  and magit-log is not ported. The form-feed delimiter is a literal
+  `(integer->char 12)`.
+- `magit-format-file-all-the-icons`/`-nerd-icons` signal, naming the
+  `cl-letf` of a `(symbol-function ...)` place neither all-the-icons
+  nor nerd-icons has here.
+- The wash's `let` of `default-directory` is `call-with-buffer-local`.
+- The submodule washer inserts the module's log as plain text until
+  magit-log's washer is ported.
+
+## Verified
+
+`magit-diff-test` **42** (three new rows, each the whole buffer text
+with newlines shown and the whole section tree from
+`magit-root-section`: a modification, a rename, and a two-file diff
+that exercises the sequence), every expectation measured in Emacs
+31.1 with Magit 4.7.2 first. magit-mode 33, magit-base 37,
+magit-section 60, loadup 16. The library compiles warning-free.
+
+## magit-diff Setup Commands and Revision Mode (2026-12-08, second pass)
+
+The Setup Commands (`magit-diff.el:1304-1569`) and Revision Mode
+(`:3021-3081`) are ported. Named departures:
+
+- Six functions from unported libraries are seam parameters with
+  signalling defaults (`*magit-stash-show-function*`,
+  `*magit-merge-in-progress-p-function*`, `*magit--merge-range-function*`,
+  `*magit-commit-message-buffer-function*`,
+  `*magit-commit-diff--show-function*`), and forge's
+  `--pullreq-range` signals in the one `pullreq` clause that names it.
+  This is the same laziness Emacs declares with `declare-function`.
+- `(require 'magit)` at the top of `magit-diff-buffer-file` and
+  `magit-show-commit` is dropped: this tree's magit.el is the face file
+  and loading it means nothing here (the names those commands need are
+  imported).
+- `magit-buffer-log-args`/`magit-buffer-log-files` are magit-log's
+  buffer-locals; `magit-show-commit--arguments` reads them with
+  `buffer-local-value` and defaults, as the wash does.
+- `magit-diff-visit--offset` and `magit--diff-pair` are carried at the
+  end of the Setup block rather than at their `:2074`/`:2103` positions:
+  they are `;;; Commands` members, and `magit-show-commit` reads them
+  before the Setting and Visit sections exist.
+- `magit-revision-setup-buffer` registers `magit-revision-mode` with
+  `register-magit-mode-function!` beside its definition, as
+  magit-diff-mode does: a `:interactive #f` mode is not a command.
+
+Verified: `magit-diff-test` 49 (seven new rows measured on Emacs 31.1
+with Magit 4.7.2), magit-mode 33, magit-base 37, magit-section 60,
+loadup 16; the library compiles warning-free; the imports file is up to
+date.
+
+## magit-diff Setting Commands (2026-12-08, third pass)
+
+The Setting Commands (`magit-diff.el:1686-1841`) are ported, with the
+two hunk-paint functions their two toggles call, and the buffer-local
+reading the options those toggles write. Named departures:
+
+- **`cl-rotatef` on the two file lists** (`magit-diff-toggle-file-filter`)
+  is written out as a parallel swap with a temporary each. The places
+  are the two buffer-local accessor pairs (`magit-buffer-diff-files`,
+  `-suspended`); a Scheme `set!` on the pair's name only shadows it in
+  the current module, so `cl-rotatef` cannot be ported over them
+  without a place system this tree does not have.
+- **`magit-diff-refine-hunk` and `magit-diff-fontify-hunk` are a
+  parameter plus a buffer-local accessor pair each** (the
+  `magit-repolist-columns` pattern): Emacs `setq-local`s both in the
+  toggles and the hunk-paint code reads them in whatever buffer it runs
+  in, and a `define-custom` parameter alone has no per-buffer binding
+  (the `custom-local-buffer` gap).
+- **`magit-diff-update-hunk-refinement` carries Emacs's `pcase` as a
+  `cond`**, clause for clause, with the pattern literals spelled as the
+  comparisons they are: `` `(all nil ,_)`` is
+  `(and (eq? refine 'all) (nil refined))` and `'(t nil t)` is
+  `(and (eq? refine #t) (nil refined) current)`. The nil tests are the
+  tree's `%magit-nonnil` (`magit-base.scm`'s private one-liner, copied -
+  `%`-named, not exported).
+- **`diff-mode.el` is not ported**, so `diff-refine-hunk` arrives
+  through the seam `*diff-refine-hunk-function*` and the one call site
+  signals `diff-refine-hunk: (schemacs vc diff-mode) is not ported`
+  when the option is turned on. `smerge-refine-ignore-whitespace` is
+  carried as a placement departure (`*smerge-refine-ignore-whitespace*`,
+  `smerge-mode.el:946`'s defcustom) because the refinement `let`-binds
+  it and the library is unported; it moves home when smerge lands.
+- **`write-region-inhibit-fsync`** (`fileio.c:6989`'s DEFVAR_BOOL,
+  not a cus-start option) is new in `fileio.scm` as a parameter. The
+  writer has no fsync call yet, so the parameter is carried for the
+  code that `let`-binds it (`multisession.el`, magit) and will gain its
+  reader when `write-region` gains an fsync.
+- **`magit-diff--update-hunk-syntax` signals by name.** Its body needs
+  `magit-diff-visit--sides` (the Visit Commands section, which needs
+  `magit-diff--file-section` and so `magit-diff-scope` from
+  `;;; Diff Information`), magit-files.el's `magit-find-file-noselect`,
+  and diff-mode's `diff-hunk-text`/`diff-syntax-fontify-props`; none is
+  ported. The C's body is in a comment for the Hunk Paint tranche,
+  which brings `magit-diff--get-hunk-syntax`/`-get-hunk-text` with it.
+- **`magit-section--refine`'s hunk method and the two hunk-paint
+  functions are carried at the end of the library**, out of Emacs's
+  file order: the Setting Commands' toggles call them, and a Scheme
+  library cannot name a function defined later in the same library.
+- **`(not (null? ...))` vs Emacs's `!NILP`**: `magit-diff--get-value`'s
+  `transient-init-value` method had a plain
+  `(if (magit-buffer-diff-files) ...)` - `'()` is true in Scheme, so
+  the `--` file filter was always emitted even with no files. Fixed
+  with `%magit-nonnil`; the init-value row is measured on Emacs 31.1
+  (`("--stat")` vs `(("--" "a.txt") "--stat")`).
+
+Verified: `magit-diff-test` 66 (17 new rows, every expectation Emacs
+31.1 with Magit 4.7.2's own in the one-commit repository: the range
+switch and flip both ways, the two "no range" messages, less/more/
+default context and the zero floor, `get-context`'s three sources,
+`context-p`, `ignore-any-space-p`, the refine toggle's five-state
+walk, the fontify toggle, the file-filter swap and its refusal, the
+buffer-local option pair, the refinement seam by name, and
+`transient-init-value`), magit-mode 33, magit-base 37, magit-section
+60, magit-git 278, cc-engine 636, loadup 16, window 35; the library
+compiles warning-free; `imports.scm` regenerated and compiled; pty
+`imports scratch` 2/2.
+
+## magit-diff Diff Information, and the section-map's common value (2026-12-08, fourth pass)
+
+`;;; Diff Information` (`magit-diff.el:3532-3683`) is ported:
+`magit-diff-type`, `magit-diff-scope`, `magit-diff-use-hunk-region-p`,
+`magit-diff--hunk-section`, `magit-diff--file-section`,
+`magit-diff--file`, plus `magit-diff-on-removed-line-p` (its Emacs home
+is `;;; Hunk Region`, `:4033`) and the `magit-menu-common-value` method
+on `magit-diff-section` (`:2467`) that the section-map menu needed.
+Named departures:
+
+- **The section is carried before its file position**, just before
+  `;;; Diff Mode`: the Visit Commands that follow in Emacs's file call
+  `magit-diff-scope`/`magit-diff--file-section`, and a Scheme library
+  compiles in order (a later definition is a forward reference).
+  `magit-diff-on-removed-line-p` is carried here for the same reason.
+- **`(cond (magit-buffer-diff-type) ...)` answers the *test's* value**
+  in Emacs; a Scheme test can only yield the predicate's answer, so the
+  value is bound once and the clause answers it. `(cond ... ('committed))`
+  is `(else 'committed)` - a quoted symbol in test position is a call
+  here.
+- **`(byte-code-function-p last-command)`** in
+  `magit-diff-use-hunk-region-p` is `#f`: there are no byte-code
+  function objects here and every command is a procedure, so the fact
+  it tests (a raw function rather than a symbol) has no counterpart.
+- **`cl-defun`'s `(section nil ssection)`** (the supplied-p variable)
+  is used as Emacs writes it; `magit-diff-scope` needs it.
+- `[* file commit]` is the vector `#(* file commit)` and `and$` comes
+  from cond-let (renamed import), as in magit-mode.
+
+Verified: `magit-diff-test` **69** (four new rows, each Emacs 31.1 with
+Magit 4.7.2's own on the washed fixture: scope/type/hunk/file-section/
+on-removed-line/file/common-value at each of the five lines; the type
+table over six buffer states; the region scope with an active mark),
+magit-mode 33, magit-base 37, magit-section 60, loadup 16; the library
+compiles warning-free; pty `imports scratch` 2/2.
+
+## magit-diff Visit Commands, and the primitives under them (2026-12-08, fifth pass)
+
+The Visit Commands (`magit-diff.el:1842-2370`) are ported: the dwim,
+worktree and window/frame variants of `magit-diff-visit-file`,
+`--internal`, `magit-diff-visit-directory`, `--setup`, `--noselect`,
+`--sides`, `--position`, `magit-diff-hunk-line`/`-column`, the
+modified-defuns triple, `magit-diff-show-or-scroll-up`/`-down` and its
+`magit-diff-show-or-scroll`, `magit-section-cycle-diffs`, and the
+`magit-revision-jump` transient with its five jump suffixes and
+`magit-jump-to-diffstat-or-diff`. Named departures:
+
+- **`dired-jump` and `dired-jump-other-window` are new in
+  `dired.scm`** (`dired.el:5457`, `:5513`). The archive/tar
+  subfile arms are not carried (archive-mode/tar-mode are not ported),
+  and `dired-omit-mode` is not either, so the C's last-resort arm is
+  the `#f` it is when omitting is off. The refresh path reaches
+  `dired-insert-subdir` through `*dired-insert-subdir-function*`.
+- **`switch-to-buffer-other-frame` is new in `window.scm`**
+  (`window.el:9736`). Emacs implements it as `pop-to-buffer` with
+  `display-buffer--other-frame-action` (reuse a window on a visible
+  frame, else pop up a frame); this tree's `display-buffer` has one
+  policy and no `display-buffer-pop-up-frame`, so the action's two
+  steps are written out - a named departure.
+- **`magit-status-setup-buffer` moved into `magit-mode.scm`** (with its
+  seam): magit-status.el is not ported, and both `magit-diff.scm` and
+  `magit-repos.scm` need it. magit-repos imports it and re-exports it;
+  its own copy and the placement note there are gone.
+- **`magit-find-file-noselect`** (magit-files.el) is behind
+  `*magit-find-file-noselect-function*` and a `%magit-find-file-noselect`
+  stand-in (the real name cannot be defined here or magit-files would
+  clash with it when ported).
+- **`smerge-start-session`** (smerge-mode.el) is behind
+  `*smerge-start-session-function*`; when unset the visit says so with
+  `message` rather than signalling, because the file is already
+  displayed and the setup still has the hook to run (a signalling stub
+  would abort the visit of a conflicted file).
+- **`magit-diff-visit-file-hook` is declared here** (`magit-diff.el`'s
+  defcustom, `:769`): Magit 4.7.2 uses it at `:1985` but never defines
+  it, so it is an empty hook in Emacs too (a name note, not a
+  departure).
+- **`magit-diff-show-or-scroll`'s git-rebase-mode arm is not carried**
+  (git-rebase.el is not ported). It rolls the two Emacs primitives
+  `scroll-up`/`scroll-down` as this tree's `scroll-up-command`/
+  `scroll-down-command` and compares against them (Emacs compares the
+  symbols `#'scroll-up` evaluates to).
+- **`magit-define-section-jumper` is not used from this library.** Its
+  expansion is not hygienic across libraries in this Guile: the
+  template binds `expand`/`section` in the template's context while
+  cond-let's data round trip re-emits them with the use site's (so the
+  compiler reports them unbound), and the helpers it names (`%pos`,
+  `recenter`, `magit-section-show`, ...) resolve in the using library.
+  The three revision jumpers are therefore written out through one
+  local helper `%magit-diff-section-jump` with the C's body; the macro
+  remains for magit-section's own tests.
+- **`%pos` is exported from `magit-section.scm`**: Emacs's `<` and
+  `+` coerce markers, Scheme's do not, and the hunk line/column
+  arithmetic compares a position with `content` (a marker).
+- The C's `(message (format "No diff sections found"))` and
+  `(message (format "No diffstat in this buffer"))` keep the inner
+  `format`; the jump-not-found message is `%s`-formatted and goes
+  through Emacs's quoting style (`wasn’t`).
+
+Verified: `magit-diff-test` **72** (three new rows, each Emacs 31.1
+with Magit 4.7.2's own on the washed fixture: the hunk line and column
+on both sides at four lines; the section map's five visit bindings; the
+jump commands' registration and their two messages), magit-mode 33,
+magit-base 37, magit-section 60, magit-git 278, dired 75, dired-aux 43,
+window 35, frame 37, loadup 16; the library compiles warning-free;
+`imports.scm` regenerated (192 libraries, 8,986 names) and compiled;
+pty `imports scratch dired` 3/3.
+
+## magit-diff Hunk Paint (2026-12-08, sixth pass)
+
+`;;; Hunk Paint` (`magit-diff.el:3684-3919`) is ported whole: the paint
+method on `magit-hunk-section`, `magit-diff-tab-width` and its cache,
+`magit-diff-paint-tab`, `magit-diff-paint-whitespace`, and the
+refinement and syntax subsections, whose `magit-diff--update-hunk-syntax`
+is now the real walk rather than a signalling stub (it needed
+`magit-diff-visit--sides`, which the Visit Commands brought).
+Named departures:
+
+- **The paint method follows the helpers it calls**, which Emacs has
+  before it in the file; a reader's order, not the compiler's (this
+  tree's compiler resolves the whole module).
+- **The tab-width cache is kept by hand**: the C's `setf` of
+  `(alist-get file magit-diff--tab-width-cache nil nil #'equal)` is
+  `%magit-diff-tab-width-cache-set!` (replace the keyed cons in place or
+  push).
+- **`(default-value 'magit-diff-highlight-indentation)` is the
+  parameter**, the option now being a parameter plus a buffer-local
+  accessor pair (the `setq-local` needs the pair). Its nil value is
+  `#f` here and `nreverse` refuses it, so the nreverse is over `'()`
+  when there is nothing; `(cdr (seq-find ...))` of no match is
+  `cdr-safe`.
+- **The trailing-whitespace regexp carries the C's literal CR**:
+  `".*?\\([ \t]+\\)\r?$"`. It is not cosmetic - on a line ending in a
+  plain LF the pattern does **not** match in Emacs either, which is why
+  `make-overlay` is never called with a nil group. Our first port
+  dropped the CR and crashed in `make-overlay` on any added line
+  without trailing spaces; the measurement (an advice on `looking-at`
+  printing the pattern's bytes) is what found it.
+- **`diff-mode.el`'s `diff-hunk-text` and `diff-syntax-fontify-props`
+  arrive through seams** (`*diff-hunk-text-function*`,
+  `*diff-syntax-fontify-props-function*`), and `%magit-find-file-noselect`
+  reads the revision's file; `magit-diff--get-hunk-text`'s
+  `with-demoted-errors` is a `guard` answering nil.
+- `magit-diff--update-hunk-syntax`'s `pcase-dolist` over `(BEG END
+  FACE)` rows and `(pop old)`/`(pop new)` are a `dolist` and
+  `car-safe`/`cdr-safe`.
+
+Verified: `magit-diff-test` **74** (two new rows, both Emacs 31.1 with
+Magit 4.7.2's own: the tab-width table over the nil, visiting and cache
+arms; and the whole paint - the four lines' faces plain and highlighted,
+the two tabs' `(space :width 8)` and the whitespace overlay with its
+priority and evaporate flag), magit-mode 33, magit-section 60,
+magit-base 37, loadup 16; the library compiles warning-free; pty
+`imports scratch` 2/2.
+
+## magit-diff Hunk Region, Utilities and Diff Extract (2026-12-08, seventh pass)
+
+The last three sections of `magit-diff.el` are ported: Hunk Region
+(`:3920-4000`: the region bounds, `magit-diff-update-hunk-region` with
+its heading overlay and hook, and the four highlighters plus
+`magit-diff--make-hunk-overlay`/`-hunk-after-string`), Utilities
+(`:4002-4030`: `magit-diff-inside-hunk-body-p`, `magit-diff--combined-p`)
+and Diff Extract (`:4032-4140`: `magit-diff-file-header`,
+`magit-diff-hunk-region-header`, `magit-diff-hunk-region-patch`).
+**`magit-diff.el` is now ported whole**, apart from the named gaps.
+Departures:
+
+- **`magit-diff-highlight-hunk-region-functions` is re-declared with
+  its real standard** (the three accent functions); the early
+  placeholder declaration's note is kept, and the value is a list of
+  *procedures* here (the functions are values, as everywhere else).
+- **`(window-system)` is `(*window-system*)`**, the parameter in
+  `faces.scm`; on its #f the two `-using-overlays`/`-using-underline`
+  paths fall back to `-using-face`, exactly as Emacs's do on a
+  terminal.
+- **`cl-flet` with a rest argument is a `letrec`**: a `cl-flet`
+  binding is a proper list here (`(ln (b e . face) ...)` is parsed as a
+  dotted argument list and miscompiles), so the C's local `ln` is a
+  `lambda` with a rest parameter.
+- **`(end-of-visual-line)`/`(beginning-of-visual-line)` pass 1**: this
+  tree's are commands with a required N where Emacs's DEFUNs are
+  optional.
+- **`(default-value ...)`/markers**: `(1- (oref section content))` is
+  `(- (%pos content) 1)` - Emacs's arithmetic coerces the marker.
+- **`diff-mode.el`'s `diff-fixup-modifs` is the third seam into that
+  library** (`*diff-fixup-modifs-function*`); until it is ported,
+  `magit-diff-hunk-region-patch` signals naming it, and so
+  `magit-diff-hunk-region-header` and `magit-diff-update-hunk-region`'s
+  heading string do too. The patch loop itself is ported.
+- **`magit-hunk-section-p` and `set!magit-section--region-overlays`
+  are newly exported** (the first by magit-base, the generated
+  defclass predicate; the second by magit-section).
+- **`overlay-start`/`overlay-end` answer integers here**, where Emacs's
+  answer markers (a pre-existing representation difference; the
+  arithmetic callers are unaffected).
+
+Verified: `magit-diff-test` **78** (four new rows, each Emacs 31.1 with
+Magit 4.7.2's own: the region bounds `(58 64 58 68)` and the
+inside-hunk-body/combined answers; each highlighter's overlay list
+including the dim face `(:extend t :background unspecified)`; the file
+header's identity with its section's; and the fixup seam's message),
+magit-mode 33, magit-base 37, magit-section 60, magit-git 278,
+magit-process 51, loadup 16; both touched libraries compile
+warning-free; pty `imports scratch` 2/2.
+
+## magit-diff.el: what is left
+
+Nothing of the file is unported except its named gaps, all recorded in
+the file headers and above: `magit-diff--update-hunk-syntax`'s
+diff-mode seams, `magit-diff-hunk-region-patch`'s `diff-fixup-modifs`,
+the `magit-menu-common-value` tail's magit-apply items, the smerge
+sub-map, the submodule wash (needs magit-log) and the two icon
+formatters. The next files in dependency order are magit-log.el and
+magit-status.el.
+
+## magit-log tranche 1: options, variables, argument access
+## (2026-12-08)
+
+`schemacs/external/magit/magit-log.scm` is started: `magit-log.el:67-466`
+in the file's order - the log/select/cherry options, the four faces, the
+three buffer-local variables, the two prefix classes and their methods,
+and the argument machinery (`magit-log-arguments`,
+`magit-log--get-value`, `magit-log--set-value`). The two summary
+highlighters it needs were ported into magit-diff.scm first, where
+Emacs has them. Departures:
+
+- **Option naming.** Every non-hook option is a starred parameter read
+  by calling it; the four hooks keep Emacs's bare names (the
+  magit-diff.scm convention). magit-git.scm's earlier bare option names
+  are the pre-sweep spelling and are still owed the sweep.
+- **Two option standards are placeholders.**
+  `magit-log-header-line-function`'s standard is
+  `magit-log-header-line-sentence` (Movement Commands, `:1237`) and
+  `magit-cherry-sections-hook`'s names two section inserters (`:1958'`);
+  a `define-custom` evaluates STANDARD when the declaration runs, so
+  each is declared with a placeholder and re-declared in the section
+  that defines the real names - the pattern magit-diff.scm's hunk-region
+  hook uses.
+- **`(plist-member (symbol-plist mode) ...)` is a truth test on
+  `get`.** `get` here has no "was it set" answer, so a property recorded
+  as nil is treated as absent; Emacs would answer `(nil nil)` where this
+  answers the transient-value/default arm. The same named departure
+  magit-diff.scm records for its copy of the function.
+- **The `:type` radio specs are quoted symbol lists**, not the
+  backquoted unquotes Emacs writes: `(function-item magit-which-function)`
+  etc. Unquoting a procedure into a Custom type would embed a closure
+  where the type wants a symbol, and the two unported names
+  (`which-function`, `magit-log-header-line-arguments`) do not exist to
+  evaluate.
+- **The derived margins read the parameter**: `magit-log-select-margin`
+  and `magit-cherry-margin` compute their five-element standard from
+  `(*magit-log-margin*)` at declaration time, as Emacs's
+  `:set-after`-guarded defcustoms do from the variable.
+- **`magit-log.el:58-63`'s two `make-obsolete-variable` calls are
+  load-time statements** here, with `byte-obsolete-variable` written -
+  the property `help-fns--obsolete` reads.
+
+**magit-diff.scm gained three names**: `magit-highlight-squash-markers`
+and `magit-highlight-bracket-keywords` (`magit-diff.el:3219`, `:3225`)
+- the summary highlighters both wash hooks share - and with them a real
+standard for `magit-revision-wash-message-hook`, which had been waiting
+on them. The diff suite's hook row now expects the two procedures (Emacs
+holds the two symbols).
+
+Verified: `magit-log-test` **21** (each row measured on Emacs 31.1 with
+Magit 4.7.2: the option defaults, the margin derivation, the wash
+hook's standard and customizability, the two obsolete variables, the
+graph face's two background arms, the prefix classes' slot defaults, the
+three buffer-local accessors, the four `magit-log--get-value` arms
+including the buffer clause with `magit--default-directory' set and the
+fall-through when it is not, and `magit-log-arguments`); magit-diff 78,
+magit-mode 33, magit-git 278, magit-process 51, magit-base 37,
+magit-section 60, loadup 16 - all green through the runner; both
+changed libraries compile warning-free; `tools/gen-imports.scm --check`
+is clean.
+
+## magit-log tranche 2: the prefixes, the infix arguments and the readers
+## (2026-12-08)
+
+`magit-log.el:468-700` is in, in the file's order: the shared infix
+group, the `magit-log` and `magit-log-refresh` prefixes, the eleven
+infix argument commands, `magit-read-file-trace`, the read-revs map and
+`magit-log-read-revs`, and `magit-log-read-pattern`. The layouts were
+checked against Emacs's own (`transient--get-children` on both sides
+gives the same columns, the same `:if` symbol, the same generated
+`transient:magit-log-infix-arguments:--*` command names, and the same
+option/switch prototypes). Departures:
+
+- **A group's `:if` symbol needed a function cell.** Emacs's
+  `transient--do-suffix-p` does `(funcall if)` and its obarray resolves
+  the symbol; this tree attaches the calling closure to the symbol's
+  `transient--function` property, and only `transient--parse-suffix`
+  did that. `magit-log` predicates its five infix group sections with
+  one (`magit-log.el:487`), so the registration is now a shared helper
+  (`%register-predicate-definition!`) called by **both** parsers - the
+  primitive was fixed rather than a property put by hand in magit-log.
+- **`(##magit-git-version>= "2.55")` is a thunk.** llama's `##` is
+  partial application (a function of the remaining arguments), so the
+  `:if` is written `(lambda () (magit-git-version>= "2.55"))`; a quoted
+  symbol would name the two-argument procedure itself.
+- **`magit-read-file-trace` is defined above the argument that names
+  it.** Emacs's `#'magit-read-file-trace` is a function quote, but a
+  Scheme `:reader` is the procedure itself and must exist when the
+  macro runs - the placement magit-diff.scm's readers take.
+- **`magit-read-file-from-rev` is a seam**
+  (`*magit-read-file-from-rev-function*`): it is `magit-files.el`'s and
+  that library is not ported; the unported call signals naming it.
+- **The read-revs map has no parent.** Emacs's is
+  `:parent crm-local-completion-map`; crm.el is not ported, so the map
+  is made bare and `SPC` bound with `"SPC"` - a literal `" "` is "Empty
+  key is invalid" here, because this tree's `kbd` reads the mnemonic
+  spelling.
+- **`magit-wip-mode` is never bound**, so the Wiplog group resolves
+  `:if-non-nil` to nil and stays hidden - Emacs's answer with the mode
+  off. magit-wip.el is not ported.
+- **`crm-separator` and `crm-local-completion-map` are `let`-bound as
+  Emacs does**; the first is a buffer-local slot with no accessor pair
+  yet (the path signals in `magit-completing-read-multiple` first,
+  which names the unported crm).
+
+Verified: `magit-log-test` **35** (14 new rows: the group's four
+sections and their `:if` symbol, the registered closure, the first
+section's thirteen entries, the prefix's group-plus-columns shape, the
+Log and Wiplog sections, the refresh prefix's two gated sections, the
+three argument prototypes and the map's `SPC`), transient 154,
+transient-define 54, magit-diff 78, magit-mode 33, magit-base 37,
+magit-section 60, magit-transient 17, magit-process 51, loadup 16; both
+libraries compile warning-free; `gen-imports --check` clean; pty
+`imports scratch` 2/2 (transient is a shared library, so the pty gate
+ran).

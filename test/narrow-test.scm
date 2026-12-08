@@ -19,7 +19,7 @@
               narrow-to-region widen narrow-map)
         (only (schemacs command) command-record-named command-procedure)
         (only (schemacs simple) set-mark)
-        (only (schemacs keymap) keymap-lookup)
+        (only (schemacs keymap) %keymap-lookup)
         (only (schemacs keyboard) key-binding)
         (only (schemacs subr) kbd)
         (only (schemacs core lisp) narrow-to-defun)
@@ -158,7 +158,7 @@
 (test-equal "narrow-map has n, w and g"
   (list 'narrow-to-region 'widen 'goto-line-relative)
   (map (lambda (k)
-         (procedure-name (keymap-lookup narrow-map (kbd k))))
+         (procedure-name (%keymap-lookup narrow-map (kbd k))))
        '("n" "w" "g")))
 
 ;; A non-narrowing command is not on these keys.

@@ -53,7 +53,10 @@
           ;; edits in (`set_bit`/`bit_is_set`, `editfns.c:2222`)
           logior logand ash
           ;; `user-login-name`'s passwd lookup (`editfns.c:92`, `:1139`).
-          getenv geteuid getpwuid passwd:name)
+          getenv getuid geteuid getpid getpwuid getpwnam
+          passwd:name passwd:uid passwd:gecos
+          ;; `system-name` (`editfns.c:1130`).
+          gethostname)
     (only (schemacs buffer) bufferp buffer-name current-buffer set-buffer
           ;; `with-output-to-string` below makes a hidden buffer and
           ;; kills it again through the mechanism (`%kill-buffer`), as
@@ -191,6 +194,9 @@
     ;; the PROPS argument (2026-10-12).
     (only (schemacs command)
           *mark-even-if-inactive*
+          ;; `with-demoted-errors' re-raises a quit, as `condition-case`
+          ;; never catches one.
+          quit-condition?
           ;; the diff engine's per-character quit check
           maybe-quit
           *point-marker-function* *mark-marker-function*
@@ -203,7 +209,9 @@
     ;; commands it binds; `goto-line-relative` - its third key - is
     ;; `minibuffer.scm`'s, which adds it to this map.
     (only (schemacs keymap)
-          make-sparse-keymap define-key *default-keymap* keymapp)
+          make-sparse-keymap define-key *default-keymap* keymapp
+          ;; `define-keymap`'s duplicate-key message, below.
+          *define-keymap-warn-function*)
     ;; `kbd` is `character.scm`'s (`subr.scm` is above this library).
     (only (schemacs character) kbd)
     ;; **This library no longer imports `frame.scm'.**
@@ -238,6 +246,7 @@ bobp
    ;; above are the constrained versions of.
    pos-bol
    pos-eol
+   delete-line
    ;; The internal pair the two above are built on (`editfns.c:665', `:723'),
    ;; exported as the C's are non-static, and the facade spellings of the
    ;; line arithmetic - all moved here from the engine 2026-10-12.
@@ -253,7 +262,7 @@ point-marker
    buffer-size
    insert-char
    buffer-string with-output-to-string *standard-output*
-   user-login-name
+   user-login-name user-uid user-full-name emacs-pid system-name
    buffer-substring-no-properties
    compare-buffer-substrings
    propertize
@@ -294,7 +303,7 @@ point-marker
    region-beginning
    region-end
    region-limit
-   insert-buffer-substring
+   insert-buffer-substring insert-into-buffer
    *inhibit-message*
    *message-log-function*
    *message-function*
@@ -303,6 +312,7 @@ point-marker
    *text-quoting-style*
    default-to-grave-quoting-style
    current-message
+   with-demoted-errors
    format
    format-message
    ngettext
@@ -327,6 +337,21 @@ point-marker
                     (or end (buffer-z buffer)))))
         (insert text)))
 
+    (define (insert-into-buffer buffer . rest)
+      "Insert the contents of the current buffer into BUFFER.
+If START/END, only insert that region from the current buffer.
+Point in BUFFER will be placed after the inserted text."
+      ;; GNU Emacs's `insert-into-buffer' (`subr.el:4940'). **Placement
+      ;; departure**: Emacs has it in `subr.el', which is *below* this
+      ;; library and cannot call `insert-buffer-substring' (editfns.c,
+      ;; this file).
+      ;;--------------------------------------------------------------
+      (let ((start (and (pair? rest) (car rest)))
+            (end (and (pair? rest) (pair? (cdr rest)) (cadr rest))))
+        (let ((current (current-buffer)))
+          (with-current-buffer buffer
+            (insert-buffer-substring current start end)))))
+
     (define (region-limit beginning?)
       ;; GNU Emacs's `region_limit' (`editfns.c'): the start or the end
       ;; of the region, whichever of point and mark that is.
@@ -350,6 +375,14 @@ point-marker
         (unless m (error "The mark is not set now, so there is no region"))
         (let ((point (buffer-pt (current-buffer))))
           (if (eq? (< point m) beginning?) point m))))
+
+    (define (delete-line)
+      ;; GNU Emacs's `delete-line' (`subr.el:7910'): "Delete the
+      ;; current line." Emacs keeps it in subr.el, whose `delete-region'
+      ;; is this library's - a placement departure, as `count-lines'
+      ;; and the labeled-restriction macros are.
+      ;;--------------------------------------------------------------
+      (delete-region (pos-bol) (pos-bol 2)))
 
     (define (delete-region start end)
       ;; GNU Emacs's `delete-region' (`editfns.c:2681'): "Delete the text
@@ -1614,6 +1647,62 @@ point-marker
     ;; `user-login-name`; here the function and the variable would be
     ;; one Scheme binding, so only the function is carried.
 
+    (define (user-uid)
+      ;; GNU Emacs's `user-uid' (`editfns.c:1159'): "Return the effective
+      ;; uid of the user logged in, as an integer. On system which do
+      ;; not support this function, always return 0."
+      (getuid))
+
+    (define (emacs-pid)
+      ;; GNU Emacs's `emacs-pid' (`editfns.c:1292'): "Return the process
+      ;; ID of the Emacs process."
+      (getpid))
+
+    (define (system-name)
+      ;; GNU Emacs's `system-name' (`editfns.c:1130'): "Return the name
+      ;; of the machine you are running on, as a string."
+      ;;
+      ;; The C caches the `gethostname` answer; the runtime's call is
+      ;; cheap enough that the cache is not carried, and no caller here
+      ;; varies it.
+      ;;--------------------------------------------------------------
+      (gethostname))
+
+    (define (%user-full-name uid)
+      ;; The body of `user-full-name', over one passwd entry.
+      (let ((pw (cond ((number? uid) (getpwuid uid))
+                      ((string? uid) (getpwnam uid))
+                      (else #f))))
+        (and pw
+             (let ((gecos (passwd:gecos pw)))
+               (if (not gecos)
+                   #f
+                   ;; "Chop off everything after the first comma".
+                   (let ((comma (string-index gecos #\,)))
+                     (if comma (substring gecos 0 comma) gecos)))))))
+
+    (define (user-full-name . uid-arg)
+      ;; GNU Emacs's `user-full-name' (`editfns.c:1209'): "Return the
+      ;; full name of the user logged in, as a string. If the full name
+      ;; corresponding to Emacs's userid is not known, return
+      ;; \"unknown\". If optional argument UID is an integer, return the
+      ;; full name of the user with that uid, or nil if there is no such
+      ;; user. If UID is a string, return the full name of the user with
+      ;; that login name, or nil if there is no such user. If the full
+      ;; name includes commas, remove everything starting with the first
+      ;; comma, because the 'gecos' field of the '/etc/passwd' file is
+      ;; in general a comma-separated list."
+      ;;
+      ;; **The `&' substitution is the C's AMPERSAND_FULL_NAME arm**:
+      ;; glibc has it, and the name is capitalised.
+      ;;--------------------------------------------------------------
+      (if (pair? uid-arg)
+          (let ((uid (car uid-arg)))
+            (if (or (number? uid) (string? uid))
+                (%user-full-name uid)
+                (error "Invalid UID specification")))
+          (or (%user-full-name (getuid)) "unknown")))
+
     (define (user-login-name . uid)
       ;; GNU Emacs's `user-login-name' (`editfns.c:1115'): "Return the
       ;; name under which the user logged in, as a string. This is based
@@ -2837,6 +2926,31 @@ argument.  To gain access to other portions of the buffer, use
     ;; half is `subr.el`'s and this library is the one with `message`.
     (*progress-reporter-message-function* message)
 
+    (define-syntax with-demoted-errors
+      ;; GNU Emacs's `with-demoted-errors' (`subr.el:5582'): "Run BODY
+      ;; and demote any errors to simple messages. FORMAT is a string
+      ;; passed to `message' to format any error message."
+      ;;
+      ;; **A named placement departure: `subr.el`'s function is here**
+      ;; because its body calls `message`, and `(schemacs subr)` sits
+      ;; below this library and cannot reach it. Emacs needs no seam - a
+      ;; macro's expansion finds `message` in the obarray wherever it is
+      ;; defined.
+      ;;
+      ;; The C expands to `condition-case-unless-debug`, whose `:debug`
+      ;; handler annotation is how the debugger enters on a caught
+      ;; condition; this tree's `guard` hands a condition to the
+      ;; debugger nowhere (the debugger is offered by the command loop),
+      ;; so what is carried is the message and the nil answer. A quit is
+      ;; re-raised, as `condition-case` never catches one - the same rule
+      ;; `ignore-errors` (`subr.scm`) states.
+      ;;--------------------------------------------------------------
+      (syntax-rules ()
+        ((_ format body ...)
+         (guard (err ((quit-condition? err) (raise err))
+                     (else (message format err) #f))
+           body ...))))
+
     (define (message-clear)
       ;; The `message1 (0)' arm of `Fmessage' (editfns.c:3229): take any
       ;; message down, letting the minibuffer's own contents show.
@@ -2921,5 +3035,11 @@ argument.  To gain access to other portions of the buffer, use
     ;; is `message`'s - installed here, where `message` is defined, as the
     ;; tree's rule for a library's own functions says.
     (*print-echo-function* (lambda (string) (message "%s" string)))
+
+    ;; `define-keymap` (`keymap.scm`) warns through this when one key is
+    ;; defined twice; `message` is this library's, above keymap.scm.
+    (*define-keymap-warn-function*
+     (lambda (key keymap)
+       (message "Duplicate definition for key: %S %s" key keymap)))
 
     ))

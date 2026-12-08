@@ -15,7 +15,7 @@
  (only (schemacs startup) *after-init-hook* *before-init-hook*
        *initial-scratch-message* get-scratch-buffer-create init-path
        load-init splash-file display-startup-screen
-       inhibit-startup-screen))
+       inhibit-startup-screen init-file-had-error))
 
 ;; `startup.el`'s init file, as loaded here: where it is looked for, and
 ;; that loading one works. The loader is taken from
@@ -84,6 +84,8 @@
                            "  (lambda (port) (display \"loaded\" port)))\n"))
 (load-init)
 (test-equal "loaded" (read-all (string-append root "/wrote.txt")))
+(test-equal "a successful init leaves no error recorded" #f
+  init-file-had-error)
 
 ;; An init file with an error in it is reported and the editor starts
 ;; anyway: `load-init' answers without raising.
@@ -233,13 +235,19 @@
     hook-log)
 
   ;; An init file that raises still gets `after-init-hook`, and the marker
-  ;; is not there because the file never got that far.
+  ;; is not there because the file never got that far. The error flag is
+  ;; cleared first so this proves *this* load sets it.
   (guard (e (#t #f)) (delete-file hook-marker))
   (write-file (string-append root "/.config/schemacs/init.scm")
               "(this-is-not-bound)\n")
+  (set! init-file-had-error #f)
   (set! hook-log '())
   (load-init)
   (test-equal "and an init file that failed does not skip it"
-    '(after-no-init before) hook-log))
+    '(after-no-init before) hook-log)
+  ;; GNU Emacs's `init-file-had-error` (`startup.el`): the failure is
+  ;; recorded, which is what `cus-edit`'s `custom-file` refuses to
+  ;; overwrite.
+  (test-equal "and the failure is recorded for Custom" #t init-file-had-error))
 
 (test-end "schemacs_editor_startup_hooks")

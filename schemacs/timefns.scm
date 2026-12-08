@@ -101,7 +101,12 @@
       ;; is not a list is `(TICKS . HZ)', and a number is seconds.
       ;;--------------------------------------------------------------
       (cond
-       ((not time) (%now-arguments))
+       ((not time)
+        ;; `%now-arguments' answers `(SECONDS . NANOSECONDS)', the shape
+        ;; `make-lisp-time' takes; the internal unit of everything below
+        ;; is picoseconds, so the sub-second part is scaled by 1000.
+        (let ((now (%now-arguments)))
+          (cons (car now) (* 1000 (cdr now)))))
        ;; A non-integer number is seconds *and a fraction*, and the
        ;; picoseconds field is what holds the fraction - `(float-time)`
        ;; is the value `tooltip-hide-time` stores and `time-since`
@@ -137,11 +142,17 @@
        (else (error "Invalid time" time))))
 
     (define (%now-arguments)
-      ;; The clock as `(SECONDS . PICOSECONDS)' - `(current-time)' before
-      ;; it is dressed in the Lisp shape.
+      ;; The clock as `(SECONDS . NANOSECONDS)', which is what
+      ;; `make-lisp-time' takes (timefns.c's `struct timespec'): the
+      ;; system call answers microseconds, so the sub-second part is
+      ;; multiplied by 1000.  It used to multiply by 1,000,000, giving
+      ;; `make-lisp-time' picoseconds where it expected nanoseconds -
+      ;; `(current-time)' then reported a microsecond field a thousand
+      ;; times too large, and `(time-since (current-time))' came back
+      ;; up to a second negative.
       ;;--------------------------------------------------------------
       (let ((now (gettimeofday)))
-        (cons (car now) (* 1000000 (cdr now)))))
+        (cons (car now) (* 1000 (cdr now)))))
 
     (define (current-time-string . rest)
       ;; GNU Emacs's `current-time-string' (timefns.c): "Return the current

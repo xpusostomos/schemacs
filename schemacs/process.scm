@@ -15,10 +15,16 @@
   ;;
   ;; **Named departures**, each where it is used as well as here:
   ;;
-  ;;   * **Network, serial and datagram processes are not carried.**
-  ;;     They are the half of process.c that needs sockets and
-  ;;     termios; nothing here asks for them, and `make-network-process'
-  ;;     and friends are absent rather than stubbed.
+  ;;   * **Network stream processes are carried; serial and datagram
+  ;;     ones are not.**  `make-network-process' (local and ipv4
+  ;;     streams, a listening server and client connections) is the
+  ;;     part `server.el' stands on, built over Guile's socket
+  ;;     primitives; the datagram and serial halves of process.c need
+  ;;     features nothing here asks for, and are absent rather than
+  ;;     stubbed.  Emacs's asynchronous connect is synchronous here (a
+  ;;     `:nowait' client is connected before it is answered), and the
+  ;;     accepted connection's status is 'run internally and 'open
+  ;;     through `process-status', as the C's NETCONN1_P remapping is.
   ;;
   ;;   * **`SIGCHLD` is a Scheme `sigaction' handler that sets a flag.**
   ;;     Emacs's handler reaps with `waitpid' inside the signal.  A
@@ -53,16 +59,22 @@
   ;;     `(make-process ':name "x" ':command '("cat"))' - and
   ;;     `start-process' is the ordinary spelling.
   ;;
-  ;;   * `process-contact', `list-processes', `process-attributes',
-  ;;     `list-system-processes', `set-process-window-size' and
+  ;;   * `list-system-processes' and `process-attributes' are the
+  ;;     GNU/Linux implementations of `sysdep.c' (the DEFUNs are
+  ;;     `process.c:8557' and `:8575'). The `start'/`etime'/`pcpu'
+  ;;     fields need `CLOCK_BOOTTIME' and `_SC_CLK_TCK'; both are libc
+  ;;     calls through the FFI below, as the rest of the spawn path is.
+  ;;   * `list-processes', `set-process-window-size' and
   ;;     `make-pipe-process' are not carried: nothing here reads them.
+  ;;     `process-contact' and `format-network-address' are, for the
+  ;;     network half.
   (import
     (scheme base)
     (scheme char)
     (scheme cxr)
     (srfi srfi-4)
     (only (guile)
-          logand logior
+          logand logior lognot ash
           ;; the child and the descriptors
           primitive-fork primitive-exit execlp chdir setsid dup2
           close-fdes open-fdes fcntl F_GETFL F_SETFL O_NONBLOCK O_WRONLY
@@ -70,17 +82,26 @@
           status:exit-val status:term-sig status:stop-sig
           select kill sleep
           sigaction SIGCHLD SIGINT SIGKILL SIGQUIT SIGTSTP SIGCONT
-          stat stat:type access? X_OK getcwd getenv environ
+          stat stat:type stat:uid stat:gid access? X_OK getcwd getenv environ
           string-prefix?
+          opendir readdir closedir string-index string-rindex
+          getpwuid getgrgid passwd:name group:name
+          ;; the network half
+          socket AF_UNIX AF_INET SOCK_STREAM bind listen accept connect
+          close-port port->fdes inet-pton inet-ntop getsockname
+          getpeername shutdown
           dynamic-link dynamic-func)
     (only (system foreign)
           pointer->procedure
           make-c-struct parse-c-struct bytevector->pointer
           pointer->string string->pointer
-          int unsigned-long size_t ssize_t pointer? null-pointer?
+          int long unsigned-long size_t ssize_t pointer? null-pointer?
           void %null-pointer)
     (only (scheme time) current-second)
     (only (scheme file) open-input-file)
+    (only (ice-9 textual-ports) get-string-all)
+    (only (schemacs timefns) make-lisp-time current-time time-subtract
+          time-add float-time)
     (only (schemacs buffer)
           current-buffer bufferp buffer-live-p buffer-name
           get-buffer get-buffer-create set-buffer save-current-buffer
@@ -99,9 +120,10 @@
     (only (schemacs subr) error-message-string split-string)
     ;; `callproc.c`'s two variables, which `start-process-shell-command`
     ;; needs; the tree has them in the synchronous library.
+    (only (schemacs env) *process-environment*)
     (only (schemacs callproc) shell-file-name shell-command-switch
           call-process)
-    (only (schemacs fns) concat)
+    (only (schemacs fns) concat plist-get plist-put)
     (only (schemacs core timer) timer-next-delay run-at-time cancel-timer)
     ;; `timer_check' is `keyboard.c''s, and the tree put it where the C
     ;; has it: `(schemacs keyboard)'.
@@ -115,6 +137,7 @@
    num-processors
    interrupt-process kill-process quit-process stop-process continue-process
    processp process-name process-command process-buffer set-process-buffer
+   process-get process-put process-plist set-process-plist
    process-mark set-process-mark process-filter set-process-filter
    process-sentinel set-process-sentinel process-status process-exit-status
    process-id process-live-p process-list get-process get-buffer-process
@@ -125,7 +148,9 @@
    *process-connection-type* *process-environment* *exec-path*
    *delete-exited-processes* *default-process-coding-system*
    process-wait-descriptors process-service-ready! process-service!
-   process-alive-processes? *process-event-function*)
+   process-alive-processes? *process-event-function*
+   list-system-processes process-attributes
+   make-network-process process-contact format-network-address)
 
   (begin
 
@@ -230,7 +255,18 @@
       (kill-without-query %process-kill-without-query
                           %set-process-kill-without-query!)
       (pty-in %process-pty-in %set-process-pty-in!)
-      (pty-out %process-pty-out %set-process-pty-out!))
+      (pty-out %process-pty-out %set-process-pty-out!)
+      ;; The network half: KIND is #f for a subprocess and 'network
+      ;; for a stream connection or server; CONTACT is the plist
+      ;; `process-contact' answers; SERVER marks a listening socket;
+      ;; PARENT is the server an accepted connection came from; SOCK
+      ;; is the Guile socket port, kept so it is not collected (the
+      ;; raw descriptor is what the read and write paths use).
+      (kind %process-kind %set-process-kind!)
+      (contact %process-contact %set-process-contact!)
+      (server %process-server %set-process-server!)
+      (parent %process-parent %set-process-parent!)
+      (sock %process-sock %set-process-sock!))
     ;; ^ Field names take no `?': `define-record-type' appends `!' to make
     ;; the setter, so `alive?' would give `set-alive?!' (the tree's own
     ;; recorded trap).
@@ -247,10 +283,6 @@
     (define *process-connection-type* (make-parameter #t))
     ;; ^ `process-connection-type': `pty' (or t) for a pty, `pipe' (or
     ;; nil) for a pipe.  Emacs's default is t.
-
-    (define *process-environment* (make-parameter (environ)))
-    ;; ^ `process-environment': the child's environment, "NAME=VALUE"
-    ;; strings; the initial value is this process's environment.
 
     (define *exec-path*
       (make-parameter
@@ -306,6 +338,51 @@
     (define (process-sentinel process) (%process-sentinel process))
     (define (process-tty-name process) (%process-tty-name process))
 
+    (define (process-contact process . rest)
+      ;; GNU Emacs's `process-contact' (`process.c:1478'): "Return
+      ;; information about network or serial PROCESS.  Initially this is
+      ;; a list of keywords and values, but some of the values can be
+      ;; changed by `set-network-process-option'.  When this function is
+      ;; used with one or more arguments, it returns the value of the
+      ;; specified KEY."
+      (let* ((p (%get-process-x process))
+             (key (%arg rest 0))
+             (contact
+              (if (eq? (%process-kind p) 'network)
+                  (%process-contact p)
+                  ;; The subprocess plist the C's childp holds.
+                  (list ':buffer (%process-buffer p)
+                        ':filter (%process-filter p)
+                        ':sentinel (%process-sentinel p)
+                        ':pid (%process-pid p)
+                        ':command (%process-command p)))))
+        (if key
+            (let ((cell (memq key contact)))
+              (and cell (pair? (cdr cell)) (cadr cell)))
+            contact)))
+
+    (define (process-plist process)
+      ;; GNU Emacs's `process-plist' (`process.c`): "Return the plist
+      ;; of PROCESS." Magit stores its own bookkeeping there
+      ;; (`section', `command-buf', `default-dir', `inhibit-refresh').
+      (%process-plist process))
+
+    (define (set-process-plist process plist)
+      (%set-process-plist! process plist))
+
+    (define (process-get process prop)
+      ;; GNU Emacs's `process-get' (`process.c`): "Get the value of
+      ;; PROCESS's PROP property."
+      (plist-get (%process-plist process) prop))
+
+    (define (process-put process prop val)
+      ;; GNU Emacs's `process-put' (`process.c`): "Set one property of
+      ;; PROCESS: give it the value VAL for the property PROP. Return
+      ;; VAL."
+      (%set-process-plist! process
+        (plist-put (or (%process-plist process) '()) prop val))
+      val)
+
     (define (set-process-mark process marker)
       ;; `process.c:1372': "Set PROCESS's mark to MARKER."
       (%set-process-mark! process marker)
@@ -318,8 +395,15 @@
             #f
             (begin
               (%update-status! process)
-              (let ((status (%process-status process)))
-                (if (pair? status) (car status) status))))))
+              (let* ((raw (%process-status process))
+                     (status (if (pair? raw) (car raw) raw)))
+                (if (eq? (%process-kind process) 'network)
+                    ;; `NETCONN1_P''s remapping (`process.c:1246'):
+                    ;; run is `open' and exit is `closed'.
+                    (cond ((eq? status 'run) 'open)
+                          ((eq? status 'exit) 'closed)
+                          (else status))
+                    status))))))
 
     (define (process-exit-status process)
       ;; `process.c:1251': the exit code or the signal number, 0 before.
@@ -372,10 +456,14 @@
                         "unknown")
                     (if coredump " (core dumped)\n" "\n"))))
          ((eq? symbol 'exit)
-          (if (= code 0)
-              "finished\n"
-              (format "exited abnormally with code %d%s\n"
-                      code (if coredump " (core dumped)" ""))))
+          (if (eq? (%process-kind process) 'network)
+              (if (= code 0)
+                  "deleted\n"
+                  "connection broken by remote peer\n")
+              (if (= code 0)
+                  "finished\n"
+                  (format "exited abnormally with code %d%s\n"
+                          code (if coredump " (core dumped)" "")))))
          ((eq? symbol 'failed)
           (format "failed with code %s\n" code))
          (else (concat (symbol->string symbol) "\n")))))
@@ -446,6 +534,13 @@
                            (cons (%process-infd p) acc)
                            acc)))))))
 
+    (define (%service-fd! process)
+      ;; One readable descriptor's work: a listening socket accepts a
+      ;; connection (`server_accept_connection'), anything else reads.
+      (if (%process-server process)
+          (begin (%accept-network-connection! process) 0)
+          (%read-process-output process)))
+
     (define (process-service-ready! ready)
       ;; Read what `select' said is readable, then report status
       ;; changes - the C's two steps after `pselect'.  Answers the bytes
@@ -456,7 +551,7 @@
          (lambda (fd)
            (let ((p (%process-by-fd fd)))
              (when p
-               (let ((n (%read-process-output p)))
+               (let ((n (%service-fd! p)))
                  (when (> n 0)
                    (set! total (max total (+ (if (> total 0) total 0) n))))))))
          ready)
@@ -617,6 +712,11 @@
                     (let ((pty (%is-pty-from-symbol type)))
                       (%set-process-pty-in! proc pty)
                       (%set-process-pty-out! proc pty))))
+              (%set-process-kind! proc #f)
+              (%set-process-contact! proc '())
+              (%set-process-server! proc #f)
+              (%set-process-parent! proc #f)
+              (%set-process-sock! proc #f)
               (let* ((coding (%plist-get contact ':coding))
                      (decode (if (pair? coding)
                                  (car coding)
@@ -633,6 +733,280 @@
                     (cons (cons (process-name proc) proc) %process-alist))
               (%create-process! proc program (and (pair? command) (cdr command)))
               proc))))
+
+    ;;----------------------------------------------------------------
+    ;; Network stream processes - `make-network-process'
+    ;; (`process.c:3542'), the part `server.el' stands on.
+    ;;----------------------------------------------------------------
+    ;;
+    ;; **The mechanism is Guile's socket layer**, the shape is the
+    ;; C's: `socket', `bind', `listen', `accept' and `connect' are the
+    ;; calls `setup_server_socket' and `connect_server' make.  The
+    ;; descriptor is what the read, write and `select' paths use,
+    ;; exactly as for a subprocess, so the service loop needs no second
+    ;; mechanism.
+
+    (define %network-connect-counter 0)
+    ;; ^ `connect_counter' (`process.c'): the identification an accepted
+    ;; connection with no IP address is named by.
+
+    (define (%network-family family host service)
+      ;; The C's family defaulting: an explicit :family wins; otherwise
+      ;; a string service that looks like a path is a local socket, and
+      ;; everything else is ipv4.
+      (cond ((eq? family 'local) AF_UNIX)
+            ((eq? family 'ipv4) AF_INET)
+            ((eq? family 'ipv6)
+             (error "make-network-process: :family ipv6 is not carried"))
+            (family (error "make-network-process: unknown :family %s" family))
+            ((and (string? service) (string-index service #\/)) AF_UNIX)
+            (else AF_INET)))
+
+    (define (%inet-host host)
+      ;; `:host nil' and `:host local' mean loopback; a string is looked
+      ;; up with `inet-pton'.
+      (cond ((or (not host) (eq? host 'local)) "127.0.0.1")
+            ((string? host) host)
+            (else (error "make-network-process: bad :host %s" host))))
+
+    (define (%inet-port service)
+      (cond ((eq? service 't) 0)
+            ((not service) 0)
+            ((integer? service) service)
+            ((string? service) (or (string->number service)
+                                   (error "make-network-process: bad :service %s"
+                                          service)))
+            (else (error "make-network-process: bad :service %s" service))))
+
+    (define (%net-nonblock! fd)
+      (fcntl fd F_SETFL (logior (fcntl fd F_GETFL) O_NONBLOCK)))
+
+    (define (%unix-address-string path)
+      ;; Guile's AF_UNIX address is a NUL-padded `sun_path'; Emacs's
+      ;; `conv_sockaddr_to_lisp' stops at the NUL.
+      (if (not (string? path))
+          path
+          (let ((nul (string-index path #\nul)))
+            (if nul (substring path 0 nul) path))))
+
+    (define (%sock-address->contact sock)
+      ;; `conv_sockaddr_to_lisp': a local socket's path, an ipv4
+      ;; `[ADDR PORT]' vector, or nil.
+      (let ((n (getsockname sock)))
+        (let ((fam (vector-ref n 0)))
+          (cond ((= fam AF_UNIX) (%unix-address-string (vector-ref n 1)))
+                ((= fam AF_INET) (vector (vector-ref n 1) (vector-ref n 2)))
+                (else #f)))))
+
+    (define (%sock-peer->contact sock)
+      (let ((n (getpeername sock)))
+        (let ((fam (vector-ref n 0)))
+          (cond ((= fam AF_UNIX) (%unix-address-string (vector-ref n 1)))
+                ((= fam AF_INET) (vector (vector-ref n 1) (vector-ref n 2)))
+                (else #f)))))
+
+    (define (%network-coding proc contact)
+      ;; The coding pair, read as `make-process' reads its own.
+      (let ((coding (%plist-get contact ':coding)))
+        (values (if (pair? coding)
+                    (car coding)
+                    (or coding (*coding-system-for-read*)
+                        (car (*default-process-coding-system*))))
+                (if (pair? coding)
+                    (cdr coding)
+                    (or coding (*coding-system-for-write*)
+                        (cdr (*default-process-coding-system*)))))))
+
+    (define (%init-network-process! proc contact)
+      ;; The fields every network process shares, set before its status.
+      (%set-process-tty-name! proc #f)
+      (%set-process-command! proc #f)
+      (%set-process-type! proc 'network)
+      (%set-process-kind! proc 'network)
+      (%set-process-pid! proc 0)
+      (%set-process-mark! proc (make-marker))
+      (%set-process-alive! proc #f)
+      (%set-process-raw-status! proc #f)
+      (%set-process-tick! proc 0)
+      (%set-process-update-tick! proc 0)
+      (%set-process-nbytes-read! proc 0)
+      (%set-process-write-queue! proc '())
+      (%set-process-infd! proc -1)
+      (%set-process-outfd! proc -1)
+      (%set-process-pty-in! proc #f)
+      (%set-process-pty-out! proc #f)
+      (%set-process-kill-without-query! proc (%plist-get contact ':noquery))
+      (let-values (((decode encode) (%network-coding proc contact)))
+        (%set-process-decode-coding! proc decode)
+        (%set-process-encode-coding! proc encode)))
+
+    (define (%open-network-socket family host service server?)
+      ;; `setup_server_socket' or `connect_server' in miniature.
+      ;; Answers the Guile socket port.
+      (let ((sock (socket (if (= family AF_UNIX) AF_UNIX AF_INET)
+                          SOCK_STREAM 0)))
+        (dynamic-wind
+          (lambda () #f)
+          (lambda ()
+            (if server?
+                (begin
+                  (if (= family AF_UNIX)
+                      (bind sock AF_UNIX service)
+                      (bind sock AF_INET
+                            (inet-pton AF_INET (%inet-host host))
+                            (%inet-port service)))
+                  (listen sock 5))
+                (if (= family AF_UNIX)
+                    (connect sock AF_UNIX service)
+                    (connect sock AF_INET
+                             (inet-pton AF_INET (%inet-host host))
+                             (%inet-port service))))
+            sock)
+          (lambda () #f))))
+
+    (define (make-network-process . args)
+      ;; GNU Emacs's `make-network-process' (`process.c:3542').  ARGS
+      ;; is the keyword plist as data, as `make-process''s is.
+      (let* ((name (%plist-get args ':name))
+             (buffer-arg (%plist-get args ':buffer))
+             (family (%plist-get args ':family))
+             (host (%plist-get args ':host))
+             (service (%plist-get args ':service))
+             (server? (%plist-get args ':server))
+             (type (%plist-get args ':type)))
+        (when (not (string? name))
+          (error "make-network-process: :name must be a string"))
+        (when (and type (not (eq? type 'stream)))
+          (error "make-network-process: :type %s is not carried" type))
+        (when (not service)
+          (error "make-network-process: :service is required"))
+        (let* ((fam (%network-family family host service))
+               (proc (make<process> (%unique-process-name name)))
+               (contact (list ':name name
+                              ':buffer buffer-arg
+                              ':family family
+                              ':host host
+                              ':service service
+                              ':server server?
+                              ':plist (%plist-get args ':plist)
+                              ':filter (%plist-get args ':filter)
+                              ':sentinel (%plist-get args ':sentinel)
+                              ':coding (%plist-get args ':coding)
+                              ':noquery (%plist-get args ':noquery))))
+          (%init-network-process! proc contact)
+          (%set-process-buffer! proc (and buffer-arg
+                                          (get-buffer-create buffer-arg)))
+          (%set-process-sentinel!
+           proc (or (%plist-get args ':sentinel)
+                    internal-default-process-sentinel))
+          (%set-process-filter!
+           proc (or (%plist-get args ':filter)
+                    internal-default-process-filter))
+          (%set-process-plist! proc (list-copy (or (%plist-get args ':plist) '())))
+          (%set-process-server! proc (not (not server?)))
+          (%set-process-parent! proc #f)
+          (let ((sock (%open-network-socket fam host service server?)))
+            (let ((fd (port->fdes sock)))
+              (%set-process-sock! proc sock)
+              (%set-process-infd! proc fd)
+              (%set-process-outfd! proc fd)
+              (%net-nonblock! fd)
+              (%set-process-alive! proc #t)
+              (%set-process-status! proc (if server? 'listen 'run))
+              (%set-process-contact!
+               proc (list ':server (not (not server?))
+                          ':family (if (= fam AF_UNIX) 'local 'ipv4)
+                          ':host host
+                          ':service service
+                          ':local (%sock-address->contact sock)
+                          ':remote (and (not server?)
+                                        (%sock-peer->contact sock))))
+              (%update-process-mark! proc)
+              (set! %process-alist
+                    (cons (cons (process-name proc) proc) %process-alist))
+              (when (not server?) (ensure-process-poll!))
+              proc)))))
+
+    (define (%accept-network-connection! server)
+      ;; `server_accept_connection' (`process.c:5016').  The accepted
+      ;; connection inherits the server's filter, sentinel, plist and
+      ;; coding systems; its status is `run' internally, which
+      ;; `process-status' answers as `open'.
+      ;; Guile's `accept' answers `(SOCKET . ADDRESS)'.
+      (let* ((accepted (accept (%process-sock server)))
+             (sock (car accepted))
+             (addr (cdr accepted)))
+        (set! %network-connect-counter (+ %network-connect-counter 1))
+        (let* ((remote
+                (cond ((and (vector? addr) (= (vector-ref addr 0) AF_UNIX))
+                       (%unix-address-string (vector-ref addr 1)))
+                      ((and (vector? addr) (= (vector-ref addr 0) AF_INET))
+                       (vector (vector-ref addr 1) (vector-ref addr 2)))
+                      (else #f)))
+               (ident (if (vector? remote)
+                          (%format-network-address remote)
+                          (number->string %network-connect-counter)))
+               (base (let ((b (%process-buffer server)))
+                       (if (and b (buffer-live-p b))
+                           (buffer-name b)
+                           (process-name server))))
+               (name (string-append base " <" ident ">"))
+               (proc (make<process> (%unique-process-name name)))
+               (filter (%process-filter server)))
+          (%init-network-process! proc '())
+          (%set-process-buffer!
+           proc (if (eq? filter internal-default-process-filter)
+                    (get-buffer-create name)
+                    #f))
+          (%set-process-filter! proc filter)
+          (%set-process-sentinel! proc (%process-sentinel server))
+          (%set-process-plist! proc (list-copy (or (%process-plist server) '())))
+          (%set-process-server! proc #f)
+          (%set-process-parent! proc server)
+          (let ((fd (port->fdes sock)))
+            (%set-process-sock! proc sock)
+            (%set-process-infd! proc fd)
+            (%set-process-outfd! proc fd)
+            (%net-nonblock! fd)
+            (%set-process-decode-coding! proc (%process-decode-coding server))
+            (%set-process-encode-coding! proc (%process-encode-coding server))
+            (%set-process-alive! proc #t)
+            (%set-process-status! proc 'run)
+            (%set-process-contact!
+             proc (list ':server #f
+                        ':family (if (vector? remote) 'ipv4 'local)
+                        ':remote remote
+                        ':local (%sock-address->contact sock)))
+            (%update-process-mark! proc)
+            (set! %process-alist
+                  (cons (cons (process-name proc) proc) %process-alist))
+            (ensure-process-poll!)
+            proc))))
+
+    (define (%format-network-address address)
+      ;; The body of the DEFUN below, shared with the accepted
+      ;; connection's name.
+      (cond ((string? address) address)
+            ((vector? address)
+             (let ((ip (vector-ref address 0))
+                   (port (and (> (vector-length address) 1)
+                              (vector-ref address 1))))
+               (string-append (inet-ntop AF_INET ip)
+                              (if port
+                                  (string-append ":" (number->string port))
+                                  ""))))
+            (else #f)))
+
+    (define (format-network-address address . rest)
+      ;; GNU Emacs's `format-network-address' (`process.c:3298'):
+      ;; "Convert network ADDRESS from internal format to a string...
+      ;; If optional argument OMIT-PORT is non-nil, don't include a port
+      ;; number in the string; in this case, make a "%d.%d.%d.%d"
+      ;; formatted string."
+      (let ((omit (%arg rest 0)))
+        (if (and omit (vector? address))
+            (inet-ntop AF_INET (vector-ref address 0))
+            (%format-network-address address))))
 
     ;;----------------------------------------------------------------
     ;; Spawning: `posix_spawn' for a pipe, `forkpty' for a pty.
@@ -664,7 +1038,7 @@
         (and f (pointer->procedure int f (list '* '*)))))
     (define %c-forkpty
       (%c-func int "forkpty" (list '* '* '* '*)))
-    (define %c-execv (%c-func int "execv" (list '* '* '*)))
+    (define %c-execve (%c-func int "execve" (list '* '* '*)))
     (define %c-chdir-guard (%c-func int "chdir" (list '*)))
 
     (define (%file-actions)
@@ -678,11 +1052,16 @@
 
     (define (%string-array strings)
       ;; STRINGS as a NULL-terminated `char *[]'.  Answers
-      ;; (ARRAY . STRING-POINTERS) so the caller can free them.
+      ;; `(ARRAY POINTERS STRINGS)'.  **The original strings must be
+      ;; kept alive**: `string->pointer' answers GC-managed memory, and
+      ;; a `char *[]' of dangling pointers makes the child read freed
+      ;; bytes - measured as an environment entry truncated to its
+      ;; first two characters after a collection between the call and
+      ;; the spawn.
       (let* ((ptrs (map string->pointer strings))
              (arr (make-c-struct (append (make-list (length ptrs) '*) (list '*))
                                  (append ptrs (list %null-pointer)))))
-        (cons arr ptrs)))
+        (list arr ptrs strings)))
 
     (define (%free-string-array! pair)
       ;; Nothing to free: `string->pointer' hands back GC-managed
@@ -711,6 +1090,32 @@
       (%set-process-outfd! process outchannel)
       (%set-process-status! process 'run))
 
+    (define %c-tcgetattr (%c-func int "tcgetattr" (list int '*)))
+    (define %c-tcsetattr (%c-func int "tcsetattr" (list int int '*)))
+
+    (define (%child-setup-tty fd)
+      ;; `child_setup_tty' (`sysdep.c:528'): output postprocessing on,
+      ;; NL-to-CR-NL mapping off, no output delays, echo off, signals
+      ;; on, eight bits. Without it a pty child's every newline arrives
+      ;; as CR LF, which a Magit process filter reads as a carriage
+      ;; return at the end of each line. glibc's struct termios is four
+      ;; `tcflag_t' followed by 44 bytes of line discipline and speeds;
+      ;; the whole 60 bytes are 15 ints, so the opaque tail is carried
+      ;; through untouched.
+      (let* ((types (make-list 15 int))
+             (s (make-c-struct types (make-list 15 0))))
+        (when (= (%c-tcgetattr fd s) 0)
+          (let* ((v (parse-c-struct s types))
+                 (oflag (logand (logior (list-ref v 1) 1)   ; OPOST
+                                (lognot (logior 4 2 #x100 #x600 #x1800
+                                                #x8000 #x4000 #x10000))))
+                 (lflag (logior (logand (list-ref v 3) (lognot 8)) 1))
+                 (cflag (logior (logand (list-ref v 2) (lognot #x30)) #x30)))
+            (list-set! v 1 oflag)
+            (list-set! v 2 cflag)
+            (list-set! v 3 lflag)
+            (%c-tcsetattr fd 0 (make-c-struct types v))))))
+
     (define (%spawn-pty! path cwd argv envp)
       ;; `forkpty(3)': openpty, fork and `login_tty' in C - the pty
       ;; branch of `emacs_spawn' (setsid, TIOCSCTTY and the three
@@ -721,7 +1126,12 @@
         (cond
          ((= pid 0)
           (when cwd (%c-chdir-guard (string->pointer cwd)))
-          (%c-execv (string->pointer path) (car argv) (car envp))
+          (%child-setup-tty 1)
+          ;; **`execve`, not `execv`**: `execv` takes two arguments and
+          ;; leaves the child the parent's environment, which silently
+          ;; ignored every entry `process-environment` held - measured as
+          ;; a child's new variable being unset.
+          (%c-execve (string->pointer path) (car argv) (car envp))
           (primitive-exit 127))
          ((< pid 0)
           (error "Opening pty failed"))
@@ -1003,7 +1413,17 @@
                               %read-process-output-max)))
               (cond
                ((< n 0) -1)              ; EAGAIN or EINTR: nothing now
-               ((= n 0) 0)               ; end of file
+               ((= n 0)
+                ;; End of file.  For a network connection the C marks
+                ;; it closed (status `(exit 0)') so `status_notify' can
+                ;; run the sentinel; a pipe's EOF is the child's exit.
+                (if (eq? (%process-kind process) 'network)
+                    (begin
+                      (%set-process-raw-status! process 0)
+                      (%set-process-alive! process #f)
+                      (%set-process-tick! process (%tick!)))
+                    #f)
+                0)
                (else
                 (let* ((bytes (bytevector-copy %read-buffer 0 n))
                        (points (decode-coding-bytes
@@ -1102,7 +1522,16 @@
       (%deactivate-process! process))
 
     (define (%deactivate-process! process)
-      ;; `deactivate_process': close the descriptors.
+      ;; `deactivate_process': close the descriptors.  A network
+      ;; process's descriptor belongs to its Guile socket port, so the
+      ;; port is closed and the raw descriptor is not closed twice.
+      (if (and (eq? (%process-kind process) 'network)
+               (%process-sock process))
+          (begin
+            (close-port (%process-sock process))
+            (%set-process-sock! process #f)
+            (%set-process-infd! process -1)
+            (%set-process-outfd! process -1)))
       (when (>= (%process-infd process) 0)
         (close-fdes (%process-infd process)))
       (when (and (>= (%process-outfd process) 0)
@@ -1163,8 +1592,14 @@
                           #t)
                       (loop start))
                      ((= e EPIPE)
-                      (when (>= (%process-outfd process) 0)
-                        (close-fdes (%process-outfd process)))
+                      (if (eq? (%process-kind process) 'network)
+                          (begin
+                            (when (%process-sock process)
+                              (close-port (%process-sock process))
+                              (%set-process-sock! process #f))
+                            (%set-process-infd! process -1))
+                          (when (>= (%process-outfd process) 0)
+                            (close-fdes (%process-outfd process))))
                       (%set-process-outfd! process -1)
                       (error "Process %s no longer connected to pipe; closed it"
                              (process-name process)))
@@ -1183,12 +1618,17 @@
         (when (not (eq? (%process-status process) 'run))
           (error "Process %s not running: %s"
                  (process-name process) (%status-message process)))
+        (if (eq? (%process-kind process) 'network)
+            (begin
+              (when (>= (%process-outfd process) 0)
+                (shutdown (%process-outfd process) 1))
+              #t)
         (if (%process-pty-in process)
             (%send-process process (bytevector 4))
             (begin
               (when (>= (%process-outfd process) 0)
                 (close-fdes (%process-outfd process)))
-              (%set-process-outfd! process (open-fdes "/dev/null" O_WRONLY 0))))
+              (%set-process-outfd! process (open-fdes "/dev/null" O_WRONLY 0)))))
         #f))
 
     (define (signal-process process sig)
@@ -1368,21 +1808,39 @@ Interactively, it will kill the current buffer's process."
             (p #f))
         (when mess (set! process #f))
         (set! p (%get-process-x process))
-        (let ((pid (%process-pid p)))
-          (when (and pid (> pid 0) (%process-alive p))
-            (kill pid SIGKILL)
-            ;; Emacs records the pid and lets the SIGCHLD handler reap
-            ;; it; reaping here is what leaves no zombie behind.
-            (let ((r (waitpid pid 0)))
-              (when (not (zero? (car r)))
-                (%set-process-raw-status! p (cdr r))
-                (%set-process-alive! p #f)))))
-        (%set-process-status! p (list 'signal SIGKILL #f))
-        (%set-process-tick! p (%tick!))
-        (%status-notify p #f)
-        (%remove-process! p)
-        (when mess (message "Deleted process"))
-        #f))
+        (if (eq? (%process-kind p) 'network)
+            ;; The C's NETCONN1_P arm (`process.c:1165'): status
+            ;; `(exit 0)', notify (which runs the sentinel with
+            ;; "deleted"), then forget it.
+            (begin
+              (when (%process-sock p)
+                (close-port (%process-sock p))
+                (%set-process-sock! p #f))
+              (%set-process-infd! p -1)
+              (%set-process-outfd! p -1)
+              (%set-process-alive! p #f)
+              (%set-process-status! p (list 'exit 0))
+              (%set-process-tick! p (%tick!))
+              (%status-notify p #f)
+              (%remove-process! p)
+              (when mess (message "Deleted process"))
+              #f)
+            (begin
+              (let ((pid (%process-pid p)))
+                (when (and pid (> pid 0) (%process-alive p))
+                  (kill pid SIGKILL)
+                  ;; Emacs records the pid and lets the SIGCHLD handler
+                  ;; reap it; reaping here is what leaves no zombie.
+                  (let ((r (waitpid pid 0)))
+                    (when (not (zero? (car r)))
+                      (%set-process-raw-status! p (cdr r))
+                      (%set-process-alive! p #f)))))
+              (%set-process-status! p (list 'signal SIGKILL #f))
+              (%set-process-tick! p (%tick!))
+              (%status-notify p #f)
+              (%remove-process! p)
+              (when mess (message "Deleted process"))
+              #f))))
 
     ;;----------------------------------------------------------------
     ;; The wait: `wait_reading_process_output' and
@@ -1414,12 +1872,37 @@ Interactively, it will kill the current buffer's process."
             (cond
              ;; "Don't wait for output from a non-running process.  Just
              ;; read whatever data has already been received."
-             ((and wait-process (not (memq status '(run stop))))
+             ((and wait-process
+                   (not (%process-server wait-process))
+                   (not (memq status '(run stop))))
               (let drain ((total 0))
                 (let ((n (%read-process-output wait-process)))
                   (if (> n 0) (drain (+ total n)) (+ (max got 0) total)))))
              ((eq? waiting 'minimum)
-              (max got 0))
+              ;; The C still makes ONE zero-timeout pass over the
+              ;; descriptors here; returning without selecting dropped
+              ;; output that was already waiting (and a listening
+              ;; socket's pending connection).
+              (let* ((fds (if (and wait-process just-wait-proc)
+                              (if (>= (%process-infd wait-process) 0)
+                                  (list (%process-infd wait-process))
+                                  '())
+                              (process-wait-descriptors)))
+                     (ready (if (null? fds)
+                                '()
+                                (car (select fds '() '() 0)))))
+                (for-each
+                 (lambda (fd)
+                   (let ((p (%process-by-fd fd)))
+                     (when p
+                       (let ((n (%service-fd! p)))
+                         (when (and (> n 0)
+                                    (or (not wait-process)
+                                        (eq? p wait-process)))
+                           (set! got (max got (+ (max got 0) n))))))))
+                 ready)
+                (%reap-children!)
+                (max got 0)))
              (else
               (let* ((timer-delay (timer-next-delay))
                      (remaining (and deadline (- deadline (current-second))))
@@ -1443,7 +1926,7 @@ Interactively, it will kill the current buffer's process."
                  (lambda (fd)
                    (let ((p (%process-by-fd fd)))
                      (when p
-                       (let ((n (%read-process-output p)))
+                       (let ((n (%service-fd! p)))
                          (when (and (> n 0)
                                     (or (not wait-process)
                                         (eq? p wait-process)))
@@ -1457,6 +1940,7 @@ Interactively, it will kill the current buffer's process."
                    ;; The process waited for has exited and been
                    ;; drained, or has produced output.
                    ((and wait-process
+                         (not (%process-server wait-process))
                          (not (memq status '(run stop)))
                          (not (memq (%process-infd wait-process) ready)))
                     (max got 0))
@@ -1514,4 +1998,217 @@ Interactively, it will kill the current buffer's process."
          (if proc
              (symbol->string (process-status proc))
              "no process"))))
+
+    ;;----------------------------------------------------------------
+    ;; System processes - `process.c:8557' and `sysdep.c:3356'
+    ;;----------------------------------------------------------------
+
+    (define (%proc-read-file path)
+      ;; The C's `emacs_open'/`emacs_read_quit' calls: the whole file,
+      ;; or #f when it cannot be read.
+      (guard (e (#t #f))
+        (get-string-all (open-input-file path))))
+
+    (define (%proc-hz)
+      ;; `sysconf (_SC_CLK_TCK)' (`sysdep.c:3695'): the C uses the
+      ;; system's jiffy rate rather than assuming 100.
+      (let ((v ((%c-func long "sysconf" (list int)) 2)))
+        (if (and (integer? v) (> v 0)) v 100)))
+
+    (define (%jiffies-time ticks)
+      ;; `put_jiffies' (`sysdep.c:3564'): TICKS at HZ, as a Lisp time.
+      (let ((hz (%proc-hz)))
+        (make-lisp-time (quotient ticks hz)
+                        (* (remainder ticks hz) (quotient 1000000000 hz)))))
+
+    (define (%host-uptime)
+      ;; `get_host_uptime' (`sysdep.c:3487'): `clock_gettime
+      ;; (CLOCK_BOOTTIME)', converted to a Lisp time. A failure answers
+      ;; nil, as the C's does.
+      (let* ((fn (%c-func int "clock_gettime" (list int '*)))
+             (ts (make-c-struct (list long long) (list 0 0)))
+             (rv (fn 7 ts)))
+        (if (= rv 0)
+            (let ((v (parse-c-struct ts (list long long))))
+              (make-lisp-time (car v) (cadr v)))
+            #f)))
+
+    (define (%procfs-total-memory)
+      ;; "Total usable RAM in KiB", `procfs_get_total_memory'
+      ;; (`sysdep.c:3548'); 2 GiB when /proc/meminfo cannot be read.
+      (let ((text (%proc-read-file "/proc/meminfo")))
+        (if text
+            (let ((line (car (split-string text "\n"))))
+              (if (and line
+                       (string-prefix? "MemTotal:" line))
+                  (or (string->number
+                       (cadr (split-string line)))
+                      2097152)
+                  2097152))
+            2097152)))
+
+    (define (%major d) (logand (ash d -8) #xfff))
+    (define (%minor d)
+      (logior (logand d #xff) (logand (ash (logand d #xfff00000) -12))))
+    ;; ^ `MAJOR'/`MINOR' (`sysdep.c:3499').
+
+    (define (%procfs-ttyname rdev)
+      ;; `procfs_ttyname' (`sysdep.c:3502'): find the device in
+      ;; /proc/tty/drivers and append its minor number to the name.
+      (let ((text (%proc-read-file "/proc/tty/drivers")))
+        (if (not text)
+            ""
+            (let loop ((lines (split-string text "\n")) (name ""))
+              (cond
+               ((null? lines) name)
+               (else
+                (let ((fields (split-string (car lines))))
+                  (if (and (>= (length fields) 4)
+                           (= (%major rdev)
+                              (or (string->number (list-ref fields 2)) -1)))
+                      (let* ((range (list-ref fields 3))
+                             (dash (string-index range #\-))
+                             (beg (string->number
+                                   (if dash (substring range 0 dash) range)))
+                             (end (if dash
+                                      (string->number
+                                       (substring range (+ dash 1)))
+                                      beg)))
+                        (if (and beg end
+                                 (>= (%minor rdev) beg)
+                                 (<= (%minor rdev) end))
+                            (string-append (list-ref fields 1)
+                                           (number->string (%minor rdev)))
+                            (loop (cdr lines) name)))
+                      (loop (cdr lines) name)))))))))
+
+    (define (list-system-processes)
+      ;; `list_system_processes' (`sysdep.c:3356'): every numeric
+      ;; directory in /proc, read in `readdir' order and converted to a
+      ;; number, as the C converts `directory_files_internal''s answer.
+      (let ((dir (opendir "/proc")) (out '()))
+        (let loop ()
+          (let ((n (readdir dir)))
+            (if (eof-object? n)
+                (begin (closedir dir) (reverse out))
+                (let ((num (string->number n)))
+                  (when num (set! out (cons num out)))
+                  (loop)))))))
+
+    (define (%proc-pagesize)
+      ;; `getpagesize' (`sysdep.c:3774', the RSS unit).
+      ((%c-func int "getpagesize" '())))
+
+    (define (%proc-args text comm)
+      ;; The C's `/proc/PID/cmdline' walk (`sysdep.c:3793'): trailing
+      ;; NULs dropped, the child's NUL separators written as spaces,
+      ;; and whitespace and backslashes escaped. Empty means the C's
+      ;; `"[COMM]"' fallback.
+      (define (nul? c) (char=? c #\nul))
+      (let ((end (let loop ((i (string-length text)))
+                   (if (and (> i 0) (nul? (string-ref text (- i 1))))
+                       (loop (- i 1))
+                       i))))
+        (if (= end 0)
+            (string-append "[" comm "]")
+            (let loop ((i 0) (pieces '()))
+              (if (>= i end)
+                  (apply string-append (reverse pieces))
+                  (let ((c (string-ref text i)))
+                    (cond ((nul? c)
+                           (loop (+ i 1) (cons "\\ " pieces)))
+                          ((or (char-whitespace? c) (char=? c #\\))
+                           (loop (+ i 1)
+                                 (cons (string c) (cons "\\" pieces))))
+                          (else
+                           (loop (+ i 1) (cons (string c) pieces))))))))))
+
+    (define (process-attributes pid)
+      ;; `system_process_attributes' (`sysdep.c:3589'), the GNU/Linux
+      ;; arm. The alist is built by consing at the front in the C's
+      ;; push order, so the answer has the C's order.
+      (let ((dir (string-append "/proc/" (number->string pid))))
+        (guard (e (#t '()))
+          (let* ((st (stat dir))
+                 (uid (stat:uid st))
+                 (gid (stat:gid st))
+                 (attrs '())
+                 (comm "???"))
+            (define (push! key value)
+              (set! attrs (cons (cons key value) attrs)))
+            (push! 'euid uid)
+            (let ((pw (getpwuid uid)))
+              (when pw (push! 'user (passwd:name pw))))
+            (push! 'egid gid)
+            (let ((gr (getgrgid gid)))
+              (when gr (push! 'group (group:name gr))))
+            (let ((stat-text (%proc-read-file (string-append dir "/stat"))))
+              (when stat-text
+                (let* ((open (string-index stat-text #\())
+                       (close (string-rindex stat-text #\))))
+                  (when (and open close)
+                    (set! comm (substring stat-text (+ open 1) close)))
+                  (push! 'comm comm)
+                  (when (and close (> (string-length stat-text) (+ close 2)))
+                    (let ((fields (split-string
+                                   (substring stat-text (+ close 2)))))
+                      (when (>= (length fields) 22)
+                        (let* ((num (lambda (i) (string->number (list-ref fields i))))
+                               (state (list-ref fields 0))
+                               (ppid (num 1)) (pgrp (num 2)) (sess (num 3))
+                               (tty (num 4)) (tpgid (num 5))
+                               (minflt (num 7)) (cminflt (num 8))
+                               (majflt (num 9)) (cmajflt (num 10))
+                               (utime (num 11)) (stime (num 12))
+                               (cutime (num 13)) (cstime (num 14))
+                               (pri (num 15)) (nice (num 16))
+                               (thcount (num 17)) (start (num 19))
+                               (vsize (num 20)) (rss (num 21))
+                               (hz (%proc-hz)))
+                          (push! 'state state)
+                          (push! 'ppid ppid)
+                          (push! 'pgrp pgrp)
+                          (push! 'sess sess)
+                          (push! 'ttname (%procfs-ttyname (or tty 0)))
+                          (push! 'tpgid tpgid)
+                          (push! 'minflt minflt)
+                          (push! 'majflt majflt)
+                          (push! 'cminflt cminflt)
+                          (push! 'cmajflt cmajflt)
+                          (push! 'utime (%jiffies-time utime))
+                          (push! 'stime (%jiffies-time stime))
+                          (push! 'time (%jiffies-time (+ utime stime)))
+                          (push! 'cutime (%jiffies-time cutime))
+                          (push! 'cstime (%jiffies-time cstime))
+                          (push! 'ctime (%jiffies-time (+ cutime cstime)))
+                          (let ((boot (%host-uptime)))
+                            (when boot
+                              (let* ((tstart (%jiffies-time start))
+                                     (lstart (time-add boot tstart))
+                                     (etime (time-subtract (%host-uptime) tstart))
+                                     (seconds (float-time etime)))
+                                (push! 'start lstart)
+                                (push! 'etime etime)
+                                (push! 'pcpu
+                                       (if (> seconds 0)
+                                           (/ (* 100.0 (+ utime stime))
+                                              (* hz seconds))
+                                           0.0)))))
+                          (push! 'pri pri)
+                          (push! 'nice nice)
+                          (push! 'thcount thcount)
+                          (push! 'vsize (quotient vsize 1024))
+                          (let* ((rssk (* rss
+                                          (quotient (%proc-pagesize)
+                                                    1024))))
+                            (push! 'rss rssk)
+                            (push! 'pmem
+                                   (min 100.0
+                                        (* 100.0 (/ rssk
+                                                    (%procfs-total-memory))))))))))))
+            (let ((cmdline (%proc-read-file (string-append dir "/cmdline"))))
+              (when cmdline
+                (push! 'args (%proc-args cmdline comm))))
+            attrs)))))
+
     ))

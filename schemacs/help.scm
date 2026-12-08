@@ -40,14 +40,15 @@
     (only (schemacs subr) split-string keymap-canonicalize
           *minor-mode-map-alist*
           run-hooks *temp-buffer-setup-hook* *temp-buffer-show-hook*
-          temp-buffer-show-function)
+          *temp-buffer-show-function*)
     ;; the temporary buffer the walk edits in place
     ;; `with-current-buffer` is `save-current-buffer` with a
     ;; `set-buffer`, and the rest is what a help buffer is made of.
     (only (schemacs buffer)
           allocate-buffer *current-buffer* current-buffer buffer-name
           get-buffer-create erase-buffer delete-all-overlays
-          with-current-buffer buffer-local-value buffer-local-keymap
+          with-current-buffer buffer-local-value set-buffer-local-value!
+          buffer-local-keymap
           buffer-pt *inhibit-read-only* set!buffer-read-only
           set-buffer-modified-p kill-all-local-variables
           set!buffer-file-name
@@ -89,10 +90,12 @@
     ;; `prepare_to_modify_buffer`'s gate, which the temp buffer sets.
     (only (schemacs insdel) *inhibit-modification-hooks*)
     (only (schemacs core derived) derived-mode-p)
-    (only (schemacs fns) string-version-lessp)
+    (only (schemacs fns) string-version-lessp nthcdr)
     ;; the window a description is laid out in, and the separator line
     (only (schemacs frame) selected-window window-body-width
-          %window-start-set! set-window-point!)
+          %window-start-set! set-window-point!
+          selected-frame select-window window-live-p window-frame
+          window-list)
     (only (schemacs window)
           display-buffer set-window-hscroll! pop-to-buffer
           with-selected-window
@@ -126,12 +129,18 @@
     ;; `get` is the `suppress-keymap` property test, `accessible-keymaps`
     ;; is where a description starts, and `*tab-width*` is the unit
     ;; `describe-map--fill-columns` pads in.
-    (only (schemacs intervals) get)
+    (only (schemacs intervals) get put)
     (only (schemacs keymap) accessible-keymaps))
 
   (export substitute-quotes substitute-command-keys key-valid-p
           help--key-description-fontified
+          help-window-select help-window-setup
           help-buffer help-key help-setup-xref help--window-setup with-help-window
+          help-xref-stack set!help-xref-stack
+          help-xref-forward-stack set!help-xref-forward-stack
+          help-xref-stack-item set!help-xref-stack-item
+          *help-xref-stack* *help-xref-forward-stack*
+          *help-make-xrefs-function*
           with-output-to-temp-buffer internal-temp-output-buffer-show
           help-fns-function-name help--describe-command
           help--describe-map-compare help--shadow-lookup
@@ -439,16 +448,61 @@
     ;; a seam, exactly as Emacs reaches it through an autoload.
     ;; `help-mode.scm' installs it as it loads.
 
-    (define *help-xref-stack-item* #f)
-    ;; ^ `help-xref-stack-item' (`help-mode.el:496`). The xref stacks
-    ;; themselves are not carried - there are no buttons and no
-    ;; `help-follow' - so what `help-setup-xref' can do here is the part
-    ;; that re-enables the major mode and records the item.
+    (define *help-make-xrefs-function* (make-parameter #f))
+    ;; ^ `help-make-xrefs` (`help-mode.el:590') - `help-mode.scm`'s,
+    ;; which installs it as it loads. `help--window-setup` calls it where
+    ;; the C does (`help.el:2261`), and so does `help-mode-finish`.
 
-    (define *help-xref-following* #f)
+    ;; The xref stacks (`help-mode.el:113'-`:137') are `defvar-local`s
+    ;; in Emacs, so each is a parameter for the global default plus an
+    ;; accessor pair over the buffer's own slot - the tree's
+    ;; buffer-local convention. They live here, beside `help-setup-xref',
+    ;; rather than in `help-mode.scm`: that function is the one that
+    ;; pushes to them and it is this library's (a placement departure -
+    ;; `help-mode.el` is above `help.el` in Emacs, and below this file
+    ;; here, because the help commands call into it).
+    (define *help-xref-stack* (make-parameter '()))
+    ;; ^ `help-xref-stack': "A stack of ways by which to return to help
+    ;; buffers after following xrefs. ... An element looks like
+    ;; (POSITION FUNCTION ARGS...)."
+    (define (help-xref-stack)
+      (buffer-local-value (current-buffer) *help-xref-stack*
+                          (*help-xref-stack*)))
+    (define (set!help-xref-stack value)
+      (set-buffer-local-value! (current-buffer) *help-xref-stack* value))
+
+    (define *help-xref-forward-stack* (make-parameter '()))
+    ;; ^ `help-xref-forward-stack'.
+    (define (help-xref-forward-stack)
+      (buffer-local-value (current-buffer) *help-xref-forward-stack*
+                          (*help-xref-forward-stack*)))
+    (define (set!help-xref-forward-stack value)
+      (set-buffer-local-value! (current-buffer) *help-xref-forward-stack* value))
+
+    (define *help-xref-stack-item* (make-parameter #f))
+    ;; ^ `help-xref-stack-item': "An item for `help-follow-symbol' to
+    ;; push onto `help-xref-stack'." A `let` of it (as
+    ;; `help-mode-revert-buffer` does) is a dynamic binding, which is the
+    ;; convention's test for a parameter.
+    (define (help-xref-stack-item)
+      (buffer-local-value (current-buffer) *help-xref-stack-item*
+                          (*help-xref-stack-item*)))
+    (define (set!help-xref-stack-item value)
+      (set-buffer-local-value! (current-buffer) *help-xref-stack-item* value))
+
+    ;; `help-mode.el:118'-`:135': "An element looks like (POSITION FUNCTION
+    ;; ARGS...)" and the three are `permanent-local`, because
+    ;; `help-setup-xref` re-runs the major mode - which kills the buffer's
+    ;; locals - before it pushes. Without the property the first call's
+    ;; item is wiped by the second call's mode restart.
+    (put *help-xref-stack* 'permanent-local #t)
+    (put *help-xref-forward-stack* 'permanent-local #t)
+    (put *help-xref-stack-item* 'permanent-local #t)
+
+    (define *help-xref-following* (make-parameter #f))
     ;; ^ `help-xref-following': whether the *Help* buffer is being
-    ;; reused by a following command. Nothing here sets it (that is the
-    ;; xref machinery's), but `help-buffer' reads it, as the Lisp does.
+    ;; reused by a following command. `help-do-xref' `let`-binds it, so
+    ;; it is a parameter.
 
     (define (%help-arg args n)
       ;; The Nth optional argument of an Emacs DEFUN spelled as a rest
@@ -469,9 +523,7 @@
       ;; already exist."
       ;;--------------------------------------------------------------
       (buffer-name
-       ;; `help-xref-following` is a plain variable here - Emacs
-       ;; `setq`s it, nothing `let`-binds it - so it is read, not called.
-       (if (and *help-xref-following* (derived-mode-p 'help-mode))
+       (if (and (*help-xref-following*) (derived-mode-p 'help-mode))
            (current-buffer)
            (get-buffer-create "*Help*"))))
 
@@ -490,13 +542,77 @@
       ;; buffer, thus resetting local variables to the values set by the
       ;; mode and running the mode hooks."
       ;;
-      ;; The stack half is the xref machinery's and is not carried.
       ;;--------------------------------------------------------------
       (with-current-buffer (help-buffer)
+        ;; Re-enable major mode, killing all unrelated local vars.
         (when (*help-mode-function*)
           ((*help-mode-function*)))
-        (set! *help-xref-stack-item* item))
+        (when (help-xref-stack-item)
+          (set!help-xref-stack
+           (cons (cons (point) (help-xref-stack-item))
+                 (help-xref-stack)))
+          (set!help-xref-forward-stack '()))
+        (when interactive-p
+          ;; Truncate the stack.
+          (let ((tail (nthcdr 10 (help-xref-stack))))
+            (when (pair? tail) (set-cdr! tail '()))))
+        (set!help-xref-stack-item item))
       #f)
+
+    (define-custom help-window-select #f
+      "Non-nil means select help window for viewing.
+Choices are:
+
+ never (nil) Select help window only if there is no other window
+             on its frame.
+
+ other       Select help window if and only if it appears on the
+             previously selected frame, that frame contains at
+             least two other windows and the help window is
+             either new or showed a different buffer before.
+
+ always (t)  Always select the help window.
+
+If this option is non-nil and the help window appears on another
+frame, then give that frame input focus too.  Note also that if
+the help window appears on another frame, it may get selected and
+its frame get input focus even if this option is nil.
+
+This option has effect if and only if the help window was created
+by `with-help-window'.
+
+Also see `help-window-keep-selected'."
+      :type '(choice (const :tag "never (nil)" nil)
+                     (const :tag "other" other)
+                     (const :tag "always (t)" t))
+      :group 'help
+      :version "23.1")
+
+    (define (help-window-setup window . rest)
+      ;; GNU Emacs's `help-window-setup' (`help.el:2153'): "Set up help
+      ;; window WINDOW for `with-help-window'. ... Return VALUE."
+      ;;
+      ;; **What is carried**: the selected-frame arm - the help window is
+      ;; selected when `help-window-select' is `t', or `'other' and the
+      ;; frame has more than two non-minibuffer windows. **Not carried**:
+      ;; the cross-frame arm (`help-window-old-frame' and
+      ;; `select-frame-set-input-focus' - this tree selects frames
+      ;; explicitly), `help-window-display-message` (the "Type ... to
+      ;; delete help window" echo), and the `quit-restore` window
+      ;; parameter the `'other` test also reads (`help-setup 'same`), so
+      ;; a window that showed the same buffer before is selectable here
+      ;; where Emacs would not select it.
+      ;;--------------------------------------------------------------
+      (let ((value (if (pair? rest) (car rest) #f))
+            (select (help-window-select)))
+        (when (and (window-live-p window)
+                   (not (eq? window (selected-window)))
+                   (eq? (window-frame window) (selected-frame))
+                   (or (eq? select #t)
+                       (and (eq? select 'other)
+                            (> (length (window-list #f 'no-mini)) 2))))
+          (select-window window))
+        value))
 
     (define (help--window-setup buffer-or-name callback)
       ;; GNU Emacs's `help--window-setup' (`help.el:2254`), which
@@ -504,12 +620,16 @@
       ;; help mode, empty it, run the body with it current, and show it
       ;; in a window.
       ;;
+      ;; **What is carried** from the C beyond the buffer and the body:
+      ;; `(help-make-xrefs (current-buffer))` after the callback
+      ;; (`help.el:2261`), through `*help-make-xrefs-function*` - that
+      ;; is what trims the tail and adds the [back]/[forward] buttons.
       ;; **Not carried**: `help-window-point-marker`,
-      ;; `temp-buffer-window-setup-hook`, `help-make-xrefs` (no buttons
-      ;; here), `buffer-disable-undo` (undo is not on in a fresh buffer
-      ;; here) and `help-window-setup`'s reselection rules. The display
-      ;; is `display-buffer`, which is where `temp-buffer-window-show`
-      ;; ends, and it does not select the window.
+      ;; `temp-buffer-window-setup-hook`, `buffer-disable-undo` (undo is
+      ;; not on in a fresh buffer here) and `help-window-setup`'s
+      ;; reselection rules. The display is `display-buffer`, which is
+      ;; where `temp-buffer-window-show` ends, and it does not select the
+      ;; window.
       ;;--------------------------------------------------------------
       (let ((buffer (get-buffer-create buffer-or-name))
             (value #f))
@@ -530,7 +650,15 @@
             ;; area - which is what `help-fns--face-attributes` and its
             ;; siblings depend on.
             (parameterize ((*standard-output* (current-buffer)))
-              (set! value (callback)))))
+              (set! value (callback)))
+            ;; `(help-make-xrefs (current-buffer))` (`help.el:2261'):
+            ;; "This must be done after the buffer has been completely
+            ;; generated" - the docstring cross-references and the
+            ;; [back]/[forward] buttons. The scanning half of
+            ;; `help-make-xrefs` is not carried; the function still
+            ;; trims the tail and adds the navigation buttons.
+            (when (*help-make-xrefs-function*)
+              ((*help-make-xrefs-function*) (current-buffer)))))
         ;; `temp-buffer-window-show`'s tail (`window.el:113`), which is
         ;; what `help-window-setup` ends at: the buffer unmodified and
         ;; read-only, point at the top *before* the display (so the new
@@ -541,7 +669,11 @@
           (goto-char (point-min)))
         (let ((window (display-buffer buffer)))
           (when window
-            (set-window-hscroll! window 0)))
+            (set-window-hscroll! window 0))
+          ;; `help-window-setup (temp-buffer-window-show ...)` - the
+          ;; selection rule `help-window-select` asks for; with the
+          ;; option at its default nil it selects nothing new.
+          (help-window-setup window value))
         ;; "The return value from BODY will be returned" - Emacs's
         ;; `(prog1 (funcall callback) ...)'; `describe-variable` and its
         ;; siblings answer their buffer's text.
@@ -557,8 +689,8 @@
       (with-current-buffer buffer
         (set-buffer-modified-p #f)
         (goto-char (point-min)))
-      (if temp-buffer-show-function
-          (temp-buffer-show-function buffer)
+      (if (*temp-buffer-show-function*)
+          ((*temp-buffer-show-function*) buffer)
           (with-current-buffer buffer
             (let ((window (display-buffer buffer)))
               (when window

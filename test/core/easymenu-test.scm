@@ -162,16 +162,16 @@
              (command-interactive-spec (command-record-named "test-menu")))
 
 (test-assert "the bar binding is at the downcased name, as Emacs makes it"
-             (keymap-type? (keymap-lookup test-map (vector 'menu-bar 'test))))
+             (keymap-type? (%keymap-lookup test-map (vector 'menu-bar 'test))))
 (test-equal "and is this menu" "Test"
-            (keymap-prompt (keymap-lookup test-map (vector 'menu-bar 'test))))
+            (keymap-prompt (%keymap-lookup test-map (vector 'menu-bar 'test))))
 
 (test-equal "a leaf lookup gives the command, as Emacs's get_keyelt does"
-            'one-cmd (keymap-lookup test-menu (vector 'One)))
+            'one-cmd (%keymap-lookup test-menu (vector 'One)))
 (test-equal "a submenu lookup gives its keymap" "Sub"
-            (keymap-prompt (keymap-lookup test-menu (vector 'Sub))))
+            (keymap-prompt (%keymap-lookup test-menu (vector 'Sub))))
 (test-equal "and a submenu leaf its command" 'inner-cmd
-            (keymap-lookup test-menu (vector 'Sub 'Inner)))
+            (%keymap-lookup test-menu (vector 'Sub 'Inner)))
 
 (define (menu-order menu)
   ;; `keymap-order`'s front is the display front, as Emacs's alist is.
@@ -184,7 +184,7 @@
 (test-equal "an added item is at the end" '(One Two Sub Three)
             (menu-order test-menu))
 (test-equal "and its command is findable" 'three-cmd
-            (keymap-lookup test-menu (vector 'Three)))
+            (%keymap-lookup test-menu (vector 'Three)))
 
 (easy-menu-add-item test-menu #f (vector "Zero" 'zero-cmd #t) "One")
 (test-equal "BEFORE places an added item before its named neighbour"
@@ -202,11 +202,11 @@
 
 (easy-menu-change #f "Sub" (list (vector "Inner2" 'inner2-cmd #t)) #f test-menu)
 (test-equal "change replaces a submenu's items" 'inner2-cmd
-            (keymap-lookup test-menu (vector 'Sub 'Inner2)))
+            (%keymap-lookup test-menu (vector 'Sub 'Inner2)))
 (test-assert "and the old item is gone"
-             (not (keymap-lookup test-menu (vector 'Sub 'Inner))))
+             (not (%keymap-lookup test-menu (vector 'Sub 'Inner))))
 (test-equal "the submenu keeps its prompt" "Sub"
-            (keymap-prompt (keymap-lookup test-menu (vector 'Sub))))
+            (keymap-prompt (%keymap-lookup test-menu (vector 'Sub))))
 
 ;; A menu-level :visible nil form makes the menu invisible: create-menu
 ;; answers nil, as Emacs's `(if (equal visible ''nil) nil ...)' does.

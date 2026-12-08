@@ -2,7 +2,7 @@
  (scheme base)
  (scheme write)
  (only (srfi 64) test-assert test-equal test-begin test-end)
- (only (guile) setvbuf)
+ (only (guile) setvbuf current-module)
  (only (ice-9 exceptions) exception-message)
  (only (schemacs command)
        define-command define-alias command-record-of command-procedure
@@ -20,7 +20,13 @@
        *read-char-event-function* *message-clear-function*
        *read-key-sequence-function* *read-key-sequence-vector-function*
        *interactive-read-function-name-function*
-       command-autoload-names command-name)
+       command-autoload-names command-name
+       ;; The command-advice substrate `nadvice.el` gives commands
+       ;; (`command.scm`'s advice section).
+       command-spec-form command-module
+       command-advice-add! command-advice-remove!
+       advice-eval-interactive-spec current-prefix-arg
+       run-command %run-command)
  (only (schemacs buffer)
        allocate-buffer with-current-buffer current-buffer
        set!buffer-read-only)
@@ -696,3 +702,125 @@ read-only check."
 (test-equal "a name that is not autoloadable still answers #f"
             #f (command-record-named 'no-such-command-anywhere))
 (test-end "autoload")
+
+(test-begin "advice")
+;;--------------------------------------------------------------
+;; GNU Emacs advises a command through its *function cell*: `add-function'
+;; on `(symbol-function cmd)', and `call-interactively' then asks the
+;; advised object for its interactive form (`nadvice.el:172`,
+;; `advice-eval-interactive-spec'). This tree's function cell for a
+;; command is its `<command-type>' record, so advice is kept beside the
+;; record and command execution (`run-command', `call-interactively')
+;; runs the chain. A direct `(NAME ...)' Scheme call still calls the
+;; bound procedure, unadvised - a named departure.
+;;--------------------------------------------------------------
+(define *advice-got* (make-parameter 'none))
+(define *advice-log* (make-parameter '()))
+
+(define-command (advice-p-command arg)
+  "Record the argument its `p' specification reads."
+  (interactive "p")
+  (*advice-got* arg))
+
+(define-command (advice-expr-command a b)
+  "Record the two arguments its `interactive' expression answers."
+  (interactive (list 10 20))
+  (*advice-got* (list a b)))
+
+(define (advice-around main . args)
+  (*advice-log* (cons args (*advice-log*)))
+  (apply main args))
+
+(define (advice-with-interactive main . args)
+  (apply main args))
+(set-procedure-property! advice-with-interactive 'interactive
+                         (lambda (original-spec) (list 99)))
+
+(test-equal "a string specification is kept raw, to be re-run"
+            "p"
+            (command-spec-form (command-record-of advice-p-command)))
+(test-equal "an expression specification is kept as the form it was"
+            '(list 10 20)
+            (command-spec-form (command-record-of advice-expr-command)))
+(test-equal "the defining module is the one the specification evaluates in"
+            #t
+            (eq? (command-module (command-record-of advice-p-command))
+                 (current-module)))
+
+;; `advice-eval-interactive-spec' is the callint machinery over a raw
+;; specification: a string runs the codes against `current-prefix-arg'
+;; (`(interactive "p")' with `C-u' is 4, Emacs 31.1 measured), and a
+;; list is the expression itself.
+(test-equal "a raw `p' specification reads the prefix argument"
+            '(4)
+            (parameterize ((current-prefix-arg '(4)))
+              (advice-eval-interactive-spec "p")))
+(test-equal "and answers 1 without one"
+            '(1)
+            (parameterize ((current-prefix-arg #f))
+              (advice-eval-interactive-spec "p")))
+(test-equal "an expression specification evaluates to the argument list"
+            '(10 20)
+            (parameterize ((current-prefix-arg #f))
+              (advice-eval-interactive-spec '(list 10 20))))
+(test-equal "a nil specification is no arguments"
+            '()
+            (parameterize ((current-prefix-arg #f))
+              (advice-eval-interactive-spec #f)))
+
+(test-equal "an advised command runs the advice around the body"
+            '(4 ((4)))
+            (begin
+              (*advice-got* 'none)
+              (*advice-log* '())
+              (command-advice-add! advice-p-command ':around advice-around)
+              (run-command (command-record-of advice-p-command) '(4))
+              (list (*advice-got*) (*advice-log*))))
+
+(test-equal "removing the advice restores the bare command"
+            '(4 ())
+            (begin
+              (*advice-log* '())
+              (command-advice-remove! advice-p-command advice-around)
+              (run-command (command-record-of advice-p-command) '(4))
+              (list (*advice-got*) (*advice-log*))))
+
+;; The advice's own interactive function decides the arguments, as
+;; Emacs's `advice--interactive-form' lets it: it is called with the
+;; command's original form and answers the argument list.
+(test-equal "an advice's interactive function replaces the arguments"
+            99
+            (begin
+              (command-advice-add! advice-p-command ':around
+                                   advice-with-interactive)
+              (run-command (command-record-of advice-p-command) '(4))
+              (*advice-got*)))
+(test-equal "and it was given the command's original specification"
+            "p"
+            (let ((seen 'none))
+              (set-procedure-property! advice-with-interactive 'interactive
+                                       (lambda (original)
+                                         (set! seen original)
+                                         (list 7)))
+              (run-command (command-record-of advice-p-command) '(4))
+              (command-advice-remove! advice-p-command
+                                      advice-with-interactive)
+              seen))
+
+(test-equal "advice on a command with an expression specification runs too"
+            '(10 20)
+            (begin
+              (command-advice-add! advice-expr-command ':around advice-around)
+              (run-command (command-record-of advice-expr-command))
+              (command-advice-remove! advice-expr-command advice-around)
+              (*advice-got*)))
+
+(test-equal "removing advice that is not there answers #f"
+            #f
+            (command-advice-remove! advice-p-command advice-around))
+(test-equal "advising something that is not a command is an error"
+            #t
+            (guard (e (#t #t))
+              (command-advice-add! 'no-such-command ':around advice-around)
+              #f))
+(test-end "advice")

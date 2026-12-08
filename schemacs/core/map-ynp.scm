@@ -190,7 +190,7 @@
                 ;; "Show the answer to the question."
                 (message "%s%s" full-prompt (key-description chars))
                 (cons chars
-                      (and chars (km:keymap-lookup answers chars)))))))
+                      (and chars (km:%keymap-lookup answers chars)))))))
         (define (show-help)
           ;; `def` = help: Emacs's page, built from HELP and the action
           ;; alist. `(princ ...)` into the help window is `insert` here.

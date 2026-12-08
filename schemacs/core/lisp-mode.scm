@@ -1509,7 +1509,10 @@
               ;; true - so the fallback below would never run.
               (let ((pt (point)))
                 (skip-syntax-backward " ")
-                (if (= (preceding-char) 40)     ; ?\(
+                ;; Emacs's `preceding-char` is 0 at the beginning of the
+                ;; buffer; this tree's answers `#f`, so the test is on a
+                ;; character that is there.
+                (if (char=? (or (preceding-char) #\nul) #\()
                     (cons (current-column) (current-column))
                     (begin (goto-char pt) #f)))
               #f)

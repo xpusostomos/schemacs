@@ -6344,6 +6344,45 @@ def check_dired_delete():
     return problems
 
 
+def check_auto_revert():
+    """A file changed on disk is reverted while the editor sits idle.
+
+    This is the end-to-end check of `autorevert.el` over the inotify
+    backend: the terminal's `select` waits on the watch's descriptor
+    the way Emacs's `pselect` waits on its input wait mask, the
+    callback reverts the buffer, and the redisplay follows. Nothing is
+    typed after startup - the change comes from another process.
+    """
+    import os as _os
+    d = tempfile.mkdtemp(prefix="schemacs-autorevert-")
+    cfg = _os.path.join(d, "config")
+    _os.makedirs(_os.path.join(cfg, "schemacs"), exist_ok=True)
+    open(_os.path.join(cfg, "schemacs", "init.scm"), "w").write(
+        NO_SPLASH_INIT
+        + "(import (schemacs files) (schemacs autorevert) (schemacs subr))\n"
+        # Every file visited turns Auto-Revert Mode on, so the file on
+        # the command line has it - the same hook a user would set.
+        + "(add-hook *find-file-hook* (lambda () (auto-revert-mode 1)))\n")
+    path = _os.path.join(d, "watched.txt")
+    open(path, "w").write("before-change\n")
+    problems = []
+
+    def during():
+        open(path, "w").write("changed-outside\n")
+        # Give the editor time to run the callback and repaint; the
+        # drain after `during' collects whatever it drew.
+        time.sleep(0.8)
+
+    out = drive([], path, during=during, config=cfg)
+    screen = screen_of(out)
+    if "changed-outside" not in screen:
+        problems.append("the file changed on disk but the screen still "
+                        "shows the old text:\n  " + repr(screen))
+    if "before-change" in screen:
+        problems.append("the old text is still on the screen")
+    return problems
+
+
 def check_view():
     """`v' in Dired examines the file in View mode; `q' returns to Dired.
 
@@ -6970,6 +7009,7 @@ CHECKS = {
     "dired": check_dired,
     "dired-delete": check_dired_delete,
     "view": check_view,
+    "auto-revert": check_auto_revert,
     "find-file-read-only": check_find_file_read_only,
     "find-alternate-file": check_find_alternate_file,
     "revert-buffer": check_revert_buffer,

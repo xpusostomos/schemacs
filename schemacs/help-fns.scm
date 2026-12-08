@@ -41,12 +41,13 @@
 
   (import
     (scheme base)
+    (only (scheme read) read)
     (only (guile) caddr sort string<? logand most-positive-fixnum
           string-join hashv-ref)
     (only (schemacs editfns)
           insert point point-min eolp bolp delete-region save-excursion goto-char
           char-before line-beginning-position buffer-string format format-message
-          forward-line point-max propertize)
+          forward-line point-max propertize buffer-substring following-char)
     (only (schemacs search) re-search-backward re-search-forward)
     (only (schemacs textmodes fill) fill-region-as-paragraph fill-paragraph)
     (only (schemacs textmodes paragraphs) forward-paragraph)
@@ -60,7 +61,7 @@
           ;; `delete-dups` (`subr.el`), `last` (the attribute-table's
           ;; right-aligned labels) and `add-hook` for the two face
           ;; describe functions Emacs hooks onto the list.
-          ensure-list delete-dups last add-hook car-safe cdr-safe)
+          ensure-list delete-dups last add-hook car-safe cdr-safe intern-soft)
     ;; The `describe-minor-mode` family's three dependencies: the
     ;; indicator lookup and its completion table are `mouse.scm`'s (placed
     ;; there because they are what the mode line evaluates), and the seam
@@ -86,7 +87,7 @@
           with-help-window help-buffer help-setup-xref
           help--key-description-fontified help-fns-function-name
           *describe-function-1-function*
-          help-map %help-arg *help-xref-stack-item*)
+          help-map %help-arg set!help-xref-stack-item)
     (only (schemacs keyboard)
           where-is-internal command-remapping *overriding-local-map* undefined)
     (only (schemacs keymap) keymapp keymap-type? keymap-index
@@ -111,12 +112,15 @@
           swhitespace spunct sword ssymbol sopen sclose squote sstring
           smath sescape scharquote scomment sendcomment sinherit
           scomment-fence sstring-fence smax
+          skip-chars-forward skip-syntax-backward char-syntax
+          with-syntax-table standard-syntax-table
           %comstart-first? %comstart-second? %comend-first? %comend-second?
           %prefix-flag? %styleb-bit %stylec2 %nested?)
     (only (schemacs chartab) char-table? char-table-parent)
     ;; the arrow a menu separator uses when the display can draw it
     (only (schemacs international mule) char-displayable-p)
     (only (schemacs help) substitute-command-keys describe-vector)
+    (only (schemacs core lisp) forward-sexp)
     (only (schemacs cmds) self-insert-command beginning-of-line)
     (only (schemacs simple) make-separator-line))
 
@@ -131,7 +135,7 @@
           help-fns--insert-bindings help-fns--insert-menu-bindings
           help-fns--obsolete
           help-fns--ensure-empty-line ensure-empty-lines
-          describe-variable
+          describe-variable variable-at-point
           ;; The face/command describing half - `help-fns.el:345',
           ;; `:1830', and the two `faces.el' readers it prompts with.
           describe-command describe-face read-face-name face-at-point
@@ -881,7 +885,7 @@ Will show the info of SYMBOL as a function, variable, and/or face."
           (for-each
            (lambda (backend)
              (when ((cadr backend) symbol)
-               (set! *help-xref-stack-item* #f)
+               (set!help-xref-stack-item #f)
                ((caddr backend) symbol)
                (set! docs
                      (cons (cons (car backend)
@@ -909,7 +913,7 @@ Will show the info of SYMBOL as a function, variable, and/or face."
               (loop (cdr docs))))
           ;; "Don't record the `describe-variable' item in the stack."
           (when (pair? (cdr (reverse docs)))
-            (set! *help-xref-stack-item* #f)
+            (set!help-xref-stack-item #f)
             (help-setup-xref (list describe-symbol symbol) #f))
           (goto-char (point-max))
           #f)))
@@ -1112,6 +1116,49 @@ When called from Lisp, COMMAND may also be a function object."
                       (list (string->symbol name))
                       (string->symbol name))
                   (if multiple '() #f)))))))
+
+    (define (variable-at-point . args)
+      ;; GNU Emacs's `variable-at-point' (`help-fns.el:1304'): "Return
+      ;; the bound variable symbol found at or before point. Return 0 if
+      ;; there is no such symbol. If ANY-SYMBOL is non-nil, don't insist
+      ;; the symbol be bound."
+      ;;
+      ;; **The first arm is ported; the second is not carried.**
+      ;; Emacs's fallback asks `find-tag-default' of the tag tables
+      ;; (`etags.el'), which this tree does not have; a point that is
+      ;; not on a readable symbol therefore answers 0 here, where Emacs
+      ;; may find the word at point in a TAGS table or in the source.
+      ;;
+      ;; **"Bound" means "customizable".** Emacs asks `boundp' of its one
+      ;; obarray; a Scheme binding cannot be reached by name, and the
+      ;; names this tree can answer for are its `define-custom' options
+      ;; (`custom-variable-p'), so that is the test. ANY-SYMBOL skips it.
+      ;;
+      ;; The symbol is read with the Scheme reader - the same departure
+      ;; `eval-expression' records - and the syntax classes are the
+      ;; standard table's, which is the table `emacs-lisp-mode' starts
+      ;; from (`emacs-lisp-mode-syntax-table' lives in a library above
+      ;; this one).
+      ;;--------------------------------------------------------------
+      (let ((any-symbol (if (pair? args) (car args) #f)))
+        (or (guard (e (else #f))
+              (with-syntax-table
+                  (standard-syntax-table)
+                (lambda ()
+                  (save-excursion
+                    (skip-chars-forward "'")
+                    (or (not (zero? (skip-syntax-backward "_w")))
+                        (eqv? (char-syntax (following-char)) #\w)
+                        (eqv? (char-syntax (following-char)) #\_)
+                        (forward-sexp -1))
+                    (skip-chars-forward "'")
+                    (let ((obj (read (open-input-string
+                                      (buffer-substring (point)
+                                                        (point-max))))))
+                      (and (symbol? obj)
+                           (or any-symbol (custom-variable-p obj))
+                           obj))))))
+            0)))
 
     (define (describe-variable-custom-version-info variable . args)
       ;; GNU Emacs's `describe-variable-custom-version-info'

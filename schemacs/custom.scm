@@ -87,7 +87,18 @@
     ;; itself is what `#'` reads as, and leaving it out is the "unexpected
     ;; syntax in form ()" the compiler says when it is missing.
     (only (guile) datum->syntax identifier? quasisyntax syntax syntax->datum
-          syntax-case unsyntax unsyntax-splicing with-syntax)
+          syntax-case unsyntax unsyntax-splicing with-syntax
+          ;; `define-custom` records the module a variable was declared
+          ;; in, so that `custom-local-setter` can find the accessor
+          ;; pair's `set!NAME` writer - Emacs's obarray reaches a
+          ;; buffer-local binding by name, and this is the nearest
+          ;; reflective equivalent.
+          current-module module-ref
+          ;; `custom-load-symbol` is Emacs's `require`/`load` of the
+          ;; libraries named in a symbol's `custom-loads`; in this tree
+          ;; a library is a module and is reached with `resolve-module`.
+          ;; The hash table is the registry those names resolve through.
+          resolve-module make-hash-table hash-ref hash-set!)
     ;; `get' and `put' are `fns.c`'s symbol properties, in their own
     ;; leaf so that this library can sit below `character' and `fns' -
     ;; see that library's header.
@@ -100,15 +111,20 @@
    custom-initialize-changed custom-initialize-delay
    custom-reevaluate-setting *custom-delayed-init-variables*
    custom-set-default custom-set-minor-mode
+   custom-local-setter %custom-variable-name
+   *custom-local-buffer* *custom-set-local-function*
    set-set-default-function!
    custom-add-to-group custom-add-option custom-add-frequent-value
    custom-add-version custom-add-package-version custom-add-load
-   custom-add-link custom-add-dependencies
+   custom-autoload custom-load-symbol register-custom-load!
+   custom-add-link custom-add-dependencies custom-add-choice
    custom-handle-keyword custom-handle-all-keywords
    defgroup custom-declare-group custom-group-of-mode
-   custom-variable-p custom-variable-names
+   custom-variable-p custom-variable-names custom-group-names
    custom--standard-value custom--standard-value-p
+   custom-variable-theme-value
    custom--getter custom--setter custom--bound?
+   custom-fix-face-spec
    ;; `custom-set-variables' is the theme module's - it records into the
    ;; `user' theme, which is the theme machinery's; the defcustom half
    ;; stays here.
@@ -119,6 +135,12 @@
     ;;--------------------------------------------------------------
     ;; The groups
     ;;--------------------------------------------------------------
+
+    (define custom-group-names '())
+    ;; ^ The customization groups declared so far, newest first. **A
+    ;; stand-in for the obarray**, as `custom-variable-names` is: Emacs
+    ;; finds a group's parents with `mapatoms` over every symbol, and
+    ;; this tree has no obarray, so the groups are kept as a list.
 
     (define *custom-current-group-alist* (make-parameter '()))
     ;; ^ GNU Emacs's `custom-current-group-alist': "Alist of (FILE . GROUP)
@@ -173,6 +195,77 @@
         (unless (member load (or loads '()))
           (put symbol 'custom-loads (cons load (or loads '()))))))
 
+    ;;----------------------------------------------------------------
+    ;; Loading the libraries that define options
+    ;; (`custom.el:681'-`:752')
+    ;;----------------------------------------------------------------
+
+    (define *custom-load-recursion* (make-parameter #f))
+    ;; ^ GNU Emacs's `custom-load-recursion': "Hack to avoid recursive
+    ;; dependencies." Emacs `let`-binds it around the loads, so it is a
+    ;; parameter here.
+
+    (define custom-load-registry (make-hash-table))
+    ;; ^ **This tree's stand-in for `require`/`load-history`.** Emacs's
+    ;; LOAD names in a symbol's `custom-loads` are library file names or
+    ;; feature names, and `custom-load-symbol` either `require`s the
+    ;; feature or `load`s the file. A library here has no file and no
+    ;; feature; it is a module. This table maps a LOAD name (a string,
+    ;; or a symbol, stringified) to that module name, and a name that is
+    ;; not registered falls back to the `(schemacs NAME)` convention -
+    ;; which is what makes Emacs's own names work for the tree's
+    ;; libraries (`cus-edit` is `(schemacs cus-edit)`).
+
+    (define (register-custom-load! name module)
+      ;; Register LOAD NAME (a symbol or a string) as MODULE. Emacs's
+      ;; libraries register themselves through the `custom-autoload`
+      ;; calls its autoload cookies generate; a Scheme library has no
+      ;; cookie, so a package that wants `custom-autoload` to be able to
+      ;; load it calls this once, beside the autoload.
+      ;;--------------------------------------------------------------
+      (hash-set! custom-load-registry
+                 (if (symbol? name) (symbol->string name) name)
+                 module))
+
+    (define (custom-autoload symbol load . rest)
+      ;; GNU Emacs's `custom-autoload' (`custom.el:681`): "Mark SYMBOL
+      ;; as autoloaded custom variable and add dependency LOAD. If NOSET
+      ;; is non-nil, don't bother autoloading LOAD when setting the
+      ;; variable."
+      ;;--------------------------------------------------------------
+      (let ((noset (and (pair? rest) (car rest))))
+        (put symbol 'custom-autoload (if noset 'noset #t))
+        (custom-add-load symbol load)))
+
+    (define (custom-load-symbol symbol)
+      ;; GNU Emacs's `custom-load-symbol' (`custom.el:720`): "Load all
+      ;; dependencies for SYMBOL."
+      ;;
+      ;; Emacs first requires `cus-load` and `cus-start`, the two
+      ;; generated files that map every option to its library. There is
+      ;; no such pair here: a `define-custom` declaration runs when its
+      ;; own library is evaluated, and the imports have usually done
+      ;; that already. What remains is the walk of the symbol's own
+      ;; `custom-loads`, with Emacs's recursion guard and its
+      ;; `ignore-errors` around each load.
+      ;;--------------------------------------------------------------
+      (unless (*custom-load-recursion*)
+        (parameterize ((*custom-load-recursion* #t))
+          (for-each
+           (lambda (load)
+             (let* ((name (if (symbol? load) (symbol->string load) load))
+                    (module (hash-ref custom-load-registry name)))
+               ;; A registered module first; then Emacs's LOAD name read
+               ;; as the tree's `(schemacs NAME)`. Unloaded and
+               ;; unloadable is Emacs's `ignore-errors` arm.
+               (guard (e (#t #f))
+                 (if module
+                     (resolve-module module)
+                     (resolve-module
+                      (list 'schemacs (string->symbol name)))))))
+           (or (get symbol 'custom-loads) '()))))
+      #f)
+
     (define (custom-add-option symbol option)
       ;; GNU Emacs's `custom-add-option': "To the variable SYMBOL add
       ;; OPTION."
@@ -213,6 +306,36 @@
              (set! new-deps (cons dep new-deps))))
          value)
         (put symbol 'custom-dependencies new-deps)))
+
+    (define (%custom-choice-key choice)
+      ;; Emacs's `(caddr (member :tag elem))' - the *value* after a
+      ;; `:tag' keyword, not the tag's text. A choice with no `:tag' has
+      ;; nil for it, which is why two untagged choices compare equal.
+      ;;--------------------------------------------------------------
+      (let ((m (memq ':tag choice)))
+        (and m
+             (pair? (cdr m))
+             (pair? (cdr (cdr m)))
+             (car (cdr (cdr m))))))
+
+    (define (custom-add-choice variable choice)
+      ;; GNU Emacs's `custom-add-choice' (`custom.el:1807`): "Add CHOICE
+      ;; to the custom type of VARIABLE. If a choice with the same tag
+      ;; already exists, no action is taken."
+      ;;
+      ;; Placed with the other `custom-add-*` functions rather than at
+      ;; its C line, which is in the file's theme half; there is no
+      ;; theme machinery in this library to put it beside.
+      ;;--------------------------------------------------------------
+      (let ((choices (get variable 'custom-type)))
+        (unless (and (pair? choices) (eq? (car choices) 'choice))
+          (error "Not a choice type: ~a" choices))
+        (let ((key (%custom-choice-key choice)))
+          (let loop ((rest (cdr choices)))
+            (cond ((null? rest)
+                   (put variable 'custom-type (append choices (list choice))))
+                  ((equal? (%custom-choice-key (car rest)) key) #f)
+                  (else (loop (cdr rest))))))))
 
     ;;--------------------------------------------------------------
     ;; The `defgroup' macro (`custom.el:501'-`:577')
@@ -258,6 +381,8 @@
             (set-cdr! elt symbol)
             (*custom-current-group-alist*
              (cons (cons #f symbol) (*custom-current-group-alist*)))))
+      (unless (memq symbol custom-group-names)
+        (set! custom-group-names (cons symbol custom-group-names)))
       ;; "Run `custom-declare-variable-hook'" (Emacs's `custom-define-hook').
       (for-each (lambda (hook) (hook)) (*custom-declare-variable-hook*))
       symbol)
@@ -452,6 +577,15 @@
       (let ((sv (get variable 'standard-value)))
         (and sv (equal? value ((car sv))))))
 
+    (define (custom-variable-theme-value variable)
+      ;; GNU Emacs's `custom-variable-theme-value' (`custom.el:1736'):
+      ;; "Return (list VALUE) indicating the custom theme value of
+      ;; VARIABLE. ... This function returns nil if no custom theme
+      ;; specifies a value for VARIABLE."
+      ;;--------------------------------------------------------------
+      (let ((theme-value (get variable 'theme-value)))
+        (and theme-value (cdr (car theme-value)))))
+
     (define (custom-variable-p variable)
       ;; GNU Emacs's `custom-variable-p`: "A customizable variable is
       ;; either (i) a variable whose property list contains a non-nil
@@ -616,6 +750,22 @@
       ;;--------------------------------------------------------------
       (set! *set-default-function* function))
 
+    (define *custom-local-buffer* (make-parameter #f))
+    ;; ^ GNU Emacs's `custom-local-buffer' (`custom.el:751`): "Non-nil,
+    ;; in a Customization buffer, means customize a specific buffer. If
+    ;; this variable is non-nil, it should be a buffer, and it means
+    ;; customize the local bindings of that buffer." A parameter, as the
+    ;; convention makes every dynamically bound variable; Emacs also
+    ;; makes it a *permanent local* of the Custom buffer, which has no
+    ;; counterpart for a global parameter.
+
+    (define *custom-set-local-function* (make-parameter #f))
+    ;; This tree's seam for the local arm below: it belongs to a
+    ;; buffer-aware library (`with-current-buffer` is `buffer.scm`'s, and
+    ;; this library sits below it), so `cus-edit.scm` installs a
+    ;; procedure `(VARIABLE VALUE)` that writes the target buffer's local
+    ;; binding through `custom-local-setter`.
+
     (define (custom-set-default variable value)
       ;; GNU Emacs's `custom-set-default' (`custom.el:759`): "Default
       ;; :set function for a customizable variable. Normally, this sets
@@ -623,39 +773,50 @@
       ;; `custom-local-buffer' is non-nil, this sets the local binding in
       ;; that buffer instead."
       ;;
-      ;; **The `custom-local-buffer' arm is not carried**: it exists for
-      ;; the Customize buffer, which is not ported (cus-edit.scm is
-      ;; partial), and nothing here can bind it. The default arm is the
-      ;; C's `set-default-toplevel-value', spelled with the writer
-      ;; `define-custom' recorded for the binding - which calls the
-      ;; parameter, this tree's way of setting a default.
+      ;; **The local arm is carried through a seam and a reflective
+      ;; lookup.** Emacs `set`s the variable in that buffer; this tree's
+      ;; options are parameters, so the writer is the accessor pair's
+      ;; `set!NAME` - found by `custom-local-setter` in the module that
+      ;; declared the option. An option with no such writer (a plain
+      ;; parameter) has no per-buffer storage here; it signals rather
+      ;; than silently changing the global, which is the named
+      ;; variable-system departure.
+      ;;
+      ;; The default arm is the C's `set-default-toplevel-value`, spelled
+      ;; with the writer `define-custom' recorded for the binding -
+      ;; which calls the parameter, this tree's way of setting a default.
       ;;--------------------------------------------------------------
-      ;; The writer `define-custom` recorded (`custom-writer`).
-      ;; `custom--setter` is not used here: it raises for a plain
-      ;; variable, and this arm exists for exactly the plain variable
-      ;; Emacs sets with `set-default-toplevel-value`.
-      (let ((writer (get variable 'custom-writer)))
-        (if writer
-            (writer variable value)
-            ;; **The plain-variable arm is Emacs's
-            ;; `set-default-toplevel-value`.** It was missing, so
-            ;; `custom-set-default` on a symbol that no `define-custom`
-            ;; declared did nothing at all; Emacs sets the symbol's
-            ;; default value whether or not it was ever customized.
-            ;;
-            ;; `set-default` arrives through a seam: it is `data.c`'s,
-            ;; and `data.scm` sits above `buffer`, which sits above
-            ;; `character`, which imports this library - so importing
-            ;; `data` here would close a cycle (measured: "no code for
-            ;; module (schemacs custom)"). `data.scm` installs the
-            ;; writer as it loads.
-            ;; **A plain variable, so it is read bare** - `(*x*)` is
-            ;; how a *parameter* is read, and writing that here called
-            ;; the installed writer with no arguments (measured: "Wrong
-            ;; number of arguments to #<procedure set-default (a b)>").
-            (if *set-default-function*
-                (*set-default-function* variable value)
-                #f))))
+      (if (*custom-local-buffer*)
+          (if (*custom-set-local-function*)
+              ((*custom-set-local-function*) variable value)
+              (error "Buffer-local customization is not supported for ~a"
+                     variable))
+          ;; The writer `define-custom` recorded (`custom-writer`).
+          ;; `custom--setter` is not used here: it raises for a plain
+          ;; variable, and this arm exists for exactly the plain variable
+          ;; Emacs sets with `set-default-toplevel-value`.
+          (let ((writer (get variable 'custom-writer)))
+            (if writer
+                (writer variable value)
+                ;; **The plain-variable arm is Emacs's
+                ;; `set-default-toplevel-value`.** It was missing, so
+                ;; `custom-set-default` on a symbol that no `define-custom`
+                ;; declared did nothing at all; Emacs sets the symbol's
+                ;; default value whether or not it was ever customized.
+                ;;
+                ;; `set-default` arrives through a seam: it is `data.c`'s,
+                ;; and `data.scm` sits above `buffer`, which sits above
+                ;; `character`, which imports this library - so importing
+                ;; `data` here would close a cycle (measured: "no code for
+                ;; module (schemacs custom)"). `data.scm` installs the
+                ;; writer as it loads.
+                ;; **A plain variable, so it is read bare** - `(*x*)` is
+                ;; how a *parameter* is read, and writing that here called
+                ;; the installed writer with no arguments (measured: "Wrong
+                ;; number of arguments to #<procedure set-default (a b)>").
+                (if *set-default-function*
+                    (*set-default-function* variable value)
+                    #f)))))
 
     (define (%custom-bare-name symbol)
       ;; The Emacs spelling of a `define-custom` variable's name: this
@@ -672,6 +833,60 @@
                  (char=? (string-ref s (- n 1)) #\*))
             (string->symbol (substring s 1 (- n 1)))
             #f)))
+
+    (define (%custom-starred-name symbol)
+      (let ((s (symbol->string symbol)))
+        (and (> (string-length s) 0)
+             (string->symbol (string-append "*" s "*")))))
+
+    (define (%custom-declared? symbol)
+      (and (symbol? symbol)
+           (or (get symbol 'custom-reader)
+               (get symbol 'standard-value)
+               (get symbol 'custom-type))))
+
+    (define (%custom-variable-name symbol)
+      ;; Answer the spelling of SYMBOL that carries this tree's
+      ;; `define-custom` properties, when the caller used the other one.
+      ;; A user option declared as `*tab-width*` is reachable from the
+      ;; bare `tab-width` that init files and the Emacs sources write;
+      ;; `debug-on-error` is declared bare and reachable from its
+      ;; starred spelling. Emacs needs no such hop - its obarray has one
+      ;; name - so this is the two-spelling rule `custom-set-minor-mode`
+      ;; already carries, exported for `setopt` and the toggles.
+      ;;--------------------------------------------------------------
+      (if (or (not (symbol? symbol)) (%custom-declared? symbol))
+          symbol
+          (let* ((bare (%custom-bare-name symbol))
+                 (starred (and (not bare) (%custom-starred-name symbol))))
+            (cond ((and bare (%custom-declared? bare)) bare)
+                  ((and starred (%custom-declared? starred)) starred)
+                  (else symbol)))))
+
+    (define (custom-record-declaring-module! symbol module)
+      ;; Record the library an option was declared in. A private half of
+      ;; `define-custom`'s expansion: `custom-local-setter` looks the
+      ;; accessor pair up in it, the way Emacs's obarray finds the
+      ;; buffer-local binding by name.
+      ;;--------------------------------------------------------------
+      (put symbol 'custom-module module))
+
+    (define (custom-local-setter symbol)
+      ;; The writer for SYMBOL's *buffer-local* binding, or #f. Emacs
+      ;; reaches it with `set-local` on the obarray; a Scheme binding
+      ;; has no reflection by name, so an accessor-pair option's
+      ;; `set!NAME` - defined beside its reader in the library that
+      ;; declared it - is looked up with `module-ref`. This is what
+      ;; `setopt-local` and `custom-set-default`'s local arm call.
+      ;;--------------------------------------------------------------
+      (let* ((sym (%custom-variable-name symbol))
+             (module (and (symbol? sym) (get sym 'custom-module)))
+             (base (and (symbol? sym) (or (%custom-bare-name sym) sym))))
+        (and module base
+             (module-ref module
+                         (string->symbol
+                          (string-append "set!" (symbol->string base)))
+                         #f))))
 
     (define (custom-set-minor-mode variable value)
       ;; GNU Emacs's `custom-set-minor-mode` (`custom.el:769`): ":set
@@ -966,8 +1181,39 @@
                             ;; is the clause list `custom-declare-variable'
                             ;; walks.
                             #`(list (quote #,(car clause)) #,(cdr clause)))
-                          clauses))))))))
+                          clauses))
+                 (custom-record-declaring-module! 'name (current-module))))))))
 
+
+    (define (custom-fix-face-spec spec)
+      "Convert face SPEC, replacing obsolete :bold and :italic attributes.
+Also change :reverse-video to :inverse-video."
+      ;; GNU Emacs's `custom-fix-face-spec' (`custom.el:1012').
+      ;;--------------------------------------------------------------
+      (when (or (null? spec) (pair? spec))
+        (if (or (memq ':bold spec)
+                (memq ':italic spec)
+                (memq ':reverse-video spec))
+            (let ((result '()))
+              (let loop ((spec spec))
+                (when (pair? spec)
+                  (let ((key (car spec))
+                        (val (and (pair? (cdr spec)) (cadr spec))))
+                    (cond ((eq? key ':italic)
+                           (set! result (cons 'italic result))
+                           (set! result (cons ':slant result)))
+                          ((eq? key ':bold)
+                           (set! result (cons 'bold result))
+                           (set! result (cons ':weight result)))
+                          ((eq? key ':reverse-video)
+                           (set! result (cons val result))
+                           (set! result (cons ':inverse-video result)))
+                          (else
+                           (set! result (cons val result))
+                           (set! result (cons key result))))
+                    (loop (cddr spec)))))
+              (reverse result))
+            spec)))
 
     )
 )

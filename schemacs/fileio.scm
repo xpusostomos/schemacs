@@ -41,7 +41,7 @@
     ;; `logand' is Guile's, not R7RS's, and `file-modes' masks with it;
     ;; `string-rindex' is what the two name helpers find their slash
     ;; with.
-    (only (guile) logand logior string-rindex)
+    (only (guile) logand lognot logior string-rindex umask)
     ;; `statvfs' is reached through Guile's FFI - `(system foreign)'
     ;; dlopens libc and calls the function through its pointer, so there
     ;; is no C to write. `(rnrs bytevectors)' is here for the struct: the
@@ -110,7 +110,7 @@
    copy-file
    delete-directory-internal
    delete-file-internal
-   directory-file-name
+   directory-file-name path-separator
    directory-name-p
    expand-file-name
    file-directory-p file-accessible-directory-p
@@ -137,7 +137,7 @@
    make-directory-internal
    rename-file
    make-symbolic-link add-name-to-file
-   set-file-modes set-file-times
+   set-file-modes set-default-file-modes set-file-times
    file-newer-than-file-p
    file-name-nondirectory file-name-directory
    ;; The visited file's modification time, which `fileio.c` owns - it is
@@ -149,6 +149,7 @@
    verify-visited-file-modtime
    *buffer-visited-file-modtime-function*
    substitute-in-file-name
+   *write-region-inhibit-fsync*
    )
 
   (begin
@@ -532,6 +533,16 @@
     ;; functions for special file name constructs. Each element looks
     ;; like (REGEXP . HANDLER)."
 
+    (define *write-region-inhibit-fsync* (make-parameter #f))
+    ;; ^ GNU Emacs's `write-region-inhibit-fsync' (`fileio.c:6989'):
+    ;; "If non-nil, `write-region' does not call fsync." It is a
+    ;; DEFVAR_BOOL rather than a cus-start option, and Emacs `let'-binds
+    ;; it (magit's hunk refinement, multisession), so it is a parameter
+    ;; here. **The writer does not consult it yet**: this tree's
+    ;; `write-region' (`files.scm') does not fsync at all, so the
+    ;; parameter is carried for the code that binds it, and gains its
+    ;; reader when the writer gains an fsync call.
+
     (define *inhibit-file-name-handlers* (make-parameter '()))
     (define *inhibit-file-name-operation* (make-parameter #f))
     ;; ^ GNU Emacs's two: the handlers and the operation for which they
@@ -811,6 +822,20 @@
                    (or (< size 0) (= size (cdr mtime))))))))))
 
 
+    (define (set-default-file-modes mode)
+      ;; GNU Emacs's `set-default-file-modes' (`fileio.c:3704'): "Set the
+      ;; file permission bits for newly created files. The argument MODE
+      ;; should be an integer; only the low 9 bits are used. ... This
+      ;; function works by setting the file mode creation mask."
+      ;;
+      ;; The C keeps a `realmask' copy of the umask for `default-file-modes'
+      ;; (`files.scm`) and sets the process mask to `~MODE & 0777'. Guile
+      ;; has only `umask', so the mask is the state; `default-file-modes`
+      ;; already reads it back through `(umask 0)'. The C's answer is nil.
+      ;;--------------------------------------------------------------
+      (umask (logand (lognot mode) #o777))
+      #f)
+
     (define (set-file-modes filename mode . rest)
       ;; GNU Emacs's `set-file-modes' (fileio.c:3666): "Set mode bits of
       ;; file named FILENAME to MODE (an integer). Only the 12 low bits
@@ -839,6 +864,11 @@
       (cond ((= 0 (string-length file)) "./")
             ((char=? #\/ (string-ref file (- (string-length file) 1))) file)
             (else (string-append file "/"))))
+
+    (define path-separator ":")
+    ;; ^ GNU Emacs's `path-separator' (`emacs.c:3538'): "The character
+    ;; that separates elements in a search path." A plain define - a
+    ;; constant of the platform, never let-bound.
 
     (define (directory-file-name directory)
       ;; GNU Emacs's `directory-file-name' (fileio.c:727): "Returns the

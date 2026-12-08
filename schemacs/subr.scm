@@ -24,8 +24,11 @@
     ;; the `logand' `key-parse' already folds control characters with, and
     ;; `filter' orders a symbol event's modifiers.
     (only (guile) delete filter string-contains format catch string-index hashv-ref
+          getenv
           caddr cdddr cadddr cddddr make-hash-table hash-ref hash-set!
           parameter?)
+    ;; `push` is `subr.el`'s own macro and lives in `syntax-macros` here.
+    (only (schemacs core syntax-macros) push)
     ;; a condition that is not an error object is read through these
     (only (ice-9 exceptions) exception-message)
     ;; `char-downcase' is `event-basic-type''s.
@@ -36,7 +39,13 @@
     ;; cycle.
     (only (schemacs fns)
           compare-strings concat copy-sequence nreverse nconc
-          plist-get plist-put nthcdr nth delete string-search)
+          plist-get plist-put nthcdr nth delete string-search string-equal
+          identity)
+    ;; `keywordp` is `data.c`'s and `eventp` below is `subr.el`'s own
+    ;; composition of `integerp`, `symbolp` and it. `data.scm` imports
+    ;; only `custom.scm` (which imports the symbol-property leaf), so
+    ;; this is not a cycle.
+    (only (schemacs data) keywordp string-to-number make-local-variable)
     ;; The key event model and `kbd' live in `character.sld', the lowest
     ;; editor library - see its export note. They are re-exported from
     ;; here so that a library importing `(schemacs subr) kbd' still
@@ -57,8 +66,10 @@
           ;; `keymap-canonicalize' walks a map and its parents - the
           ;; primitives `keymap.c` gives those two (`subr.el`'s side of
           ;; them).
-          keymap-type? keymap-index keymap-lookup keymap-parent
+          keymap-type? keymap-index %keymap-lookup keymap-parent
           set-keymap-parent
+          ;; `define-keymap`'s `:suppress` seam (`keymap.scm`).
+          *suppress-keymap-function*
           keymap-prompt keymap-order %set!keymap-order! keymap-bindings
           map-keymap)
     ;; `kill-all-local-variables' (`buffer.c') runs `change-major-mode-hook'
@@ -75,12 +86,15 @@
           make-char-table set-char-table-parent)
     (only (schemacs syntax)
           standard-syntax-table scan-error? scan-error-string
-          skip-syntax-backward)
+          skip-syntax-backward skip-chars-backward)
     ;; The progress reporters' clock: `float-time` and `time-less-p` are
     ;; `timefns.c`'s, and that library imports nothing of the editor.
     (only (schemacs timefns) float-time time-less-p)
     (only (schemacs search)
-          string-match string-match-p match-beginning match-end match-string
+          string-match string-match-p match-beginning match-end
+          ;; `version-to-list` below reads the separator letter with
+          ;; `match-string`.
+          match-string
           replace-match match-data--translate save-match-data
           search-failed? search-failed-error
           re-search-forward re-search-backward)
@@ -94,7 +108,7 @@
     ;; cycle.
     (only (schemacs command) define-command)
     (only (schemacs buffer)
-          *run-hooks-function*
+          *run-hooks-function* *case-fold-search*
           ;; `with-temp-buffer` makes and kills one; `kill-buffer` is
           ;; the command and asks questions, so it is not this one.
           generate-new-buffer %kill-buffer with-current-buffer buffer-name
@@ -125,7 +139,7 @@
   (export
    user-error
    assoc-delete-all assq-delete-all delq remq remove copy-tree last
-   delete-dups butlast car-safe cdr-safe
+   delete-dups delete-consecutive-dups butlast nbutlast car-safe cdr-safe
    add-to-history add-to-list
    ;; string/list helpers `subr.el`'s, for the external packages and
    ;; anything else written in Emacs's idiom
@@ -156,7 +170,7 @@
    string-prefix-p
    make-syntax-table
    string-to-list drop-while all member-if any number-sequence
-   minusp forward-symbol
+   minusp plusp zerop forward-whitespace forward-symbol
    make-progress-reporter progress-reporter-make progress-reporter-update
    progress-reporter-force-update progress-reporter-done
    progress-reporter-text progress-reporter-context
@@ -166,8 +180,12 @@
    *progress-reporter-message-function*
    string-suffix-p string-equal-ignore-case member-ignore-case
    menu-bar-separator
-   assoc-default
-   string-replace string-lines ensure-list
+   alist-get assoc-default
+   string-replace string-lines ensure-list xor
+   ;; `subr.el`'s version-string comparison (`subr.el:7384`-`:7612`).
+   version-separator version-regexp-alist version-to-list
+   version-list-not-zero version-list-< version-list-= version-list-<=
+   version< version<=
    ctl-x-4-map
    ;; The key event model. `char-alt' and the five beside it are the C's
    ;; `CHAR_*'; the rest are `subr.el''s two decomposition functions,
@@ -177,9 +195,10 @@
    parse-solitary-modifier make-ctrl-char
    parse-modifiers-uncached event-symbol-elements
    event-modifiers event-basic-type apply-modifiers event-convert-list
+   eventp listify-key-sequence mouse-movement-p
    run-hook-with-args
    *temp-buffer-setup-hook* *temp-buffer-show-hook*
-   temp-buffer-show-function
+   *temp-buffer-show-function*
    run-hook-with-args-until-success
    run-hook-with-args-until-failure
    *after-change-major-mode-hook*
@@ -188,6 +207,7 @@
    *delayed-mode-hooks*
    *delay-mode-hooks*
    *use-dialog-box-override*
+   *user-emacs-directory*
    delay-mode-hooks
    ignore
    ignore-errors
@@ -198,6 +218,7 @@
    remove-hook
    apply-partially
    kbd
+   set-local purecopy
    with-silent-modifications
    nthcdr
    ;; `nth' and the `posn-' cluster - see the note on them below.
@@ -209,6 +230,29 @@
    )
 
   (begin
+
+    (define (set-local variable value)
+      ;; GNU Emacs's `set-local' (`subr.el:163', Emacs 32): "Make
+      ;; VARIABLE buffer local and set it to VALUE."
+      ;;
+      ;; `(set (make-local-variable variable) value)', with the two steps
+      ;; written out: `make-local-variable' copies the current value into
+      ;; the buffer's own slot, and the write then sets it. Magit's
+      ;; `magit-setup-buffer' applies its `(VAR FORM)' bindings with this,
+      ;; which is why it is here ahead of the rest of `subr.el`'s body in
+      ;; Emacs's file.
+      ;;--------------------------------------------------------------
+      (make-local-variable variable)
+      (set-buffer-local-value! (current-buffer) variable value)
+      value)
+
+    (define purecopy identity)
+    ;; ^ GNU Emacs's `purecopy` (`subr.el:2251', Emacs 31.1):
+    ;; `(define-obsolete-function-alias 'purecopy #'identity "31.1")'.
+    ;; It copies into pure storage during dumping, which this tree does
+    ;; not do, and Emacs 31 itself made it an alias of `identity`; the
+    ;; alias is what is carried. Magit's two uses are button
+    ;; `help-echo` strings, where copying was never observable anyway.
 
     (define regexp-unmatchable "\\`a\\`")
     ;; ^ GNU Emacs's `regexp-unmatchable' (subr.el:7794): "Standard regexp
@@ -302,6 +346,35 @@
                tail)
               (else (loop (cdr tail))))))
 
+    (define (alist-get key alist . rest)
+      ;; GNU Emacs's `alist-get' (`subr.el:1107'): "Find the first
+      ;; element of ALIST whose `car' equals KEY and return its `cdr'.
+      ;; If KEY is not found in ALIST, return DEFAULT. Equality with KEY
+      ;; is tested by TESTFN, defaulting to `eq'."
+      ;;
+      ;; Emacs's docstring also documents the `setf' place form
+      ;; (`(setf (alist-get 'b foo) 2)'), which a Scheme procedure has
+      ;; no counterpart for; the port carries the reader only, which is
+      ;; what every caller here uses. REMOVE is the place form's and is
+      ;; ignored by the C too.
+      ;;--------------------------------------------------------------
+      (let* ((default (if (pair? rest) (car rest) #f))
+             (remove (if (and (pair? rest) (pair? (cdr rest)))
+                         (cadr rest)
+                         #f))
+             (testfn (if (and (pair? rest) (pair? (cdr rest)) (pair? (cddr rest)))
+                         (caddr rest)
+                         #f))
+             ;; "If KEY is not found in ALIST": Emacs's nil alist is the
+             ;; empty list here *or* #f (a defvar this tree left unset),
+             ;; and `assq` raises on #f - measured while a transient
+             ;; prefix was being set up with no levels file.
+             (alist (or alist '()))
+             (x (if (not testfn)
+                    (assq key alist)
+                    (assoc key alist testfn))))
+        (if x (cdr x) default)))
+
     (define (assoc-default key alist . rest)
       ;; GNU Emacs's `assoc-default' (subr.el): "Find object KEY in a
       ;; pseudo-alist ALIST. ALIST is a list of conses or objects. Each
@@ -325,6 +398,55 @@
               (if (test (if (pair? elt) (car elt) elt) key)
                   (if (pair? elt) (cdr elt) default)
                   (loop (cdr tail)))))))))
+
+    (define (eventp object)
+      ;; GNU Emacs's `eventp' (`subr.el:1814'): "Return non-nil if
+      ;; OBJECT is an input event or event object."
+      ;;
+      ;; The C's body, including the `consp' arm that reads the car: a
+      ;; list event is `(SYMBOL POSN ...)', and a keyword is not an
+      ;; event even though it is a symbol. The `and OBJECT' in Emacs is
+      ;; a nil test, so this tree needs both of its nils tested -
+      ;; `(and '() ...)' is true in Scheme.
+      ;;--------------------------------------------------------------
+      (or (integer? object)
+          (let ((object (if (pair? object) (car object) object)))
+            (and object
+                 (not (null? object))
+                 (symbol? object)
+                 (not (keywordp object))))))
+
+    (define (listify-key-sequence key)
+      ;; GNU Emacs's `listify-key-sequence' (`subr.el:1803'): "Convert a
+      ;; key sequence to a list of events." Its string arm maps a
+      ;; *unibyte* string's high bytes with `listify-key-sequence-1';
+      ;; this tree has no unibyte strings (AGENTS.md), and the strings
+      ;; `this-command-keys' answers are ASCII, so a string's characters
+      ;; are its event integers.
+      ;;--------------------------------------------------------------
+      (cond ((vector? key) (vector->list key))
+            ((string? key) (map char->integer (string->list key)))
+            (else key)))
+
+    (define (mouse-movement-p object)
+      ;; GNU Emacs's `mouse-movement-p' (`subr.el:1882'): "Return non-nil
+      ;; if OBJECT is a mouse movement event." The C is
+      ;; `(eq (car-safe object) 'mouse-movement)'.
+      ;;--------------------------------------------------------------
+      (eq? (car-safe object) 'mouse-movement))
+
+    (define (xor cond1 cond2)
+      ;; GNU Emacs's `xor' (`subr.el:379', a `defsubst'): "Return the
+      ;; boolean exclusive-or of COND1 and COND2.  If only one of the
+      ;; arguments is non-nil, return it; otherwise return nil."
+      ;;
+      ;; Elisp's nil is `#f` *and* `()` here, and `()` is true in
+      ;; Scheme, so the two tests are the tree's `!NILP` - the same
+      ;; rule `ensure-list` below states.
+      ;;--------------------------------------------------------------
+      (cond ((or (not cond1) (null? cond1)) cond2)
+            ((or (not cond2) (null? cond2)) cond1)
+            (else #f)))
 
     (define (ensure-list object)
       ;; GNU Emacs's `ensure-list' (`subr.el:7853'): "Return OBJECT as a
@@ -875,15 +997,13 @@ Unless optional argument INPLACE is non-nil, return a new string."
     ;; the window it was displayed in is selected." `help.el` adds
     ;; `help-mode-finish` to it as it loads.
 
-    (define temp-buffer-show-function #f)
-    (set! temp-buffer-show-function temp-buffer-show-function)
+    (define *temp-buffer-show-function* (make-parameter #f))
     ;; ^ GNU Emacs's `temp-buffer-show-function' (`subr.el:...`): "If
     ;; this function is non-nil, it is called instead of the usual way
     ;; of displaying a buffer when `with-output-to-temp-buffer' is
-    ;; used." A plain variable: Emacs `setq`s it and no ported code
-    ;; `let`-binds it. The self-assignment keeps the compiler from
-    ;; folding its reads (the `*enable-disabled-menus-and-buttons*`
-    ;; rule).
+    ;; used." **A parameter**: `pp-display-expression' (`pp.el') `let`-
+    ;; binds it around its display, which is the convention's test for
+    ;; one; a plain variable could not be bound from pp's module.
 
     ;;------------------------------------------------------------------
     ;; Minor modes
@@ -1219,6 +1339,39 @@ Unless optional argument INPLACE is non-nil, return a new string."
     ;; mode's `:after-hook' pushed, run at the very end of
     ;; `run-mode-hooks'.
 
+    (define *user-emacs-directory*
+      (make-parameter
+       (let ((xdg (getenv "XDG_CONFIG_HOME")))
+         (if xdg
+             (string-append xdg "/schemacs/")
+             "~/.config/schemacs/"))))
+    ;; ^ GNU Emacs's `user-emacs-directory' (`subr.el:4556'): "Directory
+    ;; beneath which additional per-user Emacs-specific files are placed.
+    ;; Various programs in Emacs store information in this directory.
+    ;; Note that this should end with a directory separator.
+    ;; See also `locate-user-emacs-file'."
+    ;;
+    ;; The C's `defvar` default is nil and "the value does not matter
+    ;; since Emacs sets this at startup" - `normal-top-level` assigns it
+    ;; from `startup--xdg-or-homedot` (`startup.el:591`). Here it is a
+    ;; **parameter**, not a plain variable as the Emacs `defvar`-only
+    ;; reading would suggest: `startup.scm` assigns it from another
+    ;; library and `files.scm`, `theme.scm` and the external packages
+    ;; read it, and a plain variable set across a library boundary is
+    ;; invisible to a compiled reader (the 2026-11-15 fold). The name
+    ;; keeps the stars every parameter carries. It is still set by
+    ;; *calling* it, which is what an init file does:
+    ;; `(*user-emacs-directory* "/some/dir/")'.
+    ;;
+    ;; **The default is the value the boot assigns**, the XDG rule of
+    ;; `startup.scm` with this tree's directory name, rather than the
+    ;; C's nil. A running editor always has the value - `startup.scm`'s
+    ;; `command-line-1` re-assigns the same one - but a library loaded
+    ;; alone (a test importing Magit, whose `magit-user-githook-file` is
+    ;; a `locate-user-emacs-file` default evaluated at load) has no boot,
+    ;; and `locate-user-emacs-file` on nil would raise. The two agree,
+    ;; so the assignment at startup is still the C's explicit one.
+
     (define *use-dialog-box-override* (make-parameter #f))
     ;; ^ GNU Emacs's `use-dialog-box-override' (`subr.el:4118'):
     ;; "Whether `use-dialog-box-p' should always return t." Emacs
@@ -1416,7 +1569,7 @@ Unless optional argument INPLACE is non-nil, return a new string."
           (let* ((last (car (reverse events)))
                  (prefix (if (null? (cdr events))
                              keymap
-                             (keymap-lookup
+                             (%keymap-lookup
                               keymap
                               (reverse (cdr (reverse events))))))
                  (target (cond ((keymap-type? prefix) prefix)
@@ -1643,7 +1796,7 @@ Unless optional argument INPLACE is non-nil, return a new string."
             (when (and (keymap-type? inner-def)
                        ;; "Avoid recursively scanning where KEYMAP does
                        ;; not have a submap."
-                       (let ((elt (keymap-lookup keymap prefix)))
+                       (let ((elt (%keymap-lookup keymap prefix)))
                          (or (not elt) (number? elt) (keymap-type? elt)))
                        ;; "Avoid recursively rescanning keymap being
                        ;; scanned."
@@ -1808,6 +1961,19 @@ Unless optional argument INPLACE is non-nil, return a new string."
       ;;--------------------------------------------------------------
       (< number 0))
 
+    (define (plusp number)
+      ;; GNU Emacs's `plusp' (`subr.el:637'): "Return t if NUMBER is
+      ;; positive." Its C is `(> NUMBER 0)'.
+      ;;--------------------------------------------------------------
+      (> number 0))
+
+    (define (zerop number)
+      ;; GNU Emacs's `zerop' (`subr.el:631'): "Return t if NUMBER is
+      ;; zero." Its C is `(eq NUMBER 0)' - `=` here, where a number is
+      ;; what the C compares.
+      ;;--------------------------------------------------------------
+      (= number 0))
+
     (define (delete-dups list)
       "Destructively remove `equal' duplicates from LIST.
 Store the result in LIST and return it.  LIST must be a proper list.
@@ -1834,6 +2000,33 @@ one is kept."
                 (set-cdr! tail (delete (car tail) (cdr tail)))
                 (loop (cdr tail))))))
       list)
+
+    (define (delete-consecutive-dups list . rest)
+      ;; GNU Emacs's `delete-consecutive-dups' (`subr.el:944'):
+      ;; "Destructively remove `equal' consecutive duplicates from LIST.
+      ;; First and last elements are considered consecutive if CIRCULAR
+      ;; is non-nil. Of several consecutive `equal' occurrences, the one
+      ;; earliest in the list is kept."
+      ;;
+      ;; The walk keeps TAIL on the last kept cons; a duplicate is cut
+      ;; out from under it, so the next comparison sees the one after
+      ;; the cut. Emacs's `(while (cdr tail) ...)' is safe on nil
+      ;; because `(cdr nil)' is nil; here the pair test is explicit.
+      ;;--------------------------------------------------------------
+      (let ((circular (and (pair? rest) (car rest)))
+            (tail list)
+            (last #f))
+        (let loop ()
+          (when (and (pair? tail) (pair? (cdr tail)))
+            (if (equal? (car tail) (cadr tail))
+                (set-cdr! tail (cddr tail))
+                (begin
+                  (set! last tail)
+                  (set! tail (cdr tail))))
+            (loop)))
+        (if (and circular last (equal? (car tail) (car list)))
+            (set-cdr! last '()))
+        list))
 
     (define (last list . n-args)
       ;; GNU Emacs's `last' (`subr.el:886'): "Return the last link of
@@ -1871,6 +2064,18 @@ one is kept."
                 (if (or (<= k 0) (null? l))
                     (reverse acc)
                     (loop (cdr l) (- k 1) (cons (car l) acc))))))))
+
+    (define (nbutlast list . n-args)
+      ;; GNU Emacs's `nbutlast' (`subr.el:911'): "Modify LIST to remove
+      ;; the last N elements. If N is omitted or nil, remove the last
+      ;; element."
+      (let* ((n (if (pair? n-args) (car n-args) #f))
+             (n (or n 1))
+             (m (length list)))
+        (and (< n m)
+             (begin
+               (if (> n 0) (set-cdr! (nthcdr (- (- m 1) n) list) '()))
+               list))))
 
     (define (car-safe object)
       ;; GNU Emacs's `car-safe' (`data.c:670'): "Return the car of OBJECT
@@ -2235,6 +2440,34 @@ one is kept."
                     (loop (+ n 1) (+ from (* (+ n 1) inc)) (cons next seq))
                     (reverse seq)))))))
 
+    (define-command (forward-whitespace arg)
+      ;; GNU Emacs's `forward-whitespace' (`subr.el:6624'): "Move point
+      ;; to the next position that is the end of a whitespace run." The
+      ;; C's `re-search-forward "[ \t]+\\|\n"' moves over runs of
+      ;; horizontal whitespace and over single newlines; the backward
+      ;; arm steps back over a run but lands *after* a newline, so the
+      ;; newline branch leaves point just past it and the `skip-chars'
+      ;; arm walks over the spaces before it. `thingatpt.el' resolves
+      ;; `(forward-thing 'whitespace)' to this by name.
+      ;;
+      ;; ARG is required, as `forward-symbol`'s is.
+      "Move point to the next position that is the end of a whitespace run.
+With prefix argument ARG, do it ARG times if positive, or move
+backwards ARG times if negative."
+      (interactive "^p")
+      (if (natnump arg)
+          (re-search-forward "[ \t]+\\|\n" #f 'move arg)
+          (let loop ((arg arg))
+            (if (< arg 0)
+                (begin
+                  (if (re-search-backward "[ \t]+\\|\n" #f 'move)
+                      (or (char=? (fetch-char (current-buffer)
+                                              (match-beginning 0))
+                                  #\newline)
+                          (skip-chars-backward " \t")))
+                  (loop (+ arg 1)))
+                #f))))
+
     (define-command (forward-symbol arg)
       ;; GNU Emacs's `forward-symbol' (`subr.el:6641'): "Move point to
       ;; the next position that is the end of a symbol. A symbol is any
@@ -2451,8 +2684,238 @@ backwards ARG times if negative."
                           reporter 'done #f))
 
     ;;----------------------------------------------------------------
+    ;; Version strings - `subr.el:7384-7612'
+    ;;----------------------------------------------------------------
+
+    (define version-separator ".")
+    ;; ^ `subr.el:7384', `defconst'.
+
+    (define version-regexp-alist
+      '(("^[-._+ ]?snapshot$" . -4)
+        ("^[-._+]$" . -4)
+        ("^[-._+ ]?\\(cvs\\|git\\|bzr\\|svn\\|hg\\|darcs\\)$" . -4)
+        ("^[-._+ ]?unknown$" . -4)
+        ("^[-._+ ]?alpha$" . -3)
+        ("^[-._+ ]?beta$" . -2)
+        ("^[-._+ ]?\\(pre\\|rc\\)$" . -1)))
+    ;; ^ `subr.el:7390', `defconst'.
+
+    (define (version-to-list ver)
+      "Convert version string VER into a list of integers.
+
+The version syntax is given by the following EBNF:
+
+   VERSION ::= NUMBER ( SEPARATOR NUMBER )*.
+
+   NUMBER ::= (0|1|2|3|4|5|6|7|8|9)+.
+
+   SEPARATOR ::= `version-separator' (which see)
+               | `version-regexp-alist' (which see).
+
+The NUMBER part is optional if SEPARATOR is a match for an element
+in `version-regexp-alist'.
+
+Examples of valid version syntax:
+
+   1.0pre2   1.0.7.5   22.8beta3   0.9alpha1   6.9.30Beta   2.4.snapshot   .5
+
+Examples of invalid version syntax:
+
+   1.0prepre2   1.0..7.5   22.8X3   alpha3.2
+
+Examples of version conversion:
+
+   Version String    Version as a List of Integers
+   \".5\"              (0 5)
+   \"0.9 alpha\"       (0  9 -3)
+   \"0.9AlphA1\"       (0  9 -3 1)
+   \"0.9snapshot\"     (0  9 -4)
+   \"1.0-git\"         (1  0 -4)
+   \"1.0.7.5\"         (1  0  7 5)
+   \"1.0.cvs\"         (1  0 -4)
+   \"1.0PRE2\"         (1  0 -1 2)
+   \"1.0pre2\"         (1  0 -1 2)
+   \"22.8 Beta3\"      (22 8 -2 3)
+   \"22.8beta3\"       (22 8 -2 3)
+
+See documentation for `version-separator' and `version-regexp-alist'."
+      ;; `subr.el:7433'. The C's `(let ((case-fold-search t)) ...)` is a
+      ;; `parameterize` here; its `while` is the named `let` below.
+      ;;--------------------------------------------------------------
+      (unless (string? ver)
+        (error "Version must be a string"))
+      ;; Change .x.y to 0.x.y
+      (when (and (>= (string-length ver) (string-length version-separator))
+                 (string-equal (substring ver 0 (string-length version-separator))
+                               version-separator))
+        (set! ver (string-append "0" ver)))
+      (unless (string-match-p "^[0-9]" ver)
+        (error "Invalid version syntax: `~a' (must start with a number)" ver))
+
+      (parameterize ((*case-fold-search* #t))   ; ignore case in matching
+        (save-match-data
+          (let ((i 0)
+                (lst '()))
+            ;; Parse the version-string up to a separator until there
+            ;; are none left.
+            (let loop ()
+              (let ((s (string-match "[0-9]+" ver i)))
+                (when (and s (= s i))
+                  ;; Add the numeric part to the beginning of the
+                  ;; version list; lst gets reversed at the end.
+                  (set! lst (cons (string-to-number
+                                   (substring ver i (match-end 0)))
+                                  lst))
+                  (set! i (match-end 0))
+                  ;; handle non-numeric part
+                  (let ((s (string-match "[^0-9]+" ver i)))
+                    (when (and s (= s i))
+                      (set! s (substring ver i (match-end 0)))
+                      (set! i (match-end 0))
+                      ;; handle alpha, beta, pre, etc. separator
+                      (unless (string=? s version-separator)
+                        (let ((al version-regexp-alist))
+                          (let scan ()
+                            (when (and (pair? al)
+                                       (not (string-match (car (car al)) s)))
+                              (set! al (cdr al))
+                              (scan)))
+                          (cond
+                           ((pair? al)
+                            (push (cdr (car al)) lst))
+                           ;; Convert 22.3a to 22.3.1, 22.3b to
+                           ;; 22.3.2, etc., but only if the letter is
+                           ;; the end of the version-string, to avoid
+                           ;; 22.8X3 being valid.
+                           ((and (string-match
+                                  "^[-._+ ]?\\([a-zA-Z]\\)$" s)
+                                 (= i (string-length ver)))
+                            ;; `(aref (downcase (match-string 1 s)) 0)`
+                            ;; in the C; the match is one letter, so
+                            ;; `char-downcase` of that letter is the same
+                            ;; character and needs no string case
+                            ;; operation (`casefiddle.scm` is above this
+                            ;; library).
+                            (push (- (char->integer
+                                      (char-downcase
+                                       (string-ref (match-string 1 s) 0)))
+                                     (- #\a 1))
+                                  lst))
+                           (else
+                            (error "Invalid version syntax: `~a'" ver)))))))
+                  (loop))))
+            (nreverse lst)))))
+
+    (define (version-list-not-zero lst)
+      "Return the first non-zero element of LST, which is a list of integers.
+
+If all LST elements are zeros or LST is nil, return zero."
+      ;; `subr.el:7588'. The C's `while` is a named `let`.
+      ;;--------------------------------------------------------------
+      (let loop ((rest lst))
+        (if (and (pair? rest) (zerop (car rest)))
+            (loop (cdr rest))
+            (if (pair? rest)
+                (car rest)
+                ;; there is no element different of zero
+                0))))
+
+    (define (version-list-< l1 l2)
+      "Return t if L1, a list specification of a version, is lower than L2.
+
+Note that a version specified by the list (1) is equal to (1 0),
+\(1 0 0), (1 0 0 0), etc.  That is, the trailing zeros are insignificant.
+Also, a version given by the list (1) is higher than (1 -1), which in
+turn is higher than (1 -2), which is higher than (1 -3)."
+      ;; `subr.el:7517'. The C's leading `while` strips the common
+      ;; prefix; the `cond` is then Emacs's four arms.
+      ;;--------------------------------------------------------------
+      (let loop ((l1 l1) (l2 l2))
+        (if (and (pair? l1) (pair? l2) (= (car l1) (car l2)))
+            (loop (cdr l1) (cdr l2))
+            (cond
+             ;; l1 not null and l2 not null
+             ((and (pair? l1) (pair? l2)) (< (car l1) (car l2)))
+             ;; l1 null and l2 null  ==> l1 length = l2 length
+             ((and (not (pair? l1)) (not (pair? l2))) #f)
+             ;; l1 not null and l2 null ==> l1 length > l2 length
+             ((pair? l1) (minusp (version-list-not-zero l1)))
+             ;; l1 null and l2 not null ==> l2 length > l1 length
+             (else (plusp (version-list-not-zero l2)))))))
+
+    (define (version-list-= l1 l2)
+      "Return t if L1, a list specification of a version, is equal to L2.
+
+Note that a version specified by the list (1) is equal to (1 0),
+\(1 0 0), (1 0 0 0), etc.  That is, the trailing zeros are insignificant.
+Also, a version given by the list (1) is higher than (1 -1), which in
+turn is higher than (1 -2), which is higher than (1 -3)."
+      ;; `subr.el:7535'.
+      ;;--------------------------------------------------------------
+      (let loop ((l1 l1) (l2 l2))
+        (if (and (pair? l1) (pair? l2) (= (car l1) (car l2)))
+            (loop (cdr l1) (cdr l2))
+            (cond
+             ;; l1 not null and l2 not null
+             ((and (pair? l1) (pair? l2)) #f)
+             ;; l1 null and l2 null     ==> l1 length = l2 length
+             ((and (not (pair? l1)) (not (pair? l2))) #t)
+             ;; l1 not null and l2 null ==> l1 length > l2 length
+             ((pair? l1) (zerop (version-list-not-zero l1)))
+             ;; l1 null and l2 not null ==> l2 length > l1 length
+             (else (zerop (version-list-not-zero l2)))))))
+
+    (define (version-list-<= l1 l2)
+      "Return t if L1, a list specification of a version, is lower or equal to L2.
+
+Note that integer list (1) is equal to (1 0), (1 0 0), (1 0 0 0),
+etc.  That is, the trailing zeroes are insignificant.  Also, integer
+list (1) is greater than (1 -1) which is greater than (1 -2)
+which is greater than (1 -3)."
+      ;; `subr.el:7561'.
+      ;;--------------------------------------------------------------
+      (let loop ((l1 l1) (l2 l2))
+        (if (and (pair? l1) (pair? l2) (= (car l1) (car l2)))
+            (loop (cdr l1) (cdr l2))
+            (cond
+             ;; l1 not null and l2 not null
+             ((and (pair? l1) (pair? l2)) (< (car l1) (car l2)))
+             ;; l1 null and l2 null     ==> l1 length = l2 length
+             ((and (not (pair? l1)) (not (pair? l2))) #t)
+             ;; l1 not null and l2 null ==> l1 length > l2 length
+             ((pair? l1) (<= (version-list-not-zero l1) 0))
+             ;; l1 null and l2 not null ==> l2 length > l1 length
+             (else (<= 0 (version-list-not-zero l2)))))))
+
+    (define (version< v1 v2)
+      "Return t if version V1 is lower (older) than V2.
+
+Note that version string \"1\" is equal to \"1.0\", \"1.0.0\", \"1.0.0.0\",
+etc.  That is, the trailing \".0\"s are insignificant.  Also, version
+string \"1\" is higher (newer) than \"1pre\", which is higher than \"1beta\",
+which is higher than \"1alpha\"."
+      ;; `subr.el:7595'.
+      ;;--------------------------------------------------------------
+      (version-list-< (version-to-list v1) (version-to-list v2)))
+
+    (define (version<= v1 v2)
+      "Return t if version V1 is lower (older) than or equal to V2.
+
+Note that version string \"1\" is equal to \"1.0\", \"1.0.0\", \"1.0.0.0\",
+etc.  That is, the trailing \".0\"s are insignificant.  Also, version
+string \"1\" is higher (newer) than \"1pre\", which is higher than \"1beta\",
+which is higher than \"1alpha\"."
+      ;; `subr.el:7606`.
+      ;;--------------------------------------------------------------
+      (version-list-<= (version-to-list v1) (version-to-list v2)))
+
+    ;;----------------------------------------------------------------
     ;; The hook runner, into the library that needs it
     ;;------------------------------------------------------------------
     (*run-hooks-function* run-hooks)
+
+    ;; `define-keymap` (`keymap.scm`) asks this library for
+    ;; `suppress-keymap` when a keymap is built with `:suppress`.
+    (*suppress-keymap-function* suppress-keymap)
 
     ))

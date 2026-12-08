@@ -31,27 +31,86 @@
           (ice-9 popen)
           (ice-9 textual-ports)
           (only (guile) status:exit-val status:term-sig)
-          (only (schemacs subr) shell-quote-argument)
+          (only (schemacs subr) shell-quote-argument with-temp-buffer ignore)
           (only (guile) delete-file)
           (only (schemacs buffer)
                 current-buffer default-directory buffer-name bufferp
                 get-buffer with-current-buffer)
-          (only (schemacs editfns) insert buffer-substring point-min
-                point-max delete-region widen)
-          (only (schemacs fileio) make-temp-file-internal)
-          (only (schemacs fns) identity mapconcat))
+          (only (schemacs editfns) insert goto-char buffer-substring point-min
+                point-max delete-region widen buffer-substring-no-properties
+                line-beginning-position line-end-position forward-line eobp)
+          (only (schemacs fileio) make-temp-file-internal expand-file-name
+                file-name-as-directory)
+          (only (schemacs fns) identity mapconcat nreverse
+                string-search concat)
+          (only (schemacs env) *process-environment* getenv))
 
   (export call-process call-process-region call-process-shell-command
-          call-shell-region
-          shell-file-name shell-command-switch)
+          call-shell-region process-lines-handling-status process-lines
+          process-lines-ignore-status
+          shell-file-name shell-command-switch
+          *temporary-file-directory-function*)
 
   (begin
+
+    (define *temporary-file-directory-function*
+      ;; `callproc.c' reads `Vtemporary_file_directory' when it needs a
+      ;; temp file for `call-process-region'. That variable is files.el's
+      ;; (`temporary-file-directory'), and `files.scm' is above this
+      ;; library, so it arrives through this seam - installed at load.
+      ;; Until then the C's own fallback, `$TMPDIR' or /tmp.
+      (make-parameter
+       (lambda ()
+         (let ((tmp (getenv "TMPDIR")))
+           (if (and tmp (not (string=? tmp ""))) tmp "/tmp")))))
 
     (define (%callproc-opt args n default)
       (let loop ((rest args) (k n))
         (cond ((null? rest) default)
               ((= k 0) (car rest))
               (else (loop (cdr rest) (- k 1))))))
+
+    (define (%child-environment dir)
+      ;; `make_environment_block` (`callproc.c:1815'): the entries of
+      ;; `process-environment`, with `PWD` corrected to DIR and the
+      ;; entries without `=` dropped ("Remove variable names without
+      ;; values", `:1936'). The C writes the block for `execve`
+      ;; directly; the pipe runs a shell, so `env -i` takes the same
+      ;; entries and clears the inherited environment. GNU `env` cannot
+      ;; take a bare name, and the C removes those anyway, so they are
+      ;; filtered here. A duplicated `NAME=VALUE` keeps its first
+      ;; occurrence - what a child's libc `getenv` answers for the C's
+      ;; environment vector.
+      ;;--------------------------------------------------------------
+      (let loop ((env (*process-environment*)) (seen '()) (out '()))
+        (cond
+         ((or (not (pair? env)) (not (string? (car env))))
+          (reverse out))
+         (else
+          (let ((entry (car env)))
+            (let ((eq (string-search "=" entry)))
+              (cond
+               ((not eq) (loop (cdr env) seen out))
+               (else
+                (let ((name (substring entry 0 eq)))
+                  (if (member name seen)
+                      (loop (cdr env) seen out)
+                      (loop (cdr env)
+                            (cons name seen)
+                            (cons (if (equal? name "PWD")
+                                      (concat "PWD=" (%pwd-value dir))
+                                      entry)
+                                  out))))))))))))
+
+    (define (%pwd-value dir)
+      ;; The C's `pwd_var`: DIR without trailing slashes, leaving "/"
+      ;; and "//" alone (`callproc.c:1836').
+      ;;--------------------------------------------------------------
+      (let ((len (string-length dir)))
+        (let loop ((i len))
+          (if (and (> i 2) (char=? (string-ref dir (- i 1)) #\/))
+              (loop (- i 1))
+              (substring dir 0 i)))))
 
     (define (%join-quoted strings)
       ;; STRINGS as one shell command line, each quoted by
@@ -97,7 +156,20 @@
                     (else " 2>/dev/null")))
              (cmd (string-append
                    "cd " (shell-quote-argument (default-directory)) " && "
-                   (%join-quoted (cons program program-args))
+                   ;; The child's environment is `process-environment',
+                   ;; as the C builds `envp` from it. The pipe runs the
+                   ;; command through a shell, so `env -i` with the
+                   ;; parameter's entries reproduces that environment
+                   ;; for the program - the C's `make_environment_block`
+                   ;; (`callproc.c:1815') does the same directly. An
+                   ;; entry that is a lone NAME removes the variable,
+                   ;; which is what a `setenv` with nil leaves and what
+                   ;; `env` does with a bare name.
+                   (%join-quoted (append (list "env" "-i")
+                                         (%child-environment
+                                          (default-directory))
+                                         (list program)
+                                         program-args))
                    " < " (if infile
                               (shell-quote-argument infile)
                               "/dev/null")
@@ -125,7 +197,7 @@
         ;; The answer: the exit status, or the signal that ended it.
         (cond (signal (string-append "signal " (number->string signal)))
               ((integer? exit) exit)
-              (else #f))))))
+              (else #f))))
 
     (define shell-command-switch "-c"
       ;; GNU Emacs's `shell-command-switch' (`simple.el:4358'): "Switch
@@ -176,11 +248,13 @@
                              shell-command-switch command)))
 
     (define shell-file-name
-      ;; GNU Emacs's `shell-file-name' (`callproc.c`'s DEFVAR_LISP):
-      ;; "File name to load inferior shells from. Initialized from the
-      ;; SHELL environment variable, or to a system-dependent default."
-      ;; Configured here as the C's default.
-      "/bin/sh")
+      ;; GNU Emacs's `shell-file-name' (`callproc.c`'s DEFVAR_LISP,
+      ;; `init_callproc' at `:2038'): "File name to load inferior shells
+      ;; from. Initialized from the SHELL environment variable, or to a
+      ;; system-dependent default." It was hardcoded to "/bin/sh",
+      ;; which is not what Emacs answers under a user's shell - and the
+      ;; menus and process buffers show whichever it is.
+      (or (getenv "SHELL") "/bin/sh"))
 
     (define (call-process-region start end program . args)
       ;; GNU Emacs's `call-process-region' (`callproc.c:1063'): "Send
@@ -212,8 +286,16 @@
                          (else (buffer-substring start end))))
              (infile (if (= (string-length text) 0)
                          #f
-                         (make-temp-file-internal "call-process-region"
-                                                  #f "" text))))
+                         ;; The C expands its temp-file pattern in
+                         ;; `temporary-file-directory', so the name is
+                         ;; absolute - the child runs after a `cd', and a
+                         ;; relative name would be looked for there.
+                         (make-temp-file-internal
+                          (expand-file-name
+                           "call-process-region"
+                           (file-name-as-directory
+                            ((*temporary-file-directory-function*))))
+                          #f "" text))))
         (guard (e (#t (when infile (delete-file infile)) (raise e)))
           (when delete
             ;; "No need to save restrictions since we delete everything
@@ -227,3 +309,58 @@
                                program-args)))
             (when infile (delete-file infile))
             status))))
+
+    ;;----------------------------------------------------------------
+    ;; `process-lines-handling-status' and friends (`subr.el:3482'-`:3513')
+    ;;----------------------------------------------------------------
+    ;;
+    ;; **Placement departure**: Emacs 31 has these in `subr.el', but
+    ;; `subr.scm` is *below* this library and cannot reach `call-process`
+    ;; - the same wall `call-process-shell-command` and
+    ;; `call-shell-region` were placed here for. They are otherwise
+    ;; Emacs's line for line: a temporary buffer, `call-process` with the
+    ;; buffer as DESTINATION and nil as its INFILE, the status handler
+    ;; or the C's "%s exited with status %s" error, then the buffer read
+    ;; back a line at a time. `process-lines-ignore-status` passes
+    ;; `#'ignore` as Emacs does.
+    ;;--------------------------------------------------------------
+
+    (define (process-lines-handling-status program status-handler . args)
+      "Execute PROGRAM with ARGS, returning its output as a list of lines.
+If STATUS-HANDLER is non-nil, it must be a function with one
+argument, which will be called with the exit status of the
+program before the output is collected.  If STATUS-HANDLER is
+nil, an error is signaled if the program returns with a non-zero
+exit status."
+      (with-temp-buffer
+        (let ((status (apply call-process program #f (current-buffer) #f args)))
+          (if status-handler
+              (status-handler status)
+              (unless (eq? status 0)
+                (error "~a exited with status ~a" program status)))
+          (goto-char (point-min))
+          (let loop ((lines '()))
+            (if (not (eobp))
+                (let ((line (buffer-substring-no-properties
+                             (line-beginning-position)
+                             (line-end-position))))
+                  ;; The C's `(forward-line 1)` between the reads: it was
+                  ;; missing, so the walk never moved and every line was
+                  ;; the first one - a call with any output looped.
+                  (forward-line 1)
+                  (loop (cons line lines)))
+                (nreverse lines))))))
+
+    (define (process-lines program . args)
+      "Execute PROGRAM with ARGS, returning its output as a list of lines.
+Signal an error if the program returns with a non-zero exit status.
+Also see `process-lines-ignore-status'."
+      (apply process-lines-handling-status program #f args))
+
+    (define (process-lines-ignore-status program . args)
+      "Execute PROGRAM with ARGS, returning its output as a list of lines.
+The exit status of the program is ignored.
+Also see `process-lines'."
+      (apply process-lines-handling-status program ignore args))
+
+    ))

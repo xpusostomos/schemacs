@@ -37,9 +37,12 @@
     ;; customizable (see the declaration below).
     (only (schemacs custom) define-custom)
     (scheme base)
-    ;; `list-copy` is `(srfi srfi-1)`'s, and `copy-sequence`'s list arm is
-    ;; it - as Emacs's list arm is `Fcopy_sequence`'s cons walk.
-    (only (srfi srfi-1) list-copy)
+    ;; `copy-sequence`'s list arm is `(scheme base)`'s `list-copy` - as
+    ;; Emacs's list arm is `Fcopy_sequence`'s cons walk. **It must not be
+    ;; `(srfi srfi-1)`'s**: that one `set-cdr!`s the pairs of its
+    ;; *argument* from the second pair on (measured), so it raises on an
+    ;; immutable compiled literal and shreds a mutable list. It crashed
+    ;; the editor through `widget-convert`'s `(copy-sequence type)`.
     (scheme char)
     ;; the same `strcoll' glibc gives Emacs's `str_collate'.
     ;; The three procedures are `(ice-9 i18n)'s; the two LC_ constants
@@ -60,7 +63,7 @@
     ;; the characters themselves - `count_lines' is a walk over them, as
     ;; the C's `display_count_lines' is a walk over the buffer's bytes.
     (only (schemacs buffer-text)
-          buffer-text-ref buffer-text-base buffer-text-for-each)
+          buffer-text-ref buffer-text-base buffer-text-z buffer-text-for-each)
     (only (schemacs marker) marker-position markerp)
     ;; `copy-sequence`'s bool-vector arm - the C's `Fcopy_sequence`
     ;; copies one, and `copy-category-table` (category.c) copies the
@@ -75,7 +78,18 @@
     ;; gnulib's `lib/filevercmp.c'.
     (only (schemacs filevercmp) %filevercmp)
     (only (guile) LC_COLLATE LC_CTYPE logxor lognot logand logior ash
-          inexact->exact sin caddr cadddr hash-for-each)
+          inexact->exact sin caddr cadddr hash-for-each
+          ;; The hash-table API below. `make-hash-table' and `sort' are
+          ;; renamed because the Lisp-facing functions defined here keep
+          ;; Emacs's names; the rest are called directly.
+          hash-ref hash-set! hash-remove!
+          hashq-ref hashq-set! hashq-remove!
+          hashv-ref hashv-set! hashv-remove! hash-table?
+          make-object-property make-weak-key-hash-table
+          make-weak-value-hash-table make-doubly-weak-hash-table)
+    (rename (only (guile) make-hash-table sort)
+            (make-hash-table %guile-make-hash-table)
+            (sort %guile-sort))
     ;; `md5`'s UTF-8 bytes of a string; the C encodes with
     ;; `coding.c`, which this library is below.
     (only (ice-9 iconv) string->bytevector)
@@ -89,12 +103,14 @@
           %string
           symbol-name
           nthcdr
+          drop
    take
           nth
           elt
           %length
           length>
           length=
+          length<
           proper-list-p
           mapcar
           mapc
@@ -102,14 +118,17 @@
           %substring substring-no-properties
           md5
           buffer-hash
+          buffer-line-statistics
           maphash
+          make-hash-table gethash puthash remhash hash-table-p
+          sort
           concat
           vconcat
           copy-sequence
           copy-alist
           nreverse
           nconc clear-string
-          %assq
+          %assq %assoc
           rassq rassoc
           %count-lines
           install-fns-textprop!
@@ -118,6 +137,7 @@
           string-collate-lessp
           string-equal string-search
           string-lessp
+          string<
           string-version-lessp
           ;; `fns.c`'s two dialog-box switches.
           *use-dialog-box* use-file-dialog
@@ -355,13 +375,271 @@
                                 (error "Wrong type argument" buffer-or-name))))))
         (%text-hash (text-editor-text buffer))))
 
+    (define (buffer-line-statistics . args)
+      ;; GNU Emacs's `buffer-line-statistics` (`fns.c:6499'): "Return
+      ;; data about lines in BUFFER. The data is returned as a list,
+      ;; and the first element is the number of lines in the buffer, the
+      ;; second is the length of the longest line, and the third is the
+      ;; mean line length."
+      ;;
+      ;; **The lengths are characters, not bytes.** The C's docstring
+      ;; says bytes because its buffer holds them; this tree's
+      ;; `buffer-text' holds one code point per element, so a line's
+      ;; length is its character count. `transient--display-action` is
+      ;; the caller, and it wants a frame's line and column counts -
+      ;; which are characters here and would be bytes there.
+      ;;
+      ;; **The C's two passes are one here.** The C walks the text
+      ;; before the gap and then after it, and `pre_gap` carries a line
+      ;; the gap split; `buffer-text-ref' steps over the gap itself, so
+      ;; a single walk from `base' to `z' sees the same characters in
+      ;; the same order. The mean is Blame-Knuth's running average
+      ;; (`mean + (this_line - mean) / lines'), in floating point from
+      ;; the start so the rounding is the C's `double' arithmetic
+      ;; rather than exact rationals rounded once at the end.
+      ;;--------------------------------------------------------------
+      (let* ((buffer-or-name (and (pair? args) (car args)))
+             (buffer (cond ((not buffer-or-name) (current-buffer))
+                           ((bufferp buffer-or-name) buffer-or-name)
+                           (else
+                            (or (get-buffer buffer-or-name)
+                                (error "Wrong type argument" buffer-or-name))))))
+        (let* ((text (text-editor-text buffer))
+               (end (buffer-text-z text)))
+          (let loop ((pos (buffer-text-base text))
+                     (lines 0) (longest 0) (mean 0.0))
+            (if (>= pos end)
+                (list lines longest mean)
+                (let scan ((p pos))
+                  (cond
+                   ((>= p end)
+                    ;; No newline left: the rest is one line, as the
+                    ;; C's `pre_gap' arm counts it (it is empty when
+                    ;; the text ends with a newline, and then nothing
+                    ;; is added).
+                    (let ((len (- end pos)))
+                      (if (zero? len)
+                          (list lines longest mean)
+                          (let ((lines+ (+ lines 1)))
+                            (list lines+ (max longest len)
+                                  (+ mean (/ (- (inexact len) mean)
+                                             lines+)))))))
+                   ((= (buffer-text-ref text p) #x0a)
+                    (let* ((len (- p pos))
+                           (lines+ (+ lines 1))
+                           (mean+ (+ mean (/ (- (inexact len) mean)
+                                             lines+))))
+                      (loop (+ p 1) lines+ (max longest len) mean+)))
+                   (else (scan (+ p 1))))))))))
+
     (define (maphash function table)
       ;; GNU Emacs's `maphash' (`fns.c:4644'): "Call FUNCTION on each
       ;; key/value pair in TABLE. FUNCTION is called with two arguments,
       ;; KEY and VALUE. Return nil."
+      ;;
+      ;; Works for both of the tree's table worlds: a table made by the
+      ;; Emacs-facing `make-hash-table' below is a Guile table (its
+      ;; `:test' is kept beside it), and a table some library made with
+      ;; Guile's own constructor is the same object.
       ;;--------------------------------------------------------------
       (hash-for-each (lambda (key value) (function key value)) table)
       #f)
+
+    ;;----------------------------------------------------------------
+    ;; The hash-table API - `fns.c:4610' and below
+    ;;----------------------------------------------------------------
+
+    (define %hash-table-test
+      ;; The `:test' of a table made by the `make-hash-table' below.
+      ;;
+      ;; Guile's tables do not record a test: each of its `hash-ref',
+      ;; `hashq-ref' and `hashv-ref' hashes and compares with its own
+      ;; function, so which of them finds an entry depends on which
+      ;; inserted it (`hashq-ref' on an entry `hash-set!' put in is
+      ;; measured to miss even the same object). Emacs's API therefore
+      ;; has to remember the choice, and the Lisp-facing `gethash' and
+      ;; `puthash' dispatch on it - as long as *they* are the only
+      ;; accessors used, an eq?-tested table is consistent.
+      ;;
+      ;; A `make-object-property' accessor is a weak side table keyed by
+      ;; the object, so a collected table takes its entry with it.
+      ;; `maphash' needs none of this: `hash-for-each' walks the buckets
+      ;; whatever put the entries there.
+      ;;--------------------------------------------------------------
+      (make-object-property))
+
+    (define (%hash-table-test-of table)
+      (or (%hash-table-test table) 'equal))
+
+    (define (make-hash-table . args)
+      ;; GNU Emacs's `make-hash-table' (`fns.c:4610'): "Create and
+      ;; return a new hash table." Keywords are `:test', `:size',
+      ;; `:rehash-size', `:rehash-threshold' and `:weakness'.
+      ;;
+      ;; `:test' is `eq', `eqv' or `equal' (Emacs also takes a function
+      ;; made with `define-hash-table-test', which is not ported); the
+      ;; rehash keywords tune Emacs's own resizing and have no
+      ;; observable effect here, so they are accepted and ignored, and
+      ;; `:size' is passed to Guile as an allocation hint.
+      ;;
+      ;; `:weakness' chooses one of Guile's weak tables. `key-or-value'
+      ;; (weak in either, but not both) has no Guile counterpart and
+      ;; signals, named rather than silently strong.
+      ;;--------------------------------------------------------------
+      (let loop ((rest args) (test 'equal) (size 0) (weakness #f))
+        (cond
+         ((null? rest)
+          (let ((table (case weakness
+                         ((#f) (if (> size 0)
+                                   (%guile-make-hash-table size)
+                                   (%guile-make-hash-table)))
+                         ((key) (make-weak-key-hash-table))
+                         ((value) (make-weak-value-hash-table))
+                         ((key-and-value) (make-doubly-weak-hash-table))
+                         (else
+                          (error "make-hash-table: :weakness ~s is not carried"
+                                 weakness)))))
+            (set! (%hash-table-test table) test)
+            table))
+         ((null? (cdr rest))
+          (error "Invalid argument list"))
+         (else
+          (let ((k (car rest)) (v (cadr rest)))
+            (case k
+              ((:test)
+               (loop (cddr rest)
+                     (cond ((eq? v equal?) 'equal)
+                           ((eq? v eq?) 'eq)
+                           ((eq? v eqv?) 'eqv)
+                           ;; Emacs's own symbols, for a caller that
+                           ;; spells the test the way `cl-lib' does.
+                           ((memq v '(eq eql equal)) v)
+                           (else
+                            (error "make-hash-table: unsupported :test ~s" v)))
+                     size weakness))
+              ((:size)
+               (loop (cddr rest) test (if (number? v) v 0) weakness))
+              ((:weakness)
+               (loop (cddr rest) test size
+                     (if (or (not v) (null? v)) #f v)))
+              ((:rehash-size :rehash-threshold :purecopy)
+               (loop (cddr rest) test size weakness))
+              (else (error "Invalid keyword argument ~s" k))))))))
+
+    (define (hash-table-p object)
+      ;; GNU Emacs's `hash-table-p' (`fns.c:7290'): "Return t if OBJECT
+      ;; is a hash table." Every Guile table is one in this
+      ;; representation, including those the tree made with Guile's own
+      ;; constructor before this API existed.
+      ;;--------------------------------------------------------------
+      (hash-table? object))
+
+    (define (gethash key table . args)
+      ;; GNU Emacs's `gethash' (`fns.c:4667'): "Return the value
+      ;; corresponding to KEY in TABLE. If KEY is not present in TABLE,
+      ;; return DEFAULT (or nil if DEFAULT is omitted)."
+      ;;--------------------------------------------------------------
+      (let ((default (if (pair? args) (car args) #f)))
+        (case (%hash-table-test-of table)
+          ((eq) (hashq-ref table key default))
+          ((eqv) (hashv-ref table key default))
+          (else (hash-ref table key default)))))
+
+    (define (puthash key value table)
+      ;; GNU Emacs's `puthash' (`fns.c:4681'): "Enter VALUE under key
+      ;; KEY into the hash table TABLE."
+      ;;
+      ;; Emacs answers VALUE (`puthash' is used as an expression by the
+      ;; parsers `magit-repos.el' writes), so it does here.
+      ;;--------------------------------------------------------------
+      (case (%hash-table-test-of table)
+        ((eq) (hashq-set! table key value))
+        ((eqv) (hashv-set! table key value))
+        (else (hash-set! table key value)))
+      value)
+
+    (define (remhash key table)
+      ;; GNU Emacs's `remhash' (`fns.c:5956'): "Remove KEY from TABLE."
+      ;; The C returns nil.
+      ;;--------------------------------------------------------------
+      (case (%hash-table-test-of table)
+        ((eq) (hashq-remove! table key))
+        ((eqv) (hashv-remove! table key))
+        (else (hash-remove! table key)))
+      #f)
+
+    ;; Not carried from the hash-table API, each because nothing in this
+    ;; tree calls it: `clrhash', `hash-table-count',
+    ;; `hash-table-keys'/`-values', `hash-table-size' and the size and
+    ;; weakness readers, `define-hash-table-test', `sxhash' and
+    ;; `sxhash-equal'. `maphash' above is the iteration hook, and
+    ;; `cl-extra.scm' names `cl-maphash'/`cl-hash-table-count' as the
+    ;; cl-lib spellings it does not carry.
+
+    (define (sort seq . args)
+      ;; GNU Emacs's `sort' (`fns.c:2448'): "Sort SEQ, stably, and
+      ;; return the sorted sequence. SEQ should be a list or vector.
+      ;; Optional arguments are specified as keyword/argument pairs" -
+      ;; `:key', `:lessp', `:reverse' and `:in-place'.
+      ;;
+      ;; The two-argument form is Emacs's old calling convention; the C
+      ;; makes it in-place, by copying the sorted vector back into the
+      ;; original list's conses, and that is done here too. The keyword
+      ;; form answer is a new list unless `:in-place' is non-nil.
+      ;;
+      ;; The sort itself is Guile's stable `sort'. Emacs's is a TimSort
+      ;; and the two agree because both are stable - measured on tied
+      ;; keys. **Not carried**: the vector arm (nothing ported passes a
+      ;; vector) and the default LESSP `value<', which this tree does
+      ;; not have; a call that gives no `:lessp' signals.
+      ;;--------------------------------------------------------------
+      (let* ((old-style (and (pair? args) (null? (cdr args))))
+             (key #f)
+             (lessp #f)
+             (reverse? #f)
+             (in-place old-style))
+        (cond
+         (old-style (set! lessp (car args)))
+         ((null? args) #f)
+         ;; The C's `((nargs & 1) == 0)': NARGS includes SEQ, so an
+         ;; *even* number of keyword arguments is the invalid shape.
+         ((= 1 (remainder (length args) 2)) (error "Invalid argument list"))
+         (else
+          (let loop ((rest args))
+            (unless (null? rest)
+              (let ((k (car rest)) (v (cadr rest)))
+                (case k
+                  ((:key) (set! key v))
+                  ((:lessp) (set! lessp v))
+                  ((:reverse) (set! reverse? v))
+                  ((:in-place) (set! in-place v))
+                  (else (error "Invalid keyword argument ~s" k))))
+              (loop (cddr rest))))))
+        (cond
+         ((or (not lessp) (null? seq))
+          (if (null? seq) seq
+              (error "sort: the default `value<' is not carried")))
+         ((pair? seq)
+          (let ((sorted
+                 (%guile-sort
+                  seq
+                  (lambda (a b)
+                    (let ((ka (if key (key a) a))
+                          (kb (if key (key b) b)))
+                      (if reverse? (lessp kb ka) (lessp ka kb)))))))
+            (when in-place
+              ;; The C's `inplace' arm: write the sorted elements back
+              ;; into the original conses and answer the original list.
+              (let loop ((cell seq) (vals sorted))
+                (unless (null? cell)
+                  (set-car! cell (car vals))
+                  (loop (cdr cell) (cdr vals)))))
+            (if in-place seq sorted)))
+         ((vector? seq)
+          (error "sort: the vector arm is not carried"))
+         (else
+          (error "Wrong type argument: list-or-vector-p ~s" seq)))))
+
 
     (define (%text-hash text)
       ;; FNV-1a over the code points, one pass and no allocation - which
@@ -734,6 +1012,25 @@
                         (if (<= left 0) #f (loop (cdr rest) left)))))))
             (else (= (%length sequence) n))))
 
+    (define (length< sequence n)
+      ;; GNU Emacs's `length<' (`fns.c:196`): "Return non-nil if
+      ;; SEQUENCE is shorter than LENGTH."
+      ;;
+      ;; The C's list arm walks at most LENGTH conses (`length_internal
+      ;; (sequence, len)`): answering -1 the moment the list runs out
+      ;; before LENGTH means "shorter". Anything else compares
+      ;; `length''s answer, and a non-positive LENGTH is nil without a
+      ;; walk of a sequence that has any elements.
+      ;;--------------------------------------------------------------
+      (unless (integer? n)
+        (error "Wrong type argument: fixnump, ~s" n))
+      (cond ((pair? sequence)
+             (let loop ((rest sequence) (k 0))
+               (cond ((not (pair? rest)) (< k n))
+                     ((>= k n) #f)
+                     (else (loop (cdr rest) (+ k 1))))))
+            (else (< (%length sequence) n))))
+
     (define (proper-list-p object)
       ;; GNU Emacs's `proper-list-p' (`fns.c:244'): "Return OBJECT's
       ;; length if it is a proper list, nil otherwise. A proper list is
@@ -773,6 +1070,14 @@
         (if (or (<= n 0) (not (pair? rest)))
             rest
             (loop (- n 1) (cdr rest)))))
+
+    (define (drop n list)
+      ;; GNU Emacs's `drop' (`subr.el:2258'): `(defalias 'drop
+      ;; #'nthcdr)', i.e. "Return the tail (not a copy) of LIST after
+      ;; the first N elements." It is `defalias`ed in `subr.el' but its
+      ;; work is `fns.c''s `nthcdr', so it lives beside `nthcdr' here -
+      ;; a placement departure (the `string<' precedent).
+      (nthcdr n list))
 
     (define (take n list)
       ;; GNU Emacs's `take' (`fns.c:1672'): "Return the first N elements
@@ -1174,10 +1479,26 @@
       ;; GNU Emacs's `string-lessp' (fns.c): "Return t if first arg
       ;; string is less than second in lexicographic order. Case is
       ;; significant." It is `compare-strings' over the whole of both,
-      ;; which is how the C is written too.
+      ;; which is how the C is written too. "Symbols are also allowed;
+      ;; their print names are used instead" - the C's
+      ;; `(if (SYMBOLP string1) string1 = SYMBOL_NAME (string1))'
+      ;; before each `CHECK_STRING'.
       ;;--------------------------------------------------------------
-      (let ((u (compare-strings s1 0 #f s2 0 #f #f)))
-        (and (integer? u) (< u 0))))
+      (let ((s1 (if (symbol? s1) (symbol->string s1) s1))
+            (s2 (if (symbol? s2) (symbol->string s2) s2)))
+        (let ((u (compare-strings s1 0 #f s2 0 #f #f)))
+          (and (integer? u) (< u 0)))))
+
+    (define (string< s1 s2)
+      ;; GNU Emacs's `string<' (`subr.el:2262'): "Return t if first arg
+      ;; string is less than second in lexicographic order" - Emacs's
+      ;; whole definition is `(defalias 'string< #'string-lessp)'.
+      ;;
+      ;; A placement departure: the alias is `subr.el''s, but
+      ;; `string-lessp' is `fns.c''s and lives here, and `subr.scm' is
+      ;; below this library, so the alias sits beside the function.
+      ;;--------------------------------------------------------------
+      (string-lessp s1 s2))
 
     (define (string-version-lessp s1 s2)
       ;; GNU Emacs's `string-version-lessp' (fns.c:577): "Return non-nil
@@ -1281,6 +1602,40 @@
               ((and (pair? (car tail)) (eq? (car (car tail)) key))
                (car tail))
               (else (loop (cdr tail))))))
+
+    (define (%assoc key alist . testfn-arg)
+      ;; GNU Emacs's `assoc' (`fns.c:2031'): "Return non-nil if KEY is
+      ;; `equal' to the car of an element of ALIST. The value is
+      ;; actually the first element of ALIST whose car equals KEY.
+      ;; Equality is defined by the function TESTFN, defaulting to
+      ;; `equal'. TESTFN is called with 2 arguments: a car of an alist
+      ;; element and KEY."
+      ;;
+      ;; **The `%` is the `%assq` rule**: Guile's core `assoc` cannot
+      ;; be shadowed by a library import, and it has no TESTFN argument
+      ;; (measured: a third argument raises "Wrong number of arguments").
+      ;; The two differences this port
+      ;; exists for are the TESTFN arm and the C's step over a non-cons
+      ;; element (`FOR_EACH_TAIL` ... `if (!CONSP (car)) continue`),
+      ;; where R7RS's `assoc` is an error.
+      ;;
+      ;; The C's `eq_comparable_value`-and-no-TESTFN fast path is an
+      ;; optimization with the same answer; the slow path's `EQ ||
+      ;; Fequal` is `equal?` here. TESTFN receives (CAR-OF-ELEMENT,
+      ;; KEY), which is the order `shorthands.el`'s
+      ;; `(assoc print-name read-symbol-shorthands #'string-prefix-p)`
+      ;; depends on.
+      ;;--------------------------------------------------------------
+      (let ((testfn (if (pair? testfn-arg) (car testfn-arg) #f)))
+        (let loop ((tail alist))
+          (cond ((or (null? tail) (not tail)) #f)
+                ((not (pair? tail)) (error "Wrong type argument" alist))
+                ((not (pair? (car tail))) (loop (cdr tail)))
+                ((if testfn
+                     (testfn (car (car tail)) key)
+                     (equal? (car (car tail)) key))
+                 (car tail))
+                (else (loop (cdr tail)))))))
 
     ;; `rassq' and `rassoc' (`fns.c:2050', `:2063')
     ;;

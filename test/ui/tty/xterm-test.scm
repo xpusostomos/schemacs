@@ -5,7 +5,7 @@
  ;; because the *terminal* carries the clipboard, not the display.
  (only (schemacs ui tty xterm)
        *xterm--set-selection* *xterm--get-selection*
-       xterm-max-cut-length xterm--selection-char
+       *xterm-max-cut-length* xterm--selection-char
        xterm--base64-encode xterm--base64-decode
        xterm--tty-set-selection xterm--tty-get-selection
        ;; The decode map, which `term.scm' consults for a keycode ncurses
@@ -103,7 +103,7 @@
 ;; would mistreat or ignore it.
 (test-equal ""
   (parameterize ((*xterm--set-selection* #t)
-                 (xterm-max-cut-length 4))
+                 (*xterm-max-cut-length* 4))
     (sent-to-terminal
      (lambda () (xterm--tty-set-selection 'CLIPBOARD "longer than four")))))
 

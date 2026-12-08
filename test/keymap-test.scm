@@ -13,9 +13,16 @@
   (only (schemacs keyboard)
         new-modal-lookup-state modal-lookup-state-type?
         modal-lookup-state-step! modal-lookup-state-key-index
-        modal-lookup-state-keymaps)
+        modal-lookup-state-keymaps
+        ;; `keymap.el`'s name lookup (a placement departure in
+        ;; keyboard.scm: its arms call `key-binding` and
+        ;; `command-remapping`, which live there).
+        keymap-lookup)
   ;; `vconcat` is `fns.c:750`'s, and `append-key` is built on it.
   (only (schemacs fns) vconcat)
+  ;; `defvar-keymap`'s `:doc` records Emacs's `variable-documentation`
+  ;; symbol property, so the test reads it back with `get`.
+  (only (schemacs symbol-props) get)
   (only (srfi 64) test-begin test-end
         test-assert test-equal test-eq)
   )
@@ -115,7 +122,7 @@
   (let ((m (keymap '*empty*)))
     (and (keymap-type? m)
          (not (keymap-parent m))
-         (not (keymap-lookup m (kbd "C-x"))))))
+         (not (%keymap-lookup m (kbd "C-x"))))))
 
 ;; `make-sparse-keymap' takes a prompt - a string or a symbol - or one
 ;; keymap; anything else is refused rather than quietly making a map.
@@ -149,19 +156,19 @@
 (define-key km C-M-x el:eval-defun)
 (define-key km C-g el:keyboard-quit)
 
-(test-eq el:comint-interrupt-subjob (keymap-lookup km C-c_C-c))
-(test-eq el:eval-defun (keymap-lookup km C-M-x))
-(test-eq el:keyboard-quit (keymap-lookup km C-g))
-(test-assert "an unbound sequence answers #f" (not (keymap-lookup km C-left-arrow-key)))
+(test-eq el:comint-interrupt-subjob (%keymap-lookup km C-c_C-c))
+(test-eq el:eval-defun (%keymap-lookup km C-M-x))
+(test-eq el:keyboard-quit (%keymap-lookup km C-g))
+(test-assert "an unbound sequence answers #f" (not (%keymap-lookup km C-left-arrow-key)))
 
 ;; A prefix is a *keymap* in the binding, which is Emacs's submap, and
 ;; `access_keymap_1' recurses into it. `(kbd "C-c")' is a prefix of
 ;; `C-c C-c' above and is therefore a keymap rather than a command.
 (test-assert "a prefix binding is a keymap"
-  (keymap-type? (keymap-lookup km (kbd "C-c"))))
+  (keymap-type? (%keymap-lookup km (kbd "C-c"))))
 (test-eq "and it reaches what is under it"
   el:comint-interrupt-subjob
-  (keymap-lookup km (kbd "C-c C-c")))
+  (%keymap-lookup km (kbd "C-c C-c")))
 
 ;; ------------------------------------------------------------------
 ;; Every event but the last must already be a prefix
@@ -194,13 +201,13 @@
 
 ;; ... and the binding that was there is *still* there: the refused
 ;; definition changed nothing.
-(test-eq 'some-command (keymap-lookup nonprefix-km (kbd "C-x")))
+(test-eq 'some-command (%keymap-lookup nonprefix-km (kbd "C-x")))
 
 ;; A sequence whose events really are prefixes is not an error, and the
 ;; binding lands.
 (define prefix-km (keymap '*prefix*))
 (test-assert (not (define-key-error prefix-km (kbd "C-x C-f") el:find-file)))
-(test-eq el:find-file (keymap-lookup prefix-km (kbd "C-x C-f")))
+(test-eq el:find-file (%keymap-lookup prefix-km (kbd "C-x C-f")))
 
 ;; The name in the message is the whole prefix, not just the offending
 ;; event: here `C-x' is a prefix and `C-x C-f' is not.
@@ -215,9 +222,9 @@
 (define-key parent-km (kbd "C-x") 'parent-command)
 (set-keymap-parent child-km parent-km)
 (test-assert (not (define-key-error child-km (kbd "C-x f") 'child-command)))
-(test-eq 'child-command (keymap-lookup child-km (kbd "C-x f")))
+(test-eq 'child-command (%keymap-lookup child-km (kbd "C-x f")))
 ;; The parent's own binding is untouched.
-(test-eq 'parent-command (keymap-lookup parent-km (kbd "C-x")))
+(test-eq 'parent-command (%keymap-lookup parent-km (kbd "C-x")))
 
 ;; ------------------------------------------------------------------
 ;; The parent chain: a child's binding shadows its parent's, and a key the
@@ -232,11 +239,11 @@
 (define-key shadow-child (kbd "C-a") 'child-a)
 
 (test-eq "an unbound key is found in the parent"
-  'parent-b (keymap-lookup shadow-child (kbd "C-b")))
+  'parent-b (%keymap-lookup shadow-child (kbd "C-b")))
 (test-eq "a bound key shadows the parent's"
-  'child-a (keymap-lookup shadow-child (kbd "C-a")))
+  'child-a (%keymap-lookup shadow-child (kbd "C-a")))
 (test-eq "...and the parent's own answer is unchanged"
-  'parent-a (keymap-lookup shadow-parent (kbd "C-a")))
+  'parent-a (%keymap-lookup shadow-parent (kbd "C-a")))
 
 (test-assert "a parent that is not a keymap is refused"
   (guard (e (#t #t)) (set-keymap-parent shadow-child 'not-a-keymap) #f))
@@ -265,7 +272,7 @@
 (set-keymap-char-table! sil-map (self-insert-char-table sil-command))
 
 (define (self-inserting? kbd-string)
-  (eq? sil-command (keymap-lookup sil-map (kbd kbd-string))))
+  (eq? sil-command (%keymap-lookup sil-map (kbd kbd-string))))
 
 ;; (`(kbd " ")` is the empty key in Emacs too - a lone space is a
 ;; separator in a `kbd' string, and `SPC' is how the space key is spelled.)
@@ -277,9 +284,9 @@
 (test-assert (self-inserting? "~"))
 ;; ... and so does every character from 128 up - `(cons 128 (max-char))'.
 (test-assert (eq? sil-command
-                 (keymap-lookup sil-map (keymap-index (list 200)))))
+                 (%keymap-lookup sil-map (keymap-index (list 200)))))
 (test-assert (eq? sil-command
-                 (keymap-lookup sil-map (keymap-index (list 12354)))))
+                 (%keymap-lookup sil-map (keymap-index (list 12354)))))
 ;; --------------------------------------------------
 ;; A control character is not a plain character.
 (test-assert (not (self-inserting? "C-@")))
@@ -308,9 +315,9 @@
 (set-keymap-char-table! sil-bound (self-insert-char-table sil-command))
 (define-key sil-bound (kbd "q") 'quit-command)
 (test-eq "a bound key beats the char table"
-  'quit-command (keymap-lookup sil-bound (kbd "q")))
+  'quit-command (%keymap-lookup sil-bound (kbd "q")))
 (test-eq "an unbound printing character takes the char table"
-  sil-command (keymap-lookup sil-bound (kbd "z")))
+  sil-command (%keymap-lookup sil-bound (kbd "z")))
 
 ;; ------------------------------------------------------------------
 ;; `key-description' and `single-key-description' - `keymap.c:2092' and
@@ -318,6 +325,8 @@
 ;; with. Emacs 31.1's own answers, measured.
 
 (test-equal "the description of a chord" "C-x C-c" (key-description (kbd "C-x C-c")))
+(test-equal "a string is a sequence of characters, not a description"
+  "C - x SPC C - f" (key-description "C-x C-f"))
 (test-equal "a control character" "C-a" (key-description (kbd "C-a")))
 (test-equal "a named key is bracketed" "<left>" (key-description (kbd "<left>")))
 (test-equal "RET and TAB and SPC have names" "RET" (key-description (kbd "RET")))
@@ -410,7 +419,7 @@
 
 (test-equal "the first map's binding wins"
   el:local-command
-  (keymap-lookup (car (modal-lookup-state-keymaps
+  (%keymap-lookup (car (modal-lookup-state-keymaps
                        (new-modal-lookup-state
                         (list precedence-local precedence-global))))
                  (kbd "C-a")))
@@ -573,7 +582,7 @@
          (binding (list 'menu-item "" command
                         ':filter (lambda (def) (if #t def #f)))))
     (define-key map (kbd "DEL") binding)
-    (eq? (keymap-lookup map (kbd "DEL")) command)))
+    (eq? (%keymap-lookup map (kbd "DEL")) command)))
 
 (test-assert "a declined :filter falls through to the parent"
   (let* ((parent (make-sparse-keymap))
@@ -584,7 +593,7 @@
     (define-key child (kbd "DEL")
       (list 'menu-item "" (lambda () 'pair)
             ':filter (lambda (def) #f)))
-    (eq? (keymap-lookup child (kbd "DEL")) fallback)))
+    (eq? (%keymap-lookup child (kbd "DEL")) fallback)))
 
 ;; A filter written as a *form* rather than a procedure goes through the
 ;; evaluator seam, exactly as `menu_item_eval_property` evaluates
@@ -597,7 +606,7 @@
       (list 'menu-item "" command ':filter 'my-filter))
     (parameterize ((*menu-item-eval-property-function*
                     (lambda (form) (set! seen form) #t)))
-      (eq? (keymap-lookup map (kbd "DEL")) command))
+      (eq? (%keymap-lookup map (kbd "DEL")) command))
     (equal? seen (list 'my-filter (list 'quote command)))))
 
 (test-end "schemacs_keymap")
@@ -623,27 +632,128 @@
 (define copy-copy (copy-keymap copy-orig))
 
 (test-equal "an ordinary binding is in the copy"
-            copy-cmd (keymap-lookup copy-copy (kbd "a")))
+            copy-cmd (%keymap-lookup copy-copy (kbd "a")))
 (test-equal "the parent is copied, so its binding is reachable"
-            copy-cmd (keymap-lookup copy-copy (kbd "p")))
+            copy-cmd (%keymap-lookup copy-copy (kbd "p")))
 (test-equal "a subkeymap is copied, so its binding is reachable"
-            copy-cmd (keymap-lookup copy-copy (kbd "C-c b")))
+            copy-cmd (%keymap-lookup copy-copy (kbd "C-c b")))
 (test-assert "the copied parent is a different object"
              (not (eq? (keymap-parent copy-copy) copy-parent)))
 (test-assert "the copied subkeymap is a different object"
-             (not (eq? (keymap-lookup copy-copy (kbd "C-c")) copy-sub)))
+             (not (eq? (%keymap-lookup copy-copy (kbd "C-c")) copy-sub)))
 
 (define-key copy-copy (kbd "a") copy-cmd-2)
-(define-key (keymap-lookup copy-copy (kbd "C-c")) (kbd "b") copy-cmd-2)
+(define-key (%keymap-lookup copy-copy (kbd "C-c")) (kbd "b") copy-cmd-2)
 (define-key (keymap-parent copy-copy) (kbd "q") copy-cmd-2)
 
 (test-equal "changing the copy's own binding leaves the original"
-            copy-cmd (keymap-lookup copy-orig (kbd "a")))
+            copy-cmd (%keymap-lookup copy-orig (kbd "a")))
 (test-equal "changing the copied subkeymap leaves the original subkeymap"
-            copy-cmd (keymap-lookup copy-sub (kbd "b")))
+            copy-cmd (%keymap-lookup copy-sub (kbd "b")))
 (test-equal "changing the copied parent leaves the original parent"
-            #f (keymap-lookup copy-parent (kbd "q")))
+            #f (%keymap-lookup copy-parent (kbd "q")))
 (test-equal "the copy holds the change"
-            copy-cmd-2 (keymap-lookup copy-copy (kbd "q")))
+            copy-cmd-2 (%keymap-lookup copy-copy (kbd "q")))
 
 (test-end "schemacs_keymap_copy")
+
+;;------------------------------------------------------------------
+;; `make-composed-keymap' (`subr.el:1330'; placed in `keymap.scm'' because
+;; it needs `keymapp'). Its answer is Emacs's list keymap
+;; `(keymap MAPS... PARENT...)`, which `access-keymap` walks in order.
+;; Measured on Emacs 31.1: every lookup below answers the same command as
+;; the map that owns the binding, and a missing key answers nil.
+;;------------------------------------------------------------------
+(test-begin "schemacs_keymap_composed")
+(let* ((m1 (make-sparse-keymap))
+       (m2 (make-sparse-keymap))
+       (parent (make-sparse-keymap))
+       (one (lambda () 'one))
+       (bee (lambda () 'bee))
+       (see (lambda () 'see)))
+  (define-key m1 (kbd "C-c a") one)
+  (define-key m2 (kbd "C-c a") (lambda () 'two))
+  (define-key m2 (kbd "C-c b") bee)
+  (define-key parent (kbd "C-c c") see)
+  (let ((c1 (make-composed-keymap (list m1 m2)))
+        (c2 (make-composed-keymap (list m1) parent))
+        (c3 (make-composed-keymap m2)))
+    (test-assert "a composed keymap is a keymap" (keymapp c1))
+    (test-eq "the first map's binding wins" one
+             (%keymap-lookup c1 (kbd "C-c a")))
+    (test-eq "the second map is consulted after it" bee
+             (%keymap-lookup c1 (kbd "C-c b")))
+    (test-eq "a parent is consulted after the maps" see
+             (%keymap-lookup c2 (kbd "C-c c")))
+    (test-eq "a single map may be given unwrapped" bee
+             (%keymap-lookup c3 (kbd "C-c b")))
+    (test-equal "a key in none of them is nil" #f
+                (%keymap-lookup c1 (kbd "C-c z")))
+    ;; The shape itself, so a change in representation is visible here.
+    (test-eq "the list keymap's first element is the keymap marker"
+             'keymap (car c1))
+    (test-eq "its elements are the maps in order" m1 (car (cdr c1)))
+    (test-eq "the record parent is appended as a keymap element"
+             parent (car (cddr c2)))))
+(test-end "schemacs_keymap_composed")
+
+(test-begin "schemacs_keymap_keymap_el")
+;; `keymap.el`'s string-key API. Every expectation is Emacs 31.1's own,
+;; measured with `emacs -Q --batch' on the same keymaps.
+(test-equal "key-parse of C-x" #(24) (key-parse "C-x"))
+(test-equal "key-parse of C-x C-f" #(24 6) (key-parse "C-x C-f"))
+(test-equal "key-parse of a named key" #(kp-equal)
+            (key-parse "<kp-equal>"))
+(let ((m (make-sparse-keymap)))
+  (keymap-set m "l" 'foo)
+  (test-eq "keymap-set binds a string key" 'foo (keymap-lookup m "l"))
+  (test-eq "the same binding, asked in C terms" 'foo
+           (lookup-key m (kbd "l"))))
+(let ((m (make-sparse-keymap)))
+  (keymap-set m "<kp-equal>" "=")
+  (test-equal "a string DEFINITION is parsed into a key"
+              #(61) (lookup-key m (kbd "<kp-equal>"))))
+(let ((spec (make-sparse-keymap))
+      (remap (make-sparse-keymap)))
+  (define-key spec (kbd "a") 'self-insert-command)
+  (define-key remap (vector 'remap 'self-insert-command) 'undefined)
+  (parameterize ((*current-keymap* remap))
+    (test-eq "a remapped command is what keymap-lookup answers"
+             'undefined (keymap-lookup spec "a"))
+    (test-eq "NO-REMAP answers the binding as made"
+             'self-insert-command (keymap-lookup spec "a" #f #t))))
+(test-equal "an unbound key is nil"
+            #f (keymap-lookup (make-sparse-keymap) "z"))
+(test-assert "KEYMAP and POSITION together signal"
+             (guard (e (#t #t))
+               (keymap-lookup (make-sparse-keymap) "a" #f #f 1)
+               #f))
+(test-end "schemacs_keymap_keymap_el")
+
+(test-begin "schemacs_keymap_define_keymap")
+;; `keymap.el`'s keymap builders. Every expectation is Emacs 31.1's own,
+;; measured with `emacs -Q --batch' on the same calls.
+(test-eq "a plain pair"
+         'foo (lookup-key (define-keymap "C-g" 'foo) (kbd "C-g")))
+(test-eq ":parent is inherited"
+         'g (let ((p (define-keymap "C-g" 'g)))
+              (lookup-key (define-keymap ':parent p "C-u" 'u) (kbd "C-g"))))
+(test-equal "a string DEFINITION is parsed"
+            #(7) (lookup-key (define-keymap "x" "C-g") (kbd "x")))
+(defvar-keymap test-km-var :doc "doc" "C-t" 'show)
+(test-equal "defvar-keymap defines the variable and its doc"
+            (list 'show "doc")
+            (list (lookup-key test-km-var (kbd "C-t"))
+                  (get 'test-km-var 'variable-documentation)))
+(defvar-keymap test-km-quoted :doc "doc" "C-t" #'show)
+(test-eq "defvar-keymap stores a #'FOO definition as the symbol"
+         'show (lookup-key test-km-quoted (kbd "C-t")))
+(test-eq ":suppress binds the remap"
+         'undefined
+         (lookup-key (define-keymap ':suppress #t "a" 'self-insert-command)
+                     (vector 'remap 'self-insert-command)))
+(test-assert ":full is not carried and says so"
+             (guard (e (#t #t))
+               (define-keymap ':full #t)
+               #f))
+(test-end "schemacs_keymap_define_keymap")

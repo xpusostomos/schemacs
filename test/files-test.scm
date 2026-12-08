@@ -16,28 +16,34 @@
 ;;-------------------------------------------------------------
 (import
  (scheme base)
- (only (guile) getenv mkdir sort symlink delete-file string-rindex)
+ (only (guile) getenv mkdir sort symlink delete-file string-rindex
+       call-with-output-file)
  (only (srfi 64) test-assert test-equal test-begin test-end)
  
  (only (schemacs buffer) buffer-local-value default-directory current-buffer allocate-buffer
        get-buffer-create set-buffer set-buffer-local-value! major-mode
        set!buffer-file-name with-current-buffer)
- (only (schemacs editfns) insert)
+ (only (schemacs editfns) insert point goto-char buffer-string)
  (only (schemacs intervals) put)
+ (only (schemacs subr) *user-emacs-directory*)
+ (only (schemacs custom) custom-variable-p)
  (only (schemacs window) window-normalize-buffer-to-switch-to)
  (only (schemacs frame) *current-frame* new-frame)
  (only (schemacs fileio)
        directory-file-name file-directory-p file-name-case-insensitive-p
        file-name-directory-part file-name-nondirectory-part expand-file-name
-       file-exists-p set-file-times)
+       file-exists-p set-file-times file-modes)
  (only (schemacs search) regexp-quote)
  (only (schemacs files)
        *abbreviated-home-dir* *directory-abbrev-alist*
+       file-name-split file-name-parent-directory
+       find-file-visit-truename
        abbreviate-file-name cd cd-absolute cd-path set!cd-path
        directory-abbrev-apply file-name-completion-table
        parse-colon-path locate-file set-buffer-major-mode
        get-file-buffer
        file-expand-wildcards file-local-name
+       find-file revert-buffer--default
        ;; file-local variables
        hack-local-variables file-local-variables-alist
        set!file-local-variables-alist
@@ -49,7 +55,8 @@
        file-newest-backup file-backup-file-names
        file-modes-symbolic-to-number file-modes-char-to-who
        file-modes-rights-to-number default-file-modes
-       file-in-directory-p file-equal-p copy-directory delete-directory)
+       file-in-directory-p file-equal-p copy-directory delete-directory
+       locate-user-emacs-file convert-standard-filename with-file-modes)
  (only (schemacs diredc) file-name-all-completions file-attributes))
 
 (setvbuf (current-output-port) 'none)
@@ -540,3 +547,125 @@
 
 (test-end "schemacs_editor_files_aux")
 (test-end "schemacs_editor_files_wildcards")
+
+;;----------------------------------------------------------------
+;; `revert-buffer--default` rereads the file (files.el's default
+;; reread). The point rule is the port's `old-point` restore - the C
+;; "preserves point in an intelligent way" through its REPLACE path,
+;; which is still a departure (DEPARTURES.md, 2026-12-05).
+;;----------------------------------------------------------------
+
+(test-begin "schemacs_editor_files_revert")
+
+(call-with-output-file "/tmp/schemacs-revert-fixture.txt"
+  (lambda (out) (display "one\n" out)))
+(parameterize ((*current-frame* frame))
+  (find-file "/tmp/schemacs-revert-fixture.txt")
+  (insert "XX")
+  (goto-char 3)
+  (test-assert "revert answers t" (revert-buffer--default #f #t))
+  (test-equal "revert restores the file's text" "one\n" (buffer-string))
+  (test-equal "and keeps point where it was" 3 (point)))
+
+(test-end "schemacs_editor_files_revert")
+
+;;----------------------------------------------------------------
+;; `user-emacs-directory' and the file names Emacs puts in it
+;; (`files.el:1295' onward). Every expectation is Emacs 31.1's own,
+;; measured in `emacs -Q --batch' with `user-emacs-directory' bound to
+;; the same kind of directory; the "creates it" row is the arm batch
+;; Emacs skips (`noninteractive' is t there) and is this tree's, from
+;; the C: `make-directory' under `with-file-modes' 0700.
+;;----------------------------------------------------------------
+
+(test-begin "schemacs_editor_files_user_directory")
+
+(test-equal "convert-standard-filename is the identity on this platform"
+  "abc/def"
+  (convert-standard-filename "abc/def"))
+
+(test-equal "with-file-modes sets the default modes for its body and restores them"
+  (let ((before (default-file-modes)))
+    (list (with-file-modes #o700 (default-file-modes))
+          before
+          (default-file-modes)))
+  (let ((before (default-file-modes)))
+    (list (with-file-modes #o700 (default-file-modes))
+          before
+          (default-file-modes))))
+
+(define %ued (string-append (make-temp-file "schemacs-ued" #t) "/"))
+(call-with-output-file (string-append %ued "b.txt") (lambda (out) #f))
+(call-with-output-file (string-append %ued "c.txt") (lambda (out) #f))
+
+(parameterize ((*user-emacs-directory* %ued))
+  (test-equal "a name in user-emacs-directory"
+    (string-append %ued "new.txt")
+    (locate-user-emacs-file "new.txt"))
+  (test-equal "a list takes the last existing name"
+    (string-append %ued "c.txt")
+    (locate-user-emacs-file '("a.txt" "b.txt" "c.txt")))
+  (test-equal "and the first name when none exists"
+    (string-append %ued "a.txt")
+    (locate-user-emacs-file '("a.txt" "zz.txt" "yy.txt")))
+  (let ((fresh (string-append %ued "fresh/")))
+    (test-assert "a missing directory is created"
+      (begin (locate-user-emacs-file "x")  ; the existing dir: no creation
+             (parameterize ((*user-emacs-directory* fresh))
+               (locate-user-emacs-file "x"))
+             (file-directory-p fresh)))
+    (test-equal "with the C's 0700 mode"
+      #o700
+      (logand (file-modes fresh) #o777))
+    (delete-directory fresh)))
+
+(delete-directory %ued #t)
+
+(test-end "schemacs_editor_files_user_directory")
+
+;;----------------------------------------------------------------------
+;; file-name-split and file-name-parent-directory - files.el:5710/5737
+;;----------------------------------------------------------------------
+;;
+;; Every row is `emacs -Q --batch' 31.1's own answer for the same name;
+;; `"/"' is three empty strings because the C's loop visits the root
+;; twice, and that is measured, not reasoned.
+
+(test-begin "schemacs_editor_files_name_split")
+
+(test-equal "a relative name's components"
+  '("a" "b")
+  (file-name-split "a/b"))
+(test-equal "a directory name keeps its empty last component"
+  '("a" "b" "")
+  (file-name-split "a/b/"))
+(test-equal "an absolute name starts with the root's empty component"
+  (list '("" "a" "b") '("" "a" "b" ""))
+  (list (file-name-split "/a/b") (file-name-split "/a/b/")))
+(test-equal "the root is three empty components"
+  '("" "" "")
+  (file-name-split "/"))
+(test-equal "and the double slash keeps its own component"
+  '("/" "" "")
+  (file-name-split "//"))
+(test-equal "an empty name has no components"
+  '()
+  (file-name-split ""))
+(test-equal "the parent of the root is nil"
+  #f
+  (file-name-parent-directory "/"))
+(test-equal "the parent of an absolute file"
+  "/a/"
+  (file-name-parent-directory "/a/b"))
+(test-equal "of a relative one, relative"
+  "a/"
+  (file-name-parent-directory "a/b"))
+(test-equal "and of a bare relative name, the default directory"
+  "./"
+  (file-name-parent-directory "a"))
+(test-equal "find-file-visit-truename is an option, off by default"
+  '(#t #f)
+  (list (custom-variable-p 'find-file-visit-truename)
+        (find-file-visit-truename)))
+
+(test-end "schemacs_editor_files_name_split")

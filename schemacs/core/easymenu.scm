@@ -678,7 +678,7 @@
       (let ((item (or (let loop ((order (keymap-order menu)))
                         (cond ((not (pair? order)) #f)
                               ((eq? (car order) (easy-menu-intern name))
-                               (keymap-lookup-own menu (car order)))
+                               (%keymap-lookup-own menu (car order)))
                               (else (loop (cdr order)))))
                       (lookup-key menu (vector (easy-menu-intern name)))))
             (ret #f) (enable #f) (cache #f) (label #f))
@@ -701,7 +701,7 @@
           (cons name item))
          (else #f))))
 
-    (define (keymap-lookup-own keymap event)
+    (define (%keymap-lookup-own keymap event)
       ;; The binding for EVENT in KEYMAP's own hash, as `(car menu)` is
       ;; in Emacs's `assq' walk.
       ;; `hashv-ref`: the bindings table is written with the `hashv`

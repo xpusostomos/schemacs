@@ -177,7 +177,8 @@
     ;; `count-lines` is a walk of `re-search-forward` matches, wrapped in
     ;; `save-match-data` as its C counterpart's walk is wrapped by the
     ;; Lisp.
-    (only (schemacs search) looking-at re-search-forward save-match-data)
+    (only (schemacs search) looking-at re-search-forward save-match-data
+          match-beginning)
     ;; `line-number-at-pos` is `fns.c`'s (`fns.scm`), which is below this
     ;; library - `count-lines` asks it at `point-max`; `%assq` is the
     ;; same file's, under the `%` because Guile's core `assq` cannot be
@@ -265,10 +266,10 @@
    special-mode special-mode-hook special-mode-map
    ;; `casefiddle.c`'s two region commands, defined here because they
    ;; read the region - see the note at their definitions.
-   upcase-region downcase-region
+   upcase-region downcase-region capitalize-region upcase-initials-region
    %blank-line? *amalgamating-count% *amalgamating-undo-limit*
    undo--last-change-was-undo-p undo-equiv-table *last-command* *this-command*
-   *real-this-command* *temporary-goal-column*
+   *real-this-command* *this-original-command* *temporary-goal-column*
    *kill-do-not-save-duplicates* *kill-read-only-ok*
    *kill-ring* *kill-ring-max* *kill-ring-yank-pointer*
    *interprogram-cut-function* *interprogram-paste-function*
@@ -297,6 +298,8 @@
    ;; `paragraphs.scm` and `fill.scm` import and re-export them.
    *inhibit-auto-fill* *page-delimiter* page-delimiter set!page-delimiter
    *use-hard-newlines*
+   hard-newline
+   rfc822-goto-eoh
    back-to-indentation forward-to-indentation
    place-undo-boundary! previous-line read-only-mode
    ;; `bindings.el`'s arrow-key commands (there is no `bindings.sld`
@@ -353,6 +356,10 @@
    redisplay--unhighlight-overlay-function redisplay-unhighlight-region-function
    redisplay--highlight-overlay-function redisplay-highlight-region-function
    redisplay--update-region-highlight *pre-redisplay-functions*
+   redisplay--highlight-region-function-value
+   redisplay--unhighlight-region-function-value
+   filter-buffer-substring *filter-buffer-substring-function*
+   filter-buffer-substring-function
    *minibuffer-selected-window-function*
    set!mark-ring use-region-p use-region-beginning use-region-end
    region-bounds
@@ -945,7 +952,16 @@ Delete ARG chars, and kill (save in kill ring) if KILLP is non-nil."
                              (error "End of buffer"))
                            (let ((end (line-end-position)))
                              (if (or (save-excursion
-                                       (unless (*show-trailing-whitespace*)
+                                       ;; **Read buffer-locally**: Emacs's
+                                       ;; `show-trailing-whitespace` is a
+                                       ;; per-buffer variable (a mode
+                                       ;; `setq`s it, `magit-section-mode`
+                                       ;; does), so a buffer's own value
+                                       ;; wins over the global default.
+                                       (unless (buffer-local-value
+                                                (current-buffer)
+                                                'show-trailing-whitespace
+                                                (*show-trailing-whitespace*))
                                          (skip-chars-forward " \t" end))
                                        (eolp))
                                      (and (*kill-whole-line*) (bolp)))
@@ -1157,6 +1173,14 @@ to paragraphs.  The fill functions insert and delete only soft newlines."
     ;; this is the lowest reader. **The `use-hard-newlines` *mode*** -
     ;; the `define-minor-mode` that sets this - is still not ported;
     ;; `paragraphs.scm`'s header says so.
+
+    (define hard-newline
+      ;; GNU Emacs's `hard-newline` (`simple.el:618'): "The newline
+      ;; character, so propertized that the newline is marked `hard'".
+      ;; The C's value is `(propertize "\n" 'hard t 'rear-nonsticky
+      ;; '(hard))`.
+      ;;--------------------------------------------------------------
+      (propertize "\n" 'hard #t 'rear-nonsticky '(hard)))
 
     (define-command (insert-newline . rest)
       ;; GNU Emacs's `newline' (`simple.el:621'): "Insert a newline, and
@@ -1699,6 +1723,16 @@ non-nil."
       ;;--------------------------------------------------------------
       (make-parameter #f))
 
+    (define *this-original-command*
+      ;; GNU Emacs's `this-original-command' (`keyboard.c:14397'): "The
+      ;; command before remapping, if the command that was run was the
+      ;; result of remapping." The command loop records it just before
+      ;; setting `this-command' (`keyboard.c:1493'), and unlike
+      ;; `real-this-command' it is the *binding* the key had, not the
+      ;; command after `command-remapping'.
+      ;;--------------------------------------------------------------
+      (make-parameter #f))
+
     (define (kill-range ed start end forward?)
       ;; Kill (cut) the text between the character indices START and END
       ;; and return it. This is the shared middle of the commands that
@@ -2019,15 +2053,35 @@ to copy the new kill to the window system selection."
             (delete-and-extract-region beg end))
           (buffer-substring beg end)))
 
-    (define (filter-buffer-substring beg end delete)
+    (define *filter-buffer-substring-function* (make-parameter
+                                                 buffer-substring--filter))
+    ;; ^ GNU Emacs's `filter-buffer-substring-function` (`simple.el:5622'):
+    ;; "Function to perform the filtering in `filter-buffer-substring'."
+    ;; A `defvar' whose callers are the kill commands; a major mode
+    ;; `setq-local`s it to strip its own properties (magit-section does),
+    ;; which the reader below honours through a buffer slot.
+
+    (define (filter-buffer-substring-function)
+      ;; The variable above, read buffer-locally: a mode's own value wins
+      ;; over the global one - `setq-local`'s semantics, the defvar-local
+      ;; storage rule (AGENTS.md).
+      ;;--------------------------------------------------------------
+      (let ((buffer (current-buffer)))
+        (if (and buffer
+                 (local-variable-p 'filter-buffer-substring-function buffer))
+            (buffer-local-value buffer 'filter-buffer-substring-function)
+            (*filter-buffer-substring-function*))))
+
+    (define (filter-buffer-substring beg end . delete-arg)
       ;; GNU Emacs's `filter-buffer-substring` (`simple.el:5627`): "Copy
       ;; text of the buffer between START and END, then delete it if
-      ;; DELETE is non-nil." **Not carried**: the
-      ;; `filter-buffer-substring-functions` wrapper hook and the
-      ;; `filter-buffer-substring-function` variable; the default is all
-      ;; that runs here.
+      ;; DELETE is non-nil." **Not carried**: the obsolete
+      ;; `filter-buffer-substring-functions` wrapper hook
+      ;; (`subr--with-wrapper-hook-no-warnings`); the default function
+      ;; all that runs here.
       ;;--------------------------------------------------------------
-      (buffer-substring--filter beg end delete))
+      (let ((delete (and (pair? delete-arg) (car delete-arg))))
+        ((filter-buffer-substring-function) beg end delete)))
 
     (define-command (kill-region beg end)
       ;; GNU Emacs's `kill-region' (simple.el:5999): "Kill the text
@@ -3173,13 +3227,13 @@ point otherwise."
                         (or (gui-backend-selection-owner-p 'PRIMARY)
                             (not (gui-backend-selection-exists-p 'PRIMARY))))
                    ;; `region-extract-function''s default for a nil
-                   ;; METHOD is the region's text (`simple.el:1452');
-                   ;; there is no `filter-buffer-substring' here. The
-                   ;; region's answers are positions, and so are the
-                   ;; engine's, so nothing is converted.
+                   ;; METHOD is `filter-buffer-substring'
+                   ;; (`simple.el:1447'), so a mode's own filter runs for
+                   ;; the selection too - `magit-section`'s strips its
+                   ;; text properties. The region's answers are positions,
+                   ;; and so are the engine's, so nothing is converted.
                    (gui-set-selection 'PRIMARY
-                                      (make-buffer-string
-                                       (current-buffer)
+                                      (filter-buffer-substring
                                        (region-beginning)
                                        (region-end))))))
           ;; **A temporarily-enabled Transient Mark mode goes back to
@@ -3314,7 +3368,7 @@ or \"mark.*active\" at the prompt."
       (let ((face (if (pair? rest) (car rest) 'region)))
         (if (not (overlayp rol))
             (let ((nrol (make-overlay start end)))
-              (redisplay-unhighlight-region-function rol)
+              ((redisplay--unhighlight-region-function-value) rol)
               (overlay-put nrol 'window window)
               (overlay-put nrol 'face face)
               (overlay-put nrol 'priority (cons #f 100))
@@ -3336,6 +3390,32 @@ or \"mark.*active\" at the prompt."
     ;; ^ GNU Emacs's `redisplay-highlight-region-function`
     ;; (`simple.el:7324`): "Function to move the region-highlight
     ;; overlay." Caller-replaceable, hence a variable.
+
+    (define (redisplay--highlight-region-function-value)
+      ;; The variable above with a buffer's own value winning over the
+      ;; global one - `setq-local`'s semantics. **The variable is a plain
+      ;; `defvar` in Emacs, but a mode may still `setq-local` it** -
+      ;; `magit-section-mode` does - and then the redisplay must use that
+      ;; buffer's function, which is why the reads go through here. The
+      ;; slot is keyed by the Emacs symbol.
+      ;;--------------------------------------------------------------
+      (let ((buffer (current-buffer)))
+        (if (and buffer
+                 (local-variable-p 'redisplay-highlight-region-function buffer))
+            (buffer-local-value buffer 'redisplay-highlight-region-function)
+            redisplay-highlight-region-function)))
+
+    (define (redisplay--unhighlight-region-function-value)
+      ;; `redisplay-unhighlight-region-function`, buffer-locally - see
+      ;; the previous function.
+      ;;--------------------------------------------------------------
+      (let ((buffer (current-buffer)))
+        (if (and buffer
+                 (local-variable-p 'redisplay-unhighlight-region-function
+                                   buffer))
+            (buffer-local-value buffer
+                                'redisplay-unhighlight-region-function)
+            redisplay-unhighlight-region-function)))
 
     (define *minibuffer-selected-window-function* (make-parameter #f))
     ;; ^ A seam: `redisplay--update-region-highlight`'s minibuffer arm
@@ -3361,12 +3441,12 @@ or \"mark.*active\" at the prompt."
                           (and (window-minibuffer-p (selected-window))
                                (let ((fn (*minibuffer-selected-window-function*)))
                                  (and fn (eq? window (fn))))))))
-            (redisplay-unhighlight-region-function rol)
+            ((redisplay--unhighlight-region-function-value) rol)
             (let* ((pt (window-point window))
                    (mk (mark))
                    (start (min pt mk))
                    (end (max pt mk))
-                   (new (redisplay-highlight-region-function
+                   (new ((redisplay--highlight-region-function-value)
                          start end window rol)))
               (unless (equal? new rol)
                 (set-window-parameter window 'internal-region-overlay new))))))
@@ -3967,7 +4047,7 @@ If N is omitted or nil, move point 1 character to the left."
       (forward-line (if arg arg 1))
       (skip-chars-forward " \t"))
 
-    (define-command (just-one-space n)
+    (define-command (just-one-space . n-arg)
       ;; GNU Emacs's `just-one-space' (simple.el:1162): "Delete all
       ;; spaces and tabs around point, leaving one space (or N
       ;; spaces)." A negative N deletes newlines as well and leaves
@@ -3977,7 +4057,8 @@ If N is omitted or nil, move point 1 character to the left."
       ;; point already inside a run leaves exactly one.
       "Delete all spaces and tabs around point, leaving one space (or N spaces)."
       (interactive (list (uarg->integer 1 (current-prefix-arg))))
-      (let* ((ed (current-buffer))
+      (let ((n (if (pair? n-arg) (car n-arg) 1)))
+       (let* ((ed (current-buffer))
              (skip-characters (if (and n (< n 0)) " \t\n\r" " \t"))
              (num (abs (or n 1))))
         ;; the skips move point the way the original's do
@@ -3991,7 +4072,7 @@ If N is omitted or nil, move point 1 character to the left."
                       (skip-chars-forward skip-characters)
                       (buffer-pt ed))))
           (delete-region mid end)
-          (insert (make-string num #\space)))))
+          (insert (make-string num #\space))))))
 
     (define (%blank-line-up ed pos)
       ;; The position `re-search-backward "[^ \t\n]"' and `(forward-
@@ -4535,6 +4616,35 @@ operate on.  When used as a command, the text between point and the
 mark is operated on."
       (interactive "r")
       (casify-region 'downcase beg end)
+      #f)
+
+    (define-command (capitalize-region beg end)
+      ;; GNU Emacs's `capitalize-region' (`casefiddle.c:632'): "Convert
+      ;; the region to capitalized form. This means that each word's
+      ;; first character is converted to either title case or upper
+      ;; case, and the rest to lower case. ..." Like its two siblings
+      ;; above it answers nil, not `casify_region`'s end.
+      "Convert the region to capitalized form.
+This means that each word's first character is converted to either
+title case or upper case, and the rest to lower case.
+In programs, give two arguments, the starting and ending
+character positions to operate on."
+      (interactive "r")
+      (casify-region 'capitalize beg end)
+      #f)
+
+    (define-command (upcase-initials-region beg end)
+      ;; GNU Emacs's `upcase-initials-region' (`casefiddle.c:646'):
+      ;; "Upcase the initial of each word in the region. This means that
+      ;; each word's first character is converted to either title case
+      ;; or upper case, and the rest are left unchanged. ..."
+      "Upcase the initial of each word in the region.
+This means that each word's first character is converted to either
+title case or upper case, and the rest are left unchanged.
+In programs, give two arguments, the starting and ending
+character positions to operate on."
+      (interactive "r")
+      (casify-region 'capitalize-up beg end)
       #f)
 
     ;; The keys, which `simple.el` binds to these two.
@@ -5315,6 +5425,19 @@ the current line at certain places within the window, as determined by
     ;; asynchronous one is built on `start-process` (process.c), which
     ;; this tree does not have yet.
     ;;------------------------------------------------------------------
+
+    (define (rfc822-goto-eoh)
+      ;; GNU Emacs's `rfc822-goto-eoh` (`simple.el:9913`): "If the
+      ;; buffer starts with a mail header, move point to the header's
+      ;; end. Otherwise, moves to `point-min'."
+      ;;
+      ;; It is `log-edit.el`'s header/body boundary as well - the
+      ;; function is simple.el's in Emacs, so it is here.
+      ;;--------------------------------------------------------------
+      (goto-char (point-min))
+      (when (re-search-forward
+             "^\\([:\n]\\|[^: \t\n]+[ \t\n]\\)" #f 'move)
+        (goto-char (match-beginning 0))))
 
     (define shell-command-buffer-name "*Shell Command Output*"
       ;; "Name of the output buffer for `shell-command` (`simple.el:4331`)."

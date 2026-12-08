@@ -155,9 +155,17 @@
          ;; frame's pixel extents for the limits, and the window boxes,
          ;; scroll bar, divider and mode/tab line heights it adds up.
          frame-pixel-height frame-pixel-width
+         ;; `fit-frame-to-buffer`: the frame's text and native sizes,
+         ;; its edges, its position, its monitor and the parameters it
+         ;; writes the result back through.
+         frame-text-width frame-text-height frame-native-width
+         frame-native-height
+         frame-edges frame-position frame-parent frame-monitor-attributes
+         frame-parameter modify-frame-parameters frame-resize-pixelwise
          window-box-width window-box-height window-right-fringe-width
          window-scroll-bar-height window-bottom-divider-width
-         window-wants-tab-line window-wants-mode-line window-tab-line-height
+         window-wants-tab-line window-wants-mode-line
+         *window-mode-line-format-function* window-tab-line-height
          window-combined-p window-size
          ;; `FRAME_MENU_BAR_LINES (f)` - whether this frame draws a bar -
          ;; and `f->menu_bar_vector`, where `display_menu_bar` records the
@@ -453,7 +461,11 @@
           window-max-delta window-resize-no-error window-preserve-size
           window-safe-min-pixel-height window-safe-min-pixel-width
           window-safe-min-height window-safe-min-width
-          window-min-height window-min-width window-resize-pixelwise
+          window-min-height window-min-width *window-resize-pixelwise*
+          ;; `fit-frame-to-buffer` (`window.el:10089`, placed here with
+          ;; its sibling): the frame normalizer and the margin
+          ;; arithmetic.
+          window-normalize-frame window--sanitize-margin window-safe-min-size
           ;; every mode-line command acts on the window that was clicked:
           ;; `(with-selected-window (posn-window (event-start event)) ...)`
           with-selected-window
@@ -626,6 +638,13 @@
    ;; faces and `window.scm` is below this library (see the section at
    ;; the end of the file).
    window-text-pixel-size fit-window-to-buffer
+   ;; `window.el`'s `fit-frame-to-buffer`, placed here with its sibling
+   ;; for the same reason: it measures text with `window-text-pixel-size`.
+   ;; The option of the same name is `*fit-frame-to-buffer*`, read
+   ;; through `fit-frame-to-buffer-value` (the Lisp-1 collision).
+   fit-frame-to-buffer fit-frame-to-buffer-1 fit-mini-frame-to-buffer
+   fit-frame-to-buffer-value *fit-frame-to-buffer*
+   fit-frame-to-buffer-margins fit-frame-to-buffer-sizes
    window-default-font-height window-default-line-height
    fit-window-to-buffer-horizontally
    posn-at-x-y buffer-posn-from-coords
@@ -761,7 +780,14 @@
       ;; continuation bitmap (`start_display`, `xdisp.c:3864`).
       ;;--------------------------------------------------------------
       (let* ((pt (max (buffer-beg ed) (min point-pos (buffer-z ed))))
-             (n (max 1 (quotient vheight 2)))
+             ;; `move_it_vertically_backward` backs up while the distance
+             ;; still to cover is *greater* than the requested one, so an
+             ;; odd body's half (1.5 rows for three) takes **two** row
+             ;; steps, not one: it is the ceiling, not the floor. A
+             ;; three-row minibuffer with its point on the last row
+             ;; starts on the first row, which is what makes a long
+             ;; prompt show its beginning.
+             (n (max 1 (quotient (+ vheight 1) 2)))
              (line-start (text-editor-get-start-of-line ed pt))
              (slices (window-line-slices-at window line-start))
              (k (%row-of-position window line-start (- pt line-start))))
@@ -1743,7 +1769,15 @@ which displays column numbers in the mode line."
       :type 'boolean
       :group 'mode-line)
 
-    (define-custom *mode-line-position*
+    ;; **The default is computed once, before the declaration.** Emacs
+    ;; keeps `mode-line-position''s defcustom value as a quoted form
+    ;; whose `:eval' entries are lambda *forms*; re-evaluating it gives
+    ;; back the same constants. Here the entries are real closures, so a
+    ;; standard kept as the constructor expression would make a fresh
+    ;; copy at every `custom--standard-value' call - not `equal?' to the
+    ;; parameter's value - and `customize-rogue' reported this option at
+    ;; every startup. One shared value is the faithful answer.
+    (define %mode-line-position-default
       (list
        (append (list ':propertize (list "" 'mode-line-percent-position))
                (list 'local-map mode-line-column-line-number-mode-map
@@ -1786,7 +1820,9 @@ which displays column numbers in the mode line."
                                                 (string-replace
                                                  "%c" "%C"
                                                  (car (*mode-line-position-column-format*))))))
-                                  mode-line-position--column-line-properties))))))
+                                  mode-line-position--column-line-properties)))))))
+
+    (define-custom *mode-line-position* %mode-line-position-default
       "Mode line construct for displaying the position in the buffer.
 Normally displays the buffer percentage and, optionally, the
 buffer size, the line number and the column number."
@@ -2956,6 +2992,38 @@ buffer size, the line number and the column number."
                (else (apply concat (map process construct)))))
              (else ""))))))))
 
+    (define (window-mode-line-format window)
+      ;; GNU Emacs's `display_mode_lines` choice of template
+      ;; (`xdisp.c`): the window parameter `mode-line-format` when
+      ;; non-nil, else the buffer's own `mode-line-format'. This tree's
+      ;; `*mode-line-format*` is that variable's global value and
+      ;; `set-buffer-local-value!` gives a buffer its own, as Emacs's
+      ;; `setq-local` does - which is how `transient--insert-menu`
+      ;; turns the mode line off in the menu buffer.
+      (let ((parameter (window-parameter window 'mode-line-format)))
+        (if (or (not parameter) (null? parameter))
+            (buffer-local-value (window-buffer window)
+                                'mode-line-format
+                                (*mode-line-format*))
+            parameter)))
+
+    (define (window-mode-line-format-present? window)
+      ;; `window_wants_mode_line` (`window.c:5980`): the parameter must
+      ;; not be the symbol `none`, and either it or the buffer's format
+      ;; must be non-nil.
+      (let ((parameter (window-parameter window 'mode-line-format)))
+        (cond ((eq? parameter 'none) #f)
+              ((or (not parameter) (null? parameter))
+               (let ((format (buffer-local-value
+                              (window-buffer window) 'mode-line-format
+                              (*mode-line-format*))))
+                 (not (or (not format) (null? format)))))
+              (else #t))))
+
+    ;; The geometry asks `window-wants-mode-line' (frame.scm, below this
+    ;; library) through the parameter it declares; this is the reader.
+    (*window-mode-line-format-function* window-mode-line-format-present?)
+
     (define (mode-line-string window)
       ;; The window's mode line: GNU Emacs's `MODE-LINE-STRING' is what
       ;; its format produces for this window, which is the whole of it -
@@ -2979,7 +3047,7 @@ buffer size, the line number and the column number."
       ;; says where its own window is.
       ;;--------------------------------------------------------------
       (parameterize ((*mode-line-window* window))
-        (format-mode-line (*mode-line-format*) window)))
+        (format-mode-line (window-mode-line-format window) window)))
 
     (define (status-string frame)
       ;; The mode line of the selected window, which is the one the
@@ -6933,6 +7001,34 @@ buffer size, the line number and the column number."
                       (loop (or next (point-max))
                             (+ rows (window-line-rows-at window pos))))))))))
 
+    (define redisplay-adhoc-scroll-in-resize-mini-windows #t)
+    ;; ^ GNU Emacs's `redisplay_adhoc_scroll_in_resize_mini_windows`
+    ;; (`xdisp.c:39526'): "By default, start display at the beginning" -
+    ;; `resize_mini_window` sets the window's start itself, to BEGV when
+    ;; the text fits or to a row near ZV when it does not, so the general
+    ;; recentring does not fight it. Emacs sets it true at init.
+
+    (define (%mini-start-back-rows window ed rows)
+      ;; `move_it_vertically_backward (&it, height - unit)' from ZV and
+      ;; `move_it_by_lines (&it, 0)': the start of the screen row ROWS
+      ;; above the last one. Walks screen rows, as the recentring does.
+      ;;--------------------------------------------------------------
+      (let* ((zv (buffer-z ed))
+             (line (text-editor-get-start-of-line ed zv))
+             (slices (window-line-slices-at window line))
+             (k (%row-of-position window line (- zv line))))
+        (let loop ((line line) (slices slices) (row k) (left rows))
+          (cond
+           ((<= left 0) (%row-beginning line slices row))
+           ((> row 0) (loop line slices (- row 1) (- left 1)))
+           ((= line (buffer-beg ed)) (buffer-beg ed))
+           (else
+            (let* ((prev (text-editor-get-start-of-line ed (- line 1)))
+                   (prev-slices (window-line-slices-at window prev)))
+              (loop prev prev-slices
+                    (max 0 (- (length prev-slices) 1))
+                    (- left 1))))))))
+
     (define (resize-mini-window! window exact-p)
       ;; GNU Emacs's `resize_mini_window` (`xdisp.c:13310`): give the
       ;; minibuffer window the rows its text needs, within
@@ -6946,7 +7042,8 @@ buffer size, the line number and the column number."
       (and (window-minibuffer-p window)
            (let ((mode (*resize-mini-windows*)))
              (and mode
-                  (let* ((frame (window-frame window))
+                  (let* ((ed (window-buffer window))
+                         (frame (window-frame window))
                          (old (window-height window))
                          (frame-rows (frame-height frame))
                          (max-spec (*max-mini-window-height*))
@@ -6959,7 +7056,22 @@ buffer size, the line number and the column number."
                                 (else (quotient frame-rows 4))))
                          ;; "Correct that max. height if it's bogus."
                          (max-rows (max 1 (min max-rows frame-rows)))
-                         (height (max 1 (min (echo-area-text-rows window) max-rows))))
+                         (text-rows (echo-area-text-rows window))
+                         (height (max 1 (min text-rows max-rows))))
+                    ;; "By default, start display at the beginning."
+                    (when (and redisplay-adhoc-scroll-in-resize-mini-windows ed)
+                      (%window-start-set! window (buffer-beg ed)))
+                    ;; "Compute a suitable window start": text that fits
+                    ;; starts at BEGV; text taller than the maximum backs
+                    ;; up from ZV by one row less than the maximum, so the
+                    ;; end is what is shown.
+                    (when (and redisplay-adhoc-scroll-in-resize-mini-windows ed)
+                      (%window-start-set!
+                       window
+                       (if (<= text-rows max-rows)
+                           (buffer-beg ed)
+                           (%mini-start-back-rows
+                            window ed (max 0 (- max-rows 1))))))
                     (cond ((eq? mode 'grow-only)
                            ;; "Let it grow only, until we display an
                            ;; empty message, in which case the window
@@ -9493,10 +9605,7 @@ _all_ parts of its buffer you might not see the first part when
 WINDOW was scrolled.  If WINDOW is resized horizontally, you will
 not see the top of its buffer unless WINDOW starts at its minimum
 accessible position."
-      ;; `window.el:10330'. **The frame-root branch is not carried**:
-      ;; `fit-frame-to-buffer` (the variable and the function) is not
-      ;; ported, so a root window is left alone; the branch cannot arise
-      ;; from `warning--display-buffer`, whose window is always a split.
+      ;; `window.el:10330'.
       ;;--------------------------------------------------------------
       (interactive '())
       (let* ((window (window-normalize-window (and (pair? rest) (car rest)) #t))
@@ -9515,8 +9624,18 @@ accessible position."
                                  (pair? (cdr (cddddr rest)))
                                  (list-ref rest 5))))
         (if (eq? window (frame-root-window window))
-            #f
-            (let* ((pixelwise window-resize-pixelwise)
+            ;; Fit WINDOW's frame to buffer. The `if` rather than a
+            ;; `when`: Scheme's `when` answers the unspecified value,
+            ;; which is true, where Emacs's nil is not.
+            (if (fit-frame-to-buffer-value)
+                (fit-frame-to-buffer
+                 (window-frame window)
+                 max-height min-height max-width min-width
+                 (and (memq (fit-frame-to-buffer-value)
+                            '(vertically horizontally))
+                      (fit-frame-to-buffer-value)))
+                #f)
+            (let* ((pixelwise (*window-resize-pixelwise*))
                    (frame (window-frame window))
                    (char-height (frame-char-height frame)))
               (cond
@@ -9642,5 +9761,372 @@ accessible position."
                      window (- width total-width) #t window pixelwise)
                     (when preserve-size
                       (window-preserve-size window #t #t))))))))))
+
+
+    ;;----------------------------------------------------------------
+    ;; `fit-frame-to-buffer` (`window.el:10089') and
+    ;; `fit-mini-frame-to-buffer` (`window.el:10084')
+    ;;----------------------------------------------------------------
+    ;;
+    ;; **Placement departure**, the same one `fit-window-to-buffer` above
+    ;; makes: these are `window.el`'s functions, and they live here
+    ;; because `fit-frame-to-buffer-1` measures with
+    ;; `window-text-pixel-size` - the face layer is below `window.scm`,
+    ;; and a library cannot call upward. The frame primitives they use
+    ;; (`frame-edges`, `frame-text-width`, `frame-position`,
+    ;; `frame-monitor-attributes`, `modify-frame-parameters`) are
+    ;; `frame.scm`'s and imported.
+
+    (define (%fit-nth n lst)
+      ;; Emacs's `nth` of a short list is nil - `(nth 3 nil)` is nil -
+      ;; where `fns.scm`'s raises out of range. The margin and size
+      ;; lists a user sets can be short, so every read of one goes
+      ;; through this. Argument order is Emacs's, `(N LIST)`, because
+      ;; every caller is a transcribed `(nth N LIST)`.
+      ;;--------------------------------------------------------------
+      (if (and (pair? lst) (>= n 0))
+          (if (zero? n) (car lst) (%fit-nth (- n 1) (cdr lst)))
+          #f))
+
+    (define-custom *fit-frame-to-buffer* #f
+      "Non-nil means `fit-window-to-buffer' can fit a frame to its buffer.
+A frame is fit if and only if its root window is a live window
+and this option is non-nil.  If this is `horizontally', frames
+are resized horizontally only.  If this is `vertically', frames
+are resized vertically only.  Any other non-nil value means
+frames can be resized in both dimensions."
+      :type 'boolean
+      :version "24.4"
+      :group 'help)
+    ;; ^ GNU Emacs's `fit-frame-to-buffer` (`window.el:9979'). **The
+    ;; name is starred because Emacs has a variable and a function of
+    ;; this name and this tree is a Lisp-1.** The command keeps the
+    ;; Emacs name - it is what `fit-window-to-buffer` and M-x call - and
+    ;; the option, the user interface an init file writes, is read
+    ;; through `fit-frame-to-buffer-value`. That is the `fringe-mode`
+    ;; precedent: the command keeps the name, the variable takes the
+    ;; stars.
+
+    (define (fit-frame-to-buffer-value)
+      ;; The value of the option `fit-frame-to-buffer`, which in Emacs
+      ;; is the variable of the same name. The function of that name is
+      ;; the command below.
+      ;;--------------------------------------------------------------
+      (*fit-frame-to-buffer*))
+
+    (define-custom fit-frame-to-buffer-margins '(#f #f #f #f)
+      "Margins around frame for `fit-frame-to-buffer'.
+This specifies the numbers of pixels to be left free on the left,
+above, on the right, and below a frame fitted to its buffer.  Set
+this to avoid obscuring other desktop objects like the taskbar.
+The default is nil for each side, which means to not add margins.
+
+The value specified here can be overridden for a specific frame
+by that frame's `fit-frame-to-buffer-margins' parameter, if
+present.  See also `fit-frame-to-buffer-sizes'."
+      :version "24.4"
+      :type '(list (choice :tag "Left" (const :tag "None" nil) (integer :tag "Pixels" :size 5))
+                   (choice :tag "Top" (const :tag "None" nil) (integer :tag "Pixels" :size 5))
+                   (choice :tag "Right" (const :tag "None" nil) (integer :tag "Pixels" :size 5))
+                   (choice :tag "Bottom" (const :tag "None" nil) (integer :tag "Pixels" :size 5)))
+      :group 'help)
+
+    (define-custom fit-frame-to-buffer-sizes '(#f #f #f #f)
+      "Size boundaries of frame for `fit-frame-to-buffer'.
+This list specifies the total maximum and minimum numbers of
+lines and the maximum and minimum numbers of columns of the body
+of the root window of any frame that shall be fit to its buffer.
+Any value specified by this variable will be overridden by the
+corresponding argument of `fit-frame-to-buffer', if non-nil.
+
+On window systems where the menubar can wrap, fitting a frame to
+its buffer may swallow the last line(s).  Specifying an
+appropriate minimum width value here can avoid such wrapping.
+
+See also `fit-frame-to-buffer-margins'."
+      :version "24.4"
+      :type '(list (choice :tag "Maximum Height" (const :tag "None" nil) (integer :tag "Lines" :size 5))
+                   (choice :tag "Minimum Height" (const :tag "None" nil) (integer :tag "Lines" :size 5))
+                   (choice :tag "Maximum Width" (const :tag "None" nil) (integer :tag "Columns" :size 5))
+                   (choice :tag "Minimum Width" (const :tag "None" nil) (integer :tag "Columns" :size 5)))
+      :group 'help)
+
+    (define-command (fit-frame-to-buffer . rest)
+      "Adjust size of FRAME to display the contents of its buffer exactly.
+FRAME can be any live frame and defaults to the selected one.
+Fit only if FRAME's root window is live.
+
+MAX-HEIGHT, MIN-HEIGHT, MAX-WIDTH and MIN-WIDTH specify bounds on
+the new total size of FRAME's root window.  MIN-HEIGHT and
+MIN-WIDTH default to the values of `window-min-height' and
+`window-min-width' respectively.  These arguments are specified
+in the canonical character width and height of FRAME.
+
+If the optional argument ONLY is `vertically', resize the frame
+vertically only.  If ONLY is `horizontally', resize the frame
+horizontally only.
+
+The new position and size of FRAME can be additionally determined
+by customizing the options `fit-frame-to-buffer-sizes' and
+`fit-frame-to-buffer-margins' or setting the corresponding
+parameters of FRAME.
+
+Any leading or trailing empty lines of the buffer content are not
+considered."
+      (interactive '())
+      (fit-frame-to-buffer-1
+       (and (pair? rest) (list-ref rest 0))
+       (and (pair? rest) (pair? (cdr rest)) (list-ref rest 1))
+       (and (pair? rest) (pair? (cdr rest)) (pair? (cddr rest))
+            (list-ref rest 2))
+       (and (pair? rest) (pair? (cdr rest)) (pair? (cddr rest))
+            (pair? (cdddr rest)) (list-ref rest 3))
+       (and (pair? rest) (pair? (cdr rest)) (pair? (cddr rest))
+            (pair? (cdddr rest)) (pair? (cddddr rest)) (list-ref rest 4))
+       (and (pair? rest) (pair? (cdr rest)) (pair? (cddr rest))
+            (pair? (cdddr rest)) (pair? (cddddr rest))
+            (pair? (cdr (cddddr rest))) (list-ref rest 5))
+       #t #t))
+
+    (define (fit-frame-to-buffer-1 frame max-height min-height max-width
+                                   min-width only from to)
+      "Helper function for `fit-frame-to-buffer'.
+FROM and TO are the buffer positions to determine the size to fit
+to, see `window-text-pixel-size'.  The remaining arguments are as
+for `fit-frame-to-buffer'."
+      ;;
+      ;; **The C guard `(unless (fboundp 'display-monitor-attributes-list)
+      ;; (user-error ...))` is not carried**: it exists in Emacs for
+      ;; builds without a window system that lack the function. This
+      ;; tree defines it unconditionally (`frame.scm`), and on a
+      ;; terminal it answers the screen the way Emacs's own tty backend
+      ;; does - measured, `emacs -nw -Q` answers geometry `(0 0 80 24)`
+      ;; for an 80x24 terminal.
+      ;;
+      ;; `(frame-edges frame 'outer-edges)` answers the same rectangle
+      ;; as the native edges here (no decorations are known); Emacs's
+      ;; `outer-width` arithmetic is the same either way.
+      ;;--------------------------------------------------------------
+      (set! frame (window-normalize-frame frame))
+      (when (window-live-p (frame-root-window frame))
+        (let* ((char-width (frame-char-width frame))
+               (char-height (frame-char-height frame))
+               ;; WINDOW is FRAME's root window.
+               (window (frame-root-window frame))
+               (line-height (window-default-line-height window))
+               (parent (frame-parent frame))
+               (monitor-attributes
+                (unless parent (frame-monitor-attributes frame)))
+               ;; FRAME's parent or display sizes.  Used in connection
+               ;; with margins.
+               (geometry
+                (unless parent (cdr (assq 'geometry monitor-attributes))))
+               (parent-or-display-width
+                (if parent (frame-native-width parent) (%fit-nth 2 geometry)))
+               (parent-or-display-height
+                (if parent (frame-native-height parent) (%fit-nth 3 geometry)))
+               ;; FRAME's parent or workarea sizes.  Used when no
+               ;; margins are specified.
+               (parent-or-workarea
+                (if parent
+                    (list 0 0 parent-or-display-width parent-or-display-height)
+                    (cdr (assq 'workarea monitor-attributes))))
+               ;; The outer size of FRAME.  Needed to calculate the
+               ;; margins around the root window's body that have to
+               ;; remain untouched by fitting.
+               (outer-edges (frame-edges frame 'outer-edges))
+               (outer-width (if outer-edges
+                                (- (%fit-nth 2 outer-edges) (%fit-nth 0 outer-edges))
+                                ;; A poor guess.
+                                (frame-pixel-width frame)))
+               (outer-height (if outer-edges
+                                 (- (%fit-nth 3 outer-edges) (%fit-nth 1 outer-edges))
+                                 ;; Another poor guess.
+                                 (frame-pixel-height frame)))
+               ;; The text size of FRAME.  Needed to specify FRAME's
+               ;; text size after the root window's body's new sizes
+               ;; have been calculated.
+               (text-width (frame-text-width frame))
+               (text-height (frame-text-height frame))
+               ;; WINDOW's body size.
+               (body-width (window-box-width window))
+               (body-height (window-box-height window))
+               ;; The difference between FRAME's outer size and WINDOW's
+               ;; body size.
+               (outer-minus-body-width (- outer-width body-width))
+               (outer-minus-body-height (- outer-height body-height))
+               ;; The difference between FRAME's text size and WINDOW's
+               ;; body size (these values "should" be positive).
+               (text-minus-body-width (- text-width body-width))
+               (text-minus-body-height (- text-height body-height))
+               ;; The current position of FRAME.
+               (position (frame-position frame))
+               (left (car position))
+               (top (cdr position))
+               ;; The margins specified for FRAME.  These represent
+               ;; pixel offsets from the left, top, right and bottom
+               ;; edge of the display or FRAME's parent's native
+               ;; rectangle and have to take care of the display's
+               ;; taskbar and other obstacles.  If they are
+               ;; unspecified, constrain the resulting frame to its
+               ;; workarea or the parent frame's native rectangle.
+               (margins (or (frame-parameter frame 'fit-frame-to-buffer-margins)
+                            (fit-frame-to-buffer-margins)))
+               (margins (if (pair? margins) margins '()))
+               ;; Convert margins into pixel offsets from the
+               ;; left-top corner of FRAME's display or parent.
+               (left-margin (if (%fit-nth 0 margins)
+                                (window--sanitize-margin
+                                 (%fit-nth 0 margins) 0 parent-or-display-width)
+                                (%fit-nth 0 parent-or-workarea)))
+               (top-margin (if (%fit-nth 1 margins)
+                               (window--sanitize-margin
+                                (%fit-nth 1 margins) 0 parent-or-display-height)
+                               (%fit-nth 1 parent-or-workarea)))
+               (right-margin (if (%fit-nth 2 margins)
+                                 (- parent-or-display-width
+                                    (window--sanitize-margin
+                                     (%fit-nth 2 margins) left-margin
+                                     parent-or-display-width))
+                                 (+ (%fit-nth 0 parent-or-workarea)
+                                    (%fit-nth 2 parent-or-workarea))))
+               (bottom-margin (if (%fit-nth 3 margins)
+                                  (- parent-or-display-height
+                                     (window--sanitize-margin
+                                      (%fit-nth 3 margins) top-margin
+                                      parent-or-display-height))
+                                  (+ (%fit-nth 1 parent-or-workarea)
+                                     (%fit-nth 3 parent-or-workarea))))
+               ;; Minimum and maximum sizes specified for FRAME.
+               (sizes (or (frame-parameter frame 'fit-frame-to-buffer-sizes)
+                          (fit-frame-to-buffer-sizes)))
+               (sizes (if (pair? sizes) sizes '()))
+               ;; Calculate the minimum and maximum pixel sizes of FRAME
+               ;; from the values provided by the MAX-HEIGHT, MIN-HEIGHT,
+               ;; MAX-WIDTH and MIN-WIDTH arguments or, if these are nil,
+               ;; from those provided by `fit-frame-to-buffer-sizes'.
+               (max-height
+                (min
+                 (cond
+                  ((number? max-height) (* max-height line-height))
+                  ((number? (%fit-nth 0 sizes)) (* (%fit-nth 0 sizes) line-height))
+                  (else parent-or-display-height))
+                 ;; The following is the maximum height that fits into
+                 ;; the top and bottom margins.
+                 (max (- bottom-margin top-margin outer-minus-body-height) 0)))
+               (min-height
+                (cond
+                 ((number? min-height) (* min-height line-height))
+                 ((number? (%fit-nth 1 sizes)) (* (%fit-nth 1 sizes) line-height))
+                 (else (window-safe-min-size window #f #t))))
+               (max-width
+                (unless (eq? only 'vertically)
+                  (min
+                   (cond
+                    ((number? max-width) (* max-width char-width))
+                    ((number? (%fit-nth 2 sizes)) (* (%fit-nth 2 sizes) char-width))
+                    (else parent-or-display-width))
+                   ;; The following is the maximum width that fits into
+                   ;; the left and right margins.
+                   (max (- right-margin left-margin outer-minus-body-width) 0))))
+               (min-width
+                (cond
+                 ((number? min-width) (* min-width char-width))
+                 ((number? (%fit-nth 3 sizes)) (* (%fit-nth 3 sizes) char-width))
+                 (else (window-safe-min-size window #t #t))))
+               ;; Note: Currently, for a new frame the sizes of the
+               ;; header and mode line may be estimated incorrectly
+               (size (window-text-pixel-size window from to max-width max-height))
+               (width (max (car size) min-width))
+               (height (max (cdr size) min-height)))
+          ;; Don't change height or width when the window's size is
+          ;; fixed in either direction or ONLY forbids it. Emacs reads
+          ;; the buffer-local `window-size-fixed` of the current buffer.
+          (let ((fixed (buffer-local-value (current-buffer) 'window-size-fixed #f)))
+            (cond
+             ((or (eq? fixed 'width) (eq? only 'vertically))
+              (set! width #f))
+             ((or (eq? fixed 'height) (eq? only 'horizontally))
+              (set! height #f))))
+          ;; Fit width to constraints.
+          (when width
+            (unless frame-resize-pixelwise
+              ;; Round to character sizes.
+              (set! width (* (quotient (+ width char-width -1) char-width)
+                             char-width)))
+            ;; The new outer width (in pixels).
+            (set! outer-width (+ width outer-minus-body-width))
+            ;; Maybe move FRAME to preserve margins.
+            (let ((right (+ left outer-width)))
+              (cond
+               ((> right right-margin)
+                ;; Move frame to left.
+                (set! left (max left-margin (- left (- right right-margin)))))
+               ((< left left-margin)
+                ;; Move frame to right.
+                (set! left left-margin)))))
+          ;; Fit height to constraints.
+          (when height
+            (unless frame-resize-pixelwise
+              (set! height (* (quotient (+ height char-height -1) char-height)
+                              char-height)))
+            ;; The new outer height.
+            (set! outer-height (+ height outer-minus-body-height))
+            ;; Preserve margins.
+            (let ((bottom (+ top outer-height)))
+              (cond
+               ((> bottom bottom-margin)
+                ;; Move frame up.
+                (set! top (max top-margin (- top (- bottom bottom-margin)))))
+               ((< top top-margin)
+                ;; Move frame down.
+                (set! top top-margin)))))
+          ;; Apply our changes.
+          (unless frame-resize-pixelwise
+            ;; When 'frame-resize-pixelwise' is nil, a frame cannot be
+            ;; necessarily fit completely even if the window's calculated
+            ;; width and height are integral multiples of the frame's
+            ;; character width and height.  The size hints Emacs produces
+            ;; are inept to handle that when the combined sizes of the
+            ;; frame's fringes, scroll bar and internal border are not an
+            ;; integral multiple of the frame's character width
+            ;; (Bug#74866).  Consequently, the window manager will round
+            ;; sizes down and this may cause lines getting wrapped.  To
+            ;; avoid that, round sizes up here which will, however, leave
+            ;; a blank space at the end of the longest line(s).
+            (let ((remainder (remainder text-minus-body-width char-width)))
+              (unless (zero? remainder)
+                (set! text-minus-body-width
+                      (+ text-minus-body-width (- char-width remainder)))))
+            (let ((remainder (remainder text-minus-body-height char-height)))
+              (unless (zero? remainder)
+                (set! text-minus-body-height
+                      (+ text-minus-body-height (- char-height remainder))))))
+          (set! text-width
+                (if width
+                    (+ width text-minus-body-width)
+                    (frame-text-width frame)))
+          (set! text-height
+                (if height
+                    (+ height text-minus-body-height)
+                    (frame-text-height frame)))
+          (modify-frame-parameters
+           frame
+           (list (cons 'left left) (cons 'top top)
+                 ;; `(width . (text-pixels . N))', the dotted shape
+                 ;; `gui_set_frame_parameters_1` reads with `XCDR`
+                 ;; (`frame.c:5391`).
+                 (cons 'width (cons 'text-pixels text-width))
+                 (cons 'height (cons 'text-pixels text-height)))))))
+
+    (define-command (fit-mini-frame-to-buffer . rest)
+      "Adjust size of minibuffer FRAME to display its contents.
+FRAME should be a minibuffer-only frame and defaults to the
+selected one.  Unlike `fit-frame-to-buffer' FRAME will fit to the
+contents of its buffer with any leading or trailing empty lines
+included."
+      (interactive '())
+      (fit-frame-to-buffer-1 (and (pair? rest) (list-ref rest 0))
+                             #f #f #f #f #f #f #f))
 
     ))

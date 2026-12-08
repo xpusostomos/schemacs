@@ -150,26 +150,43 @@ type that's available."
       ;; GNU Emacs's `icon-complete-spec' (`icons.el:115'): "Return the
       ;; merged spec for ICON."
       ;;
-      ;; The two optional arguments (`inhibit-theme',
-      ;; `inhibit-inheritance') are not carried as flags: nothing here
-      ;; sets `theme-icon', and the only caller is `icon-string', which
-      ;; passes neither.
+      ;; The two optionals are `inhibit-theme' and
+      ;; `inhibit-inheritance'. The first one is what Customize icons
+      ;; need: `custom-theme-set-icons` records specs on the
+      ;; `theme-icon` property, and this merges the highest-precedence
+      ;; theme's spec over the standard one (the theme's entries win,
+      ;; the standard fills the gaps).
       ;;--------------------------------------------------------------
-      (let ((props (iconp icon)))
-        (let ((parent (car props))
-              (spec (icons--copy-spec (list-ref props 1))))
-          ;; "Let the Customize theme override" - `theme-icon' is
-          ;; `custom-theme-set-icons'' property, and no theme here sets
-          ;; one; the branch is named rather than carried.
+      (let ((inhibit-theme (and (pair? args) (car args)))
+            (inhibit-inheritance
+             (and (pair? args) (pair? (cdr args)) (cadr args))))
+        (let* ((props (iconp icon))
+               (parent (car props))
+               (spec (icons--copy-spec (list-ref props 1))))
+          ;; "Let the Customize theme override." Emacs's
+          ;; `theme-icon` property is `(THEME SPEC)` entries ordered by
+          ;; precedence; the car is the highest.
+          (unless inhibit-theme
+            (let* ((theme-icon (get icon 'theme-icon))
+                   (theme-spec (and (pair? theme-icon)
+                                    (pair? (car theme-icon))
+                                    (cadr (car theme-icon)))))
+              (when theme-spec
+                (set! spec (icons--merge-spec
+                            (icons--copy-spec theme-spec)
+                            spec)))))
           ;; "Inherit from the parent spec (recursively)."
-          (let loop ((parent parent) (spec spec))
-            (if (not parent)
-                spec
-                (let ((parent-props (get parent 'icon--properties)))
-                  (loop (and parent-props (car parent-props))
-                        (if parent-props
-                            (icons--merge-spec spec (list-ref parent-props 1))
-                            spec))))))))
+          (if inhibit-inheritance
+              spec
+              (let loop ((parent parent) (spec spec))
+                (if (not parent)
+                    spec
+                    (let ((parent-props (get parent 'icon--properties)))
+                      (loop (and parent-props (car parent-props))
+                            (if parent-props
+                                (icons--merge-spec
+                                 spec (list-ref parent-props 1))
+                                spec)))))))))
 
     (define (icons--merge-spec merged parent-spec)
       ;; GNU Emacs's `icons--merge-spec' (`icons.el:174').

@@ -54,6 +54,7 @@
    timer-mark-run!
    timer-ripe?
    timer?
+   timerp
    *timer-wake*
    timer-next-delay
    timer-reschedule!
@@ -81,6 +82,13 @@
       ;; `timer--args'. They are together because a timer that has lost
       ;; its arguments is no use to its caller.
       )
+
+    (define (timerp object)
+      ;; GNU Emacs's `timerp` (`timer.el`): "Return t if OBJECT is a
+      ;; timer." (`timer?` is this tree's record predicate; the name
+      ;; `timerp` is Emacs's, for the callers that ask it.)
+      ;;--------------------------------------------------------------
+      (and (timer? object) #t))
 
     (define *timer-list* (make-parameter '()))
     ;; ^ The ordinary timers, as GNU Emacs's `timer-list'. A parameter

@@ -90,7 +90,7 @@
    *input-decode-map*
    *xterm--background-color*
    *xterm--foreground-color*
-   xterm-max-cut-length
+   *xterm-max-cut-length*
    xterm--selection-char
    xterm--base64-encode
    xterm--base64-decode
@@ -419,7 +419,7 @@
     ;; disabled by default, and if it's disabled, C-y will incur a
     ;; timeout, so we only use it if the user explicitly requests it."
 
-    (define-custom xterm-max-cut-length
+    (define-custom *xterm-max-cut-length*
       ;; GNU Emacs's `xterm-max-cut-length': "Maximum number of bytes
       ;; to cut into xterm using the OSC 52 sequence." Terminals
       ;; mistreat or ignore a sequence longer than their own limit.
@@ -578,7 +578,7 @@ string bytes that can be copied is 3/4 of this value."
             (error "Selection value must be a string" data))
           (let* ((base64 (xterm--base64-encode (string->utf8 data)))
                  (length (string-length base64)))
-            (if (> length (xterm-max-cut-length))
+            (if (> length (*xterm-max-cut-length*))
                 ;; Emacs warns - "Selection too long to send to terminal:
                 ;; N bytes" - and sits for two seconds; xterm.sld has no
                 ;; frame or echo area to reach, so the cut is skipped in

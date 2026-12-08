@@ -165,7 +165,10 @@
     auth-source-backend-user auth-source-backend-port
     auth-source-backend-data auth-source-backend-create-function
     auth-source-backend-search-function
-    slot-value oset
+    ;; `slot-value' and `oset' are *private* here (the header says so):
+    ;; they are local procedures over this file's record, and exporting
+    ;; them made them collide with `(schemacs core eieio)''s `oset',
+    ;; which every session imports.
     auth-source-backend-parse auth-source-backends
     auth-source-backends-parser-file auth-source-backends-parser-macos-keychain
     auth-source-backends-parser-secrets auth-source-backend-parse-parameters

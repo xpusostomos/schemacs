@@ -41,7 +41,7 @@
        window-height window-point window-right-border? window-top
        ;; the region's overlay lives in a window parameter
        window-parameter
-       *post-command-hook*
+       *post-command-hook* *pre-command-hook*
        window-width)
  (only (schemacs subr) add-hook remove-hook)
  (only (schemacs abbrev)
@@ -50,12 +50,18 @@
  (only (schemacs keyboard)
        command-remapping dispatch-key-event dispatch-input-event timer-check!
        *unread-command-events*
+       recursive-edit exit-recursive-edit recursion-depth
        ;; What kind of event the last one was, and the record the read
        ;; makes of it - the dialog group's subject.
        *last-nonmenu-event* record-nonmenu-event!
        ;; `read-key-sequence`'s answer rule and its ESC prefix - see the
        ;; group at the end of this file.
        read-key-sequence read-key-sequence-vector
+       ;; the recorded chord and its three readers
+       *this-command-keys* this-command-keys this-single-command-keys
+       this-command-keys-vector
+       ;; the error-output hook the command loop reports through
+       command-error-function
        ;; The outermost loop, and the quit it has to survive - see
        ;; "an error in the read does not end the loop" below.
        event-loop signal-quit
@@ -202,7 +208,8 @@
        minibuffer-contents minibuffer-contents-no-properties
        minibuffer-cursor-column minibuffer-history
        minibuffer-local-completion-map minibuffer-local-map minibuffer-message
-       minibuffer-set-contents! minibufferp)
+       minibuffer-set-contents! minibufferp
+       read-from-minibuffer *minibuffer-setup-hook*)
  (only (schemacs buffer) mark-active)
  (only (schemacs command) *mark-even-if-inactive*)
  (only (schemacs command)
@@ -246,7 +253,7 @@
        set-mark use-region-p
        ;; the region-overlay group: a plain variable, as Emacs has it
        highlight-nonselected-windows
-       *this-command*
+       *this-command* *this-original-command*
        *prefix-cu* *prefix-digits* *prefix-negative*
        clear-prefix! pending-uarg prefix-argument-description
        prefix-echo-pending? request-prefix-echo! self-insert-command
@@ -1576,7 +1583,7 @@
 ;; RET leaves the minibuffer, C-g abandons the command that asked, M-p and
 ;; M-n walk the history, and the ordinary editing keys still apply.
 (define (bound-in keymap keys)
-  (km:keymap-lookup keymap (km:keymap-index keys)))
+  (km:%keymap-lookup keymap (km:keymap-index keys)))
 (define (command-named? action name)
   ;; Since the `define-command' conversion the maps hold the commands'
   ;; *procedures*, whose record - with the name - sits in the obarray;
@@ -3648,14 +3655,14 @@
 (test-equal '(#t #t #f)
   (list ;; SPC in the completion map completes a word...
         (eq? minibuffer-complete-word
-             (km:keymap-lookup minibuffer-local-completion-map
+             (km:%keymap-lookup minibuffer-local-completion-map
                                (km:keymap-index '((#\space)))))
         ;; ...SPC in the file-name map inserts one...
         (eq? self-insert-command
-             (km:keymap-lookup minibuffer-local-filename-completion-map
+             (km:%keymap-lookup minibuffer-local-filename-completion-map
                                (km:keymap-index '((#\space)))))
         ;; ...and the file-name map says nothing about TAB at all.
-        (km:keymap-lookup minibuffer-local-filename-completion-map
+        (km:%keymap-lookup minibuffer-local-filename-completion-map
                           (km:keymap-index '(9)))))
 
 ;; Layering them is what `completing-read' does while a file name is
@@ -3669,18 +3676,18 @@
   (list
    (parameterize ((*minibuffer-completing-file-name* #t))
      (eq? self-insert-command
-          (km:keymap-lookup
+          (km:%keymap-lookup
            (completion--map-for minibuffer-local-completion-map)
            (km:keymap-index '((#\space))))))
    (parameterize ((*minibuffer-completing-file-name* #t))
      (eq? minibuffer-complete
-          (km:keymap-lookup
+          (km:%keymap-lookup
            (completion--map-for minibuffer-local-completion-map)
            (km:keymap-index '(9)))))
    ;; a buffer name is not a file name, and there SPC still completes a
    ;; word - the file-name map is not layered at all
    (eq? minibuffer-complete-word
-        (km:keymap-lookup
+        (km:%keymap-lookup
          (completion--map-for minibuffer-local-completion-map)
          (km:keymap-index '((#\space)))))))
 
@@ -5885,12 +5892,12 @@
 ;; buffer: `?a` resolves to `undefined`, `?5` to `digit-argument`, `?-` to
 ;; `negative-argument`.
 (test-equal "special-mode-map remaps self-insert to undefined" 'undefined
-            (km:keymap-lookup special-mode-map
+            (km:%keymap-lookup special-mode-map
                               (vector 'remap 'self-insert-command)))
 (test-equal "...and keeps the digits and minus for prefix arguments"
             (list 'digit-argument 'negative-argument)
-            (list (km:keymap-lookup special-mode-map (vector (char->integer #\5)))
-                  (km:keymap-lookup special-mode-map (vector (char->integer #\-)))))
+            (list (km:%keymap-lookup special-mode-map (vector (char->integer #\5)))
+                  (km:%keymap-lookup special-mode-map (vector (char->integer #\-)))))
 ;; ...and the reverse path that made every `[remap ...]` dead: the
 ;; lookup is handed a *name*, which is a string here.
 (test-equal "command-remapping resolves a command name" 'undefined
@@ -6445,3 +6452,164 @@
 
 (test-end "schemacs_ncurses_editor_debugger")
 
+
+;;----------------------------------------------------------------
+;; `recursion-depth` (`keyboard.c:12890`): command_loop_level +
+;; minibuf_level. Emacs 31.1's own answers, measured in a pty with the
+;; same three situations: an ordinary command 0, a command run from a
+;; prompt 1, and a command run from `(recursive-edit)` 1.
+;;----------------------------------------------------------------
+
+(define %recursion-depth-seen #f)
+
+(define-command (test-record-recursion-depth)
+  "Record `(recursion-depth)` and leave the recursive edit."
+  (interactive)
+  (set! %recursion-depth-seen (recursion-depth))
+  (exit-recursive-edit))
+
+(km:define-key *default-keymap* (kbd "C-c z") test-record-recursion-depth)
+
+(test-begin "schemacs_ncurses_editor_recursion_depth")
+
+(test-equal "an ordinary command sees depth 0"
+  0
+  (recursion-depth))
+
+(test-equal "a command run from (recursive-edit) sees depth 1, and 0 after it"
+  '(1 0)
+  (let* ((ed (allocate-buffer))
+         (frame (test-frame ed)))
+    (parameterize ((*current-frame* frame)
+                   (*current-buffer* ed)
+                   (*buffer-list* '())
+                   (*unread-command-events* '()))
+      (set! %recursion-depth-seen #f)
+      (set! (test-display-script *test-display*)
+            (list (integer->char 3) #\z))
+      (recursive-edit)
+      (list %recursion-depth-seen (recursion-depth)))))
+
+(test-equal "a prompt is depth 1"
+  1
+  (let* ((ed (allocate-buffer))
+         (frame (test-frame ed))
+         (seen #f))
+    (parameterize ((*current-frame* frame)
+                   (*current-buffer* ed)
+                   (*buffer-list* '())
+                   (*unread-command-events* '())
+                   (*minibuffer-setup-hook*
+                    (list (lambda () (set! seen (recursion-depth))))))
+      (set! (test-display-script *test-display*)
+            (list #\a #\b #\c 'return))
+      (read-from-minibuffer "X: ")
+      seen)))
+
+(test-end "schemacs_ncurses_editor_recursion_depth")
+
+(test-begin "schemacs_ncurses_editor_this_command")
+;;--------------------------------------------------------------
+;; GNU Emacs sets `Vthis_command = cmd' *before* running
+;; `pre-command-hook' and runs `Vthis_command` **after** it
+;; (`keyboard.c:1493`, `:1539`) - so a pre-command function may replace
+;; the command about to run. Transient is built on it: its pre-command
+;; turns the real command into `transient-noop`, `transient-undefined`
+;; or a wrapped suffix. `this-original-command` keeps the binding the
+;; key actually had (`:1493`).
+;;--------------------------------------------------------------
+(define-command (tty-loop-replaced-command uarg)
+  "Insert `X' - unless the pre-command hook replaces this command."
+  (interactive "p")
+  (insert "X"))
+
+(define-command (tty-loop-replacing-command uarg)
+  "Insert `Y' - what the pre-command hook runs instead."
+  (interactive "p")
+  (insert "Y"))
+
+(define tty-loop-C-c (integer->char 3))
+(km:define-key *default-keymap* (kbd "C-c r") tty-loop-replaced-command)
+
+(define (tty-loop-replace-hook)
+  ;; The pre-command function the test below installs: the replacement
+  ;; of `keyboard.c:1539`.
+  (when (eq? (*this-command*) tty-loop-replaced-command)
+    (*this-command* tty-loop-replacing-command)))
+
+(test-equal "without the hook, the key's own command runs"
+  "X"
+  (car (run-keys "" (list tty-loop-C-c #\r))))
+
+(test-equal "a pre-command hook replaces the command the loop runs"
+  (list "Y" tty-loop-replaced-command)
+  (dynamic-wind
+   (lambda () (add-hook *pre-command-hook* tty-loop-replace-hook))
+   (lambda ()
+     (let ((text (car (run-keys "" (list tty-loop-C-c #\r)))))
+       (list text (*this-original-command*))))
+   (lambda () (remove-hook *pre-command-hook* tty-loop-replace-hook))))
+
+(test-equal "and with the hook removed the original command runs again"
+  "X"
+  (car (run-keys "" (list tty-loop-C-c #\r))))
+
+(test-end "schemacs_ncurses_editor_this_command")
+
+(test-begin "schemacs_ncurses_editor_error_function")
+;;--------------------------------------------------------------
+;; Two `keyboard.c' primitives transient's runtime reads:
+;; `this-command-keys-vector` (its premature-post-command test compares
+;; the chord with `[]`) and `command-error-function` (its quit kludge
+;; advises the value). Emacs 31.1 measured: the three readers answer a
+;; string, a vector and a vector for the same recorded chord, and an
+;; unhandled error calls the hook with data whose car is the condition
+;; symbol.
+;;--------------------------------------------------------------
+(test-equal "the three key readers of a recorded chord"
+  (list #t "a" #t #t)
+  (parameterize ((*this-command-keys* (vector 97)))
+    (list (vector? (this-command-keys-vector))
+          (this-command-keys)
+          (vector? (this-single-command-keys))
+          (equal? (this-command-keys-vector) #(97)))))
+
+(test-equal "an unhandled error is reported through command-error-function"
+  'error
+  (let ((old command-error-function)
+        (seen 'none))
+    (dynamic-wind
+     (lambda ()
+       (set! command-error-function
+             (lambda (data context signal)
+               (set! seen (car data))
+               #f)))
+     (lambda ()
+       ;; C-f at the end of an empty buffer signals `end-of-buffer';
+       ;; the command loop guards it and reports it here.
+       (run-keys "" (list C-f))
+       seen)
+     (lambda () (set! command-error-function old)))))
+
+(define-command (tty-quit-signal-command uarg)
+  "Signal a quit, for the error hook's quit arm."
+  (interactive "p")
+  (signal-quit))
+(km:define-key *default-keymap* (kbd "C-c q") tty-quit-signal-command)
+
+(test-equal "a quit's data car is `quit'"
+  'quit
+  (let ((old command-error-function)
+        (seen 'none))
+    (dynamic-wind
+     (lambda ()
+       (set! command-error-function
+             (lambda (data context signal)
+               (set! seen (car data))
+               #f)))
+     (lambda ()
+       (run-keys "" (list tty-loop-C-c #\q))
+       seen)
+     (lambda () (set! command-error-function old)))))
+
+(test-end "schemacs_ncurses_editor_error_function")

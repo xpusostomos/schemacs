@@ -61,9 +61,13 @@
           *custom-delayed-init-variables*)
     ;; `daemonp` and `after-init-time` are `emacs.c`'s, beside
     ;; `noninteractive`; they live there because `warnings.scm` - which
-    ;; is below this library - reads both.
-    (only (schemacs dispnew) after-init-time daemonp)
-    (only (schemacs editfns) buffer-size goto-char insert)
+    ;; is below this library - reads both. `*user-init-file*` and
+    ;; `init-file-had-error` made the same move when `cus-edit.scm`
+    ;; (below this library, through `menu-bar`) needed to read them.
+    (only (schemacs dispnew) after-init-time daemonp
+          *user-init-file* init-file-had-error)
+    (only (schemacs editfns) buffer-size goto-char insert
+          system-name user-login-name)
     (only (schemacs fileio)
           expand-file-name file-exists-p locate-file-internal)
     (only (schemacs files)
@@ -92,7 +96,7 @@
     ;; import the whole editor - and a user who replaces that file is
     ;; exactly the one the menus must still be there for.
     (only (schemacs menu-bar) menu-bar-file-menu menu-bar-edit-menu)
-    (only (schemacs subr) kbd run-hooks)
+    (only (schemacs subr) kbd run-hooks *user-emacs-directory*)
     ;; `after-init-time` is set with `current-time` (`startup.el:1717`),
     ;; and `delayed-warnings-hook` is run with the init hook. Both are
     ;; `(schemacs timefns)`'s and `(schemacs core warnings)`'s
@@ -119,7 +123,8 @@
    load-init
    ;; the startup screen and its one setting - `startup.el''s
    ;; `inhibit-startup-screen', which an init file says `set!' to
-   inhibit-startup-screen
+   inhibit-startup-screen initial-buffer-choice
+   mail-host-address user-mail-address
    splash-file
    display-startup-screen
    normal-splash-screen
@@ -131,7 +136,7 @@
    *initial-scratch-message* get-scratch-buffer-create
    ;; whether the init file is loaded at all - the command line's
    ;; `--no-init-file' (`-q'), which an entry point binds
-   *init-file-user* *user-init-file*
+   *init-file-user* *user-init-file* init-file-had-error
    ;; emacs.c's two process facts the Lisp layer reads
    system-type daemonp
    )
@@ -252,17 +257,33 @@
       ;;--------------------------------------------------------------
       'gnu/linux)
 
+    ;; `startup--xdg-config-default` and `startup--xdg-config-home-emacs`
+    ;; are GNU Emacs's two constants for the init file's location
+    ;; (`startup.el:492`, `:495'). The directory name is `schemacs`'s
+    ;; where Emacs's is `emacs`.
+    (define startup--xdg-config-default "~/.config/schemacs/")
+    (define startup--xdg-config-home-emacs #f)
+
+    ;; **`startup--xdg-or-homedot` (`startup.el:497`) is not ported.** It
+    ;; chooses between the XDG directory and the `~/.emacs.d/` directory,
+    ;; preferring the latter when it (or `~/.emacs`) exists. This tree
+    ;; has no `~/.emacs.d` convention: its old spelling is the *file*
+    ;; `~/.schemacs`, which `init-path` loads directly and which is not a
+    ;; directory a `user-emacs-directory` could name. With only the XDG
+    ;; candidate left, the answer is always the XDG directory, which the
+    ;; boot below assigns. See DEPARTURES.md.
+
     ;; `daemonp', `noninteractive' and `after-init-time' are
     ;; `(schemacs dispnew)`'s now - the three `emacs.c` process facts,
     ;; moved down because `warnings.scm` reads them and is below this
     ;; library. `daemonp` is imported and re-exported, so the importers
     ;; that took it from here are unchanged.
 
-    (define *user-init-file* (make-parameter #f))
-    ;; ^ GNU Emacs's `user-init-file' (`startup.el`): "File name of the
-    ;; user's init file ... nil if no init file has been loaded." Set by
-    ;; `load-init` to the path it loaded; `novice.el`'s
-    ;; `enable-command` asks whether there is one to write to.
+    ;; `*user-init-file*` is `(schemacs dispnew)`'s now - moved down
+    ;; because `cus-edit.scm` reads it and sits below this library. It is
+    ;; imported above and re-exported, so its readers are unchanged.
+    ;; `init-file-had-error`, which `cus-edit` reads beside it, is there
+    ;; too; `load-init` sets it below.
 
     (define *init-file-user* (make-parameter #t))
     ;; ^ GNU Emacs's `init-file-user' (`startup.el:341'), which is what
@@ -425,6 +446,10 @@
                   (lambda () (load path))
                   (lambda () (set-current-module here))))
               (lambda (key . args)
+                ;; GNU Emacs's `init-file-had-error` (`startup.el`):
+                ;; set by `startup--load-user-init-file`'s handler, and
+                ;; what `cus-edit`'s `custom-file` refuses to overwrite.
+                (set! init-file-had-error #t)
                 (let ((text (init-error-text path key args)))
                   ;; **In the echo area as well as on stdout**, because on
                   ;; stdout is where the *terminal* front end hides it:
@@ -479,6 +504,51 @@
     ;; and `*Schemacs*' here, read-only, with a map of its own whose `q'
     ;; leaves; the command line's files are shown *first*, and the splash
     ;; goes in the window below them.
+
+    (define-custom mail-host-address #f
+      "The name of this machine, for use in constructing email addresses.
+If this is nil, Emacs uses `system-name'."
+      :type '(choice (const nil) string)
+      :group 'mail)
+
+    (define-custom user-mail-address
+        (or (getenv "EMAIL")
+            (string-append (user-login-name) "@"
+                           (or (mail-host-address) (system-name))))
+      "The email address of the current user.
+This defaults to either: the value of EMAIL environment variable; or
+user@host, using `user-login-name' and `mail-host-address' (or `system-name')."
+      :type 'string
+      :group 'mail)
+    ;; ^ GNU Emacs's `mail-host-address' and `user-mail-address'
+    ;; (`startup.el:385`, `:391`). `user-mail-address`'s standard is the
+    ;; EMAIL environment variable or login@host. Emacs declares it
+    ;; `custom-initialize-delay` with `:set-after '(mail-host-address)`;
+    ;; the value is computed once at declaration here, and a later
+    ;; change of `mail-host-address` does not rebuild it - a named
+    ;; departure (nothing here changes `mail-host-address` at startup).
+
+    (define-custom initial-buffer-choice #f
+      "Buffer to show after starting Emacs.
+If the value is nil and `inhibit-startup-screen' is nil, show the
+startup screen.  If the value is a string, switch to a buffer
+visiting the file or directory that the string specifies.  If the
+value is a function, call it with no arguments and switch to the buffer
+that it returns.  If t, open the `*scratch*' buffer.
+
+When `initial-buffer-choice' is non-nil, the startup screen is
+inhibited.
+
+If you use `emacsclient' with no target file, then it obeys any
+string or function value that this variable has."
+      :type '(choice
+              (const :tag "Startup screen" nil)
+              (directory :tag "Directory" :value "~/")
+              (file :tag "File" :value "~/.emacs")
+              (const :tag "Remember Mode notes buffer" remember-notes)
+              (function :tag "Function")
+              (const :tag "Lisp scratch buffer" t))
+      :version "23.1")
 
     (define-custom inhibit-startup-screen #f
       "Non-nil inhibits the startup screen.
@@ -737,6 +807,19 @@ If this is nil, no message will be displayed."
       ;;
       ;; The *placement* is a departure, and named: this tree has no
       ;; `normal-top-level', so the boot it would have run is here.
+      ;;
+      ;; **`user-emacs-directory` is one of the things that boot does
+      ;; first** - `startup.el:586-592`: the XDG config home when
+      ;; `$XDG_CONFIG_HOME` names one, else
+      ;; `startup--xdg-config-default`. It is assigned before the init
+      ;; file is read, so the user's own code and every
+      ;; `locate-user-emacs-file` see it.
+      (set! startup--xdg-config-home-emacs
+            (let ((xdg (getenv "XDG_CONFIG_HOME")))
+              (if xdg
+                  (string-append xdg "/schemacs/")
+                  startup--xdg-config-default)))
+      (*user-emacs-directory* startup--xdg-config-home-emacs)
       (let ((dir (buffer-default-directory (current-buffer))))
         (with-current-buffer (get-buffer-create "*Messages*")
           (messages-buffer-mode)

@@ -17,8 +17,8 @@
     ;; The global value table is a Guile hash table, as the coding system
     ;; registry is - `hashq-get-handle` is the one that tells a stored
     ;; nil from an absent entry, which `hashq-ref` cannot.
-    (only (guile) ash logand logior lognot logxor logcount
-          hashq-get-handle hashq-set! make-hash-table
+    (only (guile) ash logand logior lognot logxor logcount array?
+          hashq-get-handle hashq-set! make-hash-table hash-table? struct?
           ;; `(scheme base)` does not export `exact->inexact` in this
           ;; Guile (measured: "Unbound variable" at run time), though
           ;; R7RS's table lists it; `(guile)` binds it.
@@ -35,10 +35,10 @@
     )
 
   (export
-   natnump number-to-string
+   natnump listp atom stringp sequencep number-to-string floatp
    make-local-variable
    default-value set-default default-boundp
-   keywordp
+   keywordp type-of
    /=
    mod string-to-number
    aref aset
@@ -61,6 +61,57 @@
       ;; same test over the same domain.
       ;;--------------------------------------------------------------
       (and (integer? object) (<= 0 object)))
+
+    (define (floatp object)
+      ;; GNU Emacs's `floatp' (`data.c'): "Return t if OBJECT is a
+      ;; floating point number."  Guile's `inexact?' is the same test
+      ;; (an exact rational, which Emacs has no number for, is not a
+      ;; float), and the `number?' guard keeps `(floatp 'a)' false
+      ;; rather than an error.
+      ;;--------------------------------------------------------------
+      (and (number? object) (inexact? object)))
+
+    (define (atom object)
+      ;; GNU Emacs's `atom' (`data.c:597'): "Return t if OBJECT is not a
+      ;; cons.  This is the same as `(not (consp object))'."  A vector, a
+      ;; string, a symbol, a record and a number are all atoms.
+      ;;--------------------------------------------------------------
+      (not (pair? object)))
+
+    (define (listp object)
+      ;; GNU Emacs's `listp' (`data.c:455'): "Return t if OBJECT is a
+      ;; list, that is, a cons cell or nil." Elisp's nil is `#f' *and*
+      ;; `'()` here; `(listp #f)' must be `t`, which is the whole point
+      ;; of writing it out rather than using `pair?'.
+      ;;--------------------------------------------------------------
+      (or (not object) (null? object) (pair? object)))
+
+    (define (stringp object)
+      ;; GNU Emacs's `stringp' (`data.c:414'): "Return t if OBJECT is a
+      ;; string." The tree's strings are Scheme strings, so this is
+      ;; `string?' under Emacs's name - the function Magit and many
+      ;; other `.el` ports write.
+      ;;--------------------------------------------------------------
+      (string? object))
+
+    (define (sequencep object)
+      ;; GNU Emacs's `sequencep' (`data.c:472'): "Return t if OBJECT is
+      ;; a sequence (list or array)." The C's test is `CONSP (object)
+      ;; || NILP (object) || ARRAYP (object)': Elisp's nil is `#f' *and*
+      ;; `'()` here, and Guile's `array?' covers vectors, strings,
+      ;; bytevectors and the SRFI-4 vectors, as Emacs's `ARRAYP' covers
+      ;; its arrays. Two of Emacs's array types are records here - the
+      ;; bool-vector below and `chartab.scm`'s char-table, which this
+      ;; library imports - so both are named. (A char-table is an array
+      ;; in Emacs because `ARRAYP' is a type-code test, not because it
+      ;; behaves like a vector; the answer is still `t'.)
+      ;;--------------------------------------------------------------
+      (or (not object)
+          (null? object)
+          (pair? object)
+          (array? object)
+          (bool-vector? object)
+          (char-table? object)))
 
     (define (number-to-string number)
       ;; GNU Emacs's `number-to-string' (`data.c:3067'): "Return the
@@ -569,5 +620,40 @@
       ;; Install `custom-set-default`'s writer (`custom.el`'s
       ;; `set-default-toplevel-value`, here `set-default`).
       (set-set-default-function! set-default)
+      (define (type-of object)
+        ;; GNU Emacs's `type-of' (`data.c:187'): "Return a symbol
+        ;; representing the type of OBJECT. The symbol returned names
+        ;; the object's basic type; for example, (type-of 1) returns
+        ;; `integer'. Contrary to `cl-type-of', the returned type is
+        ;; not always the most precise type possible, because instead
+        ;; this function tries to preserve compatibility with the
+        ;; return value of previous Emacs versions."
+        ;;
+        ;; The C's first three arms are symbol/integer/subr; the rest is
+        ;; `Fcl_type_of' (`data.c:215'), carried here for the types this
+        ;; tree's data model can hold. Departures, all named: a character
+        ;; answers `integer' (an Emacs character *is* an integer); a
+        ;; bytevector answers `string' (this tree's unibyte string -
+        ;; AGENTS.md keeps raw bytes in a bytevector); a record answers
+        ;; `record' where the C returns the class name read from the
+        ;; record's type-name field, which needs the class registry to
+        ;; resolve. `cl-type-of' itself is not carried: nothing here
+        ;; asks for its finer distinctions.
+        ;;--------------------------------------------------------------
+        (cond ((symbol? object) 'symbol)
+              ((integer? object) 'integer)
+              ((procedure? object) 'subr)
+              ((or (eq? object #t) (eq? object #f) (null? object)) 'symbol)
+              ((char? object) 'integer)
+              ((string? object) 'string)
+              ((bytevector? object) 'string)
+              ((pair? object) 'cons)
+              ((vector? object) 'vector)
+              ((hash-table? object) 'hash-table)
+              ((char-table? object) 'char-table)
+              ((and (number? object) (inexact? object)) 'float)
+              ((struct? object) 'record)
+              (else 'vector)))
+
       )
 )
