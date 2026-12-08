@@ -230,7 +230,8 @@
     set!magit-section--region-overlays
     magit-section-visibility-cache magit--ellipses-sections
     magit-section--opened-sections magit-disabled-section-inserters
-    magit--imenu-group-types magit--imenu-item-types
+    magit--imenu-group-types set!magit--imenu-group-types
+    magit--imenu-item-types
     set!magit--imenu-item-types magit-section-heading-map
     magit-section-mode-map *thing-at-point-function*
     ;; The class and the generic functions

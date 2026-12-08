@@ -68,6 +68,9 @@
           set!%window-hscroll %window-min-hscroll set!%window-min-hscroll
           %window-suspend-auto-hscroll? set!%window-suspend-auto-hscroll?
           *current-frame* frame-height frame-width frame-top-margin
+          ;; re-exported below; a `define-library` cannot export a name
+          ;; it has not imported.
+          window-buffer
           frame-minibuffer-window minibuffer-window
           ;; `FRAME_WINDOW_CHANGE`, which the window-tree functions set
           ;; (`window.c:3715`, `:4427`, `:4896`, `:5681`, `:5828'), and

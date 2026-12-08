@@ -34216,3 +34216,40 @@ the summary line's shape) plus editfns 82 (the `reverse-region` row),
 magit-margin 17, magit-section 60, magit-diff 78, magit-mode 33,
 magit-git 278, magit-process 51, loadup 16, transient 154, comint 58;
 libraries compile warning-free; pty `imports scratch` 2/2.
+
+## magit-log tranche 6: the movement hooks, Select and Cherry modes
+## (2026-12-09)
+
+`magit-log.el:1699-1956` is in: the section-movement hooks
+(`magit-log-maybe-show-more-commits`, the revision and blob buffer
+updaters with their idle timers), Select Mode (map, mode, setup and
+refresh buffers, its two functions and commands, and `magit-log-select`
+with its usage message) and Cherry Mode (map, mode, setup/refresh
+buffers, `magit-cherry` and the two inserters). Departures and findings:
+
+- **A latent broken export in `window.scm`.** It exported
+  `window-buffer` without importing it from frame.scm (where the
+  record's accessor is defined) - the "an export of a name a library
+  does not have" class. The re-export is imported now, and the compiler
+  no longer hands a syntax-transformer to an importer. (magit-log
+  imports the accessor from frame.scm directly; its Emacs home is
+  window.c's, the record's is frame.scm here.)
+- **`magit-buffer-refname` has no binding here**: it is a
+  `defvaralias` of `magit-buffer-revision` in Emacs, and an alias is
+  not a variable - the setup macro's VAR must be the alias *target's*
+  symbol. Reads and writes use `magit-buffer-revision`.
+- **`magit-section.scm` exports `set!magit--imenu-group-types`.**
+- **Three seams**: `magit-blob-visit` (magit-files) and the two
+  status header inserters (magit-status); the unported call names its
+  library.
+- **`(*hook*)` vs the bare name**: the magit-section movement hooks are
+  bare-named parameters (`(add-hook magit-section-movement-hook f)`),
+  as magit-git's options are.
+
+Verified: `magit-log-test` **58** (the hook registrations, both modes'
+names/parents/keys, and the two `magit-buffer-value` context methods,
+each measured on Emacs 31.1 with Magit 4.7.2 where the question is not
+one of spelling), magit-section 60, magit-margin 17, magit-diff 78,
+magit-mode 33, magit-base 37, magit-git 278, magit-process 51, window
+35, window-state 65, loadup 16, transient 154; libraries compile
+warning-free; pty `imports scratch` 2/2.

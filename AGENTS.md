@@ -26796,3 +26796,24 @@ log's output**; `magit-log-test` is 52, `editfns-test` 82 (the new
 `magit--maybe-update-*` pair and their `run-with-idle-timer`s - a
 `magit-blob-visit` seam), then Select Mode (`:1774`), Cherry Mode
 (`:1890`) and the Log Sections (`:1958-2156`).
+
+# magit-log tranche 6: hooks, Select and Cherry (2026-12-09)
+
+`magit-log.el:1699-1956` is in; `magit-log-test` is 58 and every
+affected suite is green.
+
+- `window.scm` exported `window-buffer` without importing it - fixed
+  (re-export from frame.scm); magit-log imports frame's directly.
+- `magit-buffer-refname` is a defvaralias with no binding: use
+  `magit-buffer-revision`.
+- Seams: `magit-blob-visit`, `magit-insert-head-branch-header`,
+  `magit-insert-upstream-branch-header`.
+
+**Resume point: `magit-log.el:1958-2156`, the Log Sections** -
+`magit-log-section-map`, the unpulled/unpushed/recent/cherry section
+inserters (seven `magit-insert-section` forms over
+`magit-run-section-hook magit-cherry-sections-hook`), plus re-declaring
+`magit-cherry-sections-hook`'s real standard
+(`magit-insert-cherry-headers magit-insert-cherry-commits`). That
+completes magit-log.el; then magit-apply, magit-files, magit-commit,
+magit-refs, magit-branch, magit-status.

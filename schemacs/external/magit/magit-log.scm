@@ -95,6 +95,26 @@
    magit-log--wash-summary magit-log-refresh-buffer
    *magit-reflog-format-subject-function*
    *magit-refs-show-commit-count* *magit-refs-focus-column-width*
+   ;; Section-movement hooks (`:1699-1772').
+   magit-log-maybe-show-more-commits
+   magit-log-maybe-update-revision-buffer magit--maybe-update-revision-buffer
+   magit-log-maybe-update-blob-buffer magit--maybe-update-blob-buffer
+   *magit-blob-visit-function* magit--update-revision-buffer
+   magit--update-blob-buffer
+   ;; Select Mode (`:1774-1888').
+   magit-log-select-mode-map magit-log-select-mode magit-log-select-mode-hook
+   magit-log-select-setup-buffer magit-log-select-refresh-buffer
+   magit-log-select-pick-function set!magit-log-select-pick-function
+   magit-log-select-quit-function set!magit-log-select-quit-function
+   magit-log-select magit-log-select-pick magit-log-select-quit
+   ;; Cherry Mode (`:1890-1956').
+   magit-cherry-mode-map magit-cherry-mode magit-cherry-mode-hook
+   magit-buffer-cherry-upstream set!magit-buffer-cherry-upstream
+   magit-buffer-cherry-range set!magit-buffer-cherry-range
+   magit-cherry-setup-buffer magit-cherry-refresh-buffer magit-cherry
+   magit-insert-cherry-headers magit-insert-cherry-commits
+   *magit-insert-head-branch-header-function*
+   *magit-insert-upstream-branch-header-function*
    ;; Log Margin (`:1688-1772').
    magit-log-margin-show-shortstat set!magit-log-margin-show-shortstat
    magit-log-margin-width magit-toggle-log-margin-style
@@ -143,8 +163,9 @@
     (only (schemacs buffer) current-buffer major-mode buffer-local-value
           set-buffer-local-value! with-current-buffer erase-buffer
           get-buffer-create set!buffer-read-only *inhibit-read-only*
-          default-directory set!buffer-default-directory)
-    (only (schemacs fns) nth concat string-search mapconcat mapcar length=)
+          default-directory set!buffer-default-directory buffer-live-p)
+    (only (schemacs fns) nth concat string-search mapconcat mapcar length=
+          substring-no-properties)
     (only (schemacs data) atom string-to-number stringp)
     (only (schemacs subr) intern apply-partially cdr-safe)
     (only (schemacs core byte-run) make-obsolete-variable)
@@ -153,7 +174,9 @@
           current-prefix-arg)
     (only (schemacs keymap) defvar-keymap)
     (only (schemacs core subr-x) string-join)
+    (only (schemacs format-spec) format-spec)
     (only (schemacs core seq) seq-some seq-find)
+    (only (schemacs core timer) run-with-idle-timer)
     (only (schemacs print) prin1)
     (only (schemacs editfns) goto-char message point eobp save-excursion
           buffer-substring-no-properties pos-bol propertize reverse-region
@@ -163,12 +186,13 @@
     (only (schemacs international mule-util) truncate-string-to-width)
     (only (schemacs core eieio) defclass cl-defmethod oref oset)
     (only (schemacs core syntax-macros) while-e prog1)
+    (only (guile) make-parameter)
     (only (schemacs editfns) format)
     (only (schemacs keymap) make-sparse-keymap define-key)
     (only (schemacs cmds) self-insert-command)
     (only (schemacs subr) split-string user-error string-prefix-p remove
           string-trim-left ensure-list delq string-replace
-          with-temp-buffer flatten-tree)
+          with-temp-buffer flatten-tree add-hook string-suffix-p kbd)
     (only (schemacs core pcase) pcase-let pcase-let*)
     (only (schemacs core cl-seq) cl-delete cl-intersection cl-find-if)
     (only (schemacs core cl-macs) cl-defun cl-return-from)
@@ -183,7 +207,10 @@
           previous-single-property-change next-single-property-change)
     (only (schemacs window) get-buffer-window with-selected-window
           pop-to-buffer-same-window switch-to-buffer-other-window)
-    (only (schemacs frame) selected-frame)
+    ;; `window-buffer' is the `<window>' record's accessor; its home
+    ;; for Scheme's purposes is frame.scm, where the record is, and
+    ;; `(schemacs window)' re-exports it.
+    (only (schemacs frame) selected-frame window-list window-buffer)
     (only (schemacs help) substitute-command-keys)
     (only (schemacs core regexp-opt) regexp-opt)
     (only (schemacs eval) run-hook-wrapped)
@@ -209,12 +236,14 @@
           magit-completing-read-multiple magit-read-string
           magit--eol-substring magit--with-temp-position
           magit--ellipsis magit-bind-match-strings
+          magit-update-other-window-delay
           <magit-commit-section>)
     (only (schemacs external magit magit-transient)
           magit-transient-read-persons)
     (only (schemacs external magit magit-git)
           magit--git-wash magit-git-global-arguments magit-format-ref-labels
-          magit-abbrev-length magit-rev-parse
+          magit-abbrev-length magit-rev-parse magit-git-wash
+          magit-branch-set-face magit-read-branch magit-buffer-file-name
           magit-file-relative-name magit-rev-format
           magit-git-version>= magit-list-refnames
           magit-revision-history magit-get-current-branch
@@ -228,7 +257,8 @@
           magit-get-current-tag magit-commit-at-point
           magit-rev-fixup-target)
     (only (schemacs external magit magit-diff)
-          magit-diff-visit-file--noselect magit-diff--maybe-add-stat-arguments
+          magit-diff-visit-file--noselect magit-show-commit
+          magit-show-commit--arguments magit-diff--maybe-add-stat-arguments
           magit-diff-wash-diffs magit-diff--region-range)
     (only (schemacs external magit magit-process)
           magit-process-git magit-run-git)
@@ -242,7 +272,12 @@
           magit-section-update-highlight magit-root-section
           magit-section-match set!magit--imenu-item-types
           magit-current-section magit-section-siblings magit-section-goto
-          magit--propertize-face)
+          magit--propertize-face magit-section-value-if
+          magit-section-siblings magit-section-forward
+          magit-section-movement-hook magit-mouse-set-point-hook
+          magit--add-face-text-property magit-run-section-hook
+          magit-insert-heading set!magit--imenu-group-types
+          magit-menu-item)
     (only (schemacs external magit magit-margin)
           magit--right-margin-active
           magit-margin-set-variable magit-log-margin--custom-type
@@ -259,7 +294,10 @@
           magit-go-backward magit-go-forward magit-previous-section
           magit-buffer-value register-magit-mode-function!
           magit-setup-buffer-internal magit-mode magit-buffer-revision
-          magit-mode-bury-buffer register-magit-refresh-buffer!)
+          magit-mode-bury-buffer register-magit-refresh-buffer!
+          magit-buffer-revision *magit-display-buffer-noselect*
+          magit-direct-use-buffer-arguments)
+    (only (schemacs external magit magit-margin) magit-margin-settings)
     (only (schemacs external magit magit-diff)
           *magit-status-use-buffer-arguments*
           magit-highlight-squash-markers magit-highlight-bracket-keywords))
@@ -268,6 +306,13 @@
     ;;----------------------------------------------------------------
     ;; A private helper - Magit's `!NILP'
     ;;----------------------------------------------------------------
+
+    (define (%magit-log-opt rest n)
+      ;; Emacs's `&optional' argument N of a procedure's rest list.
+      (let loop ((l rest) (i 0))
+        (cond ((null? l) #f)
+              ((= i n) (car l))
+              (else (loop (cdr l) (+ i 1))))))
 
     (define (%magit-log-nonnil value)
       ;; Emacs has one nil; this tree has two (#f and '()), and '() is
@@ -2235,6 +2280,359 @@ nil    Never show counts."
           (magit--insert-log #t revs args files))))
 
     (register-magit-refresh-buffer! 'magit-log-mode magit-log-refresh-buffer)
+
+    ;;----------------------------------------------------------------
+    ;; Section movement hooks (`magit-log.el:1699-1772').
+    ;;----------------------------------------------------------------
+
+    ;; `magit-files.el''s `magit-blob-visit', a `declare-function` in
+    ;; Emacs; that library is not ported.
+    (define *magit-blob-visit-function* (make-parameter #f))
+
+    (define (magit-log-maybe-show-more-commits section)
+      "When point is at the end of a log buffer, insert more commits.
+
+Log buffers end with a button \"Type + to show more history\".
+When the use of a section movement command puts point on that
+button, then automatically show more commits, without the user
+having to press \"+\".
+
+This function is called by `magit-section-movement-hook' and
+exists mostly for backward compatibility reasons."
+      (when (and (eq? (oref section type) 'longer)
+                 (*magit-log-auto-more*))
+        (magit-log-double-commit-limit)
+        (forward-line -1)
+        (magit-section-forward)))
+
+    ;; `add-hook' takes the hook *parameter object*, not its value.
+    (add-hook magit-section-movement-hook magit-log-maybe-show-more-commits)
+    (add-hook magit-mouse-set-point-hook magit-log-maybe-show-more-commits)
+
+    ;; `defvar' - only ever `setq`-ed.
+    (define magit--update-revision-buffer #f)
+
+    (define (magit-log-maybe-update-revision-buffer . _ignored)
+      "When moving in a log or cherry buffer, update the revision buffer.
+If there is no revision buffer in the same frame, then do nothing.
+See also info node `(magit)Section Movement'."
+      (when (derived-mode-p 'magit-log-mode 'magit-cherry-mode
+                            'magit-reflog-mode)
+        (magit--maybe-update-revision-buffer)))
+
+    (add-hook magit-section-movement-hook
+              magit-log-maybe-update-revision-buffer)
+    (add-hook magit-mouse-set-point-hook
+              magit-log-maybe-update-revision-buffer)
+
+    (define (magit--maybe-update-revision-buffer)
+      (let* ((commit (magit-section-value-if 'commit))
+             (buffer (and commit
+                          (magit-get-mode-buffer 'magit-revision-mode #f #t))))
+        (when buffer
+          (set! magit--update-revision-buffer (list commit buffer))
+          (run-with-idle-timer
+           (magit-update-other-window-delay) #f
+           (let ((args (parameterize ((magit-direct-use-buffer-arguments
+                                       'selected))
+                         (magit-show-commit--arguments))))
+             (lambda ()
+               (pcase-let ((`(,rev ,buf) magit--update-revision-buffer))
+                 (set! magit--update-revision-buffer #f)
+                 (when (buffer-live-p buf)
+                   (parameterize ((*magit-display-buffer-noselect* #t))
+                     (apply magit-show-commit rev args)))
+                 (set! magit--update-revision-buffer #f))))))))
+
+    (define magit--update-blob-buffer #f)
+
+    (define (magit-log-maybe-update-blob-buffer . _ignored)
+      "When moving in a log or cherry buffer, update the blob buffer.
+If there is no blob buffer in the same frame, then do nothing.
+See also info node `(magit)Section Movement'."
+      (when (derived-mode-p 'magit-log-mode 'magit-cherry-mode
+                            'magit-reflog-mode)
+        (magit--maybe-update-blob-buffer)))
+
+    (define (magit--maybe-update-blob-buffer)
+      (let* ((commit (magit-section-value-if 'commit))
+             (buffer (and commit
+                          (seq-find
+                           (lambda (buf)
+                             (with-current-buffer buf
+                               (eq? (buffer-local-value buf
+                                                        'revert-buffer-function
+                                                        #f)
+                                    'magit-revert-rev-file-buffer)))
+                           (mapcar window-buffer (window-list))))))
+        (when buffer
+          (set! magit--update-blob-buffer (list commit buffer))
+          (run-with-idle-timer
+           (magit-update-other-window-delay) #f
+           (lambda ()
+             (pcase-let ((`(,rev ,buf) magit--update-blob-buffer))
+               (set! magit--update-blob-buffer #f)
+               (when (buffer-live-p buf)
+                 (with-selected-window (get-buffer-window buf)
+                   (with-current-buffer buf
+                     (save-excursion
+                       (let ((blob-visit (*magit-blob-visit-function*)))
+                         (if blob-visit
+                             (blob-visit (magit-rev-parse rev)
+                                         (magit-file-relative-name
+                                          (magit-buffer-file-name)))
+                             (error "magit-blob-visit: (schemacs external magit magit-files) is not ported")))))))))))))
+
+    ;;----------------------------------------------------------------
+    ;; Select Mode (`magit-log.el:1774-1888').
+    ;;----------------------------------------------------------------
+
+    ;; Emacs's `define-derived-mode' `defvar's the child's hook; this
+    ;; tree's macro is handed the name, and declares it here.
+    (define magit-log-select-mode-hook (make-parameter '()))
+
+    (defvar-keymap magit-log-select-mode-map
+      :doc "Keymap for `magit-log-select-mode'."
+      :parent magit-log-mode-map
+      "C-c C-b" #'undefined
+      "C-c C-f" #'undefined
+      "."       #'magit-log-select-pick
+      "e"       #'magit-log-select-pick
+      "C-c C-c" #'magit-log-select-pick
+      "q"       #'magit-log-select-quit
+      "C-c C-k" #'magit-log-select-quit)
+
+    (put 'magit-log-select-pick ':advertised-binding (kbd "C-c C-c"))
+    (put 'magit-log-select-quit ':advertised-binding (kbd "C-c C-k"))
+
+    (define-derived-mode (magit-log-select-mode magit-log-mode "Magit Select"
+                                               magit-log-select-mode-map
+                                               magit-log-select-mode-hook)
+      "Mode for selecting a commit from history.
+
+This mode is documented in info node `(magit)Select from Log'.
+
+\\<magit-mode-map>\
+Type \\[magit-refresh] to refresh the current buffer.
+Type \\[magit-visit-thing] or \\[magit-diff-show-or-scroll-up] \
+to visit the commit at point.
+
+\\<magit-log-select-mode-map>\
+Type \\[magit-log-select-pick] to select the commit at point.
+Type \\[magit-log-select-quit] to abort without selecting a commit."
+      :group 'magit-log
+      (magit-hack-dir-local-variables))
+
+    (put 'magit-log-select-mode 'magit-log-default-arguments
+         '("--graph" "-n256" "--decorate"))
+
+    (define (magit-log-select-setup-buffer revs args select-section)
+      (magit-setup-buffer 'magit-log-select-mode #f
+        :select-section select-section
+        (magit-buffer-log-revisions revs)
+        (magit-buffer-log-args args)))
+
+    (define (magit-log-select-refresh-buffer)
+      (set!magit-section-inhibit-markers #t)
+      (set!magit-section-insert-in-reverse #t)
+      (magit-insert-section (logbuf)
+        (magit--insert-log #t (magit-buffer-log-revisions)
+          (magit-log--maybe-drop-color-graph
+           (magit-buffer-log-args)
+           (magit-log-get-commit-limit)))))
+
+    (register-magit-refresh-buffer! 'magit-log-select-mode
+                                    magit-log-select-refresh-buffer)
+
+    (cl-defmethod magit-buffer-value
+        (&context (major-mode magit-log-select-mode))
+      (magit-buffer-log-revisions))
+
+    (define (magit-log-select-pick-function)
+      (buffer-local-value (current-buffer) 'magit-log-select-pick-function #f))
+    (define (set!magit-log-select-pick-function value)
+      (set-buffer-local-value! (current-buffer) 'magit-log-select-pick-function
+                               value))
+    (define (magit-log-select-quit-function)
+      (buffer-local-value (current-buffer) 'magit-log-select-quit-function #f))
+    (define (set!magit-log-select-quit-function value)
+      (set-buffer-local-value! (current-buffer) 'magit-log-select-quit-function
+                               value))
+
+    (define (magit-log-select pick . rest-arg)
+      "Use a Popup to select one of several alternatives.
+PICK is called with one argument, the selected commit."
+      (let ((msg (%magit-log-opt rest-arg 0))
+            (quit (%magit-log-opt rest-arg 1))
+            (branch (%magit-log-opt rest-arg 2))
+            (args (%magit-log-opt rest-arg 3))
+            (initial (%magit-log-opt rest-arg 4)))
+        (unless initial
+          (set! initial (magit-commit-at-point)))
+        (magit-log-select-setup-buffer
+         (or branch (magit-get-current-branch) "HEAD")
+         (append args
+                 (car (magit-log--get-value 'magit-log-select-mode 'direct)))
+         (lambda ()
+           (if initial
+               (magit-log-goto-commit-section initial)
+               (let loop ()
+                 (let ((rev (magit-section-value-if 'commit)))
+                   (when (and rev
+                              (string-match-p
+                               "\\`\\(squash!\\|fixup!\\|amend!\\)"
+                               (magit-rev-format "%s" rev)))
+                     (let ((section (magit-current-section)))
+                       (let ((next (car (magit-section-siblings section 'next))))
+                         (when next
+                           (magit-section-goto next)
+                           (loop))))))))))
+        (set!magit-log-select-pick-function pick)
+        (set!magit-log-select-quit-function quit)
+        (when (*magit-log-select-show-usage*)
+          (let ((pick-str (propertize (substitute-command-keys
+                                       "\\[magit-log-select-pick]")
+                                      'font-lock-face
+                                      'magit-header-line-key))
+                (quit-str (propertize (substitute-command-keys
+                                       "\\[magit-log-select-quit]")
+                                      'font-lock-face
+                                      'magit-header-line-key)))
+            (set! msg (format-spec
+                       (if msg
+                           (if (string-suffix-p "," msg)
+                               (concat msg " or %q to abort")
+                               msg)
+                           "Type %p to select commit at point, or %q to abort")
+                       `((#\p . ,pick-str)
+                         (#\q . ,quit-str)))))
+          ;; The face call edits MSG in place; Emacs ignores its value.
+          (magit--add-face-text-property
+           0 (length msg) 'magit-header-line-log-select #t msg)
+          (when (memq (*magit-log-select-show-usage*) '(both header-line))
+            (magit-set-header-line-format msg))
+          (when (memq (*magit-log-select-show-usage*) '(both echo-area))
+            (message "%s" (substring-no-properties msg))))))
+
+    (define-command (magit-log-select-pick)
+      "Select the commit at point and act on it.
+Call `magit-log-select-pick-function' with the selected
+commit as argument."
+      (interactive)
+      (let ((fun (magit-log-select-pick-function))
+            (rev (magit-commit-at-point)))
+        (magit-mode-bury-buffer 'kill)
+        (when fun (fun rev))))
+
+    (define-command (magit-log-select-quit)
+      "Abort selecting a commit, don't act on any commit.
+Call `magit-log-select-quit-function' if set."
+      (interactive)
+      (let ((fun (magit-log-select-quit-function)))
+        (magit-mode-bury-buffer 'kill)
+        (when fun (fun))))
+
+    ;;----------------------------------------------------------------
+    ;; Cherry Mode (`magit-log.el:1890-1956').
+    ;;----------------------------------------------------------------
+
+    ;; `magit-status.el''s two header inserters, `declare-function`s in
+    ;; Emacs; that library is not ported.
+    (define *magit-insert-head-branch-header-function* (make-parameter #f))
+    (define *magit-insert-upstream-branch-header-function*
+      (make-parameter #f))
+
+    (define magit-cherry-mode-hook (make-parameter '()))
+
+    (defvar-keymap magit-cherry-mode-map
+      :doc "Keymap for `magit-cherry-mode'."
+      :parent magit-mode-map
+      "q" #'magit-log-bury-buffer
+      "L" #'magit-margin-settings)
+
+    (define-derived-mode (magit-cherry-mode magit-mode "Magit Cherry"
+                                            magit-cherry-mode-map
+                                            magit-cherry-mode-hook)
+      "Mode for looking at commits not merged upstream.
+
+\\<magit-mode-map>\
+Type \\[magit-refresh] to refresh the current buffer.
+Type \\[magit-visit-thing] or \\[magit-diff-show-or-scroll-up] \
+to visit the commit at point.
+
+Type \\[magit-cherry-pick] to apply the commit at point.
+
+\\{magit-cherry-mode-map}"
+      :interactive #f
+      :group 'magit-log
+      (magit-hack-dir-local-variables)
+      (set!magit--imenu-group-types 'cherries))
+
+    (register-magit-mode-function! 'magit-cherry-mode magit-cherry-mode)
+
+    (define (magit-buffer-cherry-upstream)
+      (buffer-local-value (current-buffer) 'magit-buffer-cherry-upstream #f))
+    (define (set!magit-buffer-cherry-upstream value)
+      (set-buffer-local-value! (current-buffer) 'magit-buffer-cherry-upstream
+                               value))
+    (define (magit-buffer-cherry-range)
+      (buffer-local-value (current-buffer) 'magit-buffer-cherry-range #f))
+    (define (set!magit-buffer-cherry-range value)
+      (set-buffer-local-value! (current-buffer) 'magit-buffer-cherry-range
+                               value))
+
+    (define (magit-cherry-setup-buffer head upstream)
+      (magit-setup-buffer 'magit-cherry-mode #f
+        ;; Emacs's `magit-buffer-refname' is a `defvaralias' of
+        ;; `magit-buffer-revision'; an alias has no binding of its own
+        ;; here, so the target's name is used (the setup macro's VAR is
+        ;; the symbol it stores under).
+        (magit-buffer-revision head)
+        (magit-buffer-cherry-upstream upstream)
+        (magit-buffer-cherry-range (concat upstream ".." head))))
+
+    (define (magit-cherry-refresh-buffer)
+      (set!magit-section-insert-in-reverse #t)
+      (magit-insert-section (cherry)
+        (magit-run-section-hook (magit-cherry-sections-hook))))
+
+    (register-magit-refresh-buffer! 'magit-cherry-mode
+                                    magit-cherry-refresh-buffer)
+
+    (cl-defmethod magit-buffer-value
+        (&context (major-mode magit-cherry-mode))
+      (magit-buffer-cherry-range))
+
+    (define-command (magit-cherry head upstream)
+      "Show commits in a branch that are not merged in the upstream branch."
+      (interactive
+       (let ((head (magit-read-branch "Cherry head")))
+         (list head (magit-read-other-branch "Cherry upstream" head
+                                             (magit-get-upstream-branch head)))))
+      (magit-cherry-setup-buffer head upstream))
+
+    (define (magit-insert-cherry-headers)
+      "Insert headers appropriate for `magit-cherry-mode' buffers."
+      (let ((branch (magit-branch-set-face (magit-buffer-revision)))
+            (upstream (magit-branch-set-face (magit-buffer-cherry-upstream))))
+        (let ((head-fn (*magit-insert-head-branch-header-function*)))
+          (if head-fn
+              (head-fn branch)
+              (error "magit-insert-head-branch-header: (schemacs external magit magit-status) is not ported")))
+        (let ((up-fn (*magit-insert-upstream-branch-header-function*)))
+          (if up-fn
+              (up-fn branch upstream "Upstream: ")
+              (error "magit-insert-upstream-branch-header: (schemacs external magit magit-status) is not ported")))
+        (insert #\newline)))
+
+    (define (magit-insert-cherry-commits)
+      "Insert commit sections into a `magit-cherry-mode' buffer."
+      (magit-insert-section (cherries)
+        (magit-insert-heading #t "Cherry commits")
+        (magit-git-wash (apply-partially magit-log-wash-log 'cherry)
+          "cherry" "-v" "--abbrev"
+          (magit-buffer-cherry-upstream)
+          (magit-buffer-revision))))
 
   )
 )

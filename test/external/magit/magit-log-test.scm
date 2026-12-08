@@ -78,7 +78,17 @@
        magit--insert-log magit-log-heading-re magit-log-heading-format
        magit-log-wash-log magit-log-wash-rev magit-log--wash-summary
        magit-log-refresh-buffer magit-commit-section-map
-       magit-module-commit-section-map)
+       magit-module-commit-section-map
+       ;; movement hooks, select and cherry modes
+       magit-log-maybe-show-more-commits
+       magit-log-maybe-update-revision-buffer
+       magit-log-maybe-update-blob-buffer magit-log-select-mode
+       magit-log-select-mode-map magit-log-select magit-log-select-pick
+       magit-log-select-quit magit-log-select-setup-buffer
+       magit-buffer-log-revisions set!magit-buffer-log-revisions
+       magit-cherry-mode magit-cherry-mode-map magit-buffer-cherry-range
+       set!magit-buffer-cherry-range magit-cherry-setup-buffer
+       magit-insert-cherry-headers magit-insert-cherry-commits)
  (only (schemacs keymap) lookup-key)
  (only (schemacs transient) transient-values transient--get-children
        transient--suffix-prototype)
@@ -91,7 +101,8 @@
  (only (schemacs buffer) mode-name *inhibit-read-only* erase-buffer)
  (only (schemacs editfns) buffer-string)
  (only (schemacs search) string-match-p)
- (only (schemacs external magit magit-section) magit-root-section)
+ (only (schemacs external magit magit-section) magit-root-section
+       magit-section-movement-hook magit-mouse-set-point-hook)
  (only (schemacs external magit magit-mode) magit-buffer-value))
 
 (define %repo (string-append (make-temp-file "magit-log-test" #t) "/"))
@@ -609,5 +620,57 @@
                 (let ((text (buffer-string)))
                   (and (string-match-p "^[0-9a-f]+ \\* .* c\n$" text)
                        #t))))))))
+
+;;------------------------------------------------------------------
+;; The movement hooks, Select Mode and Cherry Mode
+;; (`magit-log.el:1699-1956')
+;;------------------------------------------------------------------
+
+(test-equal "the movement hooks are registered on both hook lists"
+  '(#t #t #t)
+  (list (and (memq magit-log-maybe-show-more-commits
+                   (magit-section-movement-hook)) #t)
+        (and (memq magit-log-maybe-update-revision-buffer
+                   (magit-section-movement-hook)) #t)
+        (and (memq magit-log-maybe-show-more-commits
+                   (magit-mouse-set-point-hook)) #t)))
+
+(test-equal "the select mode's name, parent and default arguments"
+  '("Magit Select" magit-log-mode ("--graph" "-n256" "--decorate"))
+  (let ((b (allocate-buffer)))
+    (with-current-buffer b
+      (magit-log-select-mode)
+      (list (mode-name) (get 'magit-log-select-mode 'derived-mode-parent)
+            (get 'magit-log-select-mode 'magit-log-default-arguments)))))
+
+(test-equal "the select mode's pick and quit keys"
+  '(magit-log-select-pick magit-log-select-pick magit-log-select-quit)
+  (map (lambda (key) (lookup-key magit-log-select-mode-map key))
+       '("." "e" "q")))
+
+(test-equal "the cherry mode's name, parent and keys"
+  '("Magit Cherry" magit-mode magit-log-bury-buffer magit-margin-settings)
+  (let ((b (allocate-buffer)))
+    (with-current-buffer b
+      (magit-cherry-mode)
+      (list (mode-name) (get 'magit-cherry-mode 'derived-mode-parent)
+            (lookup-key magit-cherry-mode-map "q")
+            (lookup-key magit-cherry-mode-map "L")))))
+
+(test-equal "the buffer value of a select buffer is its revisions"
+  '("HEAD" "master")
+  (let ((b (allocate-buffer)))
+    (with-current-buffer b
+      (magit-log-select-mode)
+      (set!magit-buffer-log-revisions '("HEAD" "master"))
+      (magit-buffer-value))))
+
+(test-equal "the buffer value of a cherry buffer is its range"
+  "up..head"
+  (let ((b (allocate-buffer)))
+    (with-current-buffer b
+      (magit-cherry-mode)
+      (set!magit-buffer-cherry-range "up..head")
+      (magit-buffer-value))))
 
 (test-end)
