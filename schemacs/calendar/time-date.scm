@@ -27,10 +27,16 @@
     (only (schemacs timefns) current-time time-less-p time-subtract
           time-convert time-add time-equal-p float-time))
 
-  (export format-seconds)
+  (export format-seconds seconds-to-time)
 
   (begin
 
+
+
+    (define (seconds-to-time seconds)
+      "Convert SECONDS to a proper time, like `current-time' would."
+      ;; `time-date.el:171'.
+      (time-convert seconds 'list))
 
     (define (format-seconds string seconds)
       "Use format control STRING to format the time value SECONDS.

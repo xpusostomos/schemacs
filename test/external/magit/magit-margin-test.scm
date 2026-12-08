@@ -13,12 +13,15 @@
  (only (srfi 64) test-assert test-equal test-begin test-end)
  (only (schemacs external magit magit-margin)
        magit--age magit--age-spec magit-log-margin--custom-type
-       magit-log-margin-width magit-log-margin-show-shortstat
        magit-make-margin-overlay magit-maybe-make-margin-overlay
        magit--right-margin-option magit--right-margin-config
        magit--right-margin-active magit-set-buffer-margins
        magit-toggle-margin magit-cycle-margin-style
        magit-toggle-margin-details magit-margin-set-variable)
+ ;; `magit-log-margin-width' and the shortstat switch are magit-log's
+ ;; now (their Emacs file); magit-log imports this library.
+ (only (schemacs external magit magit-log)
+       magit-log-margin-width magit-log-margin-show-shortstat)
  (only (schemacs external magit magit-section)
        magit-section magit-insert-section--current)
  (only (schemacs external magit magit-base) magit-unpulled-section)
@@ -87,7 +90,8 @@
         (magit-log-margin-width 'age-abbreviated #f 20)
         (magit-log-margin-width "%Y-%m-%d %H:%M " #f 20)
         (magit-log-margin-width 'age #t 10)))
-(test-equal "shortstat is off by default" #f magit-log-margin-show-shortstat)
+(test-equal "shortstat is off by default"
+  #f (magit-log-margin-show-shortstat))
 
 ;;----------------------------------------------------------------------
 ;; Ages - Emacs: (5 "seconds"), (2 "hours"), (3 "days"),

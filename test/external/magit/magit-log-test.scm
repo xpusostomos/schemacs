@@ -68,7 +68,12 @@
        magit-log-move-to-revision magit-shortlog magit-git-shortlog
        magit-shortlog-since magit-shortlog-range
        magit-reference-movement-faces magit-previous-reference
-       magit-next-reference)
+       magit-next-reference
+       ;; Log Margin
+       magit-log-margin-show-shortstat set!magit-log-margin-show-shortstat
+       magit-log-margin-width magit-toggle-log-margin-style
+       magit-log-format-margin magit-log-format-author-margin
+       magit-log-format-shortstat-margin)
  (only (schemacs keymap) lookup-key)
  (only (schemacs transient) transient-values transient--get-children
        transient--suffix-prototype)
@@ -526,5 +531,31 @@
 (test-equal "the reference movement watches twelve faces"
   12
   (length magit-reference-movement-faces))
+
+;;------------------------------------------------------------------
+;; Log Margin (`magit-log.el:1688-1772')
+;;------------------------------------------------------------------
+
+(test-equal "the margin width the styles produce"
+  '(30 23)
+  (list (magit-log-margin-width 'age #t 18)
+        (magit-log-margin-width 'age-abbreviated #t 18)))
+
+(test-equal "the shortstat toggle is buffer-local and changes the width"
+  '(#f 30 #t 16 #f 30)
+  (let ((b (allocate-buffer)))
+    (with-current-buffer b
+      (magit-log-mode)
+      (let ((before (list (magit-log-margin-show-shortstat)
+                          (magit-log-margin-width 'age #t 18))))
+        (set!magit-log-margin-show-shortstat
+         (not (magit-log-margin-show-shortstat)))
+        (let ((after (list (magit-log-margin-show-shortstat)
+                           (magit-log-margin-width 'age #t 18))))
+          (set!magit-log-margin-show-shortstat
+           (not (magit-log-margin-show-shortstat)))
+          (append before after
+                  (list (magit-log-margin-show-shortstat)
+                        (magit-log-margin-width 'age #t 18))))))))
 
 (test-end)

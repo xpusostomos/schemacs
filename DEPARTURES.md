@@ -34142,3 +34142,30 @@ two sections and the twelve movement faces); magit-diff 78,
 magit-mode 33, magit-base 37, magit-section 60, magit-git 278,
 magit-process 51, transient 154, loadup 16 - all green; the library
 compiles warning-free.
+
+## magit-log tranche 4: the Log Margin section, and its two functions
+## moved home (2026-12-08)
+
+`magit-log.el:1688-1772` is in: `magit-log-margin-show-shortstat` (a
+buffer-local accessor pair now, `defvar-local` in Emacs),
+`magit-log-margin-width`, `magit-toggle-log-margin-style`,
+`magit-log-format-margin`, `-author-margin` and `-shortstat-margin`.
+The first two had been living in magit-margin.scm as a placement
+departure; they are back in their Emacs file, the margin library's
+registry entry moving with them. Departures:
+
+- **`(symbol-value (magit--right-margin-option))` is Custom's recorded
+  reader** (`((custom--getter symbol) symbol)`), which is how
+  magit-margin.scm already reads an option by name.
+- **`seconds-to-time` is ported** into `calendar/time-date.scm`
+  (`time-date.el:171`, `(time-convert seconds 'list)`), which is not
+  in `timefns.scm` - its Emacs home is time-date.el.
+- **`(format ...)` in `magit-log-format-author-margin` is Emacs's
+  `format`** (imported from editfns), as is the `%`-based inner
+  format string; a Guile `format` would want `~`.
+
+Verified: `magit-log-test` **49** (the width table `(30 23)` measured
+on Emacs 31.1, and the buffer-local toggle's width switching 30 -> 16
+-> 30); magit-margin 17 (its import list moved to magit-log for the
+two names), magit-diff 78, magit-transient 17, loadup 16; both
+libraries compile warning-free.

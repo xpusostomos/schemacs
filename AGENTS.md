@@ -26752,3 +26752,23 @@ Movement Commands tail, and `magit-log-refresh-buffer` must then call
 `register-magit-refresh-buffer!`. After the wash: Log Margin
 (`:1688`), Select Mode (`:1774`), Cherry Mode (`:1890`), the Log
 Sections (`:1958-2156`), then magit-status.
+
+# magit-log tranche 4: Log Margin (2026-12-08)
+
+`magit-log.el:1688-1772` is in and `magit-log-margin-width` /
+`magit-log-margin-show-shortstat` moved home from magit-margin.scm
+(its registry call moved with it; `magit-margin-test` imports them
+from magit-log now). `magit-log-test` is 49.
+
+`seconds-to-time` landed in `calendar/time-date.scm`, its Emacs home.
+
+**Resume point: `magit-log.el:1265-1687`, the wash**:
+`magit-log-heading-re`/`-cherry-re`/`-reflog-re`/`-stash-re` and the
+other regexps, `magit-log--wash-summary`, `magit-log-wash-log`,
+`magit--insert-log`, `magit-log-heading-format`,
+`magit-log-refresh-buffer` (+ its `register-magit-refresh-buffer!`),
+then Select Mode (`:1774`) and Cherry Mode (`:1890`), then the Log
+Sections (`:1958-2156`). The wash's helpers all exist:
+`magit-wash-sequence`, `magit-delete-line`, `magit-insert-section`
+with `(eval ...)` classes, `magit-format-ref-labels`,
+`ansi-color-apply-on-region`, `insert-text-button`.

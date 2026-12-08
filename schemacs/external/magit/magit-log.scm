@@ -85,6 +85,11 @@
    magit-log--color-graph set!magit-log--color-graph
    magit-log--maybe-drop-color-graph
    magit-log-header-line-arguments magit-log-header-line-sentence
+   ;; Log Margin (`:1688-1772').
+   magit-log-margin-show-shortstat set!magit-log-margin-show-shortstat
+   magit-log-margin-width magit-toggle-log-margin-style
+   magit-log-format-margin magit-log-format-author-margin
+   magit-log-format-shortstat-margin
    ;; Setup Commands (`:696-921').
    magit-log-current magit-log-head magit-log-related magit-log-other
    magit-log-branches magit-log-matching-branches magit-log-matching-tags
@@ -122,15 +127,15 @@
             (cond-let--while-let* while-let*)
             (cond-let--while-let while-let)
             (cond-let--and> cond-let--and>))
-    (only (schemacs custom) define-custom defgroup)
+    (only (schemacs custom) define-custom defgroup custom--getter)
     (only (schemacs faces) defface)
     (only (schemacs intervals) get put)
     (only (schemacs buffer) current-buffer major-mode buffer-local-value
           set-buffer-local-value! with-current-buffer erase-buffer
           get-buffer-create set!buffer-read-only *inhibit-read-only*
           default-directory set!buffer-default-directory)
-    (only (schemacs fns) nth concat string-search mapconcat)
-    (only (schemacs data) atom string-to-number)
+    (only (schemacs fns) nth concat string-search mapconcat mapcar)
+    (only (schemacs data) atom string-to-number stringp)
     (only (schemacs subr) intern apply-partially cdr-safe)
     (only (schemacs core byte-run) make-obsolete-variable)
     (only (schemacs core derived) derived-mode-p define-derived-mode)
@@ -140,7 +145,11 @@
     (only (schemacs core subr-x) string-join)
     (only (schemacs core seq) seq-some seq-find)
     (only (schemacs print) prin1)
-    (only (schemacs editfns) goto-char message point eobp save-excursion)
+    (only (schemacs editfns) goto-char message point eobp save-excursion
+          buffer-substring-no-properties)
+    (only (schemacs timefns) format-time-string)
+    (only (schemacs calendar time-date) seconds-to-time)
+    (only (schemacs international mule-util) truncate-string-to-width)
     (only (schemacs core eieio) defclass cl-defmethod oref oset)
     (only (schemacs editfns) format)
     (only (schemacs keymap) make-sparse-keymap define-key)
@@ -148,7 +157,7 @@
     (only (schemacs subr) split-string user-error string-prefix-p remove
           string-trim-left ensure-list delq string-replace
           with-temp-buffer)
-    (only (schemacs core pcase) pcase-let)
+    (only (schemacs core pcase) pcase-let pcase-let*)
     (only (schemacs core cl-seq) cl-delete cl-intersection)
     (only (schemacs search) string-match match-beginning regexp-quote)
     ;; Emacs's `match-str' is Magit's shorthands abbreviation for
@@ -176,7 +185,8 @@
     (only (schemacs external magit magit-base)
           magit-which-function magit-custom-initialize-reset
           magit-completing-read-multiple magit-read-string
-          magit--eol-substring magit--with-temp-position)
+          magit--eol-substring magit--with-temp-position
+          magit--ellipsis magit-bind-match-strings)
     (only (schemacs external magit magit-transient)
           magit-transient-read-persons)
     (only (schemacs external magit magit-git)
@@ -199,9 +209,14 @@
     (only (schemacs external magit magit-section)
           magit-section-update-highlight magit-root-section
           magit-section-match set!magit--imenu-item-types
-          magit-current-section magit-section-siblings magit-section-goto)
+          magit-current-section magit-section-siblings magit-section-goto
+          magit--propertize-face)
     (only (schemacs external magit magit-margin)
-          magit-margin-set-variable magit-log-margin--custom-type)
+          magit-margin-set-variable magit-log-margin--custom-type
+          register-magit-margin-width-function!
+          magit-make-margin-overlay magit-set-buffer-margins
+          magit--right-margin-option magit--right-margin-config
+          magit--age magit--age-spec)
     (only (schemacs external magit magit-mode)
           magit-get-mode-buffer magit-refresh
           magit-prefix-use-buffer-arguments
@@ -1607,6 +1622,115 @@ this command and its counterpart can be repeated using \
                   (loop)))
               (message "No more references")))
           (lambda (_key . args) (and (pair? args) (car args))))))
+
+    ;;----------------------------------------------------------------
+    ;; Log Margin (`magit-log.el:1688-1772').
+    ;;
+    ;; `magit-log-margin-width' and `magit-log-margin-show-shortstat'
+    ;; lived in magit-margin.scm while this library did not exist; they
+    ;; are home now, in Emacs's place.
+    ;;----------------------------------------------------------------
+
+    ;; `defvar-local magit-log-margin-show-shortstat' (`:1690').
+    (define (magit-log-margin-show-shortstat)
+      (buffer-local-value (current-buffer) 'magit-log-margin-show-shortstat #f))
+    (define (set!magit-log-margin-show-shortstat value)
+      (set-buffer-local-value! (current-buffer)
+                               'magit-log-margin-show-shortstat value))
+
+    (define (magit-log-margin-width style details details-width)
+      (if (magit-log-margin-show-shortstat)
+          16
+          (+ (if details (+ details-width 1) 0)
+             (if (string? style)
+                 (string-length (format-time-string style))
+                 (+ 2 ; two digits
+                    1 ; trailing space
+                    (if (eq? style 'age-abbreviated)
+                        1 ; single character
+                        (+ 1 ; gap after digits
+                           (apply max
+                                  (mapcar
+                                   (lambda (spec)
+                                     (max (string-length (nth 1 spec))
+                                          (string-length (nth 2 spec))))
+                                   magit--age-spec)))))))))
+
+    (register-magit-margin-width-function!
+     'magit-log-margin-width magit-log-margin-width)
+
+    (transient-define-suffix magit-toggle-log-margin-style ()
+      "Toggle between the regular and the shortstat margin style.
+The shortstat style is experimental and rather slow."
+      :description "Toggle shortstat"
+      :key "x"
+      :transient #t
+      (interactive)
+      (set!magit-log-margin-show-shortstat
+       (not (magit-log-margin-show-shortstat)))
+      (magit-set-buffer-margins #f #t))
+
+    (define (magit-log-format-margin rev author date)
+      (when (magit--right-margin-option)
+        (if (magit-log-margin-show-shortstat)
+            (magit-log-format-shortstat-margin rev)
+            (magit-log-format-author-margin author date))))
+
+    (define (magit-log-format-author-margin author date)
+      (pcase-let ((`(,_ ,style ,width ,details ,details-width)
+                   (or (magit--right-margin-config)
+                       ((custom--getter (magit--right-margin-option))
+                        (magit--right-margin-option))
+                       (error "No margin format specified for %s"
+                              (major-mode)))))
+        (magit-make-margin-overlay
+         (concat (if details
+                     (concat (magit--propertize-face
+                              (truncate-string-to-width
+                               (or author "")
+                               details-width
+                               #f #\space
+                               (magit--ellipsis 'margin))
+                              'magit-log-author)
+                             " ")
+                     #f)
+                 (magit--propertize-face
+                  (if (stringp style)
+                      (format-time-string
+                       style
+                       (seconds-to-time (string-to-number date)))
+                      (pcase-let* ((abbr (eq? style 'age-abbreviated))
+                                   (`(,cnt ,unit) (magit--age date abbr)))
+                        (format (format (if abbr "%%2d%%-%dc" "%%2d %%-%ds")
+                                        (- width (if details
+                                                     (+ details-width 1)
+                                                     0)))
+                                cnt unit)))
+                  'magit-log-date)))))
+
+    (define (magit-log-format-shortstat-margin rev)
+      (magit-make-margin-overlay
+       (let ((line (and rev (magit-git-string
+                             "show" "--format=" "--shortstat" rev))))
+         (if line
+             (if (string-match "\
+\\([0-9]+\\) files? changed, \
+\\(?:\\([0-9]+\\) insertions?(\\+)\\)?\
+\\(?:\\(?:, \\)?\\([0-9]+\\) deletions?(-)\\)?\\'" line)
+                 (magit-bind-match-strings (files add del) line
+                   (format
+                    "%5s %5s%4s"
+                    (if add
+                        (magit--propertize-face (format "%s+" add)
+                                                'magit-diffstat-added)
+                        "")
+                    (if del
+                        (magit--propertize-face (format "%s-" del)
+                                                'magit-diffstat-removed)
+                        "")
+                    files))
+                 "")
+             ""))))
 
   )
 )

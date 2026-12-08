@@ -56,7 +56,6 @@
     magit-maybe-make-margin-overlay magit-margin-set-variable
     magit-margin-default-time-format magit-log-margin--custom-type
     magit--age magit--age-spec magit--right-margin-option
-    magit-log-margin-width magit-log-margin-show-shortstat
     register-magit-margin-width-function!
     *magit-margin-width-functions*
     magit--right-margin-active magit--right-margin-delayed
@@ -138,35 +137,10 @@
                (and (pair? cell) (cdr cell))))
             (else #f)))
 
-    (define magit-log-margin-show-shortstat #f)
-    ;; ^ `defvar' in `magit-log.el' (`:604'), not a defcustom.
-
-    (define (magit-log-margin-width style details details-width)
-      ;; GNU Magit's `magit-log-margin-width' (`magit-log.el:1759').
-      ;; **Placement departure**: it is magit-log.el's, and magit-log is
-      ;; not ported; every margin option's default names it, so it
-      ;; lives here with the option machinery that calls it. Move it
-      ;; home when magit-log lands.
-      ;;--------------------------------------------------------------
-      (if magit-log-margin-show-shortstat
-          16
-          (+ (if details (+ details-width 1) 0)
-             (if (string? style)
-                 (string-length (format-time-string style))
-                 (+ 2 ; two digits
-                    1 ; trailing space
-                    (if (eq? style 'age-abbreviated)
-                        1 ; single character
-                        (+ 1 ; gap after digits
-                           (apply max
-                                  (mapcar
-                                   (lambda (spec)
-                                     (max (string-length (nth 1 spec))
-                                          (string-length (nth 2 spec))))
-                                   magit--age-spec)))))))))
-
-    (register-magit-margin-width-function!
-     'magit-log-margin-width magit-log-margin-width)
+    ;; `magit-log-margin-width' and `magit-log-margin-show-shortstat'
+    ;; have moved home to magit-log.scm (their Emacs file). The margin
+    ;; options' `:type' still names the symbol, which the registry there
+    ;; resolves.
 
     ;;----------------------------------------------------------------
     ;; Commands - `:74'
