@@ -7663,6 +7663,7 @@
     string-lines
     string-match
     string-match-p
+    string-pad
     string-pixel-width
     string-prefix-p
     string-property-run-at

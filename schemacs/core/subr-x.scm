@@ -22,8 +22,8 @@
   ;;     three binding shapes (a plain symbol is a test, `_` binds a
   ;;     gensym, `(VALUE)` is `(_ VALUE)`).
   ;;
-  ;; **What is not carried from subr-x.el**: the `string-pad`/`string-
-  ;; chop`/`string-fill` family, `string-glyph-split` (composition is
+  ;; **What is not carried from subr-x.el**: the `string-chop`/
+  ;; `string-fill` family (`string-pad` is carried below), `string-glyph-split` (composition is
   ;; not ported), `string-replace` (which is `subr.el`'s here),
   ;; `hash-table-*` convenience functions, `named-let`,
   ;; `add-display-text-property`, `read-shell-command` (in
@@ -52,7 +52,7 @@
     (only (schemacs subr) string-suffix-p)
     (only (schemacs fns) %substring mapconcat))
 
-  (export string-limit string-join string-remove-suffix
+  (export string-limit string-pad string-join string-remove-suffix
           when-let* if-let* and-let* thread-first thread-last)
 
   (begin
@@ -183,6 +183,28 @@
     ;;----------------------------------------------------------------
     ;; `string-limit` (`subr-x.el:178')
     ;;----------------------------------------------------------------
+
+    (define (string-pad string length . rest)
+      ;; GNU Emacs's `string-pad' (`subr-x.el:260'): "Pad STRING to
+      ;; LENGTH using PADDING.  If PADDING is nil, the space character
+      ;; is used.  If not nil, it should be a character.  If STRING is
+      ;; longer than the absolute value of LENGTH, no padding is done.
+      ;; If START is nil (or not present), the padding is done to the
+      ;; end of the string, and if non-nil, padding is done to the start
+      ;; of the string." The `natnump` guard is Emacs's.
+      ;;--------------------------------------------------------------
+      (let ((padding (and (pair? rest) (car rest)))
+            (start (and (pair? rest) (pair? (cdr rest)) (cadr rest))))
+        (unless (and (exact-integer? length) (>= length 0))
+          (error "Wrong type argument: natnump ~s" length))
+        (let ((pad-length (- length (string-length string))))
+          (cond ((<= pad-length 0) string)
+                (start (string-append
+                        (make-string pad-length (or padding #\space))
+                        string))
+                (else (string-append
+                       string
+                       (make-string pad-length (or padding #\space))))))))
 
     (define (string-limit string length . rest)
       "Return a substring of STRING that is (up to) LENGTH characters long.

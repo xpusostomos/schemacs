@@ -57,6 +57,7 @@ SUITES = [
     'test/core/cl-extra-test.scm',
     'test/core/cl-indent-test.scm',
     'test/core/cl-lib-test.scm',
+    'test/core/subr-x-test.scm',
     'test/core/cl-macs-test.scm',
     'test/core/benchmark-test.scm',
     'test/core/cl-seq-test.scm',
