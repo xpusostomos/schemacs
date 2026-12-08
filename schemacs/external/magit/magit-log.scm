@@ -46,11 +46,13 @@
   ;;     so does the default of `magit-log-trace-definition-function`
   ;;     when it is called.
   ;;
-  ;; Ported so far: the options, faces, variables and argument access
-  ;; (`:67-466'), the log and refresh prefixes with their shared infix
-  ;; group, the eleven infix argument commands, and the setup readers
-  ;; (`:468-700'). The setup commands, the modes and the sections
-  ;; follow in the file's order.
+  ;; **`magit-log.el` is ported whole** (`:1-2156'): the options and
+  ;; faces, the argument machinery, the prefixes and infix arguments,
+  ;; the setup/limit/mode/shortlog/movement commands, Log Mode with its
+  ;; setup buffer and header lines, the wash and its inserter, Log
+  ;; Margin, Select and Cherry Modes, the section-movement hooks, and
+  ;; the Log Sections. The named gaps are in the header above and in
+  ;; DEPARTURES.md.
   (export
    *magit-log-remove-graph-args* *magit-log-revision-headers-format*
    *magit-log-auto-more* *magit-log-margin*
@@ -115,6 +117,20 @@
    magit-insert-cherry-headers magit-insert-cherry-commits
    *magit-insert-head-branch-header-function*
    *magit-insert-upstream-branch-header-function*
+   ;; Log Sections (`:1958-2156').
+   magit-log-section-map magit-status-sections-hook
+   magit-jump-to-unpulled-from-upstream
+   magit-insert-unpulled-from-upstream
+   magit-jump-to-unpulled-from-pushremote
+   magit-insert-unpulled-from-pushremote
+   magit-jump-to-unpushed-to-upstream
+   magit-insert-unpushed-to-upstream-or-recent
+   magit-insert-unpushed-to-upstream
+   magit-insert-recent-commits
+   magit-jump-to-unpushed-to-pushremote
+   magit-insert-unpushed-to-pushremote
+   magit--insert-pushremote-log-p magit-log-insert-child-count
+   magit-insert-unpulled-cherries magit-insert-unpushed-cherries
    ;; Log Margin (`:1688-1772').
    magit-log-margin-show-shortstat set!magit-log-margin-show-shortstat
    magit-log-margin-width magit-toggle-log-margin-style
@@ -175,7 +191,7 @@
     (only (schemacs keymap) defvar-keymap)
     (only (schemacs core subr-x) string-join)
     (only (schemacs format-spec) format-spec)
-    (only (schemacs core seq) seq-some seq-find)
+    (only (schemacs core seq) seq-some seq-find seq-remove)
     (only (schemacs core timer) run-with-idle-timer)
     (only (schemacs print) prin1)
     (only (schemacs editfns) goto-char message point eobp save-excursion
@@ -210,7 +226,9 @@
     ;; `window-buffer' is the `<window>' record's accessor; its home
     ;; for Scheme's purposes is frame.scm, where the record is, and
     ;; `(schemacs window)' re-exports it.
-    (only (schemacs frame) selected-frame window-list window-buffer)
+    (only (schemacs frame) selected-frame window-list window-buffer
+          recenter)
+    (only (schemacs command) with-local-quit)
     (only (schemacs help) substitute-command-keys)
     (only (schemacs core regexp-opt) regexp-opt)
     (only (schemacs eval) run-hook-wrapped)
@@ -230,6 +248,8 @@
           transient-read-number-N+ transient-read-date
           transient-prefix <transient-prefix>)
     (only (schemacs external magit magit-base)
+          magit-unpulled-section <magit-unpulled-section>
+          magit-unpushed-section <magit-unpushed-section>
           magit-delete-line
           magit-set-header-line-format
           magit-which-function magit-custom-initialize-reset
@@ -244,6 +264,8 @@
           magit--git-wash magit-git-global-arguments magit-format-ref-labels
           magit-abbrev-length magit-rev-parse magit-git-wash
           magit-branch-set-face magit-read-branch magit-buffer-file-name
+          magit-git-success magit-rev-verify magit-rev-ancestor-p
+          magit--with-refresh-cache
           magit-file-relative-name magit-rev-format
           magit-git-version>= magit-list-refnames
           magit-revision-history magit-get-current-branch
@@ -259,7 +281,7 @@
     (only (schemacs external magit magit-diff)
           magit-diff-visit-file--noselect magit-show-commit
           magit-show-commit--arguments magit-diff--maybe-add-stat-arguments
-          magit-diff-wash-diffs magit-diff--region-range)
+          magit-diff-wash-diffs magit-diff--region-range magit-diff-dwim)
     (only (schemacs external magit magit-process)
           magit-process-git magit-run-git)
     (only (schemacs external magit magit-section)
@@ -277,7 +299,10 @@
           magit-section-movement-hook magit-mouse-set-point-hook
           magit--add-face-text-property magit-run-section-hook
           magit-insert-heading set!magit--imenu-group-types
-          magit-menu-item)
+          magit-menu-item magit-section-ident-value
+          magit-section-show-child-count
+          magit-section-insert-in-reverse
+          magit-get-section magit-section-ident magit-section-show %pos)
     (only (schemacs external magit magit-margin)
           magit--right-margin-active
           magit-margin-set-variable magit-log-margin--custom-type
@@ -2633,6 +2658,234 @@ Type \\[magit-cherry-pick] to apply the commit at point.
           "cherry" "-v" "--abbrev"
           (magit-buffer-cherry-upstream)
           (magit-buffer-revision))))
+
+    ;;----------------------------------------------------------------
+    ;; Log Sections (`magit-log.el:1958-2156').
+    ;;----------------------------------------------------------------
+
+    ;; `magit-status.el''s `magit-status-sections-hook' (`:222'-ish), a
+    ;; `declare-function`-style forward reference in Emacs; declared
+    ;; here with a placement note until magit-status lands (the
+    ;; `*magit-refs-show-commit-count*` precedent). Its Emacs name is a
+    ;; hook and hooks keep their bare names.
+    (define magit-status-sections-hook (make-parameter '()))
+
+    (defvar-keymap magit-log-section-map
+      :doc "Keymap for log sections.
+The classes `magit-{unpulled,unpushed,unmerged}-section' derive
+from the abstract `magit-log-section' class.  Accordingly this
+keymap is the parent of their keymaps."
+      "<remap> <magit-visit-thing>" 'magit-diff-dwim
+      "<1>" (magit-menu-item "Visit diff" 'magit-diff-dwim))
+
+    (cl-defmethod magit-section-ident-value ((section magit-unpulled-section))
+      "Return \"..@{push}\".
+\"..@{push}\" cannot be used as the value because that is ambiguous
+if `push.default' does not allow a 1:1 mapping, and many commands
+would fail because of that.  But here that does not matter and we
+need an unique value, so we use that string in the pushremote case."
+      (let ((value (oref section value)))
+        (if (equal? value "..@{upstream}") value "..@{push}")))
+
+    ;; `magit-define-section-jumper` is not hygienic across a library
+    ;; boundary (its template-bound locals come out unbound), so the
+    ;; four jumpers are written out, as magit-diff.scm's three are.
+    (define (%magit-log-section-jump expand heading type value)
+      (let ((section (magit-get-section
+                      (cons (cons type value)
+                            (magit-section-ident (magit-root-section))))))
+        (cond (section
+               (goto-char (%pos (oref section start)))
+               (when expand
+                 (with-local-quit (magit-section-show section))
+                 (recenter 0)))
+              (else (message "Section \"%s\" wasn't found" heading)))))
+
+    (define-command (magit-jump-to-unpulled-from-upstream . args)
+      "Jump to the section \"Unpulled from @{upstream}\".
+With a prefix argument also expand it."
+      (interactive "P")
+      (%magit-log-section-jump (and (pair? args) (car args))
+                               "Unpulled from @{upstream}"
+                               'unpulled "..@{upstream}"))
+
+    (define-command (magit-jump-to-unpulled-from-pushremote . args)
+      "Jump to the section \"Unpulled from <push-remote>\".
+With a prefix argument also expand it."
+      (interactive "P")
+      (%magit-log-section-jump (and (pair? args) (car args))
+                               "Unpulled from <push-remote>"
+                               'unpulled "..@{push}"))
+
+    (define-command (magit-jump-to-unpushed-to-upstream . args)
+      "Jump to the section \"Unpushed to @{upstream}\".
+With a prefix argument also expand it."
+      (interactive "P")
+      (%magit-log-section-jump (and (pair? args) (car args))
+                               "Unpushed to @{upstream}"
+                               'unpushed "@{upstream}.."))
+
+    (define-command (magit-jump-to-unpushed-to-pushremote . args)
+      "Jump to the section \"Unpushed to <push-remote>\".
+With a prefix argument also expand it."
+      (interactive "P")
+      (%magit-log-section-jump (and (pair? args) (car args))
+                               "Unpushed to <push-remote>"
+                               'unpushed "@{push}.."))
+
+    (define (magit-insert-unpulled-from-upstream)
+      "Insert commits that haven't been pulled from the upstream yet."
+      (let ((upstream (magit-get-upstream-branch)))
+        (when upstream
+          (magit-insert-section (unpulled "..@{upstream}" #t)
+            (magit-insert-heading
+             (format (propertize "Unpulled from %s."
+                                 'font-lock-face 'magit-section-heading)
+                     upstream))
+            (magit--insert-log #f "..@{upstream}" (magit-buffer-log-args))
+            (magit-log-insert-child-count)))))
+
+
+    (define (magit-insert-unpulled-from-pushremote)
+      "Insert commits that haven't been pulled from the push-remote yet."
+      (let* ((target (magit-get-push-branch))
+             (range (and target (concat ".." target))))
+        (when (and range (magit--insert-pushremote-log-p))
+          (magit-insert-section (unpulled range #t)
+            (magit-insert-heading
+             (format (propertize "Unpulled from %s."
+                                 'font-lock-face 'magit-section-heading)
+                     (propertize target 'font-lock-face 'magit-branch-remote)))
+            (magit--insert-log #f range (magit-buffer-log-args))
+            (magit-log-insert-child-count)))))
+
+    (cl-defmethod magit-section-ident-value ((section magit-unpushed-section))
+      "Return \"..@{push}\".
+\"..@{push}\" cannot be used as the value because that is ambiguous
+if `push.default' does not allow a 1:1 mapping, and many commands
+would fail because of that.  But here that does not matter and we
+need an unique value, so we use that string in the pushremote case."
+      (let ((value (oref section value)))
+        (if (equal? value "@{upstream}..") value "@{push}..")))
+
+    ;; The C's jumper for this section also carries `:if' and
+    ;; `:description' transient decoration (`Recent commits' versus
+    ;; `Unmerged into upstream'); the macro's named gap drops both, so
+    ;; the command above has no decoration either.
+
+    (define (magit-insert-unpushed-to-upstream-or-recent)
+      "Insert section showing unpushed or other recent commits.
+If an upstream is configured for the current branch and it is
+behind of the current branch, then show the commits that have
+not yet been pushed into the upstream branch.  If no upstream is
+configured or if the upstream is not behind of the current branch,
+then show the last `magit-log-section-commit-count' commits."
+      (let ((upstream (magit-get-upstream-branch)))
+        (if (or (not upstream)
+                (magit-rev-ancestor-p "HEAD" upstream))
+            (magit-insert-recent-commits 'unpushed "@{upstream}..")
+            (magit-insert-unpushed-to-upstream))))
+
+    (define (magit-insert-unpushed-to-upstream)
+      "Insert commits that haven't been pushed to the upstream yet."
+      (when (magit-git-success "rev-parse" "@{upstream}")
+        (magit-insert-section (unpushed "@{upstream}..")
+          (magit-insert-heading
+           (format (propertize "Unmerged into %s."
+                               'font-lock-face 'magit-section-heading)
+                   (magit-get-upstream-branch)))
+          (magit--insert-log #f "@{upstream}.." (magit-buffer-log-args))
+          (magit-log-insert-child-count))))
+
+    (define (magit-insert-recent-commits . rest-arg)
+      "Insert section showing recent commits.
+Show the last `magit-log-section-commit-count' commits."
+      (let* ((type (%magit-log-opt rest-arg 0))
+             (value (%magit-log-opt rest-arg 1))
+             (start (format "HEAD~%s" (*magit-log-section-commit-count*)))
+             (range (and (magit-rev-verify start)
+                         (concat start "..HEAD"))))
+        (magit-insert-section ((eval (or type 'recent))
+                               (or value range)
+                               #t)
+          (magit-insert-heading "Recent commits")
+          (magit--insert-log #f
+            (and (member "--graph" (magit-buffer-log-args)) range)
+            (cons (format "-n%d" (*magit-log-section-commit-count*))
+                  (seq-remove (lambda (arg) (string-prefix-p "-n" arg))
+                              (magit-buffer-log-args)))))))
+
+
+    (define (magit-insert-unpushed-to-pushremote)
+      "Insert commits that haven't been pushed to the push-remote yet."
+      (let* ((target (magit-get-push-branch))
+             (range (and target (concat target ".."))))
+        (when (and range (magit--insert-pushremote-log-p))
+          (magit-insert-section (unpushed range #t)
+            (magit-insert-heading
+             (format (propertize "Unpushed to %s."
+                                 'font-lock-face 'magit-section-heading)
+                     (propertize target 'font-lock-face 'magit-branch-remote)))
+            (magit--insert-log #f range (magit-buffer-log-args))
+            (magit-log-insert-child-count)))))
+
+    (define (magit--insert-pushremote-log-p)
+      (magit--with-refresh-cache
+          (cons (default-directory) 'magit--insert-pushremote-log-p)
+        (not (and (equal? (magit-get-push-branch)
+                          (magit-get-upstream-branch))
+                  (or (memq 'magit-insert-unpulled-from-upstream
+                            (magit-status-sections-hook))
+                      (memq 'magit-insert-unpulled-from-upstream-or-recent
+                            (magit-status-sections-hook)))))))
+
+    (define (magit-log-insert-child-count)
+      (when (magit-section-show-child-count)
+        (let ((count (length (oref magit-insert-section--current children))))
+          (when (> count 0)
+            (when (eq? count (magit-log-get-commit-limit))
+              (set! count (format "%s+" count)))
+            (save-excursion
+              (goto-char (- (oref magit-insert-section--current content) 2))
+              (insert (format " (%s)" count))
+              (delete-char 1))))))
+
+    ;; The auxiliary log sections.
+
+    (define (magit-insert-unpulled-cherries)
+      "Insert section showing unpulled commits.
+Like `magit-insert-unpulled-from-upstream' but prefix each commit
+which has not been applied yet (i.e., a commit with a patch-id
+not shared with any local commit) with \"+\", and all others with
+\"-\"."
+      (when (magit-git-success "rev-parse" "@{upstream}")
+        (magit-insert-section (unpulled "..@{upstream}")
+          (magit-insert-heading #t "Unpulled commits")
+          (magit-git-wash (apply-partially magit-log-wash-log 'cherry)
+            "cherry" "-v" (magit-abbrev-arg)
+            (magit-get-current-branch) "@{upstream}"))))
+
+    (define (magit-insert-unpushed-cherries)
+      "Insert section showing unpushed commits.
+Like `magit-insert-unpushed-to-upstream' but prefix each commit
+which has not been applied to upstream yet (i.e., a commit with
+a patch-id not shared with any upstream commit) with \"+\", and
+all others with \"-\"."
+      (when (magit-git-success "rev-parse" "@{upstream}")
+        (magit-insert-section (unpushed "@{upstream}..")
+          (magit-insert-heading #t "Unpushed commits")
+          (magit-git-wash (apply-partially magit-log-wash-log 'cherry)
+            "cherry" "-v" (magit-abbrev-arg) "@{upstream}"))))
+
+    ;; `magit-cherry-sections-hook''s real standard, installed with the
+    ;; inserters it names (the header-line option's note, above).
+    (define-custom magit-cherry-sections-hook
+      (list magit-insert-cherry-headers
+            magit-insert-cherry-commits)
+      "Hook run to insert sections into the cherry buffer."
+      :package-version '(magit . "2.1.0")
+      :group 'magit-log
+      :type 'hook)
 
   )
 )

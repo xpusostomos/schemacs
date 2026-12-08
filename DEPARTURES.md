@@ -34253,3 +34253,36 @@ one of spelling), magit-section 60, magit-margin 17, magit-diff 78,
 magit-mode 33, magit-base 37, magit-git 278, magit-process 51, window
 35, window-state 65, loadup 16, transient 154; libraries compile
 warning-free; pty `imports scratch` 2/2.
+
+## magit-log is whole: the Log Sections (2026-12-09)
+
+`magit-log.el:1958-2156` is in: `magit-log-section-map`, the two
+`magit-section-ident-value` methods, the four section jumpers, the
+seven section inserters (unpulled/unpushed from/upstream and
+push-remote, recent commits, and the two cherry ones),
+`magit--insert-pushremote-log-p`, `magit-log-insert-child-count`, and
+`magit-cherry-sections-hook`'s real standard. **`magit-log.el` is now
+ported whole** apart from its named gaps. Departures:
+
+- **`magit-define-section-jumper` was written out for the four
+  jumpers.** The macro is not hygienic even for a caller in the same
+  library - its template-bound locals (`expand`, `section`) and the
+  names in its body (`%pos`, `recenter`, `magit-section-show`,
+  `with-local-quit`) come out unbound at the call site. A local
+  `%magit-log-section-jump` helper carries the same body; the fourth
+  jumper's `:if`/`:description` transient decoration stays a named gap
+  (the macro's own).
+- **`magit-status-sections-hook` is declared here** until magit-status
+  lands (a bare-named hook parameter, the `*magit-refs-*` precedent).
+- **`(%magit-log-opt rest n)` is the tree's `&optional`** for functions
+  whose Emacs signature has several optionals (`magit-log-select`,
+  `magit-insert-recent-commits`).
+
+Verified: `magit-log-test` **63** (the cherry hook's standard - the two
+procedures -, the map's `[remap magit-visit-thing]` answering
+`magit-diff-dwim`, the three measured `magit-section-ident-value`
+answers `("..@{upstream}" "@{upstream}.." "..@{push}")`, the four
+jumpers as commands, and the recent-commits inserter with its option);
+magit-section 60, magit-margin 17, magit-diff 78, magit-mode 33,
+magit-base 37, magit-git 278, magit-process 51, loadup 16, transient
+154; the library compiles warning-free; pty `imports scratch` 2/2.

@@ -24,7 +24,7 @@
  (only (schemacs intervals) get put)
  (only (schemacs faces) facep face-defface-spec)
  (only (schemacs custom) custom-variable-p)
- (only (schemacs core eieio) oref eieio-object-class-name)
+ (only (schemacs core eieio) oref oset eieio-object-class-name)
  (only (schemacs external magit magit-git)
        *magit-process-git-function* magit--git-executable
        magit-process-git-arguments)
@@ -88,7 +88,16 @@
        magit-buffer-log-revisions set!magit-buffer-log-revisions
        magit-cherry-mode magit-cherry-mode-map magit-buffer-cherry-range
        set!magit-buffer-cherry-range magit-cherry-setup-buffer
-       magit-insert-cherry-headers magit-insert-cherry-commits)
+       magit-insert-cherry-headers magit-insert-cherry-commits
+       ;; log sections
+       magit-cherry-sections-hook magit-log-section-map
+       magit-jump-to-unpulled-from-upstream
+       magit-jump-to-unpulled-from-pushremote
+       magit-jump-to-unpushed-to-upstream
+       magit-jump-to-unpushed-to-pushremote magit-status-sections-hook
+       magit-insert-unpulled-from-upstream
+       magit-insert-unpushed-to-upstream-or-recent
+       magit-insert-recent-commits magit-log-insert-child-count)
  (only (schemacs keymap) lookup-key)
  (only (schemacs transient) transient-values transient--get-children
        transient--suffix-prototype)
@@ -101,8 +110,12 @@
  (only (schemacs buffer) mode-name *inhibit-read-only* erase-buffer)
  (only (schemacs editfns) buffer-string)
  (only (schemacs search) string-match-p)
+ (only (schemacs external magit magit-base) magit-unpulled-section
+       magit-unpushed-section)
  (only (schemacs external magit magit-section) magit-root-section
-       magit-section-movement-hook magit-mouse-set-point-hook)
+       magit-section-movement-hook magit-mouse-set-point-hook
+       magit-section-ident-value)
+ (only (schemacs external magit magit-diff) magit-diff-dwim)
  (only (schemacs external magit magit-mode) magit-buffer-value))
 
 (define %repo (string-append (make-temp-file "magit-log-test" #t) "/"))
@@ -672,5 +685,44 @@
       (magit-cherry-mode)
       (set!magit-buffer-cherry-range "up..head")
       (magit-buffer-value))))
+
+;;------------------------------------------------------------------
+;; The Log Sections (`magit-log.el:1958-2156')
+;;------------------------------------------------------------------
+
+(test-equal "the cherry section hook's real standard is installed"
+  '(magit-insert-cherry-headers magit-insert-cherry-commits)
+  (map procedure-name (magit-cherry-sections-hook)))
+
+(test-equal "the section map remaps visit-thing to the diff command"
+  'magit-diff-dwim
+  (lookup-key magit-log-section-map (vector 'remap 'magit-visit-thing)))
+
+;; Emacs answers these three for a section whose value is the string.
+(test-equal "the section identity values"
+  '("..@{upstream}" "@{upstream}.." "..@{push}")
+  (list (magit-section-ident-value
+         (let ((s (magit-unpulled-section)))
+           (oset s value "..@{upstream}") s))
+        (magit-section-ident-value
+         (let ((s (magit-unpushed-section)))
+           (oset s value "@{upstream}..") s))
+        (magit-section-ident-value
+         (let ((s (magit-unpulled-section)))
+           (oset s value "..x") s))))
+
+(test-equal "the four jumpers are commands"
+  '(#t #t #t #t)
+  (map (lambda (name) (and (command-record-named (symbol->string name)) #t))
+       '(magit-jump-to-unpulled-from-upstream
+         magit-jump-to-unpulled-from-pushremote
+         magit-jump-to-unpushed-to-upstream
+         magit-jump-to-unpushed-to-pushremote)))
+
+(test-equal "the recent-commits inserter exists and the count is the option"
+  '(#t 10 ())
+  (list (procedure? magit-insert-recent-commits)
+        (*magit-log-section-commit-count*)
+        (magit-status-sections-hook)))
 
 (test-end)

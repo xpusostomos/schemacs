@@ -26817,3 +26817,23 @@ inserters (seven `magit-insert-section` forms over
 (`magit-insert-cherry-headers magit-insert-cherry-commits`). That
 completes magit-log.el; then magit-apply, magit-files, magit-commit,
 magit-refs, magit-branch, magit-status.
+
+# magit-log.el is whole (2026-12-09)
+
+`magit-log.el:1958-2156` landed and **magit-log.el is now ported
+whole** (`:1-2156`) apart from its named gaps. `magit-log-test` is 63;
+every affected suite is green; the library compiles warning-free.
+
+- The four section jumpers are written out through a local
+  `%magit-log-section-jump` helper: `magit-define-section-jumper` is
+  not hygienic even in its own library.
+- `magit-status-sections-hook` is declared here (bare-named hook
+  parameter) until magit-status lands.
+- `magit-cherry-sections-hook`'s real standard is installed now.
+
+**Next in Magit's dependency order: `magit-apply.el` (866 lines), then
+`magit-files.el` (863 - several seams in magit-diff/log wait on it),
+`magit-commit.el` (877), `magit-refs.el` (830), `magit-branch.el`
+(1045), then `magit-status.el` (887) and the rest of `magit.el`'s
+commands. The upstream chain below magit-status is now: section, base,
+git, mode, process, diff, log - all whole.**
