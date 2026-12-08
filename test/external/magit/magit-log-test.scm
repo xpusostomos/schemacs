@@ -48,12 +48,35 @@
        ;; the prefixes and arguments
        magit-log magit-log-refresh magit-log-infix-arguments
        magit-log-infix-arguments--show-p
-       magit-read-file-trace magit-log-read-revs-map)
+       magit-read-file-trace magit-log-read-revs-map
+       ;; Log Mode
+       magit-log-mode magit-log-mode-map magit-log-setup-buffer
+       magit-log-goto-commit-section magit-log-goto-same-commit
+       magit-log--color-graph magit-log--maybe-drop-color-graph
+       magit-log-header-line-arguments magit-log-header-line-sentence
+       *magit-log-header-line-function*
+       ;; the setup/limit/mode/shortlog/movement commands
+       magit-log-current magit-log-head magit-log-related magit-log-other
+       magit-log-branches magit-log-matching-branches magit-log-matching-tags
+       magit-log-all-branches magit-log-all magit-log-reflog
+       magit-log-buffer-file magit-log-trace-definition
+       magit-diff-trace-definition magit-log-merged
+       magit-delete-shelved-branch magit-log-toggle-commit-limit
+       magit-log-double-commit-limit magit-log-half-commit-limit
+       magit-log-set-commit-limit magit-log-get-commit-limit
+       magit-log-bury-buffer magit-log-move-to-parent
+       magit-log-move-to-revision magit-shortlog magit-git-shortlog
+       magit-shortlog-since magit-shortlog-range
+       magit-reference-movement-faces magit-previous-reference
+       magit-next-reference)
  (only (schemacs keymap) lookup-key)
  (only (schemacs transient) transient-values transient--get-children
        transient--suffix-prototype)
  (only (schemacs subr) error-message-string)
- (only (schemacs intervals) plist-member))
+ (only (schemacs command) command-record-named)
+ (only (schemacs intervals) plist-member)
+ (only (schemacs buffer) mode-name)
+ (only (schemacs external magit magit-mode) magit-buffer-value))
 
 (define %repo (string-append (make-temp-file "magit-log-test" #t) "/"))
 
@@ -74,6 +97,11 @@
   (apply call-process
          (magit--git-executable) #f destination #f
          (magit-process-git-arguments args)))
+
+;; `magit-log-mode` records its default arguments at load; the test
+;; that temporarily replaces the property puts this back.
+(define %mode-default-arguments
+  (get 'magit-log-mode 'magit-log-default-arguments))
 
 (define %buffer (allocate-buffer))
 (define %frame (new-frame %buffer 24 80))
@@ -168,7 +196,7 @@
   (begin
     (put 'magit-log-mode 'magit-log-default-arguments '("--stat"))
     (let ((answer (magit-log--get-value 'magit-log-mode 'never)))
-      (put 'magit-log-mode 'magit-log-default-arguments #f)
+      (put 'magit-log-mode 'magit-log-default-arguments %mode-default-arguments)
       answer)))
 
 (test-equal "a current value recorded on the mode symbol"
@@ -371,5 +399,132 @@
   (guard (e (else (error-message-string e)))
     (magit-read-file-trace)
     #f))
+
+;;------------------------------------------------------------------
+;; Log Mode (`magit-log.el:1124-1330')
+;;------------------------------------------------------------------
+
+(test-equal "the log mode's name and parent"
+  '("Magit Log" magit-mode)
+  (let ((b (allocate-buffer)))
+    (with-current-buffer b
+      (magit-log-mode)
+      (list (mode-name) (get 'magit-log-mode 'derived-mode-parent)))))
+
+(test-equal "the mode's default arguments are recorded at load"
+  '("--graph" "-n256" "--decorate")
+  (get 'magit-log-mode 'magit-log-default-arguments))
+
+(test-equal "the mode map's limit keys"
+  '(magit-log-toggle-commit-limit magit-log-double-commit-limit
+    magit-log-half-commit-limit magit-log-bury-buffer)
+  (map (lambda (key) (lookup-key magit-log-mode-map key))
+       '("=" "+" "-" "q")))
+
+(test-equal "the header-line sentence names the revs and files"
+  '("Commits in HEAD"
+    "Commits in a..b in reverse touching f.txt")
+  (list (magit-log-header-line-sentence '("HEAD")
+                                        '("--graph" "-n256" "--decorate") #f)
+        (magit-log-header-line-sentence '("a..b") '("--reverse") '("f.txt"))))
+
+(test-equal "the header-line argument form is the command line"
+  '("git log --graph HEAD --" "git log --")
+  (list (magit-log-header-line-arguments '("HEAD") '("--graph") #f)
+        (magit-log-header-line-arguments #f #f #f)))
+
+(test-equal "the option's standard is the sentence function now"
+  'magit-log-header-line-sentence
+  (procedure-name (*magit-log-header-line-function*)))
+
+;; Emacs's nil for the emptied argument list is '() here (`remove'
+;; answers a list).
+(test-equal "the color graph is dropped without --graph or for a too large limit"
+  '((("--color" "--graph") #t)
+    (() #f)
+    (("--graph") #f))
+  (let ((b (allocate-buffer)))
+    (with-current-buffer b
+      (list (list (magit-log--maybe-drop-color-graph '("--color" "--graph") 10)
+                  (magit-log--color-graph))
+            (list (magit-log--maybe-drop-color-graph '("--color") 10)
+                  (magit-log--color-graph))
+            (list (magit-log--maybe-drop-color-graph '("--graph") 10)
+                  (magit-log--color-graph))))))
+
+(test-equal "the buffer's value is its revisions, then its files"
+  '(("HEAD" "--" "f.txt") ("HEAD"))
+  (let ((b (allocate-buffer)))
+    (with-current-buffer b
+      (magit-log-mode)
+      (set!magit-buffer-log-revisions '("HEAD"))
+      (set!magit-buffer-log-files '("f.txt"))
+      (let ((both (magit-buffer-value)))
+        (set!magit-buffer-log-files #f)
+        (list both (magit-buffer-value))))))
+
+;;------------------------------------------------------------------
+;; The setup, limit, mode, shortlog and movement commands
+;; (`magit-log.el:696-1113')
+;;------------------------------------------------------------------
+
+(test-equal "the built-in command list keeps its keys"
+  '(magit-log-current magit-log-head magit-log-related magit-log-other
+    magit-log-branches magit-log-matching-branches magit-log-matching-tags
+    magit-log-all-branches magit-log-all magit-log-reflog
+    magit-log-buffer-file magit-log-trace-definition
+    magit-diff-trace-definition magit-log-merged
+    magit-delete-shelved-branch)
+  (map (lambda (name) (and (command-record-named (symbol->string name)) name))
+       '(magit-log-current magit-log-head magit-log-related magit-log-other
+         magit-log-branches magit-log-matching-branches magit-log-matching-tags
+         magit-log-all-branches magit-log-all magit-log-reflog
+         magit-log-buffer-file magit-log-trace-definition
+         magit-diff-trace-definition magit-log-merged
+         magit-delete-shelved-branch)))
+
+;; `magit-log-set-commit-limit' ends by refreshing, and this tree's
+;; `magit-log-refresh-buffer' arrives with the Log Sections tranche;
+;; the guard keeps the state the command set.
+(define (run-limit fn)
+  (let ((b (allocate-buffer)))
+    (with-current-buffer b
+      (magit-log-mode)
+      (guard (e (else #f))
+        (fn))
+      (magit-buffer-log-args))))
+
+(test-equal "the commit limit arithmetic"
+  '(3 ("-n6" "--graph") ("-n3" "--graph") ("--graph")
+    #f ("-n256" "--graph"))
+  (let ((b (allocate-buffer)))
+    (with-current-buffer b
+      (magit-log-mode)
+      (set!magit-buffer-log-args '("-n3" "--graph"))
+      (let ((limit (magit-log-get-commit-limit))
+            (double (begin (guard (e (else #f))
+                            (magit-log-set-commit-limit *))
+                           (magit-buffer-log-args)))
+            (half (begin (guard (e (else #f))
+                           (magit-log-set-commit-limit /))
+                         (magit-buffer-log-args)))
+            (toggle (begin (guard (e (else #f))
+                              (magit-log-set-commit-limit (lambda (_n _d) #f)))
+                           (magit-buffer-log-args))))
+        (set!magit-buffer-log-args '("--graph"))
+        (let ((none (magit-log-get-commit-limit))
+              (double-none (begin (guard (e (else #f))
+                                    (magit-log-set-commit-limit *))
+                                  (magit-buffer-log-args))))
+          (list limit double half toggle none double-none))))))
+
+(test-equal "the shortlog prefix's two sections"
+  '("Arguments" "Shortlog")
+  (map (lambda (c) (plist-ref (child-plist c) ':description))
+       (transient--get-children 'magit-shortlog)))
+
+(test-equal "the reference movement watches twelve faces"
+  12
+  (length magit-reference-movement-faces))
 
 (test-end)

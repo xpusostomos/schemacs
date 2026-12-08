@@ -34098,3 +34098,47 @@ magit-section 60, magit-transient 17, magit-process 51, loadup 16; both
 libraries compile warning-free; `gen-imports --check` clean; pty
 `imports scratch` 2/2 (transient is a shared library, so the pty gate
 ran).
+
+## magit-log tranche 3: the mode, the setup buffer and the commands
+## (2026-12-08)
+
+`magit-log.el:696-1113` and the Log Mode section (`:1124-1330`) are in,
+in the file's order plus one placement: the two goto helpers
+(`magit-log-goto-commit-section`/`-same-commit`, `:1676`) sit beside
+the setup buffer that calls them, because a Scheme library resolves in
+order (the `magit-diff-visit--offset` precedent). Landed: the fifteen
+Setup Commands, the four Limit Commands, the three Mode Commands, the
+Shortlog prefix and its two commands, the Movement Commands, the mode's
+map and definition, `magit-log-default-arguments`, the setup buffer,
+`magit-log--maybe-drop-color-graph` and the two header-line functions
+(which install the option's real standard). Departures:
+
+- **Two declarations are seams** for libraries not ported:
+  `*magit-rebase--get-state-lines-function*` (magit-sequence.el) and
+  the existing `*magit-read-file-from-rev-function*`; the unported
+  call names its library.
+- **`(catch 'found BODY)' takes a handler in Guile.** Emacs's one-armed
+  catch in `magit-next-reference` is `(catch 'found (lambda () ...)
+  (lambda (_key . args) (car args)))`.
+- **`(setq POS ...)` in a `while` test** is `(begin (set! POS ...) POS)`:
+  Guile's `set!` answers the unspecified value, which is true, and the
+  loop would spin for ever on the last reference.
+- **`match-str` is Magit's shorthands name for
+  `match-string-no-properties`**, imported under the rename.
+- **A command's `(interactive ...)` expression is Emacs's own** here
+  (`(magit-log-arguments)`), and a command whose Emacs signature is
+  `&optional` uses the tree's rest-parameter spelling.
+- **`magit-log-related`'s `cond` arms that assign** answer the assigned
+  value with `(begin (set! X V) X)` - the same `setq`-as-value rule the
+  file's other ports needed.
+- **`magit-buffer-log-args`/`-files` default to `'()`**, like
+  magit-diff.scm's pair, and `magit-buffer-value`'s `append` normalizes
+  a `#f` file list (`(append revs #f)` is improper here).
+
+Verified: `magit-log-test` **47** (ten new rows: the command table's
+entries, the commit-limit arithmetic measured on Emacs - 3, `-n6`,
+`-n3`, no limit, `-n256` when there was none - the shortlog prefix's
+two sections and the twelve movement faces); magit-diff 78,
+magit-mode 33, magit-base 37, magit-section 60, magit-git 278,
+magit-process 51, transient 154, loadup 16 - all green; the library
+compiles warning-free.

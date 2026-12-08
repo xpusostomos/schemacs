@@ -77,11 +77,37 @@
    magit-log:--grep magit-log:-G magit-log:-S magit-log:-L
    magit-read-file-trace *magit-read-file-from-rev-function*
    ;; The setup readers (`:674-700').
-   magit-log-read-revs-map magit-log-read-revs magit-log-read-pattern)
+   magit-log-read-revs-map magit-log-read-revs magit-log-read-pattern
+   ;; Log Mode (`:1124-1330').
+   magit-log-mode-map magit-log-mode magit-log-setup-buffer
+   magit-log-goto-commit-section magit-log-goto-same-commit
+   magit-log-disable-graph-hack-args
+   magit-log--color-graph set!magit-log--color-graph
+   magit-log--maybe-drop-color-graph
+   magit-log-header-line-arguments magit-log-header-line-sentence
+   ;; Setup Commands (`:696-921').
+   magit-log-current magit-log-head magit-log-related magit-log-other
+   magit-log-branches magit-log-matching-branches magit-log-matching-tags
+   magit-log-all-branches magit-log-all magit-log-reflog
+   magit-log-buffer-file magit-log-trace-definition
+   magit-diff-trace-definition magit-log-merged magit-delete-shelved-branch
+   *magit-rebase--get-state-lines-function*
+   ;; Limit Commands (`:917-950').
+   magit-log-toggle-commit-limit magit-log-double-commit-limit
+   magit-log-half-commit-limit magit-log-set-commit-limit
+   magit-log-get-commit-limit
+   ;; Mode Commands (`:953-1013').
+   magit-log-bury-buffer magit-log-move-to-parent magit-log-move-to-revision
+   ;; Shortlog Commands (`:1015-1053').
+   magit-shortlog magit-git-shortlog magit-shortlog-since
+   magit-shortlog-range
+   ;; Movement Commands (`:1061-1113').
+   magit-reference-movement-faces magit-reference-navigation-repeat-map
+   magit-previous-reference magit-next-reference)
 
   (import
     (scheme base)
-    (only (guile) parameterize)
+    (only (guile) parameterize catch throw)
     (rename (only (guile) format) (format %gformat))
     (rename (schemacs external cond-let cond-let)
             (cond-let--and$ and$)
@@ -100,18 +126,41 @@
     (only (schemacs faces) defface)
     (only (schemacs intervals) get put)
     (only (schemacs buffer) current-buffer major-mode buffer-local-value
-          set-buffer-local-value!)
-    (only (schemacs fns) nth concat)
-    (only (schemacs data) atom)
+          set-buffer-local-value! with-current-buffer erase-buffer
+          get-buffer-create set!buffer-read-only *inhibit-read-only*
+          default-directory set!buffer-default-directory)
+    (only (schemacs fns) nth concat string-search mapconcat)
+    (only (schemacs data) atom string-to-number)
     (only (schemacs subr) intern apply-partially cdr-safe)
     (only (schemacs core byte-run) make-obsolete-variable)
-    (only (schemacs core derived) derived-mode-p)
+    (only (schemacs core derived) derived-mode-p define-derived-mode)
+    (only (schemacs command) define-command call-interactively
+          current-prefix-arg)
+    (only (schemacs keymap) defvar-keymap)
+    (only (schemacs core subr-x) string-join)
+    (only (schemacs core seq) seq-some seq-find)
+    (only (schemacs print) prin1)
+    (only (schemacs editfns) goto-char message point eobp save-excursion)
     (only (schemacs core eieio) defclass cl-defmethod oref oset)
     (only (schemacs editfns) format)
     (only (schemacs keymap) make-sparse-keymap define-key)
     (only (schemacs cmds) self-insert-command)
-    (only (schemacs subr) split-string user-error)
+    (only (schemacs subr) split-string user-error string-prefix-p remove
+          string-trim-left ensure-list delq string-replace
+          with-temp-buffer)
     (only (schemacs core pcase) pcase-let)
+    (only (schemacs core cl-seq) cl-delete cl-intersection)
+    (only (schemacs search) string-match match-beginning regexp-quote)
+    ;; Emacs's `match-str' is Magit's shorthands abbreviation for
+    ;; `match-string-no-properties'.
+    (rename (only (schemacs search) match-string-no-properties)
+            (match-string-no-properties match-str))
+    (only (schemacs textprop) get-text-property
+          previous-single-property-change next-single-property-change)
+    (only (schemacs window) get-buffer-window with-selected-window
+          pop-to-buffer-same-window switch-to-buffer-other-window)
+    (only (schemacs frame) selected-frame)
+    (only (schemacs help) substitute-command-keys)
     (only (schemacs core seq) seq-filter)
     (only (schemacs transient)
           transient-current-command transient-args transient-values
@@ -119,25 +168,49 @@
           transient-init-value transient-prefix-value
           transient-set-value transient-save-value
           transient-define-group transient-define-prefix
+          transient-define-suffix
           transient-define-argument transient-prefix-object
           transient-setup transient-set-and-exit transient-save-and-exit
           transient-read-number-N+ transient-read-date
           transient-prefix <transient-prefix>)
     (only (schemacs external magit magit-base)
           magit-which-function magit-custom-initialize-reset
-          magit-completing-read-multiple magit-read-string)
+          magit-completing-read-multiple magit-read-string
+          magit--eol-substring magit--with-temp-position)
     (only (schemacs external magit magit-transient)
           magit-transient-read-persons)
     (only (schemacs external magit magit-git)
-          magit-file-relative-name magit-git-version>= magit-list-refnames
+          magit-file-relative-name magit-rev-format
+          magit-git-version>= magit-list-refnames
           magit-revision-history magit-get-current-branch
-          magit-get-previous-branch magit-branch-or-commit-at-point)
+          magit-get-previous-branch magit-branch-or-commit-at-point
+          magit-ref-abbrev magit-get-push-branch magit-get-upstream-branch
+          magit-local-branch-p magit-read-other-branch
+          magit-read-branch-or-commit magit-read-shelved-branch
+          magit-git-executable-find magit-abbrev-arg magit-rev-diff-count
+          magit-commit-p magit-git-string magit-rev-parse
+          magit-rev-abbrev magit-git-insert magit-read-range-or-commit
+          magit-get-current-tag magit-commit-at-point
+          magit-rev-fixup-target)
+    (only (schemacs external magit magit-diff)
+          magit-diff-visit-file--noselect)
+    (only (schemacs external magit magit-process)
+          magit-process-git magit-run-git)
+    (only (schemacs external magit magit-section)
+          magit-section-update-highlight magit-root-section
+          magit-section-match set!magit--imenu-item-types
+          magit-current-section magit-section-siblings magit-section-goto)
     (only (schemacs external magit magit-margin)
           magit-margin-set-variable magit-log-margin--custom-type)
     (only (schemacs external magit magit-mode)
           magit-get-mode-buffer magit-refresh
           magit-prefix-use-buffer-arguments
-          magit-direct-use-buffer-arguments)
+          magit-direct-use-buffer-arguments
+          magit-setup-buffer magit-hack-dir-local-variables magit-mode-map
+          magit-go-backward magit-go-forward magit-previous-section
+          magit-buffer-value register-magit-mode-function!
+          magit-setup-buffer-internal magit-mode magit-buffer-revision
+          magit-mode-bury-buffer)
     (only (schemacs external magit magit-diff)
           *magit-status-use-buffer-arguments*
           magit-highlight-squash-markers magit-highlight-bracket-keywords))
@@ -888,6 +961,652 @@ commits before and half after."
     (define (magit-log-read-pattern option)
       "Read a string from the user to pass as parameter to OPTION."
       (magit-read-string (format "Type a pattern to pass to %s" option)))
+
+    ;;----------------------------------------------------------------
+    ;; Log Mode (`magit-log.el:1124-1283').
+    ;;
+    ;; Emacs puts this section after the Setup, Limit, Mode, Shortlog
+    ;; and Movement Commands. The two goto helpers it uses
+    ;; (`magit-log-goto-commit-section', `:1676') are carried here,
+    ;; ahead of their Movement Commands neighbours, because this
+    ;; tree's library resolves in order - the placement magit-diff.scm
+    ;; records for `magit-diff-visit--offset'.
+    ;;----------------------------------------------------------------
+
+    (define magit-log-disable-graph-hack-args '("-G" "--grep" "--author"))
+
+    (defvar-keymap magit-log-mode-map
+      :doc "Keymap for `magit-log-mode'."
+      :parent magit-mode-map
+      "C-c C-b" #'magit-go-backward
+      "C-c C-f" #'magit-go-forward
+      "C-c C-n" #'magit-log-move-to-parent
+      "j" #'magit-log-move-to-revision
+      "=" #'magit-log-toggle-commit-limit
+      "+" #'magit-log-double-commit-limit
+      "-" #'magit-log-half-commit-limit
+      "q" #'magit-log-bury-buffer)
+
+    (define-derived-mode (magit-log-mode magit-mode "Magit Log"
+                                        magit-log-mode-map
+                                        magit-log-mode-hook)
+      "Mode for looking at Git log.
+
+This mode is documented in info node `(magit)Log Buffer'.
+
+\\<magit-mode-map>\
+Type \\[magit-refresh] to refresh the current buffer.
+Type \\[magit-visit-thing] or \\[magit-diff-show-or-scroll-up] \
+to visit the commit at point.
+
+Type \\[magit-branch] to see available branch commands.
+Type \\[magit-merge] to merge the branch or commit at point.
+Type \\[magit-cherry-pick] to apply the commit at point.
+Type \\[magit-reset] to reset `HEAD' to the commit at point.
+
+\\{magit-log-mode-map}"
+      :interactive #f
+      :group 'magit-log
+      (magit-hack-dir-local-variables)
+      (set!magit--imenu-item-types 'commit))
+
+    ;; A `:interactive #f' mode is not in the command table, so the
+    ;; function `magit-setup-buffer' calls is registered by name.
+    (register-magit-mode-function! 'magit-log-mode magit-log-mode)
+
+    (put 'magit-log-mode 'magit-log-default-arguments
+         '("--graph" "-n256" "--decorate"))
+
+    ;; The two goto helpers (`:1676-1687'), moved up (the header's
+    ;; note).
+    (define (magit-log-goto-commit-section rev)
+      (let ((abbrev (magit-rev-format "%h" rev)))
+        (let ((section (seq-find
+                        (lambda (section)
+                          (equal? (oref section value) abbrev))
+                        (oref (magit-root-section) children))))
+          (when section (goto-char (oref section start))))))
+
+    (define (magit-log-goto-same-commit)
+      (let ((section (magit-previous-section)))
+        (when (and section
+                   (magit-section-match '(commit branch) section))
+          (magit-log-goto-commit-section (oref section value)))))
+
+    (define (magit-log-setup-buffer revs args files . rest-arg)
+      ;; GNU Emacs's `magit-log-setup-buffer' (`:1159'):
+      ;; "&optional LOCKED FOCUS".
+      (let ((locked (and (pair? rest-arg) (car rest-arg)))
+            (focus (and (pair? rest-arg) (pair? (cdr rest-arg))
+                        (cadr rest-arg))))
+        (with-current-buffer
+            (magit-setup-buffer 'magit-log-mode locked
+              (magit-buffer-log-revisions revs)
+              (magit-buffer-log-args args)
+              (magit-buffer-log-files files))
+          (when (if focus
+                    (magit-log-goto-commit-section focus)
+                    (magit-log-goto-same-commit))
+            (magit-section-update-highlight))
+          (current-buffer))))
+
+    ;; `defvar-local magit-log--color-graph' (`:1291').
+    (define (magit-log--color-graph)
+      (buffer-local-value (current-buffer) 'magit-log--color-graph #f))
+    (define (set!magit-log--color-graph value)
+      (set-buffer-local-value! (current-buffer) 'magit-log--color-graph value))
+
+    (define (magit-log--maybe-drop-color-graph args limit)
+      (cond ((not (member "--color" args))
+             (set!magit-log--color-graph #f))
+            ;; The inner `cond' is a truth test, so its no-match answer
+            ;; must be `#f': Elisp's `cond' answers nil, Scheme's the
+            ;; unspecified value, which is true.
+            ((cond ((not (member "--graph" args)) #t)
+                   ((not (*magit-log-color-graph-limit*)) #f)
+                   ((not limit)
+                    (message "Dropping --color because -n isn't set (see %s)"
+                             'magit-log-color-graph-limit))
+                   ((> limit (*magit-log-color-graph-limit*))
+                    (message "Dropping --color because -n is larger than %s"
+                             'magit-log-color-graph-limit))
+                   (else #f))
+             (set! args (remove "--color" args))
+             (set!magit-log--color-graph #f))
+            (else
+             (set!magit-log--color-graph #t)))
+      args)
+
+    (cl-defmethod magit-buffer-value
+        (&context (major-mode magit-log-mode))
+      (let ((revs (magit-buffer-log-revisions))
+            (files (magit-buffer-log-files)))
+        ;; Emacs's `(append REVS (if ... (cons "--" FILES) FILES))':
+        ;; there nil is a proper list, here `#f' is not.
+        (append revs
+                (if (and revs files)
+                    (cons "--" files)
+                    (or files '())))))
+
+    ;; The header-line functions (`:1298-1315'). The option's standard
+    ;; was a signalling placeholder when it was declared, above; it is
+    ;; installed with the functions it names now.
+    (define (magit-log-header-line-arguments revs args files)
+      "Return string describing some of the used arguments."
+      ;; Emacs's mapping function is `(##if (string-search " " %) (prin1
+      ;; %) %)': a `prin1' *returns* its object, so the value is the
+      ;; string either way and the call is made for its output.
+      (mapconcat (lambda (element)
+                   (if (string-search " " element)
+                       (begin (prin1 element) element)
+                       element))
+                 (append '("git" "log")
+                         (or args '()) (or revs '()) '("--")
+                         (or files '()))
+                 " "))
+
+    (define (magit-log-header-line-sentence revs args files)
+      "Return string containing all arguments."
+      (concat "Commits in "
+              (string-join revs " ")
+              (if (member "--reverse" args) " in reverse" #f)
+              (if files
+                  (concat " touching " (string-join files " "))
+                  #f)
+              (seq-some (lambda (arg)
+                          (and (string-prefix-p "-L" arg)
+                               (concat " " arg)))
+                        args)))
+
+    (define-custom *magit-log-header-line-function*
+      magit-log-header-line-sentence
+      "Function used to generate text shown in header line of log buffers."
+      :package-version '(magit . "2.12.0")
+      :group 'magit-log
+      :type `(radio (function-item magit-log-header-line-arguments)
+                    (function-item magit-log-header-line-sentence)
+                    function))
+
+    ;;----------------------------------------------------------------
+    ;; Commands - Setup Commands (`magit-log.el:696-921').
+    ;;----------------------------------------------------------------
+
+    ;; `magit-sequence.el''s `magit-rebase--get-state-lines' is a
+    ;; `declare-function` in Emacs; the library is not ported, so it
+    ;; arrives through a seam (the magit-diff pattern).
+    (define *magit-rebase--get-state-lines-function* (make-parameter #f))
+
+    (transient-define-suffix magit-log-current (&optional args files)
+      "Show log for the current branch, or `HEAD' if no branch is checked out."
+      :description (lambda ()
+                     (if (magit-get-current-branch) "current" "HEAD"))
+      (interactive (magit-log-arguments))
+      (magit-log-setup-buffer (list (or (magit-get-current-branch) "HEAD"))
+                              args files))
+
+    (define-command (magit-log-head . rest-arg)
+      "Show log for `HEAD'."
+      (interactive (magit-log-arguments))
+      (magit-log-setup-buffer (list "HEAD")
+                              (and (pair? rest-arg) (car rest-arg))
+                              (and (pair? rest-arg) (pair? (cdr rest-arg))
+                                   (cadr rest-arg))))
+
+    (define-command (magit-log-related revs . rest-arg)
+      "Show log for the current branch, its upstream and its push target.
+When the upstream is a local branch, then also show its own
+upstream.  When `HEAD' is detached, then show log for that, the
+previously checked out branch and its upstream and push-target."
+      (interactive
+       (cons (let ((current (magit-get-current-branch))
+                   (rebase #f) (head #f) (target #f) (upstream #f) (upup #f))
+               (unless current
+                 (let ((rebase-fn (*magit-rebase--get-state-lines-function*)))
+                   (set! rebase
+                         (and rebase-fn (rebase-fn "head-name"))))
+                 (cond (rebase
+                        (set! rebase (magit-ref-abbrev rebase))
+                        (set! current rebase)
+                        (set! head "HEAD"))
+                       (else
+                        (set! current (magit-get-previous-branch))
+                        current)))
+               (cond (current
+                      (set! current
+                            (magit--propertize-face current 'magit-branch-local))
+                      (set! target (magit-get-push-branch current #t))
+                      (set! upstream (magit-get-upstream-branch current))
+                      (when upstream
+                        (set! upup (and (magit-local-branch-p upstream)
+                                        (magit-get-upstream-branch upstream)))))
+                     (else
+                      (set! head "HEAD")
+                      head))
+               (delq #f (list current head target upstream upup)))
+             (magit-log-arguments)))
+      (magit-log-setup-buffer revs
+                              (and (pair? rest-arg) (car rest-arg))
+                              (and (pair? rest-arg) (pair? (cdr rest-arg))
+                                   (cadr rest-arg))))
+
+    (define-command (magit-log-other revs . rest-arg)
+      "Show log for one or more revs read from the minibuffer.
+The user can input any revision or revisions separated by a
+space, or even ranges, but only branches and tags, and a
+representation of the commit at point, are available as
+completion candidates."
+      (interactive (cons (magit-log-read-revs) (magit-log-arguments)))
+      (magit-log-setup-buffer revs
+                              (and (pair? rest-arg) (car rest-arg))
+                              (and (pair? rest-arg) (pair? (cdr rest-arg))
+                                   (cadr rest-arg))))
+
+    (define-command (magit-log-branches . rest-arg)
+      "Show log for all local branches and `HEAD'."
+      (interactive (magit-log-arguments))
+      (magit-log-setup-buffer (if (magit-get-current-branch)
+                                  (list "--branches")
+                                  (list "HEAD" "--branches"))
+                              (and (pair? rest-arg) (car rest-arg))
+                              (and (pair? rest-arg) (pair? (cdr rest-arg))
+                                   (cadr rest-arg))))
+
+    (define-command (magit-log-matching-branches pattern . rest-arg)
+      "Show log for all branches matching PATTERN and `HEAD'."
+      (interactive (cons (magit-log-read-pattern "--branches")
+                         (magit-log-arguments)))
+      (magit-log-setup-buffer (list "HEAD" (format "--branches=%s" pattern))
+                              (and (pair? rest-arg) (car rest-arg))
+                              (and (pair? rest-arg) (pair? (cdr rest-arg))
+                                   (cadr rest-arg))))
+
+    (define-command (magit-log-matching-tags pattern . rest-arg)
+      "Show log for all tags matching PATTERN and `HEAD'."
+      (interactive (cons (magit-log-read-pattern "--tags")
+                         (magit-log-arguments)))
+      (magit-log-setup-buffer (list "HEAD" (format "--tags=%s" pattern))
+                              (and (pair? rest-arg) (car rest-arg))
+                              (and (pair? rest-arg) (pair? (cdr rest-arg))
+                                   (cadr rest-arg))))
+
+    (define-command (magit-log-all-branches . rest-arg)
+      "Show log for all local and remote branches and `HEAD'."
+      (interactive (magit-log-arguments))
+      (magit-log-setup-buffer (if (magit-get-current-branch)
+                                  (list "--branches" "--remotes")
+                                  (list "HEAD" "--branches" "--remotes"))
+                              (and (pair? rest-arg) (car rest-arg))
+                              (and (pair? rest-arg) (pair? (cdr rest-arg))
+                                   (cadr rest-arg))))
+
+    (define-command (magit-log-all . rest-arg)
+      "Show log for all references and `HEAD'."
+      (interactive (magit-log-arguments))
+      (magit-log-setup-buffer (list "--all")
+                              (and (pair? rest-arg) (car rest-arg))
+                              (and (pair? rest-arg) (pair? (cdr rest-arg))
+                                   (cadr rest-arg))))
+
+    (define-command (magit-log-reflog . rest-arg)
+      "Show log for all objects mentioned in all reflogs."
+      (interactive (magit-log-arguments))
+      (magit-log-setup-buffer (list "--reflog")
+                              (and (pair? rest-arg) (car rest-arg))
+                              (and (pair? rest-arg) (pair? (cdr rest-arg))
+                                   (cadr rest-arg))))
+
+    (define-command (magit-log-buffer-file . rest-arg)
+      "Show log for the blob or file visited in the current buffer.
+With a prefix argument or when \"--follow\" is an active log
+argument, then follow renames.  When the region is active,
+restrict the log to the lines that the region touches."
+      (interactive (cons (current-prefix-arg)
+                         (magit-file-region-line-numbers)))
+      (let ((follow (and (pair? rest-arg) (car rest-arg)))
+            (beg (and (pair? rest-arg) (cadr rest-arg)))
+            (end (and (pair? rest-arg) (pair? (cdr rest-arg))
+                      (cadr (cdr rest-arg)))))
+        ;; Emacs's `(require 'magit)' loads the face file; magit.scm is
+        ;; imported at load here instead.
+        (let ((file (magit-file-relative-name)))
+          (if file
+              (magit-log-setup-buffer
+               (list (or (magit-buffer-revision)
+                         (magit-get-current-branch)
+                         "HEAD"))
+               (let ((args (car (magit-log-arguments))))
+                 (when (and follow (not (member "--follow" args)))
+                   (set! args (cons "--follow" args)))
+                 (when (and beg end)
+                   (set! args (cons (format "-L%s,%s:%s" beg end file)
+                                    (cl-delete "-L" args ':test string-prefix-p)))
+                   (set! file #f))
+                 args)
+               (and file (list file))
+               (*magit-log-buffer-file-locked*))
+              (user-error "Buffer isn't visiting a file")))))
+
+    (define-command (magit-log-trace-definition file fn commit)
+      "Show log for the definition at point."
+      (interactive
+       (list (or (magit-file-relative-name)
+                 (user-error "Buffer isn't visiting a file"))
+             (or (let ((f (*magit-log-trace-definition-function*)))
+                   (and f (f)))
+                 (user-error "No function at point found"))
+             (or (magit-buffer-revision)
+                 (magit-get-current-branch)
+                 "HEAD")))
+      (magit-log-setup-buffer
+       (list commit)
+       (cons (format "-L:%s%s:%s"
+                     (string-replace ":" "\\:" (regexp-quote fn))
+                     (if (derived-mode-p 'lisp-mode 'emacs-lisp-mode)
+                         ;; Git doesn't treat "-" the same way as
+                         ;; "_", leading to false-positives such as
+                         ;; "foo-suffix" being considered a match
+                         ;; for "foo".  Wing it.
+                         "\\( \\|$\\)"
+                         ;; We could use "\\b" here, but since Git
+                         ;; already does something equivalent, that
+                         ;; isn't necessary.
+                         "")
+                     file)
+             (cl-delete "-L" (car (magit-log-arguments))
+                        ':test string-prefix-p))
+       #f (*magit-log-buffer-file-locked*)))
+
+    (define-command (magit-diff-trace-definition)
+      "Show log for the definition at point in a diff."
+      (interactive)
+      (pcase-let ((`(,buf ,pos) (magit-diff-visit-file--noselect)))
+        (magit--with-temp-position buf pos
+          (call-interactively magit-log-trace-definition))))
+
+    (define-command (magit-log-merged commit branch . rest-arg)
+      "Show log for the merge of COMMIT into BRANCH.
+
+More precisely, find merge commit M that brought COMMIT into
+BRANCH, and show the log of the range \"M^1..M\". If COMMIT is
+directly on BRANCH, then show approximately
+`magit-log-merged-commit-count' surrounding commits instead.
+
+This command requires git-when-merged, which is available from
+https://github.com/mhagger/git-when-merged."
+      (interactive
+       (append (let ((commit (magit-read-branch-or-commit "Log merge of commit")))
+                 (list commit
+                       (magit-read-other-branch "Merged into" commit)))
+               (magit-log-arguments)))
+      (unless (magit-git-executable-find "git-when-merged")
+        (user-error "This command requires git-when-merged (%s)"
+                    "https://github.com/mhagger/git-when-merged"))
+      (let ((args (and (pair? rest-arg) (car rest-arg)))
+            (files (and (pair? rest-arg) (pair? (cdr rest-arg))
+                        (cadr rest-arg)))
+            (exit #f) (m #f))
+        (with-temp-buffer
+          (save-excursion
+            (set! exit (magit-process-git #t "when-merged" "-c"
+                                          (magit-abbrev-arg)
+                                          commit branch)))
+          (set! m (magit--eol-substring)))
+        (if (= exit 0)
+            (magit-log-setup-buffer (list (format "%s^1..%s" m m))
+                                    args files #f commit)
+            ;; Output: "<ref><lots of spaces><message>".
+            ;; This is not the same as `string-trim'.
+            (begin
+              (string-match " " m)
+              (set! m (string-trim-left (substring m (match-beginning 0))))
+              (if (equal? m "Commit is directly on this branch.")
+                  (let* ((from (format "%s~%d" commit
+                                       (/ (*magit-log-merged-commit-count*) 2)))
+                         (to (- (car (magit-rev-diff-count branch commit #t))
+                                (/ (*magit-log-merged-commit-count*) 2)))
+                         (to (if (<= to 0)
+                                 branch
+                                 (format "%s~%s" branch to))))
+                    (unless (magit-commit-p from)
+                      (set! from (magit-git-string "rev-list" "--max-parents=0"
+                                                   commit)))
+                    (magit-log-setup-buffer
+                     (list (concat from ".." to))
+                     (cons "--first-parent" args)
+                     files #f commit))
+                  (user-error "Could not find when %s was merged into %s: %s"
+                              commit branch m))))))
+
+    (define-command (magit-delete-shelved-branch branch)
+      "Delete the shelved BRANCH.
+Delete a ref created by `magit-branch-shelve'."
+      (interactive (list (magit-read-shelved-branch "Delete shelved branch")))
+      (magit-run-git "update-ref" "-d" (concat "refs/shelved/" branch)))
+
+    ;;----------------------------------------------------------------
+    ;; Commands - Limit Commands (`magit-log.el:917-950').
+    ;;----------------------------------------------------------------
+
+    (define-command (magit-log-toggle-commit-limit)
+      "Toggle the number of commits the current log buffer is limited to.
+If the number of commits is currently limited, then remove that
+limit.  Otherwise set it to 256."
+      (interactive)
+      (magit-log-set-commit-limit (lambda (_num _divisor) #f)))
+
+    (define-command (magit-log-double-commit-limit)
+      "Double the number of commits the current log buffer is limited to."
+      (interactive)
+      (magit-log-set-commit-limit *))
+
+    (define-command (magit-log-half-commit-limit)
+      "Half the number of commits the current log buffer is limited to."
+      (interactive)
+      (magit-log-set-commit-limit /))
+
+    (define (magit-log-set-commit-limit fn)
+      (let* ((val (magit-buffer-log-args))
+             (arg (seq-find (lambda (element)
+                              (string-match "^-n\\([0-9]+\\)?$" element))
+                            val))
+             (num (and arg (string-to-number (match-str 1 arg))))
+             (num (if num (fn num 2) 256)))
+        (set! val (remove arg val))
+        (set!magit-buffer-log-args
+         (if (and num (> num 0))
+             (cons (format "-n%d" num) val)
+             val)))
+      (magit-refresh))
+
+    (define (magit-log-get-commit-limit . args-arg)
+      (let ((args (and (pair? args-arg) (car args-arg))))
+        (let ((arg (seq-find (lambda (element)
+                               (string-match "^-n\\([0-9]+\\)?$" element))
+                             (or args (magit-buffer-log-args)))))
+          (and arg (string-to-number (match-str 1 arg))))))
+
+    ;;----------------------------------------------------------------
+    ;; Commands - Mode Commands (`magit-log.el:953-1013').
+    ;;----------------------------------------------------------------
+
+    (define-command (magit-log-bury-buffer . arg-arg)
+      "Bury the current buffer or the revision buffer in the same frame.
+Like `magit-mode-bury-buffer' (which see) but with a negative
+prefix argument instead bury the revision buffer, provided it
+is displayed in the current frame."
+      (interactive "p")
+      (let ((arg (or (and (pair? arg-arg) (car arg-arg)) 1)))
+        (cond-let*
+         ((>= arg 0)
+          (magit-mode-bury-buffer (> arg 1)))
+         (#(buf (magit-get-mode-buffer 'magit-revision-mode))
+          #(win (get-buffer-window buf (selected-frame)))
+          (with-selected-window win
+            (with-current-buffer buf
+              (magit-mode-bury-buffer (> (abs arg) 1)))))
+         ((user-error "No revision buffer in this frame")))))
+
+    (define-command (magit-log-move-to-parent . n-arg)
+      "Move to the Nth parent of the current commit."
+      (interactive "p")
+      (let ((n (and (pair? n-arg) (car n-arg))))
+        (when (and (derived-mode-p 'magit-log-mode)
+                   (magit-section-match 'commit))
+          (let* ((section (magit-current-section))
+                 (parent-rev (format "%s^%s" (oref section value) (or n 1)))
+                 (parent-hash (magit-rev-parse "--short" parent-rev)))
+            (if parent-hash
+                (let ((parent (seq-find
+                               (lambda (sibling)
+                                 (equal? (oref sibling value) parent-hash))
+                               (magit-section-siblings section 'next))))
+                  (if parent
+                      (magit-section-goto parent)
+                      (user-error
+                       (substitute-command-keys
+                        (concat "Parent " parent-hash " not found.  Try typing "
+                                "\\[magit-log-double-commit-limit] first")))))
+                (user-error "Parent %s does not exist" parent-rev))))))
+
+    (define-command (magit-log-move-to-revision commit)
+      "Read a commit and move to it in current log buffer.
+
+If the chosen reference or commit isn't being displayed in the
+current log buffer, then inform the user about that and do
+nothing else.
+
+If invoked outside any log buffer, then display the log buffer
+of the current repository first; creating it if necessary."
+      (interactive
+       (list (magit-completing-read
+              "In log, jump to"
+              (magit-list-refnames #f #t)
+              #f 'any #f 'magit-revision-history
+              (or (let ((at-point (magit-commit-at-point)))
+                    (and at-point (magit-rev-fixup-target at-point)))
+                  (magit-get-current-branch)))))
+      (with-current-buffer
+          (cond ((derived-mode-p 'magit-log-mode)
+                 (current-buffer))
+                ((let ((buf (magit-get-mode-buffer 'magit-log-mode)))
+                   (and buf (pop-to-buffer-same-window buf))))
+                ((apply magit-log-all-branches (magit-log-arguments))))
+        (unless (magit-log-goto-commit-section (magit-rev-abbrev commit))
+          (user-error "%s isn't visible in the current log buffer" commit))))
+
+    ;;----------------------------------------------------------------
+    ;; Commands - Shortlog Commands (`magit-log.el:1015-1053').
+    ;;----------------------------------------------------------------
+
+    (transient-define-prefix magit-shortlog ()
+      "Show a history summary."
+      :man-page "git-shortlog"
+      :value '("--numbered" "--summary")
+      #("Arguments"
+        ("-n" "Sort by number of commits"      ("-n" "--numbered"))
+        ("-s" "Show commit count summary only" ("-s" "--summary"))
+        ("-e" "Show email addresses"           ("-e" "--email"))
+        ("-g" "Group commits by" "--group="
+         :choices ("author" "committer" "trailer:"))
+        (7 "-f" "Format string" "--format=")
+        (7 "-w" "Linewrap" "-w" :class transient-option))
+      #("Shortlog"
+        ("s" "since" magit-shortlog-since)
+        ("r" "range" magit-shortlog-range)))
+
+    (define (magit-git-shortlog rev args)
+      (let ((dir (default-directory)))
+        (with-current-buffer (get-buffer-create "*magit-shortlog*")
+          (set!buffer-default-directory (current-buffer) dir)
+          (set!buffer-read-only (current-buffer) #t)
+          (parameterize ((*inhibit-read-only* #t))
+            (erase-buffer)
+            (save-excursion
+              (magit-git-insert "shortlog" args rev))
+            (switch-to-buffer-other-window (current-buffer))))))
+
+    (define-command (magit-shortlog-since commit args)
+      "Show a history summary for commits since REV."
+      (interactive
+       (list (magit-read-branch-or-commit "Shortlog since"
+                                          (magit-get-current-tag))
+             (transient-args 'magit-shortlog)))
+      (magit-git-shortlog (concat commit "..") args))
+
+    (define-command (magit-shortlog-range rev-or-range args)
+      "Show a history summary for commit or range REV-OR-RANGE."
+      (interactive
+       (list (magit-read-range-or-commit "Shortlog for revision or range")
+             (transient-args 'magit-shortlog)))
+      (magit-git-shortlog rev-or-range args))
+
+    ;;----------------------------------------------------------------
+    ;; Commands - Movement Commands (`magit-log.el:1061-1113').
+    ;;----------------------------------------------------------------
+
+    (define magit-reference-movement-faces
+      '(magit-tag
+        magit-branch-remote
+        magit-branch-remote-head
+        magit-branch-local
+        magit-branch-current
+        magit-branch-upstream
+        magit-branch-warning
+        magit-head
+        magit-refname
+        magit-refname-stash
+        magit-refname-wip
+        magit-refname-pullreq))
+
+    (defvar-keymap magit-reference-navigation-repeat-map
+      :repeat #t
+      "p" #'magit-previous-reference
+      "n" #'magit-next-reference
+      "r" #'magit-next-reference)
+
+    (define-command (magit-previous-reference)
+      "Move to the previous Git reference appearing in the current buffer.
+
+Move to the previous location that uses a face appearing in
+`magit-reference-movement-faces'.  If `repeat-mode' is enabled,
+this command and its counterpart can be repeated using \
+\\<magit-reference-navigation-repeat-map>\
+\\[magit-previous-reference] and \\[magit-next-reference]."
+      (interactive)
+      (magit-next-reference #t))
+
+    (define-command (magit-next-reference . previous-arg)
+      "Move to the next Git reference appearing in the current buffer.
+
+Move to the next location that uses a face appearing in
+`magit-reference-movement-faces'.  If `repeat-mode' is enabled,
+this command and its counterpart can be repeated using \
+\\<magit-reference-navigation-repeat-map>\
+\\[magit-previous-reference] and \\[magit-next-reference]."
+      (interactive)
+      (let ((previous (and (pair? previous-arg) (car previous-arg))))
+        ;; Emacs's `(catch 'found BODY)' has no handler; Guile's `catch'
+        ;; takes one, which answers the thrown value unchanged.
+        (catch 'found
+          (lambda ()
+            (let ((pos (point)))
+              (let loop ()
+                ;; Emacs's `(setq pos ...)' in the `while' test: its
+                ;; value is the new position, where Scheme's `set!'
+                ;; answers the unspecified value (always true).
+                (when (and (not (eobp))
+                           (begin
+                             (set! pos
+                                   (if previous
+                                       (previous-single-property-change pos 'face)
+                                       (next-single-property-change pos 'face)))
+                             pos))
+                  (when (cl-intersection (ensure-list (get-text-property pos 'face))
+                                         magit-reference-movement-faces)
+                    (throw 'found (goto-char pos)))
+                  (loop)))
+              (message "No more references")))
+          (lambda (_key . args) (and (pair? args) (car args))))))
 
   )
 )

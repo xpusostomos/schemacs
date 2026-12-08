@@ -26728,3 +26728,27 @@ suites green, pty `imports scratch` 2/2.
 `magit-log-header-line-sentence` arrives and
 `*magit-log-header-line-function*` is re-declared), Log Margin, Select
 and Cherry Modes, and the Log Sections and wash. Then magit-status.
+
+# magit-log tranche 3: the mode, the setup buffer and the commands
+# (2026-12-08)
+
+`magit-log.el:696-1113` and the Log Mode (`:1124-1330`) are in;
+`magit-log-test` is 47 passes and every affected suite is green.
+
+- The goto helpers moved up beside the setup buffer (placement note in
+  the file); everything else is in Emacs's order.
+- Guile's `catch` needs a handler; `(set! x ...)` in a `while` test
+  must be `(begin (set! x ...) x)`.
+- Seams: `*magit-rebase--get-state-lines-function*` (magit-sequence)
+  and `*magit-read-file-from-rev-function*` (magit-files).
+- `magit-log-refresh-buffer` is **not** written yet, so
+  `magit-log-set-commit-limit`'s final `magit-refresh` has nothing
+  registered for the mode; the suite guards it.
+
+**Resume point: `magit-log.el:1265`, the Log Sections' beginning** -
+`magit-log-heading-format`/`magit--insert-log`/`magit-log-refresh-buffer`
+depend on `magit-log-wash-log` (`:1405`) and the wash helpers in the
+Movement Commands tail, and `magit-log-refresh-buffer` must then call
+`register-magit-refresh-buffer!`. After the wash: Log Margin
+(`:1688`), Select Mode (`:1774`), Cherry Mode (`:1890`), the Log
+Sections (`:1958-2156`), then magit-status.
