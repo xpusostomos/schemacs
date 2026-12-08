@@ -26886,3 +26886,44 @@ seams in magit-diff/log/apply (`magit-find-file-noselect`,
 `magit-read-file-from-rev`, `magit-blob-visit`,
 `magit-revert-rev-file-buffer`), then magit-commit, magit-refs,
 magit-branch, magit-status.
+
+# magit-files: recon only, not landed (2026-12-09)
+
+The Find Blob tranche was drafted and **withdrawn before landing**: the
+import list was written from memory and went into a paren chase the
+tree's rules forbid, so nothing is in the tree (no `magit-files.scm`
+exists). The recon below is what the next session needs, and the draft
+is not worth recovering - rewrite the block from the C.
+
+**The seams this library must install when it lands** (three libraries
+are waiting): `*magit-find-file-noselect-function*` (magit-diff.scm),
+`*magit-read-file-from-rev-function*` and `*magit-blob-visit-function*`
+(magit-log.scm).
+
+**Find Blob (`:38-359`) dependency inventory**, from reading the C:
+magit-toplevel, magit-abbrev-if-oid, magit-blob-p, magit-rev-parse,
+magit-blob-oid, magit-commit-oid, `magit--file-index-stages`,
+`magit--insert-blob-contents`, `magit-buffer-blob-oid`/`-revision`
+accessors (magit-git/mode), magit--find-buffer, magit--separate,
+magit-diff-visit--offset (diff), length>, find-buffer-visiting,
+find-file-noselect, file-in-directory-p, expand-file-name,
+file-relative-name, file-exists-p, rename-buffer, get-buffer-create,
+buffer-enable-undo, subst-char-in-string, line-number-at-pos,
+current-column, move-to-column, normal-mode, `*enable-local-variables*`,
+run-hooks, advice-add/remove (nadvice; the hidden-buffer `buffer-name`
+trick in `magit--blob-normal-mode`), current-time/time-subtract/
+time-less-p/float-time (timefns), run-with-timer/cancel-timer (timer),
+sort, take/nthcdr, seq-filter, delq, kill-buffer, get-buffer-window.
+`magit--inhibit-in-blob-buffers`' four `advice-add`s target diff-hl,
+eglot and lsp - unported, and the C block is a named gap.
+
+**Later sections of the file**, in order: Update Index
+(`magit-update-index`, `:362`), Find Config File (`:398`), File
+Dispatch (`:450`), Blob Mode + `magit-bury-buffer`/`-or-kill-buffer`/
+`magit-kill-this-buffer` (`:504`), blob navigation (`:568-638`),
+`magit-read-file-from-rev` (`:758`) with the file-choice reader, and
+whatever follows `:638-758`.
+
+Method note for the rewrite: build the library with a *minimal* import
+list and let the compiler name every missing name, as the earlier magit
+libraries were done - do not write the list from the reading.
