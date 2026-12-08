@@ -26924,22 +26924,40 @@ Dispatch (`:450`), Blob Mode + `magit-bury-buffer`/`-or-kill-buffer`/
 `magit-read-file-from-rev` (`:758`) with the file-choice reader, and
 whatever follows `:638-758`.
 
-**Second attempt (same day): the compiler-driven method ran in two
-rounds and found three primitives that do not exist here:**
-
-- **`take`** (subr-x.el) - not ported.
-- **`file-relative-name`** (files.el) - not ported (a backup file
-  `schemacs/editor/files.scm~` has a copy; the live files.scm does not).
-- **`revert-without-query`** (files.el defcustom) - not ported; the
-  blob buffer's `revert-without-query-value` reader does not exist.
-
-`magit-find-file-noselect`'s `{worktree}` arm needs all three, so
-magit-files is blocked on porting them (file-relative-name properly,
-with its `~`/truename rules) before the blob machinery can land. The
-block itself (Find Blob + Blob Bookmarks, reader-clean) was withdrawn
-again rather than landed half-supported.
+**Second attempt (same day) - and a correction.** With a minimal head
+the compiler listed ~80 "possibly unbound" names. **That list is not a
+list of missing primitives** - a minimal import list makes everything
+unbound. Checked against the tree: `take` (fns.scm) and
+`file-relative-name` (files.scm) both exist and are exported; only
+**`revert-without-query`** (a files.el defcustom) was actually absent,
+and it has since been added to files.scm. **A "possibly unbound" sweep
+from an empty import list says nothing about the tree's contents.**
+The block had been withdrawn on that false reading; it can land now.
 
 Method note: the compiler-driven import list worked - one minimal head
 plus one compile named every dependency - *but* it also showed the
 primitives are the real gate, so port them first (bottom-up, as the
 rules say) and only then the blob section.
+
+## magit-files: the blob tranche landed (2026-12-09)
+
+`schemacs/external/magit/magit-files.scm` is new: `magit-files.el:38-359'
+(Find Blob, the blob buffer and its cache, the normal-mode advice, the
+bookmark seams) in the file's order, installing
+`*magit-find-file-noselect-function*` for magit-diff. The correction in
+the section above holds: only `revert-without-query` (files.scm) and
+`buffer-enable-undo` were genuinely missing and both are in. (The
+second is `simple.scm`'s command, ported long ago; the first addition
+of a second copy in undo.scm was caught by `loadup-tests`' clash
+census.)
+
+Seams still unset: `*magit-read-file-from-rev-function*` and
+`*magit-blob-visit-function*` (magit-log's, filled when the file-choice
+and blob-visit sections land), and the three bookmark ones.
+
+**Resume at `magit-files.el:362`, Update Index** -
+`magit-update-index`, then Find Config File (`:398`), File Dispatch
+(`:450`), Blob Mode and `magit-bury-buffer`/`-or-kill-buffer`/
+`magit-kill-this-buffer` (`:504`), blob navigation (`:568-638`) and
+`magit-read-file-from-rev` (`:758`). After magit-files: magit-commit,
+magit-refs, magit-branch, magit-status.

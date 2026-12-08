@@ -34378,3 +34378,40 @@ the registry); dired 75, dired-aux 43, magit-log 63, magit-diff 78,
 magit-base 37, magit-section 60, magit-git 278, magit-process 51,
 loadup 16; the libraries compile warning-free; `imports.scm`
 regenerated and compiled; pty `imports scratch` 2/2.
+
+# magit-files: Find Blob and Blob Bookmarks (2026-12-09)
+
+`schemacs/external/magit/magit-files.scm` is new and carries
+`magit-files.el:38-359` - the Find Blob commands, the blob buffer
+machinery and cache, the normal-mode advice and the bookmark helpers -
+in the file's order. It installs `*magit-find-file-noselect-function*`,
+the seam `magit-diff.scm` has been signalling through. The two other
+seams magit-files will fill (`*magit-read-file-from-rev-function*`,
+`*magit-blob-visit-function*`, both magit-log's) wait on their own
+sections. Departures:
+
+- **`find-file-noselect` takes one argument here**; Emacs's optional
+  NOWARN is not carried (it belongs to the find-file work, not to this
+  file). The `{worktree}` arm calls it with the file name only.
+- **`bookmark.el` is not ported**, so the bookmark trio arrives through
+  three seams (`*bookmark-make-record-default-function*`,
+  `*bookmark-prop-set-function*`, `*bookmark-prop-get-function*`),
+  unset, and a bookmark call signals naming the library.
+- **The C's four `advice-add`s on `diff-hl`/`eglot`/`lsp` are pending
+  advice** (the nadvice port stores advice on an unbound symbol and
+  never installs it - the named gap), so those libraries' inhibition
+  never fires here.
+- **`buffer-enable-undo` lives in `simple.scm`** (the command, a
+  placement departure recorded there since the undo work). The port
+  first added a second copy in `undo.scm` and `loadup-tests`' clash
+  census caught it - one binding only, as the tree requires.
+- `revert-without-query` (a files.el defcustom, unported) and
+  `buffer-enable-undo` were the only primitives actually missing; both
+  are in (`files.scm`, and `simple.scm` already had the command).
+
+Verified: `magit-files-test` 4 (the blob buffer name's three measured
+answers, the three cache option standards, the seam installed, and a
+cache put/remove round trip); magit-diff 78, magit-log 63, magit-mode
+33, magit-base 37, magit-git 278, files 85, simple 38, buffer 37,
+loadup 16; the library compiles warning-free; `imports.scm`
+regenerated and compiled; pty `imports scratch` 2/2.

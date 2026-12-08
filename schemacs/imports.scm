@@ -6761,6 +6761,7 @@
     revert-buffer
     revert-buffer--default
     revert-buffer-with-coding-system
+    revert-without-query
     rfc822-goto-eoh
     right-char
     ring-bell-function

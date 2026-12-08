@@ -252,9 +252,9 @@
     magit-hack-dir-local-variables
     ;; Buffer lookup and the local variables
     magit-mode-get-buffers magit-get-mode-buffer
-    magit-buffer-revision magit--buffer-revision
+    magit-buffer-revision set!magit-buffer-revision magit--buffer-revision
     magit-buffer-revision-oid set!magit-buffer-revision-oid
-    magit-buffer-blob-oid
+    magit-buffer-blob-oid set!magit-buffer-blob-oid
     magit--refresh-start-time
     magit-buffer-file-name-value set!magit-buffer-file-name-value
     magit--buffer-file-name magit-buffer-value magit-previous-section

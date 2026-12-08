@@ -446,7 +446,7 @@
    wildcard-to-regexp file-local-name file-expand-wildcards
    file-name-quote file-name-quoted-p file-name-unquote
    file-name-version-regexp
-   file-relative-name
+   file-relative-name revert-without-query
    file-truename
    directory-path?
    ensure-final-newline-on-save!
@@ -2202,6 +2202,15 @@ a regexp matching the name it is linked to."
                               contents))))))
              (reverse dirs))
             contents))))
+
+    (define-custom revert-without-query '()
+      "Specify which files should be reverted without query.
+The value is a list of regular expressions.
+If the file name matches one of these regular expressions,
+then `revert-buffer' reverts the file without querying
+if the file has changed on disk and you have not edited the buffer."
+      :type '(repeat regexp)
+      :group 'find-file)
 
     (define (file-relative-name filename . rest)
       ;; GNU Emacs's `file-relative-name' (files.el): "Convert FILENAME to
