@@ -26924,6 +26924,22 @@ Dispatch (`:450`), Blob Mode + `magit-bury-buffer`/`-or-kill-buffer`/
 `magit-read-file-from-rev` (`:758`) with the file-choice reader, and
 whatever follows `:638-758`.
 
-Method note for the rewrite: build the library with a *minimal* import
-list and let the compiler name every missing name, as the earlier magit
-libraries were done - do not write the list from the reading.
+**Second attempt (same day): the compiler-driven method ran in two
+rounds and found three primitives that do not exist here:**
+
+- **`take`** (subr-x.el) - not ported.
+- **`file-relative-name`** (files.el) - not ported (a backup file
+  `schemacs/editor/files.scm~` has a copy; the live files.scm does not).
+- **`revert-without-query`** (files.el defcustom) - not ported; the
+  blob buffer's `revert-without-query-value` reader does not exist.
+
+`magit-find-file-noselect`'s `{worktree}` arm needs all three, so
+magit-files is blocked on porting them (file-relative-name properly,
+with its `~`/truename rules) before the blob machinery can land. The
+block itself (Find Blob + Blob Bookmarks, reader-clean) was withdrawn
+again rather than landed half-supported.
+
+Method note: the compiler-driven import list worked - one minimal head
+plus one compile named every dependency - *but* it also showed the
+primitives are the real gate, so port them first (bottom-up, as the
+rules say) and only then the blob section.
