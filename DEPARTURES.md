@@ -34344,3 +34344,37 @@ commands in the registry); magit-log 63, magit-diff 78, magit-base 37,
 magit-section 60, magit-git 278, magit-process 51, magit-autorevert 17,
 loadup 16; the library compiles warning-free; pty `imports scratch`
 2/2.
+
+## magit-apply tranche 3: Discard and the smerge commands (2026-12-09)
+
+`magit-apply.el:486-682` (Discard) and `:785-866` (smerge) are in,
+with the smerge block carried ahead of Discard (`magit-discard-hunk`
+calls `magit-smerge-keep-current`). **`magit-apply.el` is now ported
+whole** apart from its seams. Departures:
+
+- **smerge-mode is not ported**, so its five keep functions,
+  `smerge-match-conflict`, `smerge-start-session` and the
+  `smerge-begin-re` value arrive through `*smerge-functions*`, a
+  registry an smerge-mode port fills; an unregistered one signals
+  naming the library. The commands and `magit-call-smerge`'s body are
+  Emacs's otherwise, including the `magit-discard` arm that reads the
+  side with `magit-read-char-case`.
+- **`magit-checkout-stage`/`-read-stage` are seams** (magit-merge).
+- **`unwind-protect` is `dynamic-wind`** with the same after thunk
+  (`magit-refresh`).
+- **`magit-read-char-case` clauses take *characters*** (`#\o`), where
+  Emacs writes `?o`.
+- **`dired-clean-up-after-deletion` was missing** and is ported into
+  dired.scm (`dired.el:4206`), with a new `*dired-kill-subdir-function*`
+  seam installed by dired-aux.scm beside the goto one. Its `dired-x`
+  arm is gated on `(featurep 'dired-x)`, which is false here as it is
+  in an Emacs without dired-x loaded.
+- **The status table's characters are integer codes** (the ported
+  `magit-file-status` answers codes), so the pcase's `?U`/`?Z`/...
+  patterns are the numbers 85/90/... and the dispatch is a `cond`.
+
+Verified: `magit-apply-test` **11** (the smerge and discard commands in
+the registry); dired 75, dired-aux 43, magit-log 63, magit-diff 78,
+magit-base 37, magit-section 60, magit-git 278, magit-process 51,
+loadup 16; the libraries compile warning-free; `imports.scm`
+regenerated and compiled; pty `imports scratch` 2/2.

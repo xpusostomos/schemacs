@@ -7,6 +7,7 @@
  (scheme base)
  (only (srfi 64) test-assert test-equal test-begin test-end)
  (only (schemacs command) command-record-named)
+ (only (schemacs subr) error-message-string)
  (only (schemacs buffer) allocate-buffer *current-buffer* current-buffer
        with-current-buffer set-buffer-local-value!)
  (only (schemacs external magit magit-apply)
@@ -18,7 +19,12 @@
        magit-run-before-change-functions magit-run-after-apply-functions
        magit-post-stage-hook-commands magit-post-unstage-hook-commands
        magit-stage magit-unstage magit-reverse magit-stage-files
-       magit-stage-modified magit-copy-diff-as-kill magit-apply
+       magit-stage-modified magit-copy-diff-as-kill
+       magit-discard magit-discard-files magit-discard-files--delete
+       magit-discard-apply magit-smerge-keep-current
+       magit-smerge-keep-upper magit-smerge-keep-base
+       magit-smerge-keep-lower magit-smerge-keep-all magit-call-smerge
+       *smerge-functions* magit-reverse-in-index magit-apply
        magit-apply--section-content magit-apply-diffs magit-apply-diff
        magit-apply--adjust-hunk-new-starts magit-apply--adjust-hunk-new-start
        magit-apply-hunks magit-apply-hunk magit-apply-region
@@ -96,5 +102,17 @@
   (map (lambda (name) (and (command-record-named name) #t))
        '("magit-stage" "magit-stage-files" "magit-stage-modified"
          "magit-unstage" "magit-reverse" "magit-copy-diff-as-kill")))
+
+
+(test-equal "the smerge commands and discard are registered"
+  '(#t #t #t #t #t #t #t)
+  (map (lambda (name) (and (command-record-named name) #t))
+       '("magit-smerge-keep-current" "magit-smerge-keep-upper"
+         "magit-smerge-keep-base" "magit-smerge-keep-lower"
+         "magit-smerge-keep-all" "magit-discard" "magit-reverse-in-index")))
+
+;; The unregistered-function path of `magit-call-smerge` needs a file
+;; and a diff buffer before it is reached, so it has no unit row; the
+;; command's absence of the smerge library is recorded in the header.
 
 (test-end)

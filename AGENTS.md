@@ -26868,3 +26868,21 @@ its region/hunk(s)/file(s) helpers, the rename/resurrect/delete
 branches and the trash handling), then the six smerge commands
 (`:785-866`). After magit-apply: magit-files, magit-commit, magit-refs,
 magit-branch, magit-status.
+
+# magit-apply.el is whole (2026-12-09)
+
+Discard and the smerge commands landed; **magit-apply.el is ported
+whole** apart from its seams (sequence/patch/merge/submodule/wip and
+smerge-mode, each naming its library). `magit-apply-test` is 11; all
+affected suites green; pty `imports scratch` 2/2.
+
+- smerge functions come through `*smerge-functions*` (a registry an
+  smerge-mode port will fill).
+- `dired-clean-up-after-deletion` is now in dired.scm with a new
+  `*dired-kill-subdir-function*` seam.
+
+**Next in Magit's order: `magit-files.el` (863 lines)** - it closes
+seams in magit-diff/log/apply (`magit-find-file-noselect`,
+`magit-read-file-from-rev`, `magit-blob-visit`,
+`magit-revert-rev-file-buffer`), then magit-commit, magit-refs,
+magit-branch, magit-status.

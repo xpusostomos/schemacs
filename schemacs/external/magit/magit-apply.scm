@@ -47,6 +47,16 @@
    magit-reverse magit-reverse-region magit-reverse-hunk magit-reverse-hunks
    magit-reverse-file magit-reverse-files magit-reverse-apply
    magit-reverse-in-index magit-copy-diff-as-kill
+   ;; Discard and the smerge commands.
+   magit-discard magit-discard-untracked magit-discard-region
+   magit-discard-hunk magit-discard-hunks magit-discard-apply
+   magit-discard-file magit-discard-files magit-discard-files--resolve
+   magit-discard-files--resurrect magit-discard-files--delete
+   magit-discard-files--rename magit-discard-files--discard
+   *magit-checkout-stage-function* *magit-checkout-read-stage-function*
+   *smerge-functions* magit-smerge-keep-current magit-smerge-keep-upper
+   magit-smerge-keep-base magit-smerge-keep-lower magit-smerge-keep-all
+   magit-call-smerge
    *magit-submodule-add-1-function*
    *magit-submodule-read-name-for-path-function*)
 
@@ -71,7 +81,7 @@
     (only (schemacs data) atom string-to-number number-to-string)
     (only (schemacs subr) ensure-list with-temp-buffer user-error)
     (only (schemacs core syntax-macros) dolist)
-    (only (schemacs fns) mapcar mapconcat concat length= mapc)
+    (only (schemacs fns) mapcar mapconcat concat length= mapc nreverse nth)
     (only (schemacs core subr-x) string-join)
     (only (schemacs command) define-command call-interactively
           current-prefix-arg command-record-of command-name)
@@ -86,7 +96,8 @@
     (only (schemacs core cl-seq) cl-find-if)
     (only (schemacs core eieio) oref)
     (only (schemacs external magit magit-base) magit-hunk-section-p
-          magit-confirm magit-confirm-files magit--separate)
+          magit-file-section-p magit-confirm magit-confirm-files
+          magit--separate magit-read-char-case)
     (only (schemacs external magit magit-mode) *magit-inhibit-refresh*
           magit-refresh magit-run-hook-with-benchmark magit-buffer-revision)
     (only (schemacs external magit magit-section)
@@ -100,7 +111,7 @@
           magit-diff--combined-p magit-diff-file-header
           magit-diff-hunk-region-patch diff-hunk-header-re-unified
           magit-buffer-diff-args magit-buffer-diff-files
-          magit-buffer-diff-range)
+          magit-buffer-diff-range magit-diff-visit-file--noselect)
     (only (schemacs external magit magit-process) magit-run-git-with-input
           magit-run-git)
     (only (schemacs external magit magit-git)
@@ -109,13 +120,23 @@
           magit-anything-unstaged-p magit-staged-files magit-no-commit-p
           magit-git-repo-p magit-get-some-remote magit-git-insert
           magit--with-temp-process-buffer magit-binary-files magit-get
-          magit-toplevel magit-commit-at-point)
+          magit-toplevel magit-commit-at-point magit-list-untracked-files
+          magit-file-status magit-call-git magit-git-string
+          magit-file-at-point magit-anything-unmerged-p)
     (only (schemacs external magit magit-autorevert)
           magit-auto-revert-mode-variable
           magit-turn-on-auto-revert-mode-if-desired)
     (only (schemacs fileio) file-symlink-p directory-file-name
-          file-name-concat file-name-as-directory expand-file-name)
-    (only (schemacs core seq) seq-filter)
+          file-name-concat file-name-as-directory expand-file-name
+          rename-file file-exists-p file-name-directory)
+    (only (schemacs core seq) seq-filter seq-remove)
+    (only (schemacs files) delete-file make-directory save-buffer
+          get-file-buffer kill-buffer)
+    (only (schemacs dired) dired-delete-file dired-clean-up-after-deletion
+          *dired-recursive-deletes*)
+    (only (schemacs files) *delete-by-moving-to-trash*)
+    (only (schemacs search) re-search-forward regexp-quote string-match-p)
+    (only (schemacs editfns) point-max point-min widen save-restriction)
     (only (schemacs core derived) derived-mode-p))
 
   (begin
@@ -723,6 +744,348 @@ a separate commit.  A typical workflow would be:
       (interactive)
       (when (member (%magit-apply-command-name) magit-post-unstage-hook-commands)
         (magit-run-hook-with-benchmark (magit-post-unstage-hook))))
+
+    ;;----------------------------------------------------------------
+    ;; Smerge Support (`magit-apply.el:785-866').
+    ;;
+    ;; Carried ahead of Discard because `magit-discard-hunk' uses
+    ;; `magit-smerge-keep-current' (the file's placement pattern).
+    ;; smerge-mode is not ported: its five functions and its
+    ;; `smerge-begin-re' come through a registry this library fills
+    ;; when smerge-mode lands.
+    ;;----------------------------------------------------------------
+
+    (define *smerge-functions* (make-parameter '()))
+
+    (define (%smerge-fn name)
+      (let ((cell (assq name (*smerge-functions*))))
+        (and (pair? cell) (cdr cell))))
+
+    (define (%smerge-call name . args)
+      (let ((f (%smerge-fn name)))
+        (if f
+            (apply f args)
+            (error "%s: (schemacs smerge-mode) is not ported" name))))
+
+    (define-command (magit-smerge-keep-current)
+      "Keep the current version of the conflict at point."
+      (interactive)
+      (magit-call-smerge 'smerge-keep-current))
+
+    (define-command (magit-smerge-keep-upper)
+      "Keep the upper/our version of the conflict at point."
+      (interactive)
+      (magit-call-smerge 'smerge-keep-upper))
+
+    (define-command (magit-smerge-keep-base)
+      "Keep the base version of the conflict at point."
+      (interactive)
+      (magit-call-smerge 'smerge-keep-base))
+
+    (define-command (magit-smerge-keep-lower)
+      "Keep the lower/their version of the conflict at point."
+      (interactive)
+      (magit-call-smerge 'smerge-keep-lower))
+
+    (define-command (magit-smerge-keep-all)
+      "Keep all versions of the conflict at point."
+      (interactive)
+      (magit-call-smerge 'smerge-keep-all))
+
+    (define (magit-call-smerge fn)
+      (let* ((file (magit-file-at-point #t #t))
+             (keep (and file (get-file-buffer file)))
+             (buf-pos (magit-diff-visit-file--noselect))
+             (buf (car buf-pos))
+             (pos (cadr buf-pos))
+             (keep (eq? keep buf)))
+        (with-current-buffer buf
+          (save-excursion
+            (save-restriction
+              (unless (and (<= (point-min) pos) (<= pos (point-max)))
+                (widen))
+              (goto-char pos)
+              ;; Emacs's `(condition-case nil (smerge-match-conflict)
+              ;; (error ...))'.
+              (if (guard (e (else #f)) (%smerge-call 'smerge-match-conflict) #t)
+                  #t
+                  (if (eq? fn 'smerge-keep-current)
+                      (when (eq? (%magit-apply-command-name) "magit-discard")
+                        (re-search-forward (or (%smerge-fn 'smerge-begin-re) "")
+                                           #f #t)
+                        (set! fn
+                              (magit-read-char-case
+                                  "Keep side: " #t
+                                (#\o "[o]urs/upper" 'smerge-keep-upper)
+                                (#\b "[b]ase" 'smerge-keep-base)
+                                (#\t "[t]heirs/lower" 'smerge-keep-lower))))
+                      (re-search-forward (or (%smerge-fn 'smerge-begin-re) "")
+                                         #f #t)))
+              (%smerge-call fn))
+            (when (and keep (magit-anything-unmerged-p file))
+              (%smerge-call 'smerge-start-session))
+            (save-buffer))
+          (unless keep
+            (kill-buffer buf))
+          (magit-refresh))))
+
+    ;;----------------------------------------------------------------
+    ;; Commands - Discard (`magit-apply.el:486-682').
+    ;;----------------------------------------------------------------
+
+    ;; `magit-merge.el''s two stage readers, `declare-function`s in
+    ;; Emacs; that library is not ported.
+    (define *magit-checkout-stage-function* (make-parameter #f))
+    (define *magit-checkout-read-stage-function* (make-parameter #f))
+
+    (define-command (magit-discard)
+      "Remove the change at point.
+
+On a hunk or file with unresolved conflicts prompt which side to
+keep (while discarding the other).  If point is within the text
+of a side, then keep that side without prompting."
+      (interactive)
+      (let ((selection (magit-apply--get-selection)))
+        (when selection
+          (let ((type (magit-diff-type))
+                (scope (magit-diff-scope)))
+            (cond ((eq? type 'committed)
+                   (user-error "Cannot discard committed changes"))
+                  ((eq? type 'undefined)
+                   (user-error "Cannot discard this change"))
+                  ((and (eq? type 'untracked) (eq? scope 'list))
+                   (magit-discard-untracked))
+                  ((eq? scope 'region) (magit-discard-region selection))
+                  ((eq? scope 'hunk)   (magit-discard-hunk selection))
+                  ((eq? scope 'hunks)  (magit-discard-hunks selection))
+                  ((eq? scope 'file)   (magit-discard-file selection))
+                  ((eq? scope 'files)  (magit-discard-files selection))
+                  ((eq? scope 'list)   (magit-discard-files selection)))))))
+
+    (define (magit-discard-untracked)
+      (magit-discard-files--delete
+       (magit-with-toplevel (magit-list-untracked-files))
+       #f)
+      (magit-refresh))
+
+    (define (magit-discard-region section)
+      (magit-confirm 'discard "Discard region")
+      (magit-discard-apply section magit-apply-region))
+
+    (define (magit-discard-hunk section)
+      (magit-confirm 'discard "Discard hunk")
+      (let ((file (magit-section-parent-value section)))
+        (if (equal? (cddr (car (magit-file-status file))) (list 85 85))
+            (magit-smerge-keep-current)
+            (magit-discard-apply section magit-apply-hunk))))
+
+    (define (magit-discard-hunks sections)
+      (magit-confirm 'discard
+        (list "Discard %d hunks from %s"
+              (length sections)
+              (magit-section-parent-value (car sections))))
+      (magit-discard-apply sections magit-apply-hunks))
+
+    (define (magit-discard-apply section-s apply)
+      (let ((primus (if (atom section-s) section-s (car section-s))))
+        (cond ((eq? (magit-diff-type primus) 'unstaged)
+               (apply section-s "--reverse"))
+              ((magit-anything-unstaged-p
+                #f (if (magit-file-section-p primus)
+                       (oref primus value)
+                     (magit-section-parent-value primus)))
+               (let ((*magit-inhibit-refresh* #t))
+                 (apply section-s "--reverse" "--cached")
+                 (apply section-s "--reverse" "--reject"))
+               (magit-refresh))
+              (else (apply section-s "--reverse" "--index")))))
+
+    (define (magit-discard-file section)
+      (magit-discard-files (list section)))
+
+    (define (magit-discard-files sections)
+      (let ((auto-revert-verbose #f)
+            (type (magit-diff-type (car sections)))
+            (status (magit-file-status))
+            (files '()) (delete '()) (resurrect '()) (rename '())
+            (discard '()) (discard-new '()) (resolve '()))
+        (dolist (section sections)
+          (let ((file (oref section value)))
+            (set! files (cons file files))
+            (let* ((type-char (cond ((eq? type 'staged) 88)
+                                    ((eq? type 'unstaged) 89)
+                                    ((eq? type 'untracked) 90)
+                                    (else #f)))
+                   (entry (assoc file status))
+                   (cdr2 (if entry (cddr entry) '()))
+                   (x (and (pair? cdr2) (car cdr2)))
+                   (y (and (pair? cdr2) (pair? (cdr cdr2)) (cadr cdr2))))
+              (cond
+               ((and (= type-char 90) (null? cdr2))
+                (dolist (f (magit-untracked-files #f file))
+                  (set! delete (cons f delete))))
+               ((and (= type-char 90) (equal? cdr2 (list 32 32)))
+                (set! delete (cons file delete)))
+               ((and (= type-char 90) (equal? cdr2 (list 33 33)))
+                (set! delete (cons file delete)))
+               ((and (= type-char 90) (equal? cdr2 (list 68 32)))
+                (set! delete (cons file delete)))
+               ((equal? cdr2 (list 68 68))
+                (set! resolve (cons file resolve)))
+               ((or (equal? x 85) (equal? y 85))
+                (set! resolve (cons file resolve)))
+               ((equal? cdr2 (list 65 65))
+                (set! resolve (cons file resolve)))
+               ((and (= type-char 88) (equal? x 77)
+                     (memq y '(32 77 68)))
+                (set! discard (cons section discard)))
+               ((and (= type-char 89) (equal? y 77))
+                (set! discard (cons section discard)))
+               ((and (= type-char 88) (equal? cdr2 (list 65 77)))
+                (set! discard-new (cons file discard-new)))
+               ((and (= type-char 88) (equal? cdr2 (list 67 77)))
+                (set! discard-new (cons file discard-new)))
+               ((and (= type-char 88) (equal? x 65) (memq y '(32 68)))
+                (set! delete (cons file delete)))
+               ((and (= type-char 88) (equal? x 67) (memq y '(32 68)))
+                (set! delete (cons file delete)))
+               ((and (= type-char 88) (equal? x 68) (memq y '(32 77)))
+                (set! resurrect (cons file resurrect)))
+               ((and (= type-char 89) (equal? y 68))
+                (set! resurrect (cons file resurrect)))
+               ((and (= type-char 88) (equal? x 82) (memq y '(32 77 68)))
+                (set! rename (cons file rename)))))))
+        ;; Emacs's `unwind-protect' is `dynamic-wind' here.
+        (dynamic-wind
+         (lambda () #f)
+         (lambda ()
+           (let ((*magit-inhibit-refresh* #t))
+             (magit-run-before-change-functions files "discard")
+             (when (pair? resolve)
+               (magit-discard-files--resolve (nreverse resolve)))
+             (when (pair? resurrect)
+               (magit-discard-files--resurrect (nreverse resurrect)))
+             (when (pair? delete)
+               (magit-discard-files--delete (nreverse delete) status))
+             (when (pair? rename)
+               (magit-discard-files--rename (nreverse rename) status))
+             (when (or (pair? discard) (pair? discard-new))
+               (magit-discard-files--discard (nreverse discard)
+                                             (nreverse discard-new)))
+             (magit-run-after-apply-functions files "discard")))
+         (lambda () (magit-refresh)))))
+
+    (define (magit-discard-files--resolve files)
+      (let ((arg (and (cdr files)
+                      (magit-read-char-case
+                          (format "For these %d files\n%s\ncheckout:\n"
+                                  (length files)
+                                  (mapconcat (lambda (file)
+                                               (concat "  " file))
+                                             files "\n"))
+                          #t
+                        (#\o "[o]ur stage" "--ours")
+                        (#\t "[t]heir stage" "--theirs")
+                        (#\c "[c]onflict" "--merge")
+                        (#\i "decide [i]ndividually" #f)))))
+        (if arg
+            (dolist (file files)
+              (let ((checkout (*magit-checkout-stage-function*)))
+                (if checkout
+                    (checkout file arg)
+                    (error "magit-checkout-stage: (schemacs external magit magit-merge) is not ported"))))
+            (dolist (file files)
+              (let ((read-stage (*magit-checkout-read-stage-function*)))
+                (if read-stage
+                    (let ((checkout (*magit-checkout-stage-function*)))
+                      (if checkout
+                          (checkout file (read-stage file))
+                          (error "magit-checkout-stage: (schemacs external magit magit-merge) is not ported")))
+                    (error "magit-checkout-read-stage: (schemacs external magit magit-merge) is not ported")))))))
+
+    (define (magit-discard-files--resurrect files)
+      (magit-confirm-files 'resurrect files)
+      (if (eq? (magit-diff-type) 'staged)
+          (magit-call-git "reset" "--" files)
+          (magit-call-git "checkout" "--" files)))
+
+    (define (magit-discard-files--delete files status)
+      (magit-confirm-files (if (*magit-delete-by-moving-to-trash*) 'trash 'delete)
+                           files)
+      (parameterize ((*delete-by-moving-to-trash*
+                      (*magit-delete-by-moving-to-trash*)))
+        (dolist (file files)
+          (when (string-match-p "\\`\\\\?~" file)
+            (error "Refusing to delete %S, too dangerous" file))
+          (let ((state (and status (nth 3 (assoc file status)))))
+            (cond
+             ((guard (e (else #f)) (memq (magit-diff-type) '(unstaged untracked)))
+              (dired-delete-file file (*dired-recursive-deletes*)
+                                 (*magit-delete-by-moving-to-trash*))
+              (dired-clean-up-after-deletion file))
+             ((equal? state 32)
+              (delete-file file #t)
+              (magit-call-git "rm" "--cached" "--" file))
+             ((equal? state 77)
+              (let ((temp (magit-git-string "checkout-index" "--temp" file)))
+                (string-match
+                 (format "\\(.+?\\)\t%s" (regexp-quote file)) temp)
+                (rename-file (match-str 1 temp)
+                             (begin (set! temp (concat file ".~{index}~")) temp))
+                (delete-file temp #t))
+              (magit-call-git "rm" "--cached" "--force" "--" file))
+             ((equal? state 68)
+              (magit-call-git "checkout" "--" file)
+              (delete-file file #t)
+              (magit-call-git "rm" "--cached" "--force" "--" file)))))))
+
+    (define (magit-discard-files--rename files status)
+      (magit-confirm 'rename "Undo rename %s" "Undo %d renames" #f
+        (mapcar (lambda (file)
+                  (let ((entry (assoc file status)))
+                    (format "%s -> %s" (cadr entry) (car entry))))
+                files))
+      (dolist (file files)
+        (let ((orig (cadr (assoc file status))))
+          (if (file-exists-p file)
+              (begin
+                (when (file-name-directory orig)
+                  (make-directory (file-name-directory orig) #t))
+                (magit-call-git "mv" file orig))
+              (begin
+                (magit-call-git "rm" "--cached" "--" file)
+                (magit-call-git "reset" "--" orig))))))
+
+    (define (magit-discard-files--discard sections new-files)
+      (let ((files (mapcar (lambda (section) (oref section value)) sections)))
+        (magit-confirm-files 'discard (append files new-files)
+                             (format "Discard %s changes in" (magit-diff-type)))
+        (if (eq? (magit-diff-type (car sections)) 'unstaged)
+            (magit-call-git "checkout" "--" files)
+            (begin
+              (when (pair? new-files)
+                (magit-call-git "add" "--" new-files)
+                (magit-call-git "reset" "--" new-files))
+              (let ((binaries (magit-binary-files "--cached")))
+                (when binaries
+                  (set! sections
+                        (seq-remove (lambda (section)
+                                      (member (oref section value) binaries))
+                                    sections)))
+                (when (pair? sections)
+                  (magit-discard-apply sections magit-apply-diffs))
+                (when binaries
+                  (let ((modified (magit-unstaged-files #t)))
+                    (set! binaries
+                          (magit--separate (lambda (file) (member file modified))
+                                           binaries)))
+                  (when (cadr binaries)
+                    (magit-call-git "reset" "--" (cadr binaries)))
+                  (when (car binaries)
+                    (user-error
+                     (concat
+                      "Cannot discard staged changes to binary files, "
+                      "which also have unstaged changes.  Unstage instead.")))))))))
 
     ;;----------------------------------------------------------------
     ;; Commands - Copy (`magit-apply.el:744-783').

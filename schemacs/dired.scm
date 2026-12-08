@@ -390,6 +390,7 @@
    dired-change-marks dired-unmark-all-marks dired-unmark-all-files
    dired-unmark-backward
    dired-display-file dired-view-file *dired-goto-subdir-function*
+   *dired-kill-subdir-function* dired-clean-up-after-deletion
    dired-get-subdir dired-do-delete dired-post-do-command
    dired-uncache
    ;; the hide-details mode, its options and its helpers
@@ -2419,6 +2420,7 @@ Any other non-nil value is treated as `bounded'."
       (display-buffer (find-file-noselect (dired-get-file-for-visit)) #t))
 
     (define *dired-goto-subdir-function* (make-parameter #f))
+(define *dired-kill-subdir-function* (make-parameter #f))
     ;; ^ `dired-aux.el`'s `dired-goto-subdir` (`:3667`), which
     ;; `dired-view-file` calls (`dired.el:3243`), and which
     ;; `dired-subdir-hidden-p` and `dired-revert` need too. dired-aux is
@@ -5161,5 +5163,23 @@ when it decides whether to split the window horizontally or vertically."
     ;; had to move here for the same reason.
     (define-key dired-mode-map (kbd "x") dired-do-flagged-delete)
     (define-key dired-mode-map (kbd "(") dired-hide-details-mode)
+
+    (define (dired-clean-up-after-deletion fn)
+      "Clean up after a deleted file or directory FN.
+Removes any expanded subdirectory of deleted directory.
+If `dired-clean-up-buffers-too' is non-nil,
+kill any buffers visiting those files, prompting for
+confirmation.  To disable the confirmation, see
+`dired-clean-confirm-killing-deleted-buffers'."
+      (save-excursion
+        (when (and (pair? (cdr (dired-subdir-alist)))
+                   (let ((goto (*dired-goto-subdir-function*)))
+                     (and goto (goto fn))))
+          (let ((kill (*dired-kill-subdir-function*)))
+            (when kill (kill)))))
+      ;; The `dired-x' arm is not carried: it is gated on
+      ;; `(featurep 'dired-x)' in Emacs, and that package is not here -
+      ;; the same condition answering the same way.
+      )
 
     ))

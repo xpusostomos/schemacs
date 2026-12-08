@@ -47,7 +47,7 @@
           dired-insert-directory dired-move-to-filename
           dired-current-directory dired-make-absolute dired-make-relative
           dired-goto-file dired-goto-next-nontrivial-file
-          dired-get-subdir dired-subdir-alist
+          dired-get-subdir dired-subdir-alist *dired-kill-subdir-function*
           dired-switches-alist set!dired-switches-alist!
           dired-actual-switches dired-directory set!dired-directory!
           dired-map-over-marks
@@ -4104,6 +4104,7 @@ of the target of the link instead."
   ;; `dired-revert` the insert; `dired-get-filename` and `dired-revert`
   ;; the hide; `dired-subdir-min` the prev.
   (*dired-goto-subdir-function* dired-goto-subdir)
+  (*dired-kill-subdir-function* dired-kill-subdir)
   (*dired-insert-subdir-function* dired-insert-subdir)
   (*dired-hide-subdir-function* dired-hide-subdir)
   (*dired-prev-subdir-function* dired-prev-subdir)

@@ -732,6 +732,7 @@
     *dired-hide-subdir-function*
     *dired-initial-position-hook*
     *dired-insert-subdir-function*
+    *dired-kill-subdir-function*
     *dired-kill-when-opening-new-dired-buffer*
     *dired-listing-switches*
     *dired-log-buffer*
@@ -4105,6 +4106,7 @@
     dired-check-process
     dired-chown-program
     dired-clean-directory
+    dired-clean-up-after-deletion
     dired-clear-alist
     dired-collect-file-versions
     dired-compress
