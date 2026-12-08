@@ -27090,3 +27090,36 @@ all present (`magit-sequence`'s assert/continue, the shared infixes,
 `magit-list-refnames`), with `magit:--author` already exported by
 magit-log. Then exercise magit-sequence's inserters against a real
 rebase, then the magit-diff tail and magit-status.
+
+## magit-commit.el landed (2026-12-09)
+
+`schemacs/external/magit/magit-commit.scm` is ported whole on top of
+magit-sequence. `magit-commit-test` is 7 (option defaults, the staged
+assert `("--")` and the prefix's `("--verbose")` measured on Emacs
+31.1, the two groups, the post-commit plumbing and thirteen command
+registrations). **`magit-merge`'s menu now sets up**, since its last
+missing child `magit-commit-create` exists.
+
+Carry forward:
+
+- **`this-command` is a procedure here**; magit-commit uses `%cmd-sym`
+  to answer the C's symbol and stores symbols in `*this-command*` where
+  the C `setq`s it. Any further Magit file comparing this-command to a
+  symbol wants the same helper.
+- **An upstream bug was found and avoided**:
+  `magit-commit-assert`'s ask-to-stage clause calls a function that
+  does not exist in Magit 4.7.2; recorded in DEPARTURES rather than
+  reproduced.
+- **A `:reader` value is the procedure and must be defined above the
+  argument form**, and a defvar-function pair installs after the
+  function - two more forward-reference shapes.
+- **with-editor's hooks are plain lists** and now have setters
+  (`set!with-editor-filter-visit-hook`, plus the earlier three).
+
+**Resume**: `magit-refs.el` (830 lines) requires only magit, then
+`magit-branch.el` (1045, requires magit-reset) and `magit-status.el`
+(887) - magit-status also wants the magit-diff tail (Revision
+Headers/Diff Sections/`magit-section-paint`). After status: the
+remaining command libraries (push/pull/fetch/remote/stash/reset/revert/
+blame/notes/worktree/bundle/clone/bisect/ediff/dired/extras), then
+magit.el's commands and magit-core's assembly.

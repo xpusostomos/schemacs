@@ -34679,3 +34679,57 @@ magit-diff 78, loadup 16; the library compiles warning-free;
 abort commands against a live rebase state (they need a real sequence
 in .git); that is the next verification pass, together with
 magit-commit.
+
+# magit-commit.el: the commit commands (2026-12-09)
+
+`schemacs/external/magit/magit-commit.scm` (new) is Magit's
+`lisp/magit-commit.el` (4.7.2) ported whole: the six options, the
+commit prefix with its arguments and three readers, Create and the
+whole Edit HEAD / Edit / Edit-and-rebase set, Reshelve, the Spread
+family (`absorb-modules`, the `absorb`/`autofixup` prefixes with their
+arguments and augmentations), the pending-diff machinery (the
+`server-switch-hook`/`with-editor-filter-visit-hook` entry,
+`magit-commit-diff--args`/`--show`), the message utilities
+(`magit-commit-message-buffer`, `add-log`, `add-log-insert`) and the
+post-commit hook.
+
+Departures and findings:
+
+- **`this-command` is a procedure here.** The places the C *sets* it to
+  a symbol store the symbol in `*this-command*` for the command's
+  extent, and every comparison goes through `%cmd-sym`, which answers
+  the symbol for either shape (`magit-commit-create`, `-assert`,
+  `magit-commit-diff`, `magit-commit-diff--args`,
+  `magit-run-post-commit-hook`).
+- **An upstream bug, avoided rather than reproduced**:
+  `magit-commit-assert`'s last `cond` clause is
+  `(magit-commit-ask-to-stage DIFF STAGE)` - a call to a *function that
+  does not exist anywhere in Magit 4.7.2* (that name is only the
+  defcustom). In Emacs it would signal void-function on that branch.
+  The port runs the two forms for effect and answers the stage form's
+  value, which is the evident intent.
+- **`with-editor-filter-visit-hook` is a plain list** in with-editor
+  (its own `run-hooks` reads the value), so with-editor publishes
+  `set!with-editor-filter-visit-hook` and the entry is consed through
+  it; `server-switch-hook` is a define-custom parameter and takes
+  `add-hook` as usual.
+- **Ordering**: `magit-read-reuse-message` must precede the argument
+  that names it as `:reader` (the value is the procedure, evaluated
+  when the form runs), and `magit-commit-add-log-insert-function` is
+  installed after the function - the C's forward references that a
+  Scheme library resolves in order.
+- `magit-commit-squash-internal` is declared with the C's six
+  parameters plus `&optional confirmed` as a rest list.
+- `display-buffer-overriding-action` is the tree's parameter
+  `*display-buffer-overriding-action*`; the C's `let` is
+  `parameterize`, and the inhibit-same-window value is Emacs's
+  `'(nil (inhibit-same-window . t))`.
+- `with-demoted-errors` comes from editfns.scm (the tree's placement).
+
+Verified: `magit-commit-test` **7** (the six option defaults and the
+alias identity, the staged-worktree assert answer `("--")` measured on
+Emacs, the prefix's `:value` arguments `("--verbose")`, its two
+groups, the post-commit plumbing and all thirteen command
+registrations); magit-sequence 6, git-rebase 8, magit-merge 8,
+magit-files 23, with-editor 12, loadup 16; compile warning-free;
+`imports.scm` `--check` clean; pty `imports scratch` 2/2.

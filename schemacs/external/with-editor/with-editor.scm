@@ -121,6 +121,7 @@
           set!with-editor-file-name-history-exclude
           with-editor-cancel-alist set!with-editor-cancel-alist
           *with-editor-shell-command-use-emacsclient*
+          with-editor-filter-visit-hook set!with-editor-filter-visit-hook
           with-editor-pre-finish-hook with-editor-pre-cancel-hook
           with-editor-post-finish-hook with-editor-post-cancel-hook
           with-editor-finish with-editor-cancel with-editor-return
@@ -266,6 +267,8 @@ try again."
       (set! with-editor-server-window-alist value))
     (define (set!with-editor-file-name-history-exclude value)
       (set! with-editor-file-name-history-exclude value))
+    (define (set!with-editor-filter-visit-hook value)
+      (set! with-editor-filter-visit-hook value))
 
     (define-custom *with-editor-shell-command-use-emacsclient* #t
       "Whether to use the emacsclient when running shell commands."
