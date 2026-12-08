@@ -213,11 +213,13 @@
     magit-keep-region-overlay magit-show-long-lines-warning
     magit-region-highlight-hook
     ;; Variables and keymaps
-    magit-section-preserve-visibility magit-section-pre-command-region-p
+    magit-section-preserve-visibility set!magit-section-preserve-visibility
+    magit-section-pre-command-region-p
     magit-section-pre-command-section magit-section-highlight-force-update
     magit-section-highlight-overlays magit-section-selection-overlays
     magit-section-highlighted-sections magit-section-focused-sections
-    magit-section-inhibit-markers magit-section-insert-in-reverse
+    magit-section-inhibit-markers set!magit-section-inhibit-markers
+    magit-section-insert-in-reverse set!magit-section-insert-in-reverse
     magit--refreshing-buffer-p magit-root-section magit--context-menu-section
     magit-insert-section--current magit-insert-section--parent
     magit-insert-section--oldroot

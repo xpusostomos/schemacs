@@ -34169,3 +34169,50 @@ on Emacs 31.1, and the buffer-local toggle's width switching 30 -> 16
 -> 30); magit-margin 17 (its import list moved to magit-log for the
 two names), magit-diff 78, magit-transient 17, loadup 16; both
 libraries compile warning-free.
+
+## magit-log tranche 5: the wash, and git log displays (2026-12-09)
+
+`magit-log.el:1245-1697` is in: `magit-insert-log` (obsolete wrapper),
+`magit-log-heading-format`, `magit--insert-log`, the commit section
+maps and the `magit-menu-common-value` method, the eleven wash
+regexps, `magit-log-wash-log`, `magit-log-wash-rev`,
+`magit-log--wash-summary`, and `magit-log-refresh-buffer` with its
+`register-magit-refresh-buffer!`. **A log buffer now displays
+history**: `magit--insert-log` on the fixture repository produces
+"83ae7b0 * master c" and a `commit` root section, byte for byte
+Emacs's own answer. Departures and findings:
+
+- **A Guile string escape does not take the trailing semicolon.**
+  `\x0c;` is a form feed followed by a literal `;` in Guile 3, where
+  R7RS uses the `;` as the terminator - every wash regexp silently
+  required a `;` after each field and nothing matched (`hash` came
+  back `#f`, and `(propertize #f ...)` signalled "sequencep"). The
+  patterns are `\x0c`, `\x1e`, `\x00` now, and the file says why.
+- **Two seams**: `*magit-reflog-format-subject-function*`
+  (magit-reflog.el) and the existing read-file one.
+- **`magit-maybe-make-margin-overlay` was a dead seam.** magit-git.scm
+  declares it and calls it (its wash), expecting magit-margin to
+  install the real one at load; the install was missing, so every
+  wash died naming an unported library that *is* ported.
+  `magit-margin.scm` installs it now, and magit-log imports the real
+  one from magit-margin.
+- **`magit-section.scm` exports two more setters**
+  (`set!magit-section-preserve-visibility`,
+  `set!magit-section-inhibit-markers`, `set!magit-section-insert-in-reverse`).
+- **`reverse-region` is ported into `editfns.scm`** (a placement
+  departure: sort.el is not ported, and this is where its primitives
+  live); markers do no arithmetic, so its bound test reads
+  `marker-position`.
+- **`magit-refs.el`'s two settings are declared here** until
+  magit-refs lands (`*magit-refs-show-commit-count*`,
+  `*magit-refs-focus-column-width*`, the
+  `*magit-status-use-buffer-arguments*` precedent).
+- **`magit-log-count` is `*magit-log-count*`**, a parameter, because
+  the wash `let`-binds it.
+
+Verified: `magit-log-test` **52** (the regexp's graph group, the
+format's `%x0c`, and the end-to-end wash row: root type `commit` and
+the summary line's shape) plus editfns 82 (the `reverse-region` row),
+magit-margin 17, magit-section 60, magit-diff 78, magit-mode 33,
+magit-git 278, magit-process 51, loadup 16, transient 154, comint 58;
+libraries compile warning-free; pty `imports scratch` 2/2.

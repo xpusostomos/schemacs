@@ -26,6 +26,8 @@
     (only (schemacs core pcase) pcase pcase-let*)
     (only (schemacs transient)
           transient-define-prefix transient-define-suffix)
+    (only (schemacs external magit magit-git)
+          *magit-maybe-make-margin-overlay-function*)
     (only (schemacs external magit magit-section)
           magit-section-match magit-section-visibility-indicator
           magit-insert-section--current)
@@ -354,5 +356,10 @@
                                 ((= cnt 1) unit)
                                 (else units)))
                 (loop age (cdr spec)))))))
+
+
+    ;; `magit-git.scm' calls this through a seam (it is below this
+    ;; library); the real one is installed as this library loads.
+    (*magit-maybe-make-margin-overlay-function* magit-maybe-make-margin-overlay)
 
     ))

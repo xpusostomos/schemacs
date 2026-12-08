@@ -6755,6 +6755,7 @@
     resize-frame-windows!
     restore-buffer-modified-p
     resume-display!
+    reverse-region
     revert-buffer
     revert-buffer--default
     revert-buffer-with-coding-system

@@ -73,14 +73,25 @@
        magit-log-margin-show-shortstat set!magit-log-margin-show-shortstat
        magit-log-margin-width magit-toggle-log-margin-style
        magit-log-format-margin magit-log-format-author-margin
-       magit-log-format-shortstat-margin)
+       magit-log-format-shortstat-margin
+       ;; the wash
+       magit--insert-log magit-log-heading-re magit-log-heading-format
+       magit-log-wash-log magit-log-wash-rev magit-log--wash-summary
+       magit-log-refresh-buffer magit-commit-section-map
+       magit-module-commit-section-map)
  (only (schemacs keymap) lookup-key)
  (only (schemacs transient) transient-values transient--get-children
        transient--suffix-prototype)
- (only (schemacs subr) error-message-string)
+ (only (schemacs subr) error-message-string string-prefix-p)
  (only (schemacs command) command-record-named)
+ (only (schemacs external magit magit-git)
+       *magit-process-git-function* magit--git-executable
+       magit-process-git-arguments)
  (only (schemacs intervals) plist-member)
- (only (schemacs buffer) mode-name)
+ (only (schemacs buffer) mode-name *inhibit-read-only* erase-buffer)
+ (only (schemacs editfns) buffer-string)
+ (only (schemacs search) string-match-p)
+ (only (schemacs external magit magit-section) magit-root-section)
  (only (schemacs external magit magit-mode) magit-buffer-value))
 
 (define %repo (string-append (make-temp-file "magit-log-test" #t) "/"))
@@ -557,5 +568,46 @@
           (append before after
                   (list (magit-log-margin-show-shortstat)
                         (magit-log-margin-width 'age #t 18))))))))
+
+;;------------------------------------------------------------------
+;; The wash (`magit-log.el:1245-1697')
+;;------------------------------------------------------------------
+
+(test-equal "the heading regexp starts with the graph group"
+  #t
+  (string-prefix-p "^\\(?4:" magit-log-heading-re))
+
+(test-assert "the heading format asks git for a form feed between fields"
+  (and (string-prefix? "--format=" magit-log-heading-format)
+       (string-contains magit-log-heading-format "%x0c")))
+
+;; The end-to-end wash: git's own output through `magit--insert-log',
+;; as Emacs 31.1 with Magit 4.7.2 produced "83ae7b0 * master c" for the
+;; equivalent fixture. The commit's hash and branch name are whatever
+;; this repository's are, so the assertion is the shape and the section
+;; tree, not the literal line.
+(parameterize ((*current-buffer* %buffer)
+               (*current-frame* %frame)
+               (*echo-area-buffer* #f)
+               (*frame-list* (list %frame))
+               (*magit-process-git-function* test-process-git))
+  (set-window-buffer! (frame-selected-window %frame) %buffer)
+  (set!buffer-default-directory %buffer %repo)
+  (test-equal "washing git log's output builds a commit section"
+    '((commit) #t)
+    (let ((b (allocate-buffer)))
+      (with-current-buffer b
+        (set!buffer-default-directory b %repo)
+        (magit-log-mode)
+        (set-buffer-local-value! b 'magit--right-margin-config
+                                 (list #t 'age 18 #f 0))
+        (parameterize ((*inhibit-read-only* #t))
+          (erase-buffer)
+          (magit--insert-log #t '("HEAD") '("--graph" "-n256" "--decorate") #f))
+        (let ((root (magit-root-section)))
+          (list (list (oref root type))
+                (let ((text (buffer-string)))
+                  (and (string-match-p "^[0-9a-f]+ \\* .* c\n$" text)
+                       #t))))))))
 
 (test-end)

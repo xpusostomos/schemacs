@@ -26772,3 +26772,27 @@ Sections (`:1958-2156`). The wash's helpers all exist:
 `magit-wash-sequence`, `magit-delete-line`, `magit-insert-section`
 with `(eval ...)` classes, `magit-format-ref-labels`,
 `ansi-color-apply-on-region`, `insert-text-button`.
+
+# magit-log tranche 5: the wash (2026-12-09)
+
+`magit-log.el:1245-1697` is in and **a log buffer now displays git
+log's output**; `magit-log-test` is 52, `editfns-test` 82 (the new
+`reverse-region`), every affected suite green, pty `imports scratch`
+2/2.
+
+- **Guile's `\x0c` escape takes no trailing `;`** (`\x0c;` is FF plus a
+  literal semicolon). Every wash regexp had to lose the semicolon.
+- `magit-margin.scm` now installs the
+  `*magit-maybe-make-margin-overlay-function*` seam magit-git declared
+  and called; the install had been missing since the margin pass.
+- `reverse-region` lives in editfns.scm (placement note); markers do no
+  arithmetic.
+- `*magit-refs-show-commit-count*`/`*magit-refs-focus-column-width*`
+  are declared in magit-log.scm until magit-refs lands.
+
+**Resume point: `magit-log.el:1699-1772`, the section-movement hooks**
+(`magit-log-maybe-show-more-commits`,
+`magit-log-maybe-update-revision-buffer`/`-blob-buffer`, the
+`magit--maybe-update-*` pair and their `run-with-idle-timer`s - a
+`magit-blob-visit` seam), then Select Mode (`:1774`), Cherry Mode
+(`:1890`) and the Log Sections (`:1958-2156`).

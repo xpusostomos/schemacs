@@ -15,7 +15,7 @@
        format format-message get-pos-property point-max point-min
        forward-line goto-char insert insert-and-inherit insert-buffer-substring
        line-beginning-position line-end-position line-number-at-pos message
-       point propertize
+       point propertize reverse-region
        ;; the restriction
        narrow-to-region widen save-restriction buffer-size delete-region
        buffer-substring char-after
@@ -926,5 +926,14 @@
           (list (buffer-local-value m 'deactivate-mark #f)
                 (buffer-local-value m 'mark-active #f)))))))
 (test-end "schemacs_editor_editfns_message_mark")
+
+(test-equal "reverse-region reverses the full lines"
+  "c\nb\na\n"
+  (let ((b (get-buffer-create "*reverse-region*")))
+    (with-current-buffer b
+      (erase-buffer)
+      (insert "a\nb\nc\n")
+      (reverse-region (point-min) (point-max))
+      (buffer-string))))
 
 (test-end "schemacs_editor_editfns")

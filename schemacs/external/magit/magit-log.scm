@@ -85,6 +85,16 @@
    magit-log--color-graph set!magit-log--color-graph
    magit-log--maybe-drop-color-graph
    magit-log-header-line-arguments magit-log-header-line-sentence
+   ;; The wash (`:1245-1697').
+   magit-insert-log magit--insert-log magit-log-heading-format
+   magit-log-heading-re magit-log-cherry-re magit-log-module-re
+   magit-log-bisect-vis-re magit-log-bisect-log-re magit-log-reflog-re
+   magit-reflog-subject-re magit-log-stash-re
+   magit-commit-section-map magit-module-commit-section-map
+   *magit-log-count* magit-log-wash-log magit-log-wash-rev
+   magit-log--wash-summary magit-log-refresh-buffer
+   *magit-reflog-format-subject-function*
+   *magit-refs-show-commit-count* *magit-refs-focus-column-width*
    ;; Log Margin (`:1688-1772').
    magit-log-margin-show-shortstat set!magit-log-margin-show-shortstat
    magit-log-margin-width magit-toggle-log-margin-style
@@ -134,7 +144,7 @@
           set-buffer-local-value! with-current-buffer erase-buffer
           get-buffer-create set!buffer-read-only *inhibit-read-only*
           default-directory set!buffer-default-directory)
-    (only (schemacs fns) nth concat string-search mapconcat mapcar)
+    (only (schemacs fns) nth concat string-search mapconcat mapcar length=)
     (only (schemacs data) atom string-to-number stringp)
     (only (schemacs subr) intern apply-partially cdr-safe)
     (only (schemacs core byte-run) make-obsolete-variable)
@@ -146,30 +156,40 @@
     (only (schemacs core seq) seq-some seq-find)
     (only (schemacs print) prin1)
     (only (schemacs editfns) goto-char message point eobp save-excursion
-          buffer-substring-no-properties)
+          buffer-substring-no-properties pos-bol propertize reverse-region
+          insert buffer-string forward-line point-min point-max)
     (only (schemacs timefns) format-time-string)
     (only (schemacs calendar time-date) seconds-to-time)
     (only (schemacs international mule-util) truncate-string-to-width)
     (only (schemacs core eieio) defclass cl-defmethod oref oset)
+    (only (schemacs core syntax-macros) while-e prog1)
     (only (schemacs editfns) format)
     (only (schemacs keymap) make-sparse-keymap define-key)
     (only (schemacs cmds) self-insert-command)
     (only (schemacs subr) split-string user-error string-prefix-p remove
           string-trim-left ensure-list delq string-replace
-          with-temp-buffer)
+          with-temp-buffer flatten-tree)
     (only (schemacs core pcase) pcase-let pcase-let*)
-    (only (schemacs core cl-seq) cl-delete cl-intersection)
-    (only (schemacs search) string-match match-beginning regexp-quote)
+    (only (schemacs core cl-seq) cl-delete cl-intersection cl-find-if)
+    (only (schemacs core cl-macs) cl-defun cl-return-from)
+    (only (schemacs core byte-run) make-obsolete)
+    (only (schemacs search) string-match match-beginning regexp-quote
+          string-match-p looking-at re-search-forward match-string)
     ;; Emacs's `match-str' is Magit's shorthands abbreviation for
     ;; `match-string-no-properties'.
     (rename (only (schemacs search) match-string-no-properties)
             (match-string-no-properties match-str))
-    (only (schemacs textprop) get-text-property
+    (only (schemacs textprop) get-text-property put-text-property
           previous-single-property-change next-single-property-change)
     (only (schemacs window) get-buffer-window with-selected-window
           pop-to-buffer-same-window switch-to-buffer-other-window)
     (only (schemacs frame) selected-frame)
     (only (schemacs help) substitute-command-keys)
+    (only (schemacs core regexp-opt) regexp-opt)
+    (only (schemacs eval) run-hook-wrapped)
+    (only (schemacs button) insert-text-button)
+    (only (schemacs ansi-color) ansi-color-apply-on-region)
+    (only (schemacs cmds) delete-char forward-char)
     (only (schemacs core seq) seq-filter)
     (only (schemacs transient)
           transient-current-command transient-args transient-values
@@ -183,13 +203,18 @@
           transient-read-number-N+ transient-read-date
           transient-prefix <transient-prefix>)
     (only (schemacs external magit magit-base)
+          magit-delete-line
+          magit-set-header-line-format
           magit-which-function magit-custom-initialize-reset
           magit-completing-read-multiple magit-read-string
           magit--eol-substring magit--with-temp-position
-          magit--ellipsis magit-bind-match-strings)
+          magit--ellipsis magit-bind-match-strings
+          <magit-commit-section>)
     (only (schemacs external magit magit-transient)
           magit-transient-read-persons)
     (only (schemacs external magit magit-git)
+          magit--git-wash magit-git-global-arguments magit-format-ref-labels
+          magit-abbrev-length magit-rev-parse
           magit-file-relative-name magit-rev-format
           magit-git-version>= magit-list-refnames
           magit-revision-history magit-get-current-branch
@@ -203,18 +228,27 @@
           magit-get-current-tag magit-commit-at-point
           magit-rev-fixup-target)
     (only (schemacs external magit magit-diff)
-          magit-diff-visit-file--noselect)
+          magit-diff-visit-file--noselect magit-diff--maybe-add-stat-arguments
+          magit-diff-wash-diffs magit-diff--region-range)
     (only (schemacs external magit magit-process)
           magit-process-git magit-run-git)
     (only (schemacs external magit magit-section)
+          magit-insert-section magit-wash-sequence magit-insert-heading
+          magit-section-value-if magit-menu-item magit-menu-common-value
+          set!magit-section-preserve-visibility
+          set!magit-section-inhibit-markers
+          set!magit-section-insert-in-reverse
+          magit-insert-section--current
           magit-section-update-highlight magit-root-section
           magit-section-match set!magit--imenu-item-types
           magit-current-section magit-section-siblings magit-section-goto
           magit--propertize-face)
     (only (schemacs external magit magit-margin)
+          magit--right-margin-active
           magit-margin-set-variable magit-log-margin--custom-type
           register-magit-margin-width-function!
           magit-make-margin-overlay magit-set-buffer-margins
+          magit-maybe-make-margin-overlay
           magit--right-margin-option magit--right-margin-config
           magit--age magit--age-spec)
     (only (schemacs external magit magit-mode)
@@ -225,7 +259,7 @@
           magit-go-backward magit-go-forward magit-previous-section
           magit-buffer-value register-magit-mode-function!
           magit-setup-buffer-internal magit-mode magit-buffer-revision
-          magit-mode-bury-buffer)
+          magit-mode-bury-buffer register-magit-refresh-buffer!)
     (only (schemacs external magit magit-diff)
           *magit-status-use-buffer-arguments*
           magit-highlight-squash-markers magit-highlight-bracket-keywords))
@@ -1731,6 +1765,476 @@ The shortstat style is experimental and rather slow."
                     files))
                  "")
              ""))))
+
+    ;;----------------------------------------------------------------
+    ;; The log section's format, its insertion, and the wash
+    ;; (`magit-log.el:1245-1697').
+    ;;
+    ;; Emacs has this between the Log Mode section (whose
+    ;; `magit-log-refresh-buffer' calls the inserter) and Log Margin;
+    ;; here it follows them, with `magit-log-refresh-buffer' carried
+    ;; with the inserter it calls - the file's placement pattern.
+    ;;----------------------------------------------------------------
+
+    (define (magit-insert-log revs . rest-arg)
+      "Insert a log section.
+Do not add this to a hook variable."
+      (magit--insert-log #f revs
+                         (and (pair? rest-arg) (car rest-arg))
+                         (and (pair? rest-arg) (pair? (cdr rest-arg))
+                              (cadr rest-arg))))
+    (make-obsolete 'magit-insert-log 'magit--insert-log "Magit 4.0.0")
+
+    (define magit-log-heading-format
+      ;; See `magit-log-heading-re'.
+      (string-append "--format="
+                     "%s"         ;  4     graph    --graph
+                     "%%h%%x0c"   ;  1 %h  hash
+                     "%s%%x0c"    ;  3 %D  refs     --decorate
+                     "%s%%x0c"    ;  7 %G? gpg      --show-signature
+                     "%%aN%%x0c"  ;  5 %aN author
+                     "%s%%x0c"    ;  6 %at date     magit-log-margin-show-committer-date
+                     "%s%%x0c"    ; 12 %() trailers magit-log-trailer-labels
+                     "%%s"        ;  2 %s  msg
+                     "%s"))       ; \n ..  headers  magit-log-revision-headers-format
+
+    (define (magit--insert-log keep-error revs . rest-arg)
+      "Insert a log section.
+Do not add this to a hook variable."
+      (let ((args (and (pair? rest-arg) (car rest-arg)))
+            (files (and (pair? rest-arg) (pair? (cdr rest-arg))
+                        (cadr rest-arg))))
+        (set!magit-section-preserve-visibility #t) ; TODO do it here?
+        (parameterize
+            ((magit-git-global-arguments
+              (remove "--literal-pathspecs" (magit-git-global-arguments))))
+          (magit--git-wash (apply-partially magit-log-wash-log 'log) keep-error
+            "log"
+            (format magit-log-heading-format
+                    (if (and (member "--left-right" args)
+                             (not (member "--graph" args)))
+                        "%m "
+                        "")
+                    (if (member "--decorate" args) "%D" "")
+                    (if (not (member "--show-signature" args))
+                        ""
+                        (begin
+                          (set! args (remove "--show-signature" args))
+                          (let ((limit (magit-log-get-commit-limit args)))
+                            (cond
+                             ((not limit)
+                              (message
+                               "Dropping --show-signature because -n isn't set (see %s)"
+                               'magit-log-show-signatures-limit)
+                              "")
+                             ((> limit (*magit-log-show-signatures-limit*))
+                              (message
+                               "Dropping --show-signature because -n is larger than %s"
+                               'magit-log-show-signatures-limit)
+                              "")
+                             (else "%G?")))))
+                    (if (*magit-log-margin-show-committer-date*) "%ct" "%at")
+                    (if (*magit-log-trailer-labels*)
+                        (format "%%(trailers:%s%s)"
+                                (if (not (equal? (cdr (*magit-log-trailer-labels*))
+                                                 ""))
+                                    (concat (cdr (*magit-log-trailer-labels*))
+                                            ",")
+                                    "")
+                                "unfold=true,separator=^^,key_value_separator=^_")
+                        "")
+                    (if (member "++header" args)
+                        (if (member "--graph" (begin
+                                                (set! args (remove "++header" args))
+                                                args))
+                            (concat "\n" (*magit-log-revision-headers-format*)
+                                    "\n")
+                            (concat "\n" (*magit-log-revision-headers-format*)
+                                    "\n"))
+                        ""))
+            (begin
+              (let ((order (seq-find
+                            (lambda (arg)
+                              (string-match "^\\+\\+order=\\(.+\\)$" arg))
+                            args)))
+                (when order
+                  (set! args (cons (format "--%s-order" (match-str 1 order))
+                                   (remove order args)))))
+              (when (member "--decorate" args)
+                (set! args (cons "--decorate=full"
+                                 (remove "--decorate" args))))
+              (when (member "--reverse" args)
+                (set! args (remove "--graph" args)))
+              (set! args (magit-diff--maybe-add-stat-arguments args))
+              args)
+            "--use-mailmap" "--no-prefix" revs "--" (or files '())))))
+
+    (cl-defmethod magit-menu-common-value ((_section magit-commit-section))
+      (or (magit-diff--region-range)
+          (oref (magit-current-section) value)))
+
+    (defvar-keymap magit-commit-section-map
+      :doc "Keymap for `commit' sections."
+      "<remap> <magit-visit-thing>" 'magit-show-commit
+      "<3>" (magit-menu-item "Apply %x" 'magit-cherry-apply)
+      "<2>" (magit-menu-item "Show commit %x" 'magit-show-commit
+                             '(:visible (region-active-p)))
+      "<1>" (magit-menu-item "Diff %x" 'magit-diff-range
+                             '(:visible (region-active-p))))
+
+    (defvar-keymap magit-module-commit-section-map
+      :doc "Keymap for `module-commit' sections."
+      :parent magit-commit-section-map)
+
+    ;; The wash's field delimiter is a form feed (`\x0c'), which
+    ;; `magit-log-heading-format' asks Git for. It is written with
+    ;; Guile's `\x0c' string escape because a literal one is
+    ;; invisible in the source.
+    (define magit-log-heading-re
+      ;; Use a form feed instead of a null byte as the delimiter
+      ;; because using the latter interferes with the graph prefix when
+      ;; ++header is used.
+      (string-append "^"
+                     "\\(?4:[-_/|\\*o<>. ]*\\)"               ; graph
+                     "\\(?1:[0-9a-fA-F]+\\)?\x0c"            ; hash
+                     "\\(?3:[^\x0c\n]+\\)?\x0c"             ; refs
+                     "\\(?7:[BGUXYREN]\\)?\x0c"              ; gpg
+                     "\\(?5:[^\x0c\n]*\\)\x0c"              ; author
+                     ;; Prior to Git v2.19.0, "git rebase -i --root"
+                     ;; corrupted the root's author date.  Keep date
+                     ;; optional because even though we no longer support
+                     ;; such old releases, the roots they create may
+                     ;; live on.
+                     "\\(?6:[^\x0c\n]*\\)\x0c"              ; date
+                     "\\(?12:[^\x0c\n]+\\)?\x0c"            ; trailers
+                     "\\(?2:.*\\)$"))                         ; msg
+
+    (define magit-log-cherry-re
+      (string-append "^"
+                     "\\(?8:[-+]\\) "                         ; cherry
+                     "\\(?1:[0-9a-fA-F]+\\) "                 ; hash
+                     "\\(?2:.*\\)$"))                         ; msg
+
+    (define magit-log-module-re
+      (string-append "^"
+                     "\\(?:\\(?11:[<>]\\) \\)?"               ; side
+                     "\\(?1:[0-9a-fA-F]+\\) "                 ; hash
+                     "\\(?2:.*\\)$"))                         ; msg
+
+    (define magit-log-bisect-vis-re
+      (string-append "^"
+                     "\\(?4:[-_/|\\*o<>. ]*\\)"               ; graph
+                     "\\(?1:[0-9a-fA-F]+\\)?\x0c"            ; hash
+                     "\\(?3:[^\x0c\n]+\\)?\x0c"             ; refs
+                     "\\(?2:.*\\)$"))                         ; msg
+
+    (define magit-log-bisect-log-re
+      (string-append "^# "
+                     "\\(?3:[^: \n]+:\\) "                    ; "refs"
+                     "\\[\\(?1:[^]\n]+\\)\\] "                ; hash
+                     "\\(?2:.*\\)$"))                         ; msg
+
+    (define magit-log-reflog-re
+      (string-append "^"
+                     "\\(?1:[^\x0c\n]+\\)\x0c"              ; hash
+                     "\\(?5:[^\x0c\n]*\\)\x0c"              ; author
+                     ;; date / refsub / msg
+                     "\\(?:\\(?:[^@\n]+@{\\(?6:[^}\n]+\\)}\x0c"
+                     "\\(?10:merge \\|autosave \\|restart \\|rewritten \\|[^:\n]+: \\)?"
+                     "\\(?2:.*\\)\\)\\|\x0c\\)$"))
+
+    (define magit-reflog-subject-re
+      (string-append "\\(?1:[^ ]+\\) ?"                       ; command
+                     "\\(?2:\\(?: ?-[^ ]+\\)+\\)?"            ; option
+                     "\\(?: ?(\\(?3:[^)]+\\))\\)?"))          ; type
+
+    (define magit-log-stash-re
+      (string-append "^"
+                     "\\(?1:[^\x0c\n]+\\)\x0c"              ; "hash"
+                     "\\(?5:[^\x0c\n]*\\)\x0c"              ; author
+                     "\\(?6:[^\x0c\n]+\\)\x0c"              ; date
+                     "\\(?2:.*\\)$"))                         ; msg
+
+    ;; `magit-refs.el''s two settings, read by the cherry style's
+    ;; indent. **Placement departure** until magit-refs.scm lands (the
+    ;; `*magit-status-use-buffer-arguments*` precedent); magit-refs
+    ;; imports them from here when it does.
+    (define-custom *magit-refs-show-commit-count* #f
+      "Whether to show commit counts in Magit-Refs mode buffers.
+
+all    Show counts for branches and tags.
+branch Show counts for branches only.
+nil    Never show counts."
+      :group 'magit-refs
+      :type '(choice (const :tag "Never" nil)
+                     (const :tag "Branches and tags" all)
+                     (const :tag "Branches only" branch)))
+
+    (define-custom *magit-refs-focus-column-width* 5
+      "Width of the focus column in `magit-refs-mode' buffers."
+      :group 'magit-refs
+      :type 'integer)
+
+    ;; `magit-reflog.el''s `magit-reflog-format-subject' is a
+    ;; `declare-function` in Emacs; that library is not ported, so the
+    ;; arm that uses it arrives through a seam.
+    (define *magit-reflog-format-subject-function* (make-parameter #f))
+
+    ;; `defvar magit-log-count': `magit-log-wash-log' `let'-binds it,
+    ;; so it is a parameter here.
+    (define *magit-log-count* (make-parameter #f))
+
+    (define (magit-log-wash-log style args)
+      (set! args (flatten-tree args))
+      (when (if (derived-mode-p 'magit-log-mode)
+                (magit-log--color-graph)
+                (and (member "--graph" args)
+                     (member "--color" args)))
+        (let ((ansi-color-apply-face-function
+               (lambda (beg end face)
+                 (put-text-property beg end 'font-lock-face
+                                    (or face 'magit-log-graph)))))
+          (ansi-color-apply-on-region (point-min) (point-max))))
+      (when (eq? style 'cherry)
+        (reverse-region (point-min) (point-max)))
+      (parameterize ((*magit-log-count* 0))
+        (when (looking-at "^\\.\\.\\.")
+          (magit-delete-line))
+        (magit-wash-sequence
+         (apply-partially magit-log-wash-rev style (magit-abbrev-length)))
+        (if (derived-mode-p 'magit-log-mode 'magit-reflog-mode)
+            (when (eq? (*magit-log-count*) (magit-log-get-commit-limit))
+              (magit-insert-section (longer)
+                (insert-text-button
+                 (substitute-command-keys
+                  (format "Type \\<%s>\\[%s] to show more history"
+                          'magit-log-mode-map
+                          'magit-log-double-commit-limit))
+                 'action (lambda (_button)
+                           (magit-log-double-commit-limit))
+                 'follow-link #t
+                 'mouse-face 'magit-section-highlight)))
+            (insert #\newline))))
+
+    (cl-defun magit-log-wash-rev (style abbrev)
+      (when (derived-mode-p 'magit-log-mode 'magit-reflog-mode)
+        (*magit-log-count* (+ 1 (*magit-log-count*))))
+      (looking-at
+       (cond ((eq? style 'log)        magit-log-heading-re)
+             ((eq? style 'cherry)     magit-log-cherry-re)
+             ((eq? style 'module)     magit-log-module-re)
+             ((eq? style 'reflog)     magit-log-reflog-re)
+             ((eq? style 'stash)      magit-log-stash-re)
+             ((eq? style 'bisect-vis) magit-log-bisect-vis-re)
+             ((eq? style 'bisect-log) magit-log-bisect-log-re)
+             (else magit-log-heading-re)))
+      (let* ((hash     (match-str 1))
+             (msg      (match-str 2))
+             (refs     (match-str 3))
+             (refs     (and refs (magit-format-ref-labels refs)))
+             (graph    (match-string 4))
+             (author   (match-str 5))
+             (date     (match-str 6))
+             (gpg      (match-str 7))
+             (cherry   (match-str 8))
+             (refsub   (match-str 10))
+             (side     (match-str 11))
+             (trailers (match-str 12))
+             (trailers (and trailers
+                            (let ((labels (*magit-log-trailer-labels*)))
+                              ((car labels)
+                               (mapcar (lambda (s) (split-string s "^_"))
+                                       (split-string trailers "^^"))))))
+             (align    (or (eq? style 'cherry)
+                           (not (member "--stat" (magit-buffer-log-args)))))
+             (non-graph-re (if (eq? style 'bisect-vis)
+                               magit-log-bisect-vis-re
+                               magit-log-heading-re)))
+        (magit-delete-line)
+        ;; If the reflog entries have been pruned, the output of `git
+        ;; reflog show' includes a partial line that refers to the hash
+        ;; of the youngest expired reflog entry.
+        (when (and (eq? style 'reflog) (not date))
+          (cl-return-from magit-log-wash-rev #t))
+        (magit-insert-section
+            ((eval (cond ((eq? style 'stash) 'stash)
+                         ((eq? style 'module) 'module-commit)
+                         (else 'commit)))
+             hash)
+          (set! hash (propertize
+                      (if (eq? style 'bisect-log)
+                          (magit-rev-parse "--short" hash)
+                          hash)
+                      'font-lock-face
+                      (cond ((and gpg (char=? (string-ref gpg 0) #\G))
+                             'magit-signature-good)
+                            ((and gpg (char=? (string-ref gpg 0) #\B))
+                             'magit-signature-bad)
+                            ((and gpg (char=? (string-ref gpg 0) #\U))
+                             'magit-signature-untrusted)
+                            ((and gpg (char=? (string-ref gpg 0) #\X))
+                             'magit-signature-expired)
+                            ((and gpg (char=? (string-ref gpg 0) #\Y))
+                             'magit-signature-expired-key)
+                            ((and gpg (char=? (string-ref gpg 0) #\R))
+                             'magit-signature-revoked)
+                            ((and gpg (char=? (string-ref gpg 0) #\E))
+                             'magit-signature-error)
+                            (else 'magit-hash))))
+          (when cherry
+            (when (and (derived-mode-p 'magit-refs-mode)
+                     (*magit-refs-show-commit-count*))
+              (insert (make-string (- (*magit-refs-focus-column-width*) 1)
+                                   #\space)))
+            (insert (propertize cherry 'font-lock-face
+                                (if (equal? cherry "-")
+                                    'magit-cherry-equivalent
+                                    'magit-cherry-unmatched)))
+            (insert #\space))
+          (when side
+            (insert (propertize side 'font-lock-face
+                                (if (equal? side "<")
+                                    'magit-cherry-equivalent
+                                    'magit-cherry-unmatched)))
+            (insert #\space))
+          (when align
+            (insert hash #\space))
+          (when graph
+            (insert graph))
+          (unless align
+            (insert hash #\space))
+          (unless (*magit-log-show-refname-after-summary*)
+            (when refs
+              (insert refs #\space))
+            (when trailers
+              (insert trailers #\space)))
+          (when (eq? style 'reflog)
+            (insert (format "%-2s " (- (*magit-log-count*) 1)))
+            (when refsub
+              (let ((subject (*magit-reflog-format-subject-function*)))
+                (if subject
+                    (insert (subject
+                             (substring refsub 0
+                                        (if (string-search ":" refsub) -2 -1))))
+                    (error "magit-reflog-format-subject: (schemacs external magit magit-reflog) is not ported")))))
+          (insert (magit-log--wash-summary msg))
+          (when (*magit-log-show-refname-after-summary*)
+            (when refs
+              (insert #\space refs))
+            (when trailers
+              (insert #\space trailers)))
+          (insert #\newline)
+          (when (memq style '(log reflog stash))
+            (goto-char (pos-bol))
+            (when (and refsub
+                       (string-match "\\`\\([^ ]\\) \\+\\(..\\)\\(..\\)" date))
+              (set! date (+ (string-to-number (match-str 1 date))
+                            (* (string-to-number (match-str 2 date)) 60 60)
+                            (* (string-to-number (match-str 3 date)) 60))))
+            (magit-log-format-margin hash author date))
+          (when (and (eq? style 'cherry)
+                     (magit--right-margin-active))
+            (apply magit-log-format-margin
+                   (cons hash (split-string (magit-rev-format "%aN%x00%ct" hash)
+                                            "\x00"))))
+          (when (and graph (not (eobp)) (not (looking-at non-graph-re)))
+            ;; A literal record separator (`\x1e') marks the
+            ;; header block in the output.
+            (when (looking-at "\x1e")
+              (magit-insert-heading)
+              (delete-char 1)
+              (magit-insert-section (commit-header)
+                (forward-line)
+                (magit-insert-heading)
+                (re-search-forward "\x1e")
+                (delete-char -1)
+                (forward-char)
+                (insert #\newline))
+              (delete-char 1))
+            (if (looking-at "^\\(---\\|\n \\|\ndiff\\)")
+                (let ((limit (save-excursion
+                               (and (re-search-forward non-graph-re #f #t)
+                                    (match-beginning 0)))))
+                  (unless (oref magit-insert-section--current content)
+                    (magit-insert-heading))
+                  (delete-char (if (looking-at "\n") 1 4))
+                  (magit-diff-wash-diffs (list "--stat") limit))
+                (begin
+                  (when align
+                    (set! align (make-string (+ abbrev 1) #\space)))
+                  (when (and (not (eobp)) (not (looking-at non-graph-re)))
+                    (when align
+                      (set! align (make-string (+ abbrev 1) #\space)))
+                    (while-e (and (not (eobp)) (not (looking-at non-graph-re)))
+                      (when align
+                        (save-excursion (insert align)))
+                      (forward-line)
+                      (magit-make-margin-overlay))
+                    ;; When "--format" is used and its value isn't one of
+                    ;; the predefined formats, then "git log" does not
+                    ;; insert a separator line.
+                    (save-excursion
+                      (forward-line -1)
+                      (looking-at "[-_/|\\*o<>. ]*"))
+                    (set! graph (match-string 0))
+                    (unless (string-match-p "[/\\.]" graph)
+                      (insert graph #\newline))))))))
+      #t)
+
+    (define (magit-log--wash-summary summary)
+      (with-temp-buffer
+        (save-excursion (insert summary))
+        (run-hook-wrapped (magit-log-wash-summary-hook)
+                          (lambda (fn)
+                            (prog1 #f (save-excursion (fn)))))
+        (buffer-string)))
+
+    (define (magit-log-refresh-buffer)
+      (let ((revs  (magit-buffer-log-revisions))
+            (args  (magit-buffer-log-args))
+            (files (magit-buffer-log-files))
+            (limit (magit-log-get-commit-limit)))
+        (magit-set-header-line-format
+         ((*magit-log-header-line-function*) revs args files))
+        (unless (length= files 1)
+          (set! args (remove "--follow" args)))
+        (when (and (car (*magit-log-remove-graph-args*))
+                   (let ((re (concat "^" (regexp-opt
+                                          (*magit-log-remove-graph-args*)))))
+                     (seq-some (lambda (arg) (string-match-p re arg)) args)))
+          (set! args (remove "--graph" args)))
+        (set! args (magit-log--maybe-drop-color-graph args limit))
+        ;; Emacs's `when-let*' over the doubled limit and the count;
+        ;; the bindings are tried in order and `revs' is replaced by
+        ;; its single element at the fourth test.
+        (let* ((limit2 (and limit (* 2 limit)))
+               (count (and limit2
+                           (length= revs 1)
+                           (> limit2 1024) ; otherwise it's fast enough
+                           (begin (set! revs (car revs)) revs)
+                           (not (string-search ".." revs))
+                           (not (member revs '("--all" "--branches")))
+                           (not (seq-some
+                                 (lambda (arg)
+                                   (seq-some
+                                    (lambda (hack) (string-prefix-p hack arg))
+                                    magit-log-disable-graph-hack-args))
+                                 args))
+                           (magit-git-string "rev-list" "--count"
+                                             "--first-parent" args revs))))
+          (when count
+            (set! revs (if (< (string-to-number count) limit2)
+                           revs
+                         (format "%s~%s..%s" revs limit2 revs)))))
+        (let ((delay (cl-find-if
+                      (lambda (arg) (member arg '("++header" "--patch" "--stat")))
+                      args)))
+          (set!magit-section-inhibit-markers (if delay 'delay #t))
+          (set!magit-section-insert-in-reverse (not delay)))
+        (magit-insert-section (logbuf)
+          (magit--insert-log #t revs args files))))
+
+    (register-magit-refresh-buffer! 'magit-log-mode magit-log-refresh-buffer)
 
   )
 )

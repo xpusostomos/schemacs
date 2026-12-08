@@ -23,7 +23,8 @@
     (only (schemacs custom) define-custom)
     ;; `message` is what the progress reporters display through
     ;; (`subr.scm` is below this library and cannot call it).
-    (only (schemacs subr) *progress-reporter-message-function*)
+    (only (schemacs subr) *progress-reporter-message-function* user-error)
+    (only (schemacs core syntax-macros) while-e)
     ;; The printer `%s' and `%S' substitute - print.c's `princ-to-string'
     ;; and `prin1-to-string'. `print.scm' is below this library and does
     ;; not import it.
@@ -266,7 +267,7 @@ point-marker
    buffer-substring-no-properties
    compare-buffer-substrings
    propertize
-   delete-and-extract-region
+   delete-and-extract-region reverse-region
    forward-line
    *inhibit-field-text-motion*
    constrain-to-field field-beginning field-end
@@ -1761,6 +1762,51 @@ Point in BUFFER will be placed after the inserted text."
                    body ...
                    (buffer-string)))
                (lambda () (%kill-buffer out))))))))
+
+    (define-command (reverse-region beg end)
+      ;; GNU Emacs's `reverse-region' (`sort.el'), carried here with a
+      ;; **placement departure**: sort.el is not ported; magit-log's
+      ;; cherry wash is its only caller, and this is the library that
+      ;; has the line and region primitives it is written with.
+      "Reverse the order of lines in a region.
+When called from Lisp, takes two point or marker arguments, BEG and END.
+If BEG is not at the beginning of a line, the first line of those
+to be reversed is the line starting after BEG.
+If END is not at the end of a line, the last line to be reversed
+is the one that ends before END."
+      (when (> beg end)
+        (let ((mid end)) (set! end beg) (set! beg mid)))
+      (save-excursion
+        ;; Put beg at the start of a line and end and the end of one --
+        ;; the largest possible region which fits this criteria.
+        (goto-char beg)
+        (or (bolp) (forward-line 1))
+        (set! beg (point))
+        (goto-char end)
+        ;; The test for bolp is for those times when end is on an empty
+        ;; line; it is probably not the case that the line should be
+        ;; included in the reversal; it isn't difficult to add it
+        ;; afterward.
+        (or (and (eolp) (not (bolp)))
+            (begin (forward-line -1) (goto-char (line-end-position))))
+        (set! end (point-marker))
+        (when (<= (marker-position end) beg)
+          (user-error "There are no full lines in the region"))
+        ;; The real work.  This thing cranks through memory on large
+        ;; regions.
+        (let ((ll '()) (do #t))
+          (while-e do
+            (goto-char beg)
+            (set! ll (cons (buffer-substring
+                            (point)
+                            (begin (goto-char (line-end-position)) (point)))
+                           ll))
+            (set! do (/= (point) (marker-position end)))
+            (delete-region beg (if do (+ (point) 1) (point))))
+          (while-e (pair? (cdr ll))
+            (insert (car ll) "\n")
+            (set! ll (cdr ll)))
+          (insert (car ll)))))
 
     (define (delete-and-extract-region beg end)
       ;; GNU Emacs's `delete-and-extract-region' (editfns.c): "Delete
