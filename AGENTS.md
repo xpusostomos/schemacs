@@ -27773,3 +27773,46 @@ ediff-mult (2,427, the meta-buffer machinery), then ediff-util (4,098, the big o
 it installs every remaining seam and defines
 `ediff-setup-control-buffer`), ediff, ediff-ptch, ediff-vers,
 ediff-hook, smerge-mode, and magit-ediff last.
+
+## ediff-merg landed (2026-12-09)
+
+`schemacs/vc/ediff-merg.scm` is `lisp/vc/ediff-merg.el` whole; 33 tests.
+It is the **lower** library of the ediff-merg/ediff-util cycle (Emacs's
+ediff-util requires it): the four ediff-util helpers
+(`ediff-get-region-contents`, `ediff-copy-diff`,
+`ediff-jump-to-difference`, `ediff-recenter`) are seam parameters this
+library declares and ediff-util must install. It fills ediff-diff's
+`*ediff-default-variant-function*` and
+`*ediff-looks-like-combined-merge-function*` at load.
+
+Things the next session needs:
+
+- **`ediff-quit-merge-hook` is declared empty**; ediff-util must set
+  its standard, `ediff-maybe-save-and-delete-merge`, when it loads (a
+  hook holds procedures here, and Emacs's standard is a symbol that
+  needs no definition).
+- **ediff-diff no longer exports its internal `ediff-default-variant`
+  thunk** - ediff-merg owns the Emacs name as a define-custom.
+- **Two sites read the `ediff-merge-job` *variable***
+  (`ediff-looks-like-combined-merge`, `ediff-shrink-window-C`), which
+  in this tree is the accessor pair `ediff-merge-job-value`; the
+  function `ediff-merge-job` is a different fact and returns the
+  classification.
+- **`write-file-functions` is now a primitive** in files.scm
+  (`*write-file-functions*`, parameter + buffer-local half, permanent
+  local, run by `save-buffer` with `run-hook-with-args-until-success`
+  at Emacs's place). ediff-util's `add-hook` for `ediff-set-merge-mode`
+  will use it.
+- `ediff-init`'s three state readers now answer `#f` where they used to
+  answer the unspecified value (the `if`-with-no-else trap, caught by
+  `ediff-merge-changed-from-default-p`). `ediff-wind` exports the two
+  setters ediff-merg needs.
+
+Full battery on the settled tree: **227 suites, exit 0**. The pty
+battery is still owed.
+
+Next: ediff-mult (2,427, the meta-buffer machinery), then ediff-util
+(4,098, the big one - it installs every remaining seam, including this
+library's four, and defines `ediff-setup-control-buffer` and
+`ediff-maybe-save-and-delete-merge`), ediff, ediff-ptch, ediff-vers,
+ediff-hook, smerge-mode, and magit-ediff last.

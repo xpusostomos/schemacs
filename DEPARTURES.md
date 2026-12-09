@@ -35899,3 +35899,95 @@ Tests: `test/vc/ediff-wind-test.scm` (9), every expectation measured
 on Emacs 31.1 first: the parameter alist (16 entries, name "Ediff"),
 the narrow/wide control ids and the base title, the dedicated-window
 queries, the lowest-window selection, and the setup option's standard.
+
+# ediff-merg, the fifth tranche (2026-12-09)
+
+`lisp/vc/ediff-merg.el` (383 lines) is ported whole as
+`schemacs/vc/ediff-merg.scm`: the options, the merge-state predicates,
+the combined-region builder, the state-of-diff classifier,
+`ediff-do-merge`, `ediff-re-merge`, `ediff-shrink-window-C`,
+`ediff-combine-diffs`, `ediff-looks-like-combined-merge` and
+`ediff-merge-changed-from-default-p`.
+
+**The layer.** Emacs's `ediff-merg` requires `ediff-util` and is
+required *by* it (ediff-util.el:37), so the two libraries call each
+other - a cycle Emacs resolves at run time. Here ediff-merg is the
+lower one: `ediff-get-region-contents`, `ediff-copy-diff`,
+`ediff-jump-to-difference` and `ediff-recenter` arrive through four
+seam parameters (`*ediff-get-region-contents-function*` and its
+siblings), installed by ediff-util as it loads;
+`ediff-get-diff-posn` comes from ediff-diff's existing seam.
+`ediff-default-variant` (a defcustom here, read by calling) fills
+ediff-diff's `*ediff-default-variant-function*`, and
+`ediff-looks-like-combined-merge` fills its other seam. **The internal
+thunk ediff-diff used to export under the plain name is no longer
+exported** - ediff-merg owns the Emacs name now, and two exports of it
+would be two bindings (`loadup-tests`' clash rule).
+
+**Departures, all in the file's header.**
+
+- `ediff-quit-merge-hook`'s standard is
+  `ediff-maybe-save-and-delete-merge`, which is ediff-util's (above),
+  so the hook is declared empty and ediff-util must install the
+  procedure as its default when it loads. (Emacs's standard is the
+  *symbol*, which needs no definition; a hook here holds procedures.)
+- `ediff-show-clashes-only` and
+  `ediff-skip-merge-regions-that-differ-from-default` are `:local t`
+  in Emacs; this port keeps them global with the other Ediff options
+  (ediff-wind's header names the same departure). Nothing reads them
+  outside the control buffer.
+- `state-of-merge` (the C's `(defvar state-of-merge)`) is a local
+  variable in the two functions that `setq` it; nothing else reads it.
+- `ediff-set-state-of-all-diffs-in-all-buffers` is a `defsubst` in
+  Emacs; a procedure here.
+- **Order**: `ediff-merge-changed-from-default-p` and
+  `ediff-combine-diffs` are defined before their callers (Emacs has
+  them after, and resolves them at run time); a compiled Scheme
+  library resolves in order.
+- Two sites read the **variable** `ediff-merge-job`
+  (`ediff-looks-like-combined-merge`, `ediff-shrink-window-C`), not the
+  function of the same name - a Lisp-2 collision in Emacs; they are
+  `(ediff-merge-job-value)` here, and that is what makes
+  `ediff-looks-like-combined-merge` do anything at all.
+- `ediff-shrink-window-C`'s `(let ((ediff-merge-window-share ...)) ...)`
+  is a save/set/restore of the buffer-local slot (`dynamic-wind`),
+  which is what a dynamic binding of a buffer-local means while
+  `ediff-recenter` runs in the control buffer.
+
+**The primitive this needed: `write-file-functions`** (`files.el:624`,
+a `defvar` with `permanent-local`). `ediff-set-merge-mode` is put on it
+so that saving the merge buffer re-runs `normal-mode` and removes
+itself. `files.scm` now has `*write-file-functions*` (a parameter whose
+buffer-local half `add-hook`'s LOCAL arm writes) and `save-buffer` runs
+it with `run-hook-with-args-until-success` where `basic-save-buffer`
+does (`files.el:6250`), skipping the write, its modtime recording and
+the "Wrote" message when a hook answers non-nil - `after-save-hook` and
+the modified-flag clearing still run, as in Emacs. `write-contents-
+functions` and the obsolete `local-write-file-hooks` are not carried.
+
+**Two fixes under it, both real:**
+
+1. `ediff-init.scm`'s `ediff-get-state-of-diff`,
+   `ediff-get-state-of-merge` and `ediff-get-state-of-ancestor` ended
+   in an `if` with no else arm, so a dead buffer C or an absent merge
+   vector answered the *unspecified* value - which is true - and
+   `ediff-merge-changed-from-default-p`'s `(or ... "")` then handed it
+   to `string-match` ("string-length: expecting string"). They answer
+   `#f`, which is Emacs's nil.
+2. `ediff-wind.scm` did not export `set!ediff-merge-window-share` or
+   `set!ediff-window-config-saved`; ediff-merg (and ediff-util) write
+   both.
+
+Tests: `test/vc/ediff-merg-test.scm` (33), every expectation measured
+on Emacs 31.1 first (its internals reached in Emacs by cl-letf-ing
+`ediff-get-region-contents`/`ediff-copy-diff`/`ediff-jump-to-difference`
+and binding `ediff-job-name`/`ediff-state-of-merge`): the five options,
+the combined region byte for byte, the four did-it-change rows, the
+non-clash position/answers, the delimiter-span list
+`(1 18 23 40 45 61 66 77)`, the copy/jump calls of
+`ediff-combine-diffs` (a prefix makes it region N-1 and it jumps to N),
+the do-merge copy table (default-A/prefer-A from A, re-merged from the
+new default, edited and prefer regions left alone), the four
+state-of-diff classifications, `ediff-set-merge-mode` removing itself
+from the hook, the non-merge refusal's message, and `ediff-re-merge`
+driven through the minibuffer.

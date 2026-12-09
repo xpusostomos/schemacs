@@ -355,15 +355,21 @@
       (vector-set! (ediff-get-difference n buf-type) 1 fine-vec))
 
     (define (ediff-get-state-of-diff n buf-type)
+      ;; The C's macro answers nil for a dead buffer C; a Scheme `if'
+      ;; with no alternative answers the *unspecified* value, which is
+      ;; true - caught by `ediff-merge-changed-from-default-p', whose
+      ;; `(or ... "")' then handed it to `string-match'.
       (if (ediff-buffer-live-p (ediff-buffer-C))
-          (vector-ref (ediff-get-difference n buf-type) 3)))
+          (vector-ref (ediff-get-difference n buf-type) 3)
+          #f))
 
     (define (ediff-set-state-of-diff n buf-type val)
       (vector-set! (ediff-get-difference n buf-type) 3 val))
 
     (define (ediff-get-state-of-merge n)
       (if (ediff-state-of-merge)
-          (vector-ref (vector-ref (ediff-state-of-merge) n) 0)))
+          (vector-ref (vector-ref (ediff-state-of-merge) n) 0)
+          #f))
 
     (define (ediff-set-state-of-merge n val)
       (if (ediff-state-of-merge)
@@ -371,7 +377,8 @@
 
     (define (ediff-get-state-of-ancestor n)
       (if (ediff-state-of-merge)
-          (vector-ref (vector-ref (ediff-state-of-merge) n) 1)))
+          (vector-ref (vector-ref (ediff-state-of-merge) n) 1)
+          #f))
 
     (define (ediff-mark-diff-as-space-only n flag)
       (vector-set! (ediff-get-difference n 'A) 2 flag))

@@ -129,7 +129,6 @@
    *ediff-unique-buffer-name-function* *ediff-make-temp-file-function*
    *ediff-get-diff-posn-function* *ediff-empty-diff-region-p-function*
    *ediff-whitespace-diff-region-p-function*
-   ediff-default-variant
    *ediff-default-variant-function*
    *ediff-make-bullet-proof-overlay-function* *ediff-update-diffs-function*
    *ediff-skip-unsuitable-frames-function*

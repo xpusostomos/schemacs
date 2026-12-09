@@ -14,8 +14,7 @@
        ediff-same-contents ediff-delete-all-matches ediff-forward-word
        ediff-wordify ediff-goto-word
        ediff-set-actual-diff-options ediff-actual-diff-options
-       ediff-diff-options ediff-ignore-case set!ediff-ignore-case
-       ediff-default-variant)
+       ediff-diff-options ediff-ignore-case set!ediff-ignore-case)
  (only (schemacs vc ediff-init)
        ediff-buffer-A set!ediff-buffer-A ediff-buffer-B set!ediff-buffer-B
        ediff-buffer-C set!ediff-buffer-C

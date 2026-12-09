@@ -537,7 +537,7 @@ directory-name-p
    ;; files.el's directory creation and subr.el's temp-file macro
    make-directory with-temp-file
 save-buffer
-   *before-save-hook* *after-save-hook*
+   *before-save-hook* *after-save-hook* *write-file-functions*
    *find-file-hook* *after-set-visited-file-name-hook*
    *before-revert-hook* *after-revert-hook*
    set-visited-file-name
@@ -3631,6 +3631,25 @@ Used only by `save-buffer'."
 Used only by `save-buffer'."
       :type 'hook :group 'files)
 
+    (define *write-file-functions* (make-parameter '()))
+    ;; ^ GNU Emacs's `write-file-functions' (`files.el:624'). "List of
+    ;; functions to be called for saving the buffer. Each function is
+    ;; called with no argument; it is expected to perform the saving.
+    ;; If it returns nil, `write-file-functions' is tried. If it
+    ;; returns non-nil, `write-file-functions' are not tried; it is
+    ;; assumed the function has saved the buffer. ... This variable is
+    ;; marked permanent-local, so `kill-all-local-variables' does not
+    ;; remove a buffer's local binding."
+    ;;
+    ;; **It is a `defvar' in Emacs, not a defcustom**, and it is a hook,
+    ;; so it is a parameter here holding the list of procedures (the
+    ;; `*before-save-hook*` shape). A buffer's own binding is a slot
+    ;; keyed by this parameter, which `add-hook`'s LOCAL arm writes, and
+    ;; `permanent-local` is what keeps `kill-all-local-variables` from
+    ;; taking it - which is why Ediff's `ediff-set-merge-mode` survives
+    ;; a mode change on the merge buffer.
+    (put 'write-file-functions 'permanent-local #t)
+
     (define-custom *find-file-hook* '()
       "List of functions to be called after a buffer is loaded from a file.
 The buffer's local variables (if any) will have been processed before the
@@ -3696,41 +3715,48 @@ for the file's directory."
                     ((quit-condition? ex) (raise ex))
                     (else (message "Before-save hook error: %s" ex)))
               (run-hooks (*before-save-hook*)))
-            ;; The buffer's own coding system, which is the character set
-            ;; *and* the end of line - and the code points go out rather
-            ;; than a string, because a buffer holding a byte character
-            ;; has no string form.
-            ;; `coding-system-for-write' first, as `write-region' does:
-            ;; it is what C-x RET c sets for the following command.
-            (let ((coding (or (*coding-system-for-write*)
-                              (buffer-file-coding-system buffer))))
-              (write-file-code-points path
-                                      (buffer-text-to-code-points
-                                       (text-editor-text buffer))
-                                      coding)
-              (*last-coding-system-used* coding))
-            ;; The file has just been written, so its modification time
-            ;; is new - and recording it is what makes every `(t . TIME)'
-            ;; undo mark older than this save go stale, so that undoing
-            ;; back to one of them no longer claims the buffer matches a
-            ;; file that has moved on since. **Emacs does this inside
-            ;; `write-region'** (`fileio.c:5828', from the `stat' it
-            ;; makes after writing), not in `save-buffer'; there is no
-            ;; `write-region' here yet, so the same recording is made at
-            ;; the write's own door.
-            (set-visited-file-modtime)
+            ;; `basic-save-buffer' (`files.el:6250'): "If a hook returned
+            ;; t, file is already 'written'. Otherwise, write it the
+            ;; usual way now." `write-contents-functions' comes before
+            ;; this one in Emacs and is not ported (nothing here uses
+            ;; it); the obsolete `local-write-file-hooks' alias is not
+            ;; carried either.
+            (unless (run-hook-with-args-until-success *write-file-functions*)
+              ;; The buffer's own coding system, which is the character set
+              ;; *and* the end of line - and the code points go out rather
+              ;; than a string, because a buffer holding a byte character
+              ;; has no string form.
+              ;; `coding-system-for-write' first, as `write-region' does:
+              ;; it is what C-x RET c sets for the following command.
+              (let ((coding (or (*coding-system-for-write*)
+                                (buffer-file-coding-system buffer))))
+                (write-file-code-points path
+                                        (buffer-text-to-code-points
+                                         (text-editor-text buffer))
+                                        coding)
+                (*last-coding-system-used* coding))
+              ;; The file has just been written, so its modification time
+              ;; is new - and recording it is what makes every `(t . TIME)'
+              ;; undo mark older than this save go stale, so that undoing
+              ;; back to one of them no longer claims the buffer matches a
+              ;; file that has moved on since. **Emacs does this inside
+              ;; `write-region'** (`fileio.c:5828', from the `stat' it
+              ;; makes after writing), not in `save-buffer'; there is no
+              ;; `write-region' here yet, so the same recording is made at
+              ;; the write's own door.
+              (set-visited-file-modtime)
+              ;; The message is `write-region`'s, and it is `files--message`
+              ;; that says it: "Wrote %s" (`fileio.c:5864`, through
+              ;; `message_with_string`, which logs) is the C's, and
+              ;; `basic-save-buffer` reaches it the same way.
+              ;;
+              ;; **It was `set!frame-message` here**, which put the text in
+              ;; the echo area and nowhere else - the frame's display is
+              ;; `message1`'s half, and `message1` does not log
+              ;; (`xdisp.c:12594`). So a save said "Wrote ..." and
+              ;; `*Messages*` stayed empty.
+              (files--message "Wrote %s" path))
             (set-buffer-modified-p #f)
-            ;; The message is `write-region`'s, and it is `files--message`
-            ;; that says it: "Wrote %s" (`fileio.c:5864`, through
-            ;; `message_with_string`, which logs) is the C's, and
-            ;; `basic-save-buffer` reaches it the same way.
-            ;;
-            ;; **It was `set!frame-message` here**, which put the text in
-            ;; the echo area and nowhere else - the frame's display is
-            ;; `message1`'s half, and `message1` does not log
-            ;; (`xdisp.c:12594`). So a save said "Wrote ..." and
-            ;; `*Messages*` stayed empty.
-            (files--message "Wrote %s" path)
             ;; "`after-save-hook' is run after the buffer has been
             ;; saved" (`files.el:6291'), and after the "Wrote" message
             ;; the write itself made, so a hook's message is the one
