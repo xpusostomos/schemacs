@@ -1359,7 +1359,10 @@ and `:slant'."
     (define (set!magit-buffer-diff-args value)
       (set-buffer-local-value! (current-buffer) 'magit-buffer-diff-args value))
     (define (magit-buffer-diff-files)
-      (buffer-local-value (current-buffer) 'magit-buffer-diff-files '()))
+      ;; Emacs's `defvar-local` is nil; the default answers Emacs's nil
+      ;; as `#f`, because callers test it as a boolean ("are files
+      ;; filtered?") - `'()` would be true and pass every filter test.
+      (buffer-local-value (current-buffer) 'magit-buffer-diff-files #f))
     (define (set!magit-buffer-diff-files value)
       (set-buffer-local-value! (current-buffer) 'magit-buffer-diff-files value))
     (define (magit-buffer-diff-files-suspended)

@@ -1913,6 +1913,28 @@ DIRECTORY can also be a list of files and directories."
                                      "--untracked-files=normal"
                                      "--" directory)))))
 
+    ;; `magit-status.el''s defcustom, declared here because this library
+    ;; reads it (`magit-list-untracked-files') and magit-status.scm -
+    ;; which defines everything else about it - is above (a placement
+    ;; departure; magit-status.scm imports and re-exports it).
+    (define-custom magit-status-show-untracked-files #t
+      "Whether to list untracked files in the status buffer.
+
+- If nil, do not list any untracked files.
+- If t, list untracked files, but if a directory does not contain any
+  tracked files, then only list that directory, not the contained
+  untracked files.
+- If all, then list each individual untracked files.  This is can be
+  very slow and is discouraged.
+
+The corresponding values for the Git variable are \"no\", \"normal\"
+and \"all\"."
+      :package-version '(magit . "4.3.0")
+      :group 'magit-status
+      :type '(choice (const :tag "Do not list untracked files" nil)
+                     (const :tag "List mixture of files and directories" t)
+                     (const :tag "List individual files (slow)" all)))
+
     (define (magit-list-untracked-files . args)
       "Return a list of untracked files.
 
@@ -1948,7 +1970,7 @@ See also `magit-untracked-files'."
                     (apply magit-git-items "status" "-z" "--porcelain"
                            (format "--untracked-files=%s"
                                    (if (eq? value 'all) "all" "normal"))
-                           "--" files)))))
+                           "--" (or files '()))))))
 
     (define (magit-ignored-files . args)
       ;; GNU Emacs's `magit-ignored-files' (`magit-git.el:1263').

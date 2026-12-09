@@ -27391,3 +27391,35 @@ magit.el's commands and magit-core's assembly.
 * The revision-section test pins the commit dates through
   `GIT_AUTHOR_DATE`/`GIT_COMMITTER_DATE`; a fixture without them makes
   the header rows non-deterministic.
+
+# Handoff - the magit port: magit-status (2026-12-09)
+
+`magit-status.scm` is Magit 4.7.2's `magit-status.el` ported whole; the
+whole status buffer is pinned byte for byte in `magit-status-test.scm`
+(11), measured on Emacs 31.1 with pinned commit dates.
+
+## Resume
+
+The remaining command libraries after status: push, pull, fetch, stash,
+revert, blame, notes, worktree, bundle, clone, bisect, ediff, dired,
+extras - then magit.el's commands and magit-core's assembly. Porting
+magit-stash and magit-bisect also lets magit-status's default sections
+hook list their inserters again (the header says which are omitted).
+
+## What the next session needs
+
+* **`magit-status-sections-hook` lives in magit-log.scm** (that library
+  reads it) and magit-status sets its standard and registers the symbol
+  with `magit-register-section-hook!` - a symbol passed to
+  `magit-run-section-hook` must be registered, or it errors "Void
+  variable".
+* `magit-set-buffer-margins` reaches `magit-setup-buffer-hook` through
+  `*magit-set-buffer-margins-function*` (mode↔margin cycle).
+* **An accessor default of `'()` where Emacs's nil is used as a
+  boolean is a bug**: `magit-buffer-diff-files`' `'()` made every file
+  list look filtered. Answer `#f` from such defaults.
+* Named gaps: the bisect/stash inserters, `magit--maybe-update-stash-
+  buffer`, `magit-dired-jump` (bound as a symbol), and the
+  `interactive-only` puts (byte-compiler hints).
+* Test pattern: `magit-status-setup-buffer` inside the usual test
+  display/frame; read the buffer back with `magit-get-mode-buffer`.

@@ -152,6 +152,8 @@
           set!magit--right-margin-delayed magit-make-margin-overlay
           magit-margin-set-variable magit-log-margin--custom-type
           magit-margin-settings)
+    (only (schemacs external magit magit-status)
+          magit-insert-error-header)
     (only (schemacs external magit magit-log)
           *magit-log-margin* magit-log--wash-summary magit-log-wash-log
           magit-log-format-margin)
@@ -1061,29 +1063,8 @@ line is inserted at all."
                    (split-string line (string (integer->char 0))))
           (magit-make-margin-overlay))))
 
-    ;;----------------------------------------------------------------
-    ;; `magit-insert-error-header' - magit-status.el's function
-    ;; (`:578'), placed here until magit-status.scm lands (the header's
-    ;; note); it is the first entry of this mode's sections hook.
-    ;;----------------------------------------------------------------
-
-    (define (magit-insert-error-header)
-      "Insert the message about the Git error that just occurred.
-
-This function is only aware of the last error that occur when Git
-was run for side-effects.  If, for example, an error occurs while
-generating a diff, then that error won't be inserted.  Refreshing
-the status buffer causes this section to disappear again."
-      (when (magit-this-error)
-        (magit-insert-section (error 'git)
-          (insert (propertize (format "%-10s" "GitError! ")
-                              'font-lock-face 'magit-section-heading))
-          (insert (propertize (magit-this-error) 'font-lock-face 'error))
-          (when (*magit-show-process-buffer-hint*)
-            (insert (substitute-command-keys
-                     "  [Type \\[magit-process-buffer] for details]")))
-          (insert #\newline))
-        (set!magit-this-error #f)))
+    ;; `magit-insert-error-header' is magit-status.scm's now (imported
+    ;; above); it is the first entry of this mode's sections hook.
 
     ;;----------------------------------------------------------------
     ;; The sections hook's real standard and its registration

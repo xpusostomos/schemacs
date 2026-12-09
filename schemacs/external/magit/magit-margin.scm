@@ -32,7 +32,8 @@
           magit-section-match magit-section-visibility-indicator
           magit-insert-section--current)
     (only (schemacs external magit magit-mode)
-          magit-refresh magit-refresh-buffer)
+          magit-refresh magit-refresh-buffer
+          *magit-set-buffer-margins-function*)
     (only (schemacs buffer)
           current-buffer buffer-list with-current-buffer major-mode
           buffer-local-value set-buffer-local-value! local-variable-p
@@ -363,4 +364,8 @@
     ;; library); the real one is installed as this library loads.
     (*magit-maybe-make-margin-overlay-function* magit-maybe-make-margin-overlay)
 
+    
+    ;; The `magit-setup-buffer-hook` entry magit-mode.scm installs calls
+    ;; this library's function through the seam.
+    (*magit-set-buffer-margins-function* magit-set-buffer-margins)
     ))

@@ -35097,3 +35097,78 @@ seen failing first ("Wrong type to apply: #t").
 Verified: magit-section 60, magit-diff 84, magit-log 63, magit-mode
 33, magit-refs 13, magit-base 37, loadup 16; both libraries compile
 warning-free.
+
+# Handoff - the magit port: magit-status (2026-12-09)
+
+`schemacs/external/magit/magit-status.scm` is Magit 4.7.2's
+`lisp/magit-status.el` ported whole: the options, `magit-init`,
+`magit-status` (and the `magit` alias), `magit-status-here`,
+`magit-status-quick`, `magit-parent-status`, the mode and its jump
+transient, `magit-status-setup-buffer`, `magit-status-refresh-buffer`,
+the header inserters, the five file-section jumpers and the file
+inserters. `test/external/magit/magit-status-test.scm` (11) is in the
+runner; **the whole status buffer is pinned byte for byte** against
+Emacs 31.1 with the commit dates fixed, and the jump positions with it.
+
+## The placement departures, settled
+
+* `magit-status-sections-hook` **stays in magit-log.scm**: that library
+  reads it (`magit-insert-unpushed-to-upstream-or-recent`), and a move
+  here would be a cycle. magit-status sets its standard and registers
+  the symbol with `magit-register-section-hook!`, which is what
+  `magit-run-section-hook` needs for a symbol argument. The standard
+  lists the ported inserters only - the bisect and stash ones wait on
+  their libraries (below).
+* `*magit-status-use-buffer-arguments*` stays in magit-diff.scm for the
+  same reason (both diff and log read it); magit-status imports it.
+* `magit-status-show-untracked-files` was **declared in magit-git.scm**
+  (already exported there as a placement departure) and is now defined
+  there too, because `magit-list-untracked-files` reads it; magit-status
+  imports and re-exports it.
+* `magit-insert-error-header` is **back in its own file**; magit-refs
+  imports it from here (its local copy is deleted).
+* **`magit-set-buffer-margins` crosses the mode/margin cycle through a
+  seam**: magit-margin imports magit-mode, so magit-mode cannot call it
+  for `magit-setup-buffer-hook`'s standard. magit-mode defines
+  `*magit-set-buffer-margins-function*` and a small entry that calls it;
+  magit-margin installs the real function at load. The hook standard now
+  carries both entries, as Emacs's does.
+
+## Two shared bugs this tranche found
+
+1. **`magit-buffer-diff-files`' default was `'()` where Emacs's nil is
+   the boolean false.** `magit-insert-files` tests it (`(and
+   magit-buffer-diff-files (cons "--" ...))`), so with `'()` every file
+   list was treated as filtered: the untracked section was empty in a
+   fresh repository. The accessor answers `#f` now; its callers either
+   use `%magit-nonnil`/`%length` or `(or ... '())`, which all handle it.
+2. **`magit-list-untracked-files` applied a `#f` file list.** Emacs's
+   `(apply ... nil)` is fine; Scheme's is an error. The tail is
+   `(or files '())`.
+
+## Named gaps
+
+* `magit-insert-bisect-output'/`-rest'/`-log' (magit-bisect.el),
+  `magit-insert-stashes` and `magit--maybe-update-stash-buffer`
+  (magit-stash.el), and `magit-dired-jump` (magit-dired.el) - the first
+  four are omitted from the sections hook (an entry that signals would
+  break every refresh), the last is bound as a symbol in the mode map.
+  The stash wrapper calls `*magit--maybe-update-stash-buffer-function*`,
+  which signals by name.
+* `(put 'magit-status 'interactive-only ...)` is not carried (a
+  byte-compiler hint; no byte compiler).
+* `magit-status-quick`'s `when-let*` with `(_ directory)` bindings is the
+  same cond-let clause shape as elsewhere; `set!` of `default-directory`
+  is the parameter's setter.
+
+## Tests
+
+`magit-status-test` 11: option defaults, the mode's name/parent and `j`
+binding, the two hooks' lengths, **the entire status buffer text**
+(headers, the untracked heading, the unstaged diff, the recent
+commits), the file/diff jump positions (28 and 48 in that buffer), the
+error header's rendered text, and the head/untracked/tracked inserters.
+Every expectation was measured on Emacs 31.1 with Magit 4.7.2 on the
+same fixture. All 25 magit suites and loadup are green; both libraries
+compile warning-free apart from magit-status's known cond-let
+binding-clause warning.

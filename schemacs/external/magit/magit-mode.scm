@@ -218,6 +218,7 @@
   (export
     ;; Options
     magit-mode-hook magit-setup-buffer-hook magit-pre-refresh-hook
+    *magit-set-buffer-margins-function*
     magit-post-refresh-hook magit-display-buffer-function
     magit-pre-display-buffer-hook magit-post-display-buffer-hook
     magit-generate-buffer-name-function magit-buffer-name-format
@@ -2139,9 +2140,15 @@ line.  Avoid including the line after the end of the file."
     ;; `magit-refresh` reads it and magit-process.scm is not ported.
 
     ;; The standard of `magit-setup-buffer-hook` names this function and
-    ;; `magit-margin.el`'s `magit-set-buffer-margins`; the latter is not
-    ;; ported, so only this half is installed.
-    (magit-setup-buffer-hook (list magit-maybe-save-repository-buffers))
+    ;; `magit-margin.el`'s `magit-set-buffer-margins`. magit-margin.scm
+    ;; is above this library, so the second is a seam it installs as it
+    ;; loads; until it does, the entry does nothing.
+    (define *magit-set-buffer-margins-function* (make-parameter #f))
+    (define (%magit-set-buffer-margins-seam)
+      (when (*magit-set-buffer-margins-function*)
+        ((*magit-set-buffer-margins-function*))))
+    (magit-setup-buffer-hook
+     (list magit-maybe-save-repository-buffers %magit-set-buffer-margins-seam))
     (magit-pre-refresh-hook (list magit-maybe-save-repository-buffers))
     )
 )
