@@ -270,9 +270,8 @@
       (or (ediff-keep-window-config control-buffer)
           (with-current-buffer
               control-buffer
-            (lambda ()
-              ((ediff-window-setup-function)
-               buffer-A buffer-B buffer-C control-buffer))))
+            ((ediff-window-setup-function)
+             buffer-A buffer-B buffer-C control-buffer)))
       (run-hooks (ediff-after-setup-windows-hook)))
 
     (define (ediff-setup-windows-default buffer-A buffer-B buffer-C control-buffer)

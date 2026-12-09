@@ -15,7 +15,9 @@
        ediff-empty-diff-region-p ediff-whitespace-diff-region-p
        ediff-make-bullet-proof-overlay ediff-diff-at-point ediff-copy-diff
        ediff-place-flags-in-buffer1 ediff-remove-flags-from-buffer
-       ediff-mode ediff-set-keys ediff-mode-map)
+       ediff-mode ediff-set-keys ediff-mode-map ediff-setup
+       ediff-save-variables ediff-restore-variables
+       ediff-save-protected-variables ediff-restore-protected-variables)
  (only (schemacs vc ediff-diff)
        *ediff-unique-buffer-name-function* *ediff-make-temp-file-function*
        *ediff-get-diff-posn-function* *ediff-empty-diff-region-p-function*
@@ -31,21 +33,33 @@
        ediff-highlighting-style set!ediff-highlighting-style
        *ediff-before-flag-bol*
        *ediff-after-flag-eol* *ediff-before-flag-mol* *ediff-after-flag-mol*
-       set!ediff-job-name ediff-job-name)
+       set!ediff-job-name ediff-job-name
+       ediff-with-current-buffer ediff-buffer-A ediff-buffer-B
+       ediff-wide-bounds ediff-narrow-bounds
+       ediff-control-buffer-suffix ediff-control-buffer-number
+       ediff-get-diff-overlay ediff-overlay-start ediff-overlay-end)
 
  (only (schemacs buffer) overlay-put overlay-get major-mode mode-name
        kill-all-local-variables use-local-map)
  (only (schemacs buffer) get-buffer-create current-buffer *current-buffer*
        allocate-buffer erase-buffer make-overlay overlay-start overlay-end
        overlay-get move-overlay buffer-file-name set!buffer-file-name
-       with-current-buffer)
+       with-current-buffer buffer-name)
  (only (schemacs editfns) insert buffer-string point-min point-max)
  (only (schemacs files) temporary-file-directory delete-file
        insert-file-contents)
  (only (schemacs fileio) file-exists-p file-name-directory)
  (only (schemacs fns) concat)
  (only (schemacs keymap) lookup-key)
- (only (schemacs subr) kbd))
+ (only (schemacs subr) kbd)
+ (only (schemacs files) with-temp-file make-directory)
+ (only (schemacs dispnew) current-display)
+ (only (schemacs test-display) <test-display>)
+ (only (schemacs frame) new-frame *current-frame* *frame-list*
+       *echo-area-buffer* window-live-p)
+ (only (schemacs vc ediff-wind) ediff-window-A ediff-window-B
+       ediff-control-window)
+ (only (oop goops) make))
 
 (test-begin "schemacs_vc_ediff_util")
 
@@ -289,5 +303,127 @@
       (list (lookup-key m "a")
             (lookup-key m "b")
             (lookup-key m "r")))))
+
+;;----------------------------------------------------------------
+;; `ediff-setup': a real two-file comparison
+;;
+;; Every expectation is Emacs 31.1's own, measured in `-Q --batch'
+;; by calling `ediff-setup' with the same arguments on the same
+;; fixture: the buffer names (and the second session's `<2>' suffix
+;; and number), the difference count and the -1 "nothing selected
+;; yet" state, the wide/narrow bounds and the first difference's
+;; overlays, and that each window exists.
+;;----------------------------------------------------------------
+(define %setup-dir "/tmp/schemacs-ediff-setup/")
+
+(define (setup-write! path text)
+  (with-temp-file path (insert text)))
+
+(define (setup-session tag)
+  (let ((ba (get-buffer-create (string-append "*Setup " tag " A*")))
+        (bb (get-buffer-create (string-append "*Setup " tag " B*"))))
+    (parameterize ((*current-buffer* ba))
+      (insert-file-contents (string-append %setup-dir "a.txt")))
+    (parameterize ((*current-buffer* bb))
+      (insert-file-contents (string-append %setup-dir "b.txt")))
+    (ediff-setup ba (string-append %setup-dir "a.txt")
+                 bb (string-append %setup-dir "b.txt")
+                 #f #f '()
+                 (list (cons 'ediff-job-name 'ediff-files)
+                       (cons 'ediff-word-mode #f)
+                       (cons 'ediff-narrow-bounds #f)))))
+
+(define %setup-display (make <test-display>))
+(define %setup-frame
+  (new-frame (get-buffer-create "*Setup*") 24 80))
+
+(make-directory %setup-dir #t)
+(setup-write! (string-append %setup-dir "a.txt") "aaa\nbbb\nccc\n")
+(setup-write! (string-append %setup-dir "b.txt") "aaa\nXXX\nccc\n")
+
+(define %setup-state
+  (parameterize ((*current-frame* %setup-frame)
+                 (*frame-list* (list %setup-frame))
+                 (*echo-area-buffer* #f))
+    (current-display %setup-display)
+    (let ((ctl (setup-session "one")))
+      (ediff-with-current-buffer
+          ctl
+        (lambda ()
+          (list (buffer-name ctl)
+                (buffer-name (ediff-buffer-A))
+                (buffer-name (ediff-buffer-B))
+                (ediff-number-of-differences)
+                (ediff-current-difference)
+                (ediff-control-buffer-suffix)
+                (ediff-control-buffer-number)
+                (list (ediff-overlay-start (car (ediff-wide-bounds)))
+                      (ediff-overlay-end (car (ediff-wide-bounds)))
+                      (ediff-overlay-start (car (ediff-narrow-bounds)))
+                      (ediff-overlay-end (car (ediff-narrow-bounds))))
+                (list (ediff-overlay-start (ediff-get-diff-overlay 0 'A))
+                      (ediff-overlay-end (ediff-get-diff-overlay 0 'A)))
+                (and (window-live-p (ediff-window-A)) #t)
+                (and (window-live-p (ediff-window-B)) #t)
+                (and (window-live-p (ediff-control-window)) #t)))))))
+
+(test-equal "ediff-setup makes the control buffer and the two sessions buffers"
+  '("*Ediff Control Panel*" "*Setup one A*" "*Setup one B*")
+  (list (list-ref %setup-state 0)
+        (list-ref %setup-state 1)
+        (list-ref %setup-state 2)))
+
+(test-equal "ediff-setup finds the one difference and selects none"
+  '(1 -1 "" 0)
+  (list (list-ref %setup-state 3)
+        (list-ref %setup-state 4)
+        (list-ref %setup-state 5)
+        (list-ref %setup-state 6)))
+
+(test-equal "the wide and narrow bounds are both the whole buffer"
+  '(1 13 1 13)
+  (list-ref %setup-state 7))
+
+(test-equal "the first difference covers the changed lines"
+  '(5 9)
+  (list-ref %setup-state 8))
+
+(test-equal "all three windows are live"
+  '(#t #t #t)
+  (list (list-ref %setup-state 9)
+        (list-ref %setup-state 10)
+        (list-ref %setup-state 11)))
+
+;; A second session in the same process is Emacs's `<2>' control
+;; buffer, and its suffix and number follow the name.
+(define %setup-second-frame
+  (new-frame (get-buffer-create "*Setup2*") 24 80))
+(define %setup-second
+  (parameterize ((*current-frame* %setup-second-frame)
+                 (*frame-list* (list %setup-second-frame))
+                 (*echo-area-buffer* #f))
+    (let ((ctl (setup-session "two")))
+      (ediff-with-current-buffer
+          ctl
+        (lambda ()
+          (list (buffer-name ctl)
+                (ediff-control-buffer-suffix)
+                (ediff-control-buffer-number)))))))
+
+(test-equal "a second session's control buffer is numbered"
+  '("*Ediff Control Panel<2>*" "<2>" 1)
+  %setup-second)
+
+;; `ediff-save-variables' / `ediff-restore-variables' round trip a
+;; buffer-local through its symbol (the registry's job), and the
+;; protected variable is the one `ediff-init' names.
+(test-equal "saving and restoring a slot through its symbol"
+  '((ediff-job-name . ediff-files) ediff-files)
+  (parameterize ((*current-buffer* %mode-buf))
+    (set!ediff-job-name 'ediff-files)
+    (let ((alist (ediff-save-variables '(ediff-job-name))))
+      (set!ediff-job-name 'ediff-merge-files)
+      (ediff-restore-variables '(ediff-job-name) alist)
+      (list (car alist) (ediff-job-name)))))
 
 (test-end "schemacs_vc_ediff_util")

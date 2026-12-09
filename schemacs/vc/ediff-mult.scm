@@ -142,7 +142,8 @@
    ediff-metajob-name ediff-meta-diff-buffer ediff-recurse-to-subdirectories
    ediff-filtering-regexp-history ediff-default-filtering-regexp
    ediff-meta-list ediff-meta-session-number ediff-dir-difference-list
-   ediff-dir-diffs-buffer ediff-session-registry ediff-meta-truncate-filenames
+   ediff-dir-diffs-buffer ediff-session-registry set!ediff-session-registry
+   ediff-meta-truncate-filenames
    ediff-meta-mode-hook ediff-registry-setup-hook
    ediff-before-session-group-setup-hooks
    ediff-after-session-group-setup-hook ediff-quit-session-group-hook
@@ -360,6 +361,10 @@ Should be a sexp.  For instance (car ediff-filtering-regexp-history) or nil."
 
     ;; The registry of Ediff sessions. A list of control buffers.
     (define ediff-session-registry '())
+    ;; ediff-util adds a new control buffer to it; a cross-library write
+    ;; needs a setter here (a plain `define` is a constant elsewhere).
+    (define (set!ediff-session-registry v)
+      (set! ediff-session-registry v))
 
     (define-custom ediff-meta-truncate-filenames #t
       "If non-nil, truncate long file names in the session group buffers.
@@ -1570,6 +1575,9 @@ Useful commands:
                 (cur-diff #f) (total-diffs #f) (p #f)
                 (job-name #f) (meta-list #f) (registry-list #f)
                 (buffer-read-only #f))
+            ;; Emacs `let'-binds `buffer-read-only'; the tree's is a slot,
+            ;; so the reset is `*inhibit-read-only*'.
+            (parameterize ((*inhibit-read-only* #t))
             (erase-buffer)
             ;; delete phony overlays that used to represent sessions
             ;; before the buff was redrawn
@@ -1679,7 +1687,7 @@ Useful commands:
                         (ediff-set-meta-overlay p (point) elt))))
               ) ; while
             (set-buffer-modified-p #f)
-            (goto-char pt)))))
+            (goto-char pt))))))
 
     ;; Sets overlay around a meta record with `ediff-meta-info' property
     ;; PROP. If optional SESSION-NUMBER, make it a property of the

@@ -109,7 +109,8 @@
    ediff-whitespace
    set!ediff-ignore-similar-regions ediff-auto-refine-limit
    set!ediff-auto-refine-limit ediff-diff-ok-lines-regexp ediff-match-diff-line
-   ediff-setup-diff-regions-function ediff-setup-diff-regions
+   ediff-setup-diff-regions-function set!ediff-setup-diff-regions-function
+   ediff-setup-diff-regions
    ediff-make-diff2-buffer ediff-setup-fine-diff-regions
    ediff-prepare-error-list ediff-extract-diffs
    ediff-convert-diffs-to-overlays ediff-set-diff-overlays-in-one-buffer

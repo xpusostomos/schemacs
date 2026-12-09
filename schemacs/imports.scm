@@ -209,6 +209,13 @@
     (except (schemacs undo)  text-editor-undo-list set!text-editor-undo-list)
     (schemacs uniquify)
     (schemacs vc add-log)
+    (schemacs vc ediff-diff)
+    (schemacs vc ediff-help)
+    (schemacs vc ediff-init)
+    (schemacs vc ediff-merg)
+    (except (schemacs vc ediff-mult)  ediff-meta-buffer ediff-metajob-name)
+    (schemacs vc ediff-util)
+    (except (schemacs vc ediff-wind)  ediff-multiframe ediff-mouse-pixel-position ediff-mouse-pixel-threshold ediff-grab-mouse)
     (schemacs vc log-edit)
     (schemacs vc pcvs-util)
     (schemacs version)
@@ -778,6 +785,33 @@
     *easy-menu-avoid-duplicate-keys*
     *echo-area-buffer*
     *echo-buffers*
+    *ediff-after-flag-eol*
+    *ediff-after-flag-mol*
+    *ediff-after-quit-hook-internal*
+    *ediff-before-flag-bol*
+    *ediff-before-flag-mol*
+    *ediff-compute-custom-diffs-maybe-function*
+    *ediff-copy-diff-function*
+    *ediff-default-variant-function*
+    *ediff-directories-internal-function*
+    *ediff-directory-revisions-internal-function*
+    *ediff-documentation-function*
+    *ediff-empty-diff-region-p-function*
+    *ediff-get-diff-posn-function*
+    *ediff-get-region-contents-function*
+    *ediff-jump-to-difference-function*
+    *ediff-looks-like-combined-merge-function*
+    *ediff-make-bullet-proof-overlay-function*
+    *ediff-make-temp-file-function*
+    *ediff-merge-files-function*
+    *ediff-patch-file-internal-function*
+    *ediff-recenter-function*
+    *ediff-setup-control-buffer-function*
+    *ediff-skip-unsuitable-frames-function*
+    *ediff-unique-buffer-name-function*
+    *ediff-update-diffs-function*
+    *ediff-verbose-p*
+    *ediff-whitespace-diff-region-p-function*
     *electric-indent-actions*
     *electric-indent-chars*
     *electric-indent-functions*
@@ -1504,6 +1538,7 @@
     *word-combining-categories*
     *word-separating-categories*
     *words-include-escapes*
+    *write-file-functions*
     *write-region-inhibit-fsync*
     *x-pre-popup-menu-hook*
     *x-select-request-type*
@@ -3245,6 +3280,7 @@
     cl-do
     cl-do*
     cl-etypecase
+    cl-evenp
     cl-every
     cl-find
     cl-find-if
@@ -3259,6 +3295,7 @@
     cl-mapcon
     cl-member
     cl-nsubstitute
+    cl-oddp
     cl-position
     cl-prin1
     cl-prin1-to-string
@@ -4072,6 +4109,16 @@
     decode-coding-bytes
     decode-coding-string
     decode-eol
+    decode-time
+    decoded-time-day
+    decoded-time-dst
+    decoded-time-hour
+    decoded-time-minute
+    decoded-time-month
+    decoded-time-second
+    decoded-time-weekday
+    decoded-time-year
+    decoded-time-zone
     default-boundp
     default-buffer-file-coding-system
     default-directory
@@ -4620,6 +4667,572 @@
     easy-mmode-pretty-mode-name
     echo-area-last-buffer
     echo-area-message-buffer
+    ediff--delete-temp-files-on-kill-emacs
+    ediff--show-ancestor-orig
+    ediff-3way-comparison-job
+    ediff-3way-comparison-job-value
+    ediff-3way-job
+    ediff-3way-job-value
+    ediff-BAD-DIFF-NUMBER
+    ediff-BAD-INFO
+    ediff-KILLED-VITAL-BUFFER
+    ediff-NO-DIFFERENCES
+    ediff-abbrev-jobname
+    ediff-abbreviate-file-name
+    ediff-actual-diff-options
+    ediff-actual-diff3-options
+    ediff-add-slash-if-directory
+    ediff-after-session-group-setup-hook
+    ediff-after-setup-control-frame-hook
+    ediff-after-setup-windows-hook
+    ediff-ancestor-buffer
+    ediff-ancestor-metajob
+    ediff-append-custom-diff
+    ediff-arrange-autosave-in-merge-jobs
+    ediff-auto-refine
+    ediff-auto-refine-limit
+    ediff-autostore-merges
+    ediff-background-face
+    ediff-barf-if-not-control-buffer
+    ediff-before-directory-setup-hooks
+    ediff-before-session-group-setup-hooks
+    ediff-before-setup-control-frame-hook
+    ediff-before-setup-hook
+    ediff-before-setup-windows-hook
+    ediff-brief-help-message
+    ediff-brief-help-message-function
+    ediff-brief-message-string
+    ediff-buffer-A
+    ediff-buffer-B
+    ediff-buffer-C
+    ediff-buffer-alist
+    ediff-buffer-live-p
+    ediff-buffer-values-orig-A
+    ediff-buffer-values-orig-Ancestor
+    ediff-buffer-values-orig-B
+    ediff-buffer-values-orig-C
+    ediff-buffer-values-orig-alist
+    ediff-bury-dir-diffs-buffer
+    ediff-char-to-buftype
+    ediff-choose-syntax-table
+    ediff-cleanup-hook
+    ediff-cleanup-meta-buffer
+    ediff-clear-fine-diff-vector
+    ediff-clear-fine-differences
+    ediff-clear-fine-differences-in-one-buffer
+    ediff-cmp-options
+    ediff-cmp-program
+    ediff-coding-system-for-read
+    ediff-coding-system-for-write
+    ediff-collect-custom-diffs
+    ediff-collect-diffs-metajob
+    ediff-combination-pattern
+    ediff-combine-diffs
+    ediff-comparison-metajob3
+    ediff-compute-toolbar-width
+    ediff-control-buffer
+    ediff-control-buffer-number
+    ediff-control-buffer-suffix
+    ediff-control-frame
+    ediff-control-frame-parameters
+    ediff-control-frame-position-function
+    ediff-control-frame-upward-shift
+    ediff-control-window
+    ediff-convert-diffs-to-overlays
+    ediff-convert-fine-diffs-to-overlays
+    ediff-copy-A-to-B
+    ediff-copy-A-to-C
+    ediff-copy-B-to-A
+    ediff-copy-B-to-C
+    ediff-copy-C-to-A
+    ediff-copy-C-to-B
+    ediff-copy-diff
+    ediff-copy-to-buffer
+    ediff-current-diff-A
+    ediff-current-diff-Ancestor
+    ediff-current-diff-B
+    ediff-current-diff-C
+    ediff-current-diff-face-A
+    ediff-current-diff-face-Ancestor
+    ediff-current-diff-face-B
+    ediff-current-diff-face-C
+    ediff-current-diff-face-alist
+    ediff-current-diff-overlay-A
+    ediff-current-diff-overlay-Ancestor
+    ediff-current-diff-overlay-B
+    ediff-current-diff-overlay-C
+    ediff-current-diff-overlay-alist
+    ediff-current-difference
+    ediff-custom-diff-buffer
+    ediff-custom-diff-options
+    ediff-custom-diff-program
+    ediff-customize
+    ediff-debug-buffer
+    ediff-default-filtering-regexp
+    ediff-default-variant
+    ediff-defvar-local
+    ediff-delete-all-matches
+    ediff-delete-temp-files
+    ediff-destroy-control-frame
+    ediff-device-type
+    ediff-diff-at-point
+    ediff-diff-buffer
+    ediff-diff-ok-lines-regexp
+    ediff-diff-options
+    ediff-diff-program
+    ediff-diff-status
+    ediff-diff-to-diff
+    ediff-diff3-job
+    ediff-diff3-job-value
+    ediff-diff3-ok-lines-regexp
+    ediff-diff3-options
+    ediff-diff3-program
+    ediff-difference-vector-A
+    ediff-difference-vector-Ancestor
+    ediff-difference-vector-B
+    ediff-difference-vector-C
+    ediff-difference-vector-alist
+    ediff-dir-diff-copy-file
+    ediff-dir-difference-list
+    ediff-dir-diffs-buffer
+    ediff-dir-diffs-buffer-map
+    ediff-display-help-hook
+    ediff-dispose-of-meta-buffer
+    ediff-disturbed-overlays
+    ediff-do-merge
+    ediff-draw-dir-diffs
+    ediff-empty-diff-region-p
+    ediff-empty-overlay-p
+    ediff-error-buffer
+    ediff-even-diff-A
+    ediff-even-diff-Ancestor
+    ediff-even-diff-B
+    ediff-even-diff-C
+    ediff-even-diff-face-A
+    ediff-even-diff-face-Ancestor
+    ediff-even-diff-face-B
+    ediff-even-diff-face-C
+    ediff-even-diff-face-alist
+    ediff-event-buffer
+    ediff-event-point
+    ediff-exec-process
+    ediff-extract-diffs
+    ediff-extract-diffs3
+    ediff-file-attributes
+    ediff-file-modtime
+    ediff-file-size
+    ediff-filegroup-action
+    ediff-fill-leading-zero
+    ediff-filtering-regexp-history
+    ediff-fine-diff-A
+    ediff-fine-diff-Ancestor
+    ediff-fine-diff-B
+    ediff-fine-diff-C
+    ediff-fine-diff-buffer
+    ediff-fine-diff-face-A
+    ediff-fine-diff-face-Ancestor
+    ediff-fine-diff-face-B
+    ediff-fine-diff-face-C
+    ediff-fine-diff-face-alist
+    ediff-floating-control-frame
+    ediff-focus-on-regexp-matches-function
+    ediff-focus-regexp-connective
+    ediff-force-faces
+    ediff-format-date
+    ediff-forward-word
+    ediff-forward-word-function
+    ediff-frame-has-dedicated-windows
+    ediff-frame-iconified-p
+    ediff-frame-make-utility
+    ediff-get-buffer
+    ediff-get-combined-region
+    ediff-get-diff-overlay
+    ediff-get-diff-overlay-from-diff-record
+    ediff-get-diff-posn
+    ediff-get-diff3-group
+    ediff-get-difference
+    ediff-get-directory-files-under-revision
+    ediff-get-file-eqstatus
+    ediff-get-fine-diff-vector
+    ediff-get-fine-diff-vector-from-diff-record
+    ediff-get-group-buffer
+    ediff-get-group-comparison-func
+    ediff-get-group-merge-autostore-dir
+    ediff-get-group-objA
+    ediff-get-group-objB
+    ediff-get-group-objC
+    ediff-get-group-regexp
+    ediff-get-lines-to-region-end
+    ediff-get-lines-to-region-start
+    ediff-get-meta-info
+    ediff-get-meta-overlay-at-pos
+    ediff-get-next-window
+    ediff-get-region-contents
+    ediff-get-region-size-coefficient
+    ediff-get-session-activity-marker
+    ediff-get-session-buffer
+    ediff-get-session-number-at-pos
+    ediff-get-session-objA
+    ediff-get-session-objA-name
+    ediff-get-session-objB
+    ediff-get-session-objB-name
+    ediff-get-session-objC
+    ediff-get-session-objC-name
+    ediff-get-session-status
+    ediff-get-state-of-ancestor
+    ediff-get-state-of-diff
+    ediff-get-state-of-merge
+    ediff-get-symbol-from-alist
+    ediff-get-value-according-to-buffer-type
+    ediff-get-visible-buffer-window
+    ediff-get-window-by-clicking
+    ediff-goto-word
+    ediff-grab-mouse
+    ediff-has-face-support-p
+    ediff-has-toolbar-support-p
+    ediff-help-for-quick-help
+    ediff-help-message
+    ediff-help-message-line-length
+    ediff-help-region-map
+    ediff-hide-marked-sessions
+    ediff-hide-regexp-connective
+    ediff-hide-regexp-matches-function
+    ediff-highlight-all-diffs
+    ediff-highlight-diff
+    ediff-highlight-diff-in-one-buffer
+    ediff-highlighting-style
+    ediff-ignore-case
+    ediff-ignore-case-option
+    ediff-ignore-case-option3
+    ediff-ignore-similar-regions
+    ediff-in-control-buffer-p
+    ediff-indent-help-message
+    ediff-insert-dirs-in-meta-buffer
+    ediff-insert-session-activity-marker-in-meta-buffer
+    ediff-insert-session-info-in-meta-buffer
+    ediff-insert-session-status-in-meta-buffer
+    ediff-install-fine-diff-if-necessary
+    ediff-intersect-directories
+    ediff-job-name
+    ediff-jump-to-difference
+    ediff-jump-to-difference-at-point
+    ediff-keep-variants
+    ediff-keep-window-config
+    ediff-key-press-event-p
+    ediff-keymap-setup-hook
+    ediff-kill-buffer-carefully
+    ediff-killed-diffs-alist
+    ediff-last-command-char
+    ediff-listable-file
+    ediff-load-hook
+    ediff-long-help-message
+    ediff-long-help-message-compare2
+    ediff-long-help-message-compare3
+    ediff-long-help-message-function
+    ediff-long-help-message-head
+    ediff-long-help-message-merge
+    ediff-long-help-message-narrow2
+    ediff-long-help-message-tail
+    ediff-long-help-message-word-mode
+    ediff-looks-like-combined-merge
+    ediff-make-base-title
+    ediff-make-buffers-readonly-at-startup
+    ediff-make-bullet-proof-overlay
+    ediff-make-current-diff-overlay
+    ediff-make-diff2-buffer
+    ediff-make-fine-diffs
+    ediff-make-frame-position
+    ediff-make-narrow-control-buffer-id
+    ediff-make-new-meta-list-element
+    ediff-make-new-meta-list-header
+    ediff-make-temp-file
+    ediff-make-wide-control-buffer-id
+    ediff-make-wide-display
+    ediff-make-wide-display-function
+    ediff-mark-diff-as-space-only
+    ediff-mark-for-hiding-at-pos
+    ediff-mark-for-operation-at-pos
+    ediff-mark-if-equal
+    ediff-mark-session-for-hiding
+    ediff-mark-session-for-operation
+    ediff-match-diff-line
+    ediff-match-diff3-line
+    ediff-membership-code1
+    ediff-membership-code2
+    ediff-membership-code3
+    ediff-merge-changed-from-default-p
+    ediff-merge-filename-prefix
+    ediff-merge-job
+    ediff-merge-job-value
+    ediff-merge-metajob
+    ediff-merge-region-is-non-clash
+    ediff-merge-region-is-non-clash-to-skip
+    ediff-merge-split-window-function
+    ediff-merge-store-file
+    ediff-merge-window-share
+    ediff-merge-with-ancestor-job
+    ediff-merge-with-ancestor-job-value
+    ediff-message-if-verbose
+    ediff-meta-action-function
+    ediff-meta-buffer
+    ediff-meta-buffer-keymap-setup-hook
+    ediff-meta-buffer-map
+    ediff-meta-diff-buffer
+    ediff-meta-insert-file-info1
+    ediff-meta-list
+    ediff-meta-mark-equal-files
+    ediff-meta-mode
+    ediff-meta-mode-hook
+    ediff-meta-patchbufer
+    ediff-meta-redraw-function
+    ediff-meta-session-number
+    ediff-meta-session-p
+    ediff-meta-show-patch
+    ediff-meta-truncate-filenames
+    ediff-metachars
+    ediff-metajob-name
+    ediff-metajob3
+    ediff-mode
+    ediff-mode-hook
+    ediff-mode-map
+    ediff-months
+    ediff-mouse-pixel-position
+    ediff-mouse-pixel-threshold
+    ediff-move-overlay
+    ediff-msg-buffer
+    ediff-multiframe
+    ediff-multiframe-setup-p
+    ediff-narrow-bounds
+    ediff-narrow-control-frame-leftward-shift
+    ediff-narrow-control-frame-p
+    ediff-narrow-job
+    ediff-narrow-job-value
+    ediff-next-difference
+    ediff-next-meta-item
+    ediff-next-meta-item1
+    ediff-next-meta-overlay-start
+    ediff-no-emacs-help-in-control-buffer
+    ediff-no-fine-diffs-p
+    ediff-nonempty-string-p
+    ediff-number-of-differences
+    ediff-odd-diff-A
+    ediff-odd-diff-Ancestor
+    ediff-odd-diff-B
+    ediff-odd-diff-C
+    ediff-odd-diff-face-A
+    ediff-odd-diff-face-Ancestor
+    ediff-odd-diff-face-B
+    ediff-odd-diff-face-C
+    ediff-odd-diff-face-alist
+    ediff-one-filegroup-metajob
+    ediff-operate-on-marked-sessions
+    ediff-operate-on-windows
+    ediff-overlay-end
+    ediff-overlay-put
+    ediff-overlay-start
+    ediff-paint-background-regions
+    ediff-paint-background-regions-in-one-buffer
+    ediff-parent-meta-buffer
+    ediff-patch-file-form-meta
+    ediff-patch-job
+    ediff-patch-metajob
+    ediff-place-flags-in-buffer
+    ediff-place-flags-in-buffer1
+    ediff-pop-diff
+    ediff-position-region
+    ediff-prefer-iconified-control-frame
+    ediff-prepare-buffer-hook
+    ediff-prepare-error-list
+    ediff-prepare-meta-buffer
+    ediff-previous-difference
+    ediff-previous-meta-item
+    ediff-previous-meta-item1
+    ediff-previous-meta-overlay-start
+    ediff-problematic-session-p
+    ediff-process-filter
+    ediff-process-sentinel
+    ediff-product-of-memcodes
+    ediff-protected-variables
+    ediff-quit-hook
+    ediff-quit-merge-hook
+    ediff-quit-meta-buffer
+    ediff-quit-session-group-hook
+    ediff-quit-widened
+    ediff-re-merge
+    ediff-read-file-name
+    ediff-recenter
+    ediff-recenter-ancestor
+    ediff-recenter-one-window
+    ediff-recurse-to-subdirectories
+    ediff-redraw-directory-group-buffer
+    ediff-redraw-registry-buffer
+    ediff-refresh-control-frame
+    ediff-refresh-mode-lines
+    ediff-regexp-focus-A
+    ediff-regexp-focus-B
+    ediff-regexp-focus-C
+    ediff-regexp-hide-A
+    ediff-regexp-hide-B
+    ediff-regexp-hide-C
+    ediff-region-help-echo
+    ediff-registry-action
+    ediff-registry-buffer
+    ediff-registry-setup-hook
+    ediff-reload-keymap
+    ediff-remove-flags-from-buffer
+    ediff-replace-session-activity-marker-in-meta-buffer
+    ediff-replace-session-status-in-meta-buffer
+    ediff-reset-mouse
+    ediff-restore-diff
+    ediff-restore-diff-in-merge-buffer
+    ediff-restore-highlighting
+    ediff-restore-protected-variables
+    ediff-restore-variables
+    ediff-revision-metajob
+    ediff-safe-to-quit
+    ediff-same-contents
+    ediff-same-file-contents
+    ediff-same-file-contents-lists
+    ediff-save-diff-region
+    ediff-save-protected-variables
+    ediff-save-variables
+    ediff-scroll-horizontally
+    ediff-scroll-vertically
+    ediff-select-control-window-on-setup
+    ediff-select-difference
+    ediff-select-hook
+    ediff-select-lowest-window
+    ediff-session-action-function
+    ediff-session-registry
+    ediff-set-actual-diff-options
+    ediff-set-diff-options
+    ediff-set-diff-overlays-in-one-buffer
+    ediff-set-face-pixmap
+    ediff-set-file-eqstatus
+    ediff-set-fine-diff-properties
+    ediff-set-fine-diff-properties-in-one-buffer
+    ediff-set-fine-diff-vector
+    ediff-set-fine-overlays-for-combined-merge
+    ediff-set-fine-overlays-in-one-buffer
+    ediff-set-help-message
+    ediff-set-help-overlays
+    ediff-set-keys
+    ediff-set-merge-mode
+    ediff-set-meta-overlay
+    ediff-set-overlay-face
+    ediff-set-session-status
+    ediff-set-state-of-all-diffs-in-all-buffers
+    ediff-set-state-of-diff
+    ediff-set-state-of-diff-in-all-buffers
+    ediff-set-state-of-merge
+    ediff-setup
+    ediff-setup-control-buffer
+    ediff-setup-control-frame
+    ediff-setup-diff-regions
+    ediff-setup-diff-regions-function
+    ediff-setup-diff-regions3
+    ediff-setup-fine-diff-regions
+    ediff-setup-keymap
+    ediff-setup-meta-map
+    ediff-setup-windows
+    ediff-setup-windows-default
+    ediff-setup-windows-multiframe
+    ediff-setup-windows-multiframe-compare
+    ediff-setup-windows-multiframe-merge
+    ediff-setup-windows-plain
+    ediff-setup-windows-plain-compare
+    ediff-setup-windows-plain-merge
+    ediff-shell
+    ediff-show-all-diffs
+    ediff-show-ancestor
+    ediff-show-clashes-only
+    ediff-show-current-session-meta-buffer
+    ediff-show-dir-diffs
+    ediff-show-meta-buff-from-registry
+    ediff-show-meta-buffer
+    ediff-show-registry
+    ediff-show-registry-hook
+    ediff-show-session-group-hook
+    ediff-shrink-window-C
+    ediff-skip-diff-region-function
+    ediff-skip-merge-region-if-changed-from-default-p
+    ediff-skip-merge-regions-that-differ-from-default
+    ediff-skip-unsuitable-frames
+    ediff-split-window-function
+    ediff-spy-after-mouse
+    ediff-start-narrowed
+    ediff-startup-hook
+    ediff-state-of-merge
+    ediff-strip-last-dir
+    ediff-strip-mode-line-format
+    ediff-suspend-hook
+    ediff-syntax-table
+    ediff-temp-file-A
+    ediff-temp-file-B
+    ediff-temp-file-C
+    ediff-temp-file-mode
+    ediff-temp-indirect-buffer
+    ediff-test-save-region
+    ediff-this-buffer-ediff-sessions
+    ediff-tmp-buffer
+    ediff-toggle-filename-truncation
+    ediff-toggle-ignore-case
+    ediff-toggle-read-only-function
+    ediff-toggle-verbose-help-meta-buffer
+    ediff-unhighlight-diff
+    ediff-unhighlight-diff-in-one-buffer
+    ediff-unhighlight-diffs-totally
+    ediff-unique-buffer-name
+    ediff-unmark-all-for-hiding
+    ediff-unmark-all-for-operation
+    ediff-unselect-and-select-difference
+    ediff-unselect-difference
+    ediff-unselect-hook
+    ediff-up-meta-hierarchy
+    ediff-update-markers-in-dir-meta-buffer
+    ediff-update-meta-buffer
+    ediff-update-registry
+    ediff-update-session-marker-in-dir-meta-buffer
+    ediff-use-faces
+    ediff-use-long-help-message
+    ediff-use-toolbar-p
+    ediff-user-grabbed-mouse
+    ediff-valid-difference-p
+    ediff-verbose-help-enabled
+    ediff-verify-file-buffer
+    ediff-verify-file-merge-buffer
+    ediff-version-control-package
+    ediff-visible-bounds
+    ediff-visible-region
+    ediff-whitespace
+    ediff-whitespace-diff-region-p
+    ediff-wide-bounds
+    ediff-wide-control-frame-rightward-shift
+    ediff-wide-display-frame
+    ediff-wide-display-orig-parameters
+    ediff-wide-display-p
+    ediff-window-A
+    ediff-window-Ancestor
+    ediff-window-B
+    ediff-window-C
+    ediff-window-alist
+    ediff-window-config-saved
+    ediff-window-ok-for-display
+    ediff-window-setup-function
+    ediff-window-visible-p
+    ediff-windows-job
+    ediff-windows-job-value
+    ediff-with-current-buffer
+    ediff-with-live-window
+    ediff-word-1
+    ediff-word-2
+    ediff-word-3
+    ediff-word-4
+    ediff-word-mode
+    ediff-word-mode-job
+    ediff-word-mode-job-value
+    ediff-wordify
+    ediff-xemacs-select-frame-hook
     editor-excluded-libraries
     editor-libraries
     eieio--unbound
@@ -4829,6 +5442,7 @@
     file-exists-p
     file-expand-wildcards
     file-in-directory-p
+    file-local-copy
     file-local-name
     file-local-variables-alist
     file-modes
@@ -5410,6 +6024,7 @@
     icon-spec-keywords
     icon-spec-values
     icon-string
+    iconify-frame
     iconp
     icons--copy-spec
     icons--create
@@ -6276,6 +6891,7 @@
     mode-line-coding-system-set
     mode-line-column-line-number-mode-map
     mode-line-default-help-echo
+    mode-line-format
     mode-line-line-column-menu
     mode-line-major-mode-help-echo
     mode-line-major-mode-keymap
@@ -6350,6 +6966,7 @@
     move-past-close-and-reindent
     move-to-column
     move-to-left-margin
+    move-to-window-line
     mule-keymap
     mule-menu-keymap
     narrow-map
@@ -6423,6 +7040,7 @@
     nreverse
     nth
     nthcdr
+    null-device
     num-processors
     number-at-point
     number-sequence
@@ -7088,6 +7706,7 @@
     seq-filter
     seq-find
     seq-group-by
+    seq-intersection
     seq-keep
     seq-length
     seq-map-indexed
@@ -7354,6 +7973,94 @@
     set!dired-directory!
     set!dired-subdir-alist!
     set!dired-switches-alist!
+    set!ediff--show-ancestor-orig
+    set!ediff-3way-comparison-job-value
+    set!ediff-3way-job-value
+    set!ediff-actual-diff-options
+    set!ediff-actual-diff3-options
+    set!ediff-ancestor-buffer
+    set!ediff-auto-refine
+    set!ediff-auto-refine-limit
+    set!ediff-brief-help-message
+    set!ediff-brief-help-message-function
+    set!ediff-buffer-A
+    set!ediff-buffer-B
+    set!ediff-buffer-C
+    set!ediff-buffer-values-orig-A
+    set!ediff-buffer-values-orig-Ancestor
+    set!ediff-buffer-values-orig-B
+    set!ediff-buffer-values-orig-C
+    set!ediff-control-buffer
+    set!ediff-control-buffer-number
+    set!ediff-control-buffer-suffix
+    set!ediff-control-window
+    set!ediff-current-diff-overlay-A
+    set!ediff-current-diff-overlay-Ancestor
+    set!ediff-current-diff-overlay-B
+    set!ediff-current-diff-overlay-C
+    set!ediff-current-difference
+    set!ediff-custom-diff-buffer
+    set!ediff-debug-buffer
+    set!ediff-diff-buffer
+    set!ediff-diff-status
+    set!ediff-diff3-job-value
+    set!ediff-difference-vector-A
+    set!ediff-difference-vector-Ancestor
+    set!ediff-difference-vector-B
+    set!ediff-difference-vector-C
+    set!ediff-error-buffer
+    set!ediff-fine-diff-buffer
+    set!ediff-focus-on-regexp-matches-function
+    set!ediff-focus-regexp-connective
+    set!ediff-forward-word-function
+    set!ediff-help-message
+    set!ediff-hide-regexp-connective
+    set!ediff-hide-regexp-matches-function
+    set!ediff-highlighting-style
+    set!ediff-ignore-case
+    set!ediff-ignore-similar-regions
+    set!ediff-job-name
+    set!ediff-killed-diffs-alist
+    set!ediff-long-help-message
+    set!ediff-long-help-message-function
+    set!ediff-merge-job-value
+    set!ediff-merge-store-file
+    set!ediff-merge-window-share
+    set!ediff-merge-with-ancestor-job-value
+    set!ediff-mouse-pixel-position
+    set!ediff-multiframe
+    set!ediff-narrow-bounds
+    set!ediff-narrow-job-value
+    set!ediff-number-of-differences
+    set!ediff-quit-widened
+    set!ediff-regexp-focus-A
+    set!ediff-regexp-focus-B
+    set!ediff-regexp-focus-C
+    set!ediff-regexp-hide-A
+    set!ediff-regexp-hide-B
+    set!ediff-regexp-hide-C
+    set!ediff-session-registry
+    set!ediff-setup-diff-regions-function
+    set!ediff-skip-diff-region-function
+    set!ediff-start-narrowed
+    set!ediff-state-of-merge
+    set!ediff-syntax-table
+    set!ediff-temp-file-A
+    set!ediff-temp-file-B
+    set!ediff-temp-file-C
+    set!ediff-temp-indirect-buffer
+    set!ediff-this-buffer-ediff-sessions
+    set!ediff-visible-bounds
+    set!ediff-whitespace
+    set!ediff-wide-bounds
+    set!ediff-window-config-saved
+    set!ediff-windows-job-value
+    set!ediff-word-1
+    set!ediff-word-2
+    set!ediff-word-3
+    set!ediff-word-4
+    set!ediff-word-mode
+    set!ediff-word-mode-job-value
     set!electric-indent-chars
     set!electric-indent-inhibit
     set!electric-layout-rules
@@ -7449,6 +8156,7 @@
     set!minibuffer-default-add-done
     set!minibuffer-default-add-function
     set!minibuffer-temporary-goal-position
+    set!mode-line-format
     set!mode-name
     set!next-error-function
     set!next-error-move-function
@@ -7800,11 +8508,13 @@
     split-width-threshold
     split-window
     split-window-below
+    split-window-horizontally
     split-window-no-error
     split-window-preferred-direction
     split-window-preferred-function
     split-window-right
     split-window-sensibly
+    split-window-vertically
     spunct
     squote
     sstring
@@ -7821,6 +8531,7 @@
     start-process
     start-process-shell-command
     status-string
+    stipple-pixmap
     stop-process
     store-in-alist
     store-in-keymap
@@ -7855,6 +8566,7 @@
     string-trim
     string-trim-left
     string-trim-right
+    string-truncate-left
     string-version-lessp
     string-width
     string<

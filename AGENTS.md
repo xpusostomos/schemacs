@@ -27939,3 +27939,48 @@ overlay` needs the type dispatch the selection code already has. The
 small remaining prerequisites are `ediff-verify-file-buffer`/
 `-merge-buffer` (`:3132'`/`:3163'`), `ediff-choose-syntax-table`
 (`:3914'`) and `buffer-undo-list`'s disable (`buffer-disable-undo`).
+
+# Handoff - ediff-util tranche 4: `ediff-setup' runs (2026-12-10)
+
+A real two-file `ediff-setup' works: control buffer, `ediff-setup-diff-regions'
+through the seam, the wide/narrow bounds, the difference overlays, the
+plain two-window layout and the registry entry. `test/vc/ediff-util-test.scm`
+is 27 (seven new, every value Emacs 31.1's own in a batch `ediff-setup'
+call). The seven ediff suites and loadup are green; pty `imports scratch'
+2/2.
+
+**What the next session needs:**
+
+* **The variable registry** (`*ediff-variable-table*', a symbol ->
+  getter/setter hash, buffer-slot fallback) is what `setup-parameters'
+  and the protected-variable save/restore go through. Registered:
+  `mode-line-format', `ediff-split-window-function'. Anything new the C
+  `setq's by symbol needs a registration or it writes the wrong place.
+* **`ediff-setup' is a plain `define'**, not a `define-command'; its
+  caller (ediff.el's `ediff-files'/`ediff-buffers') supplies
+  `startup-hooks' and `setup-parameters'. It returns the control buffer.
+* **A second session gets `*Ediff Control Panel<2>*', suffix `<2>', number 1**,
+  and drawing its registry row needs `*inhibit-read-only*'.
+* **The seams installed at the end of ediff-util** now include
+  `*ediff-setup-control-buffer-function*` (ediff-wind's). ediff-setup
+  calls ediff-wind's `ediff-setup-windows', which calls it.
+* **`ediff-setup' adds `ediff--delete-temp-files-on-kill-emacs' to
+  `*kill-emacs-hook*' every session** (the C adds it once per session
+  too; Emacs's `add-hook' dedupes by function, ours appends - worth
+  deduping if it ever matters).
+
+**Resume point: `ediff-util.el:861` onward** - the toggles
+(`ediff-toggle-*'), quit/janitor (`ediff-quit', `ediff-janitor',
+`ediff-suspend'), `ediff-maybe-save-and-delete-merge' (the standard
+`ediff-quit-merge-hook' waits on it), `ediff-status-info',
+`ediff-save-buffer', the region/window comparison cluster
+(`ediff-regions-internal', `ediff-windows-internal',
+`ediff-verify-file-buffer' callers), `ediff-compute-custom-diffs-maybe'
+(ediff-mult's seam), `ediff-other-buffer', `ediff-submit-report'.
+Then `ediff.scm', `ediff-ptch', `ediff-vers', `ediff-hook', smerge-mode,
+and `magit-ediff' last.
+
+Right-sized verification: the seven `test/vc/ediff-*' suites,
+`test/loadup-test.scm', and `python3 tools/pty-check.py imports scratch'
+when `imports.scm' changed. A shared primitive change still wants the
+full battery.

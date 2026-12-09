@@ -36188,3 +36188,73 @@ and the revert, the toggles, quit/janitor/suspend,
 `ediff-compute-custom-diffs-maybe`, `ediff-make-current-diff-overlay`,
 `ediff-other-buffer`, `ediff-submit-report`, and the version-control
 helpers (`ediff-maybe-checkout` and its three predicates).
+
+# ediff-util tranche 4: `ediff-setup' runs a real session (2026-12-10)
+
+`ediff-util.scm` now carries `ediff-setup' (`ediff-util.el:244'-`:593'),
+the variable save/restore pair (`:3933'-`:3995'), `ediff-choose-syntax-table`
+(`:3914'), the file-verify pair (`:3132'-`:3190'), the temp-file deleter
+(`:2505'), `ediff-arrange-autosave-in-merge-jobs' (`:571') and
+`ediff-make-current-diff-overlay' (`:3669'). A two-file session now runs
+end to end: the control buffer, one difference, the wide/narrow bounds,
+the difference overlay in buffer A and three live windows - every value
+Emacs 31.1's own, measured by calling `ediff-setup' with the same
+arguments in `emacs -Q --batch'.
+
+**The symbol walls, and the registry that breaks them.** `ediff-setup'
+reaches variables Emacs names by symbol only twice: the
+`setup-parameters' alist (`(set SYMBOL VALUE)') and
+`ediff-protected-variables'. Here a buffer-local is an accessor pair and
+a defcustom is a parameter, so `*ediff-variable-table*' maps a symbol to
+a getter/setter pair, and anything not registered falls back to the
+buffer slot - which is what most of them are. Two are registered:
+`mode-line-format' (the only protected variable, `ediff-init.el:641')
+and `ediff-split-window-function' (a defcustom the regions commands pass).
+
+Other departures in the tranche:
+
+* **The C's seven `make-local-variable' calls are not carried.**
+  `ediff-*' options are parameters in this tree (ediff-wind's header
+  names that departure), so a buffer-local option cannot be made; the
+  values the C localises are exactly the ones this port keeps global.
+* **`(funcall (ediff-with-current-buffer buf major-mode))'** is
+  `(call-interactively (ediff-with-current-buffer buf (lambda ()
+  (major-mode))))' - `major-mode' answers the mode symbol here, and a
+  symbol is not callable.
+* **`(setq buffer-undo-list t)'** is `buffer-disable-undo'.
+* **The auto-save arm is a named gap.** The C enables Auto Save mode in
+  the merge buffer when `make-backup-files' is set; `auto-save-mode' and
+  `make-backup-files' are not ported, so only `buffer-offer-save' is set.
+* **`%ediff-wide-bounds-overlay'** evaluates `point-min'/`point-max' only
+  for a live buffer. The C hands quoted forms to
+  `ediff-make-bullet-proof-overlay', which tests liveness *before*
+  evaluating them; a two-way job has no buffer C, and evaluating the
+  forms first (as the natural Scheme translation does) raises.
+* **Inside the data-buffer blocks the control-buffer-local reads use the
+  lexical `control-buffer'**, as the C does, and `'()' guards stand in
+  for Emacs nil (`(or (ediff-this-buffer-ediff-sessions) '())').
+* **`%length', not `length'**, for the difference vector: Scheme's
+  `length' is lists-only.
+* **A wind bug this exposed**: `ediff-setup-windows' called
+  `(with-current-buffer control-buffer (lambda () ((ediff-window-setup-function) ...)))'.
+  This tree's `with-current-buffer' is the Emacs *macro* over body
+  forms, so the lambda was merely evaluated and the setup function never
+  ran. It is called directly inside the `with-current-buffer' now.
+* **A mult bug this exposed**: `ediff-redraw-registry-buffer''s
+  `(let ((buffer-read-only nil)))' was a no-op here (the flag is a
+  buffer slot), so the second session's registry draw raised "Buffer is
+  read-only". It is `(parameterize ((*inhibit-read-only* #t)) ...)'.
+* **A util bug found while reading it**: `ediff-unselect-and-select-difference'
+  `parameterize'd `ediff-current-difference', an accessor pair, not a
+  parameter. Emacs's `let' is a dynamic binding of the slot; it is
+  written out as save/set/restore around the recentre.
+* Exports added for the cross-library writes: `set!ediff-session-registry'
+  (ediff-mult), `set!ediff-setup-diff-regions-function' (ediff-diff).
+
+`test/vc/ediff-util-test.scm` is 27 (seven new: the control buffer and
+both data buffers by name, the difference count and -1 state, the
+wide/narrow bounds, the first difference's overlay, the three windows,
+a second session's `<2>' suffix and number, and the save/restore round
+trip through the registry). `schemacs/imports.scm' was stale - the ediff
+libraries had never been regenerated into it - and is regenerated and
+compiled.
