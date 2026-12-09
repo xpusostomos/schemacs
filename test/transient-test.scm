@@ -399,8 +399,9 @@
 (put 'tt-true-p 'transient--function tt-true-p)
 (put 'tt-false-p 'transient--function tt-false-p)
 (define tt-opt-value 5)
-(put 'tt-opt 'custom-reader (lambda () tt-opt-value))
-(put 'tt-not-set 'custom-reader (lambda () #f))
+;; A `define-custom` reader takes the symbol and ignores it.
+(put 'tt-opt 'custom-reader (lambda (symbol) tt-opt-value))
+(put 'tt-not-set 'custom-reader (lambda (symbol) #f))
 
 (test-begin "schemacs_transient_tranche4")
 

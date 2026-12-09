@@ -3818,7 +3818,10 @@ of the corresponding object."
                        %transient-no-slot)))
         (cond ((not (eq? value %transient-no-slot)) value)
               ((get symbol 'custom-reader)
-               ((get symbol 'custom-reader)))
+               ;; The reader takes the symbol and ignores it (the
+               ;; `define-custom` convention, `custom.scm`); Emacs's
+               ;; `symbol-value` takes none.
+               ((get symbol 'custom-reader) symbol))
               ((eq? symbol 'buffer-file-name) (buffer-file-name))
               ((and (procedure? *minor-mode-list*)
                     (memq symbol ((*minor-mode-list*))))
@@ -5476,15 +5479,18 @@ Call `transient-default-value' but because that is a noop for
       (if (slot-boundp obj 'init-value)
           (funcall (transient--function-value (oref obj init-value)) obj)
           (oset obj value
+                ;; A prefix that has never been set up has no `value'
+                ;; yet; Emacs's nil, `'()` here, and `member` needs a list.
                 (let ((memberp (member (oref obj argument)
-                                       (oref (*transient--prefix*) value))))
+                                       (or (oref (*transient--prefix*) value)
+                                           '()))))
                   (and memberp (car memberp))))))
 
     (cl-defmethod transient-init-value ((obj transient-argument))
       ;; The `transient-infix' around method inlined, then the primary.
       (if (slot-boundp obj 'init-value)
           (funcall (transient--function-value (oref obj init-value)) obj)
-          (let* ((args (oref (*transient--prefix*) value))
+          (let* ((args (or (oref (*transient--prefix*) value) '()))
                  (value
                   (pcase-exhaustive (oref obj multi-value)
                     ((or #t 'rest)

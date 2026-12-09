@@ -35279,3 +35279,57 @@ blame, notes, worktree, bundle, clone, bisect, ediff, dired, extras -
 then magit.el's commands and magit-core's assembly. Porting
 magit-bisect also lets magit-status's default sections hook list its
 three inserters again.
+
+# Handoff - the magit port: notes, fetch, pull and push (2026-12-09)
+
+Four command libraries of Magit 4.7.2 are in, each with its suite:
+
+* `schemacs/external/magit/magit-notes.scm` (`lisp/magit-notes.el`
+  whole): the `magit-notes` prefix, its four Git-variable infixes, the
+  two argument infixes, the seven commands and the readers.
+  `magit-notes-read-refs` reads with `completing-read-multiple`
+  (`crm.el`), which needs `completion-in-region` and is not ported, so
+  it signals by name - the same gap `magit-completing-read-multiple`
+  carries. Test: 11.
+* `magit-fetch.scm` (whole): both prefixes, the argument reader and
+  the nine commands. Test: 5.
+* `magit-pull.scm` (whole): the prefix and its descriptions, the four
+  suffixes and `magit-pull-branch`. Test: 4.
+* `magit-push.scm` (whole): the prefix, the four descriptions, the
+  eleven commands. `magit-push-refspecs`' interactive reads with
+  `completing-read-multiple`, the named gap again. Test: 3.
+
+`magit-notes-read-refs`, `:reader` slots and `:description` slots are
+the same rule this port already carried from magit-log: **a slot value
+that names a procedure is the procedure, and must be defined above the
+macro form that names it**. Emacs stores the symbol and resolves it
+later; here the reader and the two description helpers of pull and push
+sit above their users, with placement notes.
+
+## Three transient fixes these libraries forced (shared)
+
+1. **`transient-init-value` read a prefix's `value` slot as a list.**
+   A prefix that has never been set up has no value; Emacs's nil,
+   `'()` here, and `member`/`assoc` over `#f` raise. Both the switch
+   and the argument methods coerce with `(or ... '())`.
+2. **`transient--symbol-value` called a `define-custom` reader with no
+   argument.** This tree's recorded reader takes the symbol and ignores
+   it (`(lambda (symbol) (name))`, `custom.scm`); the call is
+   `((get symbol 'custom-reader) symbol)` now. Every `:if-non-nil` on a
+   `define-custom` option was broken by this (magit-branch's
+   `*magit-branch-direct-configure*` group among them).
+3. **Reading a prefix's arguments outside a transient now works.**
+   `transient-args` on a never-set-up prefix returns `'()` instead of
+   raising - it is what every `M-x`-invoked suffix that calls its
+   arguments function does before a menu has ever been shown.
+
+`transient-test`'s fixture pinned the old no-argument reader shape; it
+carries the define-custom convention now.
+
+## Verified
+
+magit-notes 11, magit-fetch 5, magit-pull 4, magit-push 3,
+transient 154, magit-branch 14, magit-log 63, magit-diff 84,
+magit-stash 12, magit-status 11, loadup 16. Full battery: exit 1 with
+one failure, `syntax-test`'s "crosses the intervals once" timing bound
+(< 5000 ms) under six parallel jobs - it passes alone (94).

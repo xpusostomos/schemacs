@@ -27466,3 +27466,23 @@ and the full battery on the settled tree.
 
 Next: push, pull, fetch, revert, blame, notes, worktree, bundle, clone,
 bisect, ediff, dired, extras, then magit.el's commands and magit-core.
+
+# Handoff - the magit port: notes, fetch, pull and push (2026-12-09)
+
+`schemacs/external/magit/` now has `magit-notes.scm`, `magit-fetch.scm`,
+`magit-pull.scm` and `magit-push.scm`, each whole with its suite
+(11, 5, 4, 3). `crm.el` is still unported, so the two readers that take
+several values (`magit-notes-read-refs`, `magit-push-refspecs`) signal
+by name.
+
+Three `transient.scm` fixes came with them, all now covered by
+`transient-test`: a prefix's `value` slot is coerced to `'()` where the
+init methods walk it; `transient--symbol-value` calls a
+`define-custom` reader *with the symbol* (it takes one argument); and
+`transient-args` works outside a set-up transient.
+
+Slot values that name procedures (`:reader`, `:description`) are the
+procedures and must be defined above their macro forms.
+
+Verified: the right-sized suites and a full battery (one timing-bound
+flake in `syntax-test` under parallel load; green alone).
