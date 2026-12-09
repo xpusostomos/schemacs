@@ -1,0 +1,577 @@
+(define-library (schemacs vc ediff)
+  ;; GNU Emacs's `lisp/vc/ediff.el' (Emacs 31.1) - **tranche 1**: the
+  ;; file and buffer comparison commands, the merge commands that run on
+  ;; the same machinery, and `ediff-version'.
+  ;;
+  ;; **What is not here yet, with what each waits on** - the rest of the
+  ;; file, in its order: the directory and file-group commands
+  ;; (`ediff-directories', `ediff-directory-revisions', the merge-
+  ;; directories family; they are ediff-mult's machinery), the
+  ;; region/window comparison commands (`ediff-regions-wordwise/linewise',
+  ;; `ediff-windows-wordwise/linewise'; **blocked on
+  ;; `make-indirect-buffer'**, buffer.c - `ediff-make-cloned-buffer' in
+  ;; ediff-util signals that by name), the revision commands
+  ;; (`ediff-revision'; vc is not ported), the patch commands
+  ;; (`ediff-patch-file/buffer'; ediff-ptch is its own file),
+  ;; `ediff-documentation' (Info is not ported), and the eight
+  ;; command-line `*-command' functions (they need
+  ;; `command-line-args-left', which startup.el declares and this tree
+  ;; does not carry).
+  ;;
+  ;; **Departures.** `ediff-version' is a function and a string in Emacs
+  ;; (Lisp-2); the string is `ediff-version-number' here. `(set
+  ;; LAST-DIR ...)' in `ediff-find-file' writes one of five plain
+  ;; variables by symbol, and `%set-ediff-last-dir!' is that set's
+  ;; dispatch. `*ediff--startup-hook*' is a parameter (Emacs `let`-binds
+  ;; it), and `ediff-merge-on-startup' is passed as the procedure it is
+  ;; rather than as a symbol for `mapc' to `funcall'. The interactive
+  ;; specs' `(add-to-history 'file-name-history ...)' is this tree's
+  ;; history record (`%ediff-add-file-name-history!').
+  (import
+    (scheme base)
+    (only (guile) parameterize)
+    (only (schemacs buffer) get-buffer get-buffer-create buffer-file-name
+          buffer-live-p buffer-modified-p set-buffer-modified-p
+          current-buffer *current-buffer* with-current-buffer
+          set!buffer-read-only default-directory)
+    (only (schemacs editfns) message goto-char point-min point-max widen
+          format)
+    (only (schemacs files) find-file-noselect file-truename
+          backup-file-name-p insert-file-contents delete-file)
+    (only (schemacs fileio) file-readable-p expand-file-name
+          file-name-directory file-name-nondirectory file-directory-p
+          file-exists-p)
+    (only (schemacs fns) nth elt nconc string-equal)
+    (only (schemacs subr) add-hook run-hooks user-error add-to-history)
+    (only (schemacs window) other-window save-window-excursion)
+    (only (schemacs minibuffer) read-buffer file-name-history
+          history-entries set!history-entries)
+    (only (schemacs command) called-interactively? define-command
+          call-interactively define-alias)
+    (only (schemacs custom) define-custom)
+    (only (schemacs buffer) major-mode)
+    (only (schemacs dired) dired-get-filename dired-get-marked-files)
+    (only (schemacs vc ediff-init)
+          ediff-with-current-buffer ediff-buffer-A ediff-buffer-B
+          ediff-buffer-C ediff-buffer-live-p ediff-job-name
+          ediff-3way-comparison-job ediff-abbreviate-file-name)
+    (only (schemacs vc ediff-util)
+          ediff-setup ediff-read-file-name ediff-make-temp-file
+          ediff-verify-file-buffer ediff-other-buffer
+          ediff-file-compressed-p *ediff-version-function*)
+    (only (schemacs vc ediff-merg) ediff-do-merge))
+  (export ediff-version ediff-version-number ediff-files ediff3
+          ediff-files3 ediff-buffers ebuffers ediff-buffers3 ebuffers3
+          ediff-merge ediff-merge-files ediff-merge-files-with-ancestor
+          ediff-merge-with-ancestor ediff-merge-buffers
+          ediff-merge-buffers-with-ancestor ediff-merge-on-startup
+          ediff-files-internal ediff-buffers-internal ediff-find-file
+          ediff--buffer-file-name ediff-set-read-only-in-buf-A
+          ediff-get-default-file-name
+          *ediff-use-last-dir* *ediff-last-dir-A* *ediff-last-dir-B*
+          *ediff-last-dir-C* *ediff-last-dir-ancestor*
+          *ediff-last-merge-autostore-dir* *ediff--startup-hook*)
+  (begin
+
+    (define ediff-version-number "2.81.6")
+    ;; ^ `(defconst ediff-version "2.81.6" ...)' (`ediff.el:9'), renamed
+    ;; because the function of that name keeps Emacs's name (Lisp-1).
+
+    (define-custom *ediff-use-last-dir* #f
+      "If t, Ediff will use previous directory as default when reading file name."
+      :type 'boolean)
+
+    ;; Last directory used by an Ediff command for file-A/B/C and the
+    ;; ancestor, and as the output directory for merge. These are
+    ;; plain variables in Emacs and nothing `let`-binds them, so they are
+    ;; plain here too; `ediff-find-file' writes one *by symbol*, which is
+    ;; what the dispatch below is for.
+    (define *ediff-last-dir-A* #f)
+    (define *ediff-last-dir-B* #f)
+    (define *ediff-last-dir-C* #f)
+    (define *ediff-last-dir-ancestor* #f)
+    (define *ediff-last-merge-autostore-dir* #f)
+
+    (define (%set-ediff-last-dir! symbol value)
+      (cond ((eq? symbol 'ediff-last-dir-A) (set! *ediff-last-dir-A* value))
+            ((eq? symbol 'ediff-last-dir-B) (set! *ediff-last-dir-B* value))
+            ((eq? symbol 'ediff-last-dir-C) (set! *ediff-last-dir-C* value))
+            ((eq? symbol 'ediff-last-dir-ancestor)
+             (set! *ediff-last-dir-ancestor* value))
+            ((eq? symbol 'ediff-last-merge-autostore-dir)
+             (set! *ediff-last-merge-autostore-dir* value))))
+
+    ;; Emacs `let`-binds `ediff--startup-hook' around a comparison.
+    (define *ediff--startup-hook* (make-parameter '()))
+
+    (define (%ediff-add-file-name-history! file)
+      ;; `(add-to-history 'file-name-history FILE)' - the tree's history
+      ;; is a record, and its entries are set through the record.
+      (set!history-entries
+       file-name-history
+       (add-to-history (history-entries file-name-history) file)))
+
+    ;; Used as a startup hook to set `_orig' patch file read-only.
+    (define (ediff-set-read-only-in-buf-A)
+      (ediff-with-current-buffer
+          (ediff-buffer-A)
+        (lambda () (set!buffer-read-only (current-buffer) #t))))
+
+    ;; Return a plausible default for ediff's first file: in dired, the
+    ;; file number FILENO (or 0) in the list (all-selected-files,
+    ;; filename under the cursor), directories ignored; otherwise
+    ;; DEFAULT, or the current buffer's file's nondirectory.
+    (define (ediff-get-default-file-name . rest)
+      (let ((default (and (pair? rest) (car rest)))
+            (fileno (and (pair? rest) (pair? (cdr rest)) (cadr rest))))
+        (cond ((eq? (major-mode) 'dired-mode)
+               (let ((current (dired-get-filename #f 'no-error))
+                     (marked (guard (e (else '()))
+                               (dired-get-marked-files 'no-dir)))
+                     (aux-list '()) (choices '()) (result #f))
+                 (unless (integer? fileno) (set! fileno 0))
+                 (if (string? default)
+                     (set! aux-list (cons default aux-list)))
+                 (if (and (string? current) (not (file-directory-p current)))
+                     (set! aux-list (cons current aux-list)))
+                 (set! choices (nconc marked aux-list))
+                 (set! result (elt choices fileno))
+                 (or result default)))
+              ((string? default) default)
+              ((buffer-file-name (current-buffer))
+               (file-name-nondirectory
+                (buffer-file-name (current-buffer))))
+              (else #f))))
+
+    ;; Compare files/buffers
+
+    (define-command (ediff-files file-A file-B . rest)
+      ;; "Run Ediff on a pair of files, FILE-A and FILE-B."
+      (interactive
+       (let* ((dir-A (if (*ediff-use-last-dir*)
+                         *ediff-last-dir-A*
+                         (default-directory)))
+              (f (ediff-read-file-name
+                  "File A to compare" dir-A
+                  (ediff-get-default-file-name) 'no-dirs))
+              (dir-B (if (*ediff-use-last-dir*)
+                         *ediff-last-dir-B*
+                         (file-name-directory f))))
+         (list f
+               (ediff-read-file-name
+                "File B to compare" dir-B
+                (begin
+                  (%ediff-add-file-name-history!
+                   (ediff-abbreviate-file-name
+                    (expand-file-name (file-name-nondirectory f) dir-B)))
+                  (ediff-get-default-file-name f 1))))))
+      (let ((startup-hooks (and (pair? rest) (car rest))))
+        (ediff-files-internal
+         file-A
+         (if (file-directory-p file-B)
+             (expand-file-name (file-name-nondirectory file-A) file-B)
+             file-B)
+         #f ; file-C
+         startup-hooks
+         'ediff-files)))
+
+    (define-command (ediff-files3 file-A file-B file-C . rest)
+      ;; "Run Ediff on three files, FILE-A, FILE-B, and FILE-C."
+      (interactive
+       (let* ((dir-A (if (*ediff-use-last-dir*)
+                         *ediff-last-dir-A*
+                         (default-directory)))
+              (f (ediff-read-file-name
+                  "File A to compare" dir-A
+                  (ediff-get-default-file-name) 'no-dirs))
+              (dir-B (if (*ediff-use-last-dir*)
+                         *ediff-last-dir-B*
+                         (file-name-directory f)))
+              (ff (ediff-read-file-name
+                   "File B to compare" dir-B
+                   (begin
+                     (%ediff-add-file-name-history!
+                      (ediff-abbreviate-file-name
+                       (expand-file-name (file-name-nondirectory f) dir-B)))
+                     (ediff-get-default-file-name f 1))))
+              (dir-C (if (*ediff-use-last-dir*)
+                         *ediff-last-dir-C*
+                         (file-name-directory ff))))
+         (list f ff
+               (ediff-read-file-name
+                "File C to compare" dir-C
+                (begin
+                  (%ediff-add-file-name-history!
+                   (ediff-abbreviate-file-name
+                    (expand-file-name (file-name-nondirectory ff) dir-C)))
+                  (ediff-get-default-file-name ff 2))))))
+      (let ((startup-hooks (and (pair? rest) (car rest))))
+        (ediff-files-internal
+         file-A
+         (if (file-directory-p file-B)
+             (expand-file-name (file-name-nondirectory file-A) file-B)
+             file-B)
+         file-C
+         startup-hooks
+         'ediff-files3)))
+
+    (define-alias ediff3 ediff-files3)
+
+    (define *ediff--magic-file-name* #f)
+    ;; ^ `(defvar-local ediff--magic-file-name nil ...)': one comparison
+    ;; at a time runs `ediff-find-file', and the value is read straight
+    ;; after it by `ediff--buffer-file-name'; a plain variable is the
+    ;; same fact without a buffer slot nothing else reads.
+
+    (define (ediff-find-file file . rest)
+      ;; "Visit FILE and arrange its buffer to Ediff's liking."
+      (let* ((last-dir (and (pair? rest) (car rest)))
+             (file-magic (or (ediff-file-compressed-p file)
+                             #f)) ; `file-remote-p' is nil for everything
+             (temp-file-name-prefix (file-name-nondirectory file)))
+        (cond ((not (file-readable-p file))
+               (user-error "File `%s' does not exist or is not readable"
+                           file))
+              ((file-directory-p file)
+               (user-error "File `%s' is a directory" file)))
+
+        ;; some of the commands, below, require full file name
+        (set! file (expand-file-name file))
+
+        ;; Record the directory of the file
+        (if last-dir
+            (%set-ediff-last-dir!
+             last-dir (expand-file-name (file-name-directory file))))
+
+        ;; Setup the buffer
+        (with-current-buffer
+            (find-file-noselect file)
+          (widen)                       ; Make sure the entire file is seen
+          (set! *ediff--magic-file-name* #f)
+          (cond (file-magic ; a file-name handler's temp file
+                 (ediff-verify-file-buffer 'magic)
+                 (let ((file
+                        (ediff-make-temp-file (current-buffer)
+                                              temp-file-name-prefix)))
+                   (add-hook *ediff--startup-hook*
+                             (lambda () (delete-file file)))
+                   (set! *ediff--magic-file-name* file)))
+                ;; file processed via auto-mode-alist, a la uncompress.el
+                ((not (string-equal (file-truename file)
+                                    (file-truename (buffer-file-name))))
+                 (let ((file
+                        (ediff-make-temp-file (current-buffer)
+                                              temp-file-name-prefix)))
+                   (add-hook *ediff--startup-hook*
+                             (lambda () (delete-file file)))
+                   (set! *ediff--magic-file-name* file)))
+                (else ; plain file---just check that the file matches
+                 (ediff-verify-file-buffer)))
+          (current-buffer))))
+
+    (define (ediff--buffer-file-name buf)
+      (when buf
+        (with-current-buffer
+            buf
+          (or *ediff--magic-file-name* (buffer-file-name)))))
+
+    ;; MERGE-BUFFER-FILE is the file to be associated with the merge buffer
+    (define (ediff-files-internal file-A file-B file-C startup-hooks job-name
+                                  . rest)
+      (let ((merge-buffer-file (and (pair? rest) (car rest))))
+        (if (string-equal file-A file-B)
+            (error "Files A and B are the same"))
+        (if (string? file-C)
+            (or (and (string-equal file-A file-C)
+                     (error "Files A and C are the same"))
+                (and (string-equal file-B file-C)
+                     (error "Files B and C are the same"))))
+        (parameterize ((*ediff--startup-hook* startup-hooks))
+          (let ((buf-A #f) (buf-B #f) (buf-C #f))
+
+            (message "Reading file %s ... " file-A)
+            (set! buf-A (ediff-find-file file-A 'ediff-last-dir-A))
+            (message "Reading file %s ... " file-B)
+            (set! buf-B (ediff-find-file file-B 'ediff-last-dir-B))
+            (when (string? file-C)
+              (message "Reading file %s ... " file-C)
+              (set! buf-C
+                    (ediff-find-file
+                     file-C
+                     (if (eq? job-name 'ediff-merge-files-with-ancestor)
+                         'ediff-last-dir-ancestor
+                         'ediff-last-dir-C))))
+            (ediff-setup buf-A (ediff--buffer-file-name buf-A)
+                         buf-B (ediff--buffer-file-name buf-B)
+                         buf-C (ediff--buffer-file-name buf-C)
+                         (*ediff--startup-hook*)
+                         (list (cons 'ediff-job-name job-name))
+                         merge-buffer-file)))))
+
+    (define-alias ediff ediff-files)
+
+    (define-command (ediff-buffers buffer-A buffer-B . rest)
+      ;; "Run Ediff on a pair of buffers, BUFFER-A and BUFFER-B."
+      (interactive
+       (let* ((bf (read-buffer "Buffer A to compare: "
+                               (ediff-other-buffer "") #t)))
+         (list bf
+               (read-buffer
+                "Buffer B to compare: "
+                (begin
+                  ;; realign buffers so that two visible bufs will be at
+                  ;; the top
+                  (save-window-excursion (other-window 1))
+                  (ediff-other-buffer bf))
+                #t))))
+      (let ((startup-hooks (and (pair? rest) (car rest)))
+            (job-name (and (pair? rest) (pair? (cdr rest)) (cadr rest))))
+        (or job-name (set! job-name 'ediff-buffers))
+        (ediff-buffers-internal buffer-A buffer-B #f startup-hooks job-name)))
+
+    (define-alias ebuffers ediff-buffers)
+
+    (define-command (ediff-buffers3 buffer-A buffer-B buffer-C . rest)
+      ;; "Run Ediff on three buffers, BUFFER-A, BUFFER-B, and BUFFER-C."
+      (interactive
+       (let* ((bf (read-buffer "Buffer A to compare: "
+                               (ediff-other-buffer "") #t))
+              (bff (read-buffer
+                    "Buffer B to compare: "
+                    (begin
+                      (save-window-excursion (other-window 1))
+                      (ediff-other-buffer bf))
+                    #t)))
+         (list bf bff
+               (read-buffer
+                "Buffer C to compare: "
+                (begin
+                  (save-window-excursion (other-window 1))
+                  (ediff-other-buffer (list bf bff)))
+                #t))))
+      (let ((startup-hooks (and (pair? rest) (car rest)))
+            (job-name (and (pair? rest) (pair? (cdr rest)) (cadr rest))))
+        (or job-name (set! job-name 'ediff-buffers3))
+        (ediff-buffers-internal buffer-A buffer-B buffer-C startup-hooks
+                                job-name)))
+
+    (define-alias ebuffers3 ediff-buffers3)
+
+    ;; MERGE-BUFFER-FILE is the file to be associated with the merge buffer
+    (define (ediff-buffers-internal buf-A buf-B buf-C startup-hooks job-name
+                                    . rest)
+      (let ((merge-buffer-file (and (pair? rest) (car rest))))
+        (let* ((buf-A-file-name (buffer-file-name (get-buffer buf-A)))
+               (buf-B-file-name (buffer-file-name (get-buffer buf-B)))
+               (buf-C-is-alive (ediff-buffer-live-p buf-C))
+               ;; the C's own slip: B's file name for C. Kept, as the C
+               ;; has it (`ediff.el:490').
+               (buf-C-file-name (if buf-C-is-alive
+                                    (buffer-file-name (get-buffer buf-B))
+                                    #f))
+               (file-A #f) (file-B #f) (file-C #f))
+          (dynamic-wind
+            (lambda () #f)
+            (lambda ()
+              (if (not (ediff-buffer-live-p buf-A))
+                  (user-error "Buffer %S doesn't exist" buf-A))
+              (if (not (ediff-buffer-live-p buf-B))
+                  (user-error "Buffer %S doesn't exist" buf-B))
+              (let ((ediff-job-name job-name))
+                (if (and (ediff-3way-comparison-job)
+                         (not buf-C-is-alive))
+                    (user-error "Buffer %S doesn't exist" buf-C)))
+              (if (string? buf-A-file-name)
+                  (set! buf-A-file-name
+                        (file-name-nondirectory buf-A-file-name)))
+              (if (string? buf-B-file-name)
+                  (set! buf-B-file-name
+                        (file-name-nondirectory buf-B-file-name)))
+              (if (string? buf-C-file-name)
+                  (set! buf-C-file-name
+                        (file-name-nondirectory buf-C-file-name)))
+
+              (set! file-A (ediff-make-temp-file buf-A buf-A-file-name))
+              (set! file-B (ediff-make-temp-file buf-B buf-B-file-name))
+              (if buf-C-is-alive
+                  (set! file-C (ediff-make-temp-file buf-C buf-C-file-name)))
+
+              (ediff-setup (get-buffer buf-A) file-A
+                           (get-buffer buf-B) file-B
+                           (if buf-C-is-alive (get-buffer buf-C) #f)
+                           file-C
+                           (cons (lambda ()
+                                   (delete-file file-A)
+                                   (delete-file file-B)
+                                   (if (string? file-C) (delete-file file-C)))
+                                 (or startup-hooks '()))
+                           (list (cons 'ediff-job-name job-name))
+                           merge-buffer-file))
+            (lambda ()
+              (if (and (string? file-A) (file-exists-p file-A))
+                  (delete-file file-A))
+              (if (and (string? file-B) (file-exists-p file-B))
+                  (delete-file file-B))
+              (if (and (string? file-C) (file-exists-p file-C))
+                  (delete-file file-C)))))))
+
+    ;; Merge commands (`ediff.el:1134'-`:1332')
+
+
+    (define (ediff-merge-on-startup)
+      (ediff-do-merge 0)
+      ;; Can't remember why this is here, but it may cause the
+      ;; automatically merged buffer to be lost. So, keep the buffer
+      ;; modified.
+      )
+
+    (define-command (ediff-merge-files file-A file-B . rest)
+      ;; "Merge two files without ancestor."
+      (interactive
+       (let* ((dir-A (if (*ediff-use-last-dir*)
+                         *ediff-last-dir-A*
+                         (default-directory)))
+              (f (ediff-read-file-name
+                  "File A to merge" dir-A
+                  (ediff-get-default-file-name) 'no-dirs))
+              (dir-B (if (*ediff-use-last-dir*)
+                         *ediff-last-dir-B*
+                         (file-name-directory f))))
+         (list f
+               (ediff-read-file-name
+                "File B to merge" dir-B
+                (begin
+                  (%ediff-add-file-name-history!
+                   (ediff-abbreviate-file-name
+                    (expand-file-name (file-name-nondirectory f) dir-B)))
+                  (ediff-get-default-file-name f 1))))))
+      (let ((startup-hooks (and (pair? rest) (car rest)))
+            (merge-buffer-file (and (pair? rest) (pair? (cdr rest))
+                                    (cadr rest))))
+        (set! startup-hooks
+              (cons ediff-merge-on-startup (or startup-hooks '())))
+        (ediff-files-internal file-A
+                              (if (file-directory-p file-B)
+                                  (expand-file-name
+                                   (file-name-nondirectory file-A) file-B)
+                                  file-B)
+                              #f ; file-C
+                              startup-hooks
+                              'ediff-merge-files
+                              merge-buffer-file)))
+
+    (define-command (ediff-merge-files-with-ancestor file-A file-B file-ancestor
+                                                     . rest)
+      ;; "Merge two files with ancestor."
+      (interactive
+       (let* ((dir-A (if (*ediff-use-last-dir*)
+                         *ediff-last-dir-A*
+                         (default-directory)))
+              (f (ediff-read-file-name
+                  "File A to merge" dir-A
+                  (ediff-get-default-file-name) 'no-dirs))
+              (dir-B (if (*ediff-use-last-dir*)
+                         *ediff-last-dir-B*
+                         (file-name-directory f)))
+              (ff (ediff-read-file-name
+                   "File B to merge" dir-B
+                   (begin
+                     (%ediff-add-file-name-history!
+                      (ediff-abbreviate-file-name
+                       (expand-file-name (file-name-nondirectory f) dir-B)))
+                     (ediff-get-default-file-name f 1))))
+              (dir-ancestor (if (*ediff-use-last-dir*)
+                                *ediff-last-dir-ancestor*
+                                (file-name-directory ff))))
+         (list f ff
+               (ediff-read-file-name
+                "Ancestor file" dir-ancestor
+                (begin
+                  (%ediff-add-file-name-history!
+                   (ediff-abbreviate-file-name
+                    (expand-file-name (file-name-nondirectory ff)
+                                      dir-ancestor)))
+                  (ediff-get-default-file-name ff 2))))))
+      (let ((startup-hooks (and (pair? rest) (car rest)))
+            (merge-buffer-file (and (pair? rest) (pair? (cdr rest))
+                                    (cadr rest))))
+        (set! startup-hooks
+              (cons ediff-merge-on-startup (or startup-hooks '())))
+        (ediff-files-internal file-A
+                              (if (file-directory-p file-B)
+                                  (expand-file-name
+                                   (file-name-nondirectory file-A) file-B)
+                                  file-B)
+                              file-ancestor
+                              startup-hooks
+                              'ediff-merge-files-with-ancestor
+                              merge-buffer-file)))
+
+    (define-alias ediff-merge-with-ancestor ediff-merge-files-with-ancestor)
+    (define-alias ediff-merge ediff-merge-files)
+
+    (define-command (ediff-merge-buffers buffer-A buffer-B . rest)
+      ;; "Merge buffers without ancestor."
+      (interactive
+       (let* ((bf (read-buffer "Buffer A to merge: "
+                               (ediff-other-buffer "") #t)))
+         (list bf
+               (read-buffer
+                "Buffer B to merge: "
+                (begin
+                  (save-window-excursion (other-window 1))
+                  (ediff-other-buffer bf))
+                #t))))
+      (let ((startup-hooks (and (pair? rest) (car rest)))
+            (job-name (and (pair? rest) (pair? (cdr rest)) (cadr rest)))
+            (merge-buffer-file (and (pair? rest) (pair? (cdr rest))
+                                    (pair? (cddr rest)) (car (cddr rest)))))
+        (set! startup-hooks
+              (cons ediff-merge-on-startup (or startup-hooks '())))
+        (or job-name (set! job-name 'ediff-merge-buffers))
+        (ediff-buffers-internal buffer-A buffer-B #f startup-hooks job-name
+                                merge-buffer-file)))
+
+    (define-command (ediff-merge-buffers-with-ancestor buffer-A buffer-B
+                                                       buffer-ancestor
+                                                       . rest)
+      ;; "Merge buffers with ancestor."
+      (interactive
+       (let* ((bf (read-buffer "Buffer A to merge: "
+                               (ediff-other-buffer "") #t))
+              (bff (read-buffer
+                    "Buffer B to merge: "
+                    (begin
+                      (save-window-excursion (other-window 1))
+                      (ediff-other-buffer bf))
+                    #t)))
+         (list bf bff
+               (read-buffer
+                "Ancestor buffer: "
+                (begin
+                  (save-window-excursion (other-window 1))
+                  (ediff-other-buffer (list bf bff)))
+                #t))))
+      (let ((startup-hooks (and (pair? rest) (car rest)))
+            (job-name (and (pair? rest) (pair? (cdr rest)) (cadr rest)))
+            (merge-buffer-file (and (pair? rest) (pair? (cdr rest))
+                                    (pair? (cddr rest)) (car (cddr rest)))))
+        (set! startup-hooks
+              (cons ediff-merge-on-startup (or startup-hooks '())))
+        (or job-name (set! job-name 'ediff-merge-buffers-with-ancestor))
+        (ediff-buffers-internal buffer-A buffer-B buffer-ancestor
+                                startup-hooks job-name merge-buffer-file)))
+
+    ;; `ediff-version' (`ediff.el:1536')
+    (define-command (ediff-version)
+      ;; "Return string describing the version of Ediff. When called
+      ;; interactively, displays the version."
+      (interactive '())
+      (if (called-interactively? ediff-version)
+          (message "%s" (ediff-version))
+          (format "Ediff %s" ediff-version-number)))
+
+    ;; The composition the seam `*ediff-version-function*' was waiting
+    ;; for.
+    (*ediff-version-function*
+     (lambda () (format "Ediff %s" ediff-version-number)))))

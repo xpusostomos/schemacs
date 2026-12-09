@@ -76,6 +76,7 @@
           ediff-control-buffer-number ediff-narrow-bounds
           ediff-current-difference ediff-number-of-differences
           ediff-show-ancestor ediff-merge-with-ancestor-job
+          ediff-grab-mouse ediff-mouse-pixel-threshold
           ediff-3way-job-value ediff-3way-comparison-job ediff-3way-job
           ediff-merge-job ediff-windows-job ediff-multiframe-setup-p
           ediff-narrow-control-frame-p ediff-get-value-according-to-buffer-type
@@ -203,11 +204,7 @@
                             (+ 1 (display-pixel-width))
                             3000))))
 
-    (define ediff-mouse-pixel-threshold 3)
 
-    (define-custom ediff-grab-mouse #t
-      "If t, Ediff will always grab the mouse and put it in the control frame."
-      :type 'boolean :group 'ediff-window)
 
     (define-custom ediff-control-frame-upward-shift 42
       "The upward shift of control frame from the top of buffer A's frame."
@@ -303,13 +300,11 @@
     (define (ediff-setup-windows-plain-merge buf-A buf-B buf-C control-buffer)
       (ediff-destroy-control-frame control-buffer)
       (parameterize ((window-min-height 1))
-        (let ((with-Ancestor-p (with-current-buffer control-buffer
-                                 (lambda () (ediff-merge-with-ancestor-job))))
+        (let ((with-Ancestor-p (with-current-buffer control-buffer (ediff-merge-with-ancestor-job)))
               (split-window-function #f)
               (merge-window-share #f)
               (merge-window-lines #f)
-              (buf-Ancestor (with-current-buffer control-buffer
-                              (lambda () (ediff-ancestor-buffer))))
+              (buf-Ancestor (with-current-buffer control-buffer (ediff-ancestor-buffer)))
               (wind-A #f) (wind-B #f) (wind-C #f) (wind-Ancestor #f))
           (with-current-buffer control-buffer
             (set! merge-window-share (ediff-merge-window-share))
@@ -415,17 +410,14 @@
         (let* ((wind-A (ediff-get-visible-buffer-window buf-A))
                (wind-B (ediff-get-visible-buffer-window buf-B))
                (wind-C (ediff-get-visible-buffer-window buf-C))
-               (buf-Ancestor (with-current-buffer control-buf
-                               (lambda () (ediff-ancestor-buffer))))
+               (buf-Ancestor (with-current-buffer control-buf (ediff-ancestor-buffer)))
                (wind-Ancestor (ediff-get-visible-buffer-window buf-Ancestor))
                (frame-A (if wind-A (window-frame wind-A) #f))
                (frame-B (if wind-B (window-frame wind-B) #f))
                (frame-C (if wind-C (window-frame wind-C) #f))
                (frame-Ancestor (if wind-Ancestor (window-frame wind-Ancestor) #f))
-               (force-one-frame (with-current-buffer control-buf
-                                  (lambda () (ediff-wide-display-p))))
-               (split-window-function (with-current-buffer control-buf
-                                        (lambda () (ediff-split-window-function))))
+               (force-one-frame (with-current-buffer control-buf (ediff-wide-display-p)))
+               (split-window-function (with-current-buffer control-buf (ediff-split-window-function)))
                (orig-wind (selected-window))
                (orig-frame (selected-frame))
                (use-same-frame (or force-one-frame
@@ -439,14 +431,10 @@
                                         (not (frame-live-p frame-C)))))
                (use-same-frame-for-AB (and (not use-same-frame)
                                            (eq? frame-A frame-B)))
-               (merge-window-share (with-current-buffer control-buf
-                                     (lambda ()
-                                       (ediff-merge-window-share))))
+               (merge-window-share (with-current-buffer control-buf (ediff-merge-window-share)))
                (merge-window-lines #f)
                (designated-minibuffer-frame #f)
-               (with-Ancestor-p (with-current-buffer control-buf
-                                  (lambda ()
-                                    (ediff-merge-with-ancestor-job))))
+               (with-Ancestor-p (with-current-buffer control-buf (ediff-merge-with-ancestor-job)))
                (done-Ancestor (not with-Ancestor-p))
                (done-A #f) (done-B #f) (done-C #f))
           ;; buf-A on its own
@@ -565,16 +553,10 @@
                (frame-A (if wind-A (window-frame wind-A) #f))
                (frame-B (if wind-B (window-frame wind-B) #f))
                (frame-C (if wind-C (window-frame wind-C) #f))
-               (ctl-frame-exists-p (with-current-buffer control-buf
-                                     (lambda ()
-                                       (frame-live-p (ediff-control-frame)))))
-               (force-one-frame (with-current-buffer control-buf
-                                  (lambda () (ediff-wide-display-p))))
-               (split-window-function (with-current-buffer control-buf
-                                        (lambda () (ediff-split-window-function))))
-               (three-way-comparison (with-current-buffer control-buf
-                                       (lambda ()
-                                         (ediff-3way-comparison-job))))
+               (ctl-frame-exists-p (with-current-buffer control-buf (frame-live-p (ediff-control-frame))))
+               (force-one-frame (with-current-buffer control-buf (ediff-wide-display-p)))
+               (split-window-function (with-current-buffer control-buf (ediff-split-window-function)))
+               (three-way-comparison (with-current-buffer control-buf (ediff-3way-comparison-job)))
                (use-same-frame
                 (or force-one-frame
                     (eq? frame-A frame-B)
@@ -721,8 +703,7 @@
               (adjusted-parameters '()))
           (with-current-buffer ctl-buffer
             (run-hooks (ediff-before-setup-control-frame-hook)))
-          (set! old-ctl-frame (with-current-buffer ctl-buffer
-                                (lambda () (ediff-control-frame))))
+          (set! old-ctl-frame (with-current-buffer ctl-buffer (ediff-control-frame)))
           (with-current-buffer ctl-buffer
             (set! ctl-frame (if (frame-live-p old-ctl-frame)
                                 old-ctl-frame
@@ -804,9 +785,7 @@
           (ediff-skip-unsuitable-frames)))
 
     (define (ediff-make-frame-position ctl-buffer ctl-frame-width ctl-frame-height)
-      (with-current-buffer ctl-buffer
-        (lambda ()
-          (let* ((frame-A (window-frame (ediff-window-A)))
+      (with-current-buffer ctl-buffer (let* ((frame-A (window-frame (ediff-window-A)))
                  (frame-A-pos (frame-position frame-A))
                  (frame-A-left (car frame-A-pos))
                  (frame-A-top (cdr frame-A-pos))
@@ -844,7 +823,7 @@
             (set! ctl-frame-top (max ctl-frame-top 1))
             (set! ctl-frame-left (max ctl-frame-left 1))
             (list (cons 'top ctl-frame-top)
-                  (cons 'left ctl-frame-left))))))
+                  (cons 'left ctl-frame-left)))))
 
     ;; Same ordering note as `ediff-window-setup-function`.
     (define-custom ediff-control-frame-position-function ediff-make-frame-position

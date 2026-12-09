@@ -209,6 +209,7 @@
     (except (schemacs undo)  text-editor-undo-list set!text-editor-undo-list)
     (schemacs uniquify)
     (schemacs vc add-log)
+    (schemacs vc ediff)
     (schemacs vc ediff-diff)
     (schemacs vc ediff-help)
     (schemacs vc ediff-init)
@@ -786,6 +787,7 @@
     *easy-menu-avoid-duplicate-keys*
     *echo-area-buffer*
     *echo-buffers*
+    *ediff--startup-hook*
     *ediff-after-flag-eol*
     *ediff-after-flag-mol*
     *ediff-after-quit-hook-internal*
@@ -801,6 +803,11 @@
     *ediff-get-diff-posn-function*
     *ediff-get-region-contents-function*
     *ediff-jump-to-difference-function*
+    *ediff-last-dir-A*
+    *ediff-last-dir-B*
+    *ediff-last-dir-C*
+    *ediff-last-dir-ancestor*
+    *ediff-last-merge-autostore-dir*
     *ediff-looks-like-combined-merge-function*
     *ediff-make-bullet-proof-overlay-function*
     *ediff-make-temp-file-function*
@@ -811,6 +818,7 @@
     *ediff-skip-unsuitable-frames-function*
     *ediff-unique-buffer-name-function*
     *ediff-update-diffs-function*
+    *ediff-use-last-dir*
     *ediff-verbose-p*
     *ediff-version-function*
     *ediff-whitespace-diff-region-p-function*
@@ -4670,8 +4678,11 @@
     easy-menu-resolve-menu
     easy-menu-return-item
     easy-mmode-pretty-mode-name
+    ebuffers
+    ebuffers3
     echo-area-last-buffer
     echo-area-message-buffer
+    ediff--buffer-file-name
     ediff--check-ancestor-exists
     ediff--delete-temp-files-on-kill-emacs
     ediff--restore-options-on-exit
@@ -4720,6 +4731,9 @@
     ediff-buffer-values-orig-B
     ediff-buffer-values-orig-C
     ediff-buffer-values-orig-alist
+    ediff-buffers
+    ediff-buffers-internal
+    ediff-buffers3
     ediff-bury-dir-diffs-buffer
     ediff-change-saved-variable
     ediff-char-to-buftype
@@ -4842,8 +4856,12 @@
     ediff-file-modtime
     ediff-file-size
     ediff-filegroup-action
+    ediff-files
+    ediff-files-internal
+    ediff-files3
     ediff-fill-leading-zero
     ediff-filtering-regexp-history
+    ediff-find-file
     ediff-fine-diff-A
     ediff-fine-diff-Ancestor
     ediff-fine-diff-B
@@ -4866,6 +4884,7 @@
     ediff-frame-make-utility
     ediff-get-buffer
     ediff-get-combined-region
+    ediff-get-default-file-name
     ediff-get-diff-overlay
     ediff-get-diff-overlay-from-diff-record
     ediff-get-diff-posn
@@ -4987,16 +5006,23 @@
     ediff-membership-code1
     ediff-membership-code2
     ediff-membership-code3
+    ediff-merge
+    ediff-merge-buffers
+    ediff-merge-buffers-with-ancestor
     ediff-merge-changed-from-default-p
     ediff-merge-filename-prefix
+    ediff-merge-files
+    ediff-merge-files-with-ancestor
     ediff-merge-job
     ediff-merge-job-value
     ediff-merge-metajob
+    ediff-merge-on-startup
     ediff-merge-region-is-non-clash
     ediff-merge-region-is-non-clash-to-skip
     ediff-merge-split-window-function
     ediff-merge-store-file
     ediff-merge-window-share
+    ediff-merge-with-ancestor
     ediff-merge-with-ancestor-job
     ediff-merge-with-ancestor-job-value
     ediff-message-if-verbose
@@ -5151,6 +5177,7 @@
     ediff-set-merge-mode
     ediff-set-meta-overlay
     ediff-set-overlay-face
+    ediff-set-read-only-in-buf-A
     ediff-set-session-status
     ediff-set-state-of-all-diffs-in-all-buffers
     ediff-set-state-of-diff
@@ -5246,7 +5273,9 @@
     ediff-verbose-help-enabled
     ediff-verify-file-buffer
     ediff-verify-file-merge-buffer
+    ediff-version
     ediff-version-control-package
+    ediff-version-number
     ediff-visible-bounds
     ediff-visible-region
     ediff-whitespace
@@ -5279,6 +5308,7 @@
     ediff-wordify
     ediff-write-merge-buffer-and-maybe-kill
     ediff-xemacs-select-frame-hook
+    ediff3
     editor-excluded-libraries
     editor-libraries
     eieio--unbound
@@ -8074,6 +8104,8 @@
     set!ediff-merge-store-file
     set!ediff-merge-window-share
     set!ediff-merge-with-ancestor-job-value
+    set!ediff-meta-buffer
+    set!ediff-metajob-name
     set!ediff-mouse-pixel-position
     set!ediff-multiframe
     set!ediff-narrow-bounds

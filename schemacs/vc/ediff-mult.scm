@@ -107,7 +107,8 @@
     (only (schemacs simple) decoded-time-month decoded-time-day
           decoded-time-year decoded-time-hour decoded-time-minute
           decoded-time-second)
-    (only (schemacs vc ediff-init)
+    (only (schemacs vc ediff-init) ediff-meta-buffer ediff-metajob-name
+           set!ediff-meta-buffer set!ediff-metajob-name
           ediff-buffer-live-p ediff-with-current-buffer
           ediff-abbreviate-file-name ediff-abbrev-jobname
           ediff-reset-mouse
@@ -283,7 +284,6 @@
     (define *ediff-after-quit-hook-internal* (make-parameter '()))
 
     ;; meta-buffer
-    (ediff-defvar-local ediff-meta-buffer #f)
     (ediff-defvar-local ediff-parent-meta-buffer #f)
     ;; the registry buffer
     (define ediff-registry-buffer #f)
@@ -325,7 +325,6 @@
     ;; Tells `ediff-filegroup-action' and similar procedures how to
     ;; invoke Ediff for the sessions in a given session group.
     (ediff-defvar-local ediff-session-action-function #f)
-    (ediff-defvar-local ediff-metajob-name #f)
     ;; buffer used to collect custom diffs from individual sessions in
     ;; the group
     (ediff-defvar-local ediff-meta-diff-buffer #f)

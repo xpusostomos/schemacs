@@ -283,6 +283,7 @@
     (only (schemacs vc ediff-merg)
           *ediff-recenter-function* *ediff-copy-diff-function*
           *ediff-jump-to-difference-function*
+          *ediff-get-region-contents-function*
           ediff-merge-region-is-non-clash
           ediff-merge-region-is-non-clash-to-skip
           ediff-skip-merge-region-if-changed-from-default-p
@@ -3858,4 +3859,5 @@
     (*ediff-recenter-function* ediff-recenter)
     (*ediff-copy-diff-function* ediff-copy-diff)
     (*ediff-jump-to-difference-function* ediff-jump-to-difference)
+    (*ediff-get-region-contents-function* ediff-get-region-contents)
     (*ediff-setup-control-buffer-function* ediff-setup-control-buffer)))

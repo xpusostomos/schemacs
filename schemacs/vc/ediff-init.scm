@@ -68,7 +68,8 @@
           *mode-line-format* file-remote-p)
     (only (schemacs syntax) with-syntax-table))
   (export
-   ediff-metajob-name ediff-meta-buffer ediff-grab-mouse
+   ediff-metajob-name ediff-meta-buffer set!ediff-metajob-name
+   set!ediff-meta-buffer ediff-grab-mouse
    ediff-mouse-pixel-position set!ediff-mouse-pixel-position
    ediff-mouse-pixel-threshold
    ediff-multiframe set!ediff-multiframe ediff-force-faces
@@ -175,9 +176,11 @@
     ;; Forward declarations - the C's `defvars' at `:33-43'
     ;;----------------------------------------------------------------
 
-    (define ediff-metajob-name #f)
-    (define ediff-meta-buffer #f)
-    (define ediff-grab-mouse #f)
+    ;; ediff-wind.el's defcustom, defined here so its one binding can be
+    ;; exported from both libraries (ediff-init's own helpers read it).
+    (define-custom ediff-grab-mouse #t
+      "If t, Ediff will automatically move the mouse pointer to a suitable window."
+      :type 'boolean :group 'ediff-window)
     (define (ediff-mouse-pixel-position . %buffer-arg)
       (buffer-local-value
        (if (pair? %buffer-arg) (car %buffer-arg) (current-buffer))
@@ -186,7 +189,7 @@
       (set-buffer-local-value!
        (if (pair? %buffer-arg) (car %buffer-arg) (current-buffer))
        'ediff-mouse-pixel-position value))
-    (define ediff-mouse-pixel-threshold 3)
+    (define ediff-mouse-pixel-threshold 30)
     ;; `ediff-multiframe' is a `defvar' in this file and a
     ;; `defvar-local' in ediff-wind (a Lisp-2 name); a Lisp-1 must pick
     ;; the storage - the buffer slot - and both files use this pair.
@@ -272,6 +275,12 @@
                    #,key value))
                 (put #,key 'permanent-local #t))))))))
 
+    ;; The C declares these two with a bare `(defvar ...)' here and
+    ;; ediff-mult gives them their buffer-local values; one binding is
+    ;; all a Lisp-1 can have, so the buffer-local lives here and
+    ;; ediff-mult imports it.
+    (ediff-defvar-local ediff-metajob-name #f)
+    (ediff-defvar-local ediff-meta-buffer #f)
     ;; Variables that control each Ediff session - local to the control
     ;; buffer.
     (ediff-defvar-local ediff-buffer-A #f)
@@ -456,23 +465,23 @@
     (ediff-defvar-local ediff-narrow-job-value #f)
 
     (define (ediff-ancestor-metajob . rest)
-      (memq (or (and (pair? rest) (car rest)) ediff-metajob-name)
+      (memq (or (and (pair? rest) (car rest)) (ediff-metajob-name))
             '(ediff-merge-directories-with-ancestor
               ediff-merge-filegroups-with-ancestor)))
     (define (ediff-revision-metajob . rest)
-      (memq (or (and (pair? rest) (car rest)) ediff-metajob-name)
+      (memq (or (and (pair? rest) (car rest)) (ediff-metajob-name))
             '(ediff-directory-revisions
               ediff-merge-directory-revisions
               ediff-merge-directory-revisions-with-ancestor)))
     (define (ediff-patch-metajob . rest)
-      (memq (or (and (pair? rest) (car rest)) ediff-metajob-name)
+      (memq (or (and (pair? rest) (car rest)) (ediff-metajob-name))
             '(ediff-multifile-patch)))
     (define (ediff-one-filegroup-metajob . rest)
       (let ((arg (and (pair? rest) (car rest))))
         (or (ediff-revision-metajob arg)
             (ediff-patch-metajob arg))))
     (define (ediff-collect-diffs-metajob . rest)
-      (memq (or (and (pair? rest) (car rest)) ediff-metajob-name)
+      (memq (or (and (pair? rest) (car rest)) (ediff-metajob-name))
             '(ediff-directories
               ediff-merge-directories
               ediff-merge-directories-with-ancestor
@@ -480,25 +489,25 @@
               ediff-merge-directory-revisions
               ediff-merge-directory-revisions-with-ancestor)))
     (define (ediff-merge-metajob . rest)
-      (memq (or (and (pair? rest) (car rest)) ediff-metajob-name)
+      (memq (or (and (pair? rest) (car rest)) (ediff-metajob-name))
             '(ediff-merge-directories
               ediff-merge-directories-with-ancestor
               ediff-merge-directory-revisions
               ediff-merge-directory-revisions-with-ancestor
               ediff-merge-filegroups-with-ancestor)))
     (define (ediff-metajob3 . rest)
-      (memq (or (and (pair? rest) (car rest)) ediff-metajob-name)
+      (memq (or (and (pair? rest) (car rest)) (ediff-metajob-name))
             '(ediff-merge-directories-with-ancestor
               ediff-merge-filegroups-with-ancestor
               ediff-directories3 ediff-filegroups3)))
     (define (ediff-comparison-metajob3 . rest)
-      (memq (or (and (pair? rest) (car rest)) ediff-metajob-name)
+      (memq (or (and (pair? rest) (car rest)) (ediff-metajob-name))
             '(ediff-directories3 ediff-filegroups3)))
 
     (define (ediff-in-control-buffer-p . rest)
       (let ((meta-buf-p (and (pair? rest) (car rest))))
         (and (ediff-control-buffer)
-             (eq? (if meta-buf-p ediff-meta-buffer (ediff-control-buffer))
+             (eq? (if meta-buf-p (ediff-meta-buffer) (ediff-control-buffer))
                   (current-buffer)))))
 
     (define (ediff-barf-if-not-control-buffer . rest)
@@ -1146,8 +1155,8 @@
                                     (cadr rest))))
         (if (display-graphic-p)
             (or do-not-grab-mouse
-                (not ediff-grab-mouse)
-                (and (eq? ediff-grab-mouse 'maybe)
+                (not (ediff-grab-mouse))
+                (and (eq? (ediff-grab-mouse) 'maybe)
                      (memq (*this-command*) '(ediff-quit ediff-update-diffs)))
                 (set-mouse-position frame 1 0)))))
 

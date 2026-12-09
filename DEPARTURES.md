@@ -36412,3 +36412,74 @@ key writing buffer A's file, and `ediff-other-buffer' answering a live
 buffer). Emacs 31.1 answers the first two; the third's *which* buffer
 depends on the buffer list's recency order, so the test pins the
 contract, not the choice.
+
+# ediff.el tranche 1: the comparison and merge commands (2026-12-10)
+
+`schemacs/vc/ediff.scm` is started: `ediff-version` and its string,
+`ediff-use-last-dir` and the five last-directory variables,
+`ediff-find-file`/`ediff-files-internal`, `ediff-files`, `ediff-files3`,
+`ediff-buffers`/`ediff-buffers3` and their internals, the merge
+commands (`ediff-merge-files`, `-with-ancestor`, `-buffers`,
+`-buffers-with-ancestor`, `ediff-merge-on-startup`), the aliases (`ediff`,
+`ediff3`, `ebuffers`, `ebuffers3`, `ediff-merge`, and the two ancestor
+aliases), `ediff-get-default-file-name` and
+`ediff-set-read-only-in-buf-A`. A real session now starts from all four
+entry points: `ediff-files`, `ediff-buffers`, and both merge pairs
+(measured on Emacs 31.1: control buffer, difference count, job name,
+buffer A's renamed name, the merge buffer's name and modified state).
+
+Departures in the tranche:
+
+* `ediff-version` is a string and a function in Emacs (Lisp-2); the
+  string is `ediff-version-number` here.
+* `(set LAST-DIR ...)` in `ediff-find-file` writes one of five variables
+  by symbol; `%set-ediff-last-dir!` is that set's dispatch.
+  `*ediff--startup-hook*` is a parameter (Emacs `let`-binds it), and
+  `ediff-merge-on-startup` is passed as a procedure rather than a
+  symbol for `mapc` to `funcall`.
+* `(add-to-history 'file-name-history ...)` is the tree's history
+  record notification (`%ediff-add-file-name-history!`).
+* `ediff--magic-file-name` is a plain variable, not a buffer-local: one
+  comparison runs `ediff-find-file` and reads it straight after.
+* **Not carried, each with what it waits on**: the directory and
+  group commands (ediff-mult's machinery), the region/window commands
+  (**blocked on `make-indirect-buffer'**), `ediff-revision` (vc),
+  `ediff-patch-file/buffer` (ediff-ptch is its own file),
+  `ediff-documentation` (Info is not ported), and the eight
+  `*-command` functions (`command-line-args-left` is not carried).
+
+**Three bugs in the libraries below it, found by running the commands:**
+
+1. **`with-current-buffer` given a thunk.** `ediff-setup-windows'`s
+   dispatch and thirteen other places in `ediff-wind.scm` wrote
+   `(with-current-buffer BUF (lambda () BODY))`; this tree's macro takes
+   body forms, so the lambda was merely *evaluated* - the merge layout
+   got a procedure where a buffer belonged, and `switch-to-buffer`
+   raised "not a buffer or a buffer name" (the same shape as the earlier
+   `pop-to-buffer` defect in the compare path). All thirteen are body
+   forms now; a balanced-paren rewriter was used, and the first attempt
+   at that is recorded here because it **left a compensating close
+   behind** and a broken file - the transformer must consume the
+   `with-current-buffer`'s own closing paren, not stop at the lambda's.
+2. **`*ediff-get-region-contents-function*` was never installed.**
+   ediff-merg's seam waited for ediff-util; ediff-util's seam block
+   installed four of merg's five. `ediff-merge-buffers`' startup merge
+   hit the signalling default.
+3. **Two variables had a binding in two libraries each.**
+   `ediff-meta-buffer`/`ediff-metajob-name` were plain variables in
+   ediff-init and buffer-locals in ediff-mult, and `ediff-grab-mouse`/
+   `ediff-mouse-pixel-threshold` were variables in ediff-init and
+   defcustoms in ediff-wind. One binding each now: the buffer-local pair
+   lives in ediff-init (after the `ediff-defvar-local` macro, which is
+   defined there) and ediff-mult imports it; the defcustom and the
+   threshold live in ediff-init and ediff-wind imports them. This also
+   fixed `ediff-merge-metajob` and friends, which read the *init* copy
+   and so had always answered nil for a meta job. The clash census in
+   `loadup-tests.scm` is what found them - it could not before, because
+   `schemacs/vc` was not among the directories it walks.
+
+`test/vc/ediff-test.scm` (6) is in the runner: `ediff-files`,
+`ediff-buffers`, `ediff-merge-buffers`, the version string, the
+same-file error and `ediff-get-default-file-name`, all Emacs-measured.
+`schemacs/vc` is now in `loadup-tests`' library-directory list, and the
+eleven vc libraries are in the session's list (`imports.scm` regenerated).

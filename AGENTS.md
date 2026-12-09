@@ -28097,3 +28097,39 @@ ediff-ptch, ediff-vers, ediff-hook, smerge-mode and `magit-ediff'.
 `*ediff-version-function*' in ediff-util is the seam ediff.scm installs.
 
 The full battery ran on the settled tree (see the commit).
+
+# Handoff - ediff.scm tranche 1, and the thunk bug in ediff-wind (2026-12-10)
+
+`ediff-files`, `ediff-files3`, `ediff-buffers`, `ediff-buffers3`, the
+four merge commands, `ediff-find-file`, the internals, the aliases and
+`ediff-version` are in `schemacs/vc/ediff.scm`; `test/vc/ediff-test.scm`
+is 6 and every ediff suite, loadup and the clash census pass.
+
+**The bug to know about**: this tree's `with-current-buffer` is a macro
+over body forms, and `ediff-wind.scm` had thirteen
+`(with-current-buffer BUF (lambda () BODY))` sites - the lambda was
+evaluated, not run, so a procedure reached the buffer argument (the merge
+layout's `switch-to-buffer`, for one). All thirteen are body forms now.
+If a wind/display path "does nothing" or raises "not a buffer or a
+buffer name", look for that shape.
+
+**Single bindings**: `ediff-meta-buffer`/`ediff-metajob-name` are
+buffer-locals in ediff-init now (after its `ediff-defvar-local` macro)
+and ediff-mult imports them; `ediff-grab-mouse` (defcustom) and
+`ediff-mouse-pixel-threshold` live in ediff-init and ediff-wind imports
+them. The clash census, with `schemacs/vc` added to its directory list,
+is the gate.
+
+**Not carried, each named in the file header**: directory/group
+commands (ediff-mult), region/window commands (**blocked on
+`make-indirect-buffer'`), `ediff-revision` (vc), the patch commands
+(ediff-ptch), `ediff-documentation` (Info), the eight `*-command`
+functions (`command-line-args-left`).
+
+**Resume**: the region/window commands without indirect buffers if that
+is ever approved (they clone the buffer to mark a region in it - a real
+`make-indirect-buffer` is the honest route), then `ediff-ptch.scm`
+(860 lines), `ediff-vers.scm` (193), `ediff-hook.scm` (176 - the menu,
+the toolbar, the autoloads), and `smerge-mode.scm` (1,774) before
+`magit-ediff.scm` (595). `*ediff-version-function*` is now installed by
+ediff.scm.

@@ -92,7 +92,8 @@
 (define %library-dirs
   ;; The libraries of the editor, by their Emacs-mirroring directories.
   '("schemacs" "schemacs/core" "schemacs/progmodes"
-    "schemacs/international" "schemacs/textmodes" "schemacs/term"))
+    "schemacs/international" "schemacs/textmodes" "schemacs/term"
+    "schemacs/vc"))
 
 (define (library-form-of path)
   ;; The `(define-library NAME ...)' form of PATH, or #f when the file is
