@@ -28216,3 +28216,37 @@ in `menu-bar.scm`, where Emacs's `menu-bar.el` carries the
 data/function half first - diff-mode's UI is not needed for smerge's
 resolution machinery), with `smerge-resolve`'s `compare-windows` arm a
 named gap. Then `magit-ediff.scm` (595).
+
+## ediff-hook and the Tools menu (2026-12-10, third pass)
+
+`schemacs/vc/ediff-hook.scm` carries `ediff-hook.el`'s four keymaps
+(Compare, Merge, Apply Patch, Miscellanea) and menu-bar.scm's Tools
+menu now has Emacs's three entries plus their separator.
+`test/vc/ediff-hook-test.scm` (5) is in the runner; full battery 233
+suites, exit 0.
+
+**Keep ediff-hook a leaf.** The first version imported the ediff
+commands so its items could name them; that made menu-bar -> ediff-hook
+-> ediff-wind -> startup -> menu-bar a cycle ("no code for module" out
+of the auto-compiler). Menu items hold command *symbols* (Emacs's own
+data) and the Miscellanea `:button` expression is evaluated in the
+ambient user module, so the library imports only keymap and subr. If a
+future menu needs a *value* from a library that reaches startup.scm,
+put the value in the item lazily (a symbol or a form), not an import
+at the top.
+
+Omitted items are listed in DEPARTURES.md (directory/region
+comparisons, compare-windows, Ediff Manual), each with its missing
+command.
+
+## Next
+
+`smerge-mode.scm` (1,774 lines): port `vc/diff.el`'s `diff-command` and
+`diff-check-labels` first (smerge's requires), then the mode's own
+machinery - `smerge-match-conflict`/`find-conflict`, the keep/combine/
+swap commands, `smerge-resolve` and its extract/normalize helpers,
+`smerge-refine-*` (call-process `diff` on two temp files - no
+diff-mode needed), `smerge-ediff` (the command that hands the three
+regions to Ediff) and the mode itself. Then `magit-ediff.scm` (595),
+which needs `smerge-mode` for `magit-ediff-resolve-rest`, and Magit is
+complete.

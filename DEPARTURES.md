@@ -36657,3 +36657,52 @@ answers, the RCS output buffer's name/writability/directory/emptiness,
 `ediff-keep-tmp-versions` being a Custom variable, and both obsolete
 aliases bound. The full suite battery on the settled tree: **232
 suites, exit 0**, no failures and no DID NOT RUN.
+
+# ediff-hook, and the Tools menu (2026-12-10)
+
+`lisp/vc/ediff-hook.el` is ported as `schemacs/vc/ediff-hook.scm`
+(the four keymaps), and `menu-bar.scm`'s Tools menu now carries its
+three entries - Compare (Ediff), Merge, Apply Patch - in
+`menu-bar.el:1899'-`:1905`'s position, with their separator.
+
+## The cycle the first version had, and the leaf-library rule
+
+`menu-bar.scm` importing ediff-hook failed to compile with "no code
+for module" - a real import cycle: menu-bar -> ediff-hook ->
+ediff-wind -> startup -> menu-bar (`ediff-wind` imports startup, and
+`startup.scm` imports menu-bar's File/Edit menus). The cure is to keep
+ediff-hook a **leaf**: its items hold command *symbols* (Emacs's own
+menu data) and the Miscellanea toggle is an expression evaluated in
+the ambient user module, so the library imports only `keymap` and
+`subr` - nothing from the ediff libraries at all. Emacs never had the
+problem because `menu-bar.el` reads the maps through symbol-value;
+here a menu item carries the map *object*, so menu-bar must import the
+maps, and that edge is the one that has to stay acyclic.
+
+## Items omitted, with the command each waits on
+
+Compare: "This Window and Next Window" (`compare-windows`, window.el),
+the two window comparisons and the two region comparisons (the latter
+blocked on `make-indirect-buffer`, the former unported), "Two/Three
+Directories..." and "Directory Revisions..." (ediff.el's directory
+internals are signalling seams - the meta machinery in ediff-mult is
+ported but the commands are not). Merge: the four directory entries,
+same reason. Miscellanea: "Ediff Manual" (`ediff-documentation` - Info
+is not ported). Every remaining item is carried, in Emacs's relative
+order (the maps are built by `define-key`, which prepends, so the
+source order is Emacs's and the display order is its reverse - the
+test pins both lists).
+
+`(fset 'menu-bar-ediff-menu menu-bar-ediff-menu)`'s Lisp-2 sharing
+(the variable and a command of the same name) is not carried: the
+variable is the map here and there is no second namespace to put a
+command in.
+
+## Verification
+
+`test/vc/ediff-hook-test.scm` (5) is in the runner: each of the four
+menus' labels in Emacs 31.1's measured order (the omitted items
+removed), and the Tools menu's keys - `(shell-commands compile compare
+ediff-merge epatch separator-compare)`, which is Emacs's relative order
+for the entries this tree has (its iteration order is the display
+order). Full suite battery: **233 suites, exit 0**.

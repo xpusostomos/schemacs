@@ -212,6 +212,7 @@
     (schemacs vc ediff)
     (schemacs vc ediff-diff)
     (schemacs vc ediff-help)
+    (schemacs vc ediff-hook)
     (schemacs vc ediff-init)
     (schemacs vc ediff-merg)
     (except (schemacs vc ediff-mult)  ediff-meta-buffer ediff-metajob-name)
@@ -6879,7 +6880,11 @@
     menu-bar-custom-menu
     menu-bar-define-mouse-key
     menu-bar-describe-menu
+    menu-bar-ediff-menu
+    menu-bar-ediff-merge-menu
+    menu-bar-ediff-misc-menu
     menu-bar-edit-menu
+    menu-bar-epatch-menu
     menu-bar-file-menu
     menu-bar-frame-for-menubar
     menu-bar-goto-menu

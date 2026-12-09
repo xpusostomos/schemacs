@@ -185,6 +185,7 @@
         (schemacs vc ediff)
         (schemacs vc ediff-diff)
         (schemacs vc ediff-help)
+        (schemacs vc ediff-hook)
         (schemacs vc ediff-init)
         (schemacs vc ediff-merg)
         (schemacs vc ediff-mult)

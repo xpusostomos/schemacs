@@ -40,8 +40,10 @@
   ;;     save-place/desktop, Battery/Time, Speedbar/Outlines, line
   ;;     numbers and Window Divider are not.
   ;;
-  ;;   Tools: Compile and the Shell Commands submenu; grep, project,
-  ;;     gdb, spell, ediff and vc are not ported.
+  ;;   Tools: Compile, the Shell Commands submenu and the three Ediff
+  ;;     menus (Compare, Merge, Apply Patch - `ediff-hook.scm`, which
+  ;;     carries the items whose commands this tree has); grep,
+  ;;     project, gdb, spell and vc are not ported.
   ;;
   ;;   Help: the Describe submenu (buffer modes, key, command,
   ;;     function, variable, face, bindings, coding system). The manuals,
@@ -88,6 +90,12 @@
     ;; the debug guard's report, and `display` (not `(scheme base)`'s)
     (only (scheme write) display)
     (only (schemacs character) kbd)
+    ;; The Ediff menus (`ediff-hook.el`, preloaded by Emacs's
+    ;; `loadup.el`); `menu-bar.el`'s Tools menu points at them
+    ;; (`menu-bar.el:1899'-`:1905').
+    (only (schemacs vc ediff-hook)
+          menu-bar-ediff-menu menu-bar-ediff-merge-menu
+          menu-bar-epatch-menu menu-bar-ediff-misc-menu)
     ;; `menu-bar-final-items` is `keyboard.c`'s variable, which
     ;; `menu-bar.el` sets (`:46`).
     (only (schemacs keyboard)
@@ -1137,6 +1145,16 @@ by \"Save Options\" in Custom buffers."
       ;; grep, project, gdb, spell, ediff, vc, mail, calendar and games
       ;; entries - see the header.
       (let ((menu (make-sparse-keymap "Tools")))
+        ;; The Ediff group - `menu-bar.el:1900'-`:1904`, in the C's
+        ;; definition order (`define-key` prepends, so the display
+        ;; order is Compare, Merge, Apply Patch, separator).
+        (define-key menu (kbd "<separator-compare>") menu-bar-separator)
+        (define-key menu (kbd "<epatch>")
+          `(menu-item "Apply Patch" ,menu-bar-epatch-menu))
+        (define-key menu (kbd "<ediff-merge>")
+          `(menu-item "Merge" ,menu-bar-ediff-merge-menu))
+        (define-key menu (kbd "<compare>")
+          `(menu-item "Compare (Ediff)" ,menu-bar-ediff-menu))
         (define-key menu (kbd "<compile>")
           '(menu-item "Compile..." compile
                       :help "Invoke compiler or Make in current buffer's directory, view errors"))
