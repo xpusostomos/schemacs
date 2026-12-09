@@ -27317,3 +27317,46 @@ magit-diff tail (Revision Message/Headers, Diff Sections,
 `magit-section-paint`), then `magit-status.el`. After status:
 push/pull/fetch/stash/revert/blame/notes/worktree/bundle/clone/bisect/
 ediff/dired/extras, then magit.el's commands and magit-core's assembly.
+
+# Handoff - the magit port: magit-branch (2026-12-09)
+
+`schemacs/external/magit/magit-branch.scm` is Magit 4.7.2's
+`lisp/magit-branch.el` ported whole. `test/external/magit/
+magit-branch-test.scm` (14) is in the runner; every expectation is
+Emacs 31.1's with Magit 4.7.2 on the same fixture.
+
+## Resume
+
+The next libraries in Magit's dependency order, after magit-branch:
+**the magit-diff tail** (Revision Message/Headers, the Diff Sections
+inserters and `magit-section-paint`), then `magit-status.el` (887
+lines), then push/pull/fetch/stash/revert/blame/notes/worktree/bundle/
+clone/bisect/ediff/dired/extras, then magit.el's commands and
+magit-core's assembly.
+
+## What the next session needs
+
+* **The forge arm of `magit-branch-rename` is the named gap**: forge is
+  not ported, so `magit-branch-rename-push-target` = `forge-only`
+  behaves like `local-only` (the source says so at the test).
+* `magit-worktree-checkout`/`magit-worktree-branch` are named by symbol
+  in the prefix and resolve when magit-worktree lands.
+* `magit-branch--read-name`'s refusing lambda is `completing-read`'s
+  REQUIRE-MATCH, not PREDICATE - a test stub for
+  `magit-completing-read-function` must scan its rest arguments for the
+  procedure. The tree carries the procedure arm of
+  `minibuffer-completion-confirm` in `completion--complete-and-exit`,
+  so invalid/taken names really do refuse to exit.
+* **cond-let clause spellings** (they cost a compile round each):
+  bindings-only is a bare vector of binding vectors
+  (`#(#(name start))`); bindings plus a body is a list of binding
+  vectors followed by the form (`(#(start EXPR))`, or
+  `(#(current EXPR) (let ...))`); a test-only binding is
+  `#(_ TEST)` inside such a list.
+* The layout, measured: top-level groups are the per-branch variable
+  group (description thunk), "Configure repository defaults",
+  "Arguments", and the columns vector with Checkout/""/Create/Do/"".
+
+A running editor keeps the code it started with; the installed `se` is
+a snapshot (`make -j8 all && make install PREFIX=$HOME/.local`) before
+judging anything user-visible.

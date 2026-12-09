@@ -34962,3 +34962,68 @@ magit-refs 13, magit-base 37, magit-process 51, magit-commit 7,
 magit-merge 8, magit-sequence 6, magit-apply 11, loadup 16; the
 libraries compile warning-free (magit-process keeps its pre-existing
 cond-let binding-clause warning).
+
+# Handoff - the magit port: magit-branch (2026-12-09)
+
+`schemacs/external/magit/magit-branch.scm` is Magit 4.7.2's
+`lisp/magit-branch.el` ported whole - the options, the `magit-branch`
+and `magit-branch-configure` prefixes, the checkout/create/spin-off/
+reset/delete/rename/shelve commands, and the per-branch Git variable
+infixes. `test/external/magit/magit-branch-test.scm` (14) is in
+`tools/run-suites.py`, every expectation measured on Emacs 31.1 with
+Magit 4.7.2 on the same fixture (a bare origin, a clone-in-place, main
+tracking it, `feat`, and `origin/feature/x`).
+
+## Named departures
+
+* **The forge arm of `magit-branch-rename` is not carried.** Emacs's
+  `magit-branch-rename-push-target` = `forge-only` renames the remote
+  branch only when the remote is on a forge (it requires `forge` and
+  calls `forge-get-repository`). Forge is not ported, so `forge-only`
+  behaves like `local-only` here: the push-target branch on the remote
+  is not renamed. Named in the source at the `eq?` test.
+* `magit-worktree-checkout` and `magit-worktree-branch` are
+  magit-worktree commands named by symbol in the prefix (Emacs's shape
+  - they autoload there); they resolve once that library lands.
+* `magit-branch-delete-never-verify` is a plain `define` (#f), as
+  Emacs's `defvar` is; nothing here binds it.
+* The two option placement departures stand: `magit-branch-prefer-
+  remote-upstream` and `magit-published-branches` live in
+  `magit-git.scm` (magit-git's readers need them) and are imported and
+  re-exported here.
+
+## What a reader must know
+
+* **`magit-branch--read-name`'s predicate is `completing-read`'s
+  REQUIRE-MATCH argument**, not PREDICATE. Emacs passes the refusing
+  lambda as REQUIRE-MATCH, and `completing-read` binds it into
+  `minibuffer-completion-confirm`; this tree carries that procedure arm
+  in `completion--complete-and-exit` (`minibuffer.scm`), so a taken or
+  invalid name really does refuse to exit. A test stub for
+  `magit-completing-read-function` must therefore scan its rest
+  arguments for the procedure.
+* The two `run-with-timer` messages ("conflicts with existing branch",
+  "not a valid branch name") fire from the completion predicate; they
+  only run when timers are checked, so a batch suite schedules and
+  never fires them.
+* `parameterize` of `*magit-process-raise-error*` is Emacs's `let`.
+* The prefix specs name the starred option symbols
+  (`:if-non-nil *magit-branch-direct-configure*`), because
+  `transient--symbol-value` looks the reader up under the symbol in
+  the spec.
+
+## cond-let shapes used here (confirmed against cond-let.el's
+## transformer)
+
+* A clause with one binding and no own body is a **bare vector of
+  binding vectors**: `#(#(name start))`.
+* A clause with bindings and a body is a **list of binding vectors
+  followed by the body**: `(#(start EXPR))` (the following clauses are
+  its body), `(#(current EXPR) (let ...))`, and the sentinel's three
+  bindings in one `(#(_ TEST) #(on-remote EXPR) #(rest EXPR) BODY...)`.
+* `(force)` is a lone condition clause whose value is the clause's
+  value; a `setq`-as-value test is `(begin (set! v e) v)`.
+
+Verified: `magit-branch-test` 14 through the runner; magit-remote 10,
+magit-reset 7, magit-refs 13, magit-base 37, loadup 16; both libraries
+compile warning-free.

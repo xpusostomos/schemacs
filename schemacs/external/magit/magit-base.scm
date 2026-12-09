@@ -165,6 +165,7 @@
     ;; User input
     magit-completing-read magit--format-prompt magit--completion-table
     magit-builtin-completing-read magit-completing-read-multiple
+    magit-completing-read--silent-default
     magit-whitespace-disallowed magit-read-string magit-read-string-ns
     magit-read-char-case magit-y-or-n-p magit-confirm magit-confirm-files
     magit-confirm-make-prompt magit-read-number-string
