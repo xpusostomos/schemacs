@@ -121,6 +121,7 @@ SUITES = [
     'test/external/magit/git-rebase-test.scm',
     'test/external/magit/magit-sequence-test.scm',
     'test/external/magit/magit-commit-test.scm',
+    'test/external/magit/magit-refs-test.scm',
     'test/external/magit/magit-core-test.scm',
     'test/external/magit/magit-autorevert-test.scm',
     'test/filenotify-test.scm',

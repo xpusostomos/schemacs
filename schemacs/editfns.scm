@@ -2572,9 +2572,21 @@ argument.  To gain access to other portions of the buffer, use
       ;; two string forms are those. (`print.scm`'s object printer is
       ;; Guile's `write`/`display`, the departure its header records.)
       ;;--------------------------------------------------------------
-      (if readable?
-          (prin1-to-string obj)
-          (princ-to-string obj)))
+      ;; **This tree's booleans print as Emacs's here.** In this data
+      ;; model Emacs's `t' is `#t' and `nil' is `#f' (or `'()'), and
+      ;; `print.scm`'s string forms deliberately keep Guile's spelling
+      ;; - the object printer is Guile's, and the Scheme data writers
+      ;; (`dir-locals-to-string', the custom-file writer) rely on it.
+      ;; `format` is the Emacs API, though: `(format "%s" t)' is "t"
+      ;; and `(format "%S" nil)' is "nil" in Emacs 31.1 (measured), and
+      ;; Magit's `magit-insert-heading' t branch depends on the former
+      ;; (`" (t)"' is what `magit-insert-child-count' replaces), so the
+      ;; two values are written as Emacs writes them here. Nested ones
+      ;; still print Guile's spelling: the printer is Guile's.
+      (cond ((eq? obj #t) "t")
+            ((eq? obj #f) "nil")
+            (readable? (prin1-to-string obj))
+            (else (princ-to-string obj))))
 
     (define (%format-digits text i len)
       ;; The run of digits at I as a number, and the index after it:

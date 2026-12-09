@@ -1522,16 +1522,22 @@ The arguments are for internal use."
                  (with-current-buffer buffer
                    (let ((section (magit-section-at)))
                      (and section
-                          (append (list window section)
-                                  (magit-section-get-relative-position section)
-                                  (let ((ws (and (window-start window)
-                                                 (magit-section-at
-                                                  (window-start window)))))
-                                    (if ws
-                                        (list ws
-                                              (car (magit-section-get-relative-position ws))
-                                              (window-start window))
-                                        '()))))))))
+                          ;; Emacs's backquote is `` `((,window ,section
+                          ;; ,@...)) `` - a one-element list holding the
+                          ;; row - because `mapcan' concatenates what the
+                          ;; function returns; a bare row would flatten
+                          ;; into one list of every row's fields.
+                          (list
+                           (append (list window section)
+                                   (magit-section-get-relative-position section)
+                                   (let ((ws (and (window-start window)
+                                                  (magit-section-at
+                                                   (window-start window)))))
+                                     (if ws
+                                         (list ws
+                                               (car (magit-section-get-relative-position ws))
+                                               (window-start window))
+                                         '())))))))))
              ;; For hunks we run `magit-section-movement-hook' (once for
              ;; each window displaying the buffer).  The selected window
              ;; comes first in this list, but we want to process it last.

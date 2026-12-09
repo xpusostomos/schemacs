@@ -61,8 +61,9 @@
     register-magit-margin-width-function!
     *magit-margin-width-functions*
     magit--right-margin-active magit--right-margin-delayed
-    magit--right-margin-config *magit--right-margin-delayed*
-    *magit--right-margin-config*)
+    set!magit--right-margin-delayed
+    magit--right-margin-config set!magit--right-margin-config
+    *magit--right-margin-delayed* *magit--right-margin-config*)
 
   (begin
 

@@ -201,7 +201,7 @@
     *with-editor-emacsclient-executable*
     *magit-credential-hook* magit-maybe-start-credential-cache-daemon
     magit-process-git-credential-manager-core
-    magit-this-error)
+    magit-this-error set!magit-this-error)
 
   (begin
 

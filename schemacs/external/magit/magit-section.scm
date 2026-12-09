@@ -2435,7 +2435,10 @@ evaluated its BODY.  Admittedly that's a bit of a hack."
                              'magit-section-heading-selection))
             (overlay-put ov 'evaporate #t)
             (overlay-put ov 'priority (cons #f 9))
-            (push ov magit-section-selection-overlays)
+            ;; `push' is symbol-only in `syntax-macros.scm'; this is
+            ;; the setter call, not `set!' on the accessor's name.
+            (set!magit-section-selection-overlays
+             (cons ov (magit-section-selection-overlays)))
             ov))))
 
     (define (magit-section-highlight-range start end . face-arg)
@@ -2443,7 +2446,8 @@ evaluated its BODY.  Admittedly that's a bit of a hack."
              (ov (make-overlay start end #f #t)))
         (overlay-put ov 'font-lock-face (or face 'magit-section-highlight))
         (overlay-put ov 'evaporate #t)
-        (push ov magit-section-highlight-overlays)
+        (set!magit-section-highlight-overlays
+         (cons ov (magit-section-highlight-overlays)))
         ov))
 
     (define (magit-section-selective-highlight-p section . as-child-arg)
@@ -2844,7 +2848,8 @@ When `magit-section-preserve-visibility' is nil, return nil."
                               (%pos (oref section end))))
                      (when content
                        (magit-section-show section)
-                       (push section magit-section--opened-sections))
+                       (set!magit-section--opened-sections
+                        (cons section (magit-section--opened-sections))))
                      (set! section (oref section parent)))
                     (else (set! section #f)))))))
       (or (eq? (search-invisible) #t)

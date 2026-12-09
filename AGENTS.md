@@ -27123,3 +27123,88 @@ Headers/Diff Sections/`magit-section-paint`). After status: the
 remaining command libraries (push/pull/fetch/remote/stash/reset/revert/
 blame/notes/worktree/bundle/clone/bisect/ediff/dired/extras), then
 magit.el's commands and magit-core's assembly.
+
+# Handoff - the magit port: magit-refs, and three bugs it exposed
+# (2026-12-09)
+
+`schemacs/external/magit/magit-refs.scm` is Magit 4.7.2's
+`lisp/magit-refs.el` ported whole: the options, `magit-refs-mode` and
+its buffer-local state, the `magit-show-refs` prefix and its commands,
+the four section keymaps, and the five section inserters.
+`test/external/magit/magit-refs-test.scm` (13) is in
+`tools/run-suites.py`; every expectation is Emacs 31.1 with Magit 4.7.2
+on the same fixture, and the **whole refs-buffer text is pinned byte for
+byte** against Emacs's own `buffer-string` - the blank line each
+inserter leaves after its children included.
+
+## What the next session needs
+
+- **The refs options**: starred parameters read by calling, except
+  `magit-refs-margin` (magit-margin's registry names it by *symbol* -
+  the `magit-log-select-margin` precedent). `magit-refs-show-commit-
+  count` and `magit-refs-primary-column-width` are also buffer-local
+  accessor pairs (`setq-local`), the starred name being the global
+  default. `magit-refs-show-push-remote` is a plain `defvar` nothing
+  sets, so a plain `define`.
+- **Placement**: `magit-insert-error-header` (magit-status.el's) is
+  here until magit-status lands; `magit-read-ref-sort` sits above its
+  argument (a Scheme `:reader` is the procedure); the sections hook is
+  declared at the end, where its five inserters exist, and registered.
+  `magit-menu-alternative-section-hook` is never `defvar`ed by Magit,
+  so this library declares the parameter and registers it.
+- **The section keymaps bind unported commands by symbol**
+  (magit-branch/magit-tag/magit-remote) - Emacs's shape; they resolve
+  as those libraries load.
+
+## Three true-level bugs this tranche found (fix them, do not route
+## around them)
+
+1. **magit-mode's `magit--refresh-buffer-get-positions`** returned a
+   bare row where Emacs's backquote is `` `((,window ,section ...)) ''
+   - `mapcan` concatenates, so all rows flattened into one, and the
+   *next* refresh called `magit-section-goto-successor` with `#f`
+   ("No applicable method"). Fixed.
+2. **magit-section's three `(push X ACCESSOR)` forms** (selection and
+   highlight overlays, opened sections) `set!` an accessor's *name*;
+   the slot then held `(X . #<procedure>)` and the accessor died with
+   "Wrong type to apply". They are setter calls now. First reached by
+   a real highlight pass with a display object - the earlier suites
+   never got there.
+3. **`format`'s `%s`/`%S` of a boolean**: `(format "%s" t)` is `"t"` and
+   `(format "%S" nil)` is `"nil"` now, mapped in `editfns.scm`'s
+   `%object->string` - **not** in `print.scm`: its string forms must
+   keep Guile's spelling, because the Scheme-data writers
+   (`dir-locals-to-string`, the custom-file writer) serialize through
+   them and rely on `#f` reading back as `#f`. A first attempt changed
+   `prin1-to-string` and made `files-x-test` hang (the
+   `.dir-locals.scm` round trip wrote `nil` and could not find its own
+   datum). Magit's `(magit-insert-heading t "Branches")` inserts
+   `" (t)"` for `magit-insert-child-count` to replace, which is what
+   exposed it.
+
+Also: `magit-margin.scm` exports `set!magit--right-margin-delayed`/
+`set!magit--right-margin-config` and magit-process.scm
+`set!magit-this-error` (cross-library writes are setter calls).
+
+**A test-harness note worth keeping**: the fixture pins `tag.sort` to
+`refname` in both repositories - `git tag --list -n` honours a
+developer's global `tag.sort` (this machine has `-version:refname`),
+and `$XDG_CONFIG_HOME` therefore decided the fixture's tag order.
+
+## Verified
+
+`magit-refs-test` 13 through the runner; magit-section 60, magit-mode
+33, magit-log 63, magit-diff 78, magit-base 37, magit-git 278,
+magit-process 51, magit-commit 7, editfns 82, files 85, loadup 16;
+`imports.scm` `--check` clean. The pty battery is owed (it runs alone,
+on request).
+
+## Resume
+
+`magit-branch.el` (1,045 lines, requires magit-reset - not ported yet,
+so magit-branch needs `magit-reset` first) and `magit-status.el` (887,
+which also wants the magit-diff tail: Revision Message/Headers, the
+Diff Sections inserters and `magit-section-paint`). After status: the
+remaining command libraries (push/pull/fetch/remote/stash/reset/revert/
+blame/notes/worktree/bundle/clone/bisect/ediff/dired/extras), then
+magit.el's commands and magit-core's assembly.

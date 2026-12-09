@@ -34733,3 +34733,106 @@ groups, the post-commit plumbing and all thirteen command
 registrations); magit-sequence 6, git-rebase 8, magit-merge 8,
 magit-files 23, with-editor 12, loadup 16; compile warning-free;
 `imports.scm` `--check` clean; pty `imports scratch` 2/2.
+
+# magit-refs: the reference listings (2026-12-09)
+
+`schemacs/external/magit/magit-refs.scm` is `lisp/magit-refs.el`
+(Magit 4.7.2) ported whole: the options, the mode and its buffer-local
+state, the `magit-show-refs` prefix and its commands, the four section
+keymaps, and the five section inserters with their helpers. The gate is
+`test/external/magit/magit-refs-test.scm` (13 assertions), every
+expectation measured on Emacs 31.1 with Magit 4.7.2 against the same
+fixture repository - `main`, a `feature` branch, an annotated `v2`, a
+lightweight `v1`, and a clone with a `local-only` branch - and the
+whole-buffer text pinned byte for byte (the blank line each inserter
+leaves after its children included).
+
+Representation and placement:
+
+- **Options are starred parameters read by calling**, except
+  `magit-refs-margin`, which magit-margin's `magit--right-margin-option`
+  names by *symbol* (`(custom--getter 'magit-refs-margin)`) and so keeps
+  its Emacs name - the `magit-log-select-margin` precedent.
+  `magit-refs-mode-hook` and `magit-refs-sections-hook` are hooks and
+  keep theirs.
+- **Buffer-local accessor pairs**: Emacs `setq-local`s
+  `magit-refs-show-commit-count` (`:local 'permanent-only`) and
+  `magit-refs-primary-column-width`, so each is a `define-custom`
+  parameter (the starred global) *plus* an accessor pair over the
+  buffer's slot. `magit-buffer-refs-args`/`-upstream` are
+  `defvar-local`s and are accessor pairs only.
+- **`magit-menu-alternative-section-hook` is declared here.** Magit
+  4.7.2 never `defvar`s it - magit-section.el only runs it by name,
+  which treats an unbound variable as empty - and `add-hook` is what
+  brings it into being; the tree's `add-hook` takes the parameter
+  object, so this library, its only writer, declares it and registers
+  it under its Emacs name for magit-section's `%hook-parameter` lookup.
+- **`magit-insert-error-header` lives here** for now. It is
+  magit-status.el's function (`:578'), but it is the first entry of
+  this mode's sections hook and `(schemacs external magit magit-status)`
+  does not exist yet; it moves home with magit-status. It needs only
+  `magit-this-error` and `magit-show-process-buffer-hint`, both ported.
+- **`magit-read-ref-sort` is moved above the argument that names it**:
+  a Scheme `:reader` is the procedure itself, evaluated when the
+  argument form runs, where Emacs stores `#'magit-read-ref-sort` and
+  resolves it at read time.
+- **`magit-refs-sections-hook` is declared at the end of the library**,
+  where its five standard inserters are defined (`define-custom`
+  evaluates STANDARD at declaration), and registered with
+  `magit-register-section-hook!`.
+- **The section keymaps bind unported commands by symbol**
+  (`magit-branch-rename`, `magit-branch-delete`, `magit-tag-delete`,
+  `magit-remote-rename`, `magit-remote-remove`), which is Emacs's
+  shape; lookup resolves them as those libraries load.
+- **A procedure key in `magit-refs-filter-alist`** is `procedure?` (no
+  function obarray); a *symbol* naming a function would be a regexp
+  attempt here. The key function decides whether the entry matches, as
+  in Emacs (`seq-find`'s predicate calls it).
+
+Shared primitives and bugs found underneath (all true-level fixes):
+
+- **`magit--refresh-buffer-get-positions` returned a bare row.**
+  Emacs's backquote is `` `((,window ,section ...)) `` - a one-element
+  list per window, because `mapcan` concatenates what the function
+  returns. The port returned the row itself, so every window's fields
+  flattened into one row; the second refresh of a Magit buffer then
+  called `magit-section-goto-successor` with `#f` as the section
+  ("No applicable method"). Fixed in magit-mode.scm with the C's shape.
+- **`push` onto a `define-magit-local` accessor pair is not `set!`.**
+  magit-section.scm had three `(push X magit-section-...-overlays)`
+  forms; `push` expands to `set!` on the accessor's *name*, which
+  stores the cons `(X . #<procedure>)` and breaks the accessor
+  (`Wrong type to apply`). They are setter calls now
+  (`magit-section-selection-overlays`, `-highlight-overlays`,
+  `-opened-sections`). First reached by a real highlight pass with a
+  display object.
+- **`format`'s `%s`/`%S` of a boolean.** Emacs prints `t` and `nil`;
+  the tree printed Guile's `#t`/`#f`. The fix is in **`format`**
+  (`editfns.scm`'s `%object->string`), not in `print.scm`: the
+  printer's string forms must keep Guile's spelling, because the
+  Scheme-data writers (`dir-locals-to-string`, the custom-file writer)
+  serialize their data through them and rely on `#f` reading back as
+  `#f`. A first attempt changed `prin1-to-string` instead and
+  `files-x-test` *hung* - the `.dir-locals.scm` round trip wrote
+  `nil` and could not find its own datum. So `(format "%s" t)` is
+  `"t"` and `(format "%S" nil)` is `"nil"` (the data-model mapping;
+  measured on Emacs 31.1), while `prin1-to-string`/`princ-to-string`
+  stay Guile's, and a boolean *nested* in a list still prints
+  `#t`/`#f` in either. Magit's `(magit-insert-heading t "Branches")`
+  inserts `" (t)"` for `magit-insert-child-count` to replace, which is
+  what exposed it: the heading read `(Branches (#t))` before.
+- `magit-margin.scm` now exports `set!magit--right-margin-delayed`
+  (and `set!magit--right-margin-config` for symmetry), and
+  magit-process.scm exports `set!magit-this-error` - a cross-library
+  write is the setter call, the with-editor precedent.
+- Test-harness note: the fixture pins `tag.sort` to `refname` in both
+  repositories. `git tag --list -n` honours a developer's
+  `tag.sort` (`-version:refname` on this machine, which reversed the
+  two fixture tags depending on `$XDG_CONFIG_HOME`), so the expectation
+  is now independent of user config.
+
+Verified: `magit-refs-test` **13** through the runner; magit-section
+60, magit-mode 33, magit-log 63, magit-diff 78, magit-base 37,
+magit-git 278, magit-process 51, magit-commit 7, editfns 82, files 85,
+loadup 16; the library compiles warning-free; `imports.scm` `--check`
+clean.
