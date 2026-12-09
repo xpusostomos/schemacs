@@ -119,6 +119,7 @@ SUITES = [
     'test/vc/ediff-init-test.scm',
     'test/vc/ediff-merg-test.scm',
     'test/vc/ediff-mult-test.scm',
+    'test/vc/ediff-util-test.scm',
     'test/vc/log-edit-test.scm',
     'test/external/magit/git-commit-test.scm',
     'test/external/magit/magit-bookmark-test.scm',

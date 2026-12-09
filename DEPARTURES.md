@@ -36071,3 +36071,38 @@ read-only/unmodified state and overlay count, the measured navigation
 positions, and the four marking transitions including the hide that
 drops a session from the listing. `timefns-test` grew the three
 `decode-time` rows, `seq-test` and `subr-x-test` one group each.
+
+# ediff-util, tranche 1: the seam providers (2026-12-09)
+
+`schemacs/vc/ediff-util.scm` is started, and the tranche is the part
+the libraries below it were waiting on: `ediff-make-temp-file`
+(`ediff-util.el:3088`), `ediff-empty-diff-region-p`/`ediff-whitespace-
+diff-region-p` (`:3554`, `:3564`), `ediff-get-region-contents`
+(`:3576`), `ediff-get-diff-posn` (`:3593`),
+`ediff-make-bullet-proof-overlay` (`:3652`), `ediff-read-file-name`
+(`:3039`) and `ediff-unique-buffer-name` (`:3804`). As it loads it
+installs the six ediff-diff seam parameters those functions fill, so
+the diff machinery below it no longer signals.
+
+`ediff-whitespace` (`ediff-diff.el:1239`, `" \n\t\f\r\240"`) was
+missing from ediff-diff and is a buffer-local there now; it is what
+`skip-chars-forward` walks over for the whitespace-only test.
+
+**Departures, in the file's header**: `ediff-make-temp-file` binds
+`coding-system-for-write` to `ediff-coding-system-for-write`, whose
+Emacs default `emacs-internal` iconv has no codec for, so
+`no-conversion` (the bytes exactly) stands in; the C's
+`find-file-name-handler` and `msdos-long-file-names` arms are named,
+not carried; `ediff-make-bullet-proof-overlay` takes numbers and
+markers rather than `eval`ing forms; and `ediff-BAD-DIFF-NUMBER` is
+formatted with Emacs's `format` before it is raised, because the
+tree's `error` takes Guile's `~a`.
+
+Tests: `test/vc/ediff-util-test.scm` (14), every expectation measured
+on Emacs 31.1: the three `ediff-unique-buffer-name` shapes, a temp file
+written from a buffer, the overlay positions and region text, the four
+empty/whitespace rows, the bullet-proof overlay's two properties, and
+that the six seams now point at these procedures.
+
+**The rest of ediff-util is not yet ported**; the library header lists
+every remaining function in Emacs's order with what it waits on.

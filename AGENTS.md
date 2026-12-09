@@ -27851,3 +27851,34 @@ Next: ediff-util (4,098, the big one - it installs every seam,
 defines `ediff-setup-control-buffer` and
 `ediff-maybe-save-and-delete-merge`), ediff, ediff-ptch, ediff-vers,
 ediff-hook, smerge-mode, and magit-ediff last.
+
+## ediff-util tranche 1 landed (2026-12-09)
+
+`schemacs/vc/ediff-util.scm` now carries the seam providers the ediff
+libraries below it declared: `ediff-make-temp-file`,
+`ediff-unique-buffer-name`, `ediff-get-diff-posn`,
+`ediff-get-region-contents`, the empty/whitespace predicates,
+`ediff-make-bullet-proof-overlay` and `ediff-read-file-name`; it
+installs the six ediff-diff seams as it loads. 14 tests. `ediff-whitespace`
+was added to ediff-diff (its `defvar-local` there).
+
+**The file is partial on purpose**, and its header is the resume list:
+`ediff-mode` and the keymaps, `ediff-setup`, `ediff-setup-control-
+buffer`, `ediff-update-diffs`, `ediff-recenter` (ediff-merg's seam),
+the toggles/scrolling/navigation, `ediff-copy-diff` (ediff-merg's
+seam), the regexp toggles, quit and `ediff-maybe-save-and-delete-merge`
+(the standard `ediff-quit-merge-hook` waits on), suspend,
+`ediff-status-info`, select/unselect and highlighting,
+`ediff-save-buffer`, the region/window comparison cluster,
+`ediff-compute-custom-diffs-maybe` (ediff-mult's seam),
+`ediff-make-current-diff-overlay` and the rest.
+
+There is one named departure to know before starting: a program-defined
+seam can capture a *procedure*, but `ediff-make-current-diff-overlay`
+reads a `defvar-local`'s value by `symbol-value` in Emacs, and this
+tree's buffer-local variables are accessor pairs - that function needs
+an explicit dispatch over the four types (or a small registry) rather
+than a symbol.
+
+Right-sized suites after this tranche: the seven ediff suites and
+loadup; all green.

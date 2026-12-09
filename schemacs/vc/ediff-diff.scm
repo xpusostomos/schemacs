@@ -106,6 +106,7 @@
    ediff-actual-diff3-options set!ediff-actual-diff3-options
    ediff-diff3-ok-lines-regexp ediff-diff-status set!ediff-diff-status
    ediff-auto-refine set!ediff-auto-refine ediff-ignore-similar-regions
+   ediff-whitespace
    set!ediff-ignore-similar-regions ediff-auto-refine-limit
    set!ediff-auto-refine-limit ediff-diff-ok-lines-regexp ediff-match-diff-line
    ediff-setup-diff-regions-function ediff-setup-diff-regions
@@ -247,6 +248,12 @@
     ;; Fine differences
     (ediff-defvar-local ediff-auto-refine 'on)
     (ediff-defvar-local ediff-ignore-similar-regions #f)
+
+    (ediff-defvar-local ediff-whitespace
+      (string-append " \n\t\f\r" (string (integer->char #xa0))))
+    ;; ^ " \n\t\f\r\240" (`ediff-diff.el:1239'): the characters
+    ;; `skip-chars-forward' walks over to decide whether a diff region
+    ;; is whitespace only. `\240' is the no-break space U+00A0.
     (ediff-defvar-local ediff-auto-refine-limit 14000)
 
     ;; General
