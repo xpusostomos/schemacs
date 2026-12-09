@@ -28183,3 +28183,36 @@ the vc arms), `ediff-hook.scm` (176; the menu, the toolbar and the
 autoloads), `smerge-mode.scm` (1,774) and then `magit-ediff.scm` (595).
 The region/window comparison commands stay blocked on
 `make-indirect-buffer`; `ediff-submit-report` on reporter.el.
+
+## ediff-vers and the revision commands (2026-12-10, second pass)
+
+`schemacs/vc/ediff-vers.scm` is `ediff-vers.el` whole and the revision
+commands (`ediff-revision`, `erevision`, `ediff-merge-revisions`,
+`ediff-merge-revisions-with-ancestor`, `ediff-load-version-control`)
+are in ediff.scm. `test/vc/ediff-vers-test.scm` (7) is in the runner;
+full battery 232 suites, exit 0.
+
+What the next session needs:
+
+- **`vc.el` is not ported**, so ediff-vers' vc functions are signalling
+  stubs (the RCS arms are real - `co` through `call-process`). The
+  loader and the dispatch are a seam plus a registry, because Emacs's
+  `(intern (format "ediff-%S-internal" ...))` has no obarray. Names in
+  DEPARTURES.md's "ediff-vers" section.
+- New primitives in window.scm: `delete-windows-on`,
+  `window-normalize-buffer`, `kill-buffer-quit-windows` (whose
+  interactive prompt is a named departure - the empty spec here).
+
+## Next
+
+`ediff-hook.scm` (176 lines: the four menu keymaps and their items;
+several items name commands this tree does not have - the directory
+and region comparisons, `compare-windows`, `ediff-customize`,
+`ediff-documentation` - so port the maps with those items present as
+symbols and note them, and attach the four submenus to the Tools menu
+in `menu-bar.scm`, where Emacs's `menu-bar.el` carries the
+`define-key`s). Then `smerge-mode.scm` (1,774): it needs `diff.el`'s
+`diff-command` and `diff-check-labels` (port `vc/diff.el`'s small
+data/function half first - diff-mode's UI is not needed for smerge's
+resolution machinery), with `smerge-resolve`'s `compare-windows` arm a
+named gap. Then `magit-ediff.scm` (595).

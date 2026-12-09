@@ -32,21 +32,21 @@
     (only (guile) parameterize)
     (only (schemacs buffer) get-buffer get-buffer-create buffer-file-name
           buffer-live-p buffer-modified-p set-buffer-modified-p
-          current-buffer *current-buffer* with-current-buffer
+          buffer-name current-buffer *current-buffer* with-current-buffer
           set!buffer-read-only default-directory)
     (only (schemacs editfns) message goto-char point-min point-max widen
           format)
     (only (schemacs files) find-file-noselect file-truename
           backup-file-name-p insert-file-contents delete-file
-          read-file-name)
+          read-file-name find-file y-or-n-p save-buffer)
     (only (schemacs fileio) file-readable-p expand-file-name
           file-name-directory file-name-nondirectory file-directory-p
           file-exists-p)
-    (only (schemacs fns) nth elt nconc string-equal)
+    (only (schemacs fns) nth elt nconc string-equal concat)
     (only (schemacs subr) add-hook run-hooks user-error add-to-history)
     (only (schemacs window) other-window save-window-excursion)
-    (only (schemacs minibuffer) read-buffer file-name-history
-          history-entries set!history-entries)
+    (only (schemacs minibuffer) read-buffer read-string format-prompt
+          file-name-history history-entries set!history-entries)
     (only (schemacs command) called-interactively? define-command
           call-interactively define-alias prefix-numeric-value)
     (only (schemacs custom) define-custom)
@@ -55,7 +55,8 @@
     (only (schemacs vc ediff-init)
           ediff-with-current-buffer ediff-buffer-A ediff-buffer-B
           ediff-buffer-C ediff-buffer-live-p ediff-job-name
-          ediff-3way-comparison-job ediff-abbreviate-file-name)
+          ediff-3way-comparison-job ediff-abbreviate-file-name
+          ediff-version-control-package)
     (only (schemacs vc ediff-util)
           ediff-setup ediff-read-file-name ediff-make-temp-file
           ediff-verify-file-buffer ediff-other-buffer
@@ -70,6 +71,10 @@
           ediff--buffer-file-name ediff-set-read-only-in-buf-A
           ediff-get-default-file-name ediff-patch-file ediff-patch-buffer
           epatch epatch-buffer
+          ediff-revision erevision ediff-merge-revisions
+          ediff-merge-revisions-with-ancestor ediff-load-version-control
+          *ediff-version-control-internal-functions*
+          *ediff-load-version-control-function*
           *ediff-get-patch-buffer-function*
           *ediff-dispatch-file-patching-job-function*
           *ediff-patch-buffer-internal-function*
@@ -669,6 +674,172 @@ patch.  If not given, the user is prompted according to the prefix argument."
 
     (define-alias epatch ediff-patch-file)
     (define-alias epatch-buffer ediff-patch-buffer)
+
+    ;;----------------------------------------------------------------
+    ;; Revisions - `ediff-revision' and the two revision merges
+    ;; (`ediff.el:1300'-`:1523')
+    ;;----------------------------------------------------------------
+    ;;
+    ;; **`ediff-load-version-control' loads ediff-vers at run time in
+    ;; Emacs**, and ediff-vers requires ediff - so this file cannot
+    ;; import it. The loader is a seam ediff-vers installs; until then
+    ;; Emacs's "package not found" error is what it says.
+    (define *ediff-version-control-internal-functions* (make-parameter '()))
+    ;; ^ `(intern (format "ediff-%S-internal" ...))' has no obarray to
+    ;; intern into here; ediff-vers registers its four internals by the
+    ;; symbol Emacs would intern (a departure with the obarray).
+    (define *ediff-load-version-control-function*
+      (make-parameter
+       (lambda rest
+         (user-error "Version control package %s.el not found.  Use vc.el instead"
+                     (symbol->string (ediff-version-control-package))))))
+
+    (define (%ediff-call-version-control-internal name args)
+      (let ((cell (assq (string->symbol (format "~a" name))
+                        (*ediff-version-control-internal-functions*))))
+        (if cell
+            (apply (cdr cell) args)
+            (user-error "Version control function %a is not available"
+                        name))))
+
+    (define (ediff-load-version-control . rest)
+      ;; "Test if version control package is loaded and load if not. If
+      ;; SILENT is non-nil, don't report error if package is not found."
+      ((*ediff-load-version-control-function*) (and (pair? rest) (car rest))))
+
+    ;; `ediff-revision' (`ediff.el:1478')
+    (define-command (ediff-revision . rest)
+      "Run Ediff by comparing versions of a file.
+The file is an optional FILE argument or the file entered at the prompt.
+Default: the file visited by the current buffer.
+Uses `vc.el' or `rcs.el' depending on `ediff-version-control-package'.
+STARTUP-HOOKS is a list of functions that Emacs calls without
+arguments after setting up the Ediff buffers."
+      (interactive "P")
+      (let ((file (and (pair? rest) (car rest)))
+            (startup-hooks (and (pair? rest) (pair? (cdr rest))
+                                (cadr rest))))
+        (if (not (string? file))
+            (set! file
+                  (ediff-read-file-name
+                   "Compare revisions for file"
+                   (if (*ediff-use-last-dir*)
+                       *ediff-last-dir-A*
+                       (default-directory))
+                   (ediff-get-default-file-name)
+                   'no-dirs)))
+        (find-file file)
+        (if (and (buffer-modified-p)
+                 (y-or-n-p (format "Buffer %s is modified.  Save buffer? "
+                                   (buffer-name))))
+            (save-buffer))
+        (let ((rev1 #f) (rev2 #f))
+          (set! rev1
+                (read-string (format-prompt
+                              "Revision 1 to compare"
+                              (concat (file-name-nondirectory file)
+                                      "'s latest revision"))))
+          (set! rev2
+                (read-string
+                 (format-prompt
+                  "Revision 2 to compare"
+                  (concat (file-name-nondirectory file)
+                          "'s current state"))))
+          (ediff-load-version-control)
+          (%ediff-call-version-control-internal
+           (string-append "ediff-" (symbol->string
+                                    (ediff-version-control-package))
+                          "-internal")
+           (list rev1 rev2 startup-hooks)))))
+
+    (define-alias erevision ediff-revision)
+
+    ;; `ediff-merge-revisions' (`ediff.el:1313')
+    (define-command (ediff-merge-revisions . rest)
+      "Run Ediff by merging two revisions of a file.
+The file is the optional FILE argument or the file visited by the
+current buffer.  STARTUP-HOOKS is a list of functions that Emacs
+calls without arguments after setting up the Ediff buffers.
+MERGE-BUFFER-FILE is the name of the file to be associated with
+the merge buffer."
+      (interactive '())
+      (let ((file (and (pair? rest) (car rest)))
+            (startup-hooks (and (pair? rest) (pair? (cdr rest))
+                                (cadr rest)))
+            (merge-buffer-file (and (pair? rest) (pair? (cdr rest))
+                                    (pair? (cddr rest)) (car (cddr rest)))))
+        (if (string? file) (find-file file))
+        (let ((rev1 #f) (rev2 #f))
+          (set! rev1
+                (read-string
+                 (format-prompt
+                  "Version 1 to merge"
+                  (concat
+                   (if (string? file)
+                       (file-name-nondirectory file)
+                       "current buffer")
+                   "'s working version"))))
+          (set! rev2
+                (read-string
+                 (format-prompt
+                  "Version 2 to merge"
+                  (if (string? file)
+                      (file-name-nondirectory file)
+                      "current buffer"))))
+          (ediff-load-version-control)
+          ;; ancestor-revision=nil
+          (%ediff-call-version-control-internal
+           (string-append "ediff-" (symbol->string
+                                    (ediff-version-control-package))
+                          "-merge-internal")
+           (list rev1 rev2 #f startup-hooks merge-buffer-file)))))
+
+    ;; `ediff-merge-revisions-with-ancestor' (`ediff.el:1334')
+    (define-command (ediff-merge-revisions-with-ancestor . rest)
+      "Run Ediff by merging two revisions of a file with a common ancestor.
+The file is the optional FILE argument or the file visited by the
+current buffer.  STARTUP-HOOKS is a list of functions that Emacs
+calls without arguments after setting up the Ediff buffers.
+MERGE-BUFFER-FILE is the name of the file to be associated with
+the merge buffer."
+      (interactive '())
+      (let ((file (and (pair? rest) (car rest)))
+            (startup-hooks (and (pair? rest) (pair? (cdr rest))
+                                (cadr rest)))
+            (merge-buffer-file (and (pair? rest) (pair? (cdr rest))
+                                    (pair? (cddr rest)) (car (cddr rest)))))
+        (if (string? file) (find-file file))
+        (let ((rev1 #f) (rev2 #f) (ancestor-rev #f))
+          (set! rev1
+                (read-string
+                 (format-prompt
+                  "Version 1 to merge"
+                  (concat
+                   (if (string? file)
+                       (file-name-nondirectory file)
+                       "current buffer")
+                   "'s working version"))))
+          (set! rev2
+                (read-string
+                 (format-prompt
+                  "Version 2 to merge"
+                  (if (string? file)
+                      (file-name-nondirectory file)
+                      "current buffer"))))
+          (set! ancestor-rev
+                (read-string (format-prompt
+                              "Ancestor version"
+                              (concat
+                               (if (string? file)
+                                   (file-name-nondirectory file)
+                                   "current buffer")
+                               "'s base revision"))))
+          (ediff-load-version-control)
+          (%ediff-call-version-control-internal
+           (string-append "ediff-" (symbol->string
+                                    (ediff-version-control-package))
+                          "-merge-internal")
+           (list rev1 rev2 ancestor-rev startup-hooks merge-buffer-file)))))
 
     ;; `ediff-version' (`ediff.el:1536')
     (define-command (ediff-version)

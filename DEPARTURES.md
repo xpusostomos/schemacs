@@ -36587,3 +36587,73 @@ existing), and the multi-file meta buffer (`*Ediff Session Group
 Panel*`, `ediff-multifile-patch`, three meta-list entries). The seven
 other ediff suites and `loadup-test` pass; `imports.scm` is regenerated
 and compiled.
+
+# ediff-vers, and the revision commands (2026-12-10)
+
+`lisp/vc/ediff-vers.el` is ported whole
+(`schemacs/vc/ediff-vers.scm`), and `ediff-revision` (with the
+`erevision` alias), `ediff-merge-revisions`,
+`ediff-merge-revisions-with-ancestor` and
+`ediff-load-version-control` are in `ediff.scm` where Emacs has them.
+
+## The version-control backends are not ported, so their functions signal
+
+`vc.el` and `rcs.el` do not exist here. Every vc function ediff-vers
+calls (`vc-revision-other-window`, `vc-working-revision`,
+`vc-latest-version`, `vc-file-getprop`, `vc-backend`, `vc-call`,
+`vc-symbolic-working-revision`) is a **signalling stub** in
+ediff-vers.scm, named in the error. The RCS arms are real:
+`rcs-ediff-view-revision` runs `co` through `call-process` exactly as
+the C does, and `ediff-rcs-get-output-buffer` is the C's. The vc arms
+compare/merge buffers via `ediff-buffers`/`ediff-merge-buffers` once
+the stubs are replaced, which is what a `vc.el` port would do.
+
+The two `define-obsolete-function-alias` forms target the stubs, so the
+obsolete names are bound (Emacs's targets are vc.el's commands; here
+they can only signal). `ediff-vc-latest-version`'s `fboundp` arm
+(`vc-latest-version` exists in Emacs 31) is dropped in favour of the
+`vc-file-getprop` fallback arm - there is no function obarray here, and
+the fallback is what Emacs does when the function is absent.
+
+## `ediff-load-version-control`: a seam, and the feature answer
+
+Emacs's loader `(require 'ediff-vers)`s at run time, and ediff-vers
+requires ediff - the same lazy-require cycle ediff-ptch has. The loader
+is `*ediff-load-version-control-function*`, installed by ediff-vers as
+it loads; until then it answers Emacs's own error. The installed one
+answers the **package symbol** for `vc`/`rcs` (`vc`), which is what
+Emacs's `(or (featurep ...) ...)` returns (`t`-like, but literally the
+feature symbol - measured), the SILENT value for an unknown package
+with SILENT, and Emacs's message "Version control package foo.el not
+found.  Use vc.el instead" without it. Note the message is written with
+`~a`, because this tree's `error`/`user-error` format Guile-style.
+
+`(intern (format "ediff-%S-internal" ediff-version-control-package))`
+has no obarray: ediff-vers registers its four internals by the symbol
+Emacs would intern in `*ediff-version-control-internal-functions*`, and
+`%ediff-call-version-control-internal` looks them up.
+
+## Two window.el primitives this needed
+
+`delete-windows-on` (`window.el:5172`) and `window-normalize-buffer`
+(`:343`) are ported into `window.scm`, with `kill-buffer-quit-windows`
+(the `:5160` defcustom) as a parameter. **The interactive spec is the
+empty one** - Emacs prompts with `read-buffer` and a
+`get-buffer-window` predicate, and the minibuffer machinery is above
+`window.scm` - so the command is the programmatic call; Emacs's M-x
+behaviour is the prompt, a named departure.
+
+## In ediff.scm
+
+`ediff-revision`'s `(save-buffer (current-buffer))` is `(save-buffer)`:
+this tree's `save-buffer` takes no argument and acts on the current
+buffer, which inside the `find-file` is the same buffer Emacs passes.
+
+## Verification
+
+`test/vc/ediff-vers-test.scm` (7) is in the runner, expectations
+Emacs-measured: the four registered internals, the loader's three
+answers, the RCS output buffer's name/writability/directory/emptiness,
+`ediff-keep-tmp-versions` being a Custom variable, and both obsolete
+aliases bound. The full suite battery on the settled tree: **232
+suites, exit 0**, no failures and no DID NOT RUN.

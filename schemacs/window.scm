@@ -326,7 +326,9 @@
    *window-combination-resize* *window-combination-limit*
    scroll-error-top-bottom
    window-normalize-window adjust-window-trailing-edge window-at-side-p one-window-p
-   window-normalize-frame window--sanitize-margin
+   window-normalize-frame window-normalize-buffer
+   delete-windows-on kill-buffer-quit-windows
+   window--sanitize-margin
    *window-resize-pixelwise* window-valid-p frame-char-size
    window-safe-min-pixel-height window-min-pixel-height
    window-safe-min-pixel-width window-min-pixel-width
@@ -4887,6 +4889,83 @@ by this function.  This happens in an interactive call."
               (error "~a is not a live window" window)))
          ((or (window-live-p window) (window-internal? window)) window)
          (else (error "~a is not a valid window" window)))))
+
+    (define-custom kill-buffer-quit-windows #f
+      "Non-nil means killing buffers shall quit windows.
+If this is nil, killing a buffer may only delete windows dedicated to
+that buffer.  Otherwise, `kill-buffer' has `quit-restore-window' deal
+with any window showing the buffer to be killed.  That function may
+delete such a window even if it's not dedicated to its buffer.  Also,
+`delete-windows-on' will use `quit-restore-window' as fallback when a
+window cannot be deleted otherwise."
+      :type 'boolean
+      :version "31.1"
+      :group 'windows)
+
+    (define (window-normalize-buffer buffer-or-name)
+      ;; GNU Emacs's `window-normalize-buffer` (`window.el:343`):
+      ;; "Return buffer specified by BUFFER-OR-NAME."
+      ;;--------------------------------------------------------------
+      (let ((buffer
+             (cond
+              ((not buffer-or-name) (current-buffer))
+              ((bufferp buffer-or-name) buffer-or-name)
+              ((string? buffer-or-name) (get-buffer buffer-or-name))
+              (else (error "No such buffer ~a" buffer-or-name)))))
+        (if (buffer-live-p buffer)
+            buffer
+            (error "No such live buffer ~a" buffer-or-name))))
+
+    (define-command (delete-windows-on . rest)
+      "Delete all windows showing BUFFER-OR-NAME.
+BUFFER-OR-NAME may be a buffer or the name of an existing buffer
+and defaults to the current buffer."
+      (interactive '())
+      ;; The interactive spec prompts with `read-buffer` and a
+      ;; `get-buffer-window` predicate; the prompt machinery is
+      ;; minibuffer.scm's and this library is below it, so the spec is
+      ;; the empty one and the command is the programmatic call (a
+      ;; named departure - it is M-x only in Emacs too, where the
+      ;; prompt is the whole of its interactive behaviour).
+      (let ((buffer-or-name (and (pair? rest) (car rest)))
+            (frame (and (pair? rest) (pair? (cdr rest)) (cadr rest))))
+        (let ((buffer (window-normalize-buffer buffer-or-name))
+              ;; Handle the "inverted" meaning of the FRAME argument wrt
+              ;; other `window-list-1` based functions.
+              (frames (cond ((not frame) #t)
+                            ((eq? frame #t) #f)
+                            (else frame))))
+          (for-each
+           (lambda (window)
+             (if (eq? (window-buffer window) buffer)
+                 ;; Don't run 'window-deletable-functions'.
+                 (let ((deletable (window-deletable-p window #t))
+                       (dedicated (window-dedicated-p window)))
+                   (cond
+                    ((and (eq? deletable 'frame) dedicated)
+                     ;; Delete frame if and only if window is dedicated.
+                     (delete-frame (window-frame window)))
+                    ((eq? deletable #t)
+                     ;; Delete window.
+                     (delete-window window))
+                    ((kill-buffer-quit-windows)
+                     (quit-restore-window window 'bury)
+                     (when (window-live-p window)
+                       ;; Unrecord BUFFER in this window.
+                       (unrecord-window-buffer window buffer #t)))
+                    (else
+                     ;; In window switch to previous buffer.
+                     (set-window-dedicated-p window #f)
+                     (switch-to-prev-buffer window 'bury)
+                     ;; Restore the dedicated 'side' flag.
+                     (when (eq? dedicated 'side)
+                       (set-window-dedicated-p window 'side))
+                     (when (window-live-p window)
+                       ;; Unrecord BUFFER in this window.
+                       (unrecord-window-buffer window buffer #t)))))
+                 ;; If a window doesn't show BUFFER, unrecord BUFFER in it.
+                 (unrecord-window-buffer window buffer #t)))
+           (window-list-1 #f 'nomini frames)))))
 
     (define (window-normalize-frame . args)
       ;; GNU Emacs's `window-normalize-frame` (`frame.el`): "Return the

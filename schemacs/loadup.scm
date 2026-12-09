@@ -190,6 +190,7 @@
         (schemacs vc ediff-mult)
         (schemacs vc ediff-ptch)
         (schemacs vc ediff-util)
+        (schemacs vc ediff-vers)
         (schemacs vc ediff-wind)
         (schemacs vc pcvs-util)
         (schemacs vc log-edit)

@@ -217,6 +217,7 @@
     (except (schemacs vc ediff-mult)  ediff-meta-buffer ediff-metajob-name)
     (schemacs vc ediff-ptch)
     (schemacs vc ediff-util)
+    (schemacs vc ediff-vers)
     (except (schemacs vc ediff-wind)  ediff-multiframe ediff-mouse-pixel-position ediff-mouse-pixel-threshold ediff-grab-mouse)
     (schemacs vc log-edit)
     (schemacs vc pcvs-util)
@@ -808,6 +809,7 @@
     *ediff-get-patch-buffer-function*
     *ediff-get-region-contents-function*
     *ediff-jump-to-difference-function*
+    *ediff-keep-tmp-versions*
     *ediff-last-dir-A*
     *ediff-last-dir-B*
     *ediff-last-dir-C*
@@ -815,6 +817,7 @@
     *ediff-last-dir-patch*
     *ediff-last-dir-patch-value-function*
     *ediff-last-merge-autostore-dir*
+    *ediff-load-version-control-function*
     *ediff-looks-like-combined-merge-function*
     *ediff-make-bullet-proof-overlay-function*
     *ediff-make-temp-file-function*
@@ -829,6 +832,7 @@
     *ediff-update-diffs-function*
     *ediff-use-last-dir*
     *ediff-verbose-p*
+    *ediff-version-control-internal-functions*
     *ediff-version-function*
     *ediff-whitespace-diff-region-p-function*
     *electric-indent-actions*
@@ -4220,6 +4224,7 @@
     delete-trailing-space
     delete-window
     delete-window-internal
+    delete-windows-on
     delq
     derived-mode--flush
     derived-mode-abbrev-table-name
@@ -4977,6 +4982,7 @@
     ediff-job-name
     ediff-jump-to-difference
     ediff-jump-to-difference-at-point
+    ediff-keep-tmp-versions
     ediff-keep-variants
     ediff-keep-window-config
     ediff-key-press-event-p
@@ -4986,6 +4992,7 @@
     ediff-last-command-char
     ediff-listable-file
     ediff-load-hook
+    ediff-load-version-control
     ediff-long-help-message
     ediff-long-help-message-compare2
     ediff-long-help-message-compare3
@@ -5039,6 +5046,8 @@
     ediff-merge-on-startup
     ediff-merge-region-is-non-clash
     ediff-merge-region-is-non-clash-to-skip
+    ediff-merge-revisions
+    ediff-merge-revisions-with-ancestor
     ediff-merge-split-window-function
     ediff-merge-store-file
     ediff-merge-window-share
@@ -5147,6 +5156,9 @@
     ediff-quit-meta-buffer
     ediff-quit-session-group-hook
     ediff-quit-widened
+    ediff-rcs-get-output-buffer
+    ediff-rcs-internal
+    ediff-rcs-merge-internal
     ediff-re-merge
     ediff-read-file-name
     ediff-really-quit
@@ -5178,6 +5190,7 @@
     ediff-restore-highlighting
     ediff-restore-protected-variables
     ediff-restore-variables
+    ediff-revision
     ediff-revision-metajob
     ediff-safe-to-quit
     ediff-same-contents
@@ -5306,9 +5319,15 @@
     ediff-use-toolbar-p
     ediff-user-grabbed-mouse
     ediff-valid-difference-p
+    ediff-vc-internal
+    ediff-vc-latest-version
+    ediff-vc-merge-internal
+    ediff-vc-revision-other-window
+    ediff-vc-working-revision
     ediff-verbose-help-enabled
     ediff-verify-file-buffer
     ediff-verify-file-merge-buffer
+    ediff-vers-register!
     ediff-version
     ediff-version-control-package
     ediff-version-number
@@ -5453,6 +5472,7 @@
     equal-including-properties
     erase-buffer
     erase-window-cursor!
+    erevision
     error-message-string
     eval-and-compile
     eval-defun
@@ -6485,6 +6505,7 @@
     kill-append
     kill-buffer
     kill-buffer-if-not-modified
+    kill-buffer-quit-windows
     kill-compilation
     kill-line
     kill-local-variable
@@ -7483,6 +7504,7 @@
     rassoc
     rassq
     raw-cursor-to!
+    rcs-ediff-view-revision
     re-charset-classes
     re-charset-map
     re-charset-member-full?
@@ -9620,6 +9642,13 @@
     values--store-value
     variable-alias
     variable-at-point
+    vc-backend
+    vc-call
+    vc-file-getprop
+    vc-latest-version
+    vc-revision-other-window
+    vc-symbolic-working-revision
+    vc-working-revision
     vconcat
     verify-visited-file-modtime
     version-control
@@ -10088,6 +10117,7 @@
     window-next-sibling
     window-no-other-p
     window-normal-size
+    window-normalize-buffer
     window-normalize-buffer-to-switch-to
     window-normalize-frame
     window-normalize-window
