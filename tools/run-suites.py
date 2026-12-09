@@ -126,6 +126,7 @@ SUITES = [
     'test/external/magit/magit-bisect-test.scm',
     'test/external/magit/magit-dired-test.scm',
     'test/external/magit/magit-blame-test.scm',
+    'test/external/magit/magit-extras-test.scm',
     'test/external/magit/magit-apply-test.scm',
     'test/external/magit/magit-files-test.scm',
     'test/external/magit/magit-merge-test.scm',

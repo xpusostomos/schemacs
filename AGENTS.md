@@ -27506,7 +27506,41 @@ reaches it; seam signals), display margins not drawn (so the margin
 style will not paint), and two Lisp-1 renames of variables that share a
 name with functions.
 
-**magit-extras is parked**, not ported: its parens defeated three
-sessions and AGENTS.md's budget; `/tmp/magit-extras-WIP.scm` is the
-untrusted draft. Its dependency list is in DEPARTURES.md. **magit-ediff
-is blocked on ediff.el** (14.4k lines, unported).
+**magit-extras is ported** (the earlier park was a method problem; the
+verified-block assembly worked). Its seams and named gaps - vc-git,
+diff-mode, time-date's parsing half, magit-submodule, project.el,
+shift-select-mode - are listed in DEPARTURES.md, together with the two
+bare-parameter bugs it found (`magit-copy-revision-abbreviated` and
+`magit-gitk-executable` were read uncalled, so every copy pushed an
+abbreviated oid). **magit-ediff is blocked on ediff.el** (14.4k lines,
+unported).
+
+# Handoff - magit-extras landed (2026-12-09)
+
+`schemacs/external/magit/magit-extras.scm` is Magit 4.7.2's
+`lisp/magit-extras.el` ported whole, and
+`test/external/magit/magit-extras-test.scm` (7) is in the runner. The
+file compiles warning-free; every Magit suite is green.
+
+What a reader must know:
+
+* **The rest of magit-extras' dependency list is seams or documented
+  fallbacks**, not missing work: `vc-git`/`diff-mode` (changelog),
+  `time-date`'s parsing half (reshelve), `magit-submodule`
+  (nested repositories), `project.el` (the C's own `fboundp` fallback,
+  a `user-error`), and `shift-select-mode` (the C's test is false, so
+  the line commands are plain movers).
+* **Two bare-parameter bugs were fixed here** and the class is worth
+  grepping for in older files: `(and *magit-copy-revision-abbreviated*
+  "--short")` and `(magit-process-file *magit-gitk-executable* ...)`
+  read options without calling them, so a parameter object - a
+  procedure, hence true - was used as a value. Every
+  `magit-copy-buffer-revision` pushed an abbreviated oid because of
+  the first.
+* `magit--read-mergetool` sits above the infixes that name it: a
+  `:reader` slot's value is the procedure, evaluated when the macro
+  form runs.
+* What remains for Magit: `magit.el`'s command surface (the
+  `magit-dispatch` transient among them) and `magit-core`'s assembly
+  of the group files. `magit-ediff` stays blocked on the unported
+  14.4k-line ediff.el.

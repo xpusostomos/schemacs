@@ -35394,19 +35394,54 @@ two primitives they needed:
   `magit-blame--make-margin-overlays-enabled` and the `disabled-modes`
   accessors (DEPARTURES.md named these inline).
 
-## magit-extras is parked, not ported
+## magit-extras is ported (superseding "parked")
 
-`lisp/magit-extras.el` (880 lines) was started and withdrawn: three
-successive attempts ended in the paren-muddle AGENTS.md says to stop
-at, and an unbalanced replacement had already swallowed the file's tail
-once. The draft is `/tmp/magit-extras-WIP.scm` (do not trust its
-structure); the recon is in this section's list of needs: `vc-git`/
-`diff-mode` seams (`vc-git-command`, `diff-add-log-current-defuns`,
-`vc-file-clearprops`), `date-to-time`/`decode-time` (time-date.el's
-parsing half), `magit--insert-modules-overview` (magit-submodule.el),
-and `shift-select-mode` (not ported; the shift-selection commands take
-their plain branch). Next pass should build it block-by-block with the
-reader, as the cc-mode handoffs prescribe.
+`lisp/magit-extras.el` (880 lines) is in
+`schemacs/external/magit/magit-extras.scm`, whole. The earlier
+withdrawal was a method problem, not the file's: three sessions spliced
+balance-preserving-but-wrong blocks, and an unbalanced replacement had
+swallowed the tail once. What worked was the method the cc-mode
+handoffs prescribe - write each section to its own file, read it with
+Guile's reader as exactly one balanced form, then assemble the body and
+only then put it in the library - plus `tools/syntax-check.scm` and the
+compile after each block. `/tmp/magit-extras-WIP.scm` is superseded and
+its structure must not be trusted.
+
+**Placement departure**: `magit--read-mergetool` sits above the
+`magit-git-mergetool:--tool`/`magit-merge.guitool`/`magit-merge.tool`
+infixes that name it in their `:reader` slots. Emacs stores the symbol
+and resolves it at keypress; here the slot's value is the procedure and
+must exist when the macro form runs (the established `:reader` rule).
+
+**Two bare-parameter bugs this file found and fixed**: Emacs's
+`(and magit-copy-revision-abbreviated "--short")` and the three
+`(magit-process-file magit-gitk-executable ...)` calls read options as
+bare variables; here an uncalled parameter is a procedure and therefore
+true, so every `magit-copy-buffer-revision` pushed an *abbreviated* oid
+and `gitk` would have been launched with a procedure as its program.
+They are `(*magit-copy-revision-abbreviated*)` and
+`(*magit-gitk-executable*)`, and the test row pins the full-oid
+behaviour Emacs has (measured: `(magit-rev-parse "HEAD")`, not
+`"HEAD"`).
+
+**Named gaps**, each a signalling or fallback arm because its package
+is not ported: `magit-generate-changelog`'s `vc-git-command`/
+`diff-add-log-current-defuns`/`vc-file-clearprops` seams;
+`magit-project-status`/`-dispatch` (project.el: the C's own `fboundp`
+fallback, a `user-error`); `magit-reshelve-since`'s `date-to-time`/
+`decode-time` seams (time-date.el's parsing half - the `%z` custom
+format only); `magit-insert-nested-repositories`'s
+`magit--insert-modules-overview` seam; the shift-selection line
+commands (`shift-select-mode` is not ported, so the C's test is false
+and they are the plain movers); and `magit-dispatch` (magit.el) in the
+project-dispatch arm.
+
+Tests: `test/external/magit/magit-extras-test.scm` (7), every
+expectation Emacs-measured: the mergetool layout, the shift predicate,
+the reshelve history record, the revision-stack push (the full oid -
+Emacs pushes `(magit-rev-parse "HEAD")`, not `"HEAD"`), `magit-clean`
+driven through the scripted `yes-or-no-p`, `magit-abort-dwim`, and the
+command registrations.
 
 ## `magit-ediff` is blocked on ediff
 
