@@ -796,6 +796,7 @@
     *down-list-function*
     *drawing-window*
     *easy-menu-avoid-duplicate-keys*
+    *easy-mmode-make-entry-visible-function*
     *echo-area-buffer*
     *echo-buffers*
     *ediff--magic-file-name*

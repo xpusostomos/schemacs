@@ -36782,3 +36782,43 @@ Not yet ported, with what each waits on: the resolve cluster (its
 `vc`/diff-mode arms), the refine cluster (`call-process diff` on two
 temp files - the next tranche), `smerge-swap`, `smerge-makeup-conflict`,
 `smerge-popup-context-menu` and `smerge-vc-next-conflict`.
+
+# magit-ediff, and Magit is complete (2026-12-10)
+
+`schemacs/external/magit/magit-ediff.scm` is Magit 4.7.2's
+`lisp/magit-ediff.el` ported whole - the Ediff prefix and its ten
+commands, the read/setup/quit helpers - and `magit-all.scm` now imports
+it. **This is the last Magit library**: the port is 47 of 47.
+
+Departures, all in the file header:
+
+- `magit-ediff-quit-hook` loses its `:get magit-hook-custom-get` (the
+  option is a define-custom; `hook-value` merges the local entry);
+- `magit-ediff-dwim-resolve-function` is declared empty and defaulted
+  after `magit-ediff-resolve-rest` is defined (a `define-custom`
+  evaluates STANDARD at declaration);
+- `(setq-local ediff-quit-hook nil)` and its sibling are
+  `set-buffer-local-value!` calls on the hook *parameters*;
+- `magit-ediff-use-indirect-buffers` is a plain variable (Emacs
+  `defvar`s it) and its arm signals, `make-indirect-buffer` being
+  unported;
+- **the command comparisons in `magit-ediff-dwim` are symbol
+  comparisons**: the tree's commands here are stored as symbols (the
+  keymap and menu currency) and resolved through the command table
+  (`%command-procedure`), where Emacs compares `#'magit-ediff-*`
+  procedure values.
+
+`test/external/magit/magit-ediff-test.scm` (6) pins the prefix's four
+columns and their keys (`E s` / `m M t` / `u i w` / `c r z`), the ten
+registered commands, both option defaults, and the indirect-buffer
+option's default.
+
+## `easy-mmode`'s navigation re-centring is installed
+
+The seam the navigation tranche left open is filled: `xdisp.scm`'s
+`easy-mmode--make-entry-visible` (the C's visible-end/`recenter '(0)`
+block) is installed as `*easy-mmode-make-entry-visible-function*`. Emacs
+gates that block on `(called-interactively-p 'interactive)`; here the
+seam guards on a current frame instead, because the caller is always
+the generated command - a named departure. Without a frame (a headless
+test) it does nothing, which is what the uninstalled default did.

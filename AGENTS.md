@@ -28276,3 +28276,29 @@ What the next session needs:
   `smerge-refine` come back.
 - Then `magit-ediff.scm` (595): it needs `smerge-ediff` (now here),
   `smerge-ediff-buf`/`-windows` (exported) and `smerge-mode` only.
+
+## magit-ediff lands; Magit is 47/47 (2026-12-10)
+
+`schemacs/external/magit/magit-ediff.scm` is `magit-ediff.el` whole,
+`magit-all.scm` imports it, and `test/external/magit/magit-ediff-test.scm`
+(6) is in the runner. The Ediff prefix, its ten commands, the
+setup/quit/cleanup helpers and the two option defaults are in;
+DEPARTURES.md's section has the five named departures (the hook
+option's `:get`, the deferred resolve-function default, the
+buffer-local hook writes, the indirect-buffer guard, and symbol
+command comparison).
+
+**Every Magit library is now ported.** `(schemacs external magit
+magit-all)` loads the whole of it; `M-x magit` and `C-x g` reach it
+through `%command-autoloads`.
+
+Also in this pass: xdisp installs
+`*easy-mmode-make-entry-visible-function*`, so `smerge-next`/`BASE-next`
+recentre like Emacs's (the navigation tranche's named gap is closed).
+
+What is left on the ediff side: smerge-mode tranche 2 (the refine
+cluster, resolve, swap, makeup-conflict, the context menu and
+vc-next), and magit-ediff's `magit-ediff-stage` needs
+`magit-blob-mode`'s write-back path exercised against a real repo
+(its logic is ported; the test suite covers the prefix and defaults,
+not a live staging session).

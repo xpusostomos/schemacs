@@ -9,9 +9,6 @@
   ;; close an import cycle. This library is the `require` block, and
   ;; nothing imports it but a user (or a front end) that wants the
   ;; whole of Magit loaded.
-  ;;
-  ;; **Not carried**: `magit-ediff`, whose dependency `ediff.el` is not
-  ;; ported.
   (export)
   (import
     (scheme base)
@@ -47,5 +44,6 @@
     (schemacs external magit git-rebase)
     (schemacs external magit magit-wip)
     (schemacs external magit magit-repos)
+    (schemacs external magit magit-ediff)
     (schemacs external magit git-commit))
   (begin))

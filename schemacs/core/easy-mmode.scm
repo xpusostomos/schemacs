@@ -92,6 +92,7 @@
    define-globalized-minor-mode
    easy-mmode-pretty-mode-name
    easy-mmode--next easy-mmode--prev easy-mmode-define-navigation
+   *easy-mmode-make-entry-visible-function*
    )
 
   (begin

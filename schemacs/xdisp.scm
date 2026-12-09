@@ -144,6 +144,10 @@
     ;; of the graph and a definition up here could not be reached from
     ;; below. See the note on it there.
     (only (schemacs fns) %count-lines)
+    ;; `easy-mmode--next`'s re-centring arrives through this seam; its
+    ;; window queries are this file's (see the install at the end).
+    (only (schemacs core easy-mmode)
+          *easy-mmode-make-entry-visible-function*)
     (only (schemacs frame)
          *current-frame* *echo-area-buffer* *minibuffer*
          *window-scroll-function*
@@ -10138,4 +10142,31 @@ included."
       (fit-frame-to-buffer-1 (and (pair? rest) (list-ref rest 0))
                              #f #f #f #f #f #f #f))
 
+    ;;----------------------------------------------------------------
+    ;; `easy-mmode-define-navigation`'s re-centring
+    ;; (`easy-mmode.el:800'-`:820`)
+    ;;----------------------------------------------------------------
+    ;;
+    ;; `easy-mmode--next` moves and then makes the whole entry visible;
+    ;; the window queries are this file's, so it arrives through the
+    ;; seam `(schemacs core easy-mmode)` declares. Emacs's
+    ;; `(called-interactively-p 'interactive)` gate is not carried - the
+    ;; caller is the generated `BASE-next` command, so every use here is
+    ;; interactive.
+    (define (easy-mmode--make-entry-visible re endfun)
+      (if (and (*current-frame*)
+               (eq? (current-buffer) (window-buffer (selected-window))))
+          (let ((endpt (or (save-excursion
+                             (if endfun (endfun)
+                                 (re-search-forward re #f #t 2)))
+                           (point-max))))
+            (if (not (pos-visible-in-window-p endpt #f #t))
+                (let ((ws (window-start (selected-window))))
+                  (recenter (list 0))
+                  ;; recenter scrolled in the wrong direction!
+                  (if (< (window-start (selected-window)) ws)
+                      (set-window-start (selected-window) ws)))))))
+
+    (*easy-mmode-make-entry-visible-function*
+     easy-mmode--make-entry-visible)
     ))

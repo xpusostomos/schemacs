@@ -193,6 +193,7 @@ SUITES = [
     'test/external/magit/magit-margin-test.scm',
     'test/external/magit/magit-gitignore-test.scm',
     'test/external/magit/magit-repos-test.scm',
+    'test/external/magit/magit-ediff-test.scm',
     'test/filevercmp-test.scm',
     'test/fns-test.scm',
     'test/font-lock-test.scm',
