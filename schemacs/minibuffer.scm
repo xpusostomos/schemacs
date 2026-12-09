@@ -373,6 +373,7 @@
    internal-complete-buffer internal-complete-buffer-except
    assoc-string
    complete-with-action completion-table-with-predicate
+   completion-table-with-metadata
    minibuffer-with-setup-hook
    minibuffer--bitset
    minibuffer-complete-and-exit
@@ -2792,6 +2793,13 @@ updated for subsequent attempts to complete."
                        (eq? #t (compare-strings thiscar 0 #f key 0 #f case-fold)))
                   elt
                   (loop (cdr tail)))))))))
+
+    (define (completion-table-with-metadata table metadata)
+      ;; GNU Emacs's `completion-table-with-metadata' (`minibuffer.el:335').
+      (lambda (string pred action)
+        (if (eq? action 'metadata)
+            (cons 'metadata metadata)
+            (complete-with-action action table string pred))))
 
     (define (completion-table-with-predicate table pred1 strict
                                              string pred2 action)

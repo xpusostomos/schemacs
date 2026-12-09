@@ -281,7 +281,8 @@
    ;; are C-internal in Emacs (the front end calls them); here the front
    ;; end is Scheme and must import them, so the property slots are
    ;; exported with them.
-   *menu-bar-final-items* *overriding-local-map-menu-flag*
+   *menu-bar-final-items* set!*menu-bar-final-items*
+   *overriding-local-map-menu-flag*
    menu-bar-items parse-menu-item menu-separator-name?
    tab-bar-items lookup-keymaps
    ;; `keyboard.c`'s help echo: the display function the tooltip library
@@ -3354,6 +3355,10 @@ With argument, insert ARG copies of the character."
     (define *menu-bar-final-items* '())
     ;; the same self-assignment, for the same reason
     (set! *menu-bar-final-items* *menu-bar-final-items*)
+    (define (set!*menu-bar-final-items* value)
+      ;; A cross-library write to the plain variable above (bookmark.el
+      ;; pushes its menu onto it).
+      (set! *menu-bar-final-items* value))
     ;; ^ `(defvar menu-bar-final-items nil)' (`keyboard.c:14110'): "List
     ;; of menu bar items to move to the end of the menu bar." `menu-bar.el'
     ;; sets it to `(help-menu)'. A plain variable.
