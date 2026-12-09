@@ -34836,3 +34836,66 @@ Verified: `magit-refs-test` **13** through the runner; magit-section
 magit-git 278, magit-process 51, magit-commit 7, editfns 82, files 85,
 loadup 16; the library compiles warning-free; `imports.scm` `--check`
 clean.
+
+# magit-reset, and the format properties it needed (2026-12-09)
+
+`schemacs/external/magit/magit-reset.scm` is `lisp/magit-reset.el`
+(Magit 4.7.2) ported whole: the `magit-reset` prefix and the seven
+reset commands, with `test/external/magit/magit-reset-test.scm` (7) in
+the runner. Every expectation was measured on Emacs 31.1 against the
+same two-commit fixture.
+
+Placement and representation:
+
+- **Two prefix children are other libraries' commands, by symbol** -
+  `magit-branch-reset` (magit-branch.el, which imports this library)
+  and `magit-file-checkout` (magit-files.el). Emacs autoloads both;
+  here a transient child is a command symbol resolved through the
+  command table, so the item is live once its library has loaded. The
+  branch item is undefined until magit-branch lands, and the prefix's
+  setup stops there with Emacs's own "suffix command not defined or
+  autoloaded" - the magit-merge menu's precedent.
+- `git-commit-major-mode` is the parameter `*git-commit-major-mode*`
+  (a procedure); the C's `(when ... (funcall ...))` is the call form.
+- `magit-reset-internal`'s `&optional path` is a rest parameter.
+
+Three true-level fixes underneath it:
+
+- **`format` now carries the FORMAT STRING's text properties.**
+  Measured: `(get-text-property 0 'face (format (propertize "Hard"
+  'face 'bold) ...))` is `bold` in Emacs 31.1, and was `#f` here -
+  `%styled-format` built its answer with `string-append`. The port
+  records, per emitted piece, the source range it stands for and the
+  output range it occupies, and translates a property boundary as the
+  C's `discarded`/`info[]` walk does (a spec's start to its output's
+  start; a boundary strictly inside a spec to after its whole output;
+  literals one to one), then `add-text-properties-from-list`s the runs.
+  **`%s` still carries none of the *argument's* properties** - the
+  C's `arg_intervals`/`extend_property_ranges` half, a named departure
+  that Magit's propertized-*prompt* path does not need.
+- **`format-prompt` used `string-append`** to join the prompt, the
+  default clause and ": ", where Emacs uses `concat`, so a propertized
+  prompt lost its face at the first prompt wrapper. It is `concat`
+  now (the properties are part of the prompt, and `concat` grafts
+  them).
+- **`%requote` (`format-message`/`message`) rebuilt the string with
+  `string-map`**, dropping every property; the C edits the result
+  string in place. It is a `copy-sequence` plus in-place `string-set!`
+  of the changed characters now, and Emacs's `format-message` of a
+  propertized string keeps the face (measured).
+
+And two **Lisp-2 variable/function clashes** in earlier ports, first
+reached by this tranche:
+
+- **`git-commit-save-message` bound a local named `message`** (the C's
+  `(let ((message ...)) ... (message "..."))`); in a Lisp-1 the body's
+  `(message "...")` applied the *string*. Only a non-empty message
+  reaches those calls, which nothing before magit-reset produced. The
+  local is `msg`.
+- **`magit--merge-absorb`'s `(message message)`** is the same clash;
+  the local is `msg` there too.
+
+Verified: `magit-reset-test` 7 through the runner, magit-refs 13,
+magit-commit 7, magit-merge 8, magit-base 37, editfns 82, minibuffer
+33, replace 23, fill 39, dired-aux 43, transient 154, files-x 17; the
+touched libraries compile warning-free; `imports.scm` `--check` clean.

@@ -224,7 +224,9 @@ then also remove the respective remote branch."
       (magit--merge-absorb branch (if (pair? rest) (car rest) #f)))
 
     (define (magit--merge-absorb branch args . rest)
-      (let ((message (and (pair? rest) (car rest))))
+      ;; `msg', not the C's `message': the body's `(message ...)' is the
+      ;; function, which a same-named Lisp-1 variable would shadow.
+      (let ((msg (and (pair? rest) (car rest))))
         (when (equal? branch (magit-main-branch))
           (unless (yes-or-no-p
                    (format "Do you really want to merge `%s' into another branch? "
@@ -246,8 +248,8 @@ then also remove the respective remote branch."
                       (process-put process 'inhibit-refresh #t)
                       (magit-process-sentinel process event)
                       (magit--merge-absorb-1 branch args))))
-              (when message
-                (message message)))))
+              (when msg
+                (message msg)))))
           (#t
            (magit--merge-absorb-1 branch args)))))
 

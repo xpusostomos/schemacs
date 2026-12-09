@@ -151,6 +151,7 @@
           ;; below hands out as the marker it is (`editfns.c:265').
           %mark-marker)
     (only (schemacs textprop) add-text-properties
+          text-property-list add-text-properties-from-list
           get-char-property get-text-property
           next-single-char-property-change previous-single-char-property-change
           text-property-stickiness)
@@ -2555,15 +2556,29 @@ argument.  To gain access to other portions of the buffer, use
       ;; (editfns.c:3440 takes `quoting_style' from `Ftext_quoting_style'
       ;; only when MESSAGE is true, and the re-quoting is done by the walk
       ;; over the `discarded' table at the end of `styled_format'.)
+      ;;
+      ;; The C edits the result string in place, so its text properties
+      ;; survive; a `string-map' would build a fresh string without
+      ;; them (measured on Emacs 31.1: `format-message' of a propertized
+      ;; string keeps the `face' property).
       ;;--------------------------------------------------------------
       (case (text-quoting-style)
         ((curve)
-         (string-map (lambda (c)
-                       (case c ((#\`) #\‘) ((#\') #\’) (else c)))
-                     text))
+         (%requote-translate
+          text (lambda (c) (case c ((#\`) #\‘) ((#\') #\’) (else c)))))
         ((straight)
-         (string-map (lambda (c) (if (char=? c #\`) #\' c)) text))
+         (%requote-translate text (lambda (c) (if (char=? c #\`) #\' c))))
         (else text)))
+
+    (define (%requote-translate text map)
+      (let ((copy (copy-sequence text)))
+        (let loop ((i 0))
+          (if (< i (string-length copy))
+              (let ((new (map (string-ref copy i))))
+                (unless (char=? new (string-ref copy i))
+                  (string-set! copy i new))
+                (loop (+ i 1)))
+              copy))))
 
     (define (%object->string obj readable?)
       ;; The object OBJ as `%s' (READABLE? false) or `%S' (true) writes
@@ -2910,35 +2925,88 @@ argument.  To gain access to other portions of the buffer, use
       ;; x X b B e f g, and `%%'. Two named departures from the C: the
       ;; float conversions are Guile's `~f'/`~e'/`~g' at a fixed
       ;; precision, so `%e' writes an upper-case `E' and a one-or-more
-      ;; digit exponent where C writes a lower-case `e' and at least two;
-      ;; and `%s' carries none of the argument's text properties into
-      ;; the result, where the C carries the argument's intervals.
+      ;; digit exponent where C writes a lower-case `e' and at least
+      ;; two; and `%s' carries none of the *argument's* text properties
+      ;; into the result, where the C carries the argument's intervals.
+      ;;
+      ;; **The FORMAT STRING's properties are carried**, as the C
+      ;; carries them ("If the format string has text properties, ...
+      ;; set up text properties of the result string",
+      ;; editfns.c:4308): each emitted piece records the source range
+      ;; it stands for and the output range it occupies, and a property
+      ;; boundary is translated the way the C's `discarded'/`info'
+      ;; walk translates it.
       ;;--------------------------------------------------------------
       (let ((len (string-length format-string))
-            (nargs (length args))
-            (parts '()))
-        (define (emit text) (set! parts (cons text parts)))
-        (let loop ((i 0) (n 0))
-          (if (>= i len)
-              (apply string-append (reverse parts))
-              (let ((ch (string-ref format-string i)))
-                (if (not (char=? ch #\%))
-                    (begin (emit (string ch))
-                           (loop (+ i 1) n))
-                    (let*-values (((next n conversion argn flags width precision)
-                                   (%parse-spec format-string i n)))
-                      (if (char=? conversion #\%)
-                          (begin (emit "%")
-                                 (loop next n))
-                          (begin
-                            (when (>= argn nargs)
-                              (error "Not enough arguments for format string"))
-                            (emit (%format-one conversion (list-ref args argn)
-                                               (list-ref flags 0) (list-ref flags 1)
-                                               (list-ref flags 2) (list-ref flags 3)
-                                               (list-ref flags 4)
-                                               width precision))
-                            (loop next n))))))))))
+            (nargs (length args)))
+        (let-values
+            (((text segs)
+              (let loop ((i 0) (n 0) (parts '()) (segs '()) (pos 0))
+                (cond
+                 ((>= i len)
+                  (values (apply string-append (reverse parts))
+                          (reverse segs)))
+                 (else
+                  (let ((ch (string-ref format-string i)))
+                    (if (not (char=? ch #\%))
+                        (loop (+ i 1) n (cons (string ch) parts)
+                              (cons (list i (+ i 1) pos (+ pos 1)) segs)
+                              (+ pos 1))
+                        (let*-values
+                            (((next n conversion argn flags width precision)
+                              (%parse-spec format-string i n)))
+                          (if (char=? conversion #\%)
+                              (loop next n (cons "%" parts)
+                                    (cons (list i next pos (+ pos 1)) segs)
+                                    (+ pos 1))
+                              (begin
+                                (when (>= argn nargs)
+                                  (error "Not enough arguments for format string"))
+                                (let ((piece (%format-one
+                                              conversion (list-ref args argn)
+                                              (list-ref flags 0)
+                                              (list-ref flags 1)
+                                              (list-ref flags 2)
+                                              (list-ref flags 3)
+                                              (list-ref flags 4)
+                                              width precision)))
+                                  (loop next n (cons piece parts)
+                                        (cons (list i next pos
+                                                    (+ pos (string-length piece)))
+                                              segs)
+                                        (+ pos (string-length piece))))))))))))))
+          (define (translate p)
+            ;; A source boundary as an output boundary. The C's
+            ;; `discarded' arm: a literal position maps one to one (the
+            ;; literal runs are one character each here), a spec's
+            ;; start to its output's start, and a boundary strictly
+            ;; inside a spec to after its whole output, because the
+            ;; walk advances `position' by one and `translated' by the
+            ;; field's whole length.
+            (let loop ((ss segs))
+              (cond ((null? ss) (string-length text))
+                    (else
+                     (let ((a (car (car ss))) (b (cadr (car ss)))
+                           (os (caddr (car ss))) (oe (cadddr (car ss))))
+                       (cond ((<= p a) os)
+                             ((< p b) (if (= (- b a) 1)
+                                          (+ os (- p a))
+                                          oe))
+                             (else (loop (cdr ss)))))))))
+          (let ((props (text-property-list format-string 0 len #f)))
+            (when (pair? props)
+              ;; `text_property_list' conses the runs newest first; the
+              ;; C reverses them into increasing order and translates
+              ;; them in one scan (editfns.c:4325).
+              (add-text-properties-from-list
+               text
+               (map (lambda (item)
+                      (list (translate (car item))
+                            (translate (cadr item))
+                            (caddr item)))
+                    (reverse props))
+               0)))
+          text)))
 
     (define (format format-string . args)
       ;; GNU Emacs's `format' (editfns.c, `Fformat' over the static

@@ -4579,8 +4579,12 @@ This variable is used by the `format-prompt' function."
       ;; `dired-do-chxxx`'s "Change %s of %%s to" is its first caller:
       ;; the `%%s` is left for `dired-mark-read-string` to fill.
       ;;--------------------------------------------------------------
+      ;; The pieces are `concat'ed, not `string-append'ed, because a
+      ;; prompt's text properties are part of it (Magit's "Hard" reset
+      ;; prompt is propertized bold, and Emacs's `format-prompt' carries
+      ;; the properties through `concat').
       (let ((default (if (null? default) #f default)))
-        (string-append
+        (concat
          (if (null? format-args)
              prompt
              (apply %emacs-format prompt format-args))

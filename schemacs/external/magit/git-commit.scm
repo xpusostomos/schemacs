@@ -508,14 +508,18 @@
     (define-command (git-commit-save-message)
       ;; GNU Emacs's `git-commit-save-message'.
       (interactive "")
-      (let ((message (git-commit-buffer-message)))
-        (if (not message)
+      ;; The local is `msg', not the C's `message': in Emacs's Lisp-2 a
+      ;; variable named `message' coexists with the function of the
+      ;; same name; in a Lisp-1 the body's `(message "...")' calls would
+      ;; apply the string.
+      (let ((msg (git-commit-buffer-message)))
+        (if (not msg)
             (message "Only whitespace and/or comments; message not saved")
             (begin
-              (let ((index (ring-member (log-edit-comment-ring) message)))
+              (let ((index (ring-member (log-edit-comment-ring) msg)))
                 (when index
                   (ring-remove (log-edit-comment-ring) index)))
-              (ring-insert (log-edit-comment-ring) message)
+              (ring-insert (log-edit-comment-ring) msg)
               (when (*git-commit-use-local-message-ring*)
                 (magit-repository-local-set 'log-edit-comment-ring
                                             (log-edit-comment-ring)))

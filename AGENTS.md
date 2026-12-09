@@ -27208,3 +27208,59 @@ Diff Sections inserters and `magit-section-paint`). After status: the
 remaining command libraries (push/pull/fetch/remote/stash/reset/revert/
 blame/notes/worktree/bundle/clone/bisect/ediff/dired/extras), then
 magit.el's commands and magit-core's assembly.
+
+# Handoff - the magit port: magit-reset (2026-12-09)
+
+`schemacs/external/magit/magit-reset.scm` is Magit 4.7.2's
+`lisp/magit-reset.el` ported whole: the `magit-reset` prefix and the
+seven reset commands. `test/external/magit/magit-reset-test.scm` (7) is
+in `tools/run-suites.py`, every expectation measured on Emacs 31.1.
+
+## What the next session needs
+
+- **The prefix's two "Reset" children are other libraries' commands
+  by symbol** - `magit-branch-reset` (magit-branch.el, which imports
+  this library) and `magit-file-checkout` (magit-files.el). Emacs
+  autoloads them; here they resolve through the command table once
+  their libraries load. The branch item is undefined until magit-branch
+  lands - the prefix setup stops there, as magit-merge's menu did.
+- `git-commit-major-mode` is `*git-commit-major-mode*` (a procedure).
+- The test stubs `magit-completing-read-function` for the two prompt
+  rows, and binds a test display and frame because
+  `magit-reset-worktree` ends in `magit-refresh`, which walks windows.
+
+## Three true-level fixes it forced (do not regress these)
+
+1. **`format` carries the format string's text properties now**
+   (`editfns.scm`'s `%styled-format`): the C's boundary translation
+   through each conversion's output length. `%s` still drops the
+   *argument's* properties (the unported `arg_intervals` half - a named
+   departure).
+2. **`format-prompt` concats** its pieces (`concat`, not
+   `string-append`), so a propertized prompt keeps its face.
+3. **`%requote` edits a copy in place** (`copy-sequence` + `string-set!`)
+   instead of `string-map`, which dropped properties.
+
+Plus two Lisp-2 clashes fixed in earlier ports: `git-commit-save-message`
+and `magit--merge-absorb` each bound a local named `message` and then
+called `(message ...)`; both are `msg` now. Any port that transcribes an
+Elisp `(let ((message ...)) ... (message ...))` will hit this.
+
+## Verified
+
+`magit-reset-test` 7 through the runner; magit-refs 13, magit-commit 7,
+magit-merge 8, magit-base 37, editfns 82, minibuffer 33, replace 23,
+fill 39, dired-aux 43, transient 154, files-x 17; imports `--check`
+clean. The full suite and pty batteries are owed for the `editfns`/
+`minibuffer` changes - run them alone on the settled tree.
+
+## Resume
+
+`magit-branch.el` (1,045 lines, requires magit-reset - now ported - plus
+magit-commit/apply/stash? its own requires are magit + magit-reset, but
+its bodies call the stash/reflog and apply libraries; port those it
+needs or seam them as before), then the magit-diff tail (Revision
+Message/Headers, Diff Sections, `magit-section-paint`), then
+`magit-status.el`. After status: push/pull/fetch/remote/stash/reset/
+revert/blame/notes/worktree/bundle/clone/bisect/ediff/dired/extras,
+then magit.el's commands and magit-core's assembly.
