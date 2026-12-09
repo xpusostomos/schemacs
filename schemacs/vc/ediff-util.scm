@@ -76,24 +76,33 @@
     (only (guile) parameterize procedure-name)
     (only (schemacs core syntax-macros) while-e)
     (only (schemacs buffer) get-buffer get-buffer-create current-buffer
+          *inhibit-read-only*
           *current-buffer* with-current-buffer buffer-local-value
-          make-overlay overlay-get overlay-put overlay-buffer buffer-live-p
-          buffer-file-name default-directory)
+          make-overlay overlay-get overlay-put overlay-buffer delete-overlay
+          overlayp buffer-live-p
+          buffer-file-name default-directory buffer-read-only?)
     (only (schemacs editfns) point point-min point-max goto-char message
-          format buffer-substring char-after save-excursion)
+          format format-message buffer-substring char-after save-excursion
+          narrow-to-region widen bolp insert delete-region)
+    (only (schemacs cmds) backward-char)
+    (only (schemacs cmds) backward-char)
     (only (schemacs syntax) skip-chars-forward)
+    (only (schemacs search) string-match)
+    (only (schemacs casefiddle) downcase)
     (only (schemacs marker) markerp marker-position)
-    (only (schemacs fns) concat %length)
+    (only (schemacs data) mod aref)
+    (only (schemacs fns) concat %length nconc)
     (only (schemacs fileio) set-file-modes file-name-as-directory
           expand-file-name file-directory-p file-name-nondirectory
           file-name-directory)
     (only (schemacs files) make-temp-file write-region
           convert-standard-filename temporary-file-directory
           delete-file read-file-name)
-    (only (schemacs minibuffer) format-prompt)
+    (only (schemacs minibuffer) format-prompt yes-or-no-p)
     (only (schemacs buffer) default-directory overlay-buffer)
     (only (schemacs coding) *coding-system-for-write*)
-    (only (schemacs subr) user-error)
+    (only (schemacs subr) user-error delq run-hooks error-message-string
+          ignore-errors)
     (only (schemacs vc ediff-init)
           ediff-buffer-A ediff-buffer-B ediff-buffer-C ediff-ancestor-buffer
           ediff-control-buffer ediff-get-buffer ediff-buffer-live-p
@@ -105,15 +114,94 @@
           ediff-word-mode ediff-narrow-bounds
           ediff-KILLED-VITAL-BUFFER ediff-NO-DIFFERENCES
           ediff-BAD-DIFF-NUMBER
-          ediff-coding-system-for-write ediff-temp-file-mode)
+          ediff-coding-system-for-write ediff-temp-file-mode
+          ediff-3way-job ediff-merge-job ediff-windows-job ediff-narrow-job
+          ediff-merge-with-ancestor-job ediff-show-ancestor
+          ediff-get-value-according-to-buffer-type ediff-char-to-buftype
+          ediff-valid-difference-p ediff-select-hook ediff-unselect-hook
+          ediff-move-overlay ediff-set-overlay-face ediff-has-face-support-p
+          ediff-use-faces ediff-highlight-all-diffs ediff-narrow-bounds
+          ediff-visible-bounds set!ediff-visible-bounds ediff-wide-bounds
+          ediff-killed-diffs-alist set!ediff-killed-diffs-alist
+          ediff-current-diff-overlay-A ediff-current-diff-overlay-B
+          ediff-current-diff-overlay-C ediff-current-diff-overlay-Ancestor
+          set!ediff-current-diff-overlay-A
+          set!ediff-current-diff-overlay-B
+          set!ediff-current-diff-overlay-C
+          set!ediff-current-diff-overlay-Ancestor
+          ediff-paint-background-regions ediff-clear-fine-differences
+          ediff-background-face ediff-get-symbol-from-alist
+          ediff-no-fine-diffs-p ediff-3way-comparison-job
+          ediff-frame-iconified-p ediff-job-name ediff-multiframe-setup-p
+          ediff-reset-mouse
+          ediff-skip-diff-region-function set!ediff-current-difference
+          ediff-barf-if-not-control-buffer ediff-highlighting-style
+          set!ediff-highlighting-style *ediff-verbose-p*
+          *ediff-before-flag-bol* *ediff-after-flag-eol*
+          *ediff-before-flag-mol* *ediff-after-flag-mol*)
     (only (schemacs vc ediff-diff) ediff-whitespace
           *ediff-unique-buffer-name-function* *ediff-make-temp-file-function*
           *ediff-get-diff-posn-function*
           *ediff-empty-diff-region-p-function*
           *ediff-whitespace-diff-region-p-function*
           *ediff-make-bullet-proof-overlay-function*)
-    (only (schemacs simple) *this-command*))
+    (only (schemacs simple) *this-command*)
+    (only (schemacs simple) *this-command* *last-command* count-lines
+          *next-screen-context-lines* deactivate-mark)
+    (only (schemacs command) define-command prefix-numeric-value
+          call-interactively current-prefix-arg *last-command-event*)
+    (only (schemacs window) with-selected-window save-selected-window
+          scroll-left scroll-right)
+    (only (schemacs buffer) save-current-buffer)
+    (only (schemacs xdisp) window-end pos-visible-in-window-p)
+    (only (schemacs frame) window-height window-width)
+    (only (schemacs indentc) move-to-window-line)
+    (only (schemacs scroll-bar) scroll-up scroll-down)
+    (only (schemacs frame) frame-live-p select-frame-set-input-focus
+          window-height window-width window-live-p selected-window
+          window-start set-window-start! recenter display-graphic-p
+          raise-frame window-frame)
+    (only (schemacs keyboard) this-command-keys sit-for)
+    (only (schemacs dispnew) ding)
+    (only (schemacs vc ediff-diff)
+          ediff-install-fine-diff-if-necessary
+          ediff-set-fine-diff-properties
+          ediff-auto-refine set!ediff-auto-refine
+          ediff-ignore-similar-regions set!ediff-ignore-similar-regions)
+    (only (schemacs vc ediff-wind)
+          ediff-window-A ediff-window-B ediff-window-C ediff-window-Ancestor
+          ediff-setup-windows ediff-with-live-window
+          ediff-control-frame
+          ediff-refresh-mode-lines ediff-control-window
+          ediff-get-visible-buffer-window)
+    (only (schemacs vc ediff-help) ediff-use-long-help-message)
+    (only (schemacs vc ediff-merg)
+          *ediff-recenter-function* *ediff-copy-diff-function*
+          *ediff-jump-to-difference-function*
+          ediff-merge-region-is-non-clash
+          ediff-merge-region-is-non-clash-to-skip
+          ediff-skip-merge-region-if-changed-from-default-p
+          ediff-set-state-of-diff-in-all-buffers))
   (export ediff-empty-diff-region-p ediff-whitespace-diff-region-p
+          ediff-visible-region ediff-operate-on-windows
+          ediff-scroll-vertically ediff-scroll-horizontally
+          ediff-position-region ediff-get-lines-to-region-end
+          ediff-get-lines-to-region-start ediff-get-region-size-coefficient
+          ediff-next-difference ediff-previous-difference
+          ediff-jump-to-difference ediff-jump-to-difference-at-point
+          ediff-diff-at-point ediff-diff-to-diff ediff-copy-A-to-B
+          ediff-copy-B-to-A ediff-copy-A-to-C ediff-copy-B-to-C
+          ediff-copy-C-to-B ediff-copy-C-to-A ediff-copy-diff
+          ediff-save-diff-region ediff-test-save-region ediff-pop-diff
+          ediff-restore-diff ediff-restore-diff-in-merge-buffer
+          ediff-remove-flags-from-buffer ediff-place-flags-in-buffer
+          ediff-place-flags-in-buffer1 ediff-select-difference
+          ediff-unselect-difference ediff-unselect-and-select-difference
+          ediff-highlight-diff ediff-unhighlight-diff
+          ediff-highlight-diff-in-one-buffer
+          ediff-unhighlight-diff-in-one-buffer
+          ediff-unhighlight-diffs-totally ediff-restore-highlighting
+          ediff-recenter ediff-recenter-one-window ediff-recenter-ancestor
           ediff-get-region-contents ediff-get-diff-posn
           ediff-make-bullet-proof-overlay ediff-read-file-name
           ediff-make-temp-file ediff-unique-buffer-name)
@@ -306,6 +394,1234 @@
               (set! n (+ 1 n)))
             (format "%s<%d>%s" prefix n suffix))))
 
+
+    ;;================================================================
+    ;; Tranche 2: the interaction layer - visible region, scrolling,
+    ;; positioning, navigation, copying diffs, selection and recentring
+    ;; (`ediff-util.el:1376'-`:2650', less the parts the tranche-1 header
+    ;; names as waiting on ediff-setup).
+    ;;================================================================
+
+    (define (%nil? x) (or (not x) (null? x)))
+
+    (define (%last-command-name)
+      ;; Emacs compares `last-command`, a symbol; here it is a procedure.
+      (let ((c (*last-command*)))
+        (cond ((not c) #f)
+              ((procedure? c) (or (procedure-name c) c))
+              (else c))))
+
+    ;; Emacs reaches a window and a current-diff overlay through
+    ;; `(symbol-value (ediff-get-symbol-from-alist TYPE ...))`. A
+    ;; buffer-local variable here is an accessor pair, so the two
+    ;; alists' names are dispatched explicitly (the tranche-1 header).
+    (define (%ediff-window-of buf-type)
+      (case buf-type
+        ((A) (ediff-window-A))
+        ((B) (ediff-window-B))
+        ((C) (ediff-window-C))
+        ((Ancestor) (ediff-window-Ancestor))
+        (else #f)))
+
+    (define (%ediff-current-diff-overlay-of buf-type)
+      (case buf-type
+        ((A) (ediff-current-diff-overlay-A))
+        ((B) (ediff-current-diff-overlay-B))
+        ((C) (ediff-current-diff-overlay-C))
+        ((Ancestor) (ediff-current-diff-overlay-Ancestor))
+        (else #f)))
+
+    (define (%set-ediff-current-diff-overlay! buf-type v)
+      (case buf-type
+        ((A) (set!ediff-current-diff-overlay-A v))
+        ((B) (set!ediff-current-diff-overlay-B v))
+        ((C) (set!ediff-current-diff-overlay-C v))
+        ((Ancestor) (set!ediff-current-diff-overlay-Ancestor v))
+        (else #f)))
+
+    (define (ediff-visible-region)
+      (if (or (eq? (ediff-buffer-A) (ediff-buffer-B))
+              (eq? (ediff-buffer-A) (ediff-buffer-C))
+              (eq? (ediff-buffer-C) (ediff-buffer-B)))
+          #f
+          (begin
+            ;; If `ediff-*-regions/windows', `ediff-visible-bounds' is
+            ;; already set. Otherwise, always use the full range.
+            (if (not (ediff-narrow-job))
+                (set!ediff-visible-bounds (ediff-wide-bounds)))
+            (let ((overl-A (ediff-get-value-according-to-buffer-type
+                            'A (ediff-visible-bounds)))
+                  (overl-B (ediff-get-value-according-to-buffer-type
+                            'B (ediff-visible-bounds)))
+                  (overl-C (ediff-get-value-according-to-buffer-type
+                            'C (ediff-visible-bounds))))
+              (ediff-with-current-buffer
+                  (ediff-buffer-A)
+                (lambda ()
+                  (if (and overl-A (overlay-buffer overl-A))
+                      (narrow-to-region (ediff-overlay-start overl-A)
+                                        (ediff-overlay-end overl-A)))))
+              (ediff-with-current-buffer
+                  (ediff-buffer-B)
+                (lambda ()
+                  (if (and overl-B (overlay-buffer overl-B))
+                      (narrow-to-region (ediff-overlay-start overl-B)
+                                        (ediff-overlay-end overl-B)))))
+              (if (and (ediff-3way-job) overl-C (overlay-buffer overl-C))
+                  (ediff-with-current-buffer
+                      (ediff-buffer-C)
+                    (lambda ()
+                      (narrow-to-region (ediff-overlay-start overl-C)
+                                        (ediff-overlay-end overl-C)))))))))
+
+    ;; Window scrolling operations
+    ;;
+    ;; Performs some operation on the two file windows (if they are
+    ;; showing). Traps all errors on the operation in windows A/B/C.
+    (define (ediff-operate-on-windows operation arg)
+      ;; make sure windows aren't dead
+      (unless (and (window-live-p (ediff-window-A))
+                   (window-live-p (ediff-window-B)))
+        (ediff-recenter 'no-rehighlight))
+      (if (not (and (ediff-buffer-live-p (ediff-buffer-A))
+                    (ediff-buffer-live-p (ediff-buffer-B))
+                    (or (not (ediff-3way-job))
+                        (ediff-buffer-live-p (ediff-buffer-C)))
+                    (or (not (ediff-merge-with-ancestor-job))
+                        (not (ediff-show-ancestor))
+                        (ediff-buffer-live-p (ediff-ancestor-buffer)))))
+          (error ediff-KILLED-VITAL-BUFFER))
+
+      (let* ((wind-A (ediff-window-A))
+             (wind-B (ediff-window-B))
+             (wind-C (ediff-window-C))
+             (wind-Anc (ediff-window-Ancestor))
+             (coefA (ediff-get-region-size-coefficient 'A operation))
+             (coefB (ediff-get-region-size-coefficient 'B operation))
+             (three-way (ediff-3way-job))
+             (with-Ancestor (and (ediff-merge-with-ancestor-job)
+                                 (ediff-show-ancestor)))
+             (coefC (if three-way
+                        (ediff-get-region-size-coefficient 'C operation)))
+             (coefAnc (if with-Ancestor
+                          (ediff-get-region-size-coefficient 'Ancestor
+                                                             operation))))
+        (ediff-with-live-window
+            wind-A
+          (lambda ()
+            (ignore-errors (operation (round (* coefA arg))))))
+        (ediff-with-live-window
+            wind-B
+          (lambda ()
+            (ignore-errors (operation (round (* coefB arg))))))
+        (when three-way
+          (ediff-with-live-window
+              wind-C
+            (lambda ()
+              (ignore-errors (operation (round (* coefC arg)))))))
+        (when with-Ancestor
+          (ediff-with-live-window
+              wind-Anc
+            (lambda ()
+              (ignore-errors (operation (round (* coefAnc arg)))))))))
+
+    (define-command (ediff-scroll-vertically . rest)
+      ;; "Vertically scroll buffers A, B (and C if appropriate). With
+      ;; optional argument ARG, scroll ARG lines; otherwise scroll by
+      ;; nearly the one half of the height of window-A."
+      (interactive (list (current-prefix-arg)))
+      (let ((arg (and (pair? rest) (car rest))))
+        (ediff-barf-if-not-control-buffer)
+
+        ;; make sure windows aren't dead
+        (if (not (and (window-live-p (ediff-window-A))
+                      (window-live-p (ediff-window-B))))
+            (ediff-recenter 'no-rehighlight))
+        (if (not (and (ediff-buffer-live-p (ediff-buffer-A))
+                      (ediff-buffer-live-p (ediff-buffer-B))
+                      (or (not (ediff-3way-job))
+                          (ediff-buffer-live-p (ediff-buffer-C)))
+                      (or (not (ediff-merge-with-ancestor-job))
+                          (not (ediff-show-ancestor))
+                          (ediff-buffer-live-p (ediff-ancestor-buffer)))))
+            (error ediff-KILLED-VITAL-BUFFER))
+
+        (ediff-operate-on-windows
+         (if (memv (*last-command-event*)
+                   (list (char->integer #\v) 22))
+             scroll-up
+             scroll-down)
+         ;; calculate argument to `scroll-up'/`scroll-down'
+         (if (and arg (not (equal? arg '-)))
+             ;; use it
+             (prefix-numeric-value arg)
+             ;; if not, see if we can determine a default amount (the
+             ;; window height)
+             (let ((default-amount
+                    (- (quotient
+                        (min (window-height (ediff-window-A))
+                             (window-height (ediff-window-B))
+                             (if (ediff-3way-job)
+                                 (window-height (ediff-window-C))
+                                 500) ; some large number
+                             (if (and (ediff-merge-with-ancestor-job)
+                                      (ediff-show-ancestor))
+                                 (window-height (ediff-window-Ancestor))
+                                 500)) ; some large number
+                        2)
+                       (*next-screen-context-lines*))))
+               ;; window found
+               (if arg
+                   ;; C-u as argument means half of default amount
+                   (quotient default-amount 2)
+                   ;; no argument means default amount
+                   default-amount))))))
+
+    (define-command (ediff-scroll-horizontally . rest)
+      ;; "Horizontally scroll buffers A, B (and C if appropriate). With
+      ;; prefix argument ARG, scroll that many columns, else nearly the
+      ;; width of the A/B/C windows."
+      (interactive (list (current-prefix-arg)))
+      (let ((arg (and (pair? rest) (car rest))))
+        (ediff-barf-if-not-control-buffer)
+
+        ;; make sure windows aren't dead
+        (if (not (and (window-live-p (ediff-window-A))
+                      (window-live-p (ediff-window-B))))
+            (ediff-recenter 'no-rehighlight))
+        (if (not (and (ediff-buffer-live-p (ediff-buffer-A))
+                      (ediff-buffer-live-p (ediff-buffer-B))
+                      (or (not (ediff-3way-job))
+                          (ediff-buffer-live-p (ediff-buffer-C)))
+                      (or (not (ediff-merge-with-ancestor-job))
+                          (not (ediff-show-ancestor))
+                          (ediff-buffer-live-p (ediff-ancestor-buffer)))))
+            (error ediff-KILLED-VITAL-BUFFER))
+
+        (ediff-operate-on-windows
+         ;; Arrange for `scroll-left' and `scroll-right' being called
+         ;; interactively so that they set the window's `min_hscroll'.
+         ;; Otherwise, automatic hscrolling will undo the effect of
+         ;; hscrolling.
+         (if (= (*last-command-event*) (char->integer #\<))
+             (lambda (a)
+               (parameterize ((current-prefix-arg a))
+                 (call-interactively scroll-left)))
+             (lambda (a)
+               (parameterize ((current-prefix-arg a))
+                 (call-interactively scroll-right))))
+         ;; calculate argument to `scroll-left'/`scroll-right'
+         (if (and arg (not (equal? arg '-)))
+             ;; use it
+             (prefix-numeric-value arg)
+             ;; if not, see if we can determine a default amount (half
+             ;; the window width)
+             (if (not (ediff-control-window))
+                 ;; no control window, use nil
+                 #f
+                 (let ((default-amount
+                        (- (quotient
+                            (min (window-width (ediff-window-A))
+                                 (window-width (ediff-window-B))
+                                 (if (ediff-3way-comparison-job)
+                                     (window-width (ediff-window-C))
+                                     500) ; some large number
+                                 (if (and (ediff-merge-with-ancestor-job)
+                                          (ediff-show-ancestor))
+                                     (window-width
+                                      (ediff-window-Ancestor))
+                                     500)) ; some large number
+                            2)
+                           3)))
+                   ;; window found
+                   (if arg
+                       ;; C-u as argument means half of default amount
+                       (quotient default-amount 2)
+                       ;; no argument means default amount
+                       default-amount)))))))
+
+    ;; BEG, END show the region to be positioned. JOB-NAME holds
+    ;; `ediff-job-name'. The `ediff-windows' job positions regions
+    ;; differently.
+    (define (ediff-position-region beg end pos _job-name)
+      (if (> end (point-max))
+          (set! end (point-max)))
+      (if (ediff-windows-job)
+          (if (pos-visible-in-window-p end)
+              #f ; do nothing, wind is already positioned
+              ;; at this point, windows are positioned at the beginning
+              ;; of the file regions (not diff-regions) being compared.
+              (save-excursion
+                (move-to-window-line (- (window-height (selected-window)) 2))
+                (let ((amount (+ 2 (count-lines (point) end))))
+                  (scroll-up amount))))
+          (begin
+            (set-window-start! (selected-window) beg)
+            (if (pos-visible-in-window-p end)
+                ;; Determine the number of lines that the region occupies
+                (let ((lines 0)
+                      (prev-point 0))
+                  (while-e
+                   (and (> end
+                           (begin (move-to-window-line lines) (point)))
+                        ;; `end' may be beyond the window bottom, so check
+                        ;; that we are making progress
+                        (< prev-point (point)))
+                    (set! prev-point (point))
+                    (set! lines (+ 1 lines)))
+                  ;; And position the beginning on the right line
+                  (goto-char beg)
+                  (recenter
+                   (quotient (+ 1 (max (- (- (window-height (selected-window)) 1)
+                                                   lines)
+                                            1))
+                             2))))
+            (goto-char pos))))
+
+    ;; get number of lines from window start to region end
+    (define (ediff-get-lines-to-region-end buf-type . rest)
+      (let ((n (and (pair? rest) (car rest)))
+            (ctl-buf (and (pair? rest) (pair? (cdr rest)) (cadr rest))))
+        (or n (set! n (ediff-current-difference)))
+        (or ctl-buf (set! ctl-buf (ediff-control-buffer)))
+        (ediff-with-current-buffer
+            ctl-buf
+          (lambda ()
+            (let* ((buf (ediff-get-buffer buf-type))
+                   (wind (%ediff-window-of buf-type))
+                   (beg (window-start wind))
+                   (end (ediff-get-diff-posn buf-type 'end)))
+              (ediff-with-current-buffer
+                  buf
+                (lambda ()
+                  (if (< beg end)
+                      (count-lines beg end)
+                      0))))))))
+
+    ;; Calculate the number of lines from window end to the start of
+    ;; the diff region
+    (define (ediff-get-lines-to-region-start buf-type . rest)
+      (let ((diff-num (and (pair? rest) (car rest)))
+            (ctl-buf (and (pair? rest) (pair? (cdr rest)) (cadr rest))))
+        (or diff-num (set! diff-num (ediff-current-difference)))
+        (or ctl-buf (set! ctl-buf (ediff-control-buffer)))
+        (ediff-with-current-buffer
+            ctl-buf
+          (lambda ()
+            (let* ((buf (ediff-get-buffer buf-type))
+                   (wind (%ediff-window-of buf-type))
+                   ;; the C's `(or (window-end wind) (window-end wind t))':
+                   ;; its second argument (the start of the last row) has
+                   ;; no counterpart here, and both arms are the same call
+                   (end (window-end wind))
+                   (beg (ediff-get-diff-posn buf-type 'beg diff-num)))
+              (ediff-with-current-buffer
+                  buf
+                (lambda ()
+                  (if (< beg end)
+                      (count-lines (max beg (point-min))
+                                   (min end (point-max)))
+                      0))))))))
+
+    ;; region size coefficient: a coefficient by which to adjust
+    ;; scrolling up/down of the window displaying buffer of type
+    ;; BUFTYPE. It makes the windows scroll in sync.
+    ;;
+    ;; If the difference region is invalid, the coefficient is 1
+    (define (ediff-get-region-size-coefficient buf-type op . rest)
+      (let ((n (and (pair? rest) (car rest)))
+            (ctl-buf (and (pair? rest) (pair? (cdr rest)) (cadr rest))))
+        (ediff-with-current-buffer
+            (or ctl-buf (ediff-control-buffer))
+          (lambda ()
+            (if (ediff-valid-difference-p n)
+                (let* ((func (cond ((eq? op 'scroll-down)
+                                    ediff-get-lines-to-region-start)
+                                   ((eq? op 'scroll-up)
+                                    ediff-get-lines-to-region-end)
+                                   (else (lambda (a b c) 0))))
+                       (max-lines
+                        (max (func 'A n ctl-buf)
+                             (func 'B n ctl-buf)
+                             (if (ediff-buffer-live-p (ediff-buffer-C))
+                                 (func 'C n ctl-buf)
+                                 0)
+                             (if (and (ediff-merge-with-ancestor-job)
+                                      (ediff-show-ancestor)
+                                      (ediff-buffer-live-p
+                                       (ediff-ancestor-buffer)))
+                                 (func 'Ancestor n ctl-buf)
+                                 0))))
+                  ;; this covers the horizontal coefficient as well: if
+                  ;; max-lines = 0 then coef = 1
+                  (if (> max-lines 0)
+                      (/ (+ (func buf-type n ctl-buf) 0.0)
+                         (+ max-lines 0.0))
+                      1))
+                1)))))
+
+    (define-command (ediff-next-difference . rest)
+      ;; "Advance to the next difference. With a prefix argument ARG,
+      ;; go forward that many differences."
+      (interactive (list (current-prefix-arg)))
+      (let ((arg (and (pair? rest) (car rest))))
+        (ediff-barf-if-not-control-buffer)
+        (if (< (ediff-current-difference) (ediff-number-of-differences))
+            (let ((n (min (ediff-number-of-differences)
+                          (+ (ediff-current-difference) (or arg 1))))
+                  (non-clash-skip #f) (skip-changed #f) (regexp-skip #f))
+
+              (ediff-visible-region)
+              (or (>= n (ediff-number-of-differences))
+                  (begin
+                    (set! regexp-skip
+                          ((ediff-skip-diff-region-function) n))
+                    ;; this won't exec if regexp-skip is t
+                    (set! non-clash-skip
+                          (ediff-merge-region-is-non-clash-to-skip n))
+                    (set! skip-changed
+                          (ediff-skip-merge-region-if-changed-from-default-p
+                           n))
+                    (ediff-install-fine-diff-if-necessary n)))
+              ;; Skip loop
+              (while-e
+               (and (< n (ediff-number-of-differences))
+                    (or
+                     ;; regexp skip
+                     regexp-skip
+                     ;; skip clashes, if necessary
+                     non-clash-skip
+                     ;; skip processed regions
+                     skip-changed
+                     ;; skip difference regions that differ in white
+                     ;; space
+                     (and (ediff-ignore-similar-regions)
+                          (ediff-merge-region-is-non-clash n)
+                          (or (eq? (ediff-no-fine-diffs-p n) #t)
+                              (and (ediff-merge-job)
+                                   (eq? (ediff-no-fine-diffs-p n) 'C))))))
+                (set! n (+ 1 n))
+                (if (= 0 (mod n 20))
+                    (message "Skipped over region %d and counting ..." n))
+                (or (>= n (ediff-number-of-differences))
+                    (begin
+                      (set! regexp-skip
+                            ((ediff-skip-diff-region-function) n))
+                      (set! non-clash-skip
+                            (ediff-merge-region-is-non-clash-to-skip n))
+                      (set! skip-changed
+                            (ediff-skip-merge-region-if-changed-from-default-p
+                             n))
+                      (ediff-install-fine-diff-if-necessary n))))
+              (message "")
+              (ediff-unselect-and-select-difference n))
+            (begin
+              (ediff-visible-region)
+              (user-error "At end of the difference list")))))
+
+    (define-command (ediff-previous-difference . rest)
+      ;; "Go to the previous difference. With a prefix argument ARG, go
+      ;; back that many differences."
+      (interactive (list (current-prefix-arg)))
+      (let ((arg (and (pair? rest) (car rest))))
+        (ediff-barf-if-not-control-buffer)
+        (if (> (ediff-current-difference) -1)
+            (let ((n (max -1 (- (ediff-current-difference) (or arg 1))))
+                  (non-clash-skip #f) (skip-changed #f) (regexp-skip #f))
+              (ediff-visible-region)
+              (or (< n 0)
+                  (begin
+                    (set! regexp-skip
+                          ((ediff-skip-diff-region-function) n))
+                    (set! non-clash-skip
+                          (ediff-merge-region-is-non-clash-to-skip n))
+                    (set! skip-changed
+                          (ediff-skip-merge-region-if-changed-from-default-p
+                           n))
+                    (ediff-install-fine-diff-if-necessary n)))
+              (while-e
+               (and (> n -1)
+                    (or regexp-skip non-clash-skip skip-changed
+                        (and (ediff-ignore-similar-regions)
+                             (ediff-merge-region-is-non-clash n)
+                             (or (eq? (ediff-no-fine-diffs-p n) #t)
+                                 (and (ediff-merge-job)
+                                      (eq? (ediff-no-fine-diffs-p n) 'C))))))
+                (if (= 0 (mod (+ 1 n) 20))
+                    (message "Skipped over region %d and counting ..."
+                             (+ 1 n)))
+                (set! n (- n 1))
+                (or (< n 0)
+                    (begin
+                      (set! regexp-skip
+                            ((ediff-skip-diff-region-function) n))
+                      (set! non-clash-skip
+                            (ediff-merge-region-is-non-clash-to-skip n))
+                      (set! skip-changed
+                            (ediff-skip-merge-region-if-changed-from-default-p
+                             n))
+                      (ediff-install-fine-diff-if-necessary n))))
+              (message "")
+              (ediff-unselect-and-select-difference n))
+            (begin
+              (ediff-visible-region)
+              (user-error "At beginning of the difference list")))))
+
+    ;; The diff number is as perceived by the user (i.e., 1+ the
+    ;; internal representation)
+    (define-command (ediff-jump-to-difference difference-number)
+      ;; "Go to the difference specified as a prefix argument
+      ;; DIFFERENCE-NUMBER. If the prefix argument is negative, count
+      ;; differences from the end."
+      (interactive "p")
+      (ediff-barf-if-not-control-buffer)
+      (set! difference-number
+            (cond ((< difference-number 0)
+                   (+ (ediff-number-of-differences) difference-number))
+                  ((> difference-number 0) (- difference-number 1))
+                  (else -1)))
+      ;; -1 is allowed by `ediff-unselect-and-select-difference' --- it
+      ;; is the position before the first one.
+      (if (and (>= difference-number -1)
+               (<= difference-number (ediff-number-of-differences)))
+          (ediff-unselect-and-select-difference difference-number)
+          (error (format ediff-BAD-DIFF-NUMBER
+                         (%ediff-this-command-name)
+                         (+ 1 difference-number)
+                         (ediff-number-of-differences)))))
+
+    (define-command (ediff-jump-to-difference-at-point . rest)
+      ;; "Go to difference closest to the point in buffer A, B, or C.
+      ;; The buffer depends on the last command character (a, b, or c)
+      ;; that invoked this command. With a prefix argument ARG,
+      ;; synchronize all files around the current point position in
+      ;; the specified buffer."
+      (interactive (list (current-prefix-arg)))
+      (let ((arg (and (pair? rest) (car rest))))
+        (ediff-barf-if-not-control-buffer)
+        (let* ((buf-type (ediff-char-to-buftype (*last-command-event*)))
+               (buffer (ediff-get-buffer buf-type))
+               (pt (ediff-with-current-buffer
+                       buffer (lambda () (point))))
+               (diff-no (ediff-diff-at-point buf-type #f
+                                             (if arg 'after)))
+               (past-last-diff (< (ediff-number-of-differences) diff-no))
+               (beg (if past-last-diff
+                        (ediff-with-current-buffer
+                            buffer (lambda () (point-max)))
+                        (ediff-get-diff-posn buf-type 'beg
+                                             (- diff-no 1))))
+               (wind-A (ediff-window-A))
+               (wind-B (ediff-window-B))
+               (wind-C (ediff-window-C))
+               (shift 0))
+          (if past-last-diff
+              (ediff-jump-to-difference -1)
+              (ediff-jump-to-difference diff-no))
+          (set! wind-A (ediff-window-A))
+          (set! wind-B (ediff-window-B))
+          (set! wind-C (ediff-window-C))
+          (if arg
+              (save-selected-window
+                (set! shift (- beg pt))
+                (ediff-with-live-window
+                    wind-A
+                  (lambda ()
+                    (when past-last-diff (goto-char (point-max)))
+                    (ignore-errors (backward-char shift))
+                    (recenter #f)))
+                (ediff-with-live-window
+                    wind-B
+                  (lambda ()
+                    (when past-last-diff (goto-char (point-max)))
+                    (ignore-errors (backward-char shift))
+                    (recenter #f)))
+                (ediff-with-live-window
+                    wind-C
+                  (lambda ()
+                    (when past-last-diff (goto-char (point-max)))
+                    (ignore-errors (backward-char shift))
+                    (recenter #f))))))))
+
+    ;; find region most related to the current point position (or POS,
+    ;; if given). Returns the diff number as seen by the user (i.e.,
+    ;; 1+ the internal representation).
+    ;;
+    ;; The optional argument WHICH-DIFF can be `after' or `before'. If
+    ;; `after', find the diff after the point. If `before', find the
+    ;; diff before the point. If the point is inside a diff, return
+    ;; that diff.
+    (define (ediff-diff-at-point buf-type . rest)
+      (let ((pos (and (pair? rest) (car rest)))
+            (which-diff (and (pair? rest) (pair? (cdr rest)) (cadr rest)))
+            (buffer (ediff-get-buffer buf-type))
+            (ctl-buffer (ediff-control-buffer))
+            (max-dif-num (- (ediff-number-of-differences) 1))
+            (diff-no -1)
+            (prev-beg 0)
+            (prev-end 0)
+            (beg 0)
+            (end 0))
+
+        (ediff-with-current-buffer
+            buffer
+          (lambda ()
+            (set! pos (or pos (point)))
+            (while-e (and (or (< pos prev-beg) (> pos beg))
+                          (< diff-no max-dif-num))
+              (set! diff-no (+ 1 diff-no))
+              (set! prev-beg beg)
+              (set! prev-end end)
+              (set! beg (ediff-get-diff-posn buf-type 'beg diff-no ctl-buffer))
+              (set! end (ediff-get-diff-posn buf-type 'end diff-no ctl-buffer)))
+
+            ;; boost diff-no by 1, if past the last diff region
+            (if (and (memq which-diff '(after before))
+                     (> pos beg) (= diff-no max-dif-num))
+                (set! diff-no (+ 1 diff-no)))
+
+            (cond ((eq? which-diff 'after) (+ 1 diff-no))
+                  ((eq? which-diff 'before) diff-no)
+                  ((< (abs (count-lines pos (max (point-min) prev-end)))
+                      (abs (count-lines pos (max (point-min) beg))))
+                   diff-no)             ; choose prev difference
+                  (else
+                   (+ 1 diff-no)))))))  ; choose next difference
+
+    ;; Copying diffs.
+
+    (define-command (ediff-diff-to-diff . rest)
+      ;; "Copy buffer-X'th difference region to buffer Y (X,Y are A, B,
+      ;; or C). ... The first character in the sequence specifies the
+      ;; source buffer and the second specifies the target. If optional
+      ;; argument KEYS, a 2-character string, is given, use it to
+      ;; determine the source and the target buffers instead of the
+      ;; command keys."
+      (interactive (list (current-prefix-arg)))
+      (let ((arg (and (pair? rest) (car rest)))
+            (keys (and (pair? rest) (pair? (cdr rest)) (cadr rest))))
+        (ediff-barf-if-not-control-buffer)
+        (or keys (set! keys (this-command-keys)))
+        (if (equal? arg '(4))
+            ;; copy all differences with `C-u' prefix
+            (let ((n 0))
+              (while-e (ediff-valid-difference-p n)
+                (ediff-diff-to-diff (+ 1 n) keys)
+                (set! n (+ 1 n))))
+            (begin
+              (if (eq? arg '-) (set! arg -1)) ; translate neg arg to -1
+              (if (number? arg) (ediff-jump-to-difference arg))
+
+              (let* ((char1 (aref keys 0))
+                     (char2 (aref keys 1)))
+                (parameterize ((*ediff-verbose-p* #f))
+                  (ediff-copy-diff (ediff-current-difference)
+                                   (ediff-char-to-buftype char1)
+                                   (ediff-char-to-buftype char2))
+                  ;; recenter with rehighlighting, but no messages
+                  (ediff-recenter)))))))
+
+    (define-command (ediff-copy-A-to-B . rest)
+      (interactive (list (current-prefix-arg)))
+      (ediff-diff-to-diff (and (pair? rest) (car rest)) "ab"))
+
+    (define-command (ediff-copy-B-to-A . rest)
+      (interactive (list (current-prefix-arg)))
+      (ediff-diff-to-diff (and (pair? rest) (car rest)) "ba"))
+
+    (define-command (ediff-copy-A-to-C . rest)
+      (interactive (list (current-prefix-arg)))
+      (ediff-diff-to-diff (and (pair? rest) (car rest)) "ac"))
+
+    (define-command (ediff-copy-B-to-C . rest)
+      (interactive (list (current-prefix-arg)))
+      (ediff-diff-to-diff (and (pair? rest) (car rest)) "bc"))
+
+    (define-command (ediff-copy-C-to-B . rest)
+      (interactive (list (current-prefix-arg)))
+      (ediff-diff-to-diff (and (pair? rest) (car rest)) "cb"))
+
+    (define-command (ediff-copy-C-to-A . rest)
+      (interactive (list (current-prefix-arg)))
+      (ediff-diff-to-diff (and (pair? rest) (car rest)) "ca"))
+
+    (define (ediff-copy-diff n from-buf-type to-buf-type . rest)
+      (let ((batch-invocation (and (pair? rest) (car rest)))
+            (reg-to-copy (and (pair? rest) (pair? (cdr rest)) (cadr rest))))
+        (let* ((to-buf (ediff-get-buffer to-buf-type))
+               (ctrl-buf (ediff-control-buffer))
+               (saved-p #t)
+               (three-way (ediff-3way-job))
+               (messg #f)
+               (reg-to-delete #f) (reg-to-delete-beg #f)
+               (reg-to-delete-end #f))
+
+          (set! reg-to-delete-beg
+                (ediff-get-diff-posn to-buf-type 'beg n ctrl-buf))
+          (set! reg-to-delete-end
+                (ediff-get-diff-posn to-buf-type 'end n ctrl-buf))
+
+          (if reg-to-copy
+              (set! from-buf-type #f)
+              (set! reg-to-copy
+                    (ediff-get-region-contents n from-buf-type ctrl-buf)))
+
+          (set! reg-to-delete (ediff-get-region-contents
+                               n to-buf-type ctrl-buf
+                               reg-to-delete-beg reg-to-delete-end))
+
+          (if (string=? reg-to-delete reg-to-copy)
+              (set! saved-p #f) ; don't copy identical buffers
+              ;; seems ok to copy
+              (if (or batch-invocation
+                      (ediff-test-save-region n to-buf-type))
+                  (guard (ex (else
+                              ;; The C prints the condition's parts; this
+                              ;; tree's `error-message-string' renders the
+                              ;; message, which is the same fact.
+                              (message "ediff-copy-diff: %s"
+                                       (error-message-string ex))
+                              (ding 1)
+                              (sit-for 2) ; let the user see the error msg
+                              (set! saved-p #f)))
+                    (ediff-with-current-buffer
+                        to-buf
+                      (lambda ()
+                        ;; to prevent flags from interfering if buffer
+                        ;; is writable
+                        (parameterize
+                            ((*inhibit-read-only*
+                              (not (buffer-read-only? to-buf))))
+                          (goto-char reg-to-delete-end)
+                          (insert reg-to-copy)
+                          (when (> reg-to-delete-end reg-to-delete-beg)
+                            (delete-region reg-to-delete-beg
+                                           reg-to-delete-end)))))
+                    (or batch-invocation
+                        (set! messg
+                              (ediff-save-diff-region
+                               n to-buf-type reg-to-delete))))))
+
+          ;; adjust state of difference in case 3-way and diff was
+          ;; copied ok
+          (if (and saved-p three-way)
+              (ediff-set-state-of-diff-in-all-buffers n ctrl-buf))
+
+          (if batch-invocation
+              (ediff-clear-fine-differences n)
+              (begin
+                ;; If diff3 job, we should recompute fine diffs so we
+                ;; clear them before reinserting flags (and thus before
+                ;; `ediff-recenter').
+                (if (and saved-p three-way)
+                    (ediff-clear-fine-differences n))
+
+                (ediff-refresh-mode-lines)
+
+                ;; For diff2 jobs, don't recompute fine diffs, since we
+                ;; know there aren't any. So we clear diffs after
+                ;; `ediff-recenter'.
+                (if (and saved-p (not three-way))
+                    (ediff-clear-fine-differences n))
+                ;; Make sure that the message about saving and how to
+                ;; restore is seen by the user
+                (message "%s" messg))))))
+
+    ;; Save Nth diff of buffer BUF-TYPE (A, B, or C). That is to say,
+    ;; the Nth diff on the `ediff-killed-diffs-alist'. REG is the region
+    ;; to save.
+    (define (ediff-save-diff-region n buf-type reg)
+      (let* ((n-th-diff-saved (assq n (ediff-killed-diffs-alist)))
+             (buf (ediff-get-buffer buf-type))
+             (this-buf-n-th-diff-saved
+              (and n-th-diff-saved (assq buf (cdr n-th-diff-saved)))))
+
+        (if this-buf-n-th-diff-saved
+            ;; either nothing saved for n-th diff and buffer or we OK'ed
+            ;; overriding
+            (set-cdr! this-buf-n-th-diff-saved reg)
+            (if n-th-diff-saved       ; n-th diff saved, but for another buffer
+                (nconc n-th-diff-saved (list (cons buf reg)))
+                (set!ediff-killed-diffs-alist ; create record for n-th diff
+                       (cons (list n (cons buf reg))
+                             (ediff-killed-diffs-alist)))))
+        (message "Saving old diff region #%d of buffer %S.  To recover, type `r%s'"
+                 (+ 1 n) buf-type
+                 (if (ediff-merge-job)
+                     ""
+                     (downcase (symbol->string buf-type))))))
+
+    ;; Test if saving Nth difference region of buffer BUF-TYPE is
+    ;; possible.
+    (define (ediff-test-save-region n buf-type)
+      (let* ((n-th-diff-saved (assq n (ediff-killed-diffs-alist)))
+             (buf (ediff-get-buffer buf-type))
+             (this-buf-n-th-diff-saved
+              (and n-th-diff-saved (assq buf (cdr n-th-diff-saved)))))
+
+        (if this-buf-n-th-diff-saved
+            (if (yes-or-no-p
+                 (format-message
+                  "You've previously copied diff region %d to buffer %S.  Confirm? "
+                  (+ 1 n) buf-type))
+                #t
+                (error "Quit"))
+            #t)))
+
+    (define-command (ediff-pop-diff n buf-type)
+      ;; "Pop last killed Nth diff region from buffer BUF-TYPE."
+      (let* ((n-th-record (assq n (ediff-killed-diffs-alist)))
+             (buf (ediff-get-buffer buf-type))
+             (saved-rec (and n-th-record (assq buf (cdr n-th-record))))
+             (three-way (ediff-3way-job))
+             (ctl-buf (ediff-control-buffer))
+             (saved-diff #f) (reg-beg #f) (reg-end #f) (recovered #f))
+
+        (if (and saved-rec (cdr saved-rec))
+            (set! saved-diff (cdr saved-rec))
+            (if (> (ediff-number-of-differences) 0)
+                (user-error "Nothing saved for diff %d in buffer %S"
+                            (+ 1 n) buf-type)
+                (error ediff-NO-DIFFERENCES)))
+
+        (set! reg-beg (ediff-get-diff-posn buf-type 'beg n ctl-buf))
+        (set! reg-end (ediff-get-diff-posn buf-type 'end n ctl-buf))
+
+        (guard (ex (else
+                    (message "ediff-pop-diff: %s"
+                             (error-message-string ex))
+                    (ding 1)))
+          (ediff-with-current-buffer
+              buf
+            (lambda ()
+              (parameterize
+                  ((*inhibit-read-only* (not (buffer-read-only? buf))))
+                (goto-char reg-end)
+                (insert saved-diff)
+
+                (when (> reg-end reg-beg)
+                  (delete-region reg-beg reg-end))
+                (set! recovered #t)))))
+
+        ;; Clearing fine diffs is necessary for
+        ;; `ediff-unselect-and-select-difference' to properly recompute
+        ;; them.
+        (if recovered
+            (ediff-clear-fine-differences n))
+
+        ;; adjust state of difference
+        (if (and three-way recovered)
+            (ediff-set-state-of-diff-in-all-buffers n ctl-buf))
+
+        (ediff-refresh-mode-lines)
+
+        (if recovered
+            (begin
+              (set! n-th-record (delq saved-rec n-th-record))
+              (message "Diff region %d in buffer %S restored"
+                       (+ 1 n) buf-type)))))
+
+    (define-command (ediff-restore-diff . rest)
+      ;; "Restore ARGth diff from `ediff-killed-diffs-alist'. ARG is a
+      ;; prefix argument. If ARG is nil, restore the current-difference.
+      ;; If the second optional argument KEY, a character, is given, use
+      ;; it to determine the target buffer instead of
+      ;; `last-command-event'."
+      (interactive (list (current-prefix-arg)))
+      (let ((arg (and (pair? rest) (car rest)))
+            (key (and (pair? rest) (pair? (cdr rest)) (cadr rest))))
+        (ediff-barf-if-not-control-buffer)
+        (if (number? arg)
+            (ediff-jump-to-difference arg))
+        (ediff-pop-diff (ediff-current-difference)
+                        (ediff-char-to-buftype (or key (*last-command-event*))))
+        ;; recenter with rehighlighting, but no messages
+        (parameterize ((*ediff-verbose-p* #f))
+          (ediff-recenter))))
+
+    (define-command (ediff-restore-diff-in-merge-buffer . rest)
+      ;; "Restore ARGth diff in the merge buffer. ARG is a prefix
+      ;; argument. If nil, restore the current diff."
+      (interactive (list (current-prefix-arg)))
+      (ediff-restore-diff (and (pair? rest) (car rest))
+                          (char->integer #\c)))
+
+    ;; ASCII flags (`ediff-util.el:3503'-`:3552')
+    (define (ediff-remove-flags-from-buffer buffer overlay)
+      (ediff-with-current-buffer
+          buffer
+        (lambda ()
+          (parameterize ((*inhibit-read-only* #t))
+            (ediff-overlay-put overlay 'before-string #f)
+            (ediff-overlay-put overlay 'after-string #f)))))
+
+    (define (ediff-place-flags-in-buffer buf-type buffer ctl-buffer diff)
+      (ediff-with-current-buffer
+          buffer
+        (lambda ()
+          (ediff-place-flags-in-buffer1 buf-type ctl-buffer diff))))
+
+    (define (ediff-place-flags-in-buffer1 buf-type ctl-buffer diff-no)
+      (let* ((curr-overl (ediff-with-current-buffer
+                             ctl-buffer
+                           (lambda ()
+                             (ediff-get-diff-overlay diff-no buf-type))))
+             (before (ediff-get-diff-posn buf-type 'beg diff-no ctl-buffer))
+             (after #f) (beg-of-line #f) (flag #f))
+
+        ;; insert flag before the difference
+        (goto-char before)
+        (set! beg-of-line (bolp))
+
+        (set! flag (ediff-with-current-buffer
+                       ctl-buffer
+                     (lambda ()
+                       (if (eq? (ediff-highlighting-style) 'ascii)
+                           (if beg-of-line
+                               (*ediff-before-flag-bol*)
+                               (*ediff-before-flag-mol*))
+                           #f))))
+
+        ;; insert the flag itself
+        (ediff-overlay-put curr-overl 'before-string flag)
+
+        ;; insert the flag after the difference; `after' must be set
+        ;; here, after the before-flag was inserted
+        (set! after (ediff-get-diff-posn buf-type 'end diff-no ctl-buffer))
+        (goto-char after)
+        (set! beg-of-line (bolp))
+
+        (set! flag (ediff-with-current-buffer
+                       ctl-buffer
+                     (lambda ()
+                       (if (eq? (ediff-highlighting-style) 'ascii)
+                           (if beg-of-line
+                               (*ediff-after-flag-eol*)
+                               (*ediff-after-flag-mol*))
+                           #f))))
+
+        ;; insert the flag itself
+        (ediff-overlay-put curr-overl 'after-string flag)))
+
+    ;; Selection and highlighting
+
+    (define (ediff-select-difference n)
+      (if (and (ediff-buffer-live-p (ediff-buffer-A))
+               (ediff-buffer-live-p (ediff-buffer-B))
+               (ediff-valid-difference-p n))
+          (begin
+            (cond ((and (ediff-has-face-support-p) (ediff-use-faces))
+                   (ediff-highlight-diff n))
+                  ((eq? (ediff-highlighting-style) 'ascii)
+                   (ediff-place-flags-in-buffer
+                    'A (ediff-buffer-A) (ediff-control-buffer) n)
+                   (ediff-place-flags-in-buffer
+                    'B (ediff-buffer-B) (ediff-control-buffer) n)
+                   (if (ediff-3way-job)
+                       (ediff-place-flags-in-buffer
+                        'C (ediff-buffer-C) (ediff-control-buffer) n))
+                   (if (ediff-buffer-live-p (ediff-ancestor-buffer))
+                       (ediff-place-flags-in-buffer
+                        'Ancestor (ediff-ancestor-buffer)
+                        (ediff-control-buffer) n))))
+
+            (ediff-install-fine-diff-if-necessary n)
+            ;; set current difference here so the hook will be able to
+            ;; refer to it
+            (set!ediff-current-difference n)
+            (run-hooks ediff-select-hook))))
+
+    ;; Unselect a difference by removing the ASCII flags in the buffers.
+    (define (ediff-unselect-difference n)
+      (if (ediff-valid-difference-p n)
+          (begin
+            (cond ((and (ediff-has-face-support-p) (ediff-use-faces))
+                   (ediff-unhighlight-diff))
+                  ((eq? (ediff-highlighting-style) 'ascii)
+                   (ediff-remove-flags-from-buffer
+                    (ediff-buffer-A)
+                    (ediff-get-diff-overlay n 'A))
+                   (ediff-remove-flags-from-buffer
+                    (ediff-buffer-B)
+                    (ediff-get-diff-overlay n 'B))
+                   (if (ediff-3way-job)
+                       (ediff-remove-flags-from-buffer
+                        (ediff-buffer-C)
+                        (ediff-get-diff-overlay n 'C)))
+                   (if (ediff-buffer-live-p (ediff-ancestor-buffer))
+                       (ediff-remove-flags-from-buffer
+                        (ediff-ancestor-buffer)
+                        (ediff-get-diff-overlay n 'Ancestor)))))
+
+            ;; unhighlight fine diffs
+            (ediff-set-fine-diff-properties (ediff-current-difference) #t)
+            (run-hooks ediff-unselect-hook))))
+
+    ;; Unselects prev diff and selects a new one, if FLAG has value
+    ;; other than `select-only' or `unselect-only'. If FLAG is
+    ;; `select-only', the next difference is selected, but the current
+    ;; selection is not unselected. If FLAG is `unselect-only' then the
+    ;; current selection is unselected, but the next one is not
+    ;; selected. If NO-RECENTER is non-nil, don't recenter buffers after
+    ;; selecting/unselecting.
+    (define (ediff-unselect-and-select-difference n . rest)
+      (let ((flag (and (pair? rest) (car rest)))
+            (no-recenter (and (pair? rest) (pair? (cdr rest)) (cadr rest))))
+        (parameterize ((ediff-current-difference n))
+          (or no-recenter
+              (ediff-recenter 'no-rehighlight)))
+        (let ((control-buf (ediff-control-buffer)))
+          (dynamic-wind
+            (lambda () #f)
+            (lambda ()
+              (or (eq? flag 'select-only)
+                  (ediff-unselect-difference (ediff-current-difference)))
+
+              (or (eq? flag 'unselect-only)
+                  (ediff-select-difference n))
+              ;; need to set current diff here even though it is also
+              ;; set in `ediff-select-difference' because that might not
+              ;; be called if `unselect-only' is specified
+              (set!ediff-current-difference n))
+            (lambda ()
+              (ediff-with-current-buffer
+                  control-buf
+                (lambda () (ediff-refresh-mode-lines))))))))
+
+
+    ;; Highlighting (`ediff-util.el:2862'-`:3037')
+
+    (define (ediff-highlight-diff-in-one-buffer n buf-type)
+      (if (ediff-buffer-live-p (ediff-get-buffer buf-type))
+          (let* ((buff (ediff-get-buffer buf-type))
+                 (last (ediff-with-current-buffer
+                           buff (lambda () (point-max))))
+                 (begin (ediff-get-diff-posn buf-type 'beg n))
+                 (end (ediff-get-diff-posn buf-type 'end n))
+                 (xtra (if (equal? begin end) 1 0))
+                 (end-hilit (min last (+ end xtra)))
+                 (current-diff-overlay
+                  (%ediff-current-diff-overlay-of buf-type)))
+            (ediff-move-overlay current-diff-overlay begin end-hilit buff)
+            (ediff-overlay-put current-diff-overlay 'ediff-diff-num n)
+
+            ;; unhighlight the background overlay for diff n so it
+            ;; won't interfere with the current diff overlay
+            (ediff-set-overlay-face (ediff-get-diff-overlay n buf-type) #f))))
+
+    (define (ediff-unhighlight-diff-in-one-buffer buf-type)
+      (if (ediff-buffer-live-p (ediff-get-buffer buf-type))
+          (let ((current-diff-overlay
+                 (%ediff-current-diff-overlay-of buf-type))
+                (overlay
+                 (ediff-get-diff-overlay (ediff-current-difference) buf-type)))
+            (ediff-move-overlay current-diff-overlay 1 1)
+
+            ;; rehighlight the overlay in the background of the
+            ;; current difference region
+            (ediff-set-overlay-face
+             overlay
+             (if (and (ediff-has-face-support-p)
+                      (ediff-use-faces)
+                      (ediff-highlight-all-diffs))
+                 (ediff-background-face buf-type
+                                        (ediff-current-difference))
+                 #f)))))
+
+    (define (ediff-unhighlight-diffs-totally-in-one-buffer buf-type)
+      (ediff-unselect-and-select-difference -1)
+      (if (and (ediff-has-face-support-p) (ediff-use-faces))
+          (let* ((inhibit-quit #t)
+                 (current-diff-overlay
+                  (%ediff-current-diff-overlay-of buf-type)))
+            (ediff-paint-background-regions 'unhighlight)
+            (if (overlayp current-diff-overlay)
+                (delete-overlay current-diff-overlay))
+            (%set-ediff-current-diff-overlay! buf-type #f))))
+
+    (define (ediff-highlight-diff n)
+      ;; "Put face on diff N. Invoked for X displays only."
+      (ediff-highlight-diff-in-one-buffer n 'A)
+      (ediff-highlight-diff-in-one-buffer n 'B)
+      (ediff-highlight-diff-in-one-buffer n 'C)
+      (ediff-highlight-diff-in-one-buffer n 'Ancestor))
+
+    (define (ediff-unhighlight-diff)
+      ;; "Remove overlays from buffers A, B, and C."
+      (ediff-unhighlight-diff-in-one-buffer 'A)
+      (ediff-unhighlight-diff-in-one-buffer 'B)
+      (ediff-unhighlight-diff-in-one-buffer 'C)
+      (ediff-unhighlight-diff-in-one-buffer 'Ancestor))
+
+    ;; delete highlighting overlays, restore faces to their original form
+    (define (ediff-unhighlight-diffs-totally)
+      (ediff-unhighlight-diffs-totally-in-one-buffer 'A)
+      (ediff-unhighlight-diffs-totally-in-one-buffer 'B)
+      (ediff-unhighlight-diffs-totally-in-one-buffer 'C)
+      (ediff-unhighlight-diffs-totally-in-one-buffer 'Ancestor))
+
+    ;; Restore highlighting to what it should be according to
+    ;; `ediff-use-faces', `ediff-highlighting-style', and
+    ;; `ediff-highlight-all-diffs'.
+    (define (ediff-restore-highlighting . rest)
+      (let ((ctl-buf (and (pair? rest) (car rest))))
+        (ediff-with-current-buffer
+            (or ctl-buf (current-buffer))
+          (lambda ()
+            (if (and (ediff-has-face-support-p)
+                     (ediff-use-faces)
+                     (ediff-highlight-all-diffs))
+                (ediff-paint-background-regions))
+            (ediff-select-difference (ediff-current-difference))))))
+
+    ;; Recentring (`ediff-util.el:721'-`:860')
+
+    (define-command (ediff-recenter . rest)
+      ;; "Bring the highlighted region of all buffers being compared
+      ;; into view. Reestablish the default window display. If optional
+      ;; NO-REHIGHLIGHT is non-nil, do not rehighlight buffers."
+      (interactive '())
+      (let ((no-rehighlight (and (pair? rest) (car rest))))
+        (ediff-barf-if-not-control-buffer)
+        (let ((buffer-read-only #f))
+          (if (and (ediff-buffer-live-p (ediff-buffer-A))
+                   (ediff-buffer-live-p (ediff-buffer-B))
+                   (or (not (ediff-3way-job))
+                       (ediff-buffer-live-p (ediff-buffer-C)))
+                   (or (not (ediff-merge-with-ancestor-job))
+                       (ediff-buffer-live-p (ediff-ancestor-buffer))))
+              (ediff-setup-windows
+               (ediff-buffer-A) (ediff-buffer-B) (ediff-buffer-C)
+               (ediff-control-buffer))
+              (or (eq? (%ediff-this-command-name) 'ediff-quit)
+                  (begin
+                    (ding 1)
+                    (message "%s" ediff-KILLED-VITAL-BUFFER)))))
+
+        ;; set visibility range appropriate to this invocation of Ediff
+        (ediff-visible-region)
+        ;; raise
+        (let ((this (%ediff-this-command-name))
+              (last (%last-command-name)))
+          (if (and (display-graphic-p)
+                   (symbol? this)
+                   (symbol? last)
+                   ;; Either one of the display-changing commands ...
+                   (or (memq this
+                             '(ediff-recenter
+                               ediff-dir-action ediff-registry-action
+                               ediff-patch-action
+                               ediff-toggle-wide-display
+                               ediff-toggle-multiframe))
+                       ;; Or one of the movement cmds and prev cmd was
+                       ;; an Ediff cmd. This avoids raising frames
+                       ;; unnecessarily.
+                       (and (memq this
+                                  '(ediff-next-difference
+                                    ediff-previous-difference
+                                    ediff-jump-to-difference
+                                    ediff-jump-to-difference-at-point))
+                            (not (string-match "^ediff-"
+                                               (symbol->string last))))))
+              (begin
+                (if (window-live-p (ediff-window-A))
+                    (raise-frame (window-frame (ediff-window-A))))
+                (if (window-live-p (ediff-window-B))
+                    (raise-frame (window-frame (ediff-window-B))))
+                (if (window-live-p (ediff-window-C))
+                    (raise-frame (window-frame (ediff-window-C)))))))
+
+        (if (and (display-graphic-p)
+                 (frame-live-p (ediff-control-frame))
+                 (not (ediff-use-long-help-message))
+                 (not (ediff-frame-iconified-p (ediff-control-frame))))
+            (select-frame-set-input-focus (ediff-control-frame)))
+
+        ;; Redisplay whatever buffers are showing, if there is a
+        ;; selected difference
+        (let ((control-frame (ediff-control-frame))
+              (control-buf (ediff-control-buffer)))
+          (if (and (ediff-buffer-live-p (ediff-buffer-A))
+                   (ediff-buffer-live-p (ediff-buffer-B))
+                   (or (not (ediff-3way-job))
+                       (ediff-buffer-live-p (ediff-buffer-C))))
+              (begin
+                (or no-rehighlight
+                    (ediff-select-difference (ediff-current-difference)))
+
+                (save-current-buffer
+                  (lambda () (ediff-recenter-one-window 'A)))
+                (save-current-buffer
+                  (lambda () (ediff-recenter-one-window 'B)))
+                (if (ediff-3way-job)
+                    (save-current-buffer
+                      (lambda () (ediff-recenter-one-window 'C))))
+
+                (ediff-with-current-buffer
+                    control-buf
+                  (lambda ()
+                    (ediff-recenter-ancestor) ; check if ancestor is alive
+
+                    (if (and (ediff-multiframe-setup-p)
+                             (not (ediff-use-long-help-message))
+                             (not (ediff-frame-iconified-p
+                                   (ediff-control-frame))))
+                        ;; never grab mouse on quit in this place
+                        (ediff-reset-mouse
+                         control-frame
+                         (eq? (%ediff-this-command-name) 'ediff-quit)))))))
+
+          (or no-rehighlight
+              (ediff-restore-highlighting))
+          (ediff-with-current-buffer
+              control-buf
+            (lambda () (ediff-refresh-mode-lines))))))
+
+    ;; this function does not change current window
+    (define (ediff-recenter-one-window buf-type)
+      (if (ediff-valid-difference-p)
+          ;; context must be saved before switching to windows A/B/C
+          (let* ((shift (ediff-overlay-start
+                         (ediff-get-value-according-to-buffer-type
+                          buf-type (ediff-narrow-bounds))))
+                 (job-name (ediff-job-name))
+                 (control-buf (ediff-control-buffer))
+                 (window (%ediff-window-of buf-type)))
+
+            (when (and window (ediff-windows-job))
+              (set-window-start! window shift))
+            (when window
+              (with-selected-window
+                  window
+                (deactivate-mark)
+                (ediff-position-region
+                 (ediff-get-diff-posn buf-type 'beg #f control-buf)
+                 (ediff-get-diff-posn buf-type 'end #f control-buf)
+                 (ediff-get-diff-posn buf-type 'beg #f control-buf)
+                 job-name))))))
+
+    (define (ediff-recenter-ancestor)
+      ;; do half-hearted job by recentering the ancestor buffer, if it
+      ;; is alive and visible.
+      (if (and (ediff-buffer-live-p (ediff-ancestor-buffer))
+               (ediff-valid-difference-p))
+          (let ((window (ediff-get-visible-buffer-window
+                         (ediff-ancestor-buffer)))
+                (job-name (ediff-job-name))
+                (ctl-buf (ediff-control-buffer)))
+            (ediff-with-current-buffer
+                (ediff-ancestor-buffer)
+              (lambda ()
+                (goto-char (ediff-get-diff-posn 'Ancestor 'beg #f ctl-buf))
+                (when (window-live-p window)
+                  (with-selected-window
+                      window
+                    (ediff-position-region
+                     (ediff-get-diff-posn 'Ancestor 'beg #f ctl-buf)
+                     (ediff-get-diff-posn 'Ancestor 'end #f ctl-buf)
+                     (ediff-get-diff-posn 'Ancestor 'beg #f ctl-buf)
+                     job-name))))))))
+
     ;; The seams this tranche fills for the libraries below it.
     (*ediff-unique-buffer-name-function* ediff-unique-buffer-name)
     (*ediff-make-temp-file-function* ediff-make-temp-file)
@@ -313,4 +1629,7 @@
     (*ediff-empty-diff-region-p-function* ediff-empty-diff-region-p)
     (*ediff-whitespace-diff-region-p-function* ediff-whitespace-diff-region-p)
     (*ediff-make-bullet-proof-overlay-function*
-     ediff-make-bullet-proof-overlay)))
+     ediff-make-bullet-proof-overlay)
+    (*ediff-recenter-function* ediff-recenter)
+    (*ediff-copy-diff-function* ediff-copy-diff)
+    (*ediff-jump-to-difference-function* ediff-jump-to-difference)))

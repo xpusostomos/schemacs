@@ -27897,3 +27897,25 @@ This is the primitive `ediff-position-region`'s counting loop and
 `ediff-recenter-one-window` need; the ediff-util resume list is
 unchanged and `ediff-recenter`, `ediff-select-difference` and
 `ediff-copy-diff` are the next block.
+
+## ediff-util tranche 2 landed (2026-12-10)
+
+`ediff-util.scm` now has the interaction layer: visible region,
+scrolling, positioning, navigation, copy/save/restore of diff regions,
+ASCII flags, select/unselect, highlighting and recentring; it installs
+ediff-merg's three seams. `move-to-window-line` is ported in indentc
+(the primitive `ediff-position-region` needs). 17 tests; full battery
+**229 suites, exit 0**.
+
+What the next session needs before the rest:
+
+- `ediff-setup`/`ediff-setup-control-buffer` are the gate for
+  everything after this: the toggles, quit, `ediff-status-info`,
+  `ediff-save-buffer` and the region-comparison cluster all read state
+  those two create (`ediff-setup-diff-regions-function`,
+  `ediff-buffer-values-orig-*`, the current-diff overlays).
+- `ediff-make-current-diff-overlay` must use the same explicit
+  dispatch over `ediff-current-diff-overlay-alist` the selection code
+  now has (a buffer-local is an accessor pair here, not a symbol).
+- `ediff-refresh-mode-lines` and `ediff-setup-windows` are ediff-wind's
+  and already ported; the seam parameters below are installed.

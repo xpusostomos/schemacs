@@ -13,16 +13,25 @@
        ediff-unique-buffer-name ediff-make-temp-file
        ediff-get-region-contents ediff-get-diff-posn
        ediff-empty-diff-region-p ediff-whitespace-diff-region-p
-       ediff-make-bullet-proof-overlay)
+       ediff-make-bullet-proof-overlay ediff-diff-at-point ediff-copy-diff
+       ediff-place-flags-in-buffer1 ediff-remove-flags-from-buffer)
  (only (schemacs vc ediff-diff)
        *ediff-unique-buffer-name-function* *ediff-make-temp-file-function*
        *ediff-get-diff-posn-function* *ediff-empty-diff-region-p-function*
        *ediff-whitespace-diff-region-p-function*
        *ediff-make-bullet-proof-overlay-function*)
  (only (schemacs vc ediff-init)
-       set!ediff-buffer-A set!ediff-buffer-C set!ediff-difference-vector-A
+       set!ediff-buffer-A set!ediff-buffer-B set!ediff-buffer-C
+       set!ediff-control-buffer
+       set!ediff-difference-vector-A set!ediff-difference-vector-B
        ediff-current-difference set!ediff-current-difference
-       ediff-number-of-differences set!ediff-number-of-differences)
+       ediff-number-of-differences set!ediff-number-of-differences
+       ediff-killed-diffs-alist
+       ediff-highlighting-style set!ediff-highlighting-style
+       *ediff-before-flag-bol*
+       *ediff-after-flag-eol* *ediff-before-flag-mol* *ediff-after-flag-mol*)
+
+ (only (schemacs buffer) overlay-put overlay-get)
  (only (schemacs buffer) get-buffer-create current-buffer *current-buffer*
        allocate-buffer erase-buffer make-overlay overlay-start overlay-end
        overlay-get move-overlay buffer-file-name set!buffer-file-name
@@ -162,5 +171,80 @@
              ediff-whitespace-diff-region-p)
         (eq? (*ediff-make-bullet-proof-overlay-function*)
              ediff-make-bullet-proof-overlay)))
+
+;;----------------------------------------------------------------
+;; `ediff-diff-at-point' (measured rows: the user's diff numbers)
+;;----------------------------------------------------------------
+(define %dap-A (get-buffer-create "util-dap-A"))
+(define %dap-ctl (allocate-buffer))
+(with-current-buffer %dap-A (erase-buffer) (insert "abcdefghijklmnop"))
+(define %dap-o1 (make-overlay 2 5 %dap-A))
+(define %dap-o2 (make-overlay 10 12 %dap-A))
+(parameterize ((*current-buffer* %dap-ctl))
+  (set!ediff-buffer-A %dap-A)
+  (set!ediff-buffer-C #f)
+  (set!ediff-control-buffer %dap-ctl)
+  (set!ediff-difference-vector-A
+   (vector (vector %dap-o1 (vector) #f #f)
+           (vector %dap-o2 (vector) #f #f)))
+  (set!ediff-number-of-differences 2)
+  (set!ediff-current-difference 0))
+
+(define (dap p which)
+  (parameterize ((*current-buffer* %dap-ctl))
+    (if which
+        (ediff-diff-at-point 'A p which)
+        (ediff-diff-at-point 'A p))))
+
+(test-equal "the diff at a point, asking after/before/neither"
+  '((1 0 0) (2 1 2) (2 1 2) (3 2 2) (3 2 2))
+  (map (lambda (p) (list (dap p 'after) (dap p 'before) (dap p #f)))
+       '(1 3 6 11 16)))
+
+;;----------------------------------------------------------------
+;; `ediff-copy-diff' (measured: B becomes A's region, nothing saved
+;; for a batch copy)
+;;----------------------------------------------------------------
+(define %cp-A (get-buffer-create "util-cp-A"))
+(define %cp-B (get-buffer-create "util-cp-B"))
+(define %cp-ctl (allocate-buffer))
+(with-current-buffer %cp-A (erase-buffer) (insert "abcdefgh"))
+(with-current-buffer %cp-B (erase-buffer) (insert "abcXYZgh"))
+(define %cp-oa (make-overlay 4 7 %cp-A))
+(define %cp-ob (make-overlay 4 7 %cp-B))
+
+(test-equal "copying region A over B replaces its text; a batch copy saves nothing"
+  (list "abcdefgh" #f)
+  (parameterize ((*current-buffer* %cp-ctl))
+    (set!ediff-buffer-A %cp-A)
+    (set!ediff-buffer-B %cp-B)
+    (set!ediff-buffer-C #f)
+    (set!ediff-control-buffer %cp-ctl)
+    (set!ediff-difference-vector-A (vector (vector %cp-oa (vector) #f #f)))
+    (set!ediff-difference-vector-B (vector (vector %cp-ob (vector) #f #f)))
+    (set!ediff-number-of-differences 1)
+    (set!ediff-current-difference 0)
+    (ediff-copy-diff 0 'A 'B 'batch)
+    (list (with-current-buffer %cp-B (buffer-string))
+          (ediff-killed-diffs-alist))))
+
+;;----------------------------------------------------------------
+;; The ASCII flags (their values are the options' own)
+;;----------------------------------------------------------------
+(test-equal "a placed flag is the option's string, and removal clears both"
+  (list #t #t #f #f)
+  (parameterize ((*current-buffer* %cp-ctl))
+    (set!ediff-highlighting-style 'ascii)
+    (with-current-buffer %cp-A
+      (ediff-place-flags-in-buffer1 'A %cp-ctl 0))
+    (let ((o %cp-oa)
+          (before (overlay-get %cp-oa 'before-string))
+          (after (overlay-get %cp-oa 'after-string)))
+      (let ((ok1 (string? before))
+            (ok2 (string? after)))
+        (ediff-remove-flags-from-buffer %cp-A o)
+        (list ok1 ok2
+              (overlay-get %cp-oa 'before-string)
+              (overlay-get %cp-oa 'after-string))))))
 
 (test-end "schemacs_vc_ediff_util")

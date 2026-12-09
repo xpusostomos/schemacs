@@ -36106,3 +36106,50 @@ that the six seams now point at these procedures.
 
 **The rest of ediff-util is not yet ported**; the library header lists
 every remaining function in Emacs's order with what it waits on.
+
+# ediff-util, tranche 2: the interaction layer (2026-12-10)
+
+The second tranche of `ediff-util.scm`: `ediff-visible-region`
+(`:1376`), `ediff-operate-on-windows` (`:1414`), the two scrollers
+(`:1452`, `:1503`), `ediff-position-region` (`:1568`), the three
+region-size helpers (`:1604'-`:1670`), navigation (`:1671'-`:1840`),
+`ediff-copy-diff` (`:1954`) with the save/test/pop/restore family
+(`:2032'-`:2146`), the ASCII flags (`:3503'-`:3552`), selection and
+highlighting (`:2862'-`:3037`) and recentring (`:721'-`:860`). It
+installs ediff-merg's `*ediff-recenter-function*`,
+`*ediff-copy-diff-function*` and `*ediff-jump-to-difference-function*`
+as it loads.
+
+**Primitive added**: `move-to-window-line` (`window.c:7502`) in
+indentc.scm (placement: it is `vertical-motion` with a window; the row
+count is `window-body-height` rather than `displayed_window_lines`,
+both named).
+
+**Departures, in the file's header and at the code:**
+
+- The two `symbol-value` walks - a window from `ediff-window-alist`,
+  a current-diff overlay from `ediff-current-diff-overlay-alist` - are
+  explicit dispatches here, because a buffer-local variable is an
+  accessor pair where Emacs has a symbol.
+- `this-command` and `last-command` are compared by the *name* the
+  procedure carries, since they are procedures here and symbols there.
+- `ediff-copy-diff`'s and `ediff-pop-diff`'s error arms print
+  `error-message-string` where the C prints the condition's parts.
+- `(window-end WINDOW t)` has no counterpart; both arms are
+  `(window-end WINDOW)`.
+- `(let ((buffer-read-only nil)))` is `parameterize
+  ((*inhibit-read-only* ...))`, as everywhere in this tree.
+
+Tests: `test/vc/ediff-util-test.scm` is 17 - the tranche-1 rows plus
+`ediff-diff-at-point`'s five measured positions under after/before/
+neither, a batch `ediff-copy-diff` replacing B's region with A's (and
+saving nothing), and the ASCII flag placement/removal with the option
+variables' own strings.
+
+The ediff-util header's remaining list is unchanged: `ediff-mode` and
+the keymaps, `ediff-setup`, `ediff-setup-control-buffer`,
+`ediff-update-diffs`, the toggles, quit and
+`ediff-maybe-save-and-delete-merge`, suspend, `ediff-status-info`,
+`ediff-read-file-name`'s wrappers, `ediff-save-buffer`, the
+region-comparison cluster, `ediff-compute-custom-diffs-maybe`,
+`ediff-make-current-diff-overlay` and the rest.
