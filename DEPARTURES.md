@@ -35560,3 +35560,65 @@ from `.gitmodules`), the populated predicate, the nine columns and
 their names, the path column, and the restore helper's `.git` file. The
 restore helper's reset fails on a `git init` gitdir in Emacs too (no
 `commondir`), and the test pins that.
+
+## magit.el, magit-subtree, magit-sparse-checkout, and the assembly (2026-12-09)
+
+`magit.scm` now carries the rest of `magit.el` (4.7.2), in the file's
+order after the faces: the global key bindings and their
+`after-init-hook` installation, the `magit-dispatch` and `magit-run`
+prefixes, the shell-command cluster and its reader, the shared infixes
+(already here), the font-lock keyword data, `magit-version` and
+`magit-startup-asserts`; `magit-subtree.scm` and
+`magit-sparse-checkout.scm` are their files whole.
+
+**Departures**, each because of an import cycle or a missing package:
+
+* **The trailing `require` block is `magit-all.scm`.** Every command
+  library imports `magit.scm` for its faces, so `magit.scm` importing
+  the commands back would be a cycle (checked; the SCC is
+  magit/magit-mode/magit-process once magit-process is imported
+  directly). `(schemacs external magit magit-all)` is the require
+  block: it imports every Magit library and nothing imports it.
+  `magit-ediff` (`ediff.el`) and `magit-bookmark` (`bookmark.el`) are
+  not carried, each named in that library's header.
+* **The shell commands' two process functions arrive through seams**
+  because of the same cycle: `magit-process`'s `magit-process-buffer`
+  already had a seam in `magit-git.scm`
+  (`*magit-process-buffer-function*`), and `magit-start-process` gained
+  one in `magit-base.scm` (`*magit-start-process-function*`);
+  `magit-process.scm` installs both as it loads.
+* **`magit-version`'s variable is `magit-version-value`** (the function
+  keeps Emacs's name; a Lisp-2 name cannot be one binding). The
+  `locate-library`/`load-file`/`package`/`lisp-mnt` arms have no
+  counterparts here - a library is a Scheme module, not a `.el` file -
+  so the first is `*locate-library-function*` (default: not found),
+  the second `*load-file-function*`, and `(featurep 'package)` and
+  `fboundp 'lm-header` are the false constants their arms test. With
+  no installed `magit.el` the C's own fallback runs: the variable
+  becomes `error and "Cannot determine Magit's version" is messaged.
+* **`magit-font-lock-keywords` is data only**: its `eval-when-compile`
+  backquote is evaluated at load (the C's `regexp-opt` call cannot be
+  a Scheme datum), and the `(font-lock-add-keywords 'emacs-lisp-mode
+  ...)` registration is not carried because this tree's
+  `font-lock-add-keywords` refuses a MODE argument.
+* **`magit-subtree`**: `insert-default-directory` is the parameter
+  `*insert-default-directory*` (parameterized around the reader).
+* **`magit-sparse-checkout`**: `magit-sparse-checkout-set` and `-add`
+  read with `magit-completing-read-multiple`, which signals until
+  `crm.el`/`completion-in-region` are ported.
+* **A latent `cond-let` bug was fixed in `magit-process.scm`**:
+  `magit-process-kill`'s binding was `(#(process ...))` - a list
+  wrapping a binding vector - which is not a bindings-only clause, so
+  `process` was unbound in every following clause. It is
+  `#(#(process ...))`.
+* `magit-dispatch`'s `magit-ediff-dwim`/`magit-ediff` children are
+  bare symbols the transient parser quotes; their commands do not
+  exist until `magit-ediff.el` is ported, so setting the prefix up
+  stops there, as Emacs's own missing-autoload error does.
+
+Tests: `magit-subtree-test.scm` (8), `magit-sparse-checkout-test.scm`
+(6), `magit-test.scm` (12 - dispatch/run layouts, the forced global
+bindings, the font-lock data, `magit-version`'s three answers,
+`magit-startup-asserts` unsetting `GIT_DIR`) and
+`magit-all-test.scm` (3 - the assembly registers the commands and
+installs the process seams).

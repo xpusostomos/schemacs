@@ -27603,3 +27603,34 @@ standards are installed at the end). `always` is new in `subr.scm`.
 Remaining Magit libraries: `magit-subtree`, `magit-sparse-checkout`,
 `magit-bookmark`, `magit-ediff` (blocked on ediff.el), then `magit.el`
 and `magit-core`.
+
+# Handoff - magit.el and the assembly (2026-12-09)
+
+`magit.scm` is `magit.el` whole - faces, global bindings, the two big
+prefixes, the shell-command cluster, the shared infixes, the
+font-lock data, `magit-version`, the startup asserts - and
+`magit-all.scm` is its trailing `require` block (a library of its own
+because every command library imports `magit.scm` for its faces, so
+importing them back is a cycle). `magit-subtree` and
+`magit-sparse-checkout` are in; `magit-ediff` (ediff.el) and
+`magit-bookmark` (bookmark.el) remain blocked on their packages, and
+that is the whole of Magit.
+
+To use it, import `(schemacs external magit magit-all)` - the
+equivalent of Emacs's `(require 'magit)`.
+
+What a reader must know:
+
+* **The seams**: `*magit-process-buffer-function*` (magit-git) and
+  `*magit-start-process-function*` (magit-base, new) are installed by
+  magit-process as it loads; magit.scm's shell commands reach them.
+* **`magit-version-value` is the variable**; `magit-version` is the
+  function. `locate-library`/`load-file`/`package`/`lisp-mnt` are
+  seams or the false constants (a library is a module, not a `.el`).
+* **A transient spec child that is a quoted symbol is a parser bug**:
+  `'foo` reaches `transient--parse-suffix` as the pair `(quote foo)`
+  and is misread (`quote: bad syntax in form quote` at compile).
+  Write the bare symbol; the parser quotes commands itself.
+* `magit-process-kill`'s `cond-let` binding had been `(#(process ...))`
+  (a list, not bindings) and is `#(#(process ...))`; learned by the
+  unterminated `process` warning.

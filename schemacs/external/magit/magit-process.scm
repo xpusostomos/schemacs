@@ -44,6 +44,7 @@
     (only (schemacs external cond-let cond-let) cond-let)
     (schemacs external llama llama)
     (only (schemacs external magit magit-base)
+          *magit-start-process-function*
           magit--ellipsis magit-confirm magit-msg)
     (only (schemacs external magit magit-git)
           magit-git-executable magit-git-environment
@@ -444,7 +445,7 @@ optional NODISPLAY is non-nil also display it."
       "Interrupt or kill the process at point."
       (interactive)
       (cond-let
-        (#(process (magit-section-value-if 'process)))
+        #(#(process (magit-section-value-if 'process)))
         ((not process)
          (message "No process at point"))
         ((not (eq? (process-status process) 'run))
@@ -1314,4 +1315,8 @@ optional NODISPLAY is non-nil also display it."
     ;; The async tranche (start-process, sentinel, filter, prompts,
     ;; credential daemon, mode-line error status) follows; the seam
     ;; parameters above are what makes the synchronous half usable now.
-    ))
+    
+
+    ;; The seam `magit-base` declares, installed as this library
+    ;; loads - magit.el's shell commands reach it through the base.
+    (*magit-start-process-function* magit-start-process)))

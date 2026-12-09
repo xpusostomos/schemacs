@@ -168,6 +168,7 @@
     magit-completing-read--silent-default
     magit-whitespace-disallowed magit-read-string magit-read-string-ns
     magit-read-char-case magit-y-or-n-p magit-confirm magit-confirm-files
+    *magit-start-process-function*
     magit-confirm-make-prompt magit-read-number-string
     ;; Text utilities
     magit-bind-match-strings magit-delete-line magit-delete-match
@@ -1014,6 +1015,13 @@ ACTION is a member of option `magit-slow-confirm'."
       '((safe-with-wip magit-wip-mode
                        discard reverse stage-all-changes unstage-all-changes)))
     ;; ^ `:794'.
+
+    (define *magit-start-process-function* (make-parameter #f))
+    ;; ^ `magit-process.el`'s `magit-start-process`, as a seam:
+    ;; magit.el's shell commands need it and `magit-process` imports
+    ;; this library, so it lives low and magit-process installs it as
+    ;; it loads. (`*magit-process-buffer-function*` already lives in
+    ;; magit-git.scm.)
 
     (cl-defun magit-confirm (action &optional prompt prompt-n noabort
                                     (items #f sitems) prompt-suffix)
