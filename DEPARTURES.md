@@ -35172,3 +35172,33 @@ Every expectation was measured on Emacs 31.1 with Magit 4.7.2 on the
 same fixture. All 25 magit suites and loadup are green; both libraries
 compile warning-free apart from magit-status's known cond-let
 binding-clause warning.
+
+# Handoff - the magit port: magit-reflog (2026-12-09)
+
+`schemacs/external/magit/magit-reflog.scm` is Magit 4.7.2's
+`lisp/magit-reflog.el` ported whole, with the reflog buffer pinned byte
+for byte in `magit-reflog-test.scm` (5). Three fixes underneath:
+
+1. **`magit-log.scm`'s reflog arm called `(substring refsub 0 -2)`** -
+   Emacs's negative END, which Guile's `substring` refuses (it raised
+   "Value out of range 0 to< 8: -2" the first time a reflog was shown).
+   It is `%substring` now. This arm had never run because the reflog mode
+   did not exist.
+2. **The wash delimiter for reflogs is the form feed**, as
+   magit-log.scm's other washes are: the port's `magit-log-reflog-re`
+   and its siblings use `\x0c`, so `magit-reflog-refresh-buffer` asks
+   git for `%x0c` fields. Emacs's own reflog format uses `%x00` there
+   (the C uses NUL for reflogs and FF for the graph-capable log
+   headings); the port already standardized on FF for every wash, so
+   the regexp and the format agree - same field values, different
+   separator byte on the wire, no observable difference.
+3. **`magit-diff-highlight-hunk-region-functions` was declared twice**
+   (the early placeholder and the later real standard) - a duplicate
+   definition the compiler warned about. The later block is the
+   parameter's setter call now; the one declaration carries the
+   docstring and keywords.
+
+`magit-buffer-refname` is a `defvaralias` of `magit-buffer-revision`, so
+the mode's setup binding and reads use `magit-buffer-revision`, as
+magit-log's cherry mode does. `*magit-reflog-format-subject-function*`
+(the seam magit-log's wash calls) is installed at load.

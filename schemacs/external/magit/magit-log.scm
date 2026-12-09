@@ -181,7 +181,7 @@
           get-buffer-create set!buffer-read-only *inhibit-read-only*
           default-directory set!buffer-default-directory buffer-live-p)
     (only (schemacs fns) nth concat string-search mapconcat mapcar length=
-          substring-no-properties)
+          %substring substring-no-properties)
     (only (schemacs data) atom string-to-number stringp)
     (only (schemacs subr) intern apply-partially cdr-safe)
     (only (schemacs core byte-run) make-obsolete-variable)
@@ -2183,9 +2183,12 @@ nil    Never show counts."
             (when refsub
               (let ((subject (*magit-reflog-format-subject-function*)))
                 (if subject
+                    ;; Emacs's `substring' takes a NEGATIVE end (drop N
+                    ;; characters); Guile's does not - `%substring' is
+                    ;; Emacs's (fns.c), the tree's spelling for it.
                     (insert (subject
-                             (substring refsub 0
-                                        (if (string-search ":" refsub) -2 -1))))
+                             (%substring refsub 0
+                                         (if (string-search ":" refsub) -2 -1))))
                     (error "magit-reflog-format-subject: (schemacs external magit magit-reflog) is not ported")))))
           (insert (magit-log--wash-summary msg))
           (when (*magit-log-show-refname-after-summary*)

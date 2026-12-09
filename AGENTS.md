@@ -27423,3 +27423,22 @@ hook list their inserters again (the header says which are omitted).
   `interactive-only` puts (byte-compiler hints).
 * Test pattern: `magit-status-setup-buffer` inside the usual test
   display/frame; read the buffer back with `magit-get-mode-buffer`.
+
+# Handoff - the magit port: magit-reflog (2026-12-09)
+
+`magit-reflog.scm` is ported whole (Magit 4.7.2); its buffer text is
+pinned byte for byte in `magit-reflog-test.scm` (5). `magit-stash.el`
+requires it, so stash is next.
+
+## What the next session needs
+
+* The wash delimiter is the **form feed** everywhere in this port's
+  magit-log washes (magit-log.scm's regexps use `\x0c`), so a new wash
+  asks git for `%x0c`, not Emacs's `%x00` for reflogs.
+* The reflog subject goes through
+  `*magit-reflog-format-subject-function*` (install it as the library
+  loads) and is trimmed by `%substring` (negative END) - Guile's
+  `substring` is not Emacs's.
+* A `define-custom` declared twice is a duplicate definition; declare
+  once (the docstring and keywords on it) and install the real standard
+  later by calling the parameter.

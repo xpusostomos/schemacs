@@ -2962,33 +2962,14 @@ last (visual) lines of the region."
                   ;; edge of the window.
                   'cursor #t))
 
-    ;; `magit-diff-highlight-hunk-region-functions'' real standard is
-    ;; the three functions defined above; the early declaration carries
-    ;; a placeholder because a `define-custom` evaluates STANDARD when
-    ;; it runs (the file header's note).
-    (define-custom magit-diff-highlight-hunk-region-functions
-      (list magit-diff-highlight-hunk-region-dim-outside
-            magit-diff-highlight-hunk-region-using-overlays
-            magit-diff-highlight-hunk-region-using-underline)
-      "The functions used to highlight the hunk-internal region.
-
-`magit-diff-highlight-hunk-region-dim-outside' overlays the outside
-of the hunk internal selection with a face that causes the added and
-removed lines to have the same background color as context lines.
-This function should not be removed from the value of this option.
-
-`magit-diff-highlight-hunk-region-using-overlays' and
-`magit-diff-highlight-hunk-region-using-underline' emphasize the
-region by placing delimiting horizontal lines before and after it.
-The underline variant was implemented because Eli said that is
-how we should do it.  However the overlay variant actually works
-better.  Also see https://github.com/magit/magit/issues/2758."
-      :package-version '(magit . "2.1.0")
-      :group 'magit-diff
-      :type '(repeat (choice (function-item magit-diff-highlight-hunk-region-dim-outside)
-                             (function-item magit-diff-highlight-hunk-region-using-overlays)
-                             (function-item magit-diff-highlight-hunk-region-using-underline)
-                             (function :tag "Other function"))))
+    ;; The standard is installed here, with the three functions defined
+    ;; above; the early declaration answers `'()` until this point
+    ;; because a `define-custom` evaluates STANDARD when it runs (the
+    ;; file header's note). The docstring lives on that one declaration.
+    (magit-diff-highlight-hunk-region-functions
+     (list magit-diff-highlight-hunk-region-dim-outside
+           magit-diff-highlight-hunk-region-using-overlays
+           magit-diff-highlight-hunk-region-using-underline))
 
     ;;----------------------------------------------------------------
     ;; Utilities (`magit-diff.el:4002-4030').
