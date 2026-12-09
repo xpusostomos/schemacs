@@ -146,6 +146,7 @@
         (schemacs alloc)
         (schemacs ansi-color)
         (schemacs autorevert)
+        (schemacs bookmark)
         (schemacs buff-menu)
         (schemacs buffer)
         (schemacs buffer-text)

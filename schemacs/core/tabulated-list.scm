@@ -33,7 +33,8 @@
           *inhibit-read-only* erase-buffer with-current-buffer set-point
           buffer-beg buffer-pt buffer-z)
     (only (schemacs editfns)
-          delete-region insert line-beginning-position line-end-position
+          delete-region insert insert-and-inherit line-beginning-position
+          line-end-position
           point propertize text-editor-cursor-line)
     ;; **The row carries its entry, and each column its name**, as text
     ;; properties - which is where `tabulated-list-get-id' and
@@ -244,10 +245,21 @@
       ;; `:right-align' a format entry may carry after its name, width and
       ;; sort predicate.
       ;;--------------------------------------------------------------
-      (let loop ((rest (list-tail column 3)))
-        (cond ((or (null? rest) (null? (cdr rest))) default)
-              ((eq? (car rest) key) (cadr rest))
-              (else (loop (cddr rest))))))
+      ;;
+      ;; `(nthcdr 3 col)' answers nil for a shorter column - buff-menu's
+      ;; one-character annotation column is `("" 1)' - where `list-tail'
+      ;; would raise; the properties simply start after the three
+      ;; elements the column may not have.
+      ;;--------------------------------------------------------------
+      (let* ((column (if (vector? column) (vector->list column) column))
+             (rest (let drop ((rest column) (n 3))
+                     (if (or (zero? n) (null? rest))
+                         rest
+                         (drop (cdr rest) (- n 1))))))
+        (let loop ((rest rest))
+          (cond ((or (null? rest) (null? (cdr rest))) default)
+                ((eq? (car rest) key) (cadr rest))
+                (else (loop (cddr rest)))))))
 
     (define (tabulated-list--cell text want right-align)
       ;; TEXT in a column WANT characters wide: truncated when it is longer,
@@ -379,7 +391,13 @@ If ADVANCE is non-nil, move forward by one line afterwards."
             (let ((beg (point)))
               (parameterize ((*inhibit-read-only* #t))
                 (forward-char padding)
-                (insert (let ((width (string-width tag)))
+                ;; `insert-and-inherit', as the C does: the tag is
+                ;; written inside the row's propertized run, so it must
+                ;; come back with the row's `tabulated-list-id' - the
+                ;; delete commands look the entry up at point after
+                ;; looking for the tag.
+                (insert-and-inherit
+                 (let ((width (string-width tag)))
                           (if (<= width padding)
                               (string-append
                                tag (make-string (- padding width) #\space))

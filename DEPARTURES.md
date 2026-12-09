@@ -35622,3 +35622,69 @@ bindings, the font-lock data, `magit-version`'s three answers,
 `magit-startup-asserts` unsetting `GIT_DIR`) and
 `magit-all-test.scm` (3 - the assembly registers the commands and
 installs the process seams).
+
+# bookmark.el, and the tabulated list under it (2026-12-09)
+
+`lisp/bookmark.el` (Emacs 31.1, 2,660 lines) is ported whole as
+`schemacs/bookmark.scm`. It is the dependency `magit-bookmark.el` was
+blocked on. The library header carries the representation notes; the
+departures of substance are:
+
+* **`bookmark-history` is the minibuffer's `<history>` record** taken
+  from the registry under that symbol, where Emacs has a plain
+  history variable. The record's readers already take the shape the
+  prompt wants.
+* **A bookmark handler is a procedure here, not a symbol with an
+  autoload**: `bookmark-type-from-full-record` reads the
+  `bookmark-handler-type` property only when the handler is a symbol
+  (Emacs's `autoload` arm), and every handler this port defines is a
+  procedure.
+* **`(read (current-buffer))` is `%bookmark-read-datum`** over
+  `read-from-string` and point arithmetic, and the saved file is
+  Scheme data read by Scheme's reader.
+* **`with-suppressed-warnings` and `declare` are compile-time forms**
+  with no Scheme counterpart; they are not carried.
+* **`utf-8-emacs`, `undecided` and `select-safe-coding-system` are not
+  in the coding layer**, so the file's version stamp names the base
+  coding system as it stands (`utf-8-unix` where Emacs writes
+  `utf-8-emacs`), and a coding system the layer cannot encode is not
+  guarded against.
+* **`bookmark-menu-popup-paned-menu` uses `x-popup-menu`**; the
+  terminal has no mouse, so it is the Gtk path's.
+* `bookmark-alist` is a plain variable, so Emacs's `let`-binding of it
+  in `bookmark-bmenu-filter-alist-by-regexp` is a save/set/restore
+  (`dynamic-wind`), not a `parameterize`.
+
+**Two tabulated-list primitives were wrong and are fixed** (shared;
+the full battery was the gate):
+
+* **`tabulated-list-put-tag` wrote its tag with `insert`, not
+  `insert-and-inherit`.** The tag is written inside the row's
+  propertized run, so Emacs's `insert-and-inherit` gives it the row's
+  `tabulated-list-id`; without the property `bookmark-bmenu-execute-deletions`
+  (which searches forward for `^D` and then asks which bookmark is at
+  point) found no entry, and the deletion silently did nothing.
+* **`tabulated-list--col-prop` did `(list-tail column 3)`**, which
+  raises for the bookmark list's two-element `("" 1)` annotation
+  column; Emacs's `(nthcdr 3 col)` answers nil for a short list, so
+  the property list is empty there. It drops at most three elements
+  now.
+
+**The port also found four `'()`/`#f` departures in its own Elisp
+translation**, all fixed and measured: `(car bookmark-bookmarks-timestamp)`
+raises when the timestamp is unset (Emacs's `(car nil)` is nil - a
+`%bookmark-timestamp-file` guard answers #f); `bookmark-get-bookmark-record`
+`cdr`'d a #f from the NOERROR getter and `cdr`'d the empty record (both
+are Emacs nil); `bookmark--remove-fringe-mark` on a bookmark that does
+not exist reaches the prop getter, which must answer #f for a nil
+record; and `bookmark-bmenu-execute-deletions`' `(unless (char=?
+(following-char) ?D) ...)` as a value answered the unspecified value
+(true) when point was on the tag, so `(search-forward o-str)` searched
+for a non-string. `'()` being true in Scheme is the same family.
+
+Tests: `test/bookmark-test.scm` (17), in `tools/run-suites.py`. Every
+expectation was measured on Emacs 31.1 with the same fixture (the
+record's filename, position, contexts and last-modified time; the
+jump; the context search after an inserted line; rename and delete;
+the saved stamp and content; the load round trip; the list's entry;
+the deletion through the list; the buffer naming).

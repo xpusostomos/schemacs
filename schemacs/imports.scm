@@ -32,6 +32,7 @@
     (schemacs arrays)
     (schemacs auth-source)
     (schemacs autorevert)
+    (schemacs bookmark)
     (schemacs buff-menu)
     (schemacs buffer)
     (schemacs buffer-text)
@@ -426,6 +427,22 @@
     *blink-matching-paren-highlight-offscreen*
     *blink-matching-paren-on-screen*
     *blink-paren-function*
+    *bookmark-automatically-show-annotations*
+    *bookmark-bmenu-file-column*
+    *bookmark-bmenu-toggle-filenames*
+    *bookmark-bmenu-type-column-width*
+    *bookmark-completion-ignore-case*
+    *bookmark-default-file*
+    *bookmark-fringe-mark*
+    *bookmark-menu-confirm-deletion*
+    *bookmark-menu-length*
+    *bookmark-save-flag*
+    *bookmark-search-delay*
+    *bookmark-search-size*
+    *bookmark-sort-flag*
+    *bookmark-use-annotations*
+    *bookmark-version-control*
+    *bookmark-watch-bookmark-file*
     *buffer-before-last-command-or-undo*
     *buffer-list*
     *buffer-list-update-hook*
@@ -1691,6 +1708,7 @@
     allocate-buffer
     alphabeticp
     alphanumericp
+    always
     amalgamating-command?
     and-let*
     ansi-color--code-as-hex
@@ -1957,6 +1975,148 @@
     bobp
     bol
     bolp
+    bookmark--annotation-from-bookmark-list
+    bookmark--jump-via
+    bookmark--remove-fringe-mark
+    bookmark--set-fringe-mark
+    bookmark-after-jump-hook
+    bookmark-after-load-file-hook
+    bookmark-alist
+    bookmark-alist-from-buffer
+    bookmark-alist-modification-count
+    bookmark-all-names
+    bookmark-annotation-name
+    bookmark-bmenu--file-predicate
+    bookmark-bmenu--name-predicate
+    bookmark-bmenu--revert
+    bookmark-bmenu--type-predicate
+    bookmark-bmenu-1-window
+    bookmark-bmenu-2-window
+    bookmark-bmenu-any-marks
+    bookmark-bmenu-backup-unmark
+    bookmark-bmenu-bookmark
+    bookmark-bmenu-buffer
+    bookmark-bmenu-delete
+    bookmark-bmenu-delete-all
+    bookmark-bmenu-delete-backwards
+    bookmark-bmenu-edit-annotation
+    bookmark-bmenu-ensure-position
+    bookmark-bmenu-execute-deletions
+    bookmark-bmenu-filter-alist-by-regexp
+    bookmark-bmenu-get-buffer
+    bookmark-bmenu-goto-bookmark
+    bookmark-bmenu-hide-filenames
+    bookmark-bmenu-list
+    bookmark-bmenu-load
+    bookmark-bmenu-locate
+    bookmark-bmenu-mark
+    bookmark-bmenu-mark-all
+    bookmark-bmenu-marks-width
+    bookmark-bmenu-mode-map
+    bookmark-bmenu-other-frame
+    bookmark-bmenu-other-window
+    bookmark-bmenu-other-window-with-mouse
+    bookmark-bmenu-relocate
+    bookmark-bmenu-rename
+    bookmark-bmenu-save
+    bookmark-bmenu-search
+    bookmark-bmenu-select
+    bookmark-bmenu-show-all-annotations
+    bookmark-bmenu-show-annotation
+    bookmark-bmenu-show-filenames
+    bookmark-bmenu-surreptitiously-rebuild-list
+    bookmark-bmenu-switch-other-window
+    bookmark-bmenu-this-window
+    bookmark-bmenu-toggle-filenames
+    bookmark-bmenu-unmark
+    bookmark-bmenu-unmark-all
+    bookmark-bookmarks-timestamp
+    bookmark-buffer-file-name
+    bookmark-buffer-name
+    bookmark-completing-read
+    bookmark-current-bookmark
+    bookmark-current-buffer
+    bookmark-default-annotation-text
+    bookmark-default-handler
+    bookmark-delete
+    bookmark-delete-all
+    bookmark-edit-annotation
+    bookmark-edit-annotation-cancel
+    bookmark-edit-annotation-confirm
+    bookmark-edit-annotation-mode-map
+    bookmark-edit-annotation-text-func
+    bookmark-end-of-version-stamp-marker
+    bookmark-exit-hook
+    bookmark-exit-hook-internal
+    bookmark-face
+    bookmark-file-coding-system
+    bookmark-file-format-version
+    bookmark-get-annotation
+    bookmark-get-bookmark
+    bookmark-get-bookmark-record
+    bookmark-get-filename
+    bookmark-get-front-context-string
+    bookmark-get-handler
+    bookmark-get-last-modified
+    bookmark-get-position
+    bookmark-get-rear-context-string
+    bookmark-grok-file-format-version
+    bookmark-handle-bookmark
+    bookmark-history
+    bookmark-import-new-list
+    bookmark-inhibit-context-functions
+    bookmark-insert
+    bookmark-insert-annotation
+    bookmark-insert-file-format-version-stamp
+    bookmark-insert-location
+    bookmark-jump
+    bookmark-jump-other-frame
+    bookmark-jump-other-window
+    bookmark-kill-line
+    bookmark-load
+    bookmark-load-hook
+    bookmark-location
+    bookmark-make-record
+    bookmark-make-record-default
+    bookmark-make-record-function
+    bookmark-map
+    bookmark-maybe-historicize-string
+    bookmark-maybe-load-default-file
+    bookmark-maybe-rename
+    bookmark-maybe-sort-alist
+    bookmark-maybe-upgrade-file-format
+    bookmark-menu-bookmark
+    bookmark-menu-popup-paned-menu
+    bookmark-minibuffer-read-name-map
+    bookmark-name-from-full-record
+    bookmark-prop-get
+    bookmark-prop-set
+    bookmark-quit-flag
+    bookmark-relocate
+    bookmark-rename
+    bookmark-save
+    bookmark-set
+    bookmark-set-annotation
+    bookmark-set-filename
+    bookmark-set-front-context-string
+    bookmark-set-internal
+    bookmark-set-name
+    bookmark-set-no-overwrite
+    bookmark-set-position
+    bookmark-set-rear-context-string
+    bookmark-show-all-annotations
+    bookmark-show-annotation
+    bookmark-store
+    bookmark-time-to-save-p
+    bookmark-type-from-full-record
+    bookmark-unload-function
+    bookmark-update-last-modified
+    bookmark-upgrade-file-format-from-0
+    bookmark-upgrade-version-0-alist
+    bookmark-write
+    bookmark-write-file
+    bookmark-yank-point
+    bookmark-yank-word
     bool-vector
     bool-vector-count-consecutive
     bool-vector-count-population
@@ -3508,6 +3668,7 @@
     completion-styles-alist
     completion-substring-all-completions
     completion-substring-try-completion
+    completion-table-with-metadata
     completion-table-with-predicate
     completion-try-completion
     completions-header-string
@@ -4389,6 +4550,7 @@
     display-monitor-attributes
     display-monitor-attributes-list
     display-mouse-absolute-pixel-position
+    display-mouse-p
     display-mouse-position
     display-pixel-height
     display-pixel-width
@@ -5963,6 +6125,7 @@
     menu-bar--toggle-truncate-long-lines
     menu-bar--visual-line-mode-enable
     menu-bar--wrap-long-lines-window-edge
+    menu-bar-bookmark-map
     menu-bar-custom-menu
     menu-bar-define-mouse-key
     menu-bar-describe-menu
@@ -6666,6 +6829,7 @@
     read-number
     read-number-history
     read-only-mode
+    read-only-mode-hook
     read-passwd
     read-passwd--hide-password
     read-passwd--mini-buffers
@@ -7017,6 +7181,7 @@
     set!%window-suspend-auto-hscroll?
     set!%window-top
     set!%window-width
+    set!*menu-bar-final-items*
     set!abbrev-mode-variable!
     set!adaptive-fill-first-line-regexp
     set!adaptive-fill-mode
@@ -7031,6 +7196,10 @@
     set!auto-revert-notify-watch-descriptor
     set!auto-revert-tail-mode-variable!
     set!auto-revert-tail-pos
+    set!bookmark--annotation-from-bookmark-list
+    set!bookmark-annotation-name
+    set!bookmark-current-bookmark
+    set!bookmark-make-record-function
     set!bounds-of-thing-at-point-provider-alist
     set!buffer-auto-fill-function
     set!buffer-auto-hscroll-mode
@@ -8283,9 +8452,11 @@
     transient--suffix-predicate
     transient--suffix-props
     transient--suffix-prototype
+    transient--suffixes
     transient--suspend-override
     transient--suspend-text-conversion-style
     transient--suspend-which-key-mode
+    transient--symbol-value
     transient--timer-cancel
     transient--timer-start
     transient--use-level-p
@@ -8639,6 +8810,7 @@
     view-mode-enable
     view-mode-enter
     view-mode-exit
+    view-mode-hook
     view-mode-map
     view-mode-variable
     view-old-buffer-read-only
@@ -9156,6 +9328,7 @@
     window-width
     window-wraps?
     windows-or-buffers-changed?
+    with-buffer-modified-unmodified
     with-buffer-unmodified-if-unchanged
     with-connection-local-variables
     with-current-buffer

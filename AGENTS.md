@@ -27634,3 +27634,27 @@ What a reader must know:
 * `magit-process-kill`'s `cond-let` binding had been `(#(process ...))`
   (a list, not bindings) and is `#(#(process ...))`; learned by the
   unterminated `process` warning.
+
+# Handoff - bookmark.el, the last readline Magit blocked on (2026-12-09)
+
+`lisp/bookmark.el` is ported whole as `schemacs/bookmark.scm`, with
+`test/bookmark-test.scm` (17) in the suite list, and it is in
+`loadup.scm`'s `%editor-libraries` (so `imports.scm` carries it -
+regenerate and compile that after this commit, done here: 194
+libraries, 9,169 names).
+
+Two tabulated-list primitives it found and fixed, both shared and
+worth remembering:
+
+* **`tabulated-list-put-tag` must use `insert-and-inherit`**, not
+  `insert`: the tag is written inside the row's propertized run and
+  must carry the row's `tabulated-list-id`, or the delete-by-tag
+  commands find no entry at point.
+* **`tabulated-list--col-prop` must tolerate a column shorter than
+  three elements** (`(nthcdr 3 col)` is nil in Emacs; `list-tail`
+  raises) - the bookmark list's annotation column is `("" 1)`.
+
+The four nil-translation bugs the tests found are in DEPARTURES.md's
+section of this date. Next: `magit-bookmark.el` (176 lines), which is
+the file bookmark.el was ported for, then the ediff family and
+`magit-ediff`.

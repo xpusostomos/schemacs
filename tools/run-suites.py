@@ -41,6 +41,7 @@ SUITES = [
     'test/auth-source-test.scm',
     'test/auth-source-netrc-test.scm',
     'test/ansi-color-test.scm',
+    'test/bookmark-test.scm',
     'test/buffer-test.scm',
     'test/buffer-text-test.scm',
     'test/calendar/time-date-test.scm',
