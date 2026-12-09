@@ -16,9 +16,9 @@
   ;;     `*magit-read-file-from-rev-function*` and
   ;;     `*magit-blob-visit-function*` (magit-log).
   ;;
-  ;; **Named gaps**: `bookmark.el` (three seams below); the C's four
-  ;; `advice-add`s on `diff-hl', `eglot` and `lsp` (unported - pending
-  ;; advice nothing installs).
+  ;; **Named gaps**: the C's four `advice-add`s on `diff-hl', `eglot`
+  ;; and `lsp` (unported - pending advice nothing installs). Blob
+  ;; bookmarks use `(schemacs bookmark)` directly.
   ;;
   ;; Ported so far: Find Blob and Blob Bookmarks (`:38-359').
   (export
@@ -36,8 +36,6 @@
    magit--blob-cache-prune magit--blob-cache-zap
    magit--inhibit-in-blob-buffers
    magit--make-blob-bookmark magit--handle-blob-bookmark
-   *bookmark-make-record-default-function* *bookmark-prop-set-function*
-   *bookmark-prop-get-function*
    ;; Update Index, Find Config File
    magit-update-index magit-find-git-config-file
    magit-find-git-config-file-other-window
@@ -74,6 +72,8 @@
             (cond-let--while-let* while-let*)
             (cond-let--while-let while-let) (cond-let--and> cond-let--and>))
     (only (schemacs custom) define-custom)
+    (only (schemacs bookmark) bookmark-make-record-default
+          bookmark-prop-get bookmark-prop-set)
     (only (schemacs data) atom string-to-number number-to-string)
     (only (schemacs subr) ensure-list user-error delq run-hooks
           subst-char-in-string ignore-errors)
@@ -487,37 +487,26 @@ Age is tracked in seconds.  If nil, only use `magit--blob-cache-limit'."
       (unless (magit-buffer-blob-oid)
         (apply fn args)))
 
-    ;; Blob bookmarks. bookmark.el is not ported; its three helpers
-    ;; arrive through seams and the unported call names it.
-    (define *bookmark-make-record-default-function* (make-parameter #f))
-    (define *bookmark-prop-set-function* (make-parameter #f))
-    (define *bookmark-prop-get-function* (make-parameter #f))
-
+    ;; Blob bookmarks.
     (define (magit--make-blob-bookmark)
       (let* ((obj (or (magit-buffer-revision) (magit-buffer-blob-oid)))
-             (make-default (*bookmark-make-record-default-function*))
-             (set-prop (*bookmark-prop-set-function*)))
-        (unless (and make-default set-prop)
-          (error "bookmark-make-record-default: (schemacs bookmark) is not ported"))
-        (let ((bookmark (cons #f (make-default 'no-file))))
-          (set-prop bookmark 'handler magit--handle-blob-bookmark)
-          (set-prop bookmark 'revision obj)
-          (set-prop bookmark 'filename (magit-buffer-file-name))
-          ;; Determine buffer name anew to avoid using volatile name.
-          ;; These are offered to the user when they name the bookmark.
-          (set-prop bookmark 'defaults
-                    (list (magit--blob-buffer-name obj (magit-buffer-file-name) #f #t)
-                          (magit--blob-buffer-name obj (magit-buffer-file-name))))
-          bookmark)))
+             (bookmark (cons #f (bookmark-make-record-default 'no-file))))
+        (bookmark-prop-set bookmark 'handler magit--handle-blob-bookmark)
+        (bookmark-prop-set bookmark 'revision obj)
+        (bookmark-prop-set bookmark 'filename (magit-buffer-file-name))
+        ;; Determine buffer name anew to avoid using volatile name.
+        ;; These are offered to the user when they name the bookmark.
+        (bookmark-prop-set
+         bookmark 'defaults
+         (list (magit--blob-buffer-name obj (magit-buffer-file-name) #f #t)
+               (magit--blob-buffer-name obj (magit-buffer-file-name))))
+        bookmark))
 
     (define (magit--handle-blob-bookmark bookmark)
-      (let ((get-prop (*bookmark-prop-get-function*)))
-        (unless get-prop
-          (error "bookmark-prop-get: (schemacs bookmark) is not ported"))
-        (pop-to-buffer-same-window
-         (magit-find-file-noselect (get-prop bookmark 'revision)
-                                   (get-prop bookmark 'filename)
-                                   #t))))
+      (pop-to-buffer-same-window
+       (magit-find-file-noselect (bookmark-prop-get bookmark 'revision)
+                                 (bookmark-prop-get bookmark 'filename)
+                                 #t)))
 
 
     ;; `magit-diff.scm' declares this seam (it is below this library);

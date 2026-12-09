@@ -124,6 +124,7 @@
           magit-section-pre-command-section
           magit-section-cache-visibility
           magit--imenu-create-index magit--imenu-goto-function
+          magit--make-bookmark
           magit--bol-position magit-insert-section
           magit-section--open-temporarily magit-section-movement-hook)
     (only (schemacs symbol-props) put)
@@ -243,6 +244,7 @@
     magit-setup-buffer magit-setup-buffer-internal
     magit-status-setup-buffer *magit-status-setup-buffer-function*
     *magit-mode-functions* register-magit-mode-function!
+    *magit-setup-buffer-functions* register-magit-setup-buffer!
     magit-display-buffer magit-display-buffer-traditional
     magit-display-buffer-same-window-except-diff-v1
     magit-display-buffer-fullframe-status-v1
@@ -773,10 +775,9 @@ Magit is documented in info node `(magit)'."
                                magit-revert-buffer)
       (set-buffer-local-value! (current-buffer)
                                'bookmark-make-record-function
-                               'magit--make-bookmark)
-      ;; ^ `magit--make-bookmark` is `magit-section.scm`'s bookmark gap
-      ;; (bookmark.el is not ported); the slot holds the symbol Emacs
-      ;; stores so a future bookmark.el finds it.
+                               magit--make-bookmark)
+      ;; ^ The procedure, not Emacs's symbol: a symbol has no function
+      ;; cell here (`bookmark-make-record` funcalls the slot's value).
       (set-buffer-local-value! (current-buffer) 'imenu-create-index-function
                                magit--imenu-create-index)
       (set-buffer-local-value! (current-buffer) 'imenu-default-goto-function
@@ -869,6 +870,14 @@ The buffer's major-mode should derive from `magit-section-mode'."
       ;; with `:interactive nil' (which this tree does not register as a
       ;; command); a mode library registers its own function here.
       (hashq-set! *magit-mode-functions* mode function))
+
+    (define *magit-setup-buffer-functions* (make-hash-table))
+    (define (register-magit-setup-buffer! mode function)
+      ;; mode symbol -> its `MODE-setup-buffer' function, the tree's
+      ;; stand-in for Emacs's `intern' of the computed name (there is no
+      ;; obarray here). `magit-bookmark' calls it when restoring a
+      ;; bookmark; each mode library registers its own as it loads.
+      (hashq-set! *magit-setup-buffer-functions* mode function))
 
     (define-syntax magit-setup-buffer
       ;; "(mode &optional locked &key buffer directory

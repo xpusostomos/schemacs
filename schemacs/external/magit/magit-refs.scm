@@ -143,6 +143,7 @@
           magit-setup-buffer magit-hack-dir-local-variables
           magit-mode magit-mode-map magit-refresh
           register-magit-refresh-buffer! register-magit-mode-function!
+          register-magit-setup-buffer!
           magit-preserve-section-visibility-cache magit-buffer-value
           magit-setup-buffer-internal
           magit-prefix-use-buffer-arguments
@@ -1086,4 +1087,6 @@ line is inserted at all."
 
     (magit-register-section-hook! 'magit-refs-sections-hook
                                   magit-refs-sections-hook)
+    (register-magit-setup-buffer! 'magit-refs-mode magit-refs-setup-buffer)
+
     ))

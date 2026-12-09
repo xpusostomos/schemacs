@@ -35688,3 +35688,61 @@ record's filename, position, contexts and last-modified time; the
 jump; the context search after an inserted line; rename and delete;
 the saved stamp and content; the load round trip; the list's entry;
 the deletion through the list; the buffer naming).
+
+# magit-bookmark, and the three primitives it forced (2026-12-09)
+
+`lisp/magit-bookmark.el` (Magit 4.7.2, 176 lines) is ported whole as
+`schemacs/external/magit/magit-bookmark.scm`. It needed four things
+this tree did not have; read them before touching the bookmark paths.
+
+* **`(derived-mode MODE)` type specializers in the EIEIO shim.**
+  `magit-bookmark-get-buffer-create` specializes its MODE argument that
+  way (`cl-generic.el:1489`): the argument is a *mode symbol* whose
+  parent chain includes MODE. The shim's `%eieio-method-specializer`
+  now builds a marker, applicability tests the parent chain, and
+  specificity prefers the deeper mode.
+* **Method redefinition was broken in the shim.** A `cl-defmethod` whose
+  specializers matched an existing method removed it and appended
+  nothing (`%eieio-add-method!`'s replacement branch dropped RECORD);
+  the bug was invisible until a default method and a method had specs
+  that compared equal. Class-object specs compare `eq?`; the new
+  `derived-mode` markers are freshly built vectors, so
+  `%eieio-specs-equal?` now compares a marker by content.
+* **A setup-buffer registry.** Emacs computes `MODE-setup-buffer` with
+  `format` and `intern`; there is no obarray here, so `magit-mode` gains
+  `*magit-setup-buffer-functions*` / `register-magit-setup-buffer!`,
+  and each mode library registers its setup-buffer procedure as it
+  loads.
+* **The starred option name.** `magit-margin`'s `%margin-option-value`
+  looked a margin option up by its unstarred Emacs symbol, but this
+  tree's `defcustom`s carry stars; the first `magit-log-setup-buffer`
+  with margins raised "Not a customizable variable: magit-log-margin".
+  The lookup now tries the bare name, then its starred declaration (the
+  `mode-line-symbol-value` rule), for both the reader and the setter.
+* **Nil is two objects, and magit-log stores both.** Passing `#f` (the
+  nil most of Magit's optional arguments use here) to
+  `magit-log-setup-buffer` put `#f` in slots whose walks expect lists.
+  The three log accessors now normalize `#f` to `'()` on read (stored
+  values are untouched, so a bookmark records `#f` as Emacs records
+  nil), and `magit-buffer-value`'s nil test on FILES is `pair?` (`'()`
+  is true in Scheme).
+
+**Departures in the port itself**: `magit--make-bookmark`'s
+`plist-member` test needs the `'()`-valued `magit-status-mode` property
+to be *present* (it is: `put` with `'()` stores an entry), the two
+`oref magit-root-section` sites call the accessor pair, and
+`magit-buffer-refname` (a `defvaralias` with no binding) is read through
+`(magit-buffer-revision)` in the name methods while the property lists
+keep the alias symbol. `magit--handle-bookmark`'s `bookmark+` hook is
+not carried (the package is unported), and a bookmark's type is not
+"Magit": `bookmark-type-from-full-record` reads
+`bookmark-handler-type` only for a *symbol* handler and this tree's
+handlers are procedures.
+
+`test/external/magit/magit-bookmark-test.scm` (13) pins the Emacs
+31.1-measured answers: the status name, the record's mode/filename/
+defaults/hidden sections, the registry restoring the mode and the
+hidden section, the handler's nil and current buffer, the log name and
+its three stored variables, the diff name, and the refusal in a
+non-Magit buffer. `test/core/eieio-test.scm` gained a
+`derived_mode` group for the specializer and the redefinition.

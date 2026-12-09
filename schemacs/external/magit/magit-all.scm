@@ -10,8 +10,8 @@
   ;; nothing imports it but a user (or a front end) that wants the
   ;; whole of Magit loaded.
   ;;
-  ;; **Not carried**, each because its dependency is not ported:
-  ;; `magit-ediff` (`ediff.el`), `magit-bookmark` (`bookmark.el`).
+  ;; **Not carried**: `magit-ediff`, whose dependency `ediff.el` is not
+  ;; ported.
   (export)
   (import
     (scheme base)
@@ -36,6 +36,7 @@
     (schemacs external magit magit-bisect)
     (schemacs external magit magit-stash)
     (schemacs external magit magit-blame)
+    (schemacs external magit magit-bookmark)
     (schemacs external magit magit-submodule)
     (schemacs external magit magit-patch)
     (schemacs external magit magit-subtree)

@@ -319,6 +319,7 @@
           magit-setup-buffer magit-hack-dir-local-variables magit-mode-map
           magit-go-backward magit-go-forward magit-previous-section
           magit-buffer-value register-magit-mode-function!
+          register-magit-setup-buffer!
           magit-setup-buffer-internal magit-mode magit-buffer-revision
           magit-mode-bury-buffer register-magit-refresh-buffer!
           magit-buffer-revision *magit-display-buffer-noselect*
@@ -682,17 +683,22 @@ commits before and half after."
     ;;----------------------------------------------------------------
 
     (define (magit-buffer-log-revisions)
-      (buffer-local-value (current-buffer) 'magit-buffer-log-revisions #f))
+      ;; Emacs's nil is a list; a caller may store #f (the nil most of
+      ;; this file takes), so the read normalizes for the walks.
+      (or (buffer-local-value (current-buffer) 'magit-buffer-log-revisions #f)
+          '()))
     (define (set!magit-buffer-log-revisions value)
       (set-buffer-local-value! (current-buffer) 'magit-buffer-log-revisions value))
 
     (define (magit-buffer-log-args)
-      (buffer-local-value (current-buffer) 'magit-buffer-log-args '()))
+      (or (buffer-local-value (current-buffer) 'magit-buffer-log-args '())
+          '()))
     (define (set!magit-buffer-log-args value)
       (set-buffer-local-value! (current-buffer) 'magit-buffer-log-args value))
 
     (define (magit-buffer-log-files)
-      (buffer-local-value (current-buffer) 'magit-buffer-log-files '()))
+      (or (buffer-local-value (current-buffer) 'magit-buffer-log-files '())
+          '()))
     (define (set!magit-buffer-log-files value)
       (set-buffer-local-value! (current-buffer) 'magit-buffer-log-files value))
 
@@ -1204,7 +1210,7 @@ Type \\[magit-reset] to reset `HEAD' to the commit at point.
         ;; Emacs's `(append REVS (if ... (cons "--" FILES) FILES))':
         ;; there nil is a proper list, here `#f' is not.
         (append revs
-                (if (and revs files)
+                (if (and revs (pair? files))
                     (cons "--" files)
                     (or files '())))))
 
@@ -1542,7 +1548,7 @@ limit.  Otherwise set it to 256."
       (let ((args (and (pair? args-arg) (car args-arg))))
         (let ((arg (seq-find (lambda (element)
                                (string-match "^-n\\([0-9]+\\)?$" element))
-                             (or args (magit-buffer-log-args)))))
+                             (or args (magit-buffer-log-args) '()))))
           (and arg (string-to-number (match-str 1 arg))))))
 
     ;;----------------------------------------------------------------
@@ -2264,9 +2270,11 @@ nil    Never show counts."
         (buffer-string)))
 
     (define (magit-log-refresh-buffer)
-      (let ((revs  (magit-buffer-log-revisions))
-            (args  (magit-buffer-log-args))
-            (files (magit-buffer-log-files))
+      ;; Emacs's nil is a list; here a slot may hold #f (the nil most of
+      ;; this file's callers pass), and every walk below expects a list.
+      (let ((revs  (or (magit-buffer-log-revisions) '()))
+            (args  (or (magit-buffer-log-args) '()))
+            (files (or (magit-buffer-log-files) '()))
             (limit (magit-log-get-commit-limit)))
         (magit-set-header-line-format
          ((*magit-log-header-line-function*) revs args files))
@@ -2892,6 +2900,10 @@ all others with \"-\"."
       :package-version '(magit . "2.1.0")
       :group 'magit-log
       :type 'hook)
+(register-magit-setup-buffer! 'magit-log-mode magit-log-setup-buffer)
+    (register-magit-setup-buffer! 'magit-cherry-mode
+                                  magit-cherry-setup-buffer)
 
+    
   )
 )

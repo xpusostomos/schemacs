@@ -104,7 +104,8 @@
           magit-refresh magit-direct-use-buffer-arguments
           magit-buffer-revision magit-buffer-revision-oid
           set!magit-buffer-revision-oid
-          register-magit-mode-function! register-magit-refresh-buffer!)
+          register-magit-mode-function! register-magit-refresh-buffer!
+          register-magit-setup-buffer!)
     (only (schemacs external magit magit-git)
           magit-get-current-branch magit-rev-format magit-rev-verify
           magit-rev-parse magit-git-items magit-git-lines magit-git-insert
@@ -887,4 +888,8 @@ that make up the stash."
                                     magit-stash-refresh-buffer)
     ;; The seams this library fills.
     (*magit-stash-show-function* magit-stash-show)
+    (register-magit-setup-buffer! 'magit-stash-mode magit-stash-setup-buffer)
+    (register-magit-setup-buffer! 'magit-stashes-mode
+                                  magit-stashes-setup-buffer)
+
     ))

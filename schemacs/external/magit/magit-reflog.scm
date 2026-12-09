@@ -39,7 +39,8 @@
           magit-mode magit-setup-buffer magit-setup-buffer-internal
           magit-hack-dir-local-variables magit-buffer-value
           magit-buffer-revision
-          register-magit-mode-function! register-magit-refresh-buffer!)
+          register-magit-mode-function! register-magit-refresh-buffer!
+          register-magit-setup-buffer!)
     (only (schemacs external magit magit-git)
           magit-get-current-branch magit-read-local-branch-or-ref
           magit-git-wash)
@@ -248,4 +249,7 @@ Type \\[magit-reset] to reset `HEAD' to the commit at point.
     (register-magit-mode-function! 'magit-reflog-mode magit-reflog-mode)
     (register-magit-refresh-buffer! 'magit-reflog-mode
                                     magit-reflog-refresh-buffer)
+    (register-magit-setup-buffer! 'magit-reflog-mode
+                                  magit-reflog-setup-buffer)
+
     ))

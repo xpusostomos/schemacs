@@ -22,6 +22,7 @@
     (only (guile) set-car!)
     (only (schemacs custom)
           defgroup define-custom custom--getter custom--setter)
+    (only (schemacs symbol-props) get)
     (only (schemacs core eieio) oref)
     (only (schemacs core pcase) pcase pcase-let*)
     (only (schemacs transient)
@@ -114,9 +115,23 @@
     ;; `forge-*' modes are not ported; the arms stay as Emacs has them
     ;; so the table is complete.
 
+    (define (%margin-custom-name symbol)
+      ;; The margin options are `defcustom`s whose Emacs names are
+      ;; unstarred; this tree's options carry stars (the parameter
+      ;; convention), so the Emacs symbol the mode table names resolves
+      ;; to its starred declaration - the same try-both rule
+      ;; `mode-line-symbol-value` uses.
+      (cond ((get symbol 'custom-reader) symbol)
+            ((get (string->symbol
+                   (string-append "*" (symbol->string symbol) "*"))
+                  'custom-reader)
+             (string->symbol (string-append "*" (symbol->string symbol) "*")))
+            (else (error "Not a customizable variable: ~a" symbol))))
+
     (define (%margin-option-value symbol)
       ;; Emacs's `(symbol-value OPTION)': Custom's recorded reader.
-      ((custom--getter symbol) symbol))
+      (let ((name (%margin-custom-name symbol)))
+        ((custom--getter name) name)))
 
     (define *magit-margin-width-functions* (make-parameter '()))
     ;; ^ The margin options name their width calculator by *symbol*
@@ -302,7 +317,8 @@
     ;;----------------------------------------------------------------
 
     (define (magit-margin-set-variable mode symbol value)
-      ((custom--setter symbol) symbol value)
+      (let ((name (%margin-custom-name symbol)))
+        ((custom--setter name) name value))
       (message "Updating margins in ~a buffers..." mode)
       (for-each
        (lambda (buffer)

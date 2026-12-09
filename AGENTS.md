@@ -27658,3 +27658,39 @@ The four nil-translation bugs the tests found are in DEPARTURES.md's
 section of this date. Next: `magit-bookmark.el` (176 lines), which is
 the file bookmark.el was ported for, then the ediff family and
 `magit-ediff`.
+
+# Handoff - magit-bookmark, and bookmark.el before it (2026-12-09)
+
+Magit is now 46 of 47 libraries: `schemacs/external/magit/magit-bookmark.scm`
+is ported whole, on `schemacs/bookmark.scm` (bookmark.el, whole) that
+the previous pass landed. Only `magit-ediff` remains, blocked on
+`ediff.el` (14,407 lines), which the user asked to be ported.
+
+What the next session needs:
+
+* **The EIEIO shim gained `(derived-mode MODE)` specializers** and had
+  a real redefinition bug fixed (a method whose specs matched was
+  dropped rather than replaced). `test/core/eieio-test.scm`'s
+  `derived_mode` group pins both. A macro change: recompile libraries
+  that define `cl-defmethod`s before trusting behaviour.
+* **`magit-setup-buffer` resolution is a registry now**:
+  `register-magit-setup-buffer!` in magit-mode, filled by
+  magit-diff/log/stash/reflog/status/refs as they load. A new Magit mode
+  must register its setup-buffer procedure too, or restoring its
+  bookmark errors.
+* **magit-margin resolves starred option names** (bare then starred),
+  and **magit-log's three accessors normalize `#f` to `'()` on read** -
+  both were found by the first bookmark of a log buffer.
+* `magit--make-bookmark`/`magit--handle-bookmark` are magit-section's
+  now (they were its named gap); magit-mode stores the *procedure* in
+  `bookmark-make-record-function` (a symbol has no function cell here),
+  and magit-files' blob bookmarks call `(schemacs bookmark)` directly -
+  its three seam parameters are gone.
+* To use the whole thing, `(schemacs external magit magit-all)` imports
+  magit-bookmark as its last member.
+
+Verified: all 47 magit suites pass (magit-bookmark 13), eieio 43,
+bookmark 17, transient 154; `imports.scm` is up to date.
+
+Next: `ediff.el` and its seven companions, then `magit-ediff`
+(595 lines).

@@ -123,6 +123,7 @@
           magit-direct-use-buffer-arguments
           magit-mode magit-mode-map magit-go-backward magit-go-forward
           register-magit-mode-function! register-magit-refresh-buffer!
+          register-magit-setup-buffer!
           magit-hack-dir-local-variables magit-setup-buffer
           magit-setup-buffer-internal
           magit-repository-local-get magit-buffer-value
@@ -5195,5 +5196,15 @@ With a prefix argument also expand it."
           (magit--insert-diff #f
             "diff" "--cached" (magit-buffer-diff-args) "--no-prefix"
             "--" (magit-buffer-diff-files)))))
+
+  
+    ;; `magit-bookmark' restores a buffer by asking each mode's
+    ;; `MODE-setup-buffer' (`register-magit-setup-buffer!`'s registry,
+    ;; this tree's stand-in for Emacs's `intern' of the name).
+    (register-magit-setup-buffer! 'magit-diff-mode magit-diff-setup-buffer)
+    (register-magit-setup-buffer! 'magit-revision-mode
+                                  magit-revision-setup-buffer)
+    (register-magit-setup-buffer! 'magit-merge-preview-mode
+                                  magit-merge-preview-setup-buffer)
 
   ))

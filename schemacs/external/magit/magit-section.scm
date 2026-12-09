@@ -65,9 +65,10 @@
   ;;     then long obsolete).
   ;;   * `magit-thing-at-point' calls through `*thing-at-point-function*'
   ;;     because `thingatpt.el' is not ported.
-  ;;   * The bookmark section is reduced to the five generic functions:
-  ;;     `magit--make-bookmark' and `magit--handle-bookmark' are
-  ;;     bookmark.el's callers and bookmark.el is not ported.
+  ;;   * The bookmark section is whole; `magit--make-bookmark' stores
+  ;;     its `magit-bookmark-variables' by *buffer slot* (the symbols
+  ;;     are this tree's accessor keys), and `magit-bookmark-name''s
+  ;;     default method reads them the same way.
   ;;   * The graphical visibility indicator is not used: the renderer
   ;;     does not draw a `(left-fringe BITMAP FACE)' `display' spec (nor
   ;;     a `(margin ...)' one), so `magit-section-visibility-indicator'
@@ -107,6 +108,9 @@
     (only (schemacs core cl-extra) cl-coerce)
     (only (schemacs core cl-print) cl-prin1-to-string cl-print-object)
     (only (schemacs core seq) seq-some seq-remove seq-keep seq-find)
+    (only (schemacs bookmark)
+          bookmark-get-filename bookmark-make-record-default
+          bookmark-prop-get bookmark-prop-set)
     (only (schemacs core cursor-sensor) cursor-sensor-move-to-tangible)
     (only (schemacs thingatpt) thing-at-point)
     (only (schemacs core pcase)
@@ -118,7 +122,7 @@
     (only (schemacs core derived) define-derived-mode derived-mode-p)
     (only (schemacs core nadvice) define-advice)
     (only (schemacs custom) define-custom defgroup)
-    (only (schemacs symbol-props) put get)
+    (only (schemacs symbol-props) put get symbol-plist)
     (only (schemacs command)
           define-command current-prefix-arg with-local-quit command-name
           command-type? command-record-of)
@@ -241,7 +245,7 @@
     magit-section-get-relative-position magit-section-goto-successor
     magit-bookmark-get-filename magit-bookmark--store-buffer-values
     magit-bookmark--get-child-value magit-bookmark-get-buffer-create
-    magit-bookmark-name
+    magit-bookmark-name magit--make-bookmark magit--handle-bookmark
     ;; Core
     magit-point magit-thing-at-point magit-current-section magit-section-at
     magit-section-ident magit-section-equal magit-get-section
@@ -3357,10 +3361,6 @@ necessary.  For use as `imenu-default-goto-function' in
     ;; Bookmark support - `:2554'
     ;;----------------------------------------------------------------
 
-    ;; **Reduced to the generic functions**, as the file header says:
-    ;; `magit--make-bookmark' and `magit--handle-bookmark' are the two
-    ;; bookmark.el callers, and bookmark.el is not ported.
-
     (cl-defgeneric magit-bookmark-get-filename ()
       (or (buffer-file-name) (buffer-name)))
 
@@ -3385,6 +3385,60 @@ property name.")
                              (buffer-local-value (current-buffer) var #f)))
                           vars)
                   "")))
+
+    (define (magit--make-bookmark)
+      "Create a bookmark for the current Magit buffer.
+Input values are the major-mode's `magit-bookmark-name' method,
+and the buffer-local values of the variables referenced in its
+`magit-bookmark-variables' property."
+      ;; Emacs's `plist-member' test: a mode with the property present
+      ;; and empty (`magit-status-mode') is bookmarkable, one without it
+      ;; is not. `put` stores the empty list as `()` so the entry is
+      ;; visible in `symbol-plist`, as Emacs's nil-valued plist entry is.
+      (if (plist-member (symbol-plist (major-mode))
+                        'magit-bookmark-variables)
+          (let ((bookmark (cons #f (bookmark-make-record-default 'no-file))))
+            (bookmark-prop-set bookmark 'handler magit--handle-bookmark)
+            (bookmark-prop-set bookmark 'mode (major-mode))
+            (bookmark-prop-set bookmark 'filename
+                               (magit-bookmark-get-filename))
+            ;; Default(s) suggested to the user when naming the bookmark.
+            (bookmark-prop-set bookmark 'defaults (list (magit-bookmark-name)))
+            (magit-bookmark--store-buffer-values bookmark)
+            (bookmark-prop-set
+             bookmark 'magit-hidden-sections
+             (seq-keep (lambda (child)
+                         (and (oref child hidden)
+                              (cons (oref child type)
+                                    (magit-bookmark--get-child-value child))))
+                       (oref (magit-root-section) children)))
+            bookmark)
+          (user-error "Bookmarking is not implemented for ~a buffers"
+                      (major-mode))))
+
+    (define (magit--handle-bookmark bookmark)
+      "Open a bookmark created by `magit--make-bookmark'.
+
+Call the generic function `magit-bookmark-get-buffer-create' to get
+the appropriate buffer without displaying it."
+      (let ((buffer (magit-bookmark-get-buffer-create
+                     bookmark
+                     (bookmark-prop-get bookmark 'mode))))
+        (set-buffer buffer) ; That is the interface we have to adhere to.
+        (let ((hidden (bookmark-prop-get bookmark 'magit-hidden-sections)))
+          (when hidden
+            (with-current-buffer buffer
+              (dolist (child (oref (magit-root-section) children))
+                (if (member (cons (oref child type)
+                                  (oref child value))
+                            hidden)
+                    (magit-section-hide child)
+                    (magit-section-show child))))))
+        ;; The `bookmark+` package's jump hook is not ported; with the
+        ;; package absent its `bound-and-true-p` test is nil, as here.
+        #f))
+
+    (put 'magit--handle-bookmark 'bookmark-handler-type "Magit")
 
     ;;----------------------------------------------------------------
     ;; Bitmaps - `:2642'

@@ -116,7 +116,8 @@
           magit-get-mode-buffer magit-hack-dir-local-variables
           magit-setup-buffer-internal *magit-status-setup-buffer-function*
           *magit-inhibit-refresh* magit-save-repository-buffers
-          register-magit-mode-function! register-magit-refresh-buffer!)
+          register-magit-mode-function! register-magit-refresh-buffer!
+          register-magit-setup-buffer!)
     (only (schemacs external magit magit-git)
           magit-toplevel magit-gitdir magit-call-git
           magit-convert-filename-for-git magit-git-version-assert
@@ -1002,4 +1003,7 @@ Honor the buffer's file filter, which can be set using \"D - -\"."
     (register-magit-refresh-buffer! 'magit-status-mode
                                     magit-status-refresh-buffer)
     (*magit-status-setup-buffer-function* magit-status-setup-buffer)
+    (register-magit-setup-buffer! 'magit-status-mode
+                                  magit-status-setup-buffer)
+
     ))

@@ -115,6 +115,7 @@ SUITES = [
     'test/files-test.scm',
     'test/vc/log-edit-test.scm',
     'test/external/magit/git-commit-test.scm',
+    'test/external/magit/magit-bookmark-test.scm',
     'test/external/magit/magit-diff-test.scm',
     'test/external/magit/magit-log-test.scm',
     'test/external/magit/magit-notes-test.scm',

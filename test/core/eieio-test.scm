@@ -359,3 +359,41 @@
     #f))
 
 (test-end "schemacs_core_eieio_context")
+
+;;----------------------------------------------------------------------
+;; `(derived-mode MODE)' type specializers, and method redefinition
+;;
+;; `cl-generic.el`'s derived-mode generalizer (`:1489`): a method on
+;; `(X (derived-mode PARENT))` matches any *mode symbol* whose parent
+;; chain includes PARENT. Emacs's own generic redefinition replaces the
+;; old method (`cl--generic-member-method`), which the shim's first
+;; version got wrong (it dropped the method); measured on Emacs 31.1.
+;;----------------------------------------------------------------------
+(test-begin "schemacs_core_eieio_derived_mode")
+
+(put 'eieio-test-child 'derived-mode-parent 'eieio-test-parent)
+
+(cl-defgeneric edm-create (x (mode (derived-mode eieio-test-parent)))
+  'fallback)
+(cl-defmethod edm-create (x (mode (derived-mode eieio-test-parent))) 'yes)
+
+(test-equal "a derived-mode specializer matches a child mode's symbol"
+  '(yes yes)
+  (list (edm-create 1 'eieio-test-child)
+        (edm-create 1 'eieio-test-parent)))
+
+(test-equal "it refuses a symbol outside the parent chain"
+  #t
+  (guard (e (#t #t))
+    (edm-create 1 'fundamental-mode)
+    #f))
+
+(cl-defgeneric edm-redefine () 'first)
+(cl-defmethod edm-redefine () 'one)
+(cl-defmethod edm-redefine () 'two)
+
+(test-equal "redefining a method replaces it"
+  'two
+  (edm-redefine))
+
+(test-end "schemacs_core_eieio_derived_mode")

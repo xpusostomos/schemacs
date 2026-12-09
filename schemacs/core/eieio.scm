@@ -620,9 +620,18 @@
       ;; by structure and identity.
       (let loop ((as a) (bs b))
         (cond ((and (pair? as) (pair? bs))
-               (and (eq? (car as) (car bs)) (loop (cdr as) (cdr bs))))
+               (and (%eieio-spec-equal? (car as) (car bs))
+                    (loop (cdr as) (cdr bs))))
               ((or (pair? as) (pair? bs)) #f)
-              (else (eq? as bs)))))
+              (else (%eieio-spec-equal? as bs)))))
+
+    (define (%eieio-spec-equal? a b)
+      ;; One specializer, for identity: class objects compare by `eq?' (a
+      ;; `derived-mode' marker is a vector of symbols, freshly built by
+      ;; each method's expansion, so it compares by content).
+      (if (or (vector? a) (vector? b))
+          (and (vector? a) (vector? b) (equal? a b))
+          (eq? a b)))
 
     (define (%eieio-add-method! name qualifier specializers procedure
                                 fixed optionals rest? contexts)
@@ -646,7 +655,8 @@
                       (%eieio-specs-equal? (vector-ref (car ms) 5)
                                            specializers)
                       (equal? (vector-ref (car ms) 6) contexts))
-                 (vector-set! entry 1 (append (reverse kept) (cdr ms))))
+                 (vector-set! entry 1
+                              (append (reverse kept) (cons record (cdr ms)))))
                 (else (loop (cdr ms) (cons (car ms) kept)))))))
 
     ;; **`&context' specializers** - `cl-generic.el''s. A context
@@ -745,6 +755,17 @@
                       (if (or (not (car args)) (null? (car args)))
                           (loop (cdr specs) (cdr args))
                           #f))
+                     ;; `(derived-mode MODE)' matches a mode symbol
+                     ;; whose parent chain includes MODE (`cl-generic''s
+                     ;; derived-mode generalizer).
+                     ((and (vector? (car specs))
+                           (eq? (vector-ref (car specs) 0)
+                                'eieio-derived-mode))
+                      (if (and (symbol? (car args))
+                               (memq (vector-ref (car specs) 1)
+                                     (derived-mode-all-parents (car args))))
+                          (loop (cdr specs) (cdr args))
+                          #f))
                      ((memq (car specs)
                             (class-precedence-list (class-of (car args))))
                       (loop (cdr specs) (cdr args)))
@@ -771,9 +792,19 @@
                   ;; ordering); it only ever meets `<top>' here.
                   ((eq? sa %eieio-null-specializer) #t)
                   ((eq? sb %eieio-null-specializer) #f)
+                  ;; `(derived-mode MODE)' specializers: the deeper mode
+                  ;; is the more specific one. A mixed pair with a class
+                  ;; keeps the table's order (nothing ported meets one).
+                  ((and (vector? sa) (vector? sb))
+                   (let ((ma (vector-ref sa 1)) (mb (vector-ref sb 1)))
+                     (cond ((eq? ma mb) #f)
+                           ((memq mb (derived-mode-all-parents ma)) #t)
+                           (else #f))))
+                  ((or (vector? sa) (vector? sb)) #f)
                   (else
                    (let cpl ((classes (class-precedence-list type)))
-                     (cond ((eq? sa (car classes)) #t)
+                     (cond ((null? classes) #f)
+                           ((eq? sa (car classes)) #t)
                            ((eq? sb (car classes)) #f)
                            (else (cpl (cdr classes))))))))))))
 
@@ -990,7 +1021,7 @@
       (cond ((symbol? datum)
              (syntax <top>))
             ((and (pair? datum) (pair? (cdr datum)) (null? (cddr datum))
-                  (symbol? (car datum)) (symbol? (cadr datum)))
+                  (symbol? (car datum)))
              (let ((class (cadr datum)))
                (cond ((eq? class 'null)
                       ;; The marker itself is a value in this library;
@@ -998,7 +1029,23 @@
                       ;; it, so the identifier is spliced.
                       (syntax %eieio-null-specializer))
                      ((eq? class 't) (syntax <top>))
-                     (else (%eieio-class-id stx class)))))
+                     ;; Emacs's cl-generic `(derived-mode MODE)' type
+                     ;; specializer (`cl-generic.el:1489'): the argument
+                     ;; is a *symbol* naming a major mode derived from
+                     ;; MODE. Magit's `magit-bookmark-get-buffer-create'
+                     ;; specializes the mode symbol this way.
+                     ((and (pair? class)
+                           (eq? (car class) 'derived-mode)
+                           (pair? (cdr class))
+                           (null? (cddr class))
+                           (symbol? (cadr class)))
+                      (quasisyntax
+                       (vector 'eieio-derived-mode
+                               #,(datum->syntax stx
+                                                (list 'quote (cadr class))))))
+                     ((symbol? class) (%eieio-class-id stx class))
+                     (else
+                      (error "cl-defmethod: bad specializer: ~s" class)))))
             (else
              (error "cl-defmethod: bad argument: ~s" datum))))
 
