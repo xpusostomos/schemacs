@@ -27725,3 +27725,13 @@ Order for the rest of the family: ediff-help, ediff-diff, ediff-wind,
 ediff-merg, ediff-mult, ediff-util, ediff, ediff-ptch, ediff-vers,
 ediff-hook - and `smerge-mode.el` for `magit-ediff-resolve-rest`,
 then `magit-ediff.scm` (595 lines).
+
+## ediff-help landed (2026-12-09)
+
+`schemacs/vc/ediff-help.scm` is `lisp/vc/ediff-help.el` whole; 8 tests.
+`ediff-documentation` goes through `*ediff-documentation-function*`
+(ediff.scm installs it). The 41-arm quick-help cond is generated from
+the C's table - a hand transcription swallowed the library twice.
+Next: ediff-diff (1,474 lines; needs the diff subprocess plumbing
+`ediff-diff-program` etc. and `ediff-exec-process`, which lives in
+ediff-util - so expect seams for the util half).

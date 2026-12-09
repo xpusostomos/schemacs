@@ -35795,3 +35795,26 @@ accessor pair in `(schemacs xdisp)` (ediff saves and rewrites it).
 
 Tests: `test/vc/ediff-init-test.scm` (17), every expectation measured
 on Emacs 31.1 first.
+
+# ediff-help, the second tranche (2026-12-09)
+
+`lisp/vc/ediff-help.el` (305 lines) is ported whole as
+`schemacs/vc/ediff-help.scm`: the seven help-message constants, the
+five `ediff-defvar-local`s, the click map, `ediff-set-help-overlays`,
+`ediff-help-for-quick-help`, the line-measuring pair,
+`ediff-set-help-message` and `ediff-customize`.
+
+Departures, all named in the header: the C's `ediff-documentation`
+(ediff.el's) is reached through `*ediff-documentation-function*`, which
+`ediff.scm` installs, because ediff.el is above this library;
+`ediff-use-long-help-message` is a defcustom read by calling it;
+`window-width` is `window-body-width` here. The 41-arm `cond` of
+`ediff-help-for-quick-help` was transcribed from the C's order with a
+script rather than by hand (a hand-written copy lost a paren and
+swallowed the rest of the library - the mechanical version is checked
+by the reader).
+
+Tests: `test/vc/ediff-help-test.scm` (8): the constants' lengths
+(measured on Emacs 31.1: 148/493/553/553/576/523/732/16), the brief
+and long compositions, a custom composer overriding, the quick-help
+overlays and the first-line length.
