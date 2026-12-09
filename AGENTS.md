@@ -27932,4 +27932,10 @@ the state it and `ediff-save-protected-variables` create.
 `ediff-save-protected-variables`/`-restore-` still need the variables
 they protect read through a registry: `ediff-protected-variables` is a
 list of Emacs symbols whose values are parameters or buffer-locals
-here.
+here. Two more symbol-walls stand between this and `ediff-setup`: its
+`setup-parameters` loop is `(set SYMBOL VALUE)` over an alist (the same
+registry, or a per-job list of setters), and `ediff-make-current-diff-
+overlay` needs the type dispatch the selection code already has. The
+small remaining prerequisites are `ediff-verify-file-buffer`/
+`-merge-buffer` (`:3132'`/`:3163'`), `ediff-choose-syntax-table`
+(`:3914'`) and `buffer-undo-list`'s disable (`buffer-disable-undo`).
