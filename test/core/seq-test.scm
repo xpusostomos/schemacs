@@ -6,7 +6,7 @@
         (only (srfi 64) test-assert test-equal test-begin test-end)
         (only (schemacs core seq) seq-filter seq-remove seq-find
               seq-reduce seq-every-p seq-empty-p seq-partition seq-take
-              seq-drop)
+              seq-drop seq-intersection)
         (only (schemacs subr)
               split-string replace-regexp-in-string shell-quote-argument
               string-trim string-trim-left string-trim-right)
@@ -114,3 +114,16 @@
   (seq-partition '() 2))
 
 (test-end "schemacs_editor_seq_partition")
+
+;; `seq-intersection' (measured on Emacs 31.1)
+(test-begin "schemacs_editor_seq_intersection")
+(test-equal "the elements in both, in sequence1's order"
+  '(2 3)
+  (seq-intersection '(1 2 3) '(2 3 4)))
+(test-equal "with an explicit test"
+  '("a" "c")
+  (seq-intersection '("a" "b" "c") '("c" "a") string=?))
+(test-equal "nothing in common is nil"
+  '()
+  (seq-intersection '() '(1)))
+(test-end "schemacs_editor_seq_intersection")

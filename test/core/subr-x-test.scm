@@ -5,7 +5,7 @@
 (import
  (scheme base)
  (only (srfi 64) test-assert test-equal test-begin test-end)
- (only (schemacs core subr-x) string-pad))
+ (only (schemacs core subr-x) string-pad string-truncate-left))
 
 (test-begin "schemacs_core_subr_x")
 
@@ -33,5 +33,16 @@
   (guard (e (#t #t))
     (string-pad "x" -1)
     #f))
+
+;; `string-truncate-left' (`subr-x.el:116'), measured on Emacs 31.1
+(test-equal "truncation prepends ... and keeps the tail"
+  "...fgh"
+  (string-truncate-left "abcdefgh" 6))
+(test-equal "a string that fits is unchanged"
+  "abc"
+  (string-truncate-left "abc" 6))
+(test-equal "a length of three leaves only the three dots"
+  "...f"
+  (string-truncate-left "abcdef" 3))
 
 (test-end)

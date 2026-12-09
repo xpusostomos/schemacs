@@ -53,13 +53,15 @@
     (scheme base)
     (scheme char)
     ;; the clock, and the local-time breakdown SRFI-19's date needs
-    (only (guile) ash cadddr caddr gettimeofday logand localtime
-          string-index tm:hour tm:mday tm:min tm:mon tm:sec tm:wday tm:year)
+    (only (guile) ash cadddr caddr gettimeofday gmtime logand localtime
+          string-index tm:isdst tm:gmtoff tm:hour tm:mday tm:min tm:mon
+          tm:sec tm:wday tm:year)
     ;; the substituted implementation - see the comment above
     (only (srfi srfi-19) date->string make-date)
     )
 
   (export current-time-string
+          decode-time
           current-time
           float-time
           format-time-string
@@ -191,6 +193,59 @@
          (two (tm:hour tm)) ":" (two (tm:min tm)) ":" (two (tm:sec tm))
          " "
          (number->string (+ 1900 (tm:year tm))))))
+
+    (define (%decode-time-dst isdst)
+      ;; Emacs's DST member: `t' when daylight saving is in effect, nil
+      ;; when not, -1 when unknown (`timefns.c''s decoder of
+      ;; `tm_isdst').  Guile's `tm:isdst' is the C's -1/0/1 integer.
+      ;;--------------------------------------------------------------
+      (cond ((< isdst 0) -1)
+            ((> isdst 0) #t)
+            (else #f)))
+
+    (define (decode-time . rest)
+      ;; GNU Emacs's `decode-time' (`timefns.c:1508'): "Decode a
+      ;; timestamp into (SEC MINUTE HOUR DAY MONTH YEAR DOW DST
+      ;; UTCOFF)." TIME nil is now, as `lisp-time-argument' reads it;
+      ;; ZONE nil is local time, `t' is Universal Time, and an integer
+      ;; is a UTC offset in seconds applied without daylight saving.
+      ;;
+      ;; Not carried, each named here: a ZONE that is a string (a TZ
+      ;; environment-variable value) or a list (as `current-time-zone'
+      ;; answers it) - Guile's `localtime' reads TZ at the call and
+      ;; offers no per-call zone, so a string would mean setting the
+      ;; process's environment for the duration; and FORM `t', whose SEC
+      ;; would be a (TICKS . HZ) timestamp where this answers an integer
+      ;; (both forms are the same instant, and the one reader in the
+      ;; tree calls `time-convert' on it).
+      ;;--------------------------------------------------------------
+      (let* ((time (if (pair? rest) (car rest) #f))
+             (zone (if (and (pair? rest) (pair? (cdr rest))) (cadr rest) #f))
+             (t (lisp-time-arguments time))
+             (secs (car t)))
+        (cond
+         ((not zone)
+          (let ((tm (localtime secs)))
+            (list (tm:sec tm) (tm:min tm) (tm:hour tm)
+                  (tm:mday tm) (+ 1 (tm:mon tm)) (+ 1900 (tm:year tm))
+                  (tm:wday tm) (%decode-time-dst (tm:isdst tm))
+                  ;; **Guile's `tm:gmtoff' has the sign of Emacs's
+                  ;; backwards** - measured, a "+07" zone answers
+                  ;; -25200 where Emacs's decode-time answers 25200 -
+                  ;; so it is negated here.
+                  (- (tm:gmtoff tm)))))
+         ((eq? zone #t)
+          (let ((tm (gmtime secs)))
+            (list (tm:sec tm) (tm:min tm) (tm:hour tm)
+                  (tm:mday tm) (+ 1 (tm:mon tm)) (+ 1900 (tm:year tm))
+                  (tm:wday tm) #f 0)))
+         ((integer? zone)
+          (let ((tm (gmtime (+ secs zone))))
+            (list (tm:sec tm) (tm:min tm) (tm:hour tm)
+                  (tm:mday tm) (+ 1 (tm:mon tm)) (+ 1900 (tm:year tm))
+                  (tm:wday tm) #f zone)))
+         (else
+          (error "decode-time: unsupported zone ~s" zone)))))
 
     (define (current-time)
       ;; GNU Emacs's `current-time': "Return the current time, as the

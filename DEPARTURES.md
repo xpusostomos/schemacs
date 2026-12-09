@@ -35991,3 +35991,83 @@ new default, edited and prefer regions left alone), the four
 state-of-diff classifications, `ediff-set-merge-mode` removing itself
 from the hook, the non-merge refusal's message, and `ediff-re-merge`
 driven through the minibuffer.
+
+# ediff-mult, the sixth tranche (2026-12-09)
+
+`lisp/vc/ediff-mult.el` (2,427 lines) is ported whole as
+`schemacs/vc/ediff-mult.scm`: the meta-list API, the directory
+intersection, the session group buffer (redraw, overlays, navigation,
+marking, hiding), the registry buffer, `ediff-filegroup-action` and its
+reads, the directory-difference buffer and the copy, and the quit path.
+
+**The layer.** `ediff-util` requires *this* file and this file requires
+ediff-util, so this is the lower library and every call upward is a
+seam: ediff-merg's `*ediff-recenter-function*`,
+`*ediff-unique-buffer-name-function*` (ediff-diff's),
+`*ediff-compute-custom-diffs-maybe-function*` (declared here),
+ediff.el's `*ediff-directories-internal-function*`,
+`*ediff-directory-revisions-internal-function*` and
+`*ediff-merge-files-function*`, and ediff-ptch's
+`*ediff-patch-file-internal-function*`.
+
+**Departures, all in the file's header.**
+
+- `ediff-default-filtering-regexp`'s value is *evaluated* by Emacs; a
+  Scheme library cannot evaluate an expression, so the option holds a
+  thunk and the two call sites call it.
+- `ediff-before-directory-setup-hooks` is run by
+  `ediff-show-meta-buffer` and **is defined nowhere in Emacs 31**
+  (`run-hooks` skips a void hook); it is an empty parameter.
+- `ediff-after-quit-hook-internal` is `ediff-util.el:30`'s `defvar`;
+  it is declared *here* because the startup hooks this file builds add
+  to it, and ediff-util imports it back.
+- The keymaps are built after the commands they name;
+  `ediff-meta-mode` takes an empty `ediff-meta-mode-map` and the
+  working buffer-local map is installed by `ediff-setup-meta-map`.
+- `beep` is `ding`; `(eval X t)` is the thunk call; a character is
+  inserted as a one-character string.
+- `ediff-documentation` is ediff.el's command and ediff.el is above
+  this library, so `E` and the menu item bind a private command over
+  ediff-help's `*ediff-documentation-function*`.
+- `ediff-get-directory-files-under-revision`'s `(featurep 'vc-hooks)`
+  arm is not carried (vc-hooks is not ported); its two `,v` probes are
+  kept.
+
+**The truthiness bugs this port had to fix, each once:**
+
+- `(while LIST ...)` on a Scheme list loops for ever at `'()`; every
+  such loop is `(while-e (pair? LIST) ...)`, and `(while (setq elt
+  (car LIST)) ...)` is an explicit guard plus `(set! elt (and (pair?
+  LIST) (car LIST)))`.
+- `(if (stringp X) ... )` used as a rebinding answered the
+  *unspecified* value for a nil X and `insert` raised on it; the two
+  `dir2`/`dir3` rebindings now say `#f`.
+- `(car '())` in `ediff-get-meta-info`/`ediff-get-meta-overlay-at-pos`/
+  `ediff-insert-dirs-in-meta-buffer` are Emacs's car-of-nil.
+- The redraws modify a read-only buffer under Emacs's
+  `(let ((buffer-read-only nil)) ...)`, which here is
+  `(parameterize ((*inhibit-read-only* #t)) ...)`.
+
+**Primitives this tranche added:**
+
+- `files.scm`: `null-device` (`files.el:234`; the Windows "NUL" arm is
+  named, not branched on).
+- `timefns.scm`: `decode-time` (`timefns.c:1508`) - nil/TIME, nil/`t`/
+  integer ZONE carried, a string or list ZONE named as not; the DST
+  member mapped to Emacs's t/nil/-1, and **Guile's `tm:gmtoff` negated**
+  (measured: Guile answers -25200 for a "+07" zone where Emacs answers
+  25200).
+- `simple.scm`: the nine `decoded-time-*` accessors (`simple.el:11509`'s
+  `(cl-defstruct ... :type list)`).
+- `core/seq.scm`: `seq-intersection` (`seq.el:567`).
+- `core/subr-x.scm`: `string-truncate-left` (`subr-x.el:116`).
+
+Tests: `test/vc/ediff-mult-test.scm` (20), every expectation Emacs
+31.1's on the same fixture (file times pinned so the listing's date
+column is deterministic): the meta-list API, `seq-intersection`'s
+answers on two directories with their membership codes, the group
+buffer's **whole text** (`buffer-string`, byte for byte), its
+read-only/unmodified state and overlay count, the measured navigation
+positions, and the four marking transitions including the hide that
+drops a session from the listing. `timefns-test` grew the three
+`decode-time` rows, `seq-test` and `subr-x-test` one group each.

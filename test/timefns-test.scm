@@ -2,7 +2,14 @@
  (scheme base)
  (scheme char)
  (only (srfi 64) test-assert test-equal test-begin test-end)
- (schemacs timefns)
+ (only (schemacs timefns) decode-time current-time format-time-string
+       time-convert make-lisp-time lisp-time-arguments time-since
+       time-less-p time-equal-p float-time current-time-string
+       time-add time-subtract)
+ (only (schemacs simple) decoded-time-second decoded-time-minute
+       decoded-time-hour decoded-time-day decoded-time-month
+       decoded-time-year decoded-time-weekday decoded-time-dst
+       decoded-time-zone)
  )
 
 ;; timefns.c's tests: the Lisp time and what is asked of it.
@@ -137,5 +144,31 @@ rest into USEC and PSEC" '(1 0 500000 0)
         (format-time-string "%q" '(27216 0 0 0))   ; 2026-07-01
         (format-time-string "%q" '(27300 0 0 0))   ; 2026-09-29
         (format-time-string "%q" (current-time))))
+
+;; `decode-time' (`timefns.c:1508'), measured on Emacs 31.1:
+;; (0 0 0 1 1 1970 4 nil 0) in Universal Time and
+;; (0 0 23 31 12 1969 3 nil -3600) for an hour west
+(test-equal "decoding the epoch in Universal Time"
+  '(0 0 0 1 1 1970 4 #f 0)
+  (decode-time 0 #t))
+(test-equal "an integer zone shifts the fields and is the UTCOFF"
+  '(0 0 23 31 12 1969 3 #f -3600)
+  (decode-time 0 -3600))
+(test-equal "the accessors read the members"
+  '(0 0 0 1 1 1970 4 #f 0)
+  (let ((dt (decode-time 0 #t)))
+    (list (decoded-time-second dt)
+          (decoded-time-minute dt)
+          (decoded-time-hour dt)
+          (decoded-time-day dt)
+          (decoded-time-month dt)
+          (decoded-time-year dt)
+          (decoded-time-weekday dt)
+          (decoded-time-dst dt)
+          (decoded-time-zone dt))))
+(test-equal "a nil decoded time reads as nil"
+  '(#f #f #f)
+  (list (decoded-time-month #f) (decoded-time-day #f)
+        (decoded-time-year #f)))
 
 (test-end "schemacs_editor_timefns")

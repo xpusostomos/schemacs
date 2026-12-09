@@ -53,6 +53,7 @@
     (only (schemacs fns) %substring mapconcat))
 
   (export string-limit string-pad string-join string-remove-suffix
+          string-truncate-left
           when-let* if-let* and-let* thread-first thread-last)
 
   (begin
@@ -205,6 +206,23 @@
                 (else (string-append
                        string
                        (make-string pad-length (or padding #\space))))))))
+
+    (define (string-truncate-left string length)
+      ;; GNU Emacs's `string-truncate-left' (`subr-x.el:116'): "If STRING
+      ;; is longer than LENGTH, return a truncated version. When
+      ;; truncating, \"...\" is always prepended to the string, so the
+      ;; resulting string may be longer than the original if LENGTH is 3
+      ;; or smaller."
+      ;;--------------------------------------------------------------
+      (let ((strlen (string-length string)))
+        (if (<= strlen length)
+            string
+            (let ((length (max 0 (- length 3))))
+              (string-append
+               "..."
+               (substring string
+                          (min (- strlen 1)
+                               (max 0 (- strlen length)))))))))
 
     (define (string-limit string length . rest)
       "Return a substring of STRING that is (up to) LENGTH characters long.

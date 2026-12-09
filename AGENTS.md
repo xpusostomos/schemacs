@@ -27816,3 +27816,38 @@ Next: ediff-mult (2,427, the meta-buffer machinery), then ediff-util
 library's four, and defines `ediff-setup-control-buffer` and
 `ediff-maybe-save-and-delete-merge`), ediff, ediff-ptch, ediff-vers,
 ediff-hook, smerge-mode, and magit-ediff last.
+
+## ediff-mult landed (2026-12-09)
+
+`schemacs/vc/ediff-mult.scm` is `lisp/vc/ediff-mult.el` whole; 20
+tests. It is the lower library of the ediff-mult/ediff-util cycle
+(ediff-util requires it), so its calls upward are seam parameters:
+ediff-merg's `*ediff-recenter-function*`,
+`*ediff-unique-buffer-name-function*` (ediff-diff),
+`*ediff-compute-custom-diffs-maybe-function*` (declared here),
+ediff.el's three internals and ediff-ptch's patch entry.
+
+Things the next session needs:
+
+- **`ediff-after-quit-hook-internal` is declared here** (ediff-util.el's
+  in Emacs) because this file's startup hooks add to it; ediff-util must
+  import it back.
+- **A `while` over a Scheme list must test `(pair? ...)`** - `'()` is
+  true and every such loop in this file had to be fixed. The same for
+  `(if (stringp X) ...)` used as a rebinding: it answers the
+  unspecified value for a nil X. And the redraws' `(let
+  ((buffer-read-only nil)) ...)` is `parameterize ((*inhibit-read-only*
+  #t))`.
+- New primitives: `decode-time` (timefns) with Guile's `tm:gmtoff`
+  **negated**, the `decoded-time-*` accessors (simple),
+  `seq-intersection`, `string-truncate-left`, `null-device` (files).
+- ediff-util, when ported, must install this library's six seams and
+  ediff-merg's four, and set `ediff-quit-merge-hook`'s standard.
+
+Full battery on the settled tree: **228 suites, exit 0**. The pty
+battery is still owed.
+
+Next: ediff-util (4,098, the big one - it installs every seam,
+defines `ediff-setup-control-buffer` and
+`ediff-maybe-save-and-delete-merge`), ediff, ediff-ptch, ediff-vers,
+ediff-hook, smerge-mode, and magit-ediff last.

@@ -537,7 +537,7 @@ directory-name-p
    ;; files.el's directory creation and subr.el's temp-file macro
    make-directory with-temp-file
 save-buffer
-   *before-save-hook* *after-save-hook* *write-file-functions*
+   *before-save-hook* *after-save-hook* *write-file-functions* null-device
    *find-file-hook* *after-set-visited-file-name-hook*
    *before-revert-hook* *after-revert-hook*
    set-visited-file-name
@@ -3630,6 +3630,11 @@ Used only by `save-buffer'."
       "Normal hook that is run after a buffer is saved to its file.
 Used only by `save-buffer'."
       :type 'hook :group 'files)
+
+    (define null-device "/dev/null")
+    ;; ^ GNU Emacs's `null-device' (`files.el:234'): "The system null
+    ;; device." Emacs's Windows build answers "NUL"; this tree runs on
+    ;; Unix (the departure is named here rather than branched on).
 
     (define *write-file-functions* (make-parameter '()))
     ;; ^ GNU Emacs's `write-file-functions' (`files.el:624'). "List of

@@ -261,6 +261,9 @@
 
   (export
    messages-buffer messages-buffer-mode
+   decoded-time-second decoded-time-minute decoded-time-hour
+   decoded-time-day decoded-time-month decoded-time-year
+   decoded-time-weekday decoded-time-dst decoded-time-zone
    string-empty-p
    fundamental-mode
    special-mode special-mode-hook special-mode-map
@@ -1563,6 +1566,24 @@ This variable has no effect when Transient Mark mode is off."
                   (if (< end (buffer-z ed))
                       (loop (- n 1) (+ end 1))
                       pos))))))
+
+    ;;----------------------------------------------------------------
+    ;; `decode-time''s accessors (`simple.el:11509'): Emacs's
+    ;; `(cl-defstruct ... :type list)' answers nine `nth' wrappers, and
+    ;; so do these - a nil struct answers nil rather than raising, which
+    ;; is what `(nth N nil)' is in Elisp.
+    ;;----------------------------------------------------------------
+    (define (%decoded-time-ref time n)
+      (nth n (or time '())))
+    (define (decoded-time-second time) (%decoded-time-ref time 0))
+    (define (decoded-time-minute time) (%decoded-time-ref time 1))
+    (define (decoded-time-hour time) (%decoded-time-ref time 2))
+    (define (decoded-time-day time) (%decoded-time-ref time 3))
+    (define (decoded-time-month time) (%decoded-time-ref time 4))
+    (define (decoded-time-year time) (%decoded-time-ref time 5))
+    (define (decoded-time-weekday time) (%decoded-time-ref time 6))
+    (define (decoded-time-dst time) (%decoded-time-ref time 7))
+    (define (decoded-time-zone time) (%decoded-time-ref time 8))
 
     (define (string-empty-p string)
       ;; GNU Emacs's `string-empty-p` (`simple.el:11590'): "Check whether

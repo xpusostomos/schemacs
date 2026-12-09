@@ -22,6 +22,7 @@
           (only (guile) sort random))
 
   (export seq-filter seq-remove seq-find seq-some seq-contains-p seq-union
+          seq-intersection
           seq-uniq seq-difference seq-reduce seq-every-p seq-set-equal-p
           seq-sort seq-sort-by seq-position seq-keep seq-subseq seq-take
           seq-drop seq-empty-p seq-partition seq-group-by seq-do-indexed
@@ -289,6 +290,27 @@
                     (reverse acc)
                     (finish (cdr rest) (accum acc (car rest)))))
               (reduce (cdr rest) (accum acc (car rest)))))))
+
+    (define (seq-intersection sequence1 sequence2 . testfn-arg)
+      ;; GNU Emacs's `seq-intersection' (`seq.el:567'): "Return copy of
+      ;; SEQUENCE1 with elements that do not appear in SEQUENCE2
+      ;; removed. \"Equality\" of elements is defined by the function
+      ;; TESTFN, which defaults to `equal'. This does not modify
+      ;; SEQUENCE1 or SEQUENCE2."
+      ;;
+      ;; The C is `seq-reduce' over `(seq-reverse sequence1)', consing an
+      ;; element that SEQUENCE2 holds, then the reduce's accumulator is
+      ;; the answer. `seq-reverse' is not carried (these are lists), so
+      ;; the reverse and the walk are spelled out.
+      ;;--------------------------------------------------------------
+      (let ((testfn (if (pair? testfn-arg) (car testfn-arg) equal?)))
+        (let loop ((rest (reverse sequence1)) (acc '()))
+          (if (null? rest)
+              acc
+              (loop (cdr rest)
+                    (if (seq-contains-p sequence2 (car rest) testfn)
+                        (cons (car rest) acc)
+                        acc))))))
 
     (define (seq-uniq sequence . testfn-arg)
       ;; GNU Emacs's `seq-uniq`: "Return a list of the elements of
