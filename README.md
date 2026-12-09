@@ -37,8 +37,10 @@ Here's what works already:
 * Tab bar and tab line modes
 * Narrowing
 * Language coloring, formatting
-* scheme/lisp/elisp modes, c, c++, awk, java, objective-c modes
+* scheme/lisp/elisp modes, c, c++, awk, java, objective-c, groovy modes
 * visual line mode, fill mode
+* customize UI
+* magit
 * And many more...
 
 ![Screen Shot](images/schemacs-screenshot-1.jpg)
@@ -82,8 +84,6 @@ project there.
 
 - [Guile-Cairo](https://www.nongnu.org/guile-cairo/) must be built
   and installed in a directory path that is listed in the `%load-path`
-  (Note, last I checked the Arch AUR guile-cairo is too old and won't work.
-  Suggesting downloading and sudo make install)
 
 - [Scheme Utils](https://github.com/xpusostomos/scheme-utils) should be
 built and installed locally.
