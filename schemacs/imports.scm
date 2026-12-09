@@ -209,6 +209,7 @@
     (except (schemacs undo)  text-editor-undo-list set!text-editor-undo-list)
     (schemacs uniquify)
     (schemacs vc add-log)
+    (schemacs vc diff)
     (schemacs vc ediff)
     (schemacs vc ediff-diff)
     (schemacs vc ediff-help)
@@ -222,6 +223,7 @@
     (except (schemacs vc ediff-wind)  ediff-multiframe ediff-mouse-pixel-position ediff-mouse-pixel-threshold ediff-grab-mouse)
     (schemacs vc log-edit)
     (schemacs vc pcvs-util)
+    (schemacs vc smerge-mode)
     (schemacs version)
     (schemacs view)
     (schemacs wid-edit)
@@ -733,6 +735,12 @@
     *describe-function-1-function*
     *describe-function-function*
     *describe-mode-outline*
+    *diff-command*
+    *diff-entire-buffers*
+    *diff-mode-function*
+    *diff-refine*
+    *diff-setup-whitespace-function*
+    *diff-switches*
     *directory-abbrev-alist*
     *directory-files-no-dot-files-regexp*
     *dired-actual-switches*
@@ -1380,6 +1388,7 @@
     *show-trailing-whitespace*
     *signal-wake-function*
     *small-temporary-file-directory*
+    *smerge-auto-leave*
     *special-event-map*
     *split-string-default-separators*
     *standard-display-table*
@@ -4269,8 +4278,22 @@
     detect-coding-bytes
     detect-coding-system
     detect-eol
+    diff
+    diff--coding-system-for-buffer
+    diff-backup
+    diff-buffer-with-file
+    diff-buffers
+    diff-check-labels
     diff-context?
+    diff-default-directory
     diff-file-junk-re
+    diff-file-local-copy
+    diff-latest-backup-file
+    diff-no-select
+    diff-process-filter
+    diff-sentinel
+    diff-switches
+    diff-use-labels
     digest-single-submenu
     digit-argument
     ding
@@ -4693,6 +4716,9 @@
     easy-menu-remove-item
     easy-menu-resolve-menu
     easy-menu-return-item
+    easy-mmode--next
+    easy-mmode--prev
+    easy-mmode-define-navigation
     easy-mmode-pretty-mode-name
     ebuffers
     ebuffers3
@@ -8321,6 +8347,10 @@
     set!paragraph-start
     set!read-symbol-shorthands
     set!show-paren-data-function
+    set!smerge-check-cache
+    set!smerge-conflict-style
+    set!smerge-ediff-buf
+    set!smerge-ediff-windows
     set!string-intervals
     set!subword-mode-variable!
     set!superword-mode-variable!
@@ -8646,6 +8676,46 @@
     smallest-font-height
     smath
     smax
+    smerge-auto-combine
+    smerge-auto-leave
+    smerge-base-face
+    smerge-base-re
+    smerge-basic-map
+    smerge-begin-re
+    smerge-check
+    smerge-check-cache
+    smerge-combine-with-next
+    smerge-conflict-style
+    smerge-diff
+    smerge-diff-base-lower
+    smerge-diff-base-upper
+    smerge-diff-upper-lower
+    smerge-ediff
+    smerge-ediff-buf
+    smerge-ediff-windows
+    smerge-end-re
+    smerge-ensure-match
+    smerge-find-conflict
+    smerge-keep-all
+    smerge-keep-base
+    smerge-keep-current
+    smerge-keep-lower
+    smerge-keep-n
+    smerge-keep-upper
+    smerge-kill-current
+    smerge-lower-face
+    smerge-lower-re
+    smerge-markers-face
+    smerge-match-conflict
+    smerge-match-names
+    smerge-mode
+    smerge-mode-map
+    smerge-mode-variable
+    smerge-next
+    smerge-prev
+    smerge-remove-props
+    smerge-start-session
+    smerge-upper-face
     some-window
     sopen
     sort

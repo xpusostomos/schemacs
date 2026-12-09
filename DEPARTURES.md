@@ -36706,3 +36706,79 @@ removed), and the Tools menu's keys - `(shell-commands compile compare
 ediff-merge epatch separator-compare)`, which is Emacs's relative order
 for the entries this tree has (its iteration order is the display
 order). Full suite battery: **233 suites, exit 0**.
+
+# vc/diff.el, easy-mmode navigation, and smerge-mode tranche 1
+# (2026-12-10)
+
+## `lisp/vc/diff.el` is ported whole
+
+`schemacs/vc/diff.scm` has the options, `diff-check-labels`,
+`diff-file-local-copy`, `diff-no-select` with its process filter, the
+sentinel, and the four commands (`diff`, `diff-backup`,
+`diff-buffer-with-file`, `diff-buffers`). Porting it exposed four
+things:
+
+- **The default switches follow GITE's 32.0.50 source**, `("-u" "-r")`;
+  the installed Emacs 31.1 has `("-u")`. The cc-mode rule applies (the
+  source is the reference when the binary and the source disagree); the
+  test says so where it asserts the built command line.
+- **`diff-switches` is a Lisp-2 pair**: the option is
+  `*diff-switches*`, the prompting function keeps Emacs's name.
+- **`diff-no-select`'s `(fboundp 'make-process)` is the constant true**
+  (portable `make-process` exists; no function obarray), and the
+  fallback arm is kept, unreachable.
+- **The synchronous arm binds `default-directory` to
+  `temporary-file-directory` and `inhibit-read-only`**, exactly where
+  the C does (`diff.el:226`): `call-process` into the read-only `*Diff*`
+  buffer otherwise signals "Buffer is read-only".
+- `diff-mode` and `diff-setup-whitespace` arrive through
+  `*diff-mode-function*`/`*diff-setup-whitespace-function*`, whose
+  defaults signal by name; a `diff-mode.scm` installs them.
+
+## `easy-mmode-define-navigation`
+
+`easy-mmode--next`/`--prev` and the macro are ported
+(`easy-mmode.el:753'-`:856'`). Its **re-centring half is a seam**:
+`pos-visible-in-window-p`, `window-start`, `recenter` and
+`set-window-start` are `xdisp.scm`'s, and easy-mmode is far below it,
+so `*easy-mmode-make-entry-visible-function*` carries that block.
+**It is not yet installed by xdisp** - a named gap: `smerge-next`
+moves and does not recentre until it is. The macro names its two
+commands from BASE with the call site's lexical context (the
+`define-minor-mode` device), and an empty BODY emits no body form
+(`(begin)` is an empty lambda body to psyntax).
+
+## smerge-mode, tranche 1
+
+`schemacs/vc/smerge-mode.scm` has the conflict model
+(`smerge-match-conflict`, `smerge-find-conflict`, `smerge-check`), the
+keep/kill/diff commands, `smerge-combine-with-next`, `smerge-auto-
+combine`, `smerge-ediff`, `smerge-mode` and `smerge-start-session`.
+Every expectation in `test/vc/smerge-mode-test.scm` (7) is Emacs
+31.1's on the same fixtures: the 2-way match data `(5 52 18 24 nil nil
+32 38 nil nil 31 32)`, `smerge-check` answering 18/nil, the three keep
+texts, `smerge-next`'s position 5, and `smerge-ediff`'s control buffer,
+`*conf.txt UPPER=HEAD*`/`*conf.txt LOWER=other*`, the merged quit-hook
+(two entries) and the two buffers' texts.
+
+Departures, all in the file header:
+
+- the three `define-obsolete-face-alias` forms (no face aliases here);
+- `smerge-auto-leave`'s undo-list push (no `buffer-undo-list`);
+- `smerge-text-properties`' `keymap` entry (the context menu);
+- the menu's Resolve/Refine items (their tranches);
+- `diff-refine` declared in smerge (diff-mode's home) until
+  `diff-mode.scm`;
+- the navigation's `smerge-refine` body (refine tranche).
+
+Two ports-in-miniature it needed besides: `smerge-check`'s cache is a
+`(match-data . (POINT TICK))` cons reread through the buffer-slot
+accessor pair (the C's `defvar-local`), and `smerge-ediff`'s
+`(funcall mode)` goes through the command table
+(`command-record-named`/`command-procedure`), because a mode symbol has
+no function cell here.
+
+Not yet ported, with what each waits on: the resolve cluster (its
+`vc`/diff-mode arms), the refine cluster (`call-process diff` on two
+temp files - the next tranche), `smerge-swap`, `smerge-makeup-conflict`,
+`smerge-popup-context-menu` and `smerge-vc-next-conflict`.

@@ -28250,3 +28250,29 @@ diff-mode needed), `smerge-ediff` (the command that hands the three
 regions to Ediff) and the mode itself. Then `magit-ediff.scm` (595),
 which needs `smerge-mode` for `magit-ediff-resolve-rest`, and Magit is
 complete.
+
+## diff.el, smerge-mode tranche 1, and easy-mmode navigation (2026-12-10)
+
+`schemacs/vc/diff.scm` is `lisp/vc/diff.el` whole (diff-mode behind two
+signalling seams), `schemacs/vc/smerge-mode.scm` has smerge tranche 1
+(the conflict model, keep/kill/diff/combine, `smerge-ediff`, the mode),
+and `easy-mmode-define-navigation` with `--next`/`--prev` is in
+core/easy-mmode. `test/vc/diff-test.scm` (5) and
+`test/vc/smerge-mode-test.scm` (7) are in the runner; batteries as
+reported in /tmp.
+
+What the next session needs:
+
+- **Install the navigation's recentring**: xdisp.scm should set
+  `*easy-mmode-make-entry-visible-function*` to the
+  visible-end/recenter block (the C is `easy-mmode--next`'s tail); the
+  seam is the only thing between smerge-next and Emacs's behaviour.
+- smerge tranche 2: the refine cluster (`smerge-refine-regions` and the
+  `smerge--refine-*` helpers - they run `call-process diff` on two temp
+  files and need overlay properties, all present), then resolve (its
+  vc/diff-mode arms as seams), `smerge-swap`, `smerge-makeup-conflict`,
+  the context menu and `smerge-vc-next-conflict`. After that the
+  `smerge-mode` menu's Resolve/Refine items and the navigation body's
+  `smerge-refine` come back.
+- Then `magit-ediff.scm` (595): it needs `smerge-ediff` (now here),
+  `smerge-ediff-buf`/`-windows` (exported) and `smerge-mode` only.

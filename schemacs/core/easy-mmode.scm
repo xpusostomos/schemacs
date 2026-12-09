@@ -55,7 +55,7 @@
     ;; and `syntax->datum' how a clause's keyword is read.
     ;; `quasisyntax' and `unsyntax' are what the templates below are
     ;; written with - `#`' and `#,' - and `(scheme base)' has neither.
-    (only (guile) datum->syntax delq format identifier? module-defined?
+    (only (guile) datum->syntax delq format generate-temporaries identifier? module-defined?
           module-ref current-module quasisyntax syntax syntax->datum
           syntax-case unsyntax unsyntax-splicing)
     (only (schemacs subr)
@@ -76,7 +76,12 @@
     ;; mode's command through a property this macro files, because a
     ;; Scheme symbol is not callable.
     (only (schemacs custom) custom-set-minor-mode)
-    (only (schemacs editfns) current-message message)
+    (only (schemacs editfns) current-message message point point-min
+          point-max goto-char widen buffer-narrowed-p save-excursion)
+    (only (schemacs search) looking-at re-search-forward re-search-backward
+          match-beginning match-end)
+    (only (schemacs subr) user-error)
+
     (only (schemacs command)
           called-interactively? current-prefix-arg define-command
           uarg->integer)
@@ -86,6 +91,7 @@
    define-minor-mode
    define-globalized-minor-mode
    easy-mmode-pretty-mode-name
+   easy-mmode--next easy-mmode--prev easy-mmode-define-navigation
    )
 
   (begin
@@ -721,4 +727,148 @@ Disable the mode if ARG is a negative number.\n\n"
                    (put #,quoted-enable-in-buffer
                         'definition-name
                         #,quoted-global))))))))
-    ))
+    
+    ;;----------------------------------------------------------------
+    ;; `easy-mmode-define-navigation` - `easy-mmode.el:753`-`:856`
+    ;;----------------------------------------------------------------
+
+    (define *easy-mmode-make-entry-visible-function*
+      ;; `easy-mmode--next`'s re-centring, whose window queries
+      ;; (`pos-visible-in-window-p`, `window-start`, `recenter`,
+      ;; `set-window-start`) are `xdisp.scm`'s. xdisp installs the real
+      ;; one as it loads; until then it does nothing, which is the
+      ;; behaviour of a build without them.
+      (make-parameter (lambda (re endfun) #f)))
+
+    (define (easy-mmode--prev re name count . rest)
+      ;; "Go to the COUNT'th previous occurrence of RE. If none, error
+      ;; with NAME."
+      (let ((endfun (and (pair? rest) (car rest)))
+            (narrowfun (and (pair? rest) (pair? (cdr rest)) (cadr rest))))
+        (if (not count) (set! count 1))
+        (if (< count 0)
+            (easy-mmode--next re name (- count) endfun narrowfun)
+            (let ((re-narrow (and narrowfun
+                                  (let ((n (buffer-narrowed-p)))
+                                    (widen)
+                                    n))))
+              (if (and (not (= count 0))
+                       (save-excursion
+                         (goto-char (if (re-search-backward re #f #t 1)
+                                        (match-end 0) (point-min)))
+                         (re-search-forward re #f #t 1))
+                       (< (match-beginning 0) (point))
+                       (< (point) (match-end 0)))
+                  (begin
+                    (goto-char (match-beginning 0))
+                    (set! count (- count 1))))
+              (if (not (re-search-backward re #f #t count))
+                  (user-error "No previous ~a" name))
+              (if re-narrow (narrowfun))))))
+
+    (define (easy-mmode--next re name count . rest)
+      ;; "Go to the next COUNT'th occurrence of RE. If none, error with
+      ;; NAME."
+      (let ((endfun (and (pair? rest) (car rest)))
+            (narrowfun (and (pair? rest) (pair? (cdr rest)) (cadr rest))))
+        (if (not count) (set! count 1))
+        (if (< count 0)
+            (easy-mmode--prev re name (- count) endfun narrowfun)
+            (begin
+              (if (looking-at re) (set! count (+ count 1)))
+              (let ((re-narrow (and narrowfun
+                                    (let ((n (buffer-narrowed-p)))
+                                      (widen)
+                                      n))))
+                (if (not (re-search-forward re #f #t count))
+                    (if (looking-at re)
+                        (goto-char (or (if endfun (endfun)) (point-max)))
+                        (user-error "No next ~a" name))
+                    (begin
+                      (goto-char (match-beginning 0))
+                      ((*easy-mmode-make-entry-visible-function*)
+                       re endfun)))
+                (if re-narrow (narrowfun)))))))
+
+    (define (easy-mmode--navigation-expansion base-id stx-re stx-name
+                                              stx-endfun stx-narrowfun
+                                              body-form)
+      ;; Builds the two `define-command' forms for BASE-next/BASE-prev,
+      ;; named from BASE with the call site's lexical context - the
+      ;; `define-minor-mode' device (a `syntax-rules' template cannot
+      ;; make a name).
+      (let* ((base-datum (syntax->datum base-id))
+             (base-name (symbol->string base-datum))
+             (next-id (datum->syntax base-id
+                                     (string->symbol
+                                      (string-append base-name "-next"))))
+             (prev-id (datum->syntax base-id
+                                     (string->symbol
+                                      (string-append base-name "-prev"))))
+             (rest-next (car (generate-temporaries (list (syntax rest)))))
+             (rest-prev (car (generate-temporaries (list (syntax rest)))))
+             (name-val (let ((d (syntax->datum stx-name)))
+                         (if (string? d) d base-name)))
+             (next-doc (string-append
+                        "Go to the next COUNT'th " name-val ".\n"
+                        "Interactively, COUNT is the prefix numeric argument, "
+                        "and defaults to 1."))
+             (prev-doc (string-append
+                        "Go to the previous COUNT'th " name-val ".\n"
+                        "Interactively, COUNT is the prefix numeric argument, "
+                        "and defaults to 1.")))
+        (if body-form
+            #`(begin
+                (define-command (#,next-id . #,rest-next)
+                  #,next-doc
+                  (interactive "p")
+                  (easy-mmode--next #,stx-re #,stx-name
+                                    (and (pair? #,rest-next) (car #,rest-next))
+                                    #,stx-endfun #,stx-narrowfun)
+                  #,body-form)
+                (define-command (#,prev-id . #,rest-prev)
+                  #,prev-doc
+                  (interactive "p")
+                  (easy-mmode--prev #,stx-re #,stx-name
+                                    (and (pair? #,rest-prev) (car #,rest-prev))
+                                    #,stx-endfun #,stx-narrowfun)
+                  #,body-form))
+            #`(begin
+                (define-command (#,next-id . #,rest-next)
+                  #,next-doc
+                  (interactive "p")
+                  (easy-mmode--next #,stx-re #,stx-name
+                                    (and (pair? #,rest-next) (car #,rest-next))
+                                    #,stx-endfun #,stx-narrowfun))
+                (define-command (#,prev-id . #,rest-prev)
+                  #,prev-doc
+                  (interactive "p")
+                  (easy-mmode--prev #,stx-re #,stx-name
+                                    (and (pair? #,rest-prev) (car #,rest-prev))
+                                    #,stx-endfun #,stx-narrowfun))))))
+
+    (define (easy-mmode--navigation-expand stx)
+      (syntax-case stx ()
+        ((_ base re)
+         (easy-mmode--navigation-expansion (syntax base) (syntax re)
+                                           (syntax base) #f #f #f))
+        ((_ base re name)
+         (easy-mmode--navigation-expansion (syntax base) (syntax re)
+                                           (syntax name) #f #f #f))
+        ((_ base re name endfun)
+         (easy-mmode--navigation-expansion (syntax base) (syntax re)
+                                           (syntax name) (syntax endfun)
+                                           #f #f))
+        ((_ base re name endfun narrowfun)
+         (easy-mmode--navigation-expansion (syntax base) (syntax re)
+                                           (syntax name) (syntax endfun)
+                                           (syntax narrowfun) #f))
+        ((_ base re name endfun narrowfun body ...)
+         (easy-mmode--navigation-expansion
+          (syntax base) (syntax re) (syntax name) (syntax endfun)
+          (syntax narrowfun) (syntax (begin body ...))))))
+
+    (define-syntax easy-mmode-define-navigation
+      ;; "Define BASE-next and BASE-prev to navigate in the buffer."
+      (lambda (stx) (easy-mmode--navigation-expand stx)))
+))
