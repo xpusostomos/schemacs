@@ -36153,3 +36153,38 @@ the keymaps, `ediff-setup`, `ediff-setup-control-buffer`,
 `ediff-read-file-name`'s wrappers, `ediff-save-buffer`, the
 region-comparison cluster, `ediff-compute-custom-diffs-maybe`,
 `ediff-make-current-diff-overlay` and the rest.
+
+# ediff-util, tranche 3: the control buffer (2026-12-10)
+
+`ediff-mode`, `ediff-set-keys`, `ediff-reload-keymap`,
+`ediff-setup-keymap` and `ediff-setup-control-buffer`
+(`ediff-util.el:51'-`:570'`), with the two buffer-locals
+`ediff-select-control-window-on-setup` and `ediff-mode-map` and the
+library's own copy of the `ediff-defvar-local` macro.
+
+**Departures:**
+
+- Every keymap binding is the command's **symbol** (`'ediff-next-difference`),
+  as Emacs's `#'name` is; the command loop resolves a symbol through
+  the command table, and several of these commands are defined later
+  in the file. Binding the procedure would be a forward reference.
+- `(fset 'ediff-mode-map ediff-mode-map)` is not carried: there is no
+  obarray, and the buffer-local slot is the map's home.
+- The saved window-configuration string prints each window as its
+  object address rather than `%S` (a record cannot be printed through
+  the format machinery), and the boolean members as "t"/"-".
+- `ediff-mode` sets `major-mode`/`mode-name` through their setters,
+  which is what the C's two `setq`s are here.
+
+Tests: `test/vc/ediff-util-test.scm` is 20 - the three new rows are
+`ediff-mode`'s major-mode and mode name, the two-way map's `n`/`q`/
+`SPC`/`a`/`b`/`C-l` lookups and a merge job's `a`/`b`/`r` lookups, all
+`lookup-key` answers as Emacs gives them.
+
+Still to port (the header's list): `ediff-setup`, `ediff-update-diffs`
+and the revert, the toggles, quit/janitor/suspend,
+`ediff-maybe-save-and-delete-merge`, `ediff-status-info`,
+`ediff-save-buffer`, the region-comparison cluster,
+`ediff-compute-custom-diffs-maybe`, `ediff-make-current-diff-overlay`,
+`ediff-other-buffer`, `ediff-submit-report`, and the version-control
+helpers (`ediff-maybe-checkout` and its three predicates).

@@ -27919,3 +27919,17 @@ What the next session needs before the rest:
   now has (a buffer-local is an accessor pair here, not a symbol).
 - `ediff-refresh-mode-lines` and `ediff-setup-windows` are ediff-wind's
   and already ported; the seam parameters below are installed.
+
+## ediff-util tranche 3 landed (2026-12-10)
+
+`ediff-mode`, the control keymap (`ediff-set-keys`/`ediff-setup-keymap`,
+every binding a command SYMBOL) and `ediff-setup-control-buffer` are
+in; 20 tests. The next gate is `ediff-setup` itself - it builds the
+control buffer, calls ediff-wind's `ediff-setup-windows` and
+ediff-diff's `ediff-setup-diff-regions-function`, and everything left
+(the toggles, quit, status, save-buffer, the comparison cluster) reads
+the state it and `ediff-save-protected-variables` create.
+`ediff-save-protected-variables`/`-restore-` still need the variables
+they protect read through a registry: `ediff-protected-variables` is a
+list of Emacs symbols whose values are parameters or buffer-locals
+here.

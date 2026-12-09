@@ -14,7 +14,8 @@
        ediff-get-region-contents ediff-get-diff-posn
        ediff-empty-diff-region-p ediff-whitespace-diff-region-p
        ediff-make-bullet-proof-overlay ediff-diff-at-point ediff-copy-diff
-       ediff-place-flags-in-buffer1 ediff-remove-flags-from-buffer)
+       ediff-place-flags-in-buffer1 ediff-remove-flags-from-buffer
+       ediff-mode ediff-set-keys ediff-mode-map)
  (only (schemacs vc ediff-diff)
        *ediff-unique-buffer-name-function* *ediff-make-temp-file-function*
        *ediff-get-diff-posn-function* *ediff-empty-diff-region-p-function*
@@ -29,9 +30,11 @@
        ediff-killed-diffs-alist
        ediff-highlighting-style set!ediff-highlighting-style
        *ediff-before-flag-bol*
-       *ediff-after-flag-eol* *ediff-before-flag-mol* *ediff-after-flag-mol*)
+       *ediff-after-flag-eol* *ediff-before-flag-mol* *ediff-after-flag-mol*
+       set!ediff-job-name ediff-job-name)
 
- (only (schemacs buffer) overlay-put overlay-get)
+ (only (schemacs buffer) overlay-put overlay-get major-mode mode-name
+       kill-all-local-variables use-local-map)
  (only (schemacs buffer) get-buffer-create current-buffer *current-buffer*
        allocate-buffer erase-buffer make-overlay overlay-start overlay-end
        overlay-get move-overlay buffer-file-name set!buffer-file-name
@@ -40,7 +43,9 @@
  (only (schemacs files) temporary-file-directory delete-file
        insert-file-contents)
  (only (schemacs fileio) file-exists-p file-name-directory)
- (only (schemacs fns) concat))
+ (only (schemacs fns) concat)
+ (only (schemacs keymap) lookup-key)
+ (only (schemacs subr) kbd))
 
 (test-begin "schemacs_vc_ediff_util")
 
@@ -246,5 +251,43 @@
         (list ok1 ok2
               (overlay-get %cp-oa 'before-string)
               (overlay-get %cp-oa 'after-string))))))
+
+;;----------------------------------------------------------------
+;; `ediff-mode' and the control-buffer keymap (measured lookups)
+;;----------------------------------------------------------------
+(define %mode-buf (allocate-buffer))
+
+(test-equal "ediff-mode sets the major mode and mode name"
+  '(ediff-mode "Ediff")
+  (parameterize ((*current-buffer* %mode-buf))
+    (ediff-mode)
+    (set!ediff-job-name 'ediff-files)
+    (list (major-mode) (mode-name))))
+
+(test-equal "the two-way map binds n, q, SPC and the copy keys"
+  '(ediff-next-difference ediff-quit ediff-next-difference
+    ediff-copy-A-to-B ediff-copy-B-to-A ediff-recenter)
+  (parameterize ((*current-buffer* %mode-buf))
+    (set!ediff-job-name 'ediff-files)
+    (ediff-set-keys)
+    (let ((m (ediff-mode-map)))
+      (list (lookup-key m "n")
+            (lookup-key m "q")
+            (lookup-key m "SPC")
+            (lookup-key m "a")
+            (lookup-key m "b")
+            (lookup-key m (kbd "C-l"))))))
+
+(test-equal "a merge job's map copies A->C and B->C instead"
+  '(ediff-copy-A-to-C ediff-copy-B-to-C ediff-restore-diff-in-merge-buffer)
+  ;; A fresh control buffer: `ediff-set-keys' keeps an existing map, as
+  ;; Emacs's does (each session makes its own buffer).
+  (parameterize ((*current-buffer* (allocate-buffer)))
+    (set!ediff-job-name 'ediff-merge-files)
+    (ediff-set-keys)
+    (let ((m (ediff-mode-map)))
+      (list (lookup-key m "a")
+            (lookup-key m "b")
+            (lookup-key m "r")))))
 
 (test-end "schemacs_vc_ediff_util")

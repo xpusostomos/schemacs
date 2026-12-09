@@ -73,14 +73,16 @@
   ;;     and `this-command', a procedure, is shown by its name.
   (import
     (scheme base)
-    (only (guile) parameterize procedure-name)
+    (only (guile) parameterize procedure-name object-address syntax
+          unsyntax quasisyntax syntax-case datum->syntax syntax->datum)
     (only (schemacs core syntax-macros) while-e)
     (only (schemacs buffer) get-buffer get-buffer-create current-buffer
           *inhibit-read-only*
           *current-buffer* with-current-buffer buffer-local-value
           make-overlay overlay-get overlay-put overlay-buffer delete-overlay
           overlayp buffer-live-p
-          buffer-file-name default-directory buffer-read-only?)
+          buffer-file-name default-directory buffer-read-only? erase-buffer
+          set-buffer set-buffer-modified-p set-buffer-local-value!)
     (only (schemacs editfns) point point-min point-max goto-char message
           format format-message buffer-substring char-after save-excursion
           narrow-to-region widen bolp insert delete-region)
@@ -136,6 +138,8 @@
           ediff-reset-mouse
           ediff-skip-diff-region-function set!ediff-current-difference
           ediff-barf-if-not-control-buffer ediff-highlighting-style
+          ediff-mode-hook ediff-keymap-setup-hook ediff-word-mode
+          ediff-no-emacs-help-in-control-buffer
           set!ediff-highlighting-style *ediff-verbose-p*
           *ediff-before-flag-bol* *ediff-after-flag-eol*
           *ediff-before-flag-mol* *ediff-after-flag-mol*)
@@ -148,19 +152,28 @@
     (only (schemacs simple) *this-command*)
     (only (schemacs simple) *this-command* *last-command* count-lines
           *next-screen-context-lines* deactivate-mark)
+    (only (schemacs symbol-props) put)
+    (only (schemacs keymap) define-key make-sparse-keymap)
+    (only (schemacs subr) kbd)
+    (only (schemacs subr) suppress-keymap)
     (only (schemacs command) define-command prefix-numeric-value
           call-interactively current-prefix-arg *last-command-event*)
     (only (schemacs window) with-selected-window save-selected-window
-          scroll-left scroll-right)
+          scroll-left scroll-right switch-to-buffer)
     (only (schemacs buffer) save-current-buffer)
-    (only (schemacs xdisp) window-end pos-visible-in-window-p)
+    (only (schemacs xdisp) window-end pos-visible-in-window-p
+          fit-window-to-buffer)
+    (only (schemacs buffer) major-mode set!major-mode mode-name set!mode-name
+          kill-all-local-variables use-local-map)
     (only (schemacs frame) window-height window-width)
     (only (schemacs indentc) move-to-window-line)
     (only (schemacs scroll-bar) scroll-up scroll-down)
     (only (schemacs frame) frame-live-p select-frame-set-input-focus
           window-height window-width window-live-p selected-window
           window-start set-window-start! recenter display-graphic-p
-          raise-frame window-frame)
+          raise-frame window-frame window-dedicated-p
+          set-window-dedicated-p frame-root-window window-combined-p
+          window-total-height)
     (only (schemacs keyboard) this-command-keys sit-for)
     (only (schemacs dispnew) ding)
     (only (schemacs vc ediff-diff)
@@ -173,8 +186,14 @@
           ediff-setup-windows ediff-with-live-window
           ediff-control-frame
           ediff-refresh-mode-lines ediff-control-window
+          set!ediff-control-window set!ediff-window-config-saved
+          ediff-window-config-saved ediff-split-window-function
+          ediff-wide-display-p
           ediff-get-visible-buffer-window)
-    (only (schemacs vc ediff-help) ediff-use-long-help-message)
+    (only (schemacs vc ediff-help) ediff-use-long-help-message
+          ediff-help-for-quick-help ediff-set-help-message
+          ediff-indent-help-message ediff-set-help-overlays
+          ediff-help-message)
     (only (schemacs vc ediff-merg)
           *ediff-recenter-function* *ediff-copy-diff-function*
           *ediff-jump-to-difference-function*
@@ -182,7 +201,10 @@
           ediff-merge-region-is-non-clash-to-skip
           ediff-skip-merge-region-if-changed-from-default-p
           ediff-set-state-of-diff-in-all-buffers))
-  (export ediff-empty-diff-region-p ediff-whitespace-diff-region-p
+  (export ediff-mode ediff-set-keys ediff-reload-keymap
+          ediff-setup-keymap ediff-mode-map
+          ediff-select-control-window-on-setup ediff-setup-control-buffer
+          ediff-empty-diff-region-p ediff-whitespace-diff-region-p
           ediff-visible-region ediff-operate-on-windows
           ediff-scroll-vertically ediff-scroll-horizontally
           ediff-position-region ediff-get-lines-to-region-end
@@ -1621,6 +1643,248 @@
                      (ediff-get-diff-posn 'Ancestor 'end #f ctl-buf)
                      (ediff-get-diff-posn 'Ancestor 'beg #f ctl-buf)
                      job-name))))))))
+
+
+    (define-syntax ediff-defvar-local
+      ;; "(symbol value &optional doc)", Emacs's macro at `ediff-init.el:64'.
+      ;; Each library that uses it repeats it.
+      (lambda (stx)
+        (syntax-case stx ()
+          ((_ name val)
+           (let* ((n (syntax->datum #'name))
+                  (setter (datum->syntax
+                           stx
+                           (string->symbol
+                            (string-append "set!" (symbol->string n)))))
+                  (key (datum->syntax stx (list 'quote n))))
+             (quasisyntax
+              (begin
+                (define (#,(syntax name) . %buffer-arg)
+                  (buffer-local-value
+                   (if (pair? %buffer-arg) (car %buffer-arg) (current-buffer))
+                   #,key #,(syntax val)))
+                (define (#,setter value . %buffer-arg)
+                  (set-buffer-local-value!
+                   (if (pair? %buffer-arg) (car %buffer-arg) (current-buffer))
+                   #,key value))
+                (put #,key 'permanent-local #t)))))
+          ((_ name val doc)
+           (let* ((n (syntax->datum #'name))
+                  (setter (datum->syntax
+                           stx
+                           (string->symbol
+                            (string-append "set!" (symbol->string n)))))
+                  (key (datum->syntax stx (list 'quote n))))
+             (quasisyntax
+              (begin
+                (define (#,(syntax name) . %buffer-arg)
+                  #,(syntax doc)
+                  (buffer-local-value
+                   (if (pair? %buffer-arg) (car %buffer-arg) (current-buffer))
+                   #,key #,(syntax val)))
+                (define (#,setter value . %buffer-arg)
+                  (set-buffer-local-value!
+                   (if (pair? %buffer-arg) (car %buffer-arg) (current-buffer))
+                   #,key value))
+                (put #,key 'permanent-local #t))))))))
+
+    ;;================================================================
+    ;; Tranche 3: the control buffer - `ediff-mode', its keymap and
+    ;; `ediff-setup-control-buffer' (`ediff-util.el:51'-`:570')
+    ;;================================================================
+
+    (ediff-defvar-local ediff-select-control-window-on-setup #t)
+    (ediff-defvar-local ediff-mode-map #f
+      "Local keymap used in Ediff mode.")
+    (ediff-defvar-local ediff-command-begin-time 0)
+
+    (define (%ediff-window-token w)
+      ;; Emacs's `%S' of a window in the saved-config string; a record
+      ;; cannot be printed here without the record printer, and the
+      ;; string only has to change when the arrangement does.
+      (if w (number->string (object-address w)) "-"))
+
+    (define (ediff-mode)
+      ;; "Ediff mode controls all operations in a single Ediff session."
+      ;; (The docstring's command list is in Emacs's.) The C's comment
+      ;; on `run-hooks' is kept: the control buffer is read-only and is
+      ;; not supposed to be modified by minor modes, so `run-mode-hooks'
+      ;; adds nothing over `run-hooks'.
+      (kill-all-local-variables)
+      (set!major-mode 'ediff-mode)
+      (set!mode-name "Ediff")
+      (run-hooks ediff-mode-hook))
+
+    (define (ediff-set-keys)
+      ;; "Set up Ediff keymap, if necessary."
+      (if (not (ediff-mode-map))
+          (ediff-setup-keymap))
+      (use-local-map (ediff-mode-map)))
+
+    (define-command (ediff-reload-keymap)
+      ;; "Reload Ediff keymap. For debugging only."
+      (interactive '())
+      (set!ediff-mode-map #f)
+      (ediff-set-keys))
+
+    (define (ediff-setup-keymap)
+      ;; "Set up the keymap used in the control buffer of Ediff."
+      ;;
+      ;; **Every binding is the command's SYMBOL**, as Emacs's `#'name`
+      ;; is; the command loop resolves a symbol through the command
+      ;; table (the tree's obarray), and several of these commands are
+      ;; defined later in this file.
+      (set!ediff-mode-map (make-sparse-keymap))
+      (suppress-keymap (ediff-mode-map))
+
+      (define-key (ediff-mode-map) (vector 'mouse-2)
+        'ediff-help-for-quick-help)
+      (define-key (ediff-mode-map) "\r" 'ediff-help-for-quick-help)
+
+      (define-key (ediff-mode-map) "p" 'ediff-previous-difference)
+      (define-key (ediff-mode-map) "\x7f;" 'ediff-previous-difference)
+      (define-key (ediff-mode-map) (vector 'delete)
+        'ediff-previous-difference)
+      (define-key (ediff-mode-map) "\x08"
+        (if (ediff-no-emacs-help-in-control-buffer)
+            'ediff-previous-difference #f))
+      (define-key (ediff-mode-map) (vector 'backspace)
+        'ediff-previous-difference)
+      (define-key (ediff-mode-map) (kbd "S-SPC")
+        'ediff-previous-difference)
+      (define-key (ediff-mode-map) "n" 'ediff-next-difference)
+      (define-key (ediff-mode-map) "SPC" 'ediff-next-difference)
+      (define-key (ediff-mode-map) "j" 'ediff-jump-to-difference)
+      (define-key (ediff-mode-map) "g" #f)
+      (define-key (ediff-mode-map) "ga" 'ediff-jump-to-difference-at-point)
+      (define-key (ediff-mode-map) "gb" 'ediff-jump-to-difference-at-point)
+      (define-key (ediff-mode-map) "q" 'ediff-quit)
+      (define-key (ediff-mode-map) "D" 'ediff-show-diff-output)
+      (define-key (ediff-mode-map) "z" 'ediff-suspend)
+      (define-key (ediff-mode-map) "\f" 'ediff-recenter)
+      (define-key (ediff-mode-map) "|" 'ediff-toggle-split)
+      (define-key (ediff-mode-map) "h" 'ediff-toggle-hilit)
+      (or (ediff-word-mode)
+          (define-key (ediff-mode-map) "@" 'ediff-toggle-autorefine))
+      (if (ediff-narrow-job)
+          (define-key (ediff-mode-map) "%" 'ediff-toggle-narrow-region))
+      (define-key (ediff-mode-map) "~" 'ediff-swap-buffers)
+      (define-key (ediff-mode-map) "v" 'ediff-scroll-vertically)
+      (define-key (ediff-mode-map) "\x16;" 'ediff-scroll-vertically)
+      (define-key (ediff-mode-map) "^" 'ediff-scroll-vertically)
+      (define-key (ediff-mode-map) (kbd "M-v") 'ediff-scroll-vertically)
+      (define-key (ediff-mode-map) "V" 'ediff-scroll-vertically)
+      (define-key (ediff-mode-map) "<" 'ediff-scroll-horizontally)
+      (define-key (ediff-mode-map) ">" 'ediff-scroll-horizontally)
+      (define-key (ediff-mode-map) "i" 'ediff-status-info)
+      (define-key (ediff-mode-map) "E" 'ediff-documentation)
+      (define-key (ediff-mode-map) "?" 'ediff-toggle-help)
+      (define-key (ediff-mode-map) "!" 'ediff-update-diffs)
+      (define-key (ediff-mode-map) "M"
+        'ediff-show-current-session-meta-buffer)
+      (define-key (ediff-mode-map) "R" 'ediff-show-registry)
+      (or (ediff-word-mode)
+          (define-key (ediff-mode-map) "*" 'ediff-make-or-kill-fine-diffs))
+      (define-key (ediff-mode-map) "a" #f)
+      (define-key (ediff-mode-map) "b" #f)
+      (define-key (ediff-mode-map) "r" #f)
+      (cond ((ediff-merge-job)
+             ;; Will barf if no ancestor
+             (define-key (ediff-mode-map) "/" 'ediff-toggle-show-ancestor)
+             ;; In merging, we allow only A->C and B->C copying.
+             (define-key (ediff-mode-map) "a" 'ediff-copy-A-to-C)
+             (define-key (ediff-mode-map) "b" 'ediff-copy-B-to-C)
+             (define-key (ediff-mode-map) "r"
+               'ediff-restore-diff-in-merge-buffer)
+             (define-key (ediff-mode-map) "s" 'ediff-shrink-window-C)
+             (define-key (ediff-mode-map) "+" 'ediff-combine-diffs)
+             (define-key (ediff-mode-map) "$" #f)
+             (define-key (ediff-mode-map) "$$"
+               'ediff-toggle-show-clashes-only)
+             (define-key (ediff-mode-map) "$*"
+               'ediff-toggle-skip-changed-regions)
+             (define-key (ediff-mode-map) "&" 'ediff-re-merge))
+            ((ediff-3way-comparison-job)
+             (define-key (ediff-mode-map) "ab" 'ediff-copy-A-to-B)
+             (define-key (ediff-mode-map) "ba" 'ediff-copy-B-to-A)
+             (define-key (ediff-mode-map) "ac" 'ediff-copy-A-to-C)
+             (define-key (ediff-mode-map) "bc" 'ediff-copy-B-to-C)
+             (define-key (ediff-mode-map) "c" #f)
+             (define-key (ediff-mode-map) "ca" 'ediff-copy-C-to-A)
+             (define-key (ediff-mode-map) "cb" 'ediff-copy-C-to-B)
+             (define-key (ediff-mode-map) "ra" 'ediff-restore-diff)
+             (define-key (ediff-mode-map) "rb" 'ediff-restore-diff)
+             (define-key (ediff-mode-map) "rc" 'ediff-restore-diff)
+             (define-key (ediff-mode-map) "C" 'ediff-toggle-read-only))
+            (else                   ; 2-way comparison
+             (define-key (ediff-mode-map) "a" 'ediff-copy-A-to-B)
+             (define-key (ediff-mode-map) "b" 'ediff-copy-B-to-A)
+             (define-key (ediff-mode-map) "ra" 'ediff-restore-diff)
+             (define-key (ediff-mode-map) "rb" 'ediff-restore-diff)))
+      (define-key (ediff-mode-map) "G" 'ediff-submit-report)
+      (define-key (ediff-mode-map) "#" #f)
+      (define-key (ediff-mode-map) "#h" 'ediff-toggle-regexp-match)
+      (define-key (ediff-mode-map) "#f" 'ediff-toggle-regexp-match)
+      (define-key (ediff-mode-map) "#c" 'ediff-toggle-ignore-case)
+      (or (ediff-word-mode)
+          (define-key (ediff-mode-map) "##" 'ediff-toggle-skip-similar))
+      (define-key (ediff-mode-map) "o" #f)
+      (define-key (ediff-mode-map) "A" 'ediff-toggle-read-only)
+      (define-key (ediff-mode-map) "B" 'ediff-toggle-read-only)
+      (define-key (ediff-mode-map) "w" #f)
+      (define-key (ediff-mode-map) "wa" 'ediff-save-buffer)
+      (define-key (ediff-mode-map) "wb" 'ediff-save-buffer)
+      (define-key (ediff-mode-map) "wd" 'ediff-save-buffer)
+      (define-key (ediff-mode-map) "=" 'ediff-inferior-compare-regions)
+      (if (ediff-3way-job)
+          (begin
+            (define-key (ediff-mode-map) "wc" 'ediff-save-buffer)
+            (define-key (ediff-mode-map) "gc"
+              'ediff-jump-to-difference-at-point)))
+
+      (define-key (ediff-mode-map) "m" 'ediff-toggle-wide-display)
+
+      ;; The C then `(fset 'ediff-mode-map ediff-mode-map)' so the map
+      ;; can be referenced indirectly; there is no obarray here and the
+      ;; buffer-local slot is the map's home.
+      (run-hooks ediff-keymap-setup-hook))
+
+    (define (ediff-setup-control-buffer ctl-buf)
+      ;; "Set up window for control buffer CTL-BUF."
+      (if (window-dedicated-p (selected-window))
+          (set-buffer ctl-buf) ; we are in control frame but just in case
+          (switch-to-buffer ctl-buf))
+      (let ((window-min-height 2))
+        (erase-buffer)
+        (ediff-set-help-message)
+        (insert (ediff-help-message))
+        ;; With the fix for Bug#49277 ... the form below emulates Emacs
+        ;; 27 (the `ceiling' mimics `split-window' giving the lower
+        ;; window the residue line).
+        (when (and (window-combined-p)
+                   (pos-visible-in-window-p (point-min)))
+          (fit-window-to-buffer
+           #f (ceiling (/ (window-total-height (frame-root-window)) 2.0))))
+        (or (ediff-multiframe-setup-p)
+            (ediff-indent-help-message))
+        (ediff-set-help-overlays)
+
+        (set-buffer-modified-p #f)
+        (ediff-refresh-mode-lines)
+        (set!ediff-control-window (selected-window))
+        (set!ediff-window-config-saved
+         (concat (%ediff-window-token (ediff-control-window))
+                 (%ediff-window-token (ediff-window-A))
+                 (%ediff-window-token (ediff-window-B))
+                 (%ediff-window-token (ediff-window-C))
+                 (%ediff-window-token (ediff-window-Ancestor))
+                 (%ediff-window-token (ediff-split-window-function))
+                 (if (ediff-multiframe-setup-p) "t" "-")
+                 (if (ediff-wide-display-p) "t" "-")))
+
+        (set-window-dedicated-p (selected-window) #t)
+        (goto-char (point-min))
+        (skip-chars-forward (ediff-whitespace))))
 
     ;; The seams this tranche fills for the libraries below it.
     (*ediff-unique-buffer-name-function* ediff-unique-buffer-name)

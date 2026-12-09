@@ -96,6 +96,7 @@
    ediff-window-setup-function ediff-floating-control-frame
    ediff-multiframe ediff-merge-window-share ediff-control-window
    set!ediff-merge-window-share set!ediff-window-config-saved
+   set!ediff-control-window
    ediff-window-A ediff-window-B ediff-window-C ediff-window-Ancestor
    ediff-window-config-saved ediff-window-alist ediff-split-window-function
    ediff-merge-split-window-function ediff-control-frame-parameters
