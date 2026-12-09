@@ -34899,3 +34899,66 @@ Verified: `magit-reset-test` 7 through the runner, magit-refs 13,
 magit-commit 7, magit-merge 8, magit-base 37, editfns 82, minibuffer
 33, replace 23, fill 39, dired-aux 43, transient 154, files-x 17; the
 touched libraries compile warning-free; `imports.scm` `--check` clean.
+
+# magit-remote, and the two shared bugs it exposed (2026-12-09)
+
+`schemacs/external/magit/magit-remote.scm` is `lisp/magit-remote.el`
+(Magit 4.7.2) ported whole: the three options, the `magit-remote` and
+`magit-remote-configure` prefixes, the remote commands, the six
+per-remote Git variable infixes and defaults, and the two transfer
+utilities (`magit--push-remote-variable`, `magit--select-push-remote`)
+that magit-fetch/pull/push use. `magit-update-default-branch` - the
+command both of magit-branch's prefixes name - is defined here, which
+is why this library comes before magit-branch.
+
+Placement and representation:
+
+- **`magit-git-fetch` is a seam** (`*magit-git-fetch-function*`,
+  signalling until magit-fetch lands); only `magit-remote-unshallow`
+  calls it.
+- **`(setf (magit-get KEY) VALUE)' is `(magit-set VALUE KEY)`**, which
+  is the C's `gv-define-setter` body (`magit-git.el:930`).
+- **Function-valued infix slots are procedures, not symbols**: the
+  macro's slot values are expressions here, and
+  `magit--git-variable's `transient-init-scope' calls the `scope' slot
+  directly - `:scope magit--read-remote-scope' (the procedure) is
+  Emacs's `#'magit--read-remote-scope' with the funcall done already.
+  The same for `:choices'.
+- **A `:if' value is a thunk that reads the option by calling it**:
+  `:if (lambda () (and (*magit-remote-direct-configure*) (transient-scope)))`.
+- The three top-level `["..."]` groups are a plain list of group
+  vectors in the layout (magit-reset's single outer vector is the
+  columns form); the test pins the normalized (group-description,
+  (key, label)...) shape Emacs lays out, nested Action columns and
+  all.
+
+Two shared bugs, both first reached by this library's refspec prune:
+
+- **`magit-confirm` answered `#t` where the C's `(or prompt-n prompt)'
+  answers prompt-n.** The port wrote `(or (%magit-nonnil X) Y)` in
+  *value* position; `%magit-nonnil` is a boolean, so a non-nil prompt-n
+  became `#t` and `(concat #t "? ")` raised "sequencep". The two lines
+  use `(if (%magit-nonnil X) X Y)` now.
+- **`magit--log-action` cons'd a heading onto `#f`** (`lines` starts
+  nil in the C): `(cons heading #f)` is an improper list here and
+  `(string-join lines "\n")` refused it. The first item of a
+  single-item action hit it; the cons is onto `'()` now.
+
+**Upstream behaviour preserved, not fixed**: `magit-remote-prune-refspecs'
+single-stale branch passes the tracking branches it matched as
+`magit-confirm`'s ITEMS; when that list is empty, `sitems` is *true* (the
+argument was supplied) and the confirm's answer is `(or (not sitems)
+items)` = nil, so the command aborts even with `magit-no-confirm` set.
+Measured on Emacs 31.1 (`user-error "Abort"`), and reproduced here.
+
+Test-harness notes: a fixture whose stale refspec has *tracking* branches
+is needed for the prune's success path (a stale refspec matching nothing
+takes the abort above); and `git config --unset` exits 5 and removes
+nothing when two entries match, so a fixture must not carry duplicate
+refspecs.
+
+Verified: `magit-remote-test` **10** through the runner; magit-reset 7,
+magit-refs 13, magit-base 37, magit-process 51, magit-commit 7,
+magit-merge 8, magit-sequence 6, magit-apply 11, loadup 16; the
+libraries compile warning-free (magit-process keeps its pre-existing
+cond-let binding-clause warning).

@@ -1034,10 +1034,16 @@ ACTION is a member of option `magit-slow-confirm'."
                                       (string-replace "%" "%%" x)
                                       x))
                              (cdr prompt-n)))))
-      (set! prompt-n (format (concat (or (%magit-nonnil prompt-n) prompt) "? ")
+      ;; `(or prompt-n prompt)' is a *nil test* that answers prompt-n,
+      ;; not `%magit-nonnil`'s boolean: `(or (%magit-nonnil X) Y)` would
+      ;; answer `#t` when X is non-nil (measured by magit-remote's
+      ;; refspec prune, whose prompt-n is a list).
+      (set! prompt-n (format (concat (if (%magit-nonnil prompt-n) prompt-n prompt)
+                                     "? ")
                              (%length items)))
-      (set! prompt   (format (concat (or (%magit-nonnil prompt)
-                                         (magit-confirm-make-prompt action))
+      (set! prompt   (format (concat (if (%magit-nonnil prompt)
+                                         prompt
+                                       (magit-confirm-make-prompt action))
                                      "? ")
                              (car items)))
       (when prompt-suffix

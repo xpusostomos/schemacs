@@ -1015,7 +1015,9 @@ optional NODISPLAY is non-nil also display it."
                 (insert "\n"))))
           (parameterize ((*inhibit-message* #t))
             (when heading
-              (set! lines (cons heading lines)))
+              ;; The C's `lines' starts nil; `(cons heading #f)' would
+              ;; be an improper list here and `string-join' refuses it.
+              (set! lines (cons heading (if (pair? lines) lines '()))))
             (message (string-join lines "\n"))))))
 
     ;;----------------------------------------------------------------

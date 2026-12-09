@@ -27264,3 +27264,56 @@ Message/Headers, Diff Sections, `magit-section-paint`), then
 `magit-status.el`. After status: push/pull/fetch/remote/stash/reset/
 revert/blame/notes/worktree/bundle/clone/bisect/ediff/dired/extras,
 then magit.el's commands and magit-core's assembly.
+
+# Handoff - the magit port: magit-remote (2026-12-09)
+
+`schemacs/external/magit/magit-remote.scm` is Magit 4.7.2's
+`lisp/magit-remote.el` ported whole: the options, the `magit-remote` and
+`magit-remote-configure` prefixes, the remote commands, the per-remote
+Git variable infixes, and the two transfer utilities.
+`test/external/magit/magit-remote-test.scm` (10) is in the runner, every
+expectation Emacs-measured. **This is the library that supplies
+`magit-update-default-branch`**, which both of magit-branch's prefixes
+name; magit-branch can now be ported without that branch of its prefixes
+stopping.
+
+## What the next session needs
+
+- `*magit-git-fetch-function*` is the seam for magit-fetch's
+  `magit-git-fetch`; install it when magit-fetch lands (one caller:
+  `magit-remote-unshallow`).
+- `(setf (magit-get KEY) V)' is `(magit-set V KEY)` here.
+- Infix `:scope'/`:choices' values are the *procedures* (the C stores
+  function quotes and funcalls the symbols).
+- A group's `:if` is a thunk that calls its option; `:description' is a
+  thunk evaluated when the prefix runs.
+
+## Two shared bugs this tranche fixed
+
+1. **`magit-confirm`'s `(or (%magit-nonnil X) Y)` in value position**
+   answered `#t` for non-nil X (concat "sequencep"); it is
+   `(if (%magit-nonnil X) X Y)` now.
+2. **`magit--log-action` cons'd onto `#f`** (an improper list) and
+   `string-join` refused it; it conses onto `'()` now.
+
+Also worth knowing: `magit-remote-prune-refspecs` legitimately aborts in
+Emacs 31.1 when a stale refspec's tracking-side match is empty
+(`sitems` true, `items` nil, `(or (not sitems) items)` nil) - the port
+reproduces it. And `git config --unset` exits 5 when two values match,
+so fixtures must not carry duplicate refspecs.
+
+## Verified
+
+`magit-remote-test` 10 through the runner; magit-reset 7, magit-refs 13,
+magit-base 37, magit-process 51, magit-commit 7, magit-merge 8,
+magit-sequence 6, magit-apply 11, loadup 16. The full suite and pty
+batteries are owed for the magit-base/magit-process changes.
+
+## Resume
+
+`magit-branch.el` (1,045 lines; requires magit + magit-reset, and its
+bodies use magit-git's readers, which are all ported). Then the
+magit-diff tail (Revision Message/Headers, Diff Sections,
+`magit-section-paint`), then `magit-status.el`. After status:
+push/pull/fetch/stash/revert/blame/notes/worktree/bundle/clone/bisect/
+ediff/dired/extras, then magit.el's commands and magit-core's assembly.
