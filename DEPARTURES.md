@@ -35526,3 +35526,37 @@ expectation Emacs-measured: the prefixes' layouts, the release
 regexps and `magit--list-releases`, the two `magit-read-char-case`
 readers, and `magit-patch-save` in both argument modes (the option's
 `exclude` default drops `--stat`; a prefix argument keeps it).
+
+## magit-submodule is ported (2026-12-09)
+
+`schemacs/external/magit/magit-submodule.scm` is Magit 4.7.2's
+`lisp/magit-submodule.el` whole: the options, the prefix and its seven
+suffixes, the add/register/populate/update/synchronize/unpopulate/remove
+commands, the section inserters, the submodule list mode and the two
+worktree helpers.
+
+**Departures**, each because a variable is a parameter or a slot here:
+
+* `magit-module-sections-hook` and `magit-submodule-list-mode-hook` are
+  hook parameters whose standards name functions defined later, so the
+  standards are installed at the end of the file;
+* `magit-repolist-sort-key` is a parameter in the repos port (Emacs has
+  a buffer-local), so `magit-submodule-list-setup` binds it with
+  `parameterize` around `magit-repolist-setup-1`;
+* `magit-submodule-list-predicate`'s per-buffer value is a buffer-local
+  slot read with the parameter as its default (Emacs `setq-local`s it);
+* `magit-submodule-read-name-for-path` pushes onto the
+  `minibuffer-history` record and passes the history *symbol* (Emacs
+  passes `(cons 'minibuffer-history 2)`);
+* the argument class's `transient-format-description` method uses
+  `transient--suffixes` (exported now) and `cl-call-next-method`, which
+  the `cl-defmethod` expansion supplies without an import.
+
+`always` was ported to `subr.scm` for the list predicate's default.
+
+The test pins Emacs's answers for the prefix's three groups, both
+readers (the path default from the URL's basename, the name default
+from `.gitmodules`), the populated predicate, the nine columns and
+their names, the path column, and the restore helper's `.git` file. The
+restore helper's reset fails on a `git init` gitdir in Emacs too (no
+`commondir`), and the test pins that.

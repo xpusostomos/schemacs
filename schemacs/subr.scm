@@ -216,6 +216,7 @@
    run-mode-hooks
    add-hook
    remove-hook
+   always
    apply-partially
    kbd
    set-local purecopy
@@ -1804,6 +1805,11 @@ Unless optional argument INPLACE is non-nil, return a new string."
                                   (*key-substitution-in-progress*))))
               (substitute-key-definition olddef newdef keymap inner-def
                                          prefix)))))))
+
+    (define (always . _)
+      ;; GNU Emacs's `always' (`subr.el'): "Return t for any ARGS."
+      ;; Magit's `magit-submodule-list-predicate' default names it.
+      #t)
 
     (define (apply-partially function . args)
       ;; GNU Emacs's `apply-partially' (`subr.el:129'): "Return a function

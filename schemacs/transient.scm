@@ -271,7 +271,7 @@
           transient--suffix-only
           transient--set-layout transient--get-layout
           transient--get-children transient-parse-suffix
-          transient--symbol-value
+          transient--symbol-value transient--suffixes
           transient-parse-suffixes
           transient--insert-suffix transient-insert-suffix
           transient-append-suffix transient-replace-suffix

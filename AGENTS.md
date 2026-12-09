@@ -27591,3 +27591,15 @@ runner's empty `XDG_CONFIG_HOME` changes the answers.
 Remaining Magit libraries: `magit-submodule`, `magit-subtree`,
 `magit-sparse-checkout`, `magit-bookmark`, `magit-ediff` (blocked on
 ediff.el), then `magit.el` and `magit-core`'s assembly.
+
+# Handoff - magit-submodule (2026-12-09)
+
+Ported whole, 12 tests. Read DEPARTURES.md's section for the four
+parameter/slot departures (the sort key is parameterized around the
+repos setup; the list predicate is a buffer-local read with the
+parameter as default; the history is a record and a symbol; the hook
+standards are installed at the end). `always` is new in `subr.scm`.
+
+Remaining Magit libraries: `magit-subtree`, `magit-sparse-checkout`,
+`magit-bookmark`, `magit-ediff` (blocked on ediff.el), then `magit.el`
+and `magit-core`.

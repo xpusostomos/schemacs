@@ -130,6 +130,7 @@ SUITES = [
     'test/external/magit/magit-wip-test.scm',
     'test/external/magit/magit-tag-test.scm',
     'test/external/magit/magit-patch-test.scm',
+    'test/external/magit/magit-submodule-test.scm',
     'test/external/magit/magit-apply-test.scm',
     'test/external/magit/magit-files-test.scm',
     'test/external/magit/magit-merge-test.scm',
