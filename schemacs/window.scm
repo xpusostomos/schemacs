@@ -336,11 +336,12 @@
    window-preserve-size window-preserved-size window--preserve-size
    window-body-size
    enlarge-window shrink-window shrink-window-horizontally
-   window--size-fixed-1 window-size-fixed-p
+   window--size-fixed-1 window-size-fixed-p window-right
    window--min-delta-1 window-min-delta window--max-delta-1 window-max-delta
    window--resizable window--resizable-p window-resizable window-resizable-p
    window--size-to-pixel window--pixel-to-total
    window--resize-reset window--resize-reset-1 window--resize-apply-p
+   balance-windows balance-windows-1 balance-windows-2
    window--resize-child-windows window--resize-child-windows-normal
    window--resize-child-windows-skip-p
    window--resize-siblings window--resize-this-window
@@ -5649,6 +5650,129 @@ by this function.  This happens in an interactive call."
                            ((walk (car kids)) #t)
                            (else (loop (cdr kids))))))))))
 
+    ;; `balance-windows` (`window.el:6126', `:6203', `:6220')
+    (define (balance-windows-2 window horizontal)
+      ;; "Subroutine of `balance-windows-1'."
+      (let* ((char-size (if (*window-resize-pixelwise*)
+                            1
+                            (frame-char-size window horizontal)))
+             (first (window-child window))
+             (number-of-children 0)
+             (rest 0)
+             (parent-size (window-new-pixel window))
+             (total-sum parent-size)
+             (failed #f) (size #f) (sub-total #f) (sub-delta #f)
+             (sub-amount #f))
+        (let loop ((sub first))
+          (when sub
+            (if (window-size-fixed-p sub horizontal)
+                (begin
+                  (set! total-sum
+                        (- total-sum (window-size sub horizontal #t)))
+                  (set-window-new-normal sub 'ignore))
+                (set! number-of-children (+ number-of-children 1)))
+            (loop (window-right sub))))
+
+        (set! failed #t)
+        (let loop ((rounds 0))
+          (when (and failed (> number-of-children 0))
+            (set! size (quotient total-sum number-of-children))
+            (set! failed #f)
+            (let loop2 ((sub first))
+              (when (and sub (not failed))
+                ;; Ignore child windows that should be ignored or are
+                ;; stuck.
+                (unless (window--resize-child-windows-skip-p sub)
+                  (set! sub-total (window-size sub horizontal #t))
+                  (set! sub-delta (- size sub-total))
+                  (set! sub-amount
+                        (window-sizable sub sub-delta horizontal #f #t))
+                  ;; Register the new total size for this child window.
+                  (set-window-new-pixel sub (+ sub-total sub-amount))
+                  (unless (= sub-amount sub-delta)
+                    (set! total-sum (- total-sum sub-total sub-amount))
+                    (set! number-of-children (- number-of-children 1))
+                    ;; We failed and need a new round.
+                    (set! failed #t)
+                    (set-window-new-normal sub 'skip)))
+                ;; Emacs's `(setq sub (window-right sub))'
+                (loop2 (window-right sub))))
+            (loop (+ rounds 1))))
+
+        (when (> number-of-children 0)
+          (set! rest (mod total-sum number-of-children))
+          ;; Fix rounding by trying to enlarge non-stuck windows by one
+          ;; line (column) until `rest' is zero.
+          (let loop ((sub first))
+            (when (and sub (> rest 0))
+              (unless (window--resize-child-windows-skip-p window)
+                (set-window-new-pixel sub (min rest char-size) #t)
+                (set! rest (- rest char-size)))
+              (loop (window-right sub)))))
+
+        ;; Fix rounding by trying to enlarge stuck windows by one line
+        ;; (column) until `rest' equals zero.
+        (let loop ((sub first))
+          (when (and sub (> rest 0))
+            (unless (eq? (window-new-normal sub) 'ignore)
+              (set-window-new-pixel sub (min rest char-size) #t)
+              (set! rest (- rest char-size)))
+            (loop (window-right sub))))
+
+        (let loop ((sub first))
+          (when sub
+            ;; Record new normal sizes.
+            (set-window-new-normal
+             sub (/ (if (eq? (window-new-normal sub) 'ignore)
+                        (window-size sub horizontal #t)
+                        (window-new-pixel sub))
+                    (exact->inexact parent-size)))
+            ;; Recursively balance each window's child windows.
+            (balance-windows-1 sub horizontal)
+            (loop (window-right sub))))))
+
+    (define (balance-windows-1 window . args)
+      ;; "Subroutine of `balance-windows'."
+      (let ((horizontal (window--opt args 0)))
+        (if (window-child window)
+            (let ((sub (window-child window)))
+              (if (window-combined-p sub horizontal)
+                  (balance-windows-2 window horizontal)
+                  (let ((size (window-new-pixel window)))
+                    (let loop ((sub sub))
+                      (when sub
+                        (set-window-new-pixel sub size)
+                        (balance-windows-1 sub horizontal)
+                        (loop (window-right sub))))))))))
+
+    (define-command (balance-windows . rest)
+      ;; "Balance the sizes of windows shown on the selected frame."
+      (interactive '())
+      (let ((window-or-frame (and (pair? rest) (car rest))))
+        (let* ((window
+                (cond
+                 ((or (not window-or-frame)
+                      (frame-live-p window-or-frame))
+                  (frame-root-window window-or-frame))
+                 ((or (window-live-p window-or-frame)
+                      (window-child window-or-frame))
+                  window-or-frame)
+                 (else
+                  (error "Not a window or frame ~a" window-or-frame))))
+               (frame (window-frame window)))
+          ;; Balance vertically.
+          (window--resize-reset (window-frame window))
+          (balance-windows-1 window)
+          (when (window--resize-apply-p frame)
+            (window-resize-apply frame)
+            (window--pixel-to-total frame))
+          ;; Balance horizontally.
+          (window--resize-reset (window-frame window) #t)
+          (balance-windows-1 window #t)
+          (when (window--resize-apply-p frame #t)
+            (window-resize-apply frame #t)
+            (window--pixel-to-total frame #t)))))
+
     (define (window--resize-child-windows-skip-p window)
       ;; GNU Emacs's `window--resize-child-windows-skip-p`
       ;; (`window.el:3049`).
@@ -6497,6 +6621,14 @@ column narrower."
              (set! count (+ count (length (window-list frame minibuf))))))
          frames)
         (= count 1)))
+
+    (define (window-right window)
+      ;; GNU Emacs's `window-right` (`window.el:308'): "Return WINDOW's
+      ;; right sibling. Return nil if WINDOW is the root window of its
+      ;; frame." The tree has no `window-left` counterpart: `window-left'
+      ;; is the record's rectangle accessor, which Emacs spells through
+      ;; `window-edges'.
+      (and window (window-parent window) (window-next-sibling window)))
 
     (define (window-right-sibling window)
       ;; GNU Emacs's `window-right` (`window.el:308`): "Return WINDOW's

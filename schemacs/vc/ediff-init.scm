@@ -1084,7 +1084,9 @@
                       overl
                       (if (not unhighlight)
                           (ediff-background-face buf-type diff-num))))))
-             (vector->list diff-vector))))
+             ;; `map` over Emacs nil does nothing; a two-way job has
+             ;; no C/Ancestor vector.
+             (if (vector? diff-vector) (vector->list diff-vector) '()))))
 
     (define (ediff-paint-background-regions . rest)
       (let ((unhighlight (and (pair? rest) (car rest))))
@@ -1095,9 +1097,9 @@
 
     (define (ediff-clear-fine-diff-vector diff-record)
       (if diff-record
-          (for-each delete-overlay
-                    (vector->list
-                     (ediff-get-fine-diff-vector-from-diff-record diff-record)))))
+          (let ((v (ediff-get-fine-diff-vector-from-diff-record diff-record)))
+            (if (vector? v)
+                (for-each delete-overlay (vector->list v))))))
 
     (define (ediff-clear-fine-differences-in-one-buffer n buf-type)
       (ediff-clear-fine-diff-vector (ediff-get-difference n buf-type))

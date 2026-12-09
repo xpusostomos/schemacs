@@ -36330,3 +36330,53 @@ The toggles' own departures:
 ways, the buffer and window swap, the difference count after the swap,
 the help toggle's flip, and the saved-variable edit). Each window-swap
 expectation is Emacs 31.1's.
+
+# ediff quit, the janitor and the status buffer (2026-12-10)
+
+`ediff-quit', `ediff-really-quit', `ediff-good-frame-under-mouse',
+`ediff-cleanup-mess', `ediff-janitor' and
+`ediff-dispose-of-variant-according-to-user',
+`ediff-maybe-save-and-delete-merge', `ediff-write-merge-buffer-and-maybe-kill',
+`ediff-default-suspend-function', `ediff-suspend', `ediff-status-info' and
+`ediff-clear-diff-vector' are in - `ediff-util.el:2342'-`:2862' and the
+clearer at `:3629'. A session now quits: `q` asks, `n` leaves it, `y`
+kills the control buffer and removes it from the registry, and Emacs 31.1's
+answers for both are pinned in the suite.
+
+Departures and the bugs this pass found:
+
+* **`balance-windows` was not ported** and `ediff-cleanup-mess` ends with
+  it. It is `window.el:6126'-`:6220', ported whole on the resize engine
+  that was already here; `window-right` (`window.el:308') came with it
+  and is newly exported. **`window-left` has no counterpart**: the name is
+  the window record's rectangle accessor in this tree (Emacs spells that
+  through `window-edges`).
+* **`ediff-clear-diff-vector` names its vector by symbol**, the same
+  Lisp-2 wall as the setup parameters; `%ediff-difference-vector-of`/
+  `%set-...!` dispatch over the four types.
+* **`ediff-quit-hook`'s and `ediff-quit-merge-hook`'s standards are
+  installed from ediff-util as it loads** - `(ediff-cleanup-mess)' and
+  `(ediff-maybe-save-and-delete-merge)' - because ediff-init declares both
+  empty (a hook here holds procedures, and the functions are this
+  library's).
+* **`ediff-version` is a seam** (`*ediff-version-function*`, answering
+  "Ediff"): it is `ediff.scm`'s and that library is not ported yet.
+* `ediff-patchbufer' and `ediff-patch-diagnostics' are ediff-ptch's and
+  absent; the `bowd' `boundp' tests are the two `#f' constants.
+* `(command-execute X)' is `(call-interactively X)', `beep' is `ding',
+  and `(setq this-command ...)' is a call of the `*this-command*'
+  parameter, as in the toggles.
+* **A latent bug in `ediff-init'**: `ediff-paint-background-regions-in-one-
+  buffer' and `ediff-clear-fine-diff-vector' mapped `vector->list' over a
+  two-way job's `#f' C/Ancestor vector. Emacs maps over nil, which does
+  nothing; the ports were only reachable from a quit, which is the first
+  caller - `(vector? v)' guards now.
+
+`test/vc/ediff-util-test.scm` is 37 (five new, measured on Emacs 31.1
+with `y-or-n-p' stubbed in `-Q --batch'): quit answered no, quit answered
+yes (control buffer dead, registry loses it, A/B alive), every registry
+entry live, the diff-vector clearer, and the janitor's kill/keep/modified
+table. `ediff-status-info' was smoke-tested headlessly against the same
+fixture: the file/buffer names, both diff outputs, the line numbers, the
+`start' difference number and the selective-browsing line match Emacs's
+shape.

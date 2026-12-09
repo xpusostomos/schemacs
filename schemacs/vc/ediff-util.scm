@@ -108,12 +108,24 @@
     (only (schemacs minibuffer) format-prompt yes-or-no-p)
     (only (schemacs buffer) default-directory overlay-buffer
           buffer-modified-p buffer-name set!buffer-read-only
-          find-buffer-visiting)
+          find-buffer-visiting kill-local-variable buffer-base-buffer
+          bury-buffer set-buffer-modified-p buffer-file-name)
     (only (schemacs coding) *coding-system-for-write*)
-    (only (schemacs subr) user-error delq run-hooks error-message-string
+    (only (schemacs subr) user-error delq remq run-hooks error-message-string
           ignore-errors add-hook remove-hook)
     (only (schemacs vc ediff-init)
           ediff-protected-variables ediff-msg-buffer ediff-error-buffer
+          ediff-kill-buffer-carefully ediff-temp-indirect-buffer
+          ediff-diff-buffer ediff-custom-diff-buffer ediff-fine-diff-buffer
+          ediff-tmp-buffer ediff-debug-buffer
+          ediff-difference-vector-Ancestor set!ediff-difference-vector-Ancestor
+          ediff-quit-widened ediff-cleanup-hook ediff-suspend-hook
+          ediff-show-all-diffs
+          ediff-hide-regexp-matches-function
+          ediff-focus-on-regexp-matches-function ediff-reset-mouse
+          ediff-hide-regexp-connective ediff-focus-regexp-connective
+          ediff-merge-metajob ediff-get-diff-overlay-from-diff-record
+          ediff-clear-fine-diff-vector
           set!ediff-error-buffer ediff-syntax-table set!ediff-syntax-table
           ediff-temp-file-A ediff-temp-file-B ediff-temp-file-C
           ediff-current-diff-face-alist
@@ -211,7 +223,8 @@
           call-interactively current-prefix-arg *last-command-event*)
     (only (schemacs window) with-selected-window save-selected-window
           scroll-left scroll-right switch-to-buffer save-window-excursion
-          delete-window split-window-vertically split-window-horizontally)
+          delete-window split-window-vertically split-window-horizontally
+          balance-windows delete-other-windows)
     (only (schemacs buffer) save-current-buffer)
     (only (schemacs xdisp) window-end pos-visible-in-window-p
           fit-window-to-buffer)
@@ -222,7 +235,9 @@
     (only (schemacs scroll-bar) scroll-up scroll-down)
     (only (schemacs frame) frame-live-p select-frame-set-input-focus
           select-window modify-frame-parameters set-window-buffer!
-          set-window-dedicated-p
+          set-window-dedicated-p delete-frame iconify-frame next-frame
+          select-frame mouse-position set-mouse-position
+          frame-selected-window window-buffer selected-frame
           window-height window-width window-live-p selected-window
           window-start set-window-start! recenter display-graphic-p
           raise-frame window-frame window-dedicated-p
@@ -231,8 +246,9 @@
     (only (schemacs keyboard) this-command-keys sit-for key-binding)
     (only (schemacs xdisp) mode-line-format set!mode-line-format)
     (only (schemacs dispnew) ding)
-    (only (schemacs help) with-output-to-temp-buffer)
+    (only (schemacs help) with-output-to-temp-buffer substitute-command-keys)
     (only (schemacs print) princ)
+    (only (schemacs simple) fundamental-mode)
     (only (schemacs vc ediff-diff)
           ediff-install-fine-diff-if-necessary ediff-make-fine-diffs
           ediff-set-fine-diff-properties
@@ -249,6 +265,7 @@
           ediff-wide-display-p set!ediff-wide-display-p
           ediff-wide-display-frame set!ediff-wide-display-orig-parameters
           ediff-wide-display-orig-parameters ediff-make-wide-display-function
+          ediff-grab-mouse ediff-skip-unsuitable-frames
           ediff-prefer-iconified-control-frame ediff-multiframe
           ediff-window-setup-function ediff-setup-windows-plain
           ediff-setup-windows-multiframe set!ediff-window-B
@@ -265,8 +282,11 @@
           ediff-skip-merge-region-if-changed-from-default-p
           ediff-set-state-of-diff-in-all-buffers
           ediff-default-variant ediff-set-merge-mode
-          ediff-set-state-of-all-diffs-in-all-buffers)
+          ediff-set-state-of-all-diffs-in-all-buffers
+          ediff-show-clashes-only ediff-quit-merge-hook
+          ediff-skip-merge-regions-that-differ-from-default)
     (only (schemacs vc ediff-mult)
+          *ediff-after-quit-hook-internal*
           ediff-session-registry set!ediff-session-registry
           ediff-update-registry ediff-update-meta-buffer ediff-meta-buffer
           ediff-meta-session-number))
@@ -309,6 +329,13 @@
           ediff-file-compressed-p ediff-change-saved-variable
           ediff-swap-buffers ediff-toggle-wide-display
           ediff-toggle-multiframe ediff-toggle-use-toolbar
+          ediff-clear-diff-vector ediff-quit ediff-really-quit
+          ediff-good-frame-under-mouse ediff-cleanup-mess ediff-janitor
+          ediff-dispose-of-variant-according-to-user
+          ediff-maybe-save-and-delete-merge
+          ediff-write-merge-buffer-and-maybe-kill
+          ediff-default-suspend-function ediff-suspend ediff-status-info
+          *ediff-version-function*
           ediff-make-bullet-proof-overlay ediff-read-file-name
           ediff-make-temp-file ediff-unique-buffer-name)
   (begin
@@ -3020,6 +3047,545 @@
       ;; `(featurep 'ediff-tbar)' - ediff-tbar.el is not ported, so this
       ;; command does nothing, as Emacs's does without it.
       #f)
+
+    ;; Quitting, the janitor, suspending and the status buffer
+    ;; (`ediff-util.el:2342'-`:2862'), plus the diff-vector clearer
+    ;; (`:3629') those need and `ediff-change-saved-variable' did not.
+
+    ;; ediff.scm's `ediff-version' is a seam until that library lands.
+    (define *ediff-version-function*
+      (make-parameter (lambda () "Ediff")))
+
+    (define (ediff-clear-diff-vector vec-var . rest)
+      ;; "Null out difference overlays so they won't slow down future
+      ;; editing operations." VEC-VAR is a symbol in Emacs; the vectors
+      ;; are per-type slots here, so the symbol names a getter/setter
+      ;; pair.
+      (let ((fine-diffs-also (and (pair? rest) (car rest))))
+        (let ((vec (%ediff-difference-vector-of vec-var)))
+          (if (vector? vec)
+              (mapc (lambda (elt)
+                      (delete-overlay
+                       (ediff-get-diff-overlay-from-diff-record elt))
+                      (if fine-diffs-also
+                          (ediff-clear-fine-diff-vector elt)))
+                    vec))
+          ;; allow them to be garbage collected
+          (%set-ediff-difference-vector! vec-var #f))))
+
+    (define (%ediff-difference-vector-of vec-var)
+      (cond ((eq? vec-var 'ediff-difference-vector-A)
+             (ediff-difference-vector-A))
+            ((eq? vec-var 'ediff-difference-vector-B)
+             (ediff-difference-vector-B))
+            ((eq? vec-var 'ediff-difference-vector-C)
+             (ediff-difference-vector-C))
+            ((eq? vec-var 'ediff-difference-vector-Ancestor)
+             (ediff-difference-vector-Ancestor))))
+
+    (define (%set-ediff-difference-vector! vec-var v)
+      (cond ((eq? vec-var 'ediff-difference-vector-A)
+             (set!ediff-difference-vector-A v))
+            ((eq? vec-var 'ediff-difference-vector-B)
+             (set!ediff-difference-vector-B v))
+            ((eq? vec-var 'ediff-difference-vector-C)
+             (set!ediff-difference-vector-C v))
+            ((eq? vec-var 'ediff-difference-vector-Ancestor)
+             (set!ediff-difference-vector-Ancestor v))))
+
+    (define-command (ediff-quit reverse-default-keep-variants)
+      ;; "Finish an Ediff session and exit Ediff."
+      (interactive (list (current-prefix-arg)))
+      (ediff-barf-if-not-control-buffer)
+      (let ((ctl-buf (current-buffer))
+            (ctl-frm (selected-frame))
+            (minibuffer-auto-raise #t))
+        (if (y-or-n-p (format "Quit this Ediff session%s? "
+                              (if (ediff-buffer-live-p (ediff-meta-buffer))
+                                  " & show containing session group" "")))
+            (begin
+              (message "")
+              (*this-command* 'ediff-quit) ; bug#38219
+              (set-buffer ctl-buf)
+              (ediff-really-quit reverse-default-keep-variants))
+            (begin
+              (select-frame ctl-frm)
+              (raise-frame ctl-frm)
+              (message "")))))
+
+    ;; Perform the quit operations.
+    (define (ediff-really-quit reverse-default-keep-variants)
+      (ediff-unhighlight-diffs-totally)
+      (ediff-clear-diff-vector 'ediff-difference-vector-A 'fine-diffs-also)
+      (ediff-clear-diff-vector 'ediff-difference-vector-B 'fine-diffs-also)
+      (ediff-clear-diff-vector 'ediff-difference-vector-C 'fine-diffs-also)
+      (ediff-clear-diff-vector 'ediff-difference-vector-Ancestor
+                               'fine-diffs-also)
+
+      (ediff-delete-temp-files)
+
+      ;; Restore the visibility range.  This affects only
+      ;; ediff-*-regions/windows.
+      (if (ediff-quit-widened)
+          (set!ediff-visible-bounds (ediff-wide-bounds))
+          (set!ediff-visible-bounds (ediff-narrow-bounds)))
+
+      ;; Apply selective display to narrow or widen
+      (ediff-visible-region)
+      (mapc (lambda (overl)
+              (if (overlayp overl)
+                  (delete-overlay overl)))
+            (ediff-wide-bounds))
+      (mapc (lambda (overl)
+              (if (overlayp overl)
+                  (delete-overlay overl)))
+            (ediff-narrow-bounds))
+
+      ;; restore buffer mode line id's in buffer-A/B/C
+      (let ((control-buffer (ediff-control-buffer))
+            (meta-buffer (ediff-meta-buffer))
+            ;; FIXME: Here we ignore the global part of the
+            ;; ediff-after-quit-hook-internal hook.
+            (after-quit-hook-internal
+             (remq #t (*ediff-after-quit-hook-internal*)))
+            (session-number (ediff-meta-session-number))
+            ;; suitable working frame
+            (warp-frame (if (and (display-graphic-p) (eq? (ediff-grab-mouse) #t))
+                            (cond ((window-live-p (ediff-window-A))
+                                   (window-frame (ediff-window-A)))
+                                  ((window-live-p (ediff-window-B))
+                                   (window-frame (ediff-window-B)))
+                                  (else (next-frame))))))
+        (guard (e (else #f))
+          (ediff-with-current-buffer
+              (ediff-buffer-A)
+            (lambda ()
+              (set!ediff-this-buffer-ediff-sessions
+               (delq control-buffer
+                     (or (ediff-this-buffer-ediff-sessions) '())))
+              (kill-local-variable 'mode-line-buffer-identification)
+              (kill-local-variable 'mode-line-format))))
+
+        (guard (e (else #f))
+          (ediff-with-current-buffer
+              (ediff-buffer-B)
+            (lambda ()
+              (set!ediff-this-buffer-ediff-sessions
+               (delq control-buffer
+                     (or (ediff-this-buffer-ediff-sessions) '())))
+              (kill-local-variable 'mode-line-buffer-identification)
+              (kill-local-variable 'mode-line-format))))
+
+        (guard (e (else #f))
+          (ediff-with-current-buffer
+              (ediff-buffer-C)
+            (lambda ()
+              (set!ediff-this-buffer-ediff-sessions
+               (delq control-buffer
+                     (or (ediff-this-buffer-ediff-sessions) '())))
+              (kill-local-variable 'mode-line-buffer-identification)
+              (kill-local-variable 'mode-line-format))))
+
+        (guard (e (else #f))
+          (ediff-with-current-buffer
+              (ediff-ancestor-buffer)
+            (lambda ()
+              (set!ediff-this-buffer-ediff-sessions
+               (delq control-buffer
+                     (or (ediff-this-buffer-ediff-sessions) '())))
+              (kill-local-variable 'mode-line-buffer-identification)
+              (kill-local-variable 'mode-line-format))))
+
+        (set!ediff-session-registry
+         (delq (ediff-control-buffer) ediff-session-registry))
+        (ediff-update-registry)
+        ;; restore state of buffers to what it was before ediff
+        (ediff-restore-protected-variables)
+
+        ;; If the user interrupts (canceling saving the merge buffer),
+        ;; continue normally.
+        (guard (e (else #f))
+          (if (ediff-merge-job)
+              (run-hooks ediff-quit-merge-hook)))
+
+        (run-hooks ediff-cleanup-hook)
+
+        (ediff-janitor
+         'ask
+         ;; reverse-default-keep-variants is t if the user quits with a
+         ;; prefix arg
+         (if reverse-default-keep-variants
+             (not (ediff-keep-variants))
+             (ediff-keep-variants)))
+
+        ;; one hook here is ediff-cleanup-mess, which kills the control
+        ;; buffer and other auxiliary buffers.
+        (run-hooks ediff-quit-hook)
+        (ediff-update-meta-buffer meta-buffer #f session-number)
+
+        ;; warp mouse into a working window
+        (set! warp-frame  ; if mouse is over a reasonable frame, use it
+              (or (ediff-good-frame-under-mouse) warp-frame))
+        (if (and (display-graphic-p) (frame-live-p warp-frame)
+                 (ediff-grab-mouse))
+            (set-mouse-position warp-frame 2 1))
+
+        (mapc (lambda (f) (f)) after-quit-hook-internal)))
+
+    ;; Returns frame under mouse, if this frame is not a minibuffer
+    ;; frame.  Otherwise: nil
+    (define (ediff-good-frame-under-mouse)
+      (let ((frame-or-win (car (mouse-position)))
+            (buf-name ""))
+        (let ((frame (and (frame-live-p frame-or-win) frame-or-win)))
+          (if frame
+              (set! buf-name
+                    (buffer-name
+                     (window-buffer (frame-selected-window frame)))))
+          (if (string-match "Minibuf" buf-name)
+              #f
+              frame))))
+
+    ;; Kill control buffer, other auxiliary Ediff buffers.
+    ;; Leave one of the frames split between buffers A/B/C
+    (define (ediff-cleanup-mess)
+      (let* ((buff-A (ediff-buffer-A))
+             (buff-B (ediff-buffer-B))
+             (buff-C (ediff-buffer-C))
+             (ctl-buf (ediff-control-buffer))
+             (ctl-wind (ediff-get-visible-buffer-window ctl-buf))
+             (ctl-frame (ediff-control-frame))
+             (three-way-job (ediff-3way-job))
+             (main-frame (cond ((window-live-p (ediff-window-A))
+                                (window-frame (ediff-window-A)))
+                               ((window-live-p (ediff-window-B))
+                                (window-frame (ediff-window-B)))
+                               (else #f))))
+
+        (ediff-kill-buffer-carefully (ediff-diff-buffer))
+        (ediff-kill-buffer-carefully (ediff-custom-diff-buffer))
+        (ediff-kill-buffer-carefully (ediff-fine-diff-buffer))
+        (ediff-kill-buffer-carefully ediff-tmp-buffer)
+        (ediff-kill-buffer-carefully (ediff-error-buffer))
+        (ediff-kill-buffer-carefully ediff-msg-buffer)
+        (ediff-kill-buffer-carefully (ediff-debug-buffer))
+        ;; `ediff-patch-diagnostics' is ediff-ptch's and that library is
+        ;; not ported.
+
+        ;; delete control frame or window
+        (cond ((and (display-graphic-p) (frame-live-p ctl-frame))
+               (delete-frame ctl-frame))
+              ((window-live-p ctl-wind)
+               (delete-window ctl-wind)))
+
+        (ediff-kill-buffer-carefully ctl-buf)
+
+        (if (frame-live-p main-frame)
+            (select-frame main-frame))
+
+        ;; display only if not visible
+        (guard (e (else #f))
+          (or (ediff-get-visible-buffer-window buff-B)
+              (switch-to-buffer buff-B)))
+        (guard (e (else #f))
+          (or (ediff-get-visible-buffer-window buff-A)
+              (begin
+                (if (and (ediff-get-visible-buffer-window buff-B)
+                         (ediff-buffer-live-p buff-A))
+                    ((ediff-split-window-function)))
+                (switch-to-buffer buff-A))))
+        (if three-way-job
+            (guard (e (else #f))
+              (or (ediff-get-visible-buffer-window buff-C)
+                  (begin
+                    (if (and (or (ediff-get-visible-buffer-window buff-A)
+                                 (ediff-get-visible-buffer-window buff-B))
+                             (ediff-buffer-live-p buff-C))
+                        ((ediff-split-window-function)))
+                    (switch-to-buffer buff-C)))))
+        (balance-windows)
+        (message "")))
+
+    (define (ediff-janitor ask keep-variants)
+      ;; "Kill buffers A, B, and, possibly, C, if these buffers aren't
+      ;; modified."
+      (ediff-dispose-of-variant-according-to-user
+       (ediff-buffer-A) 'A ask keep-variants)
+      (ediff-dispose-of-variant-according-to-user
+       (ediff-buffer-B) 'B ask keep-variants)
+      (if (ediff-merge-job) ; don't del buf C if merging--del ancestor instead
+          (ediff-dispose-of-variant-according-to-user
+           (ediff-ancestor-buffer) 'Ancestor ask keep-variants)
+          (begin
+            (ediff-dispose-of-variant-according-to-user
+             (ediff-buffer-C) 'C ask keep-variants))))
+
+    ;; Kill the variant buffer, according to user directives (ask, kill
+    ;; unconditionally, keep). BUFF is the buffer, BUFF-TYPE is either
+    ;; 'A, or 'B, 'C, 'Ancestor.
+    (define (ediff-dispose-of-variant-according-to-user buff bufftype ask
+                                                       keep-variants)
+      ;; if this is indirect buffer, kill it and substitute with direct buf
+      (if (and (ediff-buffer-live-p buff)
+               (ediff-with-current-buffer
+                   buff
+                 (lambda () (ediff-temp-indirect-buffer))))
+          (let ((wind (ediff-get-visible-buffer-window buff))
+                (base (buffer-base-buffer buff))
+                (modified-p (buffer-modified-p buff)))
+            (if (and (window-live-p wind) (ediff-buffer-live-p base))
+                (set-window-buffer! wind base))
+            ;; Kill indirect buffer even if it is modified, because the
+            ;; base buffer is still there.
+            (ediff-with-current-buffer
+                buff
+              (lambda () (set-buffer-modified-p #f)))
+            (ediff-kill-buffer-carefully buff)
+            (ediff-with-current-buffer
+                base
+              (lambda () (set-buffer-modified-p modified-p))))
+          ;; otherwise, ask or use the value of keep-variants
+          (or (not (ediff-buffer-live-p buff))
+              keep-variants
+              (buffer-modified-p buff)
+              (and ask
+                   (not (y-or-n-p (format "Kill buffer %S [%s]? "
+                                          bufftype (buffer-name buff)))))
+              (ediff-kill-buffer-carefully buff))))
+
+    (define-command (ediff-maybe-save-and-delete-merge . rest)
+      ;; "Default hook to run on quitting a merge job."
+      (interactive '())
+      (let ((save-and-continue (and (pair? rest) (car rest))))
+        (let ((merge-store-file (ediff-merge-store-file))
+              (ediff-autostore-merges ; fake ediff-autostore-merges, if necessary
+               (if save-and-continue #t (ediff-autostore-merges))))
+          (if ediff-autostore-merges
+              (cond ((string? merge-store-file)
+                     ;; store, ask to delete
+                     (ediff-write-merge-buffer-and-maybe-kill
+                      (ediff-buffer-C) merge-store-file 'show-file
+                      save-and-continue))
+                    ((eq? ediff-autostore-merges #t)
+                     ;; ask for file name
+                     (set! merge-store-file
+                           (read-file-name
+                            "Save the result of the merge in file: "))
+                     (ediff-write-merge-buffer-and-maybe-kill
+                      (ediff-buffer-C) merge-store-file #f save-and-continue))
+                    ((and (ediff-buffer-live-p (ediff-meta-buffer))
+                          (ediff-with-current-buffer
+                              (ediff-meta-buffer)
+                            (lambda () (ediff-merge-metajob))))
+                     ;; The parent metajob passed nil as the autostore
+                     ;; file.
+                     #f))))))
+
+    ;; write merge buffer.  If the optional argument save-and-continue
+    ;; is non-nil, then don't kill the merge buffer
+    (define (ediff-write-merge-buffer-and-maybe-kill buf file
+                                                    show-file
+                                                    save-and-continue)
+      (if (not (eq? (find-buffer-visiting file) buf))
+          (let ((warn-message
+                 (format "Another buffer is visiting file %s. Too dangerous to save the merge buffer"
+                         file)))
+            (ding 1)
+            (message "%s" warn-message)
+            (with-output-to-temp-buffer
+                ediff-msg-buffer
+              (princ "\n\n")
+              (princ warn-message)
+              (princ "\n\n"))
+            (sit-for 2))
+          (ediff-with-current-buffer
+              buf
+            (lambda ()
+              (if (or (not (file-exists-p file))
+                      (y-or-n-p (format "File %s exists, overwrite? " file)))
+                  (begin
+                    (ediff-with-current-buffer
+                        buf
+                      (lambda ()
+                        (set-visited-file-name file)
+                        (save-buffer)))
+                    (if show-file
+                        (begin
+                          (message "Merge buffer saved in: %s" file)
+                          (set-buffer-modified-p #f)
+                          (sit-for 3)))
+                    (if (and
+                         (not save-and-continue)
+                         (y-or-n-p "Merge buffer saved.  Now kill the buffer? "))
+                        (ediff-kill-buffer-carefully buf))))))))
+
+    ;; The default way of suspending Ediff.
+    ;; Buries Ediff buffers, kills all windows.
+    (define (ediff-default-suspend-function)
+      (let* ((buf-A (ediff-buffer-A))
+             (buf-B (ediff-buffer-B))
+             (buf-C (ediff-buffer-C))
+             ;; `ediff-patchbufer' and `ediff-patch-diagnostics' are
+             ;; ediff-ptch's; not ported.
+             (buf-err (ediff-error-buffer))
+             (buf-diff (ediff-diff-buffer))
+             (buf-custom-diff (ediff-custom-diff-buffer))
+             (buf-fine-diff (ediff-fine-diff-buffer)))
+
+        ;; hide the control panel
+        (if (and (display-graphic-p) (frame-live-p (ediff-control-frame)))
+            (iconify-frame (ediff-control-frame))
+            (bury-buffer))
+        (if buf-err (bury-buffer buf-err))
+        (if buf-diff (bury-buffer buf-diff))
+        (if buf-custom-diff (bury-buffer buf-custom-diff))
+        (if buf-fine-diff (bury-buffer buf-fine-diff))
+        (mapc (lambda (buffer)
+                (let ((window (ediff-get-visible-buffer-window buffer)))
+                  (cond ((window-live-p window)
+                         (select-window window)
+                         (delete-other-windows)
+                         (bury-buffer))
+                        (buffer
+                         (set-buffer buffer)
+                         (bury-buffer)))))
+              (list buf-A buf-B buf-C))))
+
+    (define-command (ediff-suspend)
+      ;; "Suspend Ediff."
+      (interactive '())
+      (ediff-barf-if-not-control-buffer)
+      (run-hooks ediff-suspend-hook)
+      (message (substitute-command-keys
+                "To resume, type \\[eregistry] and select the desired Ediff session")))
+
+    (define-command (ediff-status-info)
+      ;; "Show the names of the buffers or files being operated on by
+      ;; Ediff."
+      (interactive '())
+      (ediff-barf-if-not-control-buffer)
+      (save-excursion
+        (ediff-skip-unsuitable-frames))
+      (with-output-to-temp-buffer
+          ediff-msg-buffer
+        (parameterize ((*current-buffer* (get-buffer ediff-msg-buffer)))
+          (fundamental-mode))
+        (raise-frame)
+        (princ ((*ediff-version-function*)))
+        (princ "\n\n")
+        (ediff-with-current-buffer
+            (ediff-buffer-A)
+          (lambda ()
+            (if (buffer-file-name)
+                (princ
+                 (format "File A = %S\n" (buffer-file-name)))
+                (princ
+                 (format "Buffer A = %S\n" (buffer-name))))))
+        (ediff-with-current-buffer
+            (ediff-buffer-B)
+          (lambda ()
+            (if (buffer-file-name)
+                (princ
+                 (format "File B = %S\n" (buffer-file-name)))
+                (princ
+                 (format "Buffer B = %S\n" (buffer-name))))))
+        (if (ediff-3way-job)
+            (ediff-with-current-buffer
+                (ediff-buffer-C)
+              (lambda ()
+                (if (buffer-file-name)
+                    (princ
+                     (format "File C = %S\n" (buffer-file-name)))
+                    (princ
+                     (format "Buffer C = %S\n" (buffer-name)))))))
+        (princ (format "Customized diff output %s\n"
+                       (if (ediff-buffer-live-p (ediff-custom-diff-buffer))
+                           (concat "\tin buffer "
+                                   (buffer-name (ediff-custom-diff-buffer)))
+                           " is not available")))
+        (princ (format "Plain diff output %s\n"
+                       (if (ediff-buffer-live-p (ediff-diff-buffer))
+                           (concat "\tin buffer "
+                                   (buffer-name (ediff-diff-buffer)))
+                           " is not available")))
+
+        (let* ((A-line (ediff-with-current-buffer
+                           (ediff-buffer-A)
+                         (lambda () (+ 1 (count-lines (point-min) (point))))))
+               (B-line (ediff-with-current-buffer
+                           (ediff-buffer-B)
+                         (lambda () (+ 1 (count-lines (point-min) (point))))))
+               (C-line #f))
+          (princ (format-message "Buffer A's point is on line %d\n" A-line))
+          (princ (format-message "Buffer B's point is on line %d\n" B-line))
+          (if (ediff-3way-job)
+              (begin
+                (set! C-line (ediff-with-current-buffer
+                                 (ediff-buffer-C)
+                               (lambda ()
+                                 (+ 1 (count-lines (point-min) (point))))))
+                (princ (format-message
+                        "Buffer C's point is on line %d\n" C-line)))))
+
+        (princ (format "\nCurrent difference number = %S\n"
+                       (cond ((< (ediff-current-difference) 0) 'start)
+                             ((>= (ediff-current-difference)
+                                  (ediff-number-of-differences))
+                              'end)
+                             (else (+ 1 (ediff-current-difference))))))
+
+        (princ
+         (format "\n%s regions that differ in white space & line breaks only"
+                 (if (ediff-ignore-similar-regions)
+                     "Ignoring" "Showing")))
+        (if (and (ediff-merge-job) (ediff-show-clashes-only))
+            (princ
+             "\nFocusing on regions where both buffers differ from the ancestor"))
+        (if (and (ediff-skip-merge-regions-that-differ-from-default)
+                 (ediff-merge-job))
+            (princ
+             "\nSkipping merge regions that differ from default setting"))
+
+        (cond ((eq? (ediff-skip-diff-region-function) ediff-show-all-diffs)
+               (princ "\nSelective browsing by regexp is off\n"))
+              ((eq? (ediff-skip-diff-region-function)
+                    ediff-hide-regexp-matches-function)
+               (princ
+                "\nIgnoring regions that match")
+               (princ
+                (format-message
+                 "\n\t regexp `%s' in buffer A  %S\n\t regexp `%s' in buffer B\n"
+                 (ediff-regexp-hide-A) (ediff-hide-regexp-connective)
+                 (ediff-regexp-hide-B))))
+              ((eq? (ediff-skip-diff-region-function)
+                    ediff-focus-on-regexp-matches-function)
+               (princ
+                "\nFocusing on regions that match")
+               (princ
+                (format-message
+                 "\n\t regexp `%s' in buffer A  %S\n\t regexp `%s' in buffer B\n"
+                 (ediff-regexp-focus-A) (ediff-focus-regexp-connective)
+                 (ediff-regexp-focus-B))))
+              (else (princ "\nSelective browsing via a user-defined method.\n")))
+
+        (princ
+         (format-message
+          "\nBugs/suggestions: type `%s' while in Ediff Control Panel."
+          (substitute-command-keys "\\[ediff-submit-report]"))))
+      (if (frame-live-p (ediff-control-frame))
+          (ediff-reset-mouse (ediff-control-frame)))
+      (if (window-live-p (ediff-control-window))
+          (select-window (ediff-control-window))))
+
+    ;; Emacs's `ediff-quit-merge-hook' standard is
+    ;; `ediff-maybe-save-and-delete-merge' (`ediff-merg.el'); the hook
+    ;; is declared empty there because that library is below this one.
+    (if (null? (ediff-quit-merge-hook))
+        (ediff-quit-merge-hook (list ediff-maybe-save-and-delete-merge)))
+    ;; Emacs's `ediff-quit-hook' standard is `(ediff-cleanup-mess)';
+    ;; declared empty in ediff-init because this library defines it.
+    (if (null? (ediff-quit-hook))
+        (ediff-quit-hook (list ediff-cleanup-mess)))
 
     ;; The seams this tranche fills for the libraries below it.
     (*ediff-unique-buffer-name-function* ediff-unique-buffer-name)

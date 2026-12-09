@@ -28030,3 +28030,39 @@ ediff-ptch, ediff-vers, ediff-hook, smerge-mode, magit-ediff.
 
 The full suite battery was run on the settled tree; the pty battery is
 owed (it runs alone, on request).
+
+# Handoff - ediff quit, janitor and status (2026-12-10)
+
+The quit path is in: `q' asks, `n' keeps the session, `y' kills the
+control buffer and unregisters it, the janitor keeps modified buffers and
+asks about unmodified ones, and `ediff-status-info' fills
+`*ediff-message*'. `test/vc/ediff-util-test.scm` is 37; every ediff
+suite, window-test and loadup pass, and the full battery ran on the
+settled tree.
+
+**Two shared additions:** `balance-windows` (with `window-right') is
+ported in `window.scm' - `ediff-cleanup-mess` ends with it - and
+`ediff-init.scm`'s paint/clear functions now guard their `vector->list'
+against a two-way job's `#f' vector (Emacs maps over nil).
+
+**Two hooks get their standards here:** `ediff-quit-hook' is
+`(ediff-cleanup-mess)' and `ediff-quit-merge-hook' is
+`(ediff-maybe-save-and-delete-merge)', installed from ediff-util as it
+loads because ediff-init declares them empty. `*ediff-version-function*'
+is the ediff.scm seam, answering "Ediff" until that library exists.
+
+**Resume point: `ediff-util.el:2862' - the rest of Ediff**
+(`ediff-save-buffer' (`:3191'), the region/window comparison cluster
+(`:3222'-`:3502': `ediff-regions-internal', `ediff-windows-internal',
+`ediff-regions-wordwise', `ediff-windows-wordwise',
+`ediff-regions-linewise' and their helpers),
+`ediff-compute-custom-diffs-maybe' (`:3307', ediff-mult's seam),
+`ediff-show-diff-output' (`:3339'), `ediff-other-buffer'
+(`:3688'), `ediff-submit-report' (`:3814') and the version-control
+helpers). Then `ediff.scm' - which defines `ediff-version',
+`ediff-files', `ediff-buffers', the word/line-wise commands and the
+key bindings - then ediff-ptch, ediff-vers, ediff-hook, smerge-mode and
+`magit-ediff'.
+
+A running editor keeps the code it started with; the pty battery is owed
+and runs alone, on request.

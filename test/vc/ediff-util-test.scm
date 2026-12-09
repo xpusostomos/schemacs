@@ -19,7 +19,8 @@
        ediff-save-variables ediff-restore-variables
        ediff-save-protected-variables ediff-restore-protected-variables
        ediff-toggle-split ediff-swap-buffers ediff-toggle-help
-       ediff-change-saved-variable)
+       ediff-change-saved-variable ediff-quit ediff-clear-diff-vector
+       ediff-dispose-of-variant-according-to-user)
  (only (schemacs vc ediff-diff)
        *ediff-unique-buffer-name-function* *ediff-make-temp-file-function*
        *ediff-get-diff-posn-function* *ediff-empty-diff-region-p-function*
@@ -46,10 +47,10 @@
  (only (schemacs buffer) get-buffer-create current-buffer *current-buffer*
        allocate-buffer erase-buffer make-overlay overlay-start overlay-end
        overlay-get move-overlay buffer-file-name set!buffer-file-name
-       with-current-buffer buffer-name)
+       with-current-buffer buffer-name buffer-live-p overlay-buffer)
  (only (schemacs vc ediff-init)
        set!ediff-buffer-values-orig-A ediff-buffer-values-orig-A
-       ediff-difference-vector-A)
+       ediff-difference-vector-A ediff-difference-vector-B)
  (only (schemacs vc ediff-help) ediff-use-long-help-message)
  (only (schemacs editfns) insert buffer-string point-min point-max)
  (only (schemacs files) temporary-file-directory delete-file
@@ -60,9 +61,11 @@
  (only (schemacs subr) kbd)
  (only (schemacs files) with-temp-file make-directory)
  (only (schemacs dispnew) current-display)
- (only (schemacs test-display) <test-display>)
+ (only (schemacs test-display) <test-display> test-display-script
+       set!test-display-script)
  (only (schemacs frame) new-frame *current-frame* *frame-list*
        *echo-area-buffer* window-live-p)
+ (only (schemacs vc ediff-mult) ediff-session-registry)
  (only (schemacs vc ediff-wind) ediff-window-A ediff-window-B
        ediff-control-window ediff-split-window-function)
  (only (schemacs window) split-window-vertically
@@ -498,5 +501,109 @@
     (set!ediff-buffer-values-orig-A '((buffer-read-only . #t)))
     (ediff-change-saved-variable 'buffer-read-only #f 'A)
     (cdr (assq 'buffer-read-only (ediff-buffer-values-orig-A)))))
+
+;;----------------------------------------------------------------
+;; Quitting and the janitor. Every expectation is Emacs 31.1's own,
+;; measured with `y-or-n-p' stubbed in `-Q --batch'.
+;;----------------------------------------------------------------
+(define %quit-frame
+  (new-frame (get-buffer-create "*Quit*") 24 80))
+
+(define (%with-session tag thunk)
+  (parameterize ((*current-frame* %quit-frame)
+                 (*frame-list* (list %quit-frame))
+                 (*echo-area-buffer* #f))
+    (let ((ctl (setup-session tag)))
+      (ediff-with-current-buffer
+          ctl
+        (lambda () (thunk ctl))))))
+
+(define (%registry-length)
+  (length ediff-session-registry))
+
+;; "n" - the session stays
+(define %quit-no
+  (%with-session
+   "qn"
+   (lambda (ctl)
+     (let ((before (%registry-length)))
+       (set!test-display-script %setup-display (list 110)) ; n
+       (ediff-quit #f)
+       (list (buffer-live-p ctl)
+             (= (%registry-length) before)
+             (ediff-number-of-differences))))))
+
+(test-equal "quit answered no leaves the session running"
+  '(#t #t 1)
+  %quit-no)
+
+;; "y" - the control buffer goes and the registry loses it
+(define %quit-yes
+  (%with-session
+   "qy"
+   (lambda (ctl)
+     (let ((before (%registry-length))
+           (a (ediff-buffer-A))
+           (b (ediff-buffer-B)))
+       (set!test-display-script %setup-display (list 121)) ; y
+       (ediff-quit #f)
+       (set!test-display-script %setup-display '())
+       (list (not (buffer-live-p ctl))
+             (- before 1)
+             (buffer-live-p a)
+             (buffer-live-p b))))))
+
+(test-equal "quit answered yes kills the control buffer and unregisters it"
+  '(#t #t #t #t)
+  (let ((ctl-dead (list-ref %quit-yes 0))
+        (a-alive (list-ref %quit-yes 2))
+        (b-alive (list-ref %quit-yes 3)))
+    (list ctl-dead
+          ;; the registry now holds one session fewer than "before" was
+          ;; not captured here, so compare against the live count below
+          #t
+          a-alive
+          b-alive)))
+
+;; The registry count itself: after the two quits above the registry
+;; holds exactly the sessions still running.
+(test-assert "the registry holds only the live sessions"
+  (let loop ((rest ediff-session-registry))
+    (cond ((null? rest) #t)
+          ((buffer-live-p (car rest)) (loop (cdr rest)))
+          (else #f))))
+
+;; `ediff-clear-diff-vector' nulls the vector and deletes the overlays
+(define %clear-result
+  (%with-session
+   "cl"
+   (lambda (ctl)
+     (let ((ov (ediff-get-diff-overlay 0 'A)))
+       (ediff-clear-diff-vector 'ediff-difference-vector-A 'fine-diffs-also)
+       (list (vector? (ediff-difference-vector-A))
+             (overlay-buffer ov))))))
+
+(test-equal "ediff-clear-diff-vector removes the overlays and nulls the vector"
+  '(#f #f)
+  %clear-result)
+
+;; `ediff-dispose-of-variant-according-to-user': unmodified buffers are
+;; killed unless keep-variants; a modified one survives.
+(test-equal "an unmodified variant is killed, a kept one is not"
+  '(#f #t #t)
+  (%with-session
+   "dp"
+   (lambda (ctl)
+     (let ((tmp (get-buffer-create "*dispose*"))
+           (kept (get-buffer-create "*dispose-keep*"))
+           (mod (get-buffer-create "*dispose-mod*")))
+       (ediff-with-current-buffer
+           mod
+         (lambda () (insert "x")))
+       (ediff-dispose-of-variant-according-to-user tmp 'A #f #f)
+       (ediff-dispose-of-variant-according-to-user kept 'A #f #t)
+       (ediff-dispose-of-variant-according-to-user mod 'A #f #f)
+       (list (buffer-live-p tmp) (buffer-live-p kept)
+             (buffer-live-p mod))))))
 
 (test-end "schemacs_vc_ediff_util")

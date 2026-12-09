@@ -811,6 +811,7 @@
     *ediff-unique-buffer-name-function*
     *ediff-update-diffs-function*
     *ediff-verbose-p*
+    *ediff-version-function*
     *ediff-whitespace-diff-region-p-function*
     *electric-indent-actions*
     *electric-indent-chars*
@@ -1968,6 +1969,9 @@
     balance-an-interval
     balance-intervals
     balance-possible-root-interval
+    balance-windows
+    balance-windows-1
+    balance-windows-2
     barf-if-buffer-read-only
     beep
     beginning-of-buffer
@@ -4719,7 +4723,9 @@
     ediff-char-to-buftype
     ediff-choose-syntax-table
     ediff-cleanup-hook
+    ediff-cleanup-mess
     ediff-cleanup-meta-buffer
+    ediff-clear-diff-vector
     ediff-clear-fine-diff-vector
     ediff-clear-fine-differences
     ediff-clear-fine-differences-in-one-buffer
@@ -4772,6 +4778,7 @@
     ediff-customize
     ediff-debug-buffer
     ediff-default-filtering-regexp
+    ediff-default-suspend-function
     ediff-default-variant
     ediff-defvar-local
     ediff-delete-all-matches
@@ -4801,6 +4808,7 @@
     ediff-dir-diffs-buffer-map
     ediff-display-help-hook
     ediff-dispose-of-meta-buffer
+    ediff-dispose-of-variant-according-to-user
     ediff-disturbed-overlays
     ediff-do-merge
     ediff-draw-dir-diffs
@@ -4892,6 +4900,7 @@
     ediff-get-value-according-to-buffer-type
     ediff-get-visible-buffer-window
     ediff-get-window-by-clicking
+    ediff-good-frame-under-mouse
     ediff-goto-word
     ediff-grab-mouse
     ediff-has-face-support-p
@@ -4919,6 +4928,7 @@
     ediff-insert-session-status-in-meta-buffer
     ediff-install-fine-diff-if-necessary
     ediff-intersect-directories
+    ediff-janitor
     ediff-job-name
     ediff-jump-to-difference
     ediff-jump-to-difference-at-point
@@ -4965,6 +4975,7 @@
     ediff-match-diff-line
     ediff-match-diff3-line
     ediff-maybe-checkout
+    ediff-maybe-save-and-delete-merge
     ediff-membership-code1
     ediff-membership-code2
     ediff-membership-code3
@@ -5061,6 +5072,7 @@
     ediff-process-sentinel
     ediff-product-of-memcodes
     ediff-protected-variables
+    ediff-quit
     ediff-quit-hook
     ediff-quit-merge-hook
     ediff-quit-meta-buffer
@@ -5068,6 +5080,7 @@
     ediff-quit-widened
     ediff-re-merge
     ediff-read-file-name
+    ediff-really-quit
     ediff-recenter
     ediff-recenter-ancestor
     ediff-recenter-one-window
@@ -5171,8 +5184,10 @@
     ediff-start-narrowed
     ediff-startup-hook
     ediff-state-of-merge
+    ediff-status-info
     ediff-strip-last-dir
     ediff-strip-mode-line-format
+    ediff-suspend
     ediff-suspend-hook
     ediff-swap-buffers
     ediff-syntax-table
@@ -5250,6 +5265,7 @@
     ediff-word-mode-job
     ediff-word-mode-job-value
     ediff-wordify
+    ediff-write-merge-buffer-and-maybe-kill
     ediff-xemacs-select-frame-hook
     editor-excluded-libraries
     editor-libraries
@@ -10014,6 +10030,7 @@
     window-resize-apply
     window-resize-apply-total
     window-resize-no-error
+    window-right
     window-right-border?
     window-right-divider-width
     window-right-fringe-cols
