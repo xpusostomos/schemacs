@@ -27486,3 +27486,27 @@ procedures and must be defined above their macro forms.
 
 Verified: the right-sized suites and a full battery (one timing-bound
 flake in `syntax-test` under parallel load; green alone).
+
+# Handoff - the magit port: worktree, bundle, clone, bisect, dired, blame
+# (2026-12-09, second pass)
+
+Six Magit libraries are ported whole with suites: `magit-worktree`
+(8), `magit-bundle` (6), `magit-clone` (8), `magit-bisect` (8),
+`magit-dired` (2) and `magit-blame` (10). `let-alist` (lisp/emacs-lisp/
+let-alist.el) is ported as `(schemacs core let-alist)` (12) for
+bundle's tracked-tag messages, which are plain alists printed with
+`prin1-to-string`.
+
+Primitives fixed on the way: `expand-file-name` of nil answers the
+default directory; `read-only-mode-hook` and `view-mode-hook` are
+exported; `magit--update-revision-buffer` has a setter.
+
+Blame's named gaps: `parse-time-string` (only the `%z` custom format
+reaches it; seam signals), display margins not drawn (so the margin
+style will not paint), and two Lisp-1 renames of variables that share a
+name with functions.
+
+**magit-extras is parked**, not ported: its parens defeated three
+sessions and AGENTS.md's budget; `/tmp/magit-extras-WIP.scm` is the
+untrusted draft. Its dependency list is in DEPARTURES.md. **magit-ediff
+is blocked on ediff.el** (14.4k lines, unported).

@@ -64,6 +64,7 @@
     (schemacs core eieio)
     (schemacs core gv)
     (schemacs core icons)
+    (schemacs core let-alist)
     (schemacs core lisp)
     (schemacs core lisp-mode)
     (schemacs core macroexp)
@@ -5620,6 +5621,11 @@
     length<
     length=
     length>
+    let-alist
+    let-alist--access-sexp
+    let-alist--deep-dot-search
+    let-alist--list-to-sexp
+    let-alist--remove-dot
     line-beginning-position
     line-column-mode-menu
     line-display-offsets

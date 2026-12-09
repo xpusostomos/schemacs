@@ -301,7 +301,7 @@
    hard-newline
    rfc822-goto-eoh
    back-to-indentation forward-to-indentation
-   place-undo-boundary! previous-line read-only-mode
+   place-undo-boundary! previous-line read-only-mode read-only-mode-hook
    ;; `bindings.el`'s arrow-key commands (there is no `bindings.sld`
    ;; here; the arrows are bound in this file).
    right-char left-char

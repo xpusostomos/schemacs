@@ -35333,3 +35333,89 @@ transient 154, magit-branch 14, magit-log 63, magit-diff 84,
 magit-stash 12, magit-status 11, loadup 16. Full battery: exit 1 with
 one failure, `syntax-test`'s "crosses the intervals once" timing bound
 (< 5000 ms) under six parallel jobs - it passes alone (94).
+
+# Handoff - the magit port: worktree, bundle, clone, bisect, dired, blame
+# (2026-12-09, second pass)
+
+Six more Magit 4.7.2 libraries are in, each whole with its suite, plus
+two primitives they needed:
+
+* `magit-worktree.scm` (8): the prefix, the four directory readers, the
+  five commands, the section keymap and the two inserters. The option's
+  standard names a function defined below it, so it is declared `#f`
+  and installed after the readers.
+* `magit-bundle.scm` (6): the two prefixes, the commands, and a tracked
+  bundle's tag message. **The message is this tree's data**: printed
+  with `prin1-to-string` and read back with `read` (a plain alist, so a
+  tag written by either editor is readable by the other).
+* `magit-clone.scm` (8): the options (including the name alist and the
+  url-format alist), the prefix, the eight commands and the three
+  converters.
+* `magit-bisect.scm` (8): the prefix, the seven commands, the
+  predicate, the terms reader and the wash. The `(eval ...)` section
+  class is a *list* spec, `((eval X) VALUE)`, as magit-log's port uses.
+* `magit-dired.scm` (2): the six commands and the jump. The C's
+  `and-let` around the file-name argument is load-bearing - with no file
+  at point `dired-jump` must receive nil and use `default-directory`.
+* `magit-blame.scm` (10): the whole file - options, faces, the chunk
+  class, the process/parse pipeline, the overlay/display machinery and
+  the prefix. The parser and the description formatter are what the
+  suite pins; the *drawing* gaps are below.
+
+## Primitives fixed or added for these
+
+* **`expand-file-name` answered nothing useful for a nil NAME** (it
+  raised); Emacs answers the default directory. Fixed in `fileio.scm`.
+* **`read-only-mode-hook` and `view-mode-hook` were not exported** by
+  `simple.scm`/`view.scm`; they are the hooks `define-minor-mode`
+  generates and blame attaches to.
+* **`magit--update-revision-buffer` gained a setter** in `magit-log.scm`
+  (cross-library writes are setter calls in this tree).
+* **`let-alist`** (`schemacs/core/let-alist.scm`, `lisp/emacs-lisp/
+  let-alist.el` whole, suite 12) was ported for magit-bundle's tracked
+  tags - see its own handoff above.
+* **`magit-stash`'s earlier tranche** stays as committed.
+
+## Named gaps in blame
+
+* `parse-time-string` (`lisp/calendar/parse-time.el`, which defers to
+  `iso8601-parse`) is not ported: it is only reached when a custom
+  `magit-blame-time-format` contains `%z`, and the default has none. The
+  seam `*parse-time-string-function*` signals by name.
+* `left-margin-width` is a buffer-local slot here; the renderer draws no
+  display margins, so the *margin* blame style will not paint. The
+  heading/highlight overlays use `before-string`, drawn as text.
+* The mode's `:if`/`:if-nil` predicates and the mode line behave as the
+  ported minor-mode machinery allows; shift-style selection is not
+  involved.
+* `magit-blame-disabled-modes` (the variable) and
+  `magit-blame--make-margin-overlays` (the variable) share their names
+  with Emacs functions in a Lisp-2; the readers are
+  `magit-blame--make-margin-overlays-enabled` and the `disabled-modes`
+  accessors (DEPARTURES.md named these inline).
+
+## magit-extras is parked, not ported
+
+`lisp/magit-extras.el` (880 lines) was started and withdrawn: three
+successive attempts ended in the paren-muddle AGENTS.md says to stop
+at, and an unbalanced replacement had already swallowed the file's tail
+once. The draft is `/tmp/magit-extras-WIP.scm` (do not trust its
+structure); the recon is in this section's list of needs: `vc-git`/
+`diff-mode` seams (`vc-git-command`, `diff-add-log-current-defuns`,
+`vc-file-clearprops`), `date-to-time`/`decode-time` (time-date.el's
+parsing half), `magit--insert-modules-overview` (magit-submodule.el),
+and `shift-select-mode` (not ported; the shift-selection commands take
+their plain branch). Next pass should build it block-by-block with the
+reader, as the cc-mode handoffs prescribe.
+
+## `magit-ediff` is blocked on ediff
+
+`magit-ediff.el` (595 lines) is a set of prefixes over `ediff-buffers`/
+`ediff-files`/`ediff-merge`; `ediff.el` and its five companions are
+14,407 lines and are not ported. No part of magit-ediff is in the tree.
+
+## Verified
+
+Right-sized: blame 10, bundle 6, clone 8, bisect 8, dired 2, worktree
+8, push 3, pull 4, fetch 5, notes 11, transient 154, simple 38, view
+18, loadup 16. Full battery: see the commit message.

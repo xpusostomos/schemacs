@@ -363,8 +363,10 @@
       ;; joins anything). Not implemented: the environment-variable,
       ;; wildcard and remote-file syntaxes.
       ;;--------------------------------------------------------------
-      (let* ((name (expand-tilde name))
-             (default (if (pair? args) (car args) (default-directory)))
+      (let* ((name (expand-tilde (or name "")))
+             ;; Emacs answers the default directory for a nil NAME.
+             (default (or (and (pair? args) (car args))
+                          (default-directory)))
              ;; the C's prefix (fileio.c:1600-1650): a name that is empty
              ;; or absolute takes *no* directory prefix - for an absolute
              ;; one it sets `newdir' to "" outright, which is how the

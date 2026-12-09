@@ -102,6 +102,7 @@
    magit-log-maybe-update-revision-buffer magit--maybe-update-revision-buffer
    magit-log-maybe-update-blob-buffer magit--maybe-update-blob-buffer
    *magit-blob-visit-function* magit--update-revision-buffer
+   set!magit--update-revision-buffer
    magit--update-blob-buffer
    ;; Select Mode (`:1774-1888').
    magit-log-select-mode-map magit-log-select-mode magit-log-select-mode-hook
@@ -2339,6 +2340,8 @@ exists mostly for backward compatibility reasons."
 
     ;; `defvar' - only ever `setq`-ed.
     (define magit--update-revision-buffer #f)
+    (define (set!magit--update-revision-buffer value)
+      (set! magit--update-revision-buffer value))
 
     (define (magit-log-maybe-update-revision-buffer . _ignored)
       "When moving in a log or cherry buffer, update the revision buffer.

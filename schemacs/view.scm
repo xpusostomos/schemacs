@@ -98,7 +98,7 @@
     )
 
   (export
-   view-mode view-mode-variable
+   view-mode view-mode-variable view-mode-hook
    view-file view-file-other-window view-file-other-frame
    view-buffer view-buffer-other-window view-buffer-other-frame
    view-mode-enter view-mode-exit view-mode-disable
