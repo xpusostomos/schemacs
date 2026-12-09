@@ -1385,7 +1385,25 @@
         ("customize-dirlocals" . (schemacs cus-edit))
         ("add-dir-local-variable" . (schemacs files-x))
         ("delete-dir-local-variable" . (schemacs files-x))
-        ("copy-file-locals-to-dir-locals" . (schemacs files-x))))
+        ("copy-file-locals-to-dir-locals" . (schemacs files-x))
+        ;; `magit.el`'s and `magit-status.el`'s `;;;###autoload` cookies,
+        ;; and the two dispatch prefixes. Magit is an external package
+        ;; this tree does not give to every session (`imports.scm` is the
+        ;; editor's own libraries), so without these M-x magit finds
+        ;; nothing and C-x g is never bound - the library's own
+        ;; `magit-maybe-define-global-key-bindings` runs as it loads.
+        ("magit" . (schemacs external magit magit-all))
+        ("magit-status" . (schemacs external magit magit-all))
+        ("magit-init" . (schemacs external magit magit-all))
+        ("magit-status-here" . (schemacs external magit magit-all))
+        ("magit-status-quick" . (schemacs external magit magit-all))
+        ("magit-dispatch" . (schemacs external magit magit-all))
+        ("magit-file-dispatch" . (schemacs external magit magit-all))
+        ("magit-version" . (schemacs external magit magit-all))
+        ("magit-git-command" . (schemacs external magit magit-all))
+        ("magit-git-command-topdir" . (schemacs external magit magit-all))
+        ("magit-shell-command" . (schemacs external magit magit-all))
+        ("magit-shell-command-topdir" . (schemacs external magit magit-all))))
 
     (define %autoloading-command #f)
     ;; ^ A re-entrancy guard: loading a command's library resolves that

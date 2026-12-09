@@ -140,6 +140,7 @@
    ediff-meta-buffer ediff-parent-meta-buffer ediff-registry-buffer
    ediff-meta-buffer-map ediff-dir-diffs-buffer-map ediff-meta-action-function
    ediff-meta-redraw-function ediff-session-action-function
+   set!ediff-session-action-function
    ediff-metajob-name ediff-meta-diff-buffer ediff-recurse-to-subdirectories
    ediff-filtering-regexp-history ediff-default-filtering-regexp
    ediff-meta-list ediff-meta-session-number ediff-dir-difference-list
@@ -150,6 +151,7 @@
    ediff-after-session-group-setup-hook ediff-quit-session-group-hook
    ediff-show-registry-hook ediff-show-session-group-hook
    ediff-meta-buffer-keymap-setup-hook ediff-meta-patchbufer
+   set!ediff-meta-patchbufer
    ediff-verbose-help-enabled ediff-before-directory-setup-hooks
    *ediff-after-quit-hook-internal*
    *ediff-compute-custom-diffs-maybe-function*
@@ -929,9 +931,10 @@ Commands:
             (if (eq? action-func ediff-filegroup-action)
                 (begin
                   ;; put meta buffer in (car ediff-dir-difference-list)
-                  (set!ediff-dir-difference-list
-                   (cons (cons meta-buffer (car (ediff-dir-difference-list)))
-                         (cdr (ediff-dir-difference-list))))
+                  (let ((ddl (ediff-dir-difference-list)))
+                    (set!ediff-dir-difference-list
+                     (cons (cons meta-buffer (and (pair? ddl) (car ddl)))
+                           (if (pair? ddl) (cdr ddl) '()))))
 
                   (or (ediff-one-filegroup-metajob jobname)
                       (ediff-draw-dir-diffs (ediff-dir-difference-list)))
@@ -2186,34 +2189,46 @@ Useful commands:
             meta-buf
           (lambda ()
             (save-excursion
-              (cond ((set! wind (ediff-get-visible-buffer-window meta-buf))
-                     (or silent
-                         (message
-                          "Already showing the group panel for this session"))
-                     (set-window-buffer! wind meta-buf)
-                     (select-window wind))
-                    ((window-live-p (set! wind (ediff-window-C))) ; in merge--merge buf
-                     (set-window-buffer! (ediff-window-C) meta-buf)
-                     (select-window wind))
-                    ((window-live-p (set! wind (ediff-window-A)))
-                     (set-window-buffer! (ediff-window-A) meta-buf)
-                     (select-window wind))
-                    ((window-live-p (set! wind (ediff-window-B)))
-                     (set-window-buffer! (ediff-window-B) meta-buf)
-                     (select-window wind))
-                    ((and
-                      (set! wind
-                            (ediff-get-visible-buffer-window
-                             ediff-registry-buffer))
-                      (display-graphic-p))
-                     (select-window wind)
-                     (other-window 1)
-                     (set-window-buffer! (selected-window) meta-buf))
-                    (else (ediff-skip-unsuitable-frames 'ok-unsplittable)
-                          (set-window-buffer! (selected-window) meta-buf))))))
+              ;; Emacs's `setq' answers the value it set; a Scheme `set!'
+              ;; answers the unspecified value, so each candidate is
+              ;; bound first and the binding tested (the
+              ;; `set!`-in-test-position class).
+              (let ((vis (ediff-get-visible-buffer-window meta-buf))
+                    (win-c (ediff-window-C))  ; in merge--merge buf
+                    (win-a (ediff-window-A))
+                    (win-b (ediff-window-B))
+                    (reg (ediff-get-visible-buffer-window
+                          ediff-registry-buffer)))
+                (cond (vis
+                       (set! wind vis)
+                       (or silent
+                           (message
+                            "Already showing the group panel for this session"))
+                       (set-window-buffer! wind meta-buf)
+                       (select-window wind))
+                      ((window-live-p win-c)
+                       (set! wind win-c)
+                       (set-window-buffer! win-c meta-buf)
+                       (select-window wind))
+                      ((window-live-p win-a)
+                       (set! wind win-a)
+                       (set-window-buffer! win-a meta-buf)
+                       (select-window wind))
+                      ((window-live-p win-b)
+                       (set! wind win-b)
+                       (set-window-buffer! win-b meta-buf)
+                       (select-window wind))
+                      ((and reg (display-graphic-p))
+                       (set! wind reg)
+                       (select-window wind)
+                       (other-window 1)
+                       (set-window-buffer! (selected-window) meta-buf))
+                      (else (ediff-skip-unsuitable-frames 'ok-unsplittable)
+                            (set-window-buffer! (selected-window)
+                                                meta-buf)))))))
+        (set! wind (ediff-get-visible-buffer-window meta-buf))
         (if (and (display-graphic-p)
-                 (window-live-p
-                  (set! wind (ediff-get-visible-buffer-window meta-buf))))
+                 (window-live-p wind))
             (begin
               (set! frame (window-frame wind))
               (raise-frame frame)

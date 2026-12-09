@@ -215,6 +215,7 @@
     (schemacs vc ediff-init)
     (schemacs vc ediff-merg)
     (except (schemacs vc ediff-mult)  ediff-meta-buffer ediff-metajob-name)
+    (schemacs vc ediff-ptch)
     (schemacs vc ediff-util)
     (except (schemacs vc ediff-wind)  ediff-multiframe ediff-mouse-pixel-position ediff-mouse-pixel-threshold ediff-grab-mouse)
     (schemacs vc log-edit)
@@ -787,6 +788,7 @@
     *easy-menu-avoid-duplicate-keys*
     *echo-area-buffer*
     *echo-buffers*
+    *ediff--magic-file-name*
     *ediff--startup-hook*
     *ediff-after-flag-eol*
     *ediff-after-flag-mol*
@@ -798,20 +800,27 @@
     *ediff-default-variant-function*
     *ediff-directories-internal-function*
     *ediff-directory-revisions-internal-function*
+    *ediff-dispatch-file-patching-job-function*
     *ediff-documentation-function*
     *ediff-empty-diff-region-p-function*
+    *ediff-extra-last-dir-setter*
     *ediff-get-diff-posn-function*
+    *ediff-get-patch-buffer-function*
     *ediff-get-region-contents-function*
     *ediff-jump-to-difference-function*
     *ediff-last-dir-A*
     *ediff-last-dir-B*
     *ediff-last-dir-C*
     *ediff-last-dir-ancestor*
+    *ediff-last-dir-patch*
+    *ediff-last-dir-patch-value-function*
     *ediff-last-merge-autostore-dir*
     *ediff-looks-like-combined-merge-function*
     *ediff-make-bullet-proof-overlay-function*
     *ediff-make-temp-file-function*
     *ediff-merge-files-function*
+    *ediff-patch-buffer-internal-function*
+    *ediff-patch-default-directory-value-function*
     *ediff-patch-file-internal-function*
     *ediff-recenter-function*
     *ediff-setup-control-buffer-function*
@@ -4255,6 +4264,7 @@
     detect-coding-system
     detect-eol
     diff-context?
+    diff-file-junk-re
     digest-single-submenu
     digit-argument
     ding
@@ -4711,6 +4721,8 @@
     ediff-auto-refine-limit
     ediff-autostore-merges
     ediff-background-face
+    ediff-backup-extension
+    ediff-backup-specs
     ediff-barf-if-not-control-buffer
     ediff-before-directory-setup-hooks
     ediff-before-session-group-setup-hooks
@@ -4759,6 +4771,7 @@
     ediff-comparison-metajob3
     ediff-compute-custom-diffs-maybe
     ediff-compute-toolbar-width
+    ediff-context-diff-label-regexp
     ediff-control-buffer
     ediff-control-buffer-number
     ediff-control-buffer-suffix
@@ -4777,6 +4790,7 @@
     ediff-copy-C-to-B
     ediff-copy-diff
     ediff-copy-to-buffer
+    ediff-count-matches
     ediff-current-diff-A
     ediff-current-diff-Ancestor
     ediff-current-diff-B
@@ -4797,6 +4811,7 @@
     ediff-custom-diff-program
     ediff-customize
     ediff-debug-buffer
+    ediff-default-backup-extension
     ediff-default-filtering-regexp
     ediff-default-suspend-function
     ediff-default-variant
@@ -4826,6 +4841,7 @@
     ediff-dir-difference-list
     ediff-dir-diffs-buffer
     ediff-dir-diffs-buffer-map
+    ediff-dispatch-file-patching-job
     ediff-display-help-hook
     ediff-dispose-of-meta-buffer
     ediff-dispose-of-variant-according-to-user
@@ -4854,6 +4870,7 @@
     ediff-file-checked-out-p
     ediff-file-compressed-p
     ediff-file-modtime
+    ediff-file-name-sans-prefix
     ediff-file-size
     ediff-filegroup-action
     ediff-files
@@ -4872,6 +4889,7 @@
     ediff-fine-diff-face-B
     ediff-fine-diff-face-C
     ediff-fine-diff-face-alist
+    ediff-fixup-patch-map
     ediff-floating-control-frame
     ediff-focus-on-regexp-matches-function
     ediff-focus-regexp-connective
@@ -4906,6 +4924,7 @@
     ediff-get-meta-info
     ediff-get-meta-overlay-at-pos
     ediff-get-next-window
+    ediff-get-patch-buffer
     ediff-get-region-contents
     ediff-get-region-size-coefficient
     ediff-get-selected-buffers
@@ -4993,6 +5012,7 @@
     ediff-make-wide-control-buffer-id
     ediff-make-wide-display
     ediff-make-wide-display-function
+    ediff-map-patch-buffer
     ediff-mark-diff-as-space-only
     ediff-mark-for-hiding-at-pos
     ediff-mark-for-operation-at-pos
@@ -5053,6 +5073,7 @@
     ediff-mouse-pixel-threshold
     ediff-move-overlay
     ediff-msg-buffer
+    ediff-multi-patch-internal
     ediff-multiframe
     ediff-multiframe-setup-p
     ediff-narrow-bounds
@@ -5087,9 +5108,20 @@
     ediff-paint-background-regions
     ediff-paint-background-regions-in-one-buffer
     ediff-parent-meta-buffer
+    ediff-patch-buffer
+    ediff-patch-buffer-internal
+    ediff-patch-default-directory
+    ediff-patch-diagnostics
+    ediff-patch-file
     ediff-patch-file-form-meta
+    ediff-patch-file-internal
     ediff-patch-job
+    ediff-patch-map
     ediff-patch-metajob
+    ediff-patch-options
+    ediff-patch-program
+    ediff-patch-return-code-ok
+    ediff-patchbufer
     ediff-place-flags-in-buffer
     ediff-place-flags-in-buffer1
     ediff-pop-diff
@@ -5106,6 +5138,8 @@
     ediff-process-filter
     ediff-process-sentinel
     ediff-product-of-memcodes
+    ediff-prompt-for-patch-buffer
+    ediff-prompt-for-patch-file
     ediff-protected-variables
     ediff-quit
     ediff-quit-hook
@@ -5209,6 +5243,7 @@
     ediff-show-dir-diffs
     ediff-show-meta-buff-from-registry
     ediff-show-meta-buffer
+    ediff-show-patch-diagnostics
     ediff-show-registry
     ediff-show-registry-hook
     ediff-show-session-group-hook
@@ -5235,6 +5270,7 @@
     ediff-temp-file-C
     ediff-temp-file-mode
     ediff-temp-indirect-buffer
+    ediff-test-patch-utility
     ediff-test-save-region
     ediff-this-buffer-ediff-sessions
     ediff-tmp-buffer
@@ -5412,6 +5448,8 @@
     eobp
     eol
     eolp
+    epatch
+    epatch-buffer
     equal-including-properties
     erase-buffer
     erase-window-cursor!
@@ -8105,12 +8143,16 @@
     set!ediff-merge-window-share
     set!ediff-merge-with-ancestor-job-value
     set!ediff-meta-buffer
+    set!ediff-meta-patchbufer
     set!ediff-metajob-name
     set!ediff-mouse-pixel-position
     set!ediff-multiframe
     set!ediff-narrow-bounds
     set!ediff-narrow-job-value
     set!ediff-number-of-differences
+    set!ediff-patch-diagnostics
+    set!ediff-patch-map
+    set!ediff-patchbufer
     set!ediff-quit-widened
     set!ediff-regexp-focus-A
     set!ediff-regexp-focus-B
@@ -8118,6 +8160,7 @@
     set!ediff-regexp-hide-A
     set!ediff-regexp-hide-B
     set!ediff-regexp-hide-C
+    set!ediff-session-action-function
     set!ediff-session-registry
     set!ediff-setup-diff-regions-function
     set!ediff-skip-diff-region-function

@@ -188,6 +188,7 @@
         (schemacs vc ediff-init)
         (schemacs vc ediff-merg)
         (schemacs vc ediff-mult)
+        (schemacs vc ediff-ptch)
         (schemacs vc ediff-util)
         (schemacs vc ediff-wind)
         (schemacs vc pcvs-util)

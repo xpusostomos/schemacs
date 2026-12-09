@@ -73,7 +73,7 @@
   ;;     and `this-command', a procedure, is shown by its name.
   (import
     (scheme base)
-    (only (guile) parameterize procedure-name object-address syntax
+    (only (guile) parameterize procedure-name object-address syntax inexact->exact
           unsyntax quasisyntax syntax-case datum->syntax syntax->datum
           hashq-set! hashq-ref)
     (only (schemacs core syntax-macros) while-e dolist)
@@ -1999,7 +1999,8 @@
         (when (and (window-combined-p)
                    (pos-visible-in-window-p (point-min)))
           (fit-window-to-buffer
-           #f (ceiling (/ (window-total-height (frame-root-window)) 2.0))))
+           #f (inexact->exact
+               (ceiling (/ (window-total-height (frame-root-window)) 2.0)))))
         (or (ediff-multiframe-setup-p)
             (ediff-indent-help-message))
         (ediff-set-help-overlays)

@@ -120,6 +120,7 @@ SUITES = [
     'test/vc/ediff-merg-test.scm',
     'test/vc/ediff-mult-test.scm',
     'test/vc/ediff-util-test.scm',
+    'test/vc/ediff-ptch-test.scm',
     'test/vc/ediff-test.scm',
     'test/vc/log-edit-test.scm',
     'test/external/magit/git-commit-test.scm',

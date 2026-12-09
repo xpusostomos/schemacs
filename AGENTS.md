@@ -28133,3 +28133,53 @@ is ever approved (they clone the buffer to mark a region in it - a real
 the toolbar, the autoloads), and `smerge-mode.scm` (1,774) before
 `magit-ediff.scm` (595). `*ediff-version-function*` is now installed by
 ediff.scm.
+
+# Handoff - ediff-ptch, and the magit autoload fix (2026-12-10)
+
+`schemacs/vc/ediff-ptch.scm` is `lisp/vc/ediff-ptch.el` whole, and the
+`ediff-patch-file`/`ediff-patch-buffer` commands (`epatch`,
+`epatch-buffer`) are in `ediff.scm` where Emacs has them.
+`test/vc/ediff-ptch-test.scm` (8) is in the runner; every expectation
+is Emacs 31.1's on the same fixtures, including a real one-file patch
+applied through the dispatch and the multi-file meta buffer.
+
+## What the next session needs
+
+- **ediff.scm reaches ediff-ptch through six parameter seams**, because
+  Emacs's commands `(require 'ediff-ptch)` at run time and ediff-ptch
+  requires ediff. ediff-ptch installs them at load; the names are in
+  DEPARTURES.md's "ediff-ptch" section.
+- **The `ceiling` bug is a shared hazard**: Emacs's rounding functions
+  return exact fixnums for floats; Guile's return flonums, and the
+  float crashed the redisplay in `make-vector`. Any new port that
+  rounds a *float* before an integer sink needs `inexact->exact` (the
+  audit found no other site in the tree). Read that section before
+  porting arithmetic that ends in array sizes or pixel sizes.
+- The ptch commands are in `loadup.scm`'s list; `imports.scm` is
+  regenerated (ediff.scm's new exports, mult's two setters, the whole
+  ptch library).
+
+## Also in this commit: `M-x magit` and `C-x g`
+
+Chris reported both did nothing. The cause was that nothing loaded
+magit: there was no `%command-autoloads` entry, so M-x completed
+nothing and `magit-maybe-define-global-key-bindings` (which
+`magit-status.el` runs on load) never ran, leaving `C-x g` unbound.
+`schemacs/command.scm` now carries the entries the Magit user commands
+need (`magit`, `magit-status`, `magit-init`, `magit-status-here`,
+`magit-status-quick`, `magit-dispatch`, `magit-file-dispatch`,
+`magit-version`, `magit-git-command`, `magit-git-command-topdir`,
+`magit-shell-command`, `magit-shell-command-topdir`) mapped to
+`(schemacs external magit magit-all)`. Verified in a fresh session:
+`(command-record-named "magit")` resolves and, once the library is
+loaded, `(key-binding (kbd "C-x g"))` is `magit-status`. A running
+editor keeps its old code - restart before judging.
+
+## Next in the ediff family
+
+`ediff-vers.scm` (193 lines; vc's revision commands are stubs here -
+port its `ediff-version-control-package`-independent halves and name
+the vc arms), `ediff-hook.scm` (176; the menu, the toolbar and the
+autoloads), `smerge-mode.scm` (1,774) and then `magit-ediff.scm` (595).
+The region/window comparison commands stay blocked on
+`make-indirect-buffer`; `ediff-submit-report` on reporter.el.

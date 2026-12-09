@@ -36483,3 +36483,107 @@ Departures in the tranche:
 same-file error and `ediff-get-default-file-name`, all Emacs-measured.
 `schemacs/vc` is now in `loadup-tests`' library-directory list, and the
 eleven vc libraries are in the session's list (`imports.scm` regenerated).
+
+# ediff-ptch (`(schemacs vc ediff-ptch)`), 2026-12-10
+
+`lisp/vc/ediff-ptch.el` is ported whole: the options (including the
+load-time `ediff-test-patch-utility` and the `ediff-backup-specs`
+computation), `ediff-file-name-sans-prefix`, `ediff-count-matches`,
+`ediff-map-patch-buffer`, `ediff-fixup-patch-map`,
+`ediff-show-patch-diagnostics`, the patch-file/buffer readers,
+`ediff-get-patch-buffer`, the dispatch (`ediff-dispatch-file-patching-job`),
+`ediff-patch-buffer-internal`, `ediff-patch-return-code-ok`,
+`ediff-patch-file-internal` and `ediff-multi-patch-internal`, with the
+`ediff-patch-file`/`ediff-patch-buffer` commands (and the `epatch`/
+`epatch-buffer` aliases) in `ediff.scm` where Emacs has them.
+
+## The seams to ediff-ptch, and why ediff.scm cannot import it
+
+Emacs's `ediff-patch-file`/`ediff-patch-buffer` call
+`(require 'ediff-ptch)` **inside their bodies**
+(`ediff.el:1425`, `:1457`), and `ediff-ptch.el` requires
+`ediff` - a load-time cycle that Emacs's lazy require avoids. A Scheme
+library cannot: `(import (schemacs vc ediff-ptch))` in ediff.scm is a
+cycle. Six parameter seams stand in, installed by ediff-ptch as it
+loads (the pattern every other ediff seam in this tree follows):
+
+- `*ediff-get-patch-buffer-function*`,
+  `*ediff-dispatch-file-patching-job-function*`,
+  `*ediff-patch-buffer-internal-function*` - the three functions the
+  commands call;
+- `*ediff-last-dir-patch-value-function*` and
+  `*ediff-patch-default-directory-value-function*` - the two ptch
+  variables the commands read (`ediff-last-dir-patch` and
+  `ediff-patch-default-directory`);
+- `*ediff-extra-last-dir-setter*` - **a departure with a reason**:
+  Emacs's `ediff-find-file` does `(set last-dir ...)` over a symbol,
+  and this tree's `%set-ediff-last-dir!` dispatches the five variables
+  ediff.scm owns. `ediff-last-dir-patch` belongs to ediff-ptch, and a
+  Scheme binding of another library cannot be written from ediff.scm,
+  so the unknown-symbol arm calls this function, which ediff-ptch
+  installs for `'ediff-last-dir-patch`.
+
+`ediff-meta-patchbufer`'s and `ediff-session-action-function`'s setters
+are exported from ediff-mult now, and the action the multi-patch
+startup hook stores is the **procedure** `ediff-patch-file-form-meta`,
+where Emacs stores the symbol and `funcall`s it: this tree's meta
+machinery calls the slot directly, so a symbol there has no function
+cell. `*ediff--magic-file-name*` (a plain variable where Emacs has a
+`defvar-local`; see ediff.scm's note) is exported for
+`ediff-patch-file-internal`'s black-magic test.
+
+## The bug this tranche found in shared code: Emacs's `ceiling` is exact
+
+`ediff-setup-control-buffer` is Emacs's
+`(fit-window-to-buffer #f (ceiling (/ (window-total-height
+(frame-root-window)) 2.0)))`. **Emacs's `ceiling` of a float returns an
+exact fixnum** (`floatfns.c`), and Guile's returns an
+integer-valued *flonum* (`11.0`). The float ran through
+`fit-window-to-buffer` into `set-window-new-pixel` and the window tree
+stored float pixel sizes (`top: 21.0 height: 2.0`); the next redisplay
+then crashed in `adjust-glyph-matrix`, `make-vector` "Wrong type
+argument in position 2 (expecting small integer): 9.0". Fixed at the
+site with `inexact->exact` (`ediff-util.scm:2002`).
+
+**The hazard is the class, not the line**: wherever a ported Elisp
+rounds a *float* with `round`/`floor`/`ceiling`/`truncate` and the
+result feeds an integer-only sink (array sizes, pixel sizes), Guile's
+inexact answer leaks a flonum Emacs would never produce. An audit of
+`(/ ... 2.0)`/`(ceiling (/ ...))` sites found no other float-input
+rounding in `schemacs/`: the rest divide exact integers, whose exact
+rationals `ceiling`/`round` return exactly. A future port that
+divides by a float literal needs the same `inexact->exact`. (The
+tree does not shadow `round`/`ceiling` with Emacs-semantics versions -
+Guile will not let a library override a core binding - so the
+conversion is at the site.)
+
+## Three more bugs, in the ported code and the meta machinery
+
+1. `ediff-show-meta-buffer`'s cond tested `(set! wind
+   (ediff-get-visible-buffer-window meta-buf))`. Emacs's `setq` answers
+   the value it set; a Scheme `set!` answers the unspecified value,
+   which is true - so a nil window entered the arm and
+   `set-window-buffer!` got `#f` ("expecting struct: #f"). The
+   candidates are bound first and the bindings tested (the
+   `set!`-in-test-position class).
+2. `ediff-prepare-meta-buffer`'s `(car (ediff-dir-difference-list))`
+   for a non-directory job: Emacs's `(car nil)` is nil, `(car '())`
+   raises. Guarded with `pair?` (the `cdr` likewise).
+3. Two `(with-current-buffer BUF (lambda () ...))` sites in the new
+   ptch code - the lambda merely evaluated, returning a procedure that
+   was then used as a file name ("Wrong type argument ... #<procedure>").
+   Both are body forms; the wind note above records the class.
+
+## Verification
+
+`test/vc/ediff-ptch-test.scm` (8) is in the runner, every expectation
+measured on Emacs 31.1 with `(require 'ediff-ptch)' on the same
+fixtures: the map's element count and objA name pairs, the three
+`ediff-file-name-sans-prefix` answers (including the `/null/` arm), the
+fixed-up names, the return-code predicate, a real one-file patch applied
+through `ediff-dispatch-file-patching-job` (buffer A `single.c.orig`,
+buffer B `single.c`, the file holding the patch's text, the backup
+existing), and the multi-file meta buffer (`*Ediff Session Group
+Panel*`, `ediff-multifile-patch`, three meta-list entries). The seven
+other ediff suites and `loadup-test` pass; `imports.scm` is regenerated
+and compiled.

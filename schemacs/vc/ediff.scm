@@ -37,7 +37,8 @@
     (only (schemacs editfns) message goto-char point-min point-max widen
           format)
     (only (schemacs files) find-file-noselect file-truename
-          backup-file-name-p insert-file-contents delete-file)
+          backup-file-name-p insert-file-contents delete-file
+          read-file-name)
     (only (schemacs fileio) file-readable-p expand-file-name
           file-name-directory file-name-nondirectory file-directory-p
           file-exists-p)
@@ -47,7 +48,7 @@
     (only (schemacs minibuffer) read-buffer file-name-history
           history-entries set!history-entries)
     (only (schemacs command) called-interactively? define-command
-          call-interactively define-alias)
+          call-interactively define-alias prefix-numeric-value)
     (only (schemacs custom) define-custom)
     (only (schemacs buffer) major-mode)
     (only (schemacs dired) dired-get-filename dired-get-marked-files)
@@ -67,10 +68,18 @@
           ediff-merge-buffers-with-ancestor ediff-merge-on-startup
           ediff-files-internal ediff-buffers-internal ediff-find-file
           ediff--buffer-file-name ediff-set-read-only-in-buf-A
-          ediff-get-default-file-name
+          ediff-get-default-file-name ediff-patch-file ediff-patch-buffer
+          epatch epatch-buffer
+          *ediff-get-patch-buffer-function*
+          *ediff-dispatch-file-patching-job-function*
+          *ediff-patch-buffer-internal-function*
+          *ediff-last-dir-patch-value-function*
+          *ediff-patch-default-directory-value-function*
+          *ediff-extra-last-dir-setter*
           *ediff-use-last-dir* *ediff-last-dir-A* *ediff-last-dir-B*
           *ediff-last-dir-C* *ediff-last-dir-ancestor*
-          *ediff-last-merge-autostore-dir* *ediff--startup-hook*)
+          *ediff-last-merge-autostore-dir* *ediff--startup-hook*
+          *ediff--magic-file-name*)
   (begin
 
     (define ediff-version-number "2.81.6")
@@ -92,6 +101,13 @@
     (define *ediff-last-dir-ancestor* #f)
     (define *ediff-last-merge-autostore-dir* #f)
 
+    ;; The function `%set-ediff-last-dir!' calls for a last-dir symbol
+    ;; whose variable lives in a library above this one (a departure:
+    ;; Emacs's `set' needs no such indirection, but a Scheme binding of
+    ;; another library cannot be written from here). ediff-ptch.scm
+    ;; installs it for `ediff-last-dir-patch'.
+    (define *ediff-extra-last-dir-setter* (make-parameter #f))
+
     (define (%set-ediff-last-dir! symbol value)
       (cond ((eq? symbol 'ediff-last-dir-A) (set! *ediff-last-dir-A* value))
             ((eq? symbol 'ediff-last-dir-B) (set! *ediff-last-dir-B* value))
@@ -99,7 +115,19 @@
             ((eq? symbol 'ediff-last-dir-ancestor)
              (set! *ediff-last-dir-ancestor* value))
             ((eq? symbol 'ediff-last-merge-autostore-dir)
-             (set! *ediff-last-merge-autostore-dir* value))))
+             (set! *ediff-last-merge-autostore-dir* value))
+            (else
+             ;; A variable another library owns - `ediff-last-dir-patch'
+             ;; is ediff-ptch.el's - is set through the function that
+             ;; library installs. Emacs's `set' reaches any symbol.
+             (let ((f (*ediff-extra-last-dir-setter*)))
+               (if f (f symbol value))))))
+
+    ;; The function `%set-ediff-last-dir!' calls for a last-dir symbol
+    ;; whose variable lives in a library above this one (a departure:
+    ;; Emacs's `set' needs no such indirection, but a Scheme binding of
+    ;; another library cannot be written from here).
+
 
     ;; Emacs `let`-binds `ediff--startup-hook' around a comparison.
     (define *ediff--startup-hook* (make-parameter '()))
@@ -561,6 +589,86 @@
         (or job-name (set! job-name 'ediff-merge-buffers-with-ancestor))
         (ediff-buffers-internal buffer-A buffer-B buffer-ancestor
                                 startup-hooks job-name merge-buffer-file)))
+
+    ;;----------------------------------------------------------------
+    ;; Apply patch - `ediff-patch-file' and `ediff-patch-buffer'
+    ;; (`ediff.el:1404'-`:1472')
+    ;;----------------------------------------------------------------
+    ;;
+    ;; **The ptch library is reached through seams.** Emacs's commands
+    ;; `(require 'ediff-ptch)' inside their bodies, and ediff-ptch.el is
+    ;; the library that requires ediff.el - so this file cannot import
+    ;; it without a load cycle. Ediff-ptch.scm installs these as it
+    ;; loads, the pattern every ediff seam in this tree follows.
+    (define (%ediff-ptch-missing name)
+      (error "%s is not ported (or ediff-ptch.scm is not loaded)" name))
+    (define *ediff-get-patch-buffer-function*
+      (make-parameter
+       (lambda rest (%ediff-ptch-missing "ediff-get-patch-buffer"))))
+    (define *ediff-dispatch-file-patching-job-function*
+      (make-parameter
+       (lambda rest (%ediff-ptch-missing "ediff-dispatch-file-patching-job"))))
+    (define *ediff-patch-buffer-internal-function*
+      (make-parameter
+       (lambda rest (%ediff-ptch-missing "ediff-patch-buffer-internal"))))
+    (define *ediff-last-dir-patch-value-function*
+      (make-parameter (lambda () #f)))
+    (define *ediff-patch-default-directory-value-function*
+      (make-parameter (lambda () #f)))
+
+    ;; `ediff-patch-file' (`ediff.el:1417')
+    (define-command (ediff-patch-file . rest)
+      "Query for a file name, and then run Ediff by patching that file.
+If optional PATCH-BUF is given, use the patch in that buffer
+and don't ask the user.
+If prefix argument ARG, then: if even argument, assume that the
+patch is in a buffer.  If odd -- assume it is in a file."
+      (interactive "P")
+      (let ((arg (and (pair? rest) (car rest)))
+            (patch-buf (and (pair? rest) (pair? (cdr rest)) (cadr rest)))
+            (source-dir #f) (source-file #f))
+        (set! patch-buf
+              ((*ediff-get-patch-buffer-function*)
+               (and arg (prefix-numeric-value arg))
+               (and patch-buf (get-buffer patch-buf))))
+        (set! source-dir
+              (cond ((*ediff-use-last-dir*)
+                     ((*ediff-last-dir-patch-value-function*)))
+                    ((and (not ((*ediff-patch-default-directory-value-function*)))
+                          (buffer-file-name patch-buf))
+                     (file-name-directory
+                      (expand-file-name (buffer-file-name patch-buf))))
+                    (else (default-directory))))
+        (set! source-file
+              (read-file-name
+               "File to patch (directory, if multifile patch): "
+               ;; use an explicit initial file
+               source-dir #f #f (ediff-get-default-file-name)))
+        ((*ediff-dispatch-file-patching-job-function*) patch-buf source-file)))
+
+    ;; `ediff-patch-buffer' (`ediff.el:1448')
+    (define-command (ediff-patch-buffer . rest)
+      "Run Ediff by patching the buffer specified at prompt.
+Without the optional prefix ARG, asks if the patch is in some buffer and
+prompts for the buffer or a file, depending on the answer.
+With ARG=1, assumes the patch is in a file and prompts for the file.
+With ARG=2, assumes the patch is in a buffer and prompts for the buffer.
+PATCH-BUF is an optional argument, which specifies the buffer that contains the
+patch.  If not given, the user is prompted according to the prefix argument."
+      (interactive "P")
+      (let ((arg (and (pair? rest) (car rest)))
+            (patch-buf (and (pair? rest) (pair? (cdr rest)) (cadr rest))))
+        (set! patch-buf
+              ((*ediff-get-patch-buffer-function*)
+               (if arg (prefix-numeric-value arg) #f)
+               patch-buf))
+        ((*ediff-patch-buffer-internal-function*)
+         patch-buf
+         (read-buffer "Which buffer to patch? " (ediff-other-buffer patch-buf)
+                      'require-match))))
+
+    (define-alias epatch ediff-patch-file)
+    (define-alias epatch-buffer ediff-patch-buffer)
 
     ;; `ediff-version' (`ediff.el:1536')
     (define-command (ediff-version)
