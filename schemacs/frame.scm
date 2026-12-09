@@ -177,7 +177,7 @@
    with-selected-frame new-frame-on
    next-frame previous-frame other-frame delete-frame
    delete-other-frames make-frame make-frame-command
-   display-graphic-p display-popup-menus-p *tty-menu-open-use-tmm*
+   display-graphic-p display-mouse-p display-popup-menus-p *tty-menu-open-use-tmm*
    frame-name
    ;; frame.c's pixel geometry, which `text-scale-min-amount' and
    ;; `text-scale-max-amount' (`face-remap.el') are bounded by, and which
@@ -216,7 +216,7 @@
    run-pre-command-hook!
    set!window-cursor-off?
    window-cursor-off?
-   *minibuffer* make-frame-visible
+   *minibuffer* make-frame-visible iconify-frame
    *echo-area-buffer*
    current-editor
    display-selections-p
@@ -1340,6 +1340,21 @@
                  (set-buffer-local-value! b 'buffer-display-time now))))
            (window-list frame)))
         frame))
+
+    (define (iconify-frame . args)
+      ;; GNU Emacs's `iconify-frame` (`frame.c:3573'): "Iconify the frame
+      ;; FRAME. If FRAME is omitted or nil, it defaults to the selected
+      ;; frame." **Named departure**: this tree has no iconification -
+      ;; `frame-visible-p` answers `t` for every live frame and no front
+      ;; end can hide one - so the visibility parameter is recorded and
+      ;; nothing changes on screen. Ediff asks only when
+      ;; `ediff-prefer-iconified-control-frame' is set.
+      ;;--------------------------------------------------------------
+      (let ((frame (if (pair? args) (car args) (*current-frame*))))
+        (unless (frame-live-p frame)
+          (error "Wrong type argument: frame-live-p, ~a" frame))
+        (set-frame-parameter frame 'visibility #f)
+        #f))
 
     (define (window-wants-tab-line window)
       ;; GNU Emacs's `window_wants_tab_line` (`window.c:6101`): whether
@@ -4272,6 +4287,13 @@ This is currently supported only on xterm."
                  (buffer (and window (window-buffer window))))
             (when buffer (record-buffer! buffer)))))
       frame)
+
+    (define (display-mouse-p . display-arg)
+      ;; GNU Emacs's `display-mouse-p' (`frame.el:2670'): whether the
+      ;; display has a pointing device. This tree has no `xt-mouse' or
+      ;; `t-mouse', so a terminal answers #f and window-system frames
+      ;; always have one.
+      (if (*window-system*) #t #f))
 
     (define (framep object)
       ;; GNU Emacs's `framep' (`frame.c:2200'): "Return non-nil if OBJECT

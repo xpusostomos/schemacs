@@ -69,8 +69,9 @@
     (only (schemacs syntax) with-syntax-table))
   (export
    ediff-metajob-name ediff-meta-buffer ediff-grab-mouse
-   ediff-mouse-pixel-position ediff-mouse-pixel-threshold
-   ediff-multiframe ediff-force-faces
+   ediff-mouse-pixel-position set!ediff-mouse-pixel-position
+   ediff-mouse-pixel-threshold
+   ediff-multiframe set!ediff-multiframe ediff-force-faces
    ediff-has-face-support-p ediff-has-toolbar-support-p ediff-use-toolbar-p
    ediff-defvar-local
    ediff-buffer-A ediff-buffer-B ediff-buffer-C ediff-ancestor-buffer
@@ -177,9 +178,26 @@
     (define ediff-metajob-name #f)
     (define ediff-meta-buffer #f)
     (define ediff-grab-mouse #f)
-    (define ediff-mouse-pixel-position #f)
+    (define (ediff-mouse-pixel-position . %buffer-arg)
+      (buffer-local-value
+       (if (pair? %buffer-arg) (car %buffer-arg) (current-buffer))
+       'ediff-mouse-pixel-position #f))
+    (define (set!ediff-mouse-pixel-position value . %buffer-arg)
+      (set-buffer-local-value!
+       (if (pair? %buffer-arg) (car %buffer-arg) (current-buffer))
+       'ediff-mouse-pixel-position value))
     (define ediff-mouse-pixel-threshold 3)
-    (define ediff-multiframe #f)
+    ;; `ediff-multiframe' is a `defvar' in this file and a
+    ;; `defvar-local' in ediff-wind (a Lisp-2 name); a Lisp-1 must pick
+    ;; the storage - the buffer slot - and both files use this pair.
+    (define (ediff-multiframe . %buffer-arg)
+      (buffer-local-value
+       (if (pair? %buffer-arg) (car %buffer-arg) (current-buffer))
+       'ediff-multiframe #f))
+    (define (set!ediff-multiframe value . %buffer-arg)
+      (set-buffer-local-value!
+       (if (pair? %buffer-arg) (car %buffer-arg) (current-buffer))
+       'ediff-multiframe value))
     (define ediff-force-faces #f)
 
     (define (ediff-device-type)
@@ -371,7 +389,7 @@
               (error ediff-KILLED-VITAL-BUFFER))))
 
     (define (ediff-multiframe-setup-p)
-      (and (display-graphic-p) ediff-multiframe))
+      (and (display-graphic-p) (ediff-multiframe)))
 
     (define (ediff-narrow-control-frame-p)
       ;; Both variables are `ediff-defvar-local`s of libraries above this
@@ -1125,20 +1143,20 @@
                 (set-mouse-position frame 1 0)))))
 
     (define (ediff-spy-after-mouse)
-      (set! ediff-mouse-pixel-position (mouse-pixel-position)))
+      (set!ediff-mouse-pixel-position (mouse-pixel-position)))
 
     (define (ediff-user-grabbed-mouse)
-      (if ediff-mouse-pixel-position
-          (cond ((not (eq? (car ediff-mouse-pixel-position)
+      (if (ediff-mouse-pixel-position)
+          (cond ((not (eq? (car (ediff-mouse-pixel-position))
                            (car (mouse-pixel-position)))))
-                ((and (car (cdr ediff-mouse-pixel-position))
+                ((and (car (cdr (ediff-mouse-pixel-position)))
                       (car (cdr (mouse-pixel-position)))
-                      (cdr (cdr ediff-mouse-pixel-position))
+                      (cdr (cdr (ediff-mouse-pixel-position)))
                       (cdr (cdr (mouse-pixel-position))))
-                 (not (and (< (abs (- (car (cdr ediff-mouse-pixel-position))
+                 (not (and (< (abs (- (car (cdr (ediff-mouse-pixel-position)))
                                       (car (cdr (mouse-pixel-position)))))
                               ediff-mouse-pixel-threshold)
-                           (< (abs (- (cdr (cdr ediff-mouse-pixel-position))
+                           (< (abs (- (cdr (cdr (ediff-mouse-pixel-position)))
                                       (cdr (cdr (mouse-pixel-position)))))
                               ediff-mouse-pixel-threshold))))
                 (else #f))))

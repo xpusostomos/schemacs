@@ -115,6 +115,7 @@ SUITES = [
     'test/files-test.scm',
     'test/vc/ediff-diff-test.scm',
     'test/vc/ediff-help-test.scm',
+    'test/vc/ediff-wind-test.scm',
     'test/vc/ediff-init-test.scm',
     'test/vc/log-edit-test.scm',
     'test/external/magit/git-commit-test.scm',

@@ -27751,3 +27751,25 @@ the window-setup functions, and it is where `ediff-skip-unsuitable-frames`
 lives), then ediff-merg, ediff-mult, ediff-util (4,098 - the big one,
 and it installs every seam this file declared), ediff, ediff-ptch,
 ediff-vers, ediff-hook, smerge-mode, magit-ediff.
+
+## ediff-wind landed (2026-12-09)
+
+`schemacs/vc/ediff-wind.scm` is `lisp/vc/ediff-wind.el` whole; 9 tests.
+It installs ediff-diff's `*ediff-skip-unsuitable-frames-function*` at
+load; `ediff-setup-control-buffer` (ediff-util) is a seam
+(`*ediff-setup-control-buffer-function*`). Icons/titles/minibuffer
+frame parameters are stored but not shown (named).
+
+Shared changes: `iconify-frame` added to frame.scm;
+`delete-other-windows` and `other-window` take Emacs's optional
+arguments; `split-window-vertically`/`-horizontally` aliases added.
+frame.scm has a PRE-EXISTING duplicate `make-frame-visible` (second
+wins) - left as is, worth a cleanup pass.
+
+Next: ediff-merg (383, which installs
+`*ediff-looks-like-combined-merge-function*` and the
+`*ediff-default-variant-function*` reader ediff-diff declared), then
+ediff-mult (2,427, the meta-buffer machinery), then ediff-util (4,098, the big one -
+it installs every remaining seam and defines
+`ediff-setup-control-buffer`), ediff, ediff-ptch, ediff-vers,
+ediff-hook, smerge-mode, and magit-ediff last.

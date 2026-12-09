@@ -35859,3 +35859,43 @@ matchers, a one-hunk `ediff-extract-diffs` table, the diff3 group
 ranges, identical/different files, directory recursion's two answers,
 the dot-entry deleter, the word motions, wordify's exact output, and
 the ignore-case option merge.
+
+# ediff-wind, the fourth tranche (2026-12-09)
+
+`lisp/vc/ediff-wind.el` (1,300 lines) is ported whole as
+`schemacs/vc/ediff-wind.scm`: the options, the control-frame parameter
+alist, the four window setups (plain/merge, plain/compare,
+multiframe/merge, multiframe/compare), the unsuitable-frame skipper,
+the control-frame creation/destruction/positioning, the wide display,
+`ediff-refresh-mode-lines` and the visible-window queries.
+
+**Departures, all in the file's header**: frames are never iconified
+(`iconify-frame` records the parameter, `frame-visible-p` is always `t`,
+`ediff-frame-iconified-p` always #f); `title`/`icon-name` frame
+parameters are stored, not shown; the `minibuffer` frame parameter is
+stored, not honoured; `frame-title-format`/`icon-title-format`'s
+`make-local-variable` precautions are not carried (nothing reads them);
+`x-change-window-property` is not carried, so
+`ediff-frame-make-utility` does nothing; `display-buffer-in-direction`
+is not ported, so the plain-compare control window goes through the
+fallback display policy. `ediff-multiframe` is `ediff-init`'s
+buffer-local pair (the C has a `defvar` there and a `defvar-local`
+here - one binding in a Lisp-1), and the obsolete
+`ediff-mouse-pixel-position` likewise. Two options
+(`ediff-window-setup-function`, `ediff-control-frame-position-function`)
+are declared after the functions their standards name, because a
+`define-custom` evaluates its standard when it is declared where
+Emacs's quoted symbol resolves later: a named ordering departure.
+
+**Shared primitives this needed**: `iconify-frame` in frame.scm;
+`delete-other-windows` and `other-window` took Emacs's optional
+arguments (`WINDOW`, and `ALL-FRAMES` for the cross-frame skip);
+`split-window-vertically`/`-horizontally` are `define-alias`es of
+`split-window-below`/`-right`, as Emacs's obsolete aliases are.
+(Found on the way: frame.scm defines `make-frame-visible` twice; the
+second wins, the first is dead.)
+
+Tests: `test/vc/ediff-wind-test.scm` (9), every expectation measured
+on Emacs 31.1 first: the parameter alist (16 entries, name "Ediff"),
+the narrow/wide control ids and the base title, the dedicated-window
+queries, the lowest-window selection, and the setup option's standard.

@@ -32,7 +32,7 @@
     ;; `split-window-below' and `split-window-right' take an optional
     ;; size, which is a `case-lambda'.
     (scheme case-lambda)
-    (only (schemacs command)
+    (only (schemacs command) define-alias
           current-prefix-arg define-command uarg->integer)
     ;; `cursor-in-echo-area` is `dispnew.c`'s and is re-exported here; the
     ;; redisplay that reads it is above this library, not below.
@@ -279,8 +279,10 @@
    force-window-update
    split-window
    split-window-below
+   split-window-vertically
    split-main-window-below
    split-window-right
+   split-window-horizontally
    switch-to-buffer
    switch-to-buffer-other-window switch-to-buffer-other-frame
    window-normalize-buffer-to-switch-to
@@ -3867,13 +3869,16 @@ WINDOW defaults to the selected one. Return nil."
           (window--pixel-to-total frame horizontal))
         #f))
 
-    (define-command (delete-other-windows window)
+    (define-command (delete-other-windows . rest)
       "Make the selected window the only window on the frame."
       (interactive (list (selected-window)))
-      ;; GNU Emacs's `delete-other-windows': make WINDOW the frame's
-      ;; only window, filling the frame.
+      ;; GNU Emacs's `delete-other-windows': make WINDOW - optional,
+      ;; the selected window by default (`window.el`'s
+      ;; `(delete-other-windows &optional window)') - the frame's only
+      ;; window, filling the frame.
       ;;--------------------------------------------------------------
-      (let ((frame (*current-frame*)))
+      (let ((window (or (and (pair? rest) (car rest)) (selected-window)))
+            (frame (*current-frame*)))
         ;; `Fdelete_other_windows_internal` ends `Fselect_window (window,
         ;; Qnil)` (`window.c:3712`), which records the buffer too.
         (select-window window)
@@ -3961,6 +3966,12 @@ WINDOW defaults to the selected one. Return nil."
     ;; commands below record for themselves. `pop-to-buffer' and
     ;; `switch-to-buffer' do it with their own NORECORD argument.
 
+    ;; GNU Emacs's obsolete aliases (`window.el`: `split-window-vertically'
+    ;; is `split-window-below' and `split-window-horizontally' is
+    ;; `split-window-right'), kept because ediff's options name them.
+    (define-alias split-window-vertically split-window-below)
+    (define-alias split-window-horizontally split-window-right)
+
     (define-custom *quit-window-kill-buffer* #f
       "Non-nil means `quit-window' will try to kill buffer of WINDOW it quits.
 If this variable is nil (the default), `quit-window' will bury WINDOW's
@@ -4044,7 +4055,7 @@ that variable for the details."
         (quit-restore-window window
                              (if (or kill kill-from-mode) 'kill 'bury))))
 
-    (define-command (other-window count)
+    (define-command (other-window count . rest)
       "Select another window in cyclic ordering of windows, COUNT
 windows on from the selected one; a negative COUNT goes the other way."
       (interactive "p")
@@ -4052,19 +4063,32 @@ windows on from the selected one; a negative COUNT goes the other way."
       ;; round the frame's windows: GNU Emacs's `other-window'. A negative
       ;; COUNT goes the other way, which is how a command that has just
       ;; moved to a window it made gets back to the one it came from.
+      ;;
+      ;; ALL-FRAMES (`other-window''s second argument, `window.el') makes
+      ;; the cycle run across every live frame's windows - ediff's frame
+      ;; skipping needs it; `next-window' is the C's walk for that case.
       ;;--------------------------------------------------------------
-      (let* ((windows (window-list))
-             (n (length windows))
-             (at (window-position (selected-window) windows))
-             (window (list-ref windows (modulo (+ at count) n))))
-        ;; `select-window` makes the buffer current, swaps the points and
-        ;; records the buffer (`window.c:534`, `:575-583`) - Emacs's
-        ;; `other-window` is this one call. The hand-written `set-buffer`
-        ;; and `record-buffer!` this replaces were here because this
-        ;; tree's `select-window` could not do them; that was the hole
-        ;; the mouse click fell through.
-        (select-window window)
-        window))
+      (let ((all-frames (and (pair? rest) (car rest))))
+        (if all-frames
+            (let loop ((n count) (w (selected-window)))
+              (if (= n 0)
+                  (select-window w)
+                  (let ((next (next-window w 'lambda all-frames)))
+                    (if (eq? next w)
+                        (select-window w)
+                        (loop (if (> n 0) (- n 1) (+ n 1)) next)))))
+            (let* ((windows (window-list))
+                   (n (length windows))
+                   (at (window-position (selected-window) windows))
+                   (window (list-ref windows (modulo (+ at count) n))))
+              ;; `select-window` makes the buffer current, swaps the points
+              ;; and records the buffer (`window.c:534`, `:575-583`) -
+              ;; Emacs's `other-window` is this one call. The hand-written
+              ;; `set-buffer` and `record-buffer!` this replaces were here
+              ;; because this tree's `select-window` could not do them;
+              ;; that was the hole the mouse click fell through.
+              (select-window window)
+              window))))
 
 
     ;; Horizontal scrolling. `window-hscroll' and `set-window-hscroll'
