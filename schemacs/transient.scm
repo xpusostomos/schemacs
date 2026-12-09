@@ -61,7 +61,8 @@
                 resolve-module gensym make-hash-table hashq-ref hashq-set!
                 set-procedure-property! syntax syntax->datum
                 quasisyntax syntax-case unsyntax unsyntax-splicing)
-          (only (schemacs data) keywordp string-to-number stringp natnump)
+          (only (schemacs data) keywordp string-to-number stringp natnump
+                default-boundp default-value)
           (only (schemacs buffer) current-buffer local-variable-p
                 set-buffer-local-value! buffer-local-value hook-value
                 buffer-file-name set!buffer-file-name set-buffer
@@ -270,6 +271,7 @@
           transient--suffix-only
           transient--set-layout transient--get-layout
           transient--get-children transient-parse-suffix
+          transient--symbol-value
           transient-parse-suffixes
           transient--insert-suffix transient-insert-suffix
           transient-append-suffix transient-replace-suffix
@@ -3823,6 +3825,11 @@ of the corresponding object."
                ;; `symbol-value` takes none.
                ((get symbol 'custom-reader) symbol))
               ((eq? symbol 'buffer-file-name) (buffer-file-name))
+              ;; A `:global` minor mode's variable is `default-value`'s
+              ;; (`easy-mmode.scm`): Emacs's `symbol-value` of a global
+              ;; `defvar`. `magit-wip-mode` is the first transient
+              ;; predicate that names one.
+              ((default-boundp symbol) (default-value symbol))
               ((and (procedure? *minor-mode-list*)
                     (memq symbol ((*minor-mode-list*))))
                #f)

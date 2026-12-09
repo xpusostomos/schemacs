@@ -35454,3 +35454,50 @@ command registrations.
 Right-sized: blame 10, bundle 6, clone 8, bisect 8, dired 2, worktree
 8, push 3, pull 4, fetch 5, notes 11, transient 154, simple 38, view
 18, loadup 16. Full battery: see the commit message.
+
+## magit-wip is ported (2026-12-09)
+
+`schemacs/external/magit/magit-wip.scm` is Magit 4.7.2's
+`lisp/magit-wip.el` whole: the four options, the global minor mode, the
+index and worktree snapshot commands, the wip-ref names, the log
+commands and the purge.
+
+**Placement departure**: Emacs defines
+`magit-run-before-change-functions`/`magit-run-after-apply-functions`
+in this file, over the hook lists `magit-before-change-functions` and
+`magit-after-apply-functions`. Here those two functions are
+`magit-apply`'s seams (`*magit-run-before-change-functions*`,
+`*magit-run-after-apply-functions*`), and this library's mode installs
+`magit-wip-commit` into them on enable and clears them on disable.
+The reason is the import graph: magit-apply is required by
+magit-files, magit-merge, magit-sequence and magit-commit, so this
+library importing the functions back would close a cycle (the SCC
+checker in the handoff names the group). The two hook *lists* are
+therefore not carried; a user cannot add to them, which is named here
+rather than faked.
+
+**The three seams magit-mode.scm declares** (`*magit-wip-mode*`,
+`*magit-wip-get-ref*`, `*magit-wip-commit-worktree*`) are installed as
+this library loads - the mode's accessor, the ref reader and the
+worktree committer - so `magit-save-repository-buffers` no longer
+signals "magit-wip is not ported".
+
+**`set!magit-common-git-post-commit-functions`** is new in
+magit-commit.scm: `magit-common-git-post-commit-functions` is a plain
+list there, and the mode adds and removes `magit-wip-post-commit`
+through the setter (a cross-library write).
+
+**A shared transient change**: `transient--symbol-value` gained a
+`default-boundp`/`default-value` arm, because a `:global`
+`define-minor-mode` variable lives in `default-value`'s registry and
+`magit-log`'s Wiplog group is `:if-non-nil magit-wip-mode`. That is
+Emacs's `symbol-value` of a global `defvar`; the arm sits after the
+buffer-local, custom-reader and `buffer-file-name` sources.
+
+Tests: `test/external/magit/magit-wip-test.scm` (13), every
+expectation Emacs-measured on the same fixture: the ref names for a
+branch, `HEAD` and no argument; the parent rule; the mode's seams and
+their clearing; the two commits `magit-wip-commit` writes (the index
+ref's start message only, the worktree's autosave, and both trees'
+contents), `magit-wip-commit-worktree` with a file list and message,
+the reflog tips, the buffer-local backed-up flag and the predicate.

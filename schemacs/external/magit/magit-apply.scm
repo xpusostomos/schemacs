@@ -19,10 +19,13 @@
   ;;
   ;; **Named gaps**, each for something this tree does not have:
   ;;
-  ;;   * `magit-sequence`, `magit-patch` and `magit-wip` - the four
-  ;;     seams below. The two wip hooks are no-ops until magit-wip is
-  ;;     ported, because the changes must still apply without it; the
-  ;;     two commands signal by name.
+  ;;   * `magit-sequence` and `magit-patch` - the two seams below.
+  ;;     `magit-wip`'s two hook functions are seams here
+  ;;     (`*magit-run-before-change-functions*' and
+  ;;     `*magit-run-after-apply-functions*'), because magit-wip is
+  ;;     above this library in the import graph (files -> apply,
+  ;;     commit -> sequence -> merge -> files); magit-wip's mode
+  ;;     installs them.
   ;;   * `dired-rm-...` trash handling in discard (dired's trash
   ;;     machinery) - see the discard tranche.
   ;;

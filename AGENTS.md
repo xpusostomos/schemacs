@@ -27544,3 +27544,37 @@ What a reader must know:
   `magit-dispatch` transient among them) and `magit-core`'s assembly
   of the group files. `magit-ediff` stays blocked on the unported
   14.4k-line ediff.el.
+
+# Handoff - magit-wip (2026-12-09)
+
+`schemacs/external/magit/magit-wip.scm` is ported whole, with
+`test/external/magit/magit-wip-test.scm` (13) in the runner. Magit's
+remaining unported library that magit.el requires is now none:
+**`magit.el` itself is the next file**.
+
+What a reader must know:
+
+* **The import graph forces one placement.** Emacs's
+  `magit-run-before-change-functions`/`-after-apply-functions` live in
+  this file; here they are magit-apply's seams and this mode installs
+  them, because magit-apply -> (nothing) while files -> apply and
+  commit -> sequence -> merge -> files means this file cannot be
+  imported by apply without closing a cycle. The two hook *lists* are
+  not carried (named in DEPARTURES.md).
+* **`transient--symbol-value` gained a `default-value` arm** for
+  `:if-non-nil magit-wip-mode` (a `:global` mode's variable is
+  `default-value`'s). It is exported for the test.
+* `magit-common-git-post-commit-functions` is a plain list in
+  magit-commit.scm with a new setter; the mode uses it.
+* **Stale `.go` files bite hardest here**: deleting the magit cache
+  and recompiling one library at a time surfaced interface errors
+  ("no binding ... in module <interface>") that were a stale
+  `.go` plus a genuine import cycle in a comment-only grep. Compile a
+  library after touching it, and use the SCC check before adding a
+  magit import edge.
+* Next: `magit.el`'s command surface (the dispatch transient, the
+  status/commit entry points, the `magit` group) and `magit-core`'s
+  assembly; then the remaining libraries magit.el does not require
+  (`magit-tag`, `magit-patch`, `magit-submodule`, `magit-subtree`,
+  `magit-sparse-checkout`, `magit-bookmark`). `magit-ediff` stays
+  blocked on ediff.el.

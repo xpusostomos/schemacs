@@ -29,6 +29,7 @@
           magit-commit-diff-inhibit-same-window
           *magit-commit-diff-inhibit-same-window*
           magit-common-git-post-commit-functions
+          set!magit-common-git-post-commit-functions
           magit-commit magit-commit-arguments magit-commit:--date
           magit-commit:--reuse-message magit-commit:--reedit-message
           magit-read-reuse-message
@@ -234,6 +235,10 @@ option because its value doesn't make a difference for them."
       *magit-commit-diff-inhibit-same-window*)
 
     (define magit-common-git-post-commit-functions '())
+    (define (set!magit-common-git-post-commit-functions value)
+      ;; The setter magit-wip's mode needs: a cross-library write to a
+      ;; plain list (Emacs's `add-hook' on a defvar).
+      (set! magit-common-git-post-commit-functions value))
 
     ;;----------------------------------------------------------------
     ;; Helpers (`magit-commit.el:439-490', `:490-521', `:536-560'),

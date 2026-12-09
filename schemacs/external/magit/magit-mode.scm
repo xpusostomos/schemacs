@@ -60,8 +60,8 @@
   ;;     `magit-section--open-temporarily`; this tree's isearch does not
   ;;     consult it (a named departure), so nothing reads it yet.
   ;;   * `magit-wip' - `*magit-wip-mode*`, `*magit-wip-get-ref*` and
-  ;;     `*magit-wip-commit-worktree*` are seams; the two functions
-  ;;     signal until magit-wip.scm is ported.
+  ;;     `*magit-wip-commit-worktree*` are seams, installed by
+  ;;     magit-wip.scm as it loads.
   ;;   * `magit--blob-cache-zap` is a seam (`*magit--blob-cache-zap*`),
   ;;     a no-op until magit-files.scm is ported.
   ;;   * `server.el` is not needed by this file; its two users are in
@@ -1730,14 +1730,14 @@ returns non-nil, the current buffer is saved."
     ;; around the body - a Scheme `let` could not change what git sees.
 
     (define *magit-wip-mode* (make-parameter #f))
-    ;; ^ `magit-wip-mode` is `magit-wip.el`'s; the option and the mode
-    ;; wait on that library.
+    ;; ^ `magit-wip-mode` is `magit-wip.el`'s; the accessor is
+    ;; installed by that library as it loads.
 
     (define *magit-wip-get-ref* (make-parameter #f))
     (define *magit-wip-commit-worktree* (make-parameter #f))
     ;; ^ The two `magit-wip.el` functions `magit-save-repository-buffers`
-    ;; calls. They signal until that library is ported and installs the
-    ;; procedures, as the seams in magit-git.scm do.
+    ;; calls; magit-wip.scm installs the procedures as it loads, as the
+    ;; seams in magit-git.scm are installed.
 
     (define *magit--wip-inhibit-autosave*
       (make-parameter #f))
@@ -2131,9 +2131,9 @@ line.  Avoid including the line after the end of the file."
     ;; ^ magit-git.scm declares both and signals until the library that
     ;; owns the function loads; this is that library.
 
-    ;; `magit-wip.el`'s two functions signal until it is ported (the
-    ;; parameters above are empty), which is the same shape as
-    ;; magit-git.scm's process seams.
+    ;; `magit-wip.el`'s three seams are installed by that library as it
+    ;; loads (the parameters above are its place), which is the same
+    ;; shape as magit-git.scm's process seams.
 
     ;; `magit-unwind-refresh-hook` is `magit-process.el`'s; defined
     ;; beside the other refresh hooks above because this file's
