@@ -277,7 +277,7 @@
    magit-diff-arguments magit-diff--get-value magit-diff--set-value
    *magit-status-use-buffer-arguments*
    ;; The infix commands (`:1149-1304').
-   magit-read-files magit-read-similarity-index
+   magit-read-files magit-read-similarity-index magit:--
    magit-diff-select-algorithm magit-diff-select-merges
    magit-diff-select-ignore-submodules
    magit-diff-select-color-moved-mode

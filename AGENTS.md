@@ -27442,3 +27442,27 @@ requires it, so stash is next.
 * A `define-custom` declared twice is a duplicate definition; declare
   once (the docstring and keywords on it) and install the real standard
   later by calling the parameter.
+
+# Handoff - the magit port: magit-stash (2026-12-09)
+
+`schemacs/external/magit/magit-stash.scm` is `lisp/magit-stash.el` whole
+and `test/external/magit/magit-stash-test.scm` (12) is in the runner.
+`magit-status.scm` imports the stashes inserter (its sections hook
+standard lists it after the staged changes, Emacs's position) and the
+stash-buffer update function; the stash-show seam magit-status had
+declared is gone, installed by magit-stash at load.
+
+**The one bug**: `magit--run-git-stash` translated Emacs's backquote
+patterns `\`(0 ,_)` / `\`(1 nil)` as *quoted list patterns*. Here a
+quoted list pattern is an `equal?` comparison, so `_` was a symbol and
+neither clause matched - every cleanly applied `stash pop`/`apply` read
+as failed and fell into `magit-read-char-case`, which hangs a batch
+suite. It is an explicit `cond` on the exit status now. Write
+`pcase` patterns with `_` or `or` structurally, never quoted.
+
+Verified: magit-stash 12, magit-status 11 (hook length 12 -> 13),
+magit-diff 84, magit-log 63, magit-refs 13, magit-branch 14, loadup 16,
+and the full battery on the settled tree.
+
+Next: push, pull, fetch, revert, blame, notes, worktree, bundle, clone,
+bisect, ediff, dired, extras, then magit.el's commands and magit-core.

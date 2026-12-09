@@ -141,7 +141,7 @@
           (lookup-key magit-status-mode-map "j"))))
 
     (test-equal "the sections hook lists the ported inserters"
-      12
+      13
       (length (magit-status-sections-hook)))
 
     (test-equal "the headers hook lists the six headers"

@@ -35202,3 +35202,80 @@ for byte in `magit-reflog-test.scm` (5). Three fixes underneath:
 the mode's setup binding and reads use `magit-buffer-revision`, as
 magit-log's cherry mode does. `*magit-reflog-format-subject-function*`
 (the seam magit-log's wash calls) is installed at load.
+
+# Handoff - the magit port: magit-stash (2026-12-09)
+
+`schemacs/external/magit/magit-stash.scm` is Magit 4.7.2's
+`lisp/magit-stash.el` ported whole: the options, the `magit-stash`
+prefix, the fourteen commands, the stash plumbing (`magit-stash-save`,
+`magit-stash-create`, `magit-stash-store`, `magit-stash-summary`), the
+section keymaps, `magit-insert-stashes`, the stashes list mode, the
+stash-show mode with its four inserters, the section-movement update
+machinery, `magit-stash-show` and the `magit-buffer-value` methods.
+`magit-status.scm` now imports `magit-insert-stashes` and
+`magit--maybe-update-stash-buffer`, its sections hook standard carries
+the stashes inserter after the staged changes (Emacs's position), and
+the stash `magit-stash-show` seam parameter it had declared is gone -
+the owning library installs it. `test/external/magit/magit-stash-test.scm`
+(12) is in the runner; every expectation is Emacs 31.1 with Magit 4.7.2
+on the same fixture, including both prefix layouts compared byte for
+byte and the stash-show, stashes-list and status buffers.
+
+## The one bug this tranche paid for
+
+`magit--run-git-stash` classifies the run with Emacs's
+
+```elisp
+(pcase (list exit failed)
+  (`(0 ,_) t)      ; no conflict
+  (`(1 nil) t)     ; successfully installed conflict
+  (_ nil))
+```
+
+The port wrote the first two clauses with **quoted list patterns**,
+`((or '(0 _)) #t)` and `('(1 #f) #t)`. This tree's `pcase` treats a
+quoted list as an `equal?` comparison, so `_` was a wildcard *symbol*
+inside the datum and neither clause ever matched a real `(0 #f)` - every
+`stash pop`/`apply` that had applied cleanly was reported as failed and
+fell into `magit-read-char-case`'s prompt, which a batch suite answers
+only by hanging. It is an explicit `cond` now (`exit` 0; `exit` 1 with
+no `failed`; else `#f`), the faithful meaning of the three clauses.
+
+**The rule**: a `pcase` pattern with `_` or `or` in it must be written
+structurally (unquoted, `(0 _)`), or as the comparisons it means; a
+quoted list pattern is a literal datum comparison and its wildcards are
+just symbols. Emacs's backquote patterns and our quote-as-datum are the
+same syntax with different semantics.
+
+## What the next session needs
+
+* The stash command keys and menu items are the section maps'
+  `magit-menu-item` entries and `<remap>` keys, resolving through the
+  command table as those names load; the stashes/stash mode functions
+  are registered with `register-magit-mode-function!` and the two
+  refresh functions with `register-magit-refresh-buffer!`.
+* `magit-insert-stashes` reads `magit-rebase--get-state-lines` through
+  the seam magit-log installed; the AUTOSTASH arm is exercised by
+  nothing here (no rebase in progress), as in Emacs.
+* `*magit-stash-show-function*` is installed at load, which is what
+  magit-diff's stash-show seam was waiting on; `magit-stash-show` is
+  also `magit-stash-list`'s `<remap> <magit-visit-thing>` and the
+  stash section's menu target.
+
+## Verified
+
+`magit-stash-test` 12, `magit-status-test` 11 (its hook length moved
+from 12 to 13 with the stashes inserter, Emacs's list less the bisect
+inserters), `magit-diff-test` 84, `magit-refs-test` 13,
+`magit-log-test` 63, magit-branch 14, magit-merge 8, magit-reset 7,
+magit-remote 10, magit-commit 7, magit-sequence 6, magit-apply 11,
+magit-base 37, magit-git 278, magit-process 51, magit-mode 33,
+magit-section 60, magit-reflog 5, loadup 16 - all green.
+
+## Resume
+
+The remaining command libraries after stash: push, pull, fetch, revert,
+blame, notes, worktree, bundle, clone, bisect, ediff, dired, extras -
+then magit.el's commands and magit-core's assembly. Porting
+magit-bisect also lets magit-status's default sections hook list its
+three inserters again.

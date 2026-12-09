@@ -127,6 +127,7 @@ SUITES = [
     'test/external/magit/magit-branch-test.scm',
     'test/external/magit/magit-status-test.scm',
     'test/external/magit/magit-reflog-test.scm',
+    'test/external/magit/magit-stash-test.scm',
     'test/external/magit/magit-core-test.scm',
     'test/external/magit/magit-autorevert-test.scm',
     'test/filenotify-test.scm',

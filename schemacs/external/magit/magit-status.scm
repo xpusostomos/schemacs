@@ -14,15 +14,13 @@
   ;; is back in its own file here; `magit-refs.scm' imports it.
   ;;
   ;; **Not carried, each waiting on the library it belongs to**:
-  ;; * `magit-insert-bisect-output'/`-rest'/`-log' (magit-bisect.el);
-  ;; * `magit-insert-stashes' and `magit--maybe-update-stash-buffer'
-  ;;   (magit-stash.el);
+  ;; * `magit-insert-bisect-output'/`-rest'/`-log' (magit-bisect.el) -
+  ;;   omitted from the default `magit-status-sections-hook' (an entry
+  ;;   that signals would break every refresh); put them back when that
+  ;;   library is ported;
   ;; * `magit-dired-jump' (magit-dired.el) - the mode map's
   ;;   `<remap> <dired-jump>` binds the symbol, which is undefined until
   ;;   that library lands.
-  ;; The first four are omitted from the default
-  ;; `magit-status-sections-hook' (an entry that signals would break
-  ;; every refresh) - put them back when their libraries are ported.
   ;;
   ;; `magit-define-section-jumper` is not hygienic across a library
   ;; (magit-log.scm's note), so the five file jumpers are written out.
@@ -155,6 +153,8 @@
           magit-jump-to-unpushed-to-upstream
           magit-jump-to-unpushed-to-pushremote
           *magit-log-margin*)
+    (only (schemacs external magit magit-stash)
+          magit-insert-stashes magit--maybe-update-stash-buffer)
     (only (schemacs external magit magit-merge) magit-insert-merge-log)
     (only (schemacs external magit magit-sequence)
           magit-insert-rebase-sequence magit-insert-am-sequence
@@ -600,7 +600,7 @@ See also info node `(magit)Section Movement'."
 If there is no stash buffer in the same frame, then do nothing.
 See also info node `(magit)Section Movement'."
       (when (derived-mode-p 'magit-status-mode)
-        ((*magit--maybe-update-stash-buffer-function*))))
+        (magit--maybe-update-stash-buffer)))
 
     (define (magit-status-maybe-update-blob-buffer . _)
       "When moving in the status buffer, update the blob buffer.
@@ -608,13 +608,6 @@ If there is no blob buffer in the same frame, then do nothing.
 See also info node `(magit)Section Movement'."
       (when (derived-mode-p 'magit-status-mode)
         (magit--maybe-update-blob-buffer)))
-
-    ;; `magit--maybe-update-stash-buffer' is magit-stash.el's and is not
-    ;; ported; the wrapper calls a parameter, signalling by name.
-    (define *magit--maybe-update-stash-buffer-function*
-      (make-parameter
-       (lambda ()
-         (error "magit--maybe-update-stash-buffer: (schemacs external magit magit-stash) is not ported"))))
 
     ;;----------------------------------------------------------------
     ;; Sections - `:562-887'.
@@ -978,8 +971,8 @@ Honor the buffer's file filter, which can be set using \"D - -\"."
             (oset section children (nreverse (oref section children)))))))
 
     ;; The hook's standard, installed where the inserters exist. The
-    ;; bisect and stash inserters are omitted until their libraries
-    ;; land (the header lists them).
+    ;; bisect inserters are omitted until magit-bisect.el lands (the
+    ;; header lists them); stashes is here because magit-stash has.
     (magit-status-sections-hook
      (list magit-insert-status-headers
            magit-insert-merge-log
@@ -989,6 +982,7 @@ Honor the buffer's file filter, which can be set using \"D - -\"."
            magit-insert-untracked-files
            magit-insert-unstaged-changes
            magit-insert-staged-changes
+           magit-insert-stashes
            magit-insert-unpushed-to-pushremote
            magit-insert-unpushed-to-upstream-or-recent
            magit-insert-unpulled-from-pushremote
