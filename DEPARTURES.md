@@ -36380,3 +36380,35 @@ table. `ediff-status-info' was smoke-tested headlessly against the same
 fixture: the file/buffer names, both diff outputs, the line numbers, the
 `start' difference number and the selective-browsing line match Emacs's
 shape.
+
+# ediff's diff output, saving, and the write-region modtime it exposed
+# (2026-12-10)
+
+`ediff-save-buffer', `ediff-compute-custom-diffs-maybe',
+`ediff-show-diff-output', `ediff-other-buffer',
+`ediff-get-selected-buffers', `ediff-buffer-type' and the cloning pair
+are in (`ediff-util.el:3191'-`:3340', `:3688'-`:3800'). The region and
+window comparison commands are **blocked and named**: they are built on
+`make-indirect-buffer' (`buffer.c'), which this tree does not have -
+`ediff-make-cloned-buffer` signals that by name, and a real port needs an
+indirect buffer to share this tree's `buffer-text' while keeping its own
+point. `ediff-submit-report' needs `reporter.el' and is a named gap;
+`diff-mode' (`ediff-compute-custom-diffs-maybe`'s `fboundp` arm) and
+`file-remote-p` (`nil` for everything here) are the other two.
+
+**A real `write-region` departure, found by `ediff-make-temp-file`.**
+The C records the buffer's `modtime` from the stat of *the file it just
+wrote* (`fileio.c:5736', `:5844'), whether or not that is the visited
+file; ours called `set-visited-file-modtime', which stats
+`buffer-file-name`. So writing a temp file from a modified buffer whose
+own file did not exist raised "Setting file modtime: No such file or
+directory" - `ediff-make-temp-file` on a buffer that had just been given
+a name it had never saved to. `write-region` stats the written name now
+(`%stat-mtime', newly exported from fileio.scm) and records that.
+
+`test/vc/ediff-util-test.scm` is 40 (three new: `diff -c''s `! bbb' and
+`! XXX' lines in the custom diff buffer, `ediff-save-buffer' with the `a'
+key writing buffer A's file, and `ediff-other-buffer' answering a live
+buffer). Emacs 31.1 answers the first two; the third's *which* buffer
+depends on the buffer list's recency order, so the test pins the
+contract, not the choice.

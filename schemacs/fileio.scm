@@ -102,6 +102,7 @@
     )
 
   (export
+   %stat-mtime
    file-system-info
    make-temp-file-internal make-temp-name
    *file-name-handler-alist*

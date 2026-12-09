@@ -28066,3 +28066,34 @@ key bindings - then ediff-ptch, ediff-vers, ediff-hook, smerge-mode and
 
 A running editor keeps the code it started with; the pty battery is owed
 and runs alone, on request.
+
+# Handoff - ediff diff output and saving; the indirect-buffer blocker
+# (2026-12-10)
+
+`ediff-compute-custom-diffs-maybe` (a real `diff -c' body in
+`*ediff-custom-diff*'), `ediff-save-buffer' (`wa..wd'), 
+`ediff-show-diff-output', `ediff-other-buffer' and the buffer-type
+helpers are in; `ediff-util-test` is 40.
+
+**The rest of ediff-util's region/window comparison is blocked on
+`make-indirect-buffer' (`buffer.c'), which this tree does not have** -
+`ediff-make-cloned-buffer` signals that by name. A real port means an
+indirect buffer sharing a `buffer-text' while keeping its own point and
+narrowing; that is a shared primitive of its own and should be its own
+pass. `ediff-submit-report` is blocked on `reporter.el' (named gap).
+
+**A write-region bug this exposed, fixed at the primitive**: the C
+records the buffer's modtime from the stat of the file it wrote; ours
+stat'ed `buffer-file-name`. Writing a temp file from a buffer whose own
+file did not exist therefore raised. `files.scm` now stats the written
+name and records it via `%stat-mtime' (newly exported from fileio.scm).
+`files', `fileio' and `coding' suites are green after the change.
+
+**Resume: `ediff.scm'** - `ediff-files', `ediff-buffers',
+`ediff-windows-wordwise/linewise', `ediff-regions-wordwise/linewise'
+(these last four will signal the indirect-buffer gap),
+`ediff-version', the mode-line/help wiring, and the key bindings - then
+ediff-ptch, ediff-vers, ediff-hook, smerge-mode and `magit-ediff'.
+`*ediff-version-function*' in ediff-util is the seam ediff.scm installs.
+
+The full battery ran on the settled tree (see the commit).

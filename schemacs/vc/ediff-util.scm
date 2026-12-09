@@ -86,16 +86,17 @@
           set-buffer set-buffer-modified-p set-buffer-local-value!)
     (only (schemacs editfns) point point-min point-max goto-char message
           format format-message buffer-substring char-after save-excursion
-          narrow-to-region widen bolp insert delete-region
+          narrow-to-region widen bolp insert delete-region buffer-size
           insert-buffer-substring)
-    (only (schemacs cmds) backward-char)
-    (only (schemacs cmds) backward-char)
+    (only (schemacs cmds) backward-char forward-char)
     (only (schemacs syntax) skip-chars-forward syntax-table)
-    (only (schemacs search) string-match match-beginning match-end)
+    (only (schemacs search) string-match match-beginning match-end
+          search-backward)
     (only (schemacs casefiddle) downcase)
     (only (schemacs marker) markerp marker-position)
     (only (schemacs data) mod aref string-to-number)
-    (only (schemacs fns) concat %length nconc mapcar mapc make-hash-table nth)
+    (only (schemacs fns) concat %length nconc mapcar mapc make-hash-table nth
+          string-equal)
     (only (schemacs fileio) set-file-modes file-name-as-directory
           expand-file-name file-directory-p file-name-nondirectory
           file-name-directory file-exists-p verify-visited-file-modtime)
@@ -109,12 +110,14 @@
     (only (schemacs buffer) default-directory overlay-buffer
           buffer-modified-p buffer-name set!buffer-read-only
           find-buffer-visiting kill-local-variable buffer-base-buffer
-          bury-buffer set-buffer-modified-p buffer-file-name)
+          bury-buffer set-buffer-modified-p buffer-file-name buffer-list
+          bufferp)
     (only (schemacs coding) *coding-system-for-write*)
     (only (schemacs subr) user-error delq remq run-hooks error-message-string
-          ignore-errors add-hook remove-hook)
+          ignore-errors add-hook remove-hook ensure-list)
     (only (schemacs vc ediff-init)
           ediff-protected-variables ediff-msg-buffer ediff-error-buffer
+          ediff-custom-diff-buffer set!ediff-custom-diff-buffer
           ediff-kill-buffer-carefully ediff-temp-indirect-buffer
           ediff-diff-buffer ediff-custom-diff-buffer ediff-fine-diff-buffer
           ediff-tmp-buffer ediff-debug-buffer
@@ -248,9 +251,12 @@
     (only (schemacs dispnew) ding)
     (only (schemacs help) with-output-to-temp-buffer substitute-command-keys)
     (only (schemacs print) princ)
+    (only (schemacs buff-menu) Buffer-menu-buffer)
     (only (schemacs simple) fundamental-mode)
     (only (schemacs vc ediff-diff)
           ediff-install-fine-diff-if-necessary ediff-make-fine-diffs
+          ediff-exec-process ediff-custom-diff-program
+          ediff-custom-diff-options
           ediff-set-fine-diff-properties
           ediff-auto-refine set!ediff-auto-refine
           ediff-ignore-similar-regions set!ediff-ignore-similar-regions)
@@ -335,6 +341,12 @@
           ediff-maybe-save-and-delete-merge
           ediff-write-merge-buffer-and-maybe-kill
           ediff-default-suspend-function ediff-suspend ediff-status-info
+          ediff-save-buffer ediff-compute-custom-diffs-maybe
+          ediff-show-diff-output ediff-other-buffer ediff-get-selected-buffers
+          ediff-buffer-type ediff-make-cloned-buffer
+          ediff-clone-buffer-for-region-comparison
+          ediff-clone-buffer-for-window-comparison
+          ediff-clone-buffer-for-current-diff-comparison ediff-submit-report
           *ediff-version-function*
           ediff-make-bullet-proof-overlay ediff-read-file-name
           ediff-make-temp-file ediff-unique-buffer-name)
@@ -3586,6 +3598,254 @@
     ;; declared empty in ediff-init because this library defines it.
     (if (null? (ediff-quit-hook))
         (ediff-quit-hook (list ediff-cleanup-mess)))
+
+    ;; Saving and showing the diff output, the other-buffer chooser, and
+    ;; the region/window comparison's named gaps
+    ;; (`ediff-util.el:3191'-`:3340', `:3688'-`:3800', `:3814')
+
+    (define-command (ediff-save-buffer arg)
+      ;; "Safe way of saving buffers A, B, C, and the diff output."
+      (interactive (list (current-prefix-arg)))
+      (ediff-barf-if-not-control-buffer)
+      (ediff-compute-custom-diffs-maybe)
+      (ediff-with-current-buffer
+          (cond ((memq (*last-command-event*) '(97 98 99)) ; ?a ?b ?c
+                 (ediff-get-buffer
+                  (ediff-char-to-buftype (*last-command-event*))))
+                ((eqv? (*last-command-event*) 100) ; ?d
+                 (message "Saving diff output ...")
+                 (sit-for 1) ; let the user see the message
+                 (cond ((and arg (ediff-buffer-live-p (ediff-diff-buffer)))
+                        (ediff-diff-buffer))
+                       ((ediff-buffer-live-p (ediff-custom-diff-buffer))
+                        (ediff-custom-diff-buffer))
+                       ((ediff-buffer-live-p (ediff-diff-buffer))
+                        (ediff-diff-buffer))
+                       (else (user-error "Output from `diff' not found"))))
+                (else (user-error "Output from `diff' not found")))
+        (lambda ()
+          (let ((window-min-height 2))
+            (save-buffer)))))
+
+    (define (ediff-make-cloned-buffer buff region-name)
+      ;; **Named gap**: `make-indirect-buffer` (buffer.c) is not ported -
+      ;; an indirect buffer would have to share this tree's buffer-text
+      ;; while keeping its own point, and that is a primitive of its own.
+      (error "make-indirect-buffer is not ported: cannot clone buffer ~s"
+             (if (string? buff) buff (buffer-name buff))))
+
+    (define (ediff-clone-buffer-for-region-comparison buff region-name)
+      (ediff-make-cloned-buffer buff region-name))
+
+    (define (ediff-clone-buffer-for-window-comparison buff wind region-name)
+      (ediff-make-cloned-buffer buff region-name))
+
+    (define (ediff-clone-buffer-for-current-diff-comparison buff reg-name)
+      (ediff-make-cloned-buffer buff reg-name))
+
+    (define (ediff-buffer-type buffer)
+      (cond ((eq? buffer (ediff-buffer-A)) 'A)
+            ((eq? buffer (ediff-buffer-B)) 'B)
+            ((eq? buffer (ediff-buffer-C)) 'C)
+            ((eq? buffer (ediff-ancestor-buffer)) 'Ancestor)
+            (else #f)))
+
+    ;; This function operates only from an ediff control buffer
+    (define (ediff-compute-custom-diffs-maybe)
+      (let ((buf-A-file-name (buffer-file-name (ediff-buffer-A)))
+            (buf-B-file-name (buffer-file-name (ediff-buffer-B)))
+            (file-A #f) (file-B #f))
+        ;; `file-remote-p` answers nil for everything here (no file-name
+        ;; handlers), so the C's remote test is the constant false.
+        (unless (and buf-A-file-name
+                     (file-exists-p buf-A-file-name))
+          (set! file-A (ediff-make-temp-file (ediff-buffer-A))))
+        (unless (and buf-B-file-name
+                     (file-exists-p buf-B-file-name))
+          (set! file-B (ediff-make-temp-file (ediff-buffer-B))))
+        (or (ediff-buffer-live-p (ediff-custom-diff-buffer))
+            (set!ediff-custom-diff-buffer
+             (get-buffer-create
+              (ediff-unique-buffer-name "*ediff-custom-diff" "*"))))
+        (ediff-with-current-buffer
+            (ediff-custom-diff-buffer)
+          (lambda ()
+            (set!buffer-read-only (current-buffer) #f)
+            (erase-buffer)))
+        (ediff-exec-process
+         (ediff-custom-diff-program) (ediff-custom-diff-buffer) 'synchronize
+         (ediff-custom-diff-options)
+         (or file-A buf-A-file-name)
+         (or file-B buf-B-file-name))
+        ;; `diff-mode` is not ported, so the C's `fboundp` test is false.
+        (and file-A (file-exists-p file-A) (delete-file file-A))
+        (and file-B (file-exists-p file-B) (delete-file file-B))))
+
+    (define-command (ediff-show-diff-output arg)
+      ;; "With prefix argument ARG, show plain diff output."
+      (interactive (list (current-prefix-arg)))
+      (ediff-barf-if-not-control-buffer)
+      (ediff-compute-custom-diffs-maybe)
+      (save-excursion
+        (ediff-skip-unsuitable-frames 'ok-unsplittable))
+      (let ((buf (cond ((and arg (ediff-buffer-live-p (ediff-diff-buffer)))
+                        (ediff-diff-buffer))
+                       ((and (ediff-buffer-live-p (ediff-custom-diff-buffer))
+                             ;; We may not have gotten a custom output if
+                             ;; we're working on unsaved buffers.
+                             (> (ediff-with-current-buffer
+                               (ediff-custom-diff-buffer)
+                             (lambda () (buffer-size)))
+                             0))
+                        (ediff-custom-diff-buffer))
+                       ((ediff-buffer-live-p (ediff-diff-buffer))
+                        (ediff-diff-buffer))
+                       (else
+                        (ding 1)
+                        (message "Output from `diff' not found")
+                        #f))))
+        (if buf
+            (begin
+              (ediff-with-current-buffer
+                  buf
+                (lambda () (goto-char (point-min))))
+              (switch-to-buffer buf)
+              (raise-frame))))
+      (if (frame-live-p (ediff-control-frame))
+          (ediff-reset-mouse (ediff-control-frame)))
+      (if (window-live-p (ediff-control-window))
+          (select-window (ediff-control-window))))
+
+    ;; If current buffer is a Buffer-menu buffer, then take the selected
+    ;; buffers and append the buffer at the cursor to the end. This list
+    ;; would be the preferred list.
+    (define (ediff-get-selected-buffers)
+      (if (eq? (major-mode) 'Buffer-menu-mode)
+          (let ((lis (guard (e (else '()))
+                       (list (Buffer-menu-buffer)))))
+            (save-excursion
+              (goto-char (point-max))
+              (while-e (search-backward "\n>" #f #t)
+                (forward-char 1)
+                (set! lis (cons (Buffer-menu-buffer) lis)))
+              lis))
+          '()))
+
+    (define (ediff-other-buffer excl-buff-lst)
+      ;; "Like other-buffer, but prefers visible buffers and ignores
+      ;; temporary or other insignificant buffers (those beginning with
+      ;; "^[ *]")."
+      (let ((excl-buff-lst (ensure-list excl-buff-lst)))
+        (let* ((all-buffers (nconc (ediff-get-selected-buffers)
+                                   (buffer-list)))
+               ;; we compute this the second time because we need to do
+               ;; memq on it later, and nconc above will break it.
+               (selected-buffers (ediff-get-selected-buffers))
+               (preferred-buffer (car all-buffers))
+               (visible-dired-buffers '())
+               (excl-buff-name-list
+                (mapcar
+                 (lambda (b) (cond ((string? b) b)
+                                   ((bufferp b) (buffer-name b))))
+                 excl-buff-lst))
+               ;; if at least one buffer on the exclusion list is dired,
+               ;; then force all others to be dired.
+               (use-dired-major-mode
+                (cond ((or (null? excl-buff-lst)
+                           (not (ediff-buffer-live-p (car excl-buff-lst))))
+                       'unknown)
+                      ((eq? (ediff-with-current-buffer
+                                (car excl-buff-lst)
+                              (lambda () (major-mode)))
+                            'dired-mode)
+                       'yes)
+                      (else 'no)))
+               (significant-buffers
+                (mapcar
+                 (lambda (x)
+                   (cond ((member (buffer-name x) excl-buff-name-list) #f)
+                         ((memq x selected-buffers) x)
+                         ((not (ediff-get-visible-buffer-window x)) #f)
+                         ((eq? x preferred-buffer) x)
+                         ;; if prev selected buffer is dired, look only at
+                         ;; dired.
+                         ((eq? use-dired-major-mode 'yes)
+                          (if (eq? (ediff-with-current-buffer
+                                       x
+                                     (lambda () (major-mode)))
+                                   'dired-mode)
+                              x #f))
+                         ((eq? (ediff-with-current-buffer
+                                   x
+                                 (lambda () (major-mode)))
+                               'dired-mode)
+                          (if (null? use-dired-major-mode)
+                              ;; don't know if we must enforce dired.
+                              ;; Remember this buffer in case dired
+                              ;; buffs are the only ones visible.
+                              (set! visible-dired-buffers
+                                    (cons x visible-dired-buffers))
+                              #f)
+                          ;; skip, if dired is not forced
+                          #f)
+                         ((memq (ediff-with-current-buffer
+                                    x
+                                  (lambda () (major-mode)))
+                                '(rmail-mode vm-mode gnus-article-mode
+                                             mh-show-mode))
+                          x)
+                         ((string-match "^[ *]" (buffer-name x)) #f)
+                         ((string-equal "*scratch*" (buffer-name x)) #f)
+                         (else x)))
+                 all-buffers))
+               (clean-significant-buffers (delq #f significant-buffers))
+               (less-significant-buffers #f))
+
+          (if (and (null? clean-significant-buffers)
+                   (> (length visible-dired-buffers) 0))
+              (set! clean-significant-buffers visible-dired-buffers))
+
+          ;; A `cond' test on an Emacs list must ask `pair?': `()' is
+          ;; true in Scheme, and `(car ())' raises.
+          (cond ((pair? clean-significant-buffers)
+                 (car clean-significant-buffers))
+                ;; try also buffers that are not displayed in windows
+                ((begin
+                   (set! less-significant-buffers
+                         (delq #f
+                             (mapcar
+                              (lambda (x)
+                                (cond ((member (buffer-name x)
+                                               excl-buff-name-list)
+                                       #f)
+                                      ((eq? use-dired-major-mode 'yes)
+                                       (if (eq? (ediff-with-current-buffer
+                                                    x
+                                                  (lambda () (major-mode)))
+                                                'dired-mode)
+                                           x #f))
+                                      ((eq? (ediff-with-current-buffer
+                                                x
+                                              (lambda () (major-mode)))
+                                            'dired-mode)
+                                       #f)
+                                      ((string-match "^[ *]" (buffer-name x))
+                                       #f)
+                                      ((string-equal "*scratch*"
+                                                     (buffer-name x))
+                                       #f)
+                                      (else x)))
+                              all-buffers)))
+                   (pair? less-significant-buffers))
+                 (car less-significant-buffers))
+                (else "*scratch*")))))
+
+    (define-command (ediff-submit-report)
+      ;; "Submit bug report on Ediff." - `reporter.el` is not ported, so
+      ;; this names the gap.
+      (interactive '())
+      (ediff-barf-if-not-control-buffer)
+      (user-error "ediff-submit-report needs reporter.el, which is not ported"))
 
     ;; The seams this tranche fills for the libraries below it.
     (*ediff-unique-buffer-name-function* ediff-unique-buffer-name)

@@ -20,7 +20,9 @@
        ediff-save-protected-variables ediff-restore-protected-variables
        ediff-toggle-split ediff-swap-buffers ediff-toggle-help
        ediff-change-saved-variable ediff-quit ediff-clear-diff-vector
-       ediff-dispose-of-variant-according-to-user)
+       ediff-dispose-of-variant-according-to-user
+       ediff-compute-custom-diffs-maybe ediff-save-buffer ediff-other-buffer
+       ediff-buffer-type)
  (only (schemacs vc ediff-diff)
        *ediff-unique-buffer-name-function* *ediff-make-temp-file-function*
        *ediff-get-diff-posn-function* *ediff-empty-diff-region-p-function*
@@ -47,19 +49,23 @@
  (only (schemacs buffer) get-buffer-create current-buffer *current-buffer*
        allocate-buffer erase-buffer make-overlay overlay-start overlay-end
        overlay-get move-overlay buffer-file-name set!buffer-file-name
-       with-current-buffer buffer-name buffer-live-p overlay-buffer)
+       with-current-buffer buffer-name buffer-live-p overlay-buffer bufferp
+       set-buffer-modified-p)
  (only (schemacs vc ediff-init)
        set!ediff-buffer-values-orig-A ediff-buffer-values-orig-A
-       ediff-difference-vector-A ediff-difference-vector-B)
+       ediff-difference-vector-A ediff-difference-vector-B
+       ediff-custom-diff-buffer)
  (only (schemacs vc ediff-help) ediff-use-long-help-message)
- (only (schemacs editfns) insert buffer-string point-min point-max)
- (only (schemacs files) temporary-file-directory delete-file
-       insert-file-contents)
+ (only (schemacs editfns) insert buffer-string point-min point-max goto-char)
+ (only (schemacs search) search-forward)
+ (only (schemacs files) temporary-file-directory delete-file)
  (only (schemacs fileio) file-exists-p file-name-directory)
  (only (schemacs fns) concat %length)
  (only (schemacs keymap) lookup-key)
  (only (schemacs subr) kbd)
- (only (schemacs files) with-temp-file make-directory)
+ (only (schemacs command) *last-command-event*)
+ (only (schemacs files) with-temp-file make-directory set-visited-file-name
+       insert-file-contents)
  (only (schemacs dispnew) current-display)
  (only (schemacs test-display) <test-display> test-display-script
        set!test-display-script)
@@ -605,5 +611,55 @@
        (ediff-dispose-of-variant-according-to-user mod 'A #f #f)
        (list (buffer-live-p tmp) (buffer-live-p kept)
              (buffer-live-p mod))))))
+
+;;----------------------------------------------------------------
+;; The custom diff output and saving a buffer. Measured on Emacs
+;; 31.1: `diff -c' of the fixture reports `! bbb' and `! XXX'.
+;;----------------------------------------------------------------
+(define %custom-diff
+  (%with-session
+   "cd"
+   (lambda (ctl)
+     (ediff-compute-custom-diffs-maybe)
+     (let ((b (ediff-custom-diff-buffer)))
+       (ediff-with-current-buffer
+           b
+         (lambda ()
+           (goto-char (point-min))
+           (list (and (search-forward "! bbb" #f #t) #t)
+                 (and (search-forward "! XXX" #f #t) #t)
+                 (and b #t))))))))
+
+(test-equal "the custom diff is `diff -c' of the two buffers"
+  '(#t #t #t)
+  %custom-diff)
+
+;; `ediff-save-buffer' with the `a' key saves buffer A in its visited
+;; file.
+(define %save-a-file "/tmp/schemacs-ediff-setup/saved-a.txt")
+(define %save-a
+  (%with-session
+   "sv"
+   (lambda (ctl)
+     (let ((a (ediff-buffer-A)))
+       (ediff-with-current-buffer
+           a
+         (lambda ()
+           (set-visited-file-name %save-a-file)
+           (set-buffer-modified-p #t)))
+       (*last-command-event* 97) ; ?a
+       (ediff-save-buffer #f)
+       (file-exists-p %save-a-file)))))
+
+(test-assert "ediff-save-buffer with `a' writes buffer A's file"
+  (and %save-a (file-exists-p %save-a-file)))
+
+;; The other-buffer chooser answers a live buffer's name.
+(test-assert "ediff-other-buffer names a buffer"
+  ;; Which buffer it is depends on the buffer list's recency order; the
+  ;; contract is that the answer is a live buffer.
+  (let ((buf (%with-session "ob"
+               (lambda (ctl) (ediff-other-buffer #f)))))
+    (and (bufferp buf) (buffer-live-p buf))))
 
 (test-end "schemacs_vc_ediff_util")

@@ -222,12 +222,13 @@
           file-directory-p file-exists-p file-name-absolute-p
           file-name-as-directory
           file-name-case-insensitive-p
-          verify-visited-file-modtime
+          verify-visited-file-modtime set-visited-file-modtime
           file-name-directory-part file-name-nondirectory-part
           file-name-directory file-name-nondirectory
           make-directory-internal make-temp-file-internal
           copy-file make-symbolic-link
           file-modes set-file-modes set-file-times file-newer-than-file-p
+          %stat-mtime
           file-accessible-directory-p set-default-file-modes
           ;; `dir-locals--all-files' keeps only readable regular files.
           file-readable-p file-regular-p
@@ -291,7 +292,7 @@
                   buffer-name
                   rename-buffer
                   find-buffer-visiting
-                  set-buffer-modified-p
+                  set-buffer-modified-p set!%buffer-modtime set!%buffer-modtime-size
                   buffer-local-value
                   current-buffer
                   kill-all-local-variables
@@ -782,20 +783,24 @@ the message need the numeric APPEND."
                                   write-bytes))))
           (*last-coding-system-used* coding)
           ;; The C sets the buffer's filename in the visit block below
-          ;; and its `modtime` field directly above it; this tree's
-          ;; `set-visited-file-modtime` stats `buffer-file-name`, so the
-          ;; name goes in first. A buffer that visits nothing and is not
-          ;; being marked as visiting has no file to time.
+          ;; and records `modtime` from the stat it made *of the file it
+          ;; wrote* (`fileio.c:5736', `:5844') - not of the buffer's
+          ;; visited file, which is what `set-visited-file-modtime`
+          ;; stats. Recording it here is what `save-buffer` relies on;
+          ;; `ediff-make-temp-file`'s write to a temp file used to raise
+          ;; "Setting file modtime" because the buffer's own file did
+          ;; not exist.
           (when visiting
             ;; The C sets `SAVE_MODIFF', `save_length` and the buffer's
             ;; filename directly - it does not run `set-visited-file-name`
             ;; (no renaming, no query).
             (set!buffer-file-name buffer visit-file)
             (set-buffer-modified-p #f))
-          (when (buffer-file-name buffer)
-            ;; "to avoid a 'file has changed on disk' warning on next
-            ;; attempt to save" - the C's comment.
-            (set-visited-file-modtime))
+          ;; "to avoid a 'file has changed on disk' warning on next
+          ;; attempt to save" - the C's comment.
+          (let ((mtime (%stat-mtime (expand-file-name filename))))
+            (set!%buffer-modtime buffer (car mtime))
+            (set!%buffer-modtime-size buffer (cdr mtime)))
           ;; "if VISIT is neither t nor nil nor a string ... do not
           ;; display the message". `quietly' is `(not (null visit))`.
           (unless visit

@@ -296,6 +296,7 @@
     %set!keymap-order!
     %setup-syntax-table
     %spec-code
+    %stat-mtime
     %string
     %styleb-bit
     %stylec2
@@ -4713,6 +4714,7 @@
     ediff-buffer-C
     ediff-buffer-alist
     ediff-buffer-live-p
+    ediff-buffer-type
     ediff-buffer-values-orig-A
     ediff-buffer-values-orig-Ancestor
     ediff-buffer-values-orig-B
@@ -4729,6 +4731,9 @@
     ediff-clear-fine-diff-vector
     ediff-clear-fine-differences
     ediff-clear-fine-differences-in-one-buffer
+    ediff-clone-buffer-for-current-diff-comparison
+    ediff-clone-buffer-for-region-comparison
+    ediff-clone-buffer-for-window-comparison
     ediff-cmp-options
     ediff-cmp-program
     ediff-coding-system-for-read
@@ -4738,6 +4743,7 @@
     ediff-combination-pattern
     ediff-combine-diffs
     ediff-comparison-metajob3
+    ediff-compute-custom-diffs-maybe
     ediff-compute-toolbar-width
     ediff-control-buffer
     ediff-control-buffer-number
@@ -4883,6 +4889,7 @@
     ediff-get-next-window
     ediff-get-region-contents
     ediff-get-region-size-coefficient
+    ediff-get-selected-buffers
     ediff-get-session-activity-marker
     ediff-get-session-buffer
     ediff-get-session-number-at-pos
@@ -4954,6 +4961,7 @@
     ediff-make-base-title
     ediff-make-buffers-readonly-at-startup
     ediff-make-bullet-proof-overlay
+    ediff-make-cloned-buffer
     ediff-make-current-diff-overlay
     ediff-make-diff2-buffer
     ediff-make-fine-diffs
@@ -5046,6 +5054,7 @@
     ediff-one-filegroup-metajob
     ediff-operate-on-marked-sessions
     ediff-operate-on-windows
+    ediff-other-buffer
     ediff-overlay-end
     ediff-overlay-put
     ediff-overlay-start
@@ -5114,6 +5123,7 @@
     ediff-same-contents
     ediff-same-file-contents
     ediff-same-file-contents-lists
+    ediff-save-buffer
     ediff-save-diff-region
     ediff-save-protected-variables
     ediff-save-variables
@@ -5168,6 +5178,7 @@
     ediff-show-ancestor
     ediff-show-clashes-only
     ediff-show-current-session-meta-buffer
+    ediff-show-diff-output
     ediff-show-dir-diffs
     ediff-show-meta-buff-from-registry
     ediff-show-meta-buffer
@@ -5187,6 +5198,7 @@
     ediff-status-info
     ediff-strip-last-dir
     ediff-strip-mode-line-format
+    ediff-submit-report
     ediff-suspend
     ediff-suspend-hook
     ediff-swap-buffers
