@@ -4667,7 +4667,9 @@
     easy-mmode-pretty-mode-name
     echo-area-last-buffer
     echo-area-message-buffer
+    ediff--check-ancestor-exists
     ediff--delete-temp-files-on-kill-emacs
+    ediff--restore-options-on-exit
     ediff--show-ancestor-orig
     ediff-3way-comparison-job
     ediff-3way-comparison-job-value
@@ -4713,6 +4715,7 @@
     ediff-buffer-values-orig-C
     ediff-buffer-values-orig-alist
     ediff-bury-dir-diffs-buffer
+    ediff-change-saved-variable
     ediff-char-to-buftype
     ediff-choose-syntax-table
     ediff-cleanup-hook
@@ -4819,6 +4822,9 @@
     ediff-extract-diffs
     ediff-extract-diffs3
     ediff-file-attributes
+    ediff-file-checked-in-p
+    ediff-file-checked-out-p
+    ediff-file-compressed-p
     ediff-file-modtime
     ediff-file-size
     ediff-filegroup-action
@@ -4945,6 +4951,7 @@
     ediff-make-narrow-control-buffer-id
     ediff-make-new-meta-list-element
     ediff-make-new-meta-list-header
+    ediff-make-or-kill-fine-diffs
     ediff-make-temp-file
     ediff-make-wide-control-buffer-id
     ediff-make-wide-display
@@ -4957,6 +4964,7 @@
     ediff-mark-session-for-operation
     ediff-match-diff-line
     ediff-match-diff3-line
+    ediff-maybe-checkout
     ediff-membership-code1
     ediff-membership-code2
     ediff-membership-code3
@@ -5166,6 +5174,7 @@
     ediff-strip-last-dir
     ediff-strip-mode-line-format
     ediff-suspend-hook
+    ediff-swap-buffers
     ediff-syntax-table
     ediff-temp-file-A
     ediff-temp-file-B
@@ -5175,10 +5184,19 @@
     ediff-test-save-region
     ediff-this-buffer-ediff-sessions
     ediff-tmp-buffer
+    ediff-toggle-autorefine
     ediff-toggle-filename-truncation
+    ediff-toggle-help
+    ediff-toggle-hilit
     ediff-toggle-ignore-case
+    ediff-toggle-multiframe
+    ediff-toggle-read-only
     ediff-toggle-read-only-function
+    ediff-toggle-show-ancestor
+    ediff-toggle-split
+    ediff-toggle-use-toolbar
     ediff-toggle-verbose-help-meta-buffer
+    ediff-toggle-wide-display
     ediff-unhighlight-diff
     ediff-unhighlight-diff-in-one-buffer
     ediff-unhighlight-diffs-totally
@@ -7787,6 +7805,7 @@
     set!%window-end-vpos
     set!%window-height
     set!%window-hscroll
+    set!%window-left
     set!%window-min-hscroll
     set!%window-next-buffers
     set!%window-old-point
@@ -8053,6 +8072,12 @@
     set!ediff-visible-bounds
     set!ediff-whitespace
     set!ediff-wide-bounds
+    set!ediff-wide-display-orig-parameters
+    set!ediff-wide-display-p
+    set!ediff-window-A
+    set!ediff-window-Ancestor
+    set!ediff-window-B
+    set!ediff-window-C
     set!ediff-window-config-saved
     set!ediff-windows-job-value
     set!ediff-word-1

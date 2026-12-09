@@ -220,7 +220,10 @@
     (only (schemacs core derived) derived-mode-p)
     ;; `/=` is `data.c`'s, and `quit-restore-window` compares sizes with
     ;; it as the Lisp does.
-    (only (schemacs data) /=)
+    (only (schemacs data) /= mod)
+    (only (schemacs fns) mapc)
+    (only (schemacs frame) set!%window-height set!%window-width
+          set!%window-top set!%window-left window-internal?)
     (only (schemacs subr) assq-delete-all delq kbd run-hooks user-error nth
           with-temp-buffer ignore-errors cdr-safe car-safe)
     ;; `window--display-buffer`'s `body-function` fills a read-only
@@ -947,8 +950,13 @@ narrower, explicitly specify the SIZE argument of that function."
               ;; SIDE `left`: the new window takes the first part, and
               ;; OLD keeps its SIZE but moves after it.
               (when before?
-                (set!window-left window (+ start right)))
-              (set!window-width window left)
+                (if (window-internal? window)
+                    (set!%window-left window (+ start right))
+                    (set!window-left window (+ start right))))
+              ;; See the vertical branch's note on the internal case.
+              (if (window-internal? window)
+                  (set!%window-width window left)
+                  (set!window-width window left))
               (let ((new (make<window>
                           ;; the new window is on the frame of the one
                           ;; it split: `frame = WINDOW_FRAME (o)'
@@ -1019,8 +1027,18 @@ narrower, explicitly specify the SIZE argument of that function."
               ;; SIDE `above`: the new window takes the first part, and
               ;; OLD keeps its SIZE but moves below it.
               (when before?
-                (set!window-top window (+ top lower)))
-              (set!window-height window upper)
+                (if (window-internal? window)
+                    (set!%window-top window (+ top lower))
+                    (set!window-top window (+ top lower))))
+              ;; An internal window's pixel size must survive until
+              ;; `window_resize_apply' writes it: the C changes only its
+              ;; new sizes here. The derived cell setter would shrink
+              ;; its `%pixel-height' at once, and
+              ;; `window--resize-child-windows''s parent-total would
+              ;; then be 0 (`split-window' on a combination).
+              (if (window-internal? window)
+                  (set!%window-height window upper)
+                  (set!window-height window upper))
               (let ((new (make<window>
                           ;; the new window is on the frame of the one
                           ;; it split: `frame = WINDOW_FRAME (o)'
@@ -2137,6 +2155,129 @@ This may be a useful alternative binding for \\[delete-other-windows]
               (window--maybe-raise-frame (window-frame window)))
             result))
           #f)))
+
+    ;; The edge/split helpers `display-buffer-in-direction' stands on,
+    ;; and the action function itself (`window.el:8870', `:8914', `:8934').
+    (define (windows-sharing-edge . args)
+      ;; "Return list of live windows sharing the same edge with WINDOW."
+      ;; The tree's `window-edges' is the cell rectangle and takes one
+      ;; argument, where the C asks for the pixelwise and body forms.
+      (let* ((window (window-normalize-window (window--opt args 0)))
+             (edge (or (window--opt args 1) 'left))
+             (within (window--opt args 2)))
+        (when (and within (window-live-p window))
+          (error "Cannot share edge from within live window ~s" window))
+        (let* ((wedges (window-edges window))
+               (horizontal (memq edge '(left right)))
+               (n (cond ((eq? edge 'left) 0)
+                        ((eq? edge 'above) 1)
+                        ((eq? edge 'right) 2)
+                        ((eq? edge 'below) 3)
+                        (else #f))))
+          (unless (number? n)
+            (error "Invalid EDGE ~s" edge))
+          (let ((o (mod (+ 2 n) 4))
+                (p (if horizontal 1 0))
+                (q (if horizontal 3 2))
+                (windows '()))
+            (walk-window-tree
+             (lambda (other)
+               (let ((other-edges (window-edges other)))
+                 (when (and (not (eq? window other))
+                            (= (nth n wedges)
+                               (nth (if within n o) other-edges))
+                            (cond
+                             ((= (nth p wedges) (nth p other-edges)) #t)
+                             ((< (nth p wedges) (nth p other-edges))
+                              (< (nth p other-edges) (nth q wedges)))
+                             (else
+                              (< (nth p wedges) (nth q other-edges)))))
+                   (set! windows (cons other windows)))))
+             (window-frame window) #f 'nomini)
+            (reverse windows)))))
+
+    (define (window--try-to-split-window-in-direction window direction alist)
+      ;; "Try to split WINDOW in DIRECTION. DIRECTION is passed as SIDE
+      ;; argument to `split-window-no-error'."
+      (and (not (frame-parameter (window-frame window) 'unsplittable))
+           ;; Emacs `let'-binds `window-combination-limit'; it is a
+           ;; parameter here.
+           (parameterize
+               ((*window-combination-limit*
+                 ;; When `window-combination-limit' equals
+                 ;; `display-buffer' or equals `resize-window' and a
+                 ;; `window-height' or `window-width' alist entry are
+                 ;; present, bind it to t so resizing steals space
+                 ;; preferably from the window that was split.
+                 (if (or (eq? (*window-combination-limit*) 'display-buffer)
+                         (and (eq? (*window-combination-limit*) 'window-size)
+                              (or (cdr-safe (assq 'window-height alist))
+                                  (cdr-safe (assq 'window-width alist)))))
+                     #t
+                     (*window-combination-limit*))))
+             (let ((new-window (split-window-no-error window #f direction)))
+               (and (window-live-p new-window) new-window)))))
+
+    (define (display-buffer-in-direction buffer alist)
+      ;; "Try to display BUFFER in a direction specified by ALIST."
+      (let ((direction (cdr-safe (assq 'direction alist))))
+        (when direction
+          (let ((window (cdr-safe (assq 'window alist)))
+                (within #f) (windows #f) (other-window-shows-buffer #f)
+                (other-window #f))
+            ;; Sanitize WINDOW.
+            (cond
+             ((or (eq? window 'main)
+                  (memq direction '(top bottom leftmost rightmost)))
+              (set! window (window-main-window)))
+             ((eq? window 'root)
+              (set! window (frame-root-window)))
+             ((window-valid-p window) #t)
+             (else
+              (set! window (selected-window))))
+            (set! within (not (window-live-p window)))
+            ;; Sanitize DIRECTION
+            (cond
+             ((memq direction '(left above right below)) #t)
+             ((eq? direction 'leftmost)
+              (set! direction 'left))
+             ((memq direction '(top up))
+              (set! direction 'above))
+             ((eq? direction 'rightmost)
+              (set! direction 'right))
+             ((memq direction '(bottom down))
+              (set! direction 'below))
+             (else
+              (set! direction 'below)))
+            ;; `temp-buffer-resize-mode' is not ported; the C's
+            ;; `resize-temp-buffer-window' arm has no counterpart, so
+            ;; the fit entry is always the one added.
+            (set! alist
+                  (append alist
+                          (list (cons 'window-height 'fit-window-to-buffer))))
+
+            (set! windows (windows-sharing-edge window direction within))
+            (mapc (lambda (other)
+                    (cond
+                     ((and (not other-window-shows-buffer)
+                           (eq? buffer (window-buffer other)))
+                      (set! other-window-shows-buffer #t)
+                      (set! other-window other))
+                     ((not other-window)
+                      (set! other-window other))))
+                  windows)
+            (or (and other-window-shows-buffer
+                     (window--display-buffer buffer other-window 'reuse alist))
+                (and (begin
+                       (set! other-window
+                             (window--try-to-split-window-in-direction
+                              window direction alist))
+                       other-window)
+                     (window--display-buffer buffer other-window 'window alist))
+                (and (begin (set! window other-window) window)
+                     (not (window-dedicated-p other-window))
+                     (not (window-minibuffer-p other-window))
+                     (window--display-buffer buffer other-window 'reuse alist)))))))
 
     (define (display-buffer-below-selected buffer alist)
       ;; GNU Emacs's `display-buffer-below-selected' (`window.el:9025').
@@ -7145,5 +7286,23 @@ When point is already on that position, then signal an error."
         (cond ((not (buffer-live-p buffer)) #f)
               (kill (%kill-buffer buffer))
               (else (with-current-buffer buffer (bury-buffer))))))
+
+    ;; Emacs resolves an action's function names through its obarray;
+    ;; here the registry is filled with the built-in action functions as
+    ;; the library loads.  `display-buffer-same-window` is deliberately
+    ;; absent: `display-buffer--run-action-functions` leaves it to the
+    ;; fallback (see there).
+    (register-display-buffer-action!
+     'display-buffer-reuse-window display-buffer-reuse-window)
+    (register-display-buffer-action!
+     'display-buffer-pop-up-window display-buffer-pop-up-window)
+    (register-display-buffer-action!
+     'display-buffer-use-some-window display-buffer-use-some-window)
+    (register-display-buffer-action!
+     'display-buffer-below-selected display-buffer-below-selected)
+    (register-display-buffer-action!
+     'display-buffer-in-direction display-buffer-in-direction)
+    (register-display-buffer-action!
+     'display-buffer-no-window display-buffer-no-window)
 
     ))

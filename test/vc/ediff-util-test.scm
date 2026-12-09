@@ -17,7 +17,9 @@
        ediff-place-flags-in-buffer1 ediff-remove-flags-from-buffer
        ediff-mode ediff-set-keys ediff-mode-map ediff-setup
        ediff-save-variables ediff-restore-variables
-       ediff-save-protected-variables ediff-restore-protected-variables)
+       ediff-save-protected-variables ediff-restore-protected-variables
+       ediff-toggle-split ediff-swap-buffers ediff-toggle-help
+       ediff-change-saved-variable)
  (only (schemacs vc ediff-diff)
        *ediff-unique-buffer-name-function* *ediff-make-temp-file-function*
        *ediff-get-diff-posn-function* *ediff-empty-diff-region-p-function*
@@ -45,11 +47,15 @@
        allocate-buffer erase-buffer make-overlay overlay-start overlay-end
        overlay-get move-overlay buffer-file-name set!buffer-file-name
        with-current-buffer buffer-name)
+ (only (schemacs vc ediff-init)
+       set!ediff-buffer-values-orig-A ediff-buffer-values-orig-A
+       ediff-difference-vector-A)
+ (only (schemacs vc ediff-help) ediff-use-long-help-message)
  (only (schemacs editfns) insert buffer-string point-min point-max)
  (only (schemacs files) temporary-file-directory delete-file
        insert-file-contents)
  (only (schemacs fileio) file-exists-p file-name-directory)
- (only (schemacs fns) concat)
+ (only (schemacs fns) concat %length)
  (only (schemacs keymap) lookup-key)
  (only (schemacs subr) kbd)
  (only (schemacs files) with-temp-file make-directory)
@@ -58,7 +64,10 @@
  (only (schemacs frame) new-frame *current-frame* *frame-list*
        *echo-area-buffer* window-live-p)
  (only (schemacs vc ediff-wind) ediff-window-A ediff-window-B
-       ediff-control-window)
+       ediff-control-window ediff-split-window-function)
+ (only (schemacs window) split-window-vertically
+       split-window-horizontally)
+ (only (schemacs frame) window-buffer)
  (only (oop goops) make))
 
 (test-begin "schemacs_vc_ediff_util")
@@ -425,5 +434,69 @@
       (set!ediff-job-name 'ediff-merge-files)
       (ediff-restore-variables '(ediff-job-name) alist)
       (list (car alist) (ediff-job-name)))))
+
+;;----------------------------------------------------------------
+;; The toggles: measured on Emacs 31.1 in `-Q --batch' by calling
+;; `ediff-toggle-split' and `ediff-swap-buffers' in the same session
+;; state, and `ediff-toggle-help's use-long-help-message flip.
+;;----------------------------------------------------------------
+(define %toggle-frame
+  (new-frame (get-buffer-create "*Toggle*") 24 80))
+
+(define %toggle-state
+  (parameterize ((*current-frame* %toggle-frame)
+                 (*frame-list* (list %toggle-frame))
+                 (*echo-area-buffer* #f))
+    (let ((ctl (setup-session "tg")))
+      (ediff-with-current-buffer
+          ctl
+        (lambda ()
+          (ediff-split-window-function split-window-vertically)
+          (ediff-toggle-split)
+          (let ((after-1 (eq? (ediff-split-window-function)
+                              split-window-horizontally)))
+            (ediff-toggle-split)
+            (let ((after-2 (eq? (ediff-split-window-function)
+                                split-window-vertically))
+                  (before-a (buffer-name (ediff-buffer-A)))
+                  (before-win (buffer-name (window-buffer (ediff-window-A)))))
+              (ediff-swap-buffers)
+              (let ((swapped-a (buffer-name (ediff-buffer-A)))
+                    (swapped-b (buffer-name (ediff-buffer-B)))
+                    (swapped-win (buffer-name (window-buffer (ediff-window-A))))
+                    (diffs-a (%length (ediff-difference-vector-A)))
+                    (help-before (ediff-use-long-help-message)))
+                (ediff-toggle-help)
+                (list after-1 after-2 before-a before-win swapped-a swapped-b
+                      swapped-win diffs-a
+                      (not (eq? help-before
+                                (ediff-use-long-help-message))))))))))))
+
+(test-equal "ediff-toggle-split flips the split function both ways"
+  '(#t #t)
+  (list (list-ref %toggle-state 0) (list-ref %toggle-state 1)))
+
+(test-equal "ediff-swap-buffers swaps the buffers and the window's buffer"
+  '("*Setup tg A*" "*Setup tg A*" "*Setup tg B*" "*Setup tg A*" "*Setup tg B*")
+  (list (list-ref %toggle-state 2) ; before A
+        (list-ref %toggle-state 3) ; before winA (A)
+        (list-ref %toggle-state 4) ; after A -> B
+        (list-ref %toggle-state 5) ; after B -> A
+        (list-ref %toggle-state 6)))
+
+(test-equal "ediff-swap-buffers keeps the one difference on A"
+  1
+  (list-ref %toggle-state 7))
+
+(test-equal "ediff-toggle-help flips use-long-help-message"
+  #t
+  (list-ref %toggle-state 8))
+
+(test-equal "ediff-change-saved-variable edits the saved alist"
+  #f
+  (parameterize ((*current-buffer* (get-buffer-create "*saved*")))
+    (set!ediff-buffer-values-orig-A '((buffer-read-only . #t)))
+    (ediff-change-saved-variable 'buffer-read-only #f 'A)
+    (cdr (assq 'buffer-read-only (ediff-buffer-values-orig-A)))))
 
 (test-end "schemacs_vc_ediff_util")

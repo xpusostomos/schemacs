@@ -98,13 +98,16 @@
    set!ediff-merge-window-share set!ediff-window-config-saved
    set!ediff-control-window
    ediff-window-A ediff-window-B ediff-window-C ediff-window-Ancestor
+   set!ediff-window-A set!ediff-window-B set!ediff-window-C
+   set!ediff-window-Ancestor
    ediff-window-config-saved ediff-window-alist ediff-split-window-function
    ediff-merge-split-window-function ediff-control-frame-parameters
    ediff-mouse-pixel-position ediff-mouse-pixel-threshold ediff-grab-mouse
    ediff-control-frame-position-function ediff-control-frame-upward-shift
    ediff-narrow-control-frame-leftward-shift
-   ediff-wide-control-frame-rightward-shift ediff-wide-display-p
-   ediff-wide-display-orig-parameters ediff-wide-display-frame
+   ediff-wide-control-frame-rightward-shift ediff-wide-display-p set!ediff-wide-display-p
+   ediff-wide-display-orig-parameters set!ediff-wide-display-orig-parameters
+   ediff-wide-display-frame
    ediff-make-wide-display-function ediff-control-frame
    ediff-prefer-iconified-control-frame ediff-with-live-window
    ediff-get-window-by-clicking ediff-select-lowest-window

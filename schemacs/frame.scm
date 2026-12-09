@@ -310,7 +310,7 @@
    ;; not a whole number of lines has a rounded cell top and an exact
    ;; pixel top that disagree on purpose. The deriving setters above
    ;; would recompute one from the other and lose the remainder.
-   set!%window-top set!%window-height set!%window-width
+   set!%window-top set!%window-left set!%window-height set!%window-width
    set!%window-pixel-top set!%window-pixel-width set!%window-pixel-height
    ;; GNU Emacs's `w->start' and what is stored beside it: where the
    ;; window's display begins, whether that was a line beginning, where

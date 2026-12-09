@@ -36258,3 +36258,75 @@ a second session's `<2>' suffix and number, and the save/restore round
 trip through the registry). `schemacs/imports.scm' was stale - the ediff
 libraries had never been regenerated into it - and is regenerated and
 compiled.
+
+# ediff toggles, `display-buffer-in-direction', and splitting a combination (2026-12-10)
+
+The toggles block of `ediff-util.el` (`:861'-`:1414') is ported -
+`ediff-toggle-split', `ediff-toggle-hilit', `ediff-toggle-autorefine',
+the ancestor trio, `ediff-make-or-kill-fine-diffs', `ediff-toggle-help',
+`ediff-toggle-read-only', `ediff-maybe-checkout', the vc predicates,
+`ediff-file-compressed-p', `ediff-change-saved-variable',
+`ediff-swap-buffers', `ediff-toggle-wide-display',
+`ediff-toggle-multiframe' and `ediff-toggle-use-toolbar'. Porting them
+exposed three things under the ediff libraries, and two of those are
+shared.
+
+**`display-buffer-in-direction` did not exist.** Ediff's
+`ediff-setup-windows-plain-compare' ends with
+`(pop-to-buffer ctl-buf '(display-buffer-in-direction (direction .
+bottom) ...))'; with the action function missing the action resolved to
+nothing and `display-buffer`'s fallback picked a window by LRU - the
+window that had last shown the control buffer, which was the one
+`ediff-setup-windows` had just given to buffer A. The user-visible
+result was the control panel where buffer A belongs. The function,
+`windows-sharing-edge' and `window--try-to-split-window-in-direction'
+are ported (`window.el:8870', `:8914', `:8934'), and - the other half
+of the same gap - **the built-in action functions were never registered
+in `*display-buffer-action-functions*`**, so *any* symbol action was
+dead. `window.scm` registers its own action functions as it loads now.
+`temp-buffer-resize-mode' is not ported, so the C's
+`resize-temp-buffer-window' arm of the ALIST rewrite has no
+counterpart and only the `fit-window-to-buffer' entry is added.
+
+**`split-window' on a combination with two or more children was
+broken.** The completion list splits the *root*, but only ever when the
+root is a single leaf - the multi-child case divides by zero: the split
+wrote the old internal window's new cell size through the deriving
+setter, which shrank its `%pixel-height' at once, and
+`window--resize-child-windows''s `parent-total' was then
+`new - new = 0'. The C touches only the new sizes there and lets
+`window_resize_apply' write the fields; the internal case now uses the
+raw cell setters (`set!%window-height'/`set!%window-width'/
+`set!%window-top'/`set!%window-left`, and `set!%window-left' is newly
+exported from `frame.scm'), so the pixel size survives until the apply.
+Measured: Emacs splits an already-split root into an old combination
+above and the new window below, and this tree now does the same - the
+ediff layout probe shows A's window on A, B's on B and the control
+panel in its own window.
+
+The toggles' own departures:
+
+* `ediff-file-checked-out-p'/`-in-p' answer `#t'/`#f' - vc is not
+  ported, so `(featurep 'vc-hooks)' is false, which is exactly the C's
+  first arm; `ediff-file-compressed-p' is `#f' because jka-compr is
+  not ported.
+* `ediff-toggle-use-toolbar' does nothing: its body is guarded by
+  `(featurep 'ediff-tbar)', and ediff-tbar.el is not ported.
+* `ediff-toggle-wide-display'/`-multiframe' need a graphical frame and
+  are ported as the C has them; the multiframe toggle sets the one
+  global `ediff-window-setup-function' parameter where the C
+  `setq-default's it and then `setq's it per control buffer (ediff-wind's
+  header names the parameter departure).
+* `beep' is `ding'; `(command-execute X)' is `(call-interactively X)';
+  `(setq this-command ...)' is a call of the `*this-command*' parameter;
+  `(let ((buffer-read-only nil)))' is `*inhibit-read-only*' - and
+  `ediff-recenter''s own such `let' had the same no-op bug, which made
+  the second `ediff-setup-control-buffer' raise "Buffer is read-only".
+* `ediff-swap-buffers' swaps the per-type slots through their setters
+  and the current-diff overlays through the existing
+  `%ediff-current-diff-overlay-of' dispatch.
+
+`test/vc/ediff-util-test.scm` is 32 (five new: the split toggle both
+ways, the buffer and window swap, the difference count after the swap,
+the help toggle's flip, and the saved-variable edit). Each window-swap
+expectation is Emacs 31.1's.

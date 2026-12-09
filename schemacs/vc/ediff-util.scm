@@ -95,10 +95,11 @@
     (only (schemacs casefiddle) downcase)
     (only (schemacs marker) markerp marker-position)
     (only (schemacs data) mod aref string-to-number)
-    (only (schemacs fns) concat %length nconc mapcar mapc make-hash-table)
+    (only (schemacs fns) concat %length nconc mapcar mapc make-hash-table nth)
     (only (schemacs fileio) set-file-modes file-name-as-directory
           expand-file-name file-directory-p file-name-nondirectory
           file-name-directory file-exists-p verify-visited-file-modtime)
+    (only (schemacs fileio) file-writable-p)
     (only (schemacs files) make-temp-file write-region
           convert-standard-filename temporary-file-directory
           delete-file read-file-name save-buffer revert-buffer kill-buffer y-or-n-p
@@ -110,7 +111,7 @@
           find-buffer-visiting)
     (only (schemacs coding) *coding-system-for-write*)
     (only (schemacs subr) user-error delq run-hooks error-message-string
-          ignore-errors add-hook)
+          ignore-errors add-hook remove-hook)
     (only (schemacs vc ediff-init)
           ediff-protected-variables ediff-msg-buffer ediff-error-buffer
           set!ediff-error-buffer ediff-syntax-table set!ediff-syntax-table
@@ -123,6 +124,17 @@
           ediff-make-buffers-readonly-at-startup ediff-keep-variants
           ediff-autostore-merges ediff-merge-store-file
           set!ediff-merge-store-file ediff-diff3-job
+          ediff-show-ancestor
+          ediff--show-ancestor-orig set!ediff--show-ancestor-orig
+          ediff-toggle-read-only-function ediff-use-faces
+          ediff-highlight-all-diffs ediff-quit-hook ediff-in-control-buffer-p
+          ediff-regexp-hide-A ediff-regexp-hide-B ediff-regexp-hide-C
+          set!ediff-regexp-hide-A set!ediff-regexp-hide-B set!ediff-regexp-hide-C
+          ediff-regexp-focus-A ediff-regexp-focus-B ediff-regexp-focus-C
+          set!ediff-regexp-focus-A set!ediff-regexp-focus-B
+          set!ediff-regexp-focus-C ediff-difference-vector-C
+          set!ediff-difference-vector-C ediff-difference-vector-B
+          set!ediff-difference-vector-B
           ediff-merge-job-value ediff-merge-with-ancestor-job-value
           ediff-diff3-job-value ediff-windows-job-value
           ediff-word-mode-job-value ediff-narrow-job-value
@@ -137,6 +149,7 @@
           set!ediff-buffer-A set!ediff-buffer-B set!ediff-buffer-C
           ediff-control-buffer-suffix ediff-word-mode-job
           ediff-start-narrowed ediff-difference-vector-A
+          set!ediff-difference-vector-A
           set!ediff-ancestor-buffer set!ediff-control-buffer
           set!ediff-control-buffer-suffix set!ediff-control-buffer-number
           set!ediff-wide-bounds set!ediff-narrow-bounds
@@ -197,7 +210,8 @@
     (only (schemacs command) define-command prefix-numeric-value
           call-interactively current-prefix-arg *last-command-event*)
     (only (schemacs window) with-selected-window save-selected-window
-          scroll-left scroll-right switch-to-buffer)
+          scroll-left scroll-right switch-to-buffer save-window-excursion
+          delete-window split-window-vertically split-window-horizontally)
     (only (schemacs buffer) save-current-buffer)
     (only (schemacs xdisp) window-end pos-visible-in-window-p
           fit-window-to-buffer)
@@ -207,19 +221,20 @@
     (only (schemacs indentc) move-to-window-line)
     (only (schemacs scroll-bar) scroll-up scroll-down)
     (only (schemacs frame) frame-live-p select-frame-set-input-focus
-          select-window
+          select-window modify-frame-parameters set-window-buffer!
+          set-window-dedicated-p
           window-height window-width window-live-p selected-window
           window-start set-window-start! recenter display-graphic-p
           raise-frame window-frame window-dedicated-p
           set-window-dedicated-p frame-root-window window-combined-p
           window-total-height)
-    (only (schemacs keyboard) this-command-keys sit-for)
+    (only (schemacs keyboard) this-command-keys sit-for key-binding)
     (only (schemacs xdisp) mode-line-format set!mode-line-format)
     (only (schemacs dispnew) ding)
     (only (schemacs help) with-output-to-temp-buffer)
     (only (schemacs print) princ)
     (only (schemacs vc ediff-diff)
-          ediff-install-fine-diff-if-necessary
+          ediff-install-fine-diff-if-necessary ediff-make-fine-diffs
           ediff-set-fine-diff-properties
           ediff-auto-refine set!ediff-auto-refine
           ediff-ignore-similar-regions set!ediff-ignore-similar-regions)
@@ -231,7 +246,12 @@
           ediff-refresh-mode-lines ediff-control-window
           set!ediff-control-window set!ediff-window-config-saved
           ediff-window-config-saved ediff-split-window-function
-          ediff-wide-display-p
+          ediff-wide-display-p set!ediff-wide-display-p
+          ediff-wide-display-frame set!ediff-wide-display-orig-parameters
+          ediff-wide-display-orig-parameters ediff-make-wide-display-function
+          ediff-prefer-iconified-control-frame ediff-multiframe
+          ediff-window-setup-function ediff-setup-windows-plain
+          ediff-setup-windows-multiframe set!ediff-window-B
           ediff-get-visible-buffer-window)
     (only (schemacs vc ediff-help) ediff-use-long-help-message
           ediff-help-for-quick-help ediff-set-help-message
@@ -244,7 +264,8 @@
           ediff-merge-region-is-non-clash-to-skip
           ediff-skip-merge-region-if-changed-from-default-p
           ediff-set-state-of-diff-in-all-buffers
-          ediff-default-variant ediff-set-merge-mode)
+          ediff-default-variant ediff-set-merge-mode
+          ediff-set-state-of-all-diffs-in-all-buffers)
     (only (schemacs vc ediff-mult)
           ediff-session-registry set!ediff-session-registry
           ediff-update-registry ediff-update-meta-buffer ediff-meta-buffer
@@ -280,6 +301,14 @@
           ediff-arrange-autosave-in-merge-jobs
           ediff-make-current-diff-overlay ediff-delete-temp-files
           ediff--delete-temp-files-on-kill-emacs ediff-setup
+          ediff-toggle-split ediff-toggle-hilit ediff-toggle-autorefine
+          ediff--check-ancestor-exists ediff--restore-options-on-exit
+          ediff-toggle-show-ancestor ediff-make-or-kill-fine-diffs
+          ediff-toggle-help ediff-toggle-read-only ediff-maybe-checkout
+          ediff-file-checked-out-p ediff-file-checked-in-p
+          ediff-file-compressed-p ediff-change-saved-variable
+          ediff-swap-buffers ediff-toggle-wide-display
+          ediff-toggle-multiframe ediff-toggle-use-toolbar
           ediff-make-bullet-proof-overlay ediff-read-file-name
           ediff-make-temp-file ediff-unique-buffer-name)
   (begin
@@ -1569,7 +1598,9 @@
       (interactive '())
       (let ((no-rehighlight (and (pair? rest) (car rest))))
         (ediff-barf-if-not-control-buffer)
-        (let ((buffer-read-only #f))
+        ;; Emacs `let'-binds `buffer-read-only'; the tree's flag is a
+        ;; slot, so the reset is `*inhibit-read-only*'.
+        (parameterize ((*inhibit-read-only* #t))
           (if (and (ediff-buffer-live-p (ediff-buffer-A))
                    (ediff-buffer-live-p (ediff-buffer-B))
                    (or (not (ediff-3way-job))
@@ -2503,6 +2534,492 @@
                         ediff--delete-temp-files-on-kill-emacs)
               (run-hooks ediff-startup-hook))) ; eval in control-buffer
           control-buffer)))
+
+    ;; Toggles (`ediff-util.el:861'-`:1414')
+
+    (define-command (ediff-toggle-split)
+      ;; "Toggle vertical/horizontal window split.
+      ;; Does nothing if file-A and file-B are in different frames."
+      (interactive '())
+      (ediff-barf-if-not-control-buffer)
+      (let* ((wind-A (if (window-live-p (ediff-window-A)) (ediff-window-A) #f))
+             (wind-B (if (window-live-p (ediff-window-B)) (ediff-window-B) #f))
+             (wind-C (if (window-live-p (ediff-window-C)) (ediff-window-C) #f))
+             (frame-A (if wind-A (window-frame wind-A) #f))
+             (frame-B (if wind-B (window-frame wind-B) #f))
+             (frame-C (if wind-C (window-frame wind-C) #f)))
+        (if (or (eq? frame-A frame-B)
+                (not (frame-live-p frame-A))
+                (not (frame-live-p frame-B))
+                (if (ediff-3way-comparison-job-value)
+                    (or (not (frame-live-p frame-C))
+                        (eq? frame-A frame-C)
+                        (eq? frame-B frame-C))
+                    #f))
+            (ediff-split-window-function
+             (if (eq? (ediff-split-window-function) split-window-vertically)
+                 split-window-horizontally
+                 split-window-vertically))
+            (message "Buffers being compared are in different frames"))
+        (ediff-recenter 'no-rehighlight)))
+
+    (define-command (ediff-toggle-hilit)
+      ;; "Switch between highlighting using ASCII flags and highlighting
+      ;; using faces. On a dumb terminal, switches between ASCII
+      ;; highlighting and no highlighting."
+      (interactive '())
+      (ediff-barf-if-not-control-buffer)
+
+      (ediff-unselect-and-select-difference
+       (ediff-current-difference) 'unselect-only)
+      ;; cycle through highlighting
+      (cond ((and (ediff-use-faces)
+                  (ediff-has-face-support-p)
+                  (ediff-highlight-all-diffs))
+             (message "Unhighlighting unselected difference regions")
+             (ediff-highlight-all-diffs #f)
+             (set!ediff-highlighting-style 'face))
+            ((or (and (ediff-use-faces)
+                      (ediff-has-face-support-p)
+                      (eq? (ediff-highlighting-style) 'face))
+                 (and (not (ediff-has-face-support-p))
+                      (eq? (ediff-highlighting-style) 'off)))
+             (message "Highlighting with ASCII flags")
+             (set!ediff-highlighting-style 'ascii)
+             (ediff-highlight-all-diffs #f)
+             (ediff-use-faces #f))
+            ((eq? (ediff-highlighting-style) 'ascii)
+             (message "ASCII highlighting flags removed")
+             (set!ediff-highlighting-style 'off)
+             (ediff-highlight-all-diffs #f))
+            ((ediff-has-face-support-p) ; catch-all for cases with face support
+             (message "Re-highlighting all difference regions")
+             (ediff-use-faces #t)
+             (set!ediff-highlighting-style 'face)
+             (ediff-highlight-all-diffs #t)))
+
+      (if (and (ediff-use-faces) (ediff-highlight-all-diffs))
+          (ediff-paint-background-regions)
+          (ediff-paint-background-regions 'unhighlight))
+
+      (ediff-unselect-and-select-difference
+       (ediff-current-difference) 'select-only))
+
+    (define-command (ediff-toggle-autorefine)
+      ;; "Toggle auto-refine mode."
+      (interactive '())
+      (ediff-barf-if-not-control-buffer)
+      (if (ediff-word-mode)
+          (user-error "No fine differences in this mode"))
+      (cond ((eq? (ediff-auto-refine) 'nix)
+             (set!ediff-auto-refine 'on)
+             (ediff-make-fine-diffs (ediff-current-difference) 'noforce)
+             (message "Auto-refining is ON"))
+            ((eq? (ediff-auto-refine) 'on)
+             (message "Auto-refining is OFF")
+             (set!ediff-auto-refine 'off))
+            (else
+             (ediff-set-fine-diff-properties (ediff-current-difference) #t)
+             (message "Refinements are HIDDEN")
+             (set!ediff-auto-refine 'nix))))
+
+    (define (ediff--check-ancestor-exists)
+      (or (ediff-buffer-live-p (ediff-ancestor-buffer))
+          (if (ediff-merge-with-ancestor-job)
+              (user-error "Lost connection to ancestor buffer.  This shouldn't happen.  Please report this bug to bug-gnu-emacs@gnu.org")
+              (user-error "Not merging with ancestor"))))
+
+    ;; Restore `ediff-show-ancestor' on exit.
+    (define (ediff--restore-options-on-exit)
+      (message "Restoring ediff-show-ancestor to %S..." (ediff--show-ancestor-orig))
+      (ediff-show-ancestor (ediff--show-ancestor-orig))
+      (set!ediff--show-ancestor-orig #f)
+      (remove-hook ediff-quit-hook ediff--restore-options-on-exit))
+
+    (define-command (ediff-toggle-show-ancestor)
+      ;; "Toggle to show/hide the ancestor buffer."
+      (interactive '())
+      (ediff--check-ancestor-exists)
+      ;; Save original value if not yet, and add hook to restore it on
+      ;; exit.
+      (unless (ediff--show-ancestor-orig)
+        (set!ediff--show-ancestor-orig (ediff-show-ancestor))
+        (add-hook ediff-quit-hook ediff--restore-options-on-exit))
+      (ediff-show-ancestor (not (ediff-show-ancestor)))
+      ;; If equal than orig, then nothing to restore on exit.
+      (when (eq? (ediff-show-ancestor) (ediff--show-ancestor-orig))
+        (set!ediff--show-ancestor-orig #f)
+        (remove-hook ediff-quit-hook ediff--restore-options-on-exit))
+      (if (not (ediff-show-ancestor))
+          (begin
+            (delete-window (ediff-window-Ancestor))
+            (ediff-recenter)
+            (message "Ancestor buffer is hidden"))
+          (begin
+            (let ((wind
+                   (ediff-get-visible-buffer-window (ediff-ancestor-buffer))))
+              (when wind (raise-frame (window-frame wind))))
+            (ediff-recenter)
+            (message "Showing ancestor buffer"))))
+
+    (define-command (ediff-make-or-kill-fine-diffs arg)
+      ;; "Compute fine diffs.  With negative prefix ARG, kill fine
+      ;; diffs. In both cases, operates on the current difference
+      ;; region."
+      (interactive (list (current-prefix-arg)))
+      (ediff-barf-if-not-control-buffer)
+      (cond ((eq? arg '-)
+             (ediff-clear-fine-differences (ediff-current-difference)))
+            ((and (number? arg) (< arg 0))
+             (ediff-clear-fine-differences (ediff-current-difference)))
+            (else (ediff-make-fine-diffs))))
+
+    (define-command (ediff-toggle-help)
+      ;; "Toggle short/long help message."
+      (interactive '())
+      (ediff-barf-if-not-control-buffer)
+      (parameterize ((*inhibit-read-only* #t))
+        (erase-buffer)
+        (ediff-use-long-help-message (not (ediff-use-long-help-message)))
+        (ediff-set-help-message))
+      ;; remember the icon status of the control frame when the user
+      ;; requested full control message
+      (if (and (ediff-use-long-help-message) (ediff-multiframe-setup-p))
+          (ediff-prefer-iconified-control-frame
+           (ediff-frame-iconified-p (ediff-control-frame))))
+
+      (set!ediff-window-config-saved "") ; force redisplay
+      (ediff-recenter 'no-rehighlight))
+
+    ;; If BUF, this is the buffer to toggle, not current buffer.
+    (define-command (ediff-toggle-read-only . rest)
+      ;; "Toggle read-only in current buffer. If buffer is under version
+      ;; control and locked, check it out first. If optional argument
+      ;; BUF is specified, toggle read-only in that buffer instead of
+      ;; the current buffer."
+      (interactive '())
+      (let ((buf (and (pair? rest) (car rest))))
+        (ediff-barf-if-not-control-buffer)
+        (let ((ctl-buf (if (not buf) (current-buffer) #f))
+              (buf-type (ediff-char-to-buftype (*last-command-event*))))
+          (or buf (ediff-recenter))
+          (or buf
+              (set! buf (ediff-get-buffer buf-type)))
+
+          (ediff-with-current-buffer buf ; eval in buf A/B/C
+            (lambda ()
+              (let* ((file (buffer-file-name buf))
+                     (file-writable (and file
+                                         (file-exists-p file)
+                                         (file-writable-p file)))
+                     (toggle-ro-cmd (cond (ediff-toggle-read-only-function)
+                                          ((ediff-file-checked-out-p file)
+                                           'read-only-mode)
+                                          (file-writable 'read-only-mode)
+                                          (else (key-binding (kbd "C-x C-q"))))))
+                ;; If the file is checked in, make sure we don't make
+                ;; buffer modifiable without warning the user.  The user
+                ;; can fool our checks by making the buffer non-RO
+                ;; without checking the file out.  We regard this as a
+                ;; user problem.
+                (if (and (ediff-file-checked-in-p file)
+                         ;; If ctl-buf is null, this means we called this
+                         ;; non-interactively, in which case don't ask
+                         ;; questions
+                         ctl-buf)
+                    (cond ((not (buffer-read-only? (current-buffer)))
+                           (set! toggle-ro-cmd 'read-only-mode))
+                          ((and (begin (ding 1) #t) ; always beep
+                                (y-or-n-p
+                                 (format
+                                  "File %s is under version control.  Check it out? "
+                                  (ediff-abbreviate-file-name file))))
+                           (*this-command* 'ediff-toggle-read-only) ; bug#38219
+                           ;; if we checked the file out, we should also
+                           ;; change the original state of buffer-read-only
+                           ;; to nil.  If we don't do this, the mode line
+                           ;; will show %%, since the file was RO before
+                           ;; ediff started, so the user will think the
+                           ;; file is checked in.
+                           (ediff-with-current-buffer
+                               ctl-buf
+                             (lambda ()
+                               (ediff-change-saved-variable
+                                'buffer-read-only #f buf-type))))
+                          (else
+                           (set! toggle-ro-cmd 'read-only-mode)
+                           (ding 1) (ding 1)
+                           (message
+                            "Boy, this is risky! Don't modify this file...")
+                           (sit-for 3))) ; let the user see the warning
+                    (begin
+                    (if (and toggle-ro-cmd
+                             (string-match "read-only-mode"
+                                           (symbol->string toggle-ro-cmd)))
+                        (save-window-excursion
+                          (ediff-with-live-window
+                              (ediff-get-visible-buffer-window buf)
+                            (lambda () (call-interactively toggle-ro-cmd))))
+                        (user-error "Don't know how to toggle read-only in buffer ~S"
+                                    buf))
+
+                    ;; Check if we made the current buffer updatable, but
+                    ;; its file is RO.  Signal a warning in this case.
+                    (if (and file (not (buffer-read-only? (current-buffer)))
+                             (eq? (*this-command*) 'ediff-toggle-read-only)
+                             (file-exists-p file)
+                             (not (file-writable-p file)))
+                        (begin
+                          (ding 1)
+                          (message "Warning: file %s is read-only"
+                                   (ediff-abbreviate-file-name file))))))))))))
+
+    ;; checkout if visited file is checked in
+    (define (ediff-maybe-checkout buf)
+      (let ((file (expand-file-name (buffer-file-name buf)))
+            (checkout-function (key-binding (kbd "C-x C-q"))))
+        (if (and (ediff-file-checked-in-p file)
+                 (begin (ding 1) #t)
+                 (y-or-n-p
+                  (format
+                   "File %s is under version control.  Check it out? "
+                   (ediff-abbreviate-file-name file))))
+            (ediff-with-current-buffer
+                buf
+              (lambda () (call-interactively checkout-function))))))
+
+    ;; This is a simple-minded check for whether a file is under version
+    ;; control.  Vc is not ported, so `(featurep 'vc-hooks)' is always
+    ;; false: `ediff-file-checked-out-p' answers t (its first arm) and
+    ;; `ediff-file-checked-in-p' answers #f (its `and').  Named
+    ;; departure; the bodies are the C's with the test replaced.
+    (define (ediff-file-checked-out-p file)
+      (or #t ; (not (featurep 'vc-hooks))
+          (and #f ; (vc-backend file)
+               #f)))
+
+    (define (ediff-file-checked-in-p file)
+      (and #f ; (featurep 'vc-hooks)
+           #f))
+
+    (define (ediff-file-compressed-p file)
+      ;; The C requires `jka-compr' and matches its file regexp;
+      ;; jka-compr is not ported, so no file is compressed here.
+      #f)
+
+    (define (%ediff-buffer-values-orig-of buf-type)
+      (cond ((eq? buf-type 'A) (ediff-buffer-values-orig-A))
+            ((eq? buf-type 'B) (ediff-buffer-values-orig-B))
+            ((eq? buf-type 'C) (ediff-buffer-values-orig-C))
+            ((eq? buf-type 'Ancestor) (ediff-buffer-values-orig-Ancestor))))
+
+    (define (ediff-change-saved-variable var value buf-type)
+      (let* ((assoc-list
+              (%ediff-buffer-values-orig-of buf-type))
+             (assoc-elt (and assoc-list (assq var assoc-list))))
+        (if assoc-elt
+            (set-cdr! assoc-elt value))))
+
+    (define-command (ediff-swap-buffers)
+      ;; "Rotate the display of buffers A, B, and C."
+      (interactive '())
+      (ediff-barf-if-not-control-buffer)
+      (if (and (window-live-p (ediff-window-A)) (window-live-p (ediff-window-B)))
+          (let ((buf (ediff-buffer-A))
+                (values (ediff-buffer-values-orig-A))
+                (diff-vec (ediff-difference-vector-A))
+                (hide-regexp (ediff-regexp-hide-A))
+                (focus-regexp (ediff-regexp-focus-A))
+                (wide-visibility-p (eq? (ediff-visible-bounds)
+                                        (ediff-wide-bounds)))
+                (overlay (if (ediff-has-face-support-p)
+                             (%ediff-current-diff-overlay-of 'A)
+                             #f)))
+            (if (ediff-3way-comparison-job-value)
+                (begin
+                  (set-window-buffer! (ediff-window-A) (ediff-buffer-C))
+                  (set-window-buffer! (ediff-window-B) (ediff-buffer-A))
+                  (set-window-buffer! (ediff-window-C) (ediff-buffer-B)))
+                (begin
+                  (set-window-buffer! (ediff-window-A) (ediff-buffer-B))
+                  (set-window-buffer! (ediff-window-B) (ediff-buffer-A))))
+            ;; swap diff buffers
+            (if (ediff-3way-comparison-job-value)
+                (begin
+                  (set!ediff-buffer-A (ediff-buffer-C))
+                  (set!ediff-buffer-C (ediff-buffer-B))
+                  (set!ediff-buffer-B buf))
+                (begin
+                  (set!ediff-buffer-A (ediff-buffer-B))
+                  (set!ediff-buffer-B buf)))
+
+            ;; swap saved buffer characteristics
+            (if (ediff-3way-comparison-job-value)
+                (begin
+                  (set!ediff-buffer-values-orig-A
+                   (ediff-buffer-values-orig-C))
+                  (set!ediff-buffer-values-orig-C
+                   (ediff-buffer-values-orig-B))
+                  (set!ediff-buffer-values-orig-B values))
+                (begin
+                  (set!ediff-buffer-values-orig-A
+                   (ediff-buffer-values-orig-B))
+                  (set!ediff-buffer-values-orig-B values)))
+
+            ;; swap diff vectors
+            (if (ediff-3way-comparison-job-value)
+                (begin
+                  (set!ediff-difference-vector-A (ediff-difference-vector-C))
+                  (set!ediff-difference-vector-C (ediff-difference-vector-B))
+                  (set!ediff-difference-vector-B diff-vec))
+                (begin
+                  (set!ediff-difference-vector-A (ediff-difference-vector-B))
+                  (set!ediff-difference-vector-B diff-vec)))
+
+            ;; swap hide/focus regexp
+            (if (ediff-3way-comparison-job-value)
+                (begin
+                  (set!ediff-regexp-hide-A (ediff-regexp-hide-C))
+                  (set!ediff-regexp-hide-C (ediff-regexp-hide-B))
+                  (set!ediff-regexp-hide-B hide-regexp)
+                  (set!ediff-regexp-focus-A (ediff-regexp-focus-C))
+                  (set!ediff-regexp-focus-C (ediff-regexp-focus-B))
+                  (set!ediff-regexp-focus-B focus-regexp))
+                (begin
+                  (set!ediff-regexp-hide-A (ediff-regexp-hide-B))
+                  (set!ediff-regexp-hide-B hide-regexp)
+                  (set!ediff-regexp-focus-A (ediff-regexp-focus-B))
+                  (set!ediff-regexp-focus-B focus-regexp)))
+
+            ;; The following is needed for XEmacs, since there one can't
+            ;; move overlay to another buffer.  In Emacs, this swap is
+            ;; redundant.
+            (if (ediff-has-face-support-p)
+                (if (ediff-3way-comparison-job-value)
+                    (begin
+                      (%set-ediff-current-diff-overlay!
+                       'A (%ediff-current-diff-overlay-of 'C))
+                      (%set-ediff-current-diff-overlay!
+                       'C (%ediff-current-diff-overlay-of 'B))
+                      (%set-ediff-current-diff-overlay! 'B overlay))
+                    (begin
+                      (%set-ediff-current-diff-overlay!
+                       'A (%ediff-current-diff-overlay-of 'B))
+                      (%set-ediff-current-diff-overlay! 'B overlay))))
+
+            ;; swap wide bounds
+            (set!ediff-wide-bounds
+             (cond ((ediff-3way-comparison-job-value)
+                    (list (nth 2 (ediff-wide-bounds))
+                          (nth 0 (ediff-wide-bounds))
+                          (nth 1 (ediff-wide-bounds))))
+                   ((ediff-3way-job)
+                    (list (nth 1 (ediff-wide-bounds))
+                          (nth 0 (ediff-wide-bounds))
+                          (nth 2 (ediff-wide-bounds))))
+                   (else
+                    (list (nth 1 (ediff-wide-bounds))
+                          (nth 0 (ediff-wide-bounds))))))
+            ;; swap narrow bounds
+            (set!ediff-narrow-bounds
+             (cond ((ediff-3way-comparison-job-value)
+                    (list (nth 2 (ediff-narrow-bounds))
+                          (nth 0 (ediff-narrow-bounds))
+                          (nth 1 (ediff-narrow-bounds))))
+                   ((ediff-3way-job)
+                    (list (nth 1 (ediff-narrow-bounds))
+                          (nth 0 (ediff-narrow-bounds))
+                          (nth 2 (ediff-narrow-bounds))))
+                   (else
+                    (list (nth 1 (ediff-narrow-bounds))
+                          (nth 0 (ediff-narrow-bounds))))))
+            (if wide-visibility-p
+                (set!ediff-visible-bounds (ediff-wide-bounds))
+                (set!ediff-visible-bounds (ediff-narrow-bounds)))))
+      (if (ediff-3way-job)
+          (ediff-set-state-of-all-diffs-in-all-buffers
+           (ediff-control-buffer)))
+      (ediff-recenter 'no-rehighlight))
+
+    (define-command (ediff-toggle-wide-display)
+      ;; "Toggle wide/regular display. This is especially useful when
+      ;; comparing buffers side-by-side."
+      (interactive '())
+      (ediff-barf-if-not-control-buffer)
+      (or (display-graphic-p)
+          (user-error "Emacs is not running as a window application"))
+      (ediff-recenter 'no-rehighlight) ; make sure buffs are displayed in windows
+      (let ((ctl-buf (ediff-control-buffer)))
+        (ediff-wide-display-p (not (ediff-wide-display-p)))
+        (if (not (ediff-wide-display-p))
+            (ediff-with-current-buffer
+                ctl-buf
+              (lambda ()
+                (modify-frame-parameters
+                 (ediff-wide-display-frame)
+                 (ediff-wide-display-orig-parameters))
+                ;; restore control buf, since ctl window may have been
+                ;; deleted during resizing
+                (set-buffer ctl-buf)
+                (ediff-wide-display-orig-parameters #f)
+                (set!ediff-window-B #f) ; force update of window config
+                (ediff-recenter 'no-rehighlight)))
+            (begin
+              ((ediff-make-wide-display-function))
+              (ediff-with-current-buffer
+                  ctl-buf
+                (lambda ()
+                  (set!ediff-window-B #f) ; force update of window config
+                  (ediff-recenter 'no-rehighlight)))))))
+
+    (define-command (ediff-toggle-multiframe)
+      ;; "Switch from multiframe display to single-frame display and back.
+      ;; To change the default, set the variable
+      ;; `ediff-window-setup-function', which see."
+      (interactive '())
+      (let ((window-setup-func #f))
+        (or (display-graphic-p)
+            (user-error "Emacs is not running as a window application"))
+
+        (cond ((eq? (ediff-window-setup-function) ediff-setup-windows-multiframe)
+               (ediff-multiframe #f)
+               (set! window-setup-func ediff-setup-windows-plain)
+               (message "ediff is now in `plain' mode"))
+              (else ; (eq (ediff-window-setup-function) #'ediff-setup-windows-plain)
+               (if (and (ediff-buffer-live-p (ediff-control-buffer))
+                        (window-live-p (ediff-control-window)))
+                   (set-window-dedicated-p (ediff-control-window) #f))
+               (ediff-multiframe #t)
+               (set! window-setup-func ediff-setup-windows-multiframe)
+               (message "ediff is now in `multiframe' mode")))
+
+        ;; change default
+        ;;
+        ;; Emacs `setq-default's the option and then `setq's it in every
+        ;; active control buffer.  The option is one global parameter
+        ;; here (ediff-wind's header names that departure), so the two
+        ;; writes are one call.
+        (ediff-window-setup-function window-setup-func)
+        ;; change in all active ediff sessions
+        (mapc (lambda (buf)
+                (ediff-with-current-buffer
+                    buf
+                  (lambda ()
+                    (ediff-window-setup-function window-setup-func)
+                    (set!ediff-window-B #f))))
+              ediff-session-registry)
+        (when (ediff-in-control-buffer-p)
+          (set-window-dedicated-p (selected-window) #f)
+          (ediff-recenter 'no-rehighlight))))
+
+    (define-command (ediff-toggle-use-toolbar)
+      ;; "Enable or disable Ediff toolbar. Works only in versions of
+      ;; Emacs that support toolbars. To change the default, set the
+      ;; variable `ediff-use-toolbar-p', which see."
+      (interactive '())
+      ;; `(featurep 'ediff-tbar)' - ediff-tbar.el is not ported, so this
+      ;; command does nothing, as Emacs's does without it.
+      #f)
 
     ;; The seams this tranche fills for the libraries below it.
     (*ediff-unique-buffer-name-function* ediff-unique-buffer-name)

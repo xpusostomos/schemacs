@@ -27984,3 +27984,49 @@ Right-sized verification: the seven `test/vc/ediff-*' suites,
 `test/loadup-test.scm', and `python3 tools/pty-check.py imports scratch'
 when `imports.scm' changed. A shared primitive change still wants the
 full battery.
+
+# Handoff - ediff toggles, and the split/in-direction gaps they found (2026-12-10)
+
+The toggles block (`ediff-util.el:861'-`:1414') is in.
+`test/vc/ediff-util-test.scm` is 32; the display suites, pgtk, the
+window-display suite and every ediff suite pass.
+
+**Two shared gaps this closed:**
+
+* **`display-buffer-in-direction` is ported** (`windows-sharing-edge',
+  `window--try-to-split-window-in-direction', the action function), and
+  **the built-in `display-buffer` action functions are registered in
+  `*display-buffer-action-functions*`** as window.scm loads - before
+  this, a symbol in an action alist did nothing at all and the fallback
+  picked an LRU window. Ediff's control panel now lands in its own
+  window under the data windows, as in Emacs.
+* **`split-window` of a combination with two or more children works.**
+  The internal case uses the raw cell setters (`set!%window-height'
+  etc.) so the old window's pixel size survives until
+  `window_resize_apply'; the deriving setter shrank it at once and the
+  resize arithmetic divided by zero. `set!%window-left' is exported
+  from frame.scm for it. Any future code that splits an internal window
+  gets this for free; `%split-window-install!`'s comments carry the
+  rule.
+
+**Before touching the toggles:** `beep' is `ding'; `command-execute' is
+`call-interactively'; `this-command' is a parameter write
+`(*this-command* ...)`; `buffer-read-only' lets are
+`(parameterize ((*inhibit-read-only* #t)) ...)'. The vc predicates are
+constants here (no vc), and `ediff-toggle-use-toolbar' is inert
+(no ediff-tbar).
+
+**Resume point: `ediff-util.el:1452` - the diff-update block
+(`ediff-update-diffs', `ediff-revert-buffers-then-recompute-diffs') is
+done before the toggles; the next unported section in file order is
+`ediff-quit' and the janitor (`:2342'-`:2620'), then
+`ediff-maybe-save-and-delete-merge' (`:2627'; install its standard on
+`ediff-quit-hook'), `ediff-suspend' (`:2699'), `ediff-status-info'
+(`:2748'), `ediff-save-buffer' (`:3191'), the region/window comparison
+cluster (`:3222'-`:3502'), `ediff-compute-custom-diffs-maybe'
+(`:3307'), `ediff-show-diff-output', `ediff-other-buffer'
+(`:3688'), `ediff-submit-report' (`:3814'). Then ediff.scm,
+ediff-ptch, ediff-vers, ediff-hook, smerge-mode, magit-ediff.
+
+The full suite battery was run on the settled tree; the pty battery is
+owed (it runs alone, on request).
