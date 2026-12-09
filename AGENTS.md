@@ -27694,3 +27694,34 @@ bookmark 17, transient 154; `imports.scm` is up to date.
 
 Next: `ediff.el` and its seven companions, then `magit-ediff`
 (595 lines).
+
+# Handoff - the ediff family, started: ediff-init (2026-12-09)
+
+The user chose "Port both dependencies" (bookmark.el and the whole
+ediff family) so magit-ediff can finish. bookmark.el and
+magit-bookmark are done; `schemacs/vc/ediff-init.scm` is the first of
+the eleven ediff files and compiles warning-free with 17 passing
+tests.
+
+**Before porting the next ediff file**, know:
+
+* The `(require 'ediff-util)` cycle is gone: its only need was two
+  `add-hook`s, which are at the end of `ediff-util` now. Every other
+  ediff file's requires form a DAG if you follow the same rule.
+* `ediff-defvar-local` must be repeated in each library (the magit
+  macro precedent). Its pattern variables must NOT be named `value`
+  if the template also binds a formal called `value` - a pattern
+  variable inside a template's formal list splices its datum there
+  ("failed to match any pattern in form (define (set!foo 1 ...))").
+  Import `syntax` (not just `syntax-case`) from `(guile)` for `#'x`
+  in a library.
+* The job predicates are functions; their stored values are
+  `-value` accessor pairs. Reads use `(ediff-merge-job-value)`,
+  calls use `(ediff-merge-job)`.
+* `mode-line-format` is a buffer-local accessor pair in xdisp now;
+  `cl-oddp`/`cl-evenp` are in cl-lib.
+
+Order for the rest of the family: ediff-help, ediff-diff, ediff-wind,
+ediff-merg, ediff-mult, ediff-util, ediff, ediff-ptch, ediff-vers,
+ediff-hook - and `smerge-mode.el` for `magit-ediff-resolve-rest`,
+then `magit-ediff.scm` (595 lines).

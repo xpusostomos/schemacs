@@ -113,6 +113,7 @@ SUITES = [
     'test/faces-test.scm',
     'test/fileio-test.scm',
     'test/files-test.scm',
+    'test/vc/ediff-init-test.scm',
     'test/vc/log-edit-test.scm',
     'test/external/magit/git-commit-test.scm',
     'test/external/magit/magit-bookmark-test.scm',

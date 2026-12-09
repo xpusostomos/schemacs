@@ -35746,3 +35746,52 @@ hidden section, the handler's nil and current buffer, the log name and
 its three stored variables, the diff name, and the refusal in a
 non-Magit buffer. `test/core/eieio-test.scm` gained a
 `derived_mode` group for the specializer and the redefinition.
+
+# ediff-init, the first tranche of the ediff port (2026-12-09)
+
+`lisp/vc/ediff-init.el` (1,536 lines) is ported whole as
+`schemacs/vc/ediff-init.scm`. It is the first of the eleven ediff
+files; `magit-ediff` waits on the family.
+
+**The require cycle, and how it is broken.** Emacs's `ediff-init`
+begins `(require 'ediff-util)`, and ediff-util requires ediff-init
+back; the only things it needs from ediff-util are the two hook
+functions its final `add-hook`s name (`ediff-cleanup-mess`,
+`ediff-default-suspend-function`). Guile libraries cannot be cyclic, so
+those two `add-hook`s are at the end of `ediff-util` here, and the
+cycle is gone. The C's `(require 'ediff-util)` is otherwise only for
+load order.
+
+**Representation decisions** (all in the file's header):
+
+* `ediff-defvar-local` is a macro here too (`define` plus a
+  `set!NAME` writer over the current buffer's slot, with a DEFAULT read
+  when the slot is unset); each ediff library repeats it, as the magit
+  ports repeat their `define-magit-local`.
+* Emacs's `defmacro` job predicates (`ediff-3way-job`, `ediff-merge-job`,
+  ...) are *functions* here, and the buffer-local value `ediff-util`
+  stores beside them is an `-value` accessor pair. The C's `setq` of
+  one and `(funcall)` of the other in the same `setq` at `:292` is the
+  Lisp-2 collision; a Lisp-1 must split it.
+* `ediff-char-to-buftype` accepts an integer event as well as a
+  character - `last-command-event` is an integer here.
+* The defcustoms keep their bare Emacs names and are read by calling
+  them; `ediff-verbose-p` is `let`-bound in the C, so it is the
+  parameter `*ediff-verbose-p*`.
+* `ediff-narrow-control-frame-p` reads `ediff-help-message` and
+  `ediff-brief-message-string`'s buffer slots directly: their accessor
+  pairs live in libraries above this one.
+
+**Named departures**: faces carry no `:stipple` (the renderer draws
+none, and there is no bitmap directory or `locate-library`), so
+`stipple-pixmap` is the C's `t` arm and `ediff-set-face-pixmap` only
+messages; `ediff-temp-file-prefix`'s obsolete variable alias is not
+carried (this tree has the `temporary-file-directory` function, not
+the variable).
+
+Two shared primitives came with it: `cl-oddp`/`cl-evenp` in
+`(schemacs core cl-lib)`, and a buffer-local `mode-line-format`
+accessor pair in `(schemacs xdisp)` (ediff saves and rewrites it).
+
+Tests: `test/vc/ediff-init-test.scm` (17), every expectation measured
+on Emacs 31.1 first.

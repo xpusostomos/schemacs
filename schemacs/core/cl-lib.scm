@@ -34,9 +34,17 @@
           (only (schemacs core cl-extra) cl--mapcar-many)
           (only (schemacs core gv) incf decf))
 
-  (export cl-pushnew cl-incf cl-decf cl-mapcar cl-mapcon)
+  (export cl-pushnew cl-incf cl-decf cl-mapcar cl-mapcon cl-oddp cl-evenp)
 
   (begin
+
+    (define (cl-oddp integer)
+      ;; GNU Emacs's `cl-oddp' (`cl-lib.el'): "(oddp INTEGER)". Ediff
+      ;; uses it to pick the even/odd background face.
+      (and (integer? integer) (odd? integer)))
+
+    (define (cl-evenp integer)
+      (and (integer? integer) (even? integer)))
 
     (define (cl-mapcar func x . rest)
       ;; GNU Emacs's `cl-mapcar' (`cl-lib.el:363'): "Apply FUNCTION to

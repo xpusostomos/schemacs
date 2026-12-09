@@ -550,7 +550,7 @@
    line-face-runs
    ;; Exported for the test that pins Emacs's `extend_face_id` rule.
    extend-fill-token
-   *mode-line-format*
+   *mode-line-format* mode-line-format set!mode-line-format
    ;; `files.el`'s, here for the mode line's `%@`; `read-file-name` uses
    ;; it too, to stay on the minibuffer for a remote name.
    file-remote-p
@@ -2275,6 +2275,15 @@ buffer size, the line number and the column number."
        ;; password is being read, and `tab-bar-format-global' reads the
        ;; same variable for the tab bar's right-hand end.
        (list 'global-mode-string (list " " 'global-mode-string)))))
+
+    (define (mode-line-format)
+      ;; GNU Emacs's `mode-line-format' as a buffer-local variable: the
+      ;; buffer's own slot, else the global (`*mode-line-format*').
+      ;; Ediff saves and rewrites it either side of a session.
+      (buffer-local-value (current-buffer) 'mode-line-format
+                          (*mode-line-format*)))
+    (define (set!mode-line-format value)
+      (set-buffer-local-value! (current-buffer) 'mode-line-format value))
 
     (define *line-number-display-limit*
       ;; GNU Emacs's `line-number-display-limit' (`xdisp.c:38806'):
