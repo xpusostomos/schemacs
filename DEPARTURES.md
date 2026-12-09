@@ -35818,3 +35818,44 @@ Tests: `test/vc/ediff-help-test.scm` (8): the constants' lengths
 (measured on Emacs 31.1: 148/493/553/553/576/523/732/16), the brief
 and long compositions, a custom composer overriding, the quick-help
 overlays and the first-line length.
+
+# ediff-diff, the third tranche (2026-12-09)
+
+`lisp/vc/ediff-diff.el` (1,474 lines) is ported whole as
+`schemacs/vc/ediff-diff.scm`: the options, the diff/diff3 output
+parsers (`ediff-extract-diffs`, `ediff-extract-diffs3`,
+`ediff-get-diff3-group`), the overlay builders, the fine-diff machinery,
+the word helpers, `ediff-exec-process` with its filter and sentinel,
+the same-contents predicates and `ediff-toggle-ignore-case`.
+
+**Seams, and why.** Ediff's files are cyclic in Emacs (ediff-diff
+requires ediff-util, which requires ediff-diff back). The seven util
+functions this file calls - `ediff-unique-buffer-name`,
+`ediff-make-temp-file`, `ediff-get-diff-posn`,
+`ediff-empty-diff-region-p`, `ediff-whitespace-diff-region-p`,
+`ediff-make-bullet-proof-overlay`, `ediff-update-diffs`,
+`ediff-skip-unsuitable-frames` - and ediff-merg's
+`ediff-looks-like-combined-merge` are seam parameters here,
+signalling until `ediff-util`/`ediff-merg` install them.
+`ediff-default-variant` (ediff-merg's defcustom) is read through
+`*ediff-default-variant-function*`.
+
+**Other departures**: the C's `(fset 'ediff-set-actual-diff-options
+(lambda () nil))` placeholder is a no-op `define` here, replaced with
+`set!` at the end of the library, for the same reason (the defcustoms'
+`:set` runs while they are declared). `decode-coding-region` is not
+ported; the error path leaves the diff output as delivered, a named
+departure. `directory-files` comes from `(schemacs diredc)`, `delq` from
+`subr`, and the two `and`-loop tests over list values are `pair?` (the
+empty list is true in Scheme - the bug that made `ediff-same-contents`
+fail on identical directories).
+
+New shared primitive: `file-local-copy` (`files.el:1568`) in
+`files.scm`, answering nil with no file-name handler.
+
+Tests: `test/vc/ediff-diff-test.scm` (12), every expectation measured
+on Emacs 31.1 first: the three diff-line shapes, the ok-lines
+matchers, a one-hunk `ediff-extract-diffs` table, the diff3 group
+ranges, identical/different files, directory recursion's two answers,
+the dot-entry deleter, the word motions, wordify's exact output, and
+the ignore-case option merge.

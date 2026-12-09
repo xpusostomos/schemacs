@@ -27735,3 +27735,19 @@ the C's table - a hand transcription swallowed the library twice.
 Next: ediff-diff (1,474 lines; needs the diff subprocess plumbing
 `ediff-diff-program` etc. and `ediff-exec-process`, which lives in
 ediff-util - so expect seams for the util half).
+
+## ediff-diff landed (2026-12-09)
+
+`schemacs/vc/ediff-diff.scm` is `lisp/vc/ediff-diff.el` whole; 12
+tests. It defines `ediff-exec-process` (so the process chain is here,
+not a seam), but calls nine ediff-util/ediff-merg functions through
+seam parameters (`*ediff-...-function*`) - those libraries sit above
+this one and import it. `ediff-default-variant` (ediff-merg's
+defcustom) is `*ediff-default-variant-function*` for the same reason.
+
+`file-local-copy` was added to files.scm (nil when no handler).
+Next: ediff-wind (1,300 lines; windows/frames - `ediff-setup-windows`,
+the window-setup functions, and it is where `ediff-skip-unsuitable-frames`
+lives), then ediff-merg, ediff-mult, ediff-util (4,098 - the big one,
+and it installs every seam this file declared), ediff, ediff-ptch,
+ediff-vers, ediff-hook, smerge-mode, magit-ediff.

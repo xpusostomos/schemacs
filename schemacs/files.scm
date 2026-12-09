@@ -445,7 +445,7 @@
    files--use-insert-directory-program-p
    *insert-directory-program*
    *ls-lisp-use-insert-directory-program*
-   wildcard-to-regexp file-local-name file-expand-wildcards
+   wildcard-to-regexp file-local-name file-local-copy file-expand-wildcards
    file-name-quote file-name-quoted-p file-name-unquote
    file-name-version-regexp
    file-relative-name revert-without-query
@@ -2038,6 +2038,15 @@ a regexp matching the name it is linked to."
                 "/"
                 (substring localname 2))))
     (concat (file-remote-p name) localname)))
+
+(define (file-local-copy file)
+  ;; GNU Emacs's `file-local-copy' (`files.el:1568'): "Copy the file
+  ;; FILE into a temporary file on this machine. Returns the name of the
+  ;; local copy, or nil, if FILE is directly accessible." With no
+  ;; file-name handler the answer is nil - the file is local already.
+  ;------------------------------------------------------------
+  (let ((handler (find-file-name-handler file 'file-local-copy)))
+    (if handler (funcall handler 'file-local-copy file) #f)))
 
 (define (file-local-name file)
   ;; GNU Emacs's `file-local-name' (`files.el:1559'): "Return the local
