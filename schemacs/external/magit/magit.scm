@@ -28,6 +28,7 @@
           (only (schemacs external magit magit-git) magit-get))
 
   (export *magit-read-gpg-signing-key-function*
+          %magit-read-gpg-signing-key
           magit:--gpg-sign magit:--signoff
           magit-openpgp-default-signing-key
           magit-header-line magit-header-line-key magit-dimmed magit-hash

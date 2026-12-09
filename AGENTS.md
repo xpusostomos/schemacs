@@ -27578,3 +27578,16 @@ What a reader must know:
   (`magit-tag`, `magit-patch`, `magit-submodule`, `magit-subtree`,
   `magit-sparse-checkout`, `magit-bookmark`). `magit-ediff` stays
   blocked on ediff.el.
+
+# Handoff - magit-tag and magit-patch (2026-12-09)
+
+Both libraries are ported whole. `magit-tag`'s signing-key reader is
+`magit.scm`'s `%magit-read-gpg-signing-key` seam (epa is not ported);
+`magit-patch`'s `magit-request-pull` signals by name (message.el is not
+ported). Fixtures must pin `tag.sort` and `diff.mnemonicPrefix` - both
+are read from the developer's global git config otherwise, and the test
+runner's empty `XDG_CONFIG_HOME` changes the answers.
+
+Remaining Magit libraries: `magit-submodule`, `magit-subtree`,
+`magit-sparse-checkout`, `magit-bookmark`, `magit-ediff` (blocked on
+ediff.el), then `magit.el` and `magit-core`'s assembly.

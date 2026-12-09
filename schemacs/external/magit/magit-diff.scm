@@ -386,6 +386,7 @@
    magit-diff-wash-diffs-hook magit-format-file magit-format-file-default
    magit-format-file-all-the-icons magit-format-file-nerd-icons
    magit-diff-expansion-threshold magit-diff:--diff-algorithm
+   magit-diff:-U magit-diff:-M magit-diff:-C
    ;; The wash functions (`:2595-3020'): `magit-diff-wash-diffs' is
    ;; called by magit-log's washer (`magit-log.el:1567'), and the rest
    ;; are exported for the suite's fixtures.

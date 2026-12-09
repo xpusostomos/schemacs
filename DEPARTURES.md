@@ -35501,3 +35501,28 @@ their clearing; the two commits `magit-wip-commit` writes (the index
 ref's start message only, the worktree's autosave, and both trees'
 contents), `magit-wip-commit-worktree` with a file list and message,
 the reflog tips, the buffer-local backed-up flag and the predicate.
+
+## magit-tag and magit-patch are ported (2026-12-09)
+
+`magit-tag.scm` and `magit-patch.scm` are Magit 4.7.2's files whole.
+
+* **magit-tag**: `magit-read-gpg-signing-key` needs `epa.el`, which is
+  not ported, so the argument reader is `magit.scm`'s existing seam
+  `%magit-read-gpg-signing-key` (exported now), which signals by name.
+  `magit-tag-release`'s `read-string` is `read-from-minibuffer` (the
+  tree's `read-string` is `(scheme base)`'s).
+* **magit-patch**: `magit-request-pull` needs `compose-mail` and
+  `message-goto-body` (`message.el`), and signals by name. The three
+  `:reader` functions sit above the arguments that name them (the
+  established `:reader` ordering rule).
+* Two fixture-config traps were measured and pinned: a developer's
+  global `tag.sort` decides `git tag`'s order (the fixture sets
+  `refname`), and a global `diff.mnemonicPrefix` decides a saved
+  patch's `a/`/`b/` prefixes (the fixture sets `false`). Emacs's own
+  answers were confirmed with the same configs.
+
+Tests: `magit-tag-test.scm` (9) and `magit-patch-test.scm` (6), every
+expectation Emacs-measured: the prefixes' layouts, the release
+regexps and `magit--list-releases`, the two `magit-read-char-case`
+readers, and `magit-patch-save` in both argument modes (the option's
+`exclude` default drops `--stat`; a prefix argument keeps it).
