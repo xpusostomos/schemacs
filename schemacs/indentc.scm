@@ -42,14 +42,15 @@
           buffer-local-value)
     (only (schemacs editfns)
           delete-region forward-line goto-char insert-char point
-          save-excursion
+          point-min point-max save-excursion
           text-editor-get-start-of-line text-editor-get-end-of-line)
     ;; The window and frame accessors the row layout measures with:
     ;; `xdisp.c`'s `init_iterator' reads the same fields.
     (only (schemacs frame)
           %window-hscroll %window-start frame-root-window frame-width
-          selected-window
-          window-body-width window-buffer window-frame window-width
+          selected-window set-window-start!
+          window-body-height window-body-width window-buffer window-frame
+          window-width
           window-box-width window-pixel-width
           window-left-fringe-width window-right-fringe-width
           ;; `window-start` answers the redisplay's marker (`w->start`).
@@ -77,6 +78,7 @@
    current-line-display-column
    indent-to
    move-to-column
+   move-to-window-line
    scan-for-column
    ;; The line layout, which `xdisp.c` owns in Emacs and which lives here
    ;; because `vertical-motion` is `indent.c`'s and `next-line` is below
@@ -1011,6 +1013,44 @@
                     (if (> (+ col w) goal)
                         (+ line i)
                         (loop (+ i 1) (+ col w)))))))))
+
+    (define (move-to-window-line arg)
+      ;; GNU Emacs's `move-to-window-line' (`window.c:7502'): "Position
+      ;; point relative to window. ARG nil means position point at
+      ;; center of window, zero means top of window, negative means
+      ;; relative to the bottom, -1 meaning the last fully visible
+      ;; display line of the window."
+      ;;
+      ;; **A placement departure**: the C's home is `window.c`, which
+      ;; this tree's `frame.scm` mirrors - but the function is
+      ;; `vertical-motion' with a window, and `vertical-motion' lives
+      ;; here (frame.scm is below this library).
+      ;;
+      ;; **One departure in the arithmetic**: the C measures the
+      ;; window's lines with `displayed_window_lines', which counts
+      ;; screen lines in the glyph matrix; the matrix's row count here
+      ;; is the window's body height, which is that answer for the
+      ;; rows a redisplay lays out.
+      ;;--------------------------------------------------------------
+      (let* ((window (selected-window))
+             (start (window-start window)))
+        (if (or (< start (point-min)) (> start (point-max)))
+            (begin
+              (vertical-motion (- (quotient (window-body-height window) 2))
+                               window)
+              (set-window-start! window (point)))
+            (goto-char start))
+        (let* ((lines (window-body-height window))
+               (iarg (cond ((not arg) (quotient lines 2))
+                           ((eq? arg '-) -1)
+                           ((number? arg) (truncate arg))
+                           ;; a raw prefix list, as `prefix-numeric-value'
+                           ;; would read it
+                           ((pair? arg) (truncate
+                                         (if (number? (car arg)) (car arg) 1)))
+                           (else 1))))
+          (if (< iarg 0) (set! iarg (+ iarg lines)))
+          (vertical-motion iarg window))))
 
     (define (vertical-motion lines . rest)
       ;; GNU Emacs's `vertical-motion' (`indent.c:2207'): "Move point to

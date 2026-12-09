@@ -27882,3 +27882,18 @@ than a symbol.
 
 Right-sized suites after this tranche: the seven ediff suites and
 loadup; all green.
+
+## move-to-window-line, for ediff's recentring (2026-12-09)
+
+`indentc.scm` has `move-to-window-line` (`window.c:7502`) now - a
+placement departure (window.c is frame.scm's, but the function is
+`vertical-motion` with a window), and one arithmetic departure
+(`displayed_window_lines` is the window's body height here, which is the
+row count the redisplay lays out). Measured: arg 0/5/nil/-1 move to the
+window's first/6th/middle/last line, as Emacs's do; only the frame's
+body height differs in the headless harness.
+
+This is the primitive `ediff-position-region`'s counting loop and
+`ediff-recenter-one-window` need; the ediff-util resume list is
+unchanged and `ediff-recenter`, `ediff-select-difference` and
+`ediff-copy-diff` are the next block.
