@@ -27360,3 +27360,34 @@ magit-core's assembly.
 A running editor keeps the code it started with; the installed `se` is
 a snapshot (`make -j8 all && make install PREFIX=$HOME/.local`) before
 judging anything user-visible.
+
+# Handoff - the magit port: the magit-diff tail (2026-12-09)
+
+Magit 4.7.2's `magit-diff.el` is now ported end to end apart from the
+named gaps in its header and DEPARTURES.md: the Hunk Section methods,
+the Revision Sections and the Diff Sections (`magit-insert-unstaged-changes`,
+`magit-insert-staged-changes`, the two section maps and the
+`magit-jump-to-unstaged`/`-staged` jumpers). magit-diff-test is 84.
+
+## Resume
+
+**`magit-status.el`** (887 lines) is next: its section inserters need
+exactly what this tranche added, and magit-refs/magit-log are ported.
+After it, the remaining command libraries (push/pull/fetch/stash/revert/
+blame/notes/worktree/bundle/clone/bisect/ediff/dired/extras), then
+magit.el's commands and magit-core's assembly.
+
+## What the next session needs
+
+* **The section jumpers now work**; they were broken because their
+  section VALUE was `'()` where the ident carries `#f` (`equal?`
+  distinguishes the two nils). Any future jumper passes `#f`.
+* `magit-section.scm`'s `magit--add-face-text-property` had a Lisp-1
+  shadowing bug - the local `append` shadowed the procedure; it is
+  `append-p` now. Grep a transcribed Elisp `let` for locals that name
+  procedures (`append`, `length`, `message`, `list`, ...).
+* Gravatars are a named gap (the `gravatar` package is not ported; the
+  functions signal when the option is non-nil).
+* The revision-section test pins the commit dates through
+  `GIT_AUTHOR_DATE`/`GIT_COMMITTER_DATE`; a fixture without them makes
+  the header rows non-deterministic.

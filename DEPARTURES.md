@@ -35027,3 +35027,73 @@ tracking it, `feat`, and `origin/feature/x`).
 Verified: `magit-branch-test` 14 through the runner; magit-remote 10,
 magit-reset 7, magit-refs 13, magit-base 37, loadup 16; both libraries
 compile warning-free.
+
+# Handoff - the magit port: the magit-diff tail (2026-12-09)
+
+`schemacs/external/magit/magit-diff.scm` now carries the rest of
+`magit-diff.el`: the Hunk Section's methods (`magit-hunk-set-window-start`
+and its movement-hook entry, `magit-section-get-relative-position`,
+`magit-section-goto-successor`), the Revision Sections
+(`magit-insert-revision-diff`, `-tag`, `-message`, `-notes`,
+`magit-revision--wash-message` and `-hashes`, `-headers`,
+`magit-revision-insert-related-refs-display-p`, `magit--insert-related-refs`,
+the gravatar trio) and the Diff Sections (`magit-unstaged-section-map`,
+`magit-staged-section-map`, `magit-jump-to-unstaged`/`-staged`, the two
+inserters), with what each stands on. The five section jumpers that
+already existed now work - see the first bug below.
+
+## Three real bugs this tranche found
+
+1. **Every section jumper was broken and nothing had called one.**
+   `%magit-diff-section-jump` was called with `'()` as the section's
+   VALUE, where the section's ident carries `#f` (`(magit-insert-section
+   (headers)` stores hide/value `#f`), and `magit-get-section` matches
+   by `equal?` - so `(headers . ())` never matched `(headers . #f)` and
+   every jump answered "Section ... wasn't found". The five calls pass
+   `#f` now. The values are Emacs's nil either way; the *storage*
+   distinguishes the two nils.
+2. **`magit-section.scm`'s `magit--add-face-text-property` had a Lisp-1
+   shadowing bug**: the local `append` (Emacs's APPEND argument) shadowed
+   the `append` procedure, so any call with APPEND non-nil died with
+   "Wrong type to apply: #t". Emacs is a Lisp-2 and never sees it; this
+   is the `message`/`comment-add` class. The local is `append-p`. First
+   reached by `magit-insert-revision-message`'s ADOPT-FACE call.
+3. **`magit--insert-related-refs` measured strings with `length`**: the
+   title and branch names go through `%length`, as every string length
+   must.
+
+## Named departures
+
+* **Placement**: the three sections are appended at the library's end,
+  in Emacs's relative order, because the file's earlier sections were
+  already placed out of Emacs's order with notes of their own.
+* **Gravatars are a named gap**: `gravatar` is not ported, and
+  `magit-insert-revision-gravatars`, `-revision-gravatar` and the
+  callback signal "Gravatars are not ported" when
+  `magit-revision-show-gravatars` is non-nil (the default is nil). The
+  C bodies (`magit-diff.el:3340`-`:3428`) use `image-property` `setf`
+  places too, which this tree's `cl-letf` does not carry.
+* `magit-revision--wash-message` binds `major-mode` around
+  `hack-dir-local-variables` with `call-with-buffer-local` (Emacs's
+  `let` of a buffer-local), and `fill-column` with
+  `*fill-column-override*`.
+* `window-width` in the related-refs wrap test is
+  `(window-body-width (selected-window))` (Emacs's `window-width` is
+  this tree's `window-body-width`; `window-width` here is the slot
+  accessor).
+
+## Tests
+
+`test/external/magit/magit-diff-test.scm` 84 (six new): the unstaged
+and staged section texts byte for byte; the revision headers, message
+and note with the dates pinned by `GIT_AUTHOR_DATE`/`GIT_COMMITTER_DATE`
+(the expected hash from the second fixture's own `HEAD`); the unstaged
+jump from `point-max` to the heading; the hunk's relative position with
+and without a region (`(1 4 "\\+changed")` and `(0 0)`); and the
+movement hook's membership. Every expectation was measured on Emacs
+31.1 with Magit 4.7.2 on the same fixture, and the `append-p` bug was
+seen failing first ("Wrong type to apply: #t").
+
+Verified: magit-section 60, magit-diff 84, magit-log 63, magit-mode
+33, magit-refs 13, magit-base 37, loadup 16; both libraries compile
+warning-free.

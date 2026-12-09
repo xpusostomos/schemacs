@@ -15,7 +15,8 @@
        set-buffer-local-value! with-current-buffer get-buffer-create
        major-mode mode-name erase-buffer *inhibit-read-only*)
  (only (schemacs editfns) insert goto-char point point-min point-max
-       forward-line buffer-string region-beginning region-end)
+       forward-line buffer-string region-beginning region-end format
+       line-beginning-position)
  (only (schemacs marker) marker-position)
  (only (schemacs frame)
        new-frame *current-frame* *frame-list* *echo-area-buffer*
@@ -26,6 +27,7 @@
  (only (schemacs faces) facep face-defface-spec)
  (only (schemacs subr) kbd error-message-string)
  (only (schemacs keymap) lookup-key)
+ (only (schemacs fns) concat)
  (only (oop goops) make)
  (only (schemacs test-display)
        <test-display> test-display-script set!test-display-script)
@@ -36,10 +38,14 @@
  (only (schemacs files) find-file-noselect kill-buffer)
  (only (schemacs textprop) get-text-property)
  (only (schemacs search) re-search-forward match-beginning)
+ (only (schemacs env) setenv)
+ (schemacs external magit magit-margin)
+ (only (schemacs external magit magit-git) magit-rev-parse)
  (only (schemacs buffer) overlays-in overlay-get overlay-start overlay-end
        delete-overlay)
  (only (schemacs command) command-record-named)
- (only (schemacs simple) set-mark deactivate-mark)
+ (only (schemacs simple) set-mark deactivate-mark activate-mark
+       region-active-p)
  (only (schemacs transient)
        transient-define-prefix transient-values transient-values-file
        transient-init-value
@@ -128,12 +134,22 @@
        magit-diff-hunk-region-patch magit-diff-file-header
        magit-diff-inside-hunk-body-p magit-diff--combined-p
        *magit-diff-adjust-tab-width* *magit-diff-highlight-trailing*
-       *magit-diff-paint-whitespace*)
+       *magit-diff-paint-whitespace*
+       ;; Hunk Section, Revision Sections and Diff Sections
+       magit-hunk-set-window-start
+       magit-insert-unstaged-changes magit-insert-staged-changes
+       magit-jump-to-unstaged magit-jump-to-staged
+       magit-insert-revision-headers magit-insert-revision-message
+       magit-insert-revision-notes)
  (only (schemacs external magit magit-mode) magit-buffer-value
-       magit-buffer-revision *magit-inhibit-refresh*)
+       magit-buffer-revision set!magit-buffer-revision *magit-inhibit-refresh*)
  (only (schemacs external magit magit-section)
        magit-root-section magit-insert-section magit-menu-common-value
-       magit-current-section magit-section-paint)
+       magit-current-section magit-section-paint
+       magit-section-movement-hook magit-section-goto
+       magit-section-get-relative-position magit-section-siblings)
+ (only (schemacs external magit magit-base)
+       magit-hunk-section-p magit-file-section-p)
  (only (schemacs external magit magit-diff) magit-diff-wash-diffs))
 
 (define %repo (string-append (make-temp-file "magit-diff-test" #t) "/"))
@@ -1284,5 +1300,124 @@
      (guard (e (else (error-message-string e)))
        (magit-diff-hunk-region-patch hunk)
        #f))))
+
+
+;;------------------------------------------------------------------
+;; Hunk Section, Revision Sections and Diff Sections
+;; (`magit-diff.el:3082-3530').
+;;
+;; A second fixture, with the dates pinned so the revision headers are
+;; reproducible: one commit, a note on it, a modified tracked file and
+;; a staged new file.
+;;------------------------------------------------------------------
+
+(define %sec-repo (string-append (make-temp-file "magit-diff-sections" #t) "/"))
+
+(define (sh-sec . args)
+  (apply call-process "git" #f #f #f args))
+
+(parameterize ((*current-buffer* (allocate-buffer)))
+  (set!buffer-default-directory (*current-buffer*) %sec-repo)
+  (setenv "GIT_AUTHOR_DATE" "2026-01-02 03:04:05 +0000")
+  (setenv "GIT_COMMITTER_DATE" "2026-01-02 03:04:05 +0000")
+  (sh-sec "init" "-q" "-b" "main")
+  (sh-sec "config" "user.email" "t@e")
+  (sh-sec "config" "user.name" "T")
+  (call-with-output-file (string-append %sec-repo "f.txt")
+    (lambda (port) (display "one\n" port)))
+  (call-with-output-file (string-append %sec-repo "s.txt")
+    (lambda (port) (display "new\n" port)))
+  (sh-sec "add" "f.txt")
+  (sh-sec "commit" "-qm" "commit one")
+  (sh-sec "notes" "add" "-m" "a note" "HEAD")
+  (call-with-output-file (string-append %sec-repo "f.txt")
+    (lambda (port) (display "changed\n" port)))
+  (sh-sec "add" "s.txt"))
+
+(define (sec-rev rev)
+  ;; `magit-rev-parse` reads `default-directory`, which is the buffer's
+  ;; here, so the second fixture is asked from a buffer of its own.
+  (let ((b (allocate-buffer)))
+    (parameterize ((*current-buffer* b))
+      (set!buffer-default-directory b %sec-repo)
+      (magit-rev-parse rev))))
+
+(define (sections-buffer thunk)
+  ;; A fresh buffer in the repository, its own root section, the body's
+  ;; inserts, and the text.
+  (let ((b (allocate-buffer)))
+    (parameterize ((*current-buffer* b) (*current-frame* %frame)
+                   (*frame-list* (list %frame)) (*echo-area-buffer* #f))
+      (set!buffer-default-directory b %sec-repo)
+      (thunk)
+      (buffer-string))))
+
+(test-equal "the unstaged section inserts the diff"
+  "Unstaged changes (1)\nmodified   f.txt\n@@ -1 +1 @@\n-one\n+changed\n\n"
+  (sections-buffer
+   (lambda ()
+     (magit-insert-section (diffbuf)
+       (magit-insert-unstaged-changes)))))
+
+(test-equal "the staged section inserts the index diff"
+  "Staged changes (1)\nnew file   s.txt\n@@ -0,0 +1 @@\n+new\n\n"
+  (sections-buffer
+   (lambda ()
+     (magit-insert-section (diffbuf)
+       (magit-insert-staged-changes)))))
+
+(test-equal "the revision sections insert the headers, message and note"
+  (format (concat "main %s\n"
+                  "Author:     T <t@e>\n"
+                  "AuthorDate: Fri Jan 2 03:04:05 2026 +0000\n"
+                  "Commit:     T <t@e>\n"
+                  "CommitDate: Fri Jan 2 03:04:05 2026 +0000\n"
+                  "\nMerged:     main\nContained:  main\n\ncommit one\n\n"
+                  "a note (commits)\n\n")
+          (sec-rev "HEAD"))
+  (sections-buffer
+   (lambda ()
+     (set!magit-buffer-revision "HEAD")
+     (magit-insert-section (root)
+       (magit-insert-revision-headers)
+       (magit-insert-revision-message)
+       (magit-insert-revision-notes)))))
+
+(test-equal "jumping to the unstaged section goes to its heading"
+  (list 1 1)
+  (let ((b (allocate-buffer)))
+    (parameterize ((*current-buffer* b) (*current-frame* %frame)
+                   (*frame-list* (list %frame)) (*echo-area-buffer* #f))
+      (set!buffer-default-directory b %sec-repo)
+      (magit-insert-section (diffbuf)
+        (magit-insert-unstaged-changes))
+      (goto-char (point-max))
+      (magit-jump-to-unstaged)
+      (list (point) (line-beginning-position)))))
+
+(test-equal "a hunk's relative position adds the changed-line regexp"
+  (list '(1 4 "\\+changed") '(0 0))
+  (let ((b (allocate-buffer)))
+    (parameterize ((*current-buffer* b) (*current-frame* %frame)
+                   (*frame-list* (list %frame)) (*echo-area-buffer* #f))
+      (set!buffer-default-directory b (string-append %sec-repo "/"))
+      (magit-insert-section (diffbuf)
+        (magit-insert-unstaged-changes))
+      (let* ((root (magit-root-section))
+             (unstaged (car (oref root children)))
+             (file (car (oref unstaged children)))
+             (hunk (car (oref file children))))
+        (goto-char (oref hunk start))
+        (forward-line 1)
+        (set-mark (point))
+        (goto-char (+ (point) 4))
+        (activate-mark)
+        (let ((with-region (magit-section-get-relative-position hunk)))
+          (deactivate-mark)
+          (goto-char (oref hunk start))
+          (list with-region (magit-section-get-relative-position hunk)))))))
+
+(test-assert "the movement hook carries the hunk window-start function"
+  (memv magit-hunk-set-window-start (magit-section-movement-hook)))
 
 (test-end "schemacs_external_magit_magit_diff")

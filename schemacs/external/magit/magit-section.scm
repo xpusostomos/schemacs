@@ -3204,7 +3204,9 @@ Configuration'."
       "Like `add-face-text-property' but for `font-lock-face'.
 If optional ADOPT-FACE, then replace `face' with `font-lock-face'
 first.  The latter is a hack, which is likely to be removed again."
-      (let ((append (if (pair? args) (car args) #f))
+      ;; `append' is a local in the C and a procedure here: Lisp-1, so
+      ;; the local is APPEND-P (DEPARTURES.md's rename class).
+      (let ((append-p (if (pair? args) (car args) #f))
             (object (if (and (pair? args) (pair? (cdr args)))
                         (cadr args)
                         #f))
@@ -3231,7 +3233,7 @@ first.  The latter is a hack, which is likely to be removed again."
                  (val (get-text-property beg 'font-lock-face object))
                  (val (ensure-list val)))
             (put-text-property beg pos 'font-lock-face
-                               (if append
+                               (if append-p
                                    (append val (list face))
                                    (cons face val))
                                object)

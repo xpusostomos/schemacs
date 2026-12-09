@@ -53,6 +53,7 @@
     (only (schemacs external cond-let cond-let) cond-let cond-let*)
     (rename (schemacs external cond-let cond-let)
             (cond-let--if-let if-let)
+            (cond-let--and-let and-let)
             (cond-let--and$ and$)
             (cond-let--when-let when-let)
             (cond-let--when-let* when-let*)
@@ -95,7 +96,8 @@
     (only (schemacs command) define-command call-interactively
           current-prefix-arg)
     (only (schemacs files) save-buffer read-file-name
-          find-file-noselect kill-buffer)
+          find-file-noselect kill-buffer
+          hack-dir-local-variables hack-local-variables-apply)
     (only (schemacs buffer) find-buffer-visiting)
     (only (schemacs diredc) file-attributes)
     (only (schemacs indentc) current-column)
@@ -128,7 +130,7 @@
           magit--refresh-start-time magit-buffer-revision
           magit-status-setup-buffer *magit-display-buffer-noselect*)
     (only (schemacs core derived) derived-mode-p define-derived-mode)
-    (only (schemacs eval) funcall)
+    (only (schemacs eval) funcall run-hook-wrapped)
     (only (schemacs keymap) defvar-keymap make-sparse-keymap
           set-keymap-parent)
     (only (schemacs simple) scroll-up-command scroll-down-command)
@@ -149,12 +151,12 @@
     (only (schemacs timefns) float-time time-since)
     (only (schemacs ansi-color) ansi-color-apply-on-region)
     (only (schemacs textprop) put-text-property)
-    (only (schemacs cmds) delete-char forward-char)
-    (only (schemacs data) string-to-number)
+    (only (schemacs cmds) delete-char forward-char end-of-line)
+    (only (schemacs data) string-to-number number-to-string)
     (only (schemacs fileio) file-name-as-directory expand-file-name
           file-accessible-directory-p)
     (only (schemacs window) get-buffer-window)
-    (only (schemacs frame) window-body-width)
+    (only (schemacs frame) window-body-width selected-window)
     (only (schemacs buffer) call-with-buffer-local)
     (only (schemacs fileio) *write-region-inhibit-fsync*)
     (only (schemacs fns) %length concat nconc length= string-search
@@ -164,8 +166,8 @@
     (only (schemacs callproc) call-process-region)
     (only (schemacs minibuffer) read-from-minibuffer)
     (only (schemacs search) string-match-p looking-at re-search-forward
-          replace-match string-match match-beginning match-end
-          match-string-no-properties)
+          search-forward replace-match string-match match-beginning match-end
+          match-string-no-properties regexp-quote)
     (only (schemacs keyboard) sit-for)
     (only (schemacs subr) user-error string-prefix-p string-suffix-p
           apply-partially member-if any add-hook flatten-tree split-string
@@ -197,7 +199,12 @@
           magit-removed-files magit-branch-or-commit-at-point
           magit-commit-oid magit-read-range magit-read-branch-or-commit
           magit-merge-base magit-rev-parse magit-rev-verify
+          magit--rev-dereference
           magit-get-current-branch
+          magit-rev-format magit-rev-insert-format magit-format-ref-labels
+          magit-annotated-tag-p magit-commit-parents magit-commit-p
+          magit-list-related-branches magit-get-current-tag magit-get-next-tag
+          magit-list-active-notes-refs magit-process-git magit-bare-repo-p
           magit-get-upstream-branch magit-anything-modified-p
           magit-file-at-point magit-convert-filename-for-git
           magit-object-type)
@@ -220,7 +227,15 @@
           magit-section-hidden-body magit-section-ident
           magit-define-section-jumper %pos
           magit-section-parent-value magit-section-reveal magit-get-section
-          magit-root-section magit-current-section magit-thing-at-point))
+          magit-root-section magit-current-section magit-thing-at-point
+          magit-section-movement-hook magit-section-set-window-start
+          magit-section-siblings magit-section-goto
+          magit-section-goto-successor--same
+          magit-section-goto-successor--related)
+    (only (schemacs font-lock) font-lock-ensure)
+    (only (schemacs textmodes fill) fill-region *fill-column-override*)
+    (only (schemacs external magit git-commit)
+          git-commit-mode *git-commit-major-mode*))
 
   (export
    ;; Options and hooks (`magit-diff.el:115-638', `:769', `:896').
@@ -322,6 +337,20 @@
    magit-merge-preview-mode-map magit-merge-preview-mode
    magit-merge-preview-mode-hook magit-merge-preview-setup-buffer
    magit-merge-preview-refresh-buffer
+   ;; Hunk Section (`:3433-3485'), Revision Sections (`:3082-3403')
+   ;; and Diff Sections (`:3486-3530'), placed at the library's end
+   ;; (placement note in the sections themselves).
+   magit-hunk-set-window-start
+   magit-insert-revision-diff magit-insert-revision-tag
+   magit-commit-message-section-map magit-insert-revision-message
+   magit-insert-revision-notes magit-revision--wash-message
+   magit-revision--wash-message-hashes magit-insert-revision-headers
+   magit-revision-insert-related-refs-display-p
+   magit--insert-related-refs magit-insert-revision-gravatars
+   magit-insert-revision-gravatar magit-insert-revision-gravatar-cb
+   magit-unstaged-section-map magit-jump-to-unstaged
+   magit-insert-unstaged-changes magit-staged-section-map
+   magit-jump-to-staged magit-insert-staged-changes
    ;; Diff Information (`:3532-3683').
    magit-diff-type magit-diff-scope magit-diff-use-hunk-region-p
    magit-diff--hunk-section magit-diff--file-section magit-diff--file
@@ -3794,21 +3823,21 @@ like `magit-jump-to-diffstat-or-diff'."
       "Jump to the section \"Headings\".
 With a prefix argument also expand it."
       (interactive "P")
-      (%magit-diff-section-jump 'headers '() "Headings"
+      (%magit-diff-section-jump 'headers #f "Headings"
                                 (and (pair? args) (car args))))
 
     (define-command (magit-jump-to-revision-message . args)
       "Jump to the section \"Message\".
 With a prefix argument also expand it."
       (interactive "P")
-      (%magit-diff-section-jump 'commit-message '() "Message"
+      (%magit-diff-section-jump 'commit-message #f "Message"
                                 (and (pair? args) (car args))))
 
     (define-command (magit-jump-to-revision-notes . args)
       "Jump to the section \"Notes\".
 With a prefix argument also expand it."
       (interactive "P")
-      (%magit-diff-section-jump 'notes '() "Notes"
+      (%magit-diff-section-jump 'notes #f "Notes"
                                 (and (pair? args) (car args))))
 
     (transient-define-suffix magit-jump-to-revision-diffstat (&optional expand)
@@ -4794,4 +4823,392 @@ Staging and applying changes is documented in info node
     (cl-defmethod magit-buffer-value
         (&context (major-mode magit-merge-preview-mode))
       (magit-buffer-revision))
+    ;;------------------------------------------------------------
+    ;; Hunk Section (`magit-diff.el:3433-3485').
+    ;;------------------------------------------------------------
+
+    (define (magit-hunk-set-window-start section)
+      "When SECTION is a `hunk', ensure that its beginning is visible.
+It the SECTION has a different type, then do nothing."
+      (when (magit-hunk-section-p section)
+        (magit-section-set-window-start section)))
+
+    (add-hook magit-section-movement-hook magit-hunk-set-window-start)
+
+    (cl-defmethod magit-section-get-relative-position ((_section magit-hunk-section))
+      (nconc (cl-call-next-method)
+             (and (region-active-p)
+                  (begin
+                    (goto-char (pos-bol))
+                    (when (looking-at "^[-+]") (forward-line))
+                    (while-e (looking-at "^[ @]") (forward-line))
+                    (let ((beg (magit-point)))
+                      (list (cond
+                              ((looking-at "^[-+]")
+                               (forward-line)
+                               (while-e (looking-at "^[-+]") (forward-line))
+                               (while-e (looking-at "^ ") (forward-line))
+                               (forward-line -1)
+                               (regexp-quote (buffer-substring-no-properties
+                                              beg (pos-eol))))
+                              (else #f))))))))
+
+    (cl-defmethod magit-section-goto-successor ((section magit-hunk-section)
+                                                line char &optional arg)
+      (let ()
+        (or (magit-section-goto-successor--same section line char)
+            (and-let ((parent (magit-get-section
+                               (magit-section-ident (oref section parent)))))
+              (let* ((children (oref parent children))
+                     (siblings (magit-section-siblings section 'prev))
+                     (previous (nth (length siblings) children)))
+                (if (not arg)
+                    (when-let ((sibling (or previous (car (last children)))))
+                      (magit-section-goto sibling)
+                      #t)
+                    (begin
+                      (when previous
+                        (magit-section-goto previous))
+                      (if (and (string? arg)
+                               (re-search-forward arg (oref parent end) #t))
+                          (goto-char (match-beginning 0))
+                          (begin
+                            (goto-char (oref (car (last children)) end))
+                            (forward-line -1)
+                            (while-e (looking-at "^ ") (forward-line -1))
+                            (while-e (looking-at "^[-+]") (forward-line -1))
+                            (forward-line)))))))
+            (magit-section-goto-successor--related section))))
+
+    ;;------------------------------------------------------------
+    ;; Revision Sections (`magit-diff.el:3082-3403').
+    ;;------------------------------------------------------------
+
+    (define (magit-insert-revision-diff)
+      "Insert the diff into this `magit-revision-mode' buffer."
+      (magit--insert-diff #t
+        "show" "-p" "--format=" "--no-prefix"
+        (and (member "--stat" (magit-buffer-diff-args)) "--numstat")
+        (magit-buffer-diff-args)
+        (magit--rev-dereference (magit-buffer-revision))
+        "--" (magit-buffer-diff-files)))
+
+    (define (magit-insert-revision-tag)
+      "Insert tag message and headers into a revision buffer.
+This function only inserts anything when `magit-show-commit' is
+called with a tag as argument, when that is called with a commit
+or a ref which is not a branch, then it inserts nothing."
+      (when (magit-annotated-tag-p (magit-buffer-revision))
+        (magit-insert-section (taginfo)
+          (let ((beg (point)))
+            ;; "git verify-tag -v" would output what we need, but the gpg
+            ;; output is send to stderr and we have no control over the
+            ;; order in which stdout and stderr are inserted, which would
+            ;; make parsing hard.  We are forced to use "git cat-file tag"
+            ;; instead, which inserts the signature instead of verifying
+            ;; it.  We remove that later and then insert the verification
+            ;; output using "git verify-tag" (without the "-v").
+            (magit-git-insert "cat-file" "tag" (magit-buffer-revision))
+            (goto-char beg)
+            (forward-line 3)
+            (delete-region beg (point)))
+          (looking-at "^tagger \\([^<]+\\) <\\([^>]+\\)")
+          (let ((heading (format "Tagger: %s <%s>"
+                                 (match-string-no-properties 1)
+                                 (match-string-no-properties 2))))
+            (magit-delete-line)
+            (magit-insert-heading
+             (propertize heading 'font-lock-face
+                         'magit-section-secondary-heading)))
+          (forward-line)
+          (magit-insert-section
+              (message #f #f
+                ':heading-highlight-face 'magit-diff-revision-summary-highlight)
+            (let ((beg (point)))
+              (forward-line)
+              (magit--add-face-text-property
+               beg (point) 'magit-diff-revision-summary))
+            (magit-insert-heading)
+            (if (re-search-forward "-----BEGIN PGP SIGNATURE-----" #f #t)
+                (goto-char (match-beginning 0))
+                (goto-char (point-max)))
+            (insert "\n"))
+          (cond ((re-search-forward "-----BEGIN PGP SIGNATURE-----" #f #t)
+                 (let ((beg (match-beginning 0)))
+                   (re-search-forward "-----END PGP SIGNATURE-----\n")
+                   (delete-region beg (point)))
+                 (save-excursion
+                   (magit-process-git #t "verify-tag" (magit-buffer-revision)))
+                 (magit-diff-wash-signature (magit-buffer-revision)))
+                (else (goto-char (point-max))))
+          (insert "\n"))))
+
+    (defvar-keymap magit-commit-message-section-map
+      :doc "Keymap for `commit-message' sections."
+      "<remap> <magit-visit-thing>" 'magit-show-commit
+      "<1>" (magit-menu-item "Visit %t" 'magit-show-commit
+                             '(:enable (magit-thing-at-point 'git-revision #t))))
+
+    (define (magit-insert-revision-message)
+      "Insert the commit message into a revision buffer."
+      (magit-insert-section
+          (commit-message #f #f
+            ':heading-highlight-face 'magit-diff-revision-summary-highlight)
+        (cond-let*
+          (#(rev (magit-buffer-revision))
+           #(msg (with-temp-buffer
+                   (save-excursion (magit-rev-insert-format "%B" rev))
+                   (magit-revision--wash-message)))
+           (save-excursion (insert msg))
+           (magit-revision--wash-message-hashes)
+           (save-excursion
+             (magit--add-face-text-property (point)
+                                            (begin (forward-line) (point))
+                                            'magit-diff-revision-summary
+                                            #t #f #t)
+             (magit-insert-heading))
+           (goto-char (point-max)))
+          ((insert "(no message)\n")))))
+
+    (define (magit-insert-revision-notes)
+      "Insert commit notes into a revision buffer."
+      (let ((default (or (magit-get "core.notesRef") "refs/notes/commits")))
+        (dolist (ref (magit-list-active-notes-refs))
+          (when-let* ((rev (magit-buffer-revision))
+                      (msg (with-temp-buffer
+                             (save-excursion
+                               (magit-git-insert "-c"
+                                                 (concat "core.notesRef=" ref)
+                                                 "notes" "show" rev))
+                             (magit-revision--wash-message))))
+            (magit-insert-section
+                (notes ref (not (equal? ref default))
+                  ':heading-highlight-face 'magit-diff-hunk-heading-highlight)
+              (save-excursion (insert msg))
+              (magit-revision--wash-message-hashes)
+              (save-excursion
+                (end-of-line)
+                (insert (format " (%s)"
+                                (propertize (if (string-prefix-p "refs/notes/" ref)
+                                                (substring ref 11)
+                                                ref)
+                                            'font-lock-face 'magit-refname))))
+              (magit--add-face-text-property (point)
+                                             (begin (forward-line) (point))
+                                             'magit-diff-revision-summary
+                                             #t #f #t)
+              (magit-insert-heading)
+              (goto-char (point-max))
+              (insert "\n"))))))
+
+    (define (magit-revision--wash-message)
+      (call-with-buffer-local
+       'major-mode 'git-commit-mode
+       (lambda ()
+         (hack-dir-local-variables)
+         (hack-local-variables-apply)))
+      (unless (memv (*git-commit-major-mode*) (list #f 'text-mode))
+        (funcall (*git-commit-major-mode*))
+        (font-lock-ensure))
+      (if (> (point-max) (point-min))
+          (begin
+            (save-excursion
+              (while-e (search-forward "\r\n" #f #t) ; Remove trailing CRs.
+                (delete-region (match-beginning 0)
+                               (+ (match-beginning 0) 1))))
+            (when (*magit-revision-fill-summary-line*)
+              (parameterize
+                  ((*fill-column-override*
+                    (min (*magit-revision-fill-summary-line*)
+                         (window-body-width (or (get-buffer-window #f #t)
+                                                (selected-window))))))
+                (fill-region (point) (pos-eol))))
+            (run-hook-wrapped magit-revision-wash-message-hook
+                              (lambda (fn)
+                                (prog1 #f
+                                  (save-excursion (funcall fn)))))
+            (buffer-string))
+          #f))
+
+    (define (magit-revision--wash-message-hashes)
+      (when (*magit-revision-use-hash-sections*)
+        (save-excursion
+          ;; Start after beg to prevent a (commit text) section from
+          ;; starting at the same point as the (commit-message)
+          ;; section.
+          (while-e (not (eobp))
+            (re-search-forward "\\_<" #f 'move)
+            (let ((beg (point)))
+              (re-search-forward "\\_>" #f #t)
+              (when (> (point) beg)
+                (let ((text (buffer-substring-no-properties beg (point))))
+                  (when (pcase (*magit-revision-use-hash-sections*)
+                          ('quickest ; false negatives and positives
+                           (and (>= (%length text) 7)
+                                (string-match-p "[0-9]" text)
+                                (string-match-p "[a-z]" text)))
+                          ('quicker  ; false negatives (number-less hashes)
+                           (and (>= (%length text) 7)
+                                (string-match-p "[0-9]" text)
+                                (magit-commit-p text)))
+                          ('quick    ; false negatives (short hashes)
+                           (and (>= (%length text) 7)
+                                (magit-commit-p text)))
+                          ('slow
+                           (magit-commit-p text)))
+                    (put-text-property beg (point)
+                                       'font-lock-face 'magit-hash)
+                    (let ((end (point)))
+                      (goto-char beg)
+                      (magit-insert-section (commit text)
+                        (goto-char end)))))))))))
+
+    (define (magit-insert-revision-headers)
+      "Insert headers about the commit into a revision buffer."
+      (magit-insert-section (headers)
+        (magit-insert-heading #f
+          (and$ (magit-rev-format "%D" (magit-buffer-revision) "--decorate=full")
+                (concat (magit-format-ref-labels $) " "))
+          (propertize
+           (magit-rev-parse (magit--rev-dereference (magit-buffer-revision)))
+           'font-lock-face 'magit-hash))
+        (let ((beg (point)))
+          (magit-rev-insert-format (*magit-revision-headers-format*)
+                                   (magit-buffer-revision))
+          (magit-insert-revision-gravatars (magit-buffer-revision) beg))
+        (when (*magit-revision-insert-related-refs*)
+          (when (magit-revision-insert-related-refs-display-p 'parents)
+            (dolist (parent (magit-commit-parents (magit-buffer-revision)))
+              (magit-insert-section (commit parent)
+                (let ((line (magit-rev-format "%h %s" parent)))
+                  (string-match "^\\([^ ]+\\) \\(.*\\)" line)
+                  (magit-bind-match-strings (hash msg) line
+                    (insert "Parent:     ")
+                    (insert (propertize hash 'font-lock-face 'magit-hash))
+                    (insert " " msg "\n"))))))
+          (when (magit-revision-insert-related-refs-display-p 'merged)
+            (magit--insert-related-refs
+             (magit-buffer-revision) "--merged" "Merged"
+             (eq? (*magit-revision-insert-related-refs*) 'all)))
+          (when (magit-revision-insert-related-refs-display-p 'contained)
+            (magit--insert-related-refs
+             (magit-buffer-revision) "--contains" "Contained"
+             (memq (*magit-revision-insert-related-refs*) '(all mixed))))
+          (when-let ((_ (magit-revision-insert-related-refs-display-p 'follows))
+                     (follows (magit-get-current-tag (magit-buffer-revision) #t)))
+            (let ((tag (car follows))
+                  (cnt (cadr follows)))
+              (magit-insert-section (tag tag)
+                (insert
+                 (format "Follows:    %s (%s)\n"
+                         (propertize tag 'font-lock-face 'magit-tag)
+                         (propertize (number-to-string cnt)
+                                     'font-lock-face 'magit-branch-local))))))
+          (when-let ((_ (magit-revision-insert-related-refs-display-p 'precedes))
+                     (precedes (magit-get-next-tag (magit-buffer-revision) #t)))
+            (let ((tag (car precedes))
+                  (cnt (cadr precedes)))
+              (magit-insert-section (tag tag)
+                (insert (format "Precedes:   %s (%s)\n"
+                                (propertize tag 'font-lock-face 'magit-tag)
+                                (propertize (number-to-string cnt)
+                                            'font-lock-face 'magit-tag))))))
+          (insert "\n"))))
+
+    (define (magit-revision-insert-related-refs-display-p sym)
+      "Whether to display related branches of type SYM.
+Refer to user option `magit-revision-insert-related-refs-display-alist'."
+      (if-let ((elt (assq sym (*magit-revision-insert-related-refs-display-alist*))))
+          (cdr elt)
+          #t))
+
+    (define (magit--insert-related-refs rev arg title remote)
+      (when-let ((refs (magit-list-related-branches arg rev (and remote "-a"))))
+        (magit-insert-section (related-refs)
+          (insert title ":" (make-string (- 10 (%length title)) #\space))
+          (dolist (branch refs)
+            (if (<= (+ (current-column) 1 (%length branch))
+                    (window-body-width (selected-window)))
+                (insert " ")
+                (insert "\n" (make-string 12 #\space)))
+            (insert (propertize branch 'font-lock-face
+                                (if (string-prefix-p "remotes/" branch)
+                                    'magit-branch-remote
+                                    'magit-branch-local))))
+          (insert "\n"))))
+
+    ;; The gravatar inserters signal: `gravatar' is not ported, and the
+    ;; option is nil by default. The C bodies are `magit-diff.el:3340'
+    ;; (`magit-insert-revision-gravatars') and `:3371' (`-gravatar'); the
+    ;; callback uses `image-property' `setf' places, which this tree's
+    ;; cl-letf does not carry either.
+    (define (magit-insert-revision-gravatars rev beg)
+      "Insert gravatars for the author and committer of REV.
+`gravatar' is not ported."
+      (when (and (*magit-revision-show-gravatars*)
+                 (*window-system*))
+        (error "Gravatars are not ported: `gravatar' is unavailable")))
+
+    (define (magit-insert-revision-gravatar beg rev email regexp)
+      (error "Gravatars are not ported: `gravatar' is unavailable"))
+
+    (define (magit-insert-revision-gravatar-cb image size rev marker align-to column)
+      (error "Gravatars are not ported: `gravatar' is unavailable"))
+
+    ;;------------------------------------------------------------
+    ;; Diff Sections (`magit-diff.el:3486-3530').
+    ;;------------------------------------------------------------
+
+    (defvar-keymap magit-unstaged-section-map
+      :doc "Keymap for the `unstaged' section."
+      "<remap> <magit-visit-thing>" 'magit-diff-unstaged
+      "<remap> <magit-stage-files>" 'magit-stage
+      "<remap> <magit-delete-thing>" 'magit-discard
+      "<3>" (magit-menu-item "Discard all" 'magit-discard)
+      "<2>" (magit-menu-item "Stage all" 'magit-stage)
+      "<1>" (magit-menu-item "Visit diff" 'magit-diff-unstaged))
+
+    (define-command (magit-jump-to-unstaged . args)
+      "Jump to the section \"Unstaged changes\".
+With a prefix argument also expand it."
+      (interactive "P")
+      (%magit-diff-section-jump 'unstaged #f "Unstaged changes"
+                                (and (pair? args) (car args))))
+
+    (define (magit-insert-unstaged-changes)
+      "Insert section showing unstaged changes."
+      (magit-insert-section (unstaged)
+        (magit-insert-heading #t "Unstaged changes")
+        (magit--insert-diff #f
+          "diff" (magit-buffer-diff-args) "--no-prefix"
+          "--" (magit-buffer-diff-files))))
+
+    (defvar-keymap magit-staged-section-map
+      :doc "Keymap for the `staged' section."
+      "<remap> <magit-revert-no-commit>" 'magit-reverse
+      "<remap> <magit-delete-thing>" 'magit-discard
+      "<remap> <magit-unstage-files>" 'magit-unstage
+      "<remap> <magit-visit-thing>" 'magit-diff-staged
+      "<4>" (magit-menu-item "Reverse all" 'magit-reverse)
+      "<3>" (magit-menu-item "Discard all" 'magit-discard)
+      "<2>" (magit-menu-item "Unstage all" 'magit-unstage)
+      "<1>" (magit-menu-item "Visit diff" 'magit-diff-staged))
+
+    (define-command (magit-jump-to-staged . args)
+      "Jump to the section \"Staged changes\".
+With a prefix argument also expand it."
+      (interactive "P")
+      (%magit-diff-section-jump 'staged #f "Staged changes"
+                                (and (pair? args) (car args))))
+
+    (define (magit-insert-staged-changes)
+      "Insert section showing staged changes."
+      ;; Avoid listing all files as deleted when visiting a bare repo.
+      (unless (magit-bare-repo-p)
+        (magit-insert-section (staged)
+          (magit-insert-heading #t "Staged changes")
+          (magit--insert-diff #f
+            "diff" "--cached" (magit-buffer-diff-args) "--no-prefix"
+            "--" (magit-buffer-diff-files)))))
+
   ))
