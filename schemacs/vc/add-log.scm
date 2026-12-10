@@ -16,9 +16,18 @@
   ;;  * `change-log-version-number-search''s `vc-working-revision' arm -
   ;;    vc.el is not ported. The regexp-list arm is ported and is what
   ;;    runs when `change-log-version-info-enabled' is set.
-  ;;  * `change-log-resolve-conflict'/`change-log-merge' (smerge-mode)
-  ;;    and `change-log-next-buffer' (multi-isearch's
+  ;;  * the old-style-date arm of `change-log-sortable-date-at'
+  ;;    (`timezone-make-date-sortable', timezone.el is not ported): an
+  ;;    entry whose date is not `YYYY-MM-DD ...' answers nil, which is
+  ;;    what Emacs's `ignore-errors' answers when the call fails.
+  ;;  * `change-log-next-buffer' (multi-isearch's
   ;;    `multi-isearch-next-buffer-function' has no reader here).
+  ;;
+  ;; `change-log-merge' and `change-log-resolve-conflict' are carried,
+  ;; and `change-log-mode' installs `change-log-resolve-conflict' as the
+  ;; buffer's `smerge-resolve-function' (the slot is written directly,
+  ;; as the mode already does for `version-control'; smerge-mode owns
+  ;; the reader).
   ;;  * `change-log-time-zone-rule''s obsolete alias (the byte-run
   ;;    alias machinery is there, but the variable is a plain one here;
   ;;    the alias would name a variable that does not exist as a
@@ -49,6 +58,7 @@
           set-buffer-local-value! kill-local-variable
           buffer-fill-column set!buffer-fill-column
           buffer-left-margin set!buffer-left-margin call-with-buffer-local
+          bufferp generate-new-buffer
           *case-fold-search* default-directory)
     (only (schemacs custom) define-custom)
     (only (schemacs textmodes text-mode) text-mode)
@@ -72,7 +82,7 @@
           find-file-noselect locate-dominating-file file-chase-links
           file-relative-name file-truename file-name-sans-versions
           backup-file-name-p read-file-name abbreviate-file-name
-          get-file-buffer find-file)
+          get-file-buffer find-file kill-buffer)
     (only (schemacs frame) window-buffer window-dedicated-p selected-window)
     (only (schemacs window)
           switch-to-buffer switch-to-buffer-other-window)
@@ -103,6 +113,7 @@
     (only (schemacs subr) run-hooks add-hook kbd
           string-prefix-p make-syntax-table split-string)
     (only (schemacs core easymenu) easy-menu-define)
+    (only (schemacs core syntax-macros) while-e)
     (only (schemacs core lisp) backward-sexp up-list)
     (only (schemacs font-lock) font-lock-register-keyword-variable!
           set!font-lock-defaults!)
@@ -112,7 +123,7 @@
     
     (only (schemacs env) getenv)
     (only (schemacs eval) funcall)
-    (only (schemacs fns) concat %length))
+    (only (schemacs fns) concat %length string<))
 
   (export
    change-log-default-name set!change-log-default-name
@@ -141,6 +152,8 @@
    change-log-fill-forward-paragraph
    *add-log-current-defun-header-regexp* add-log-current-defun
    change-log-beginning-of-defun change-log-end-of-defun
+   change-log-sortable-date-at change-log-resolve-conflict
+   change-log-merge
    change-log-mode-map change-log-mode-menu)
 
   (begin
@@ -919,9 +932,11 @@ Runs `change-log-mode-hook'.
       ;; is grouped with what follows.
       (set-buffer-local-value! (current-buffer) 'page-delimiter "^\\<\\|^\f")
       ;; `version-control 'never` and `smerge-resolve-function` are
-      ;; written to the buffer's slots; neither has a reader in this
-      ;; tree yet (named departures in the header).
+      ;; written to the buffer's slots; the latter is read by
+      ;; smerge-mode's resolver (a buffer-local accessor pair there).
       (set-buffer-local-value! (current-buffer) 'version-control 'never)
+      (set-buffer-local-value! (current-buffer) 'smerge-resolve-function
+                               change-log-resolve-conflict)
       (set!adaptive-fill-regexp "\\s *")
       (set!font-lock-defaults!
        (list 'change-log-font-lock-keywords #t #f #f 'backward-paragraph))
@@ -993,5 +1008,114 @@ Runs `change-log-mode-hook'.
       (when (re-search-forward change-log-start-entry-re #f 'move)
         (goto-char (match-beginning 0))
         (forward-line -1)))
+
+    
+    ;;----------------------------------------------------------------
+    ;; Merging ChangeLog entries (`add-log.el:1282'-`:1365')
+    ;;----------------------------------------------------------------
+
+    (define (change-log-sortable-date-at)
+      "Return date of log entry in a consistent form for sorting.
+Point is assumed to be at the start of the entry."
+      (if (looking-at change-log-start-entry-re)
+          (let ((date (match-string-no-properties 0)))
+            (if date
+                (if (string-match "\\(....\\)-\\(..\\)-\\(..\\)\\s-+" date)
+                    (concat (match-string 1 date) (match-string 2 date)
+                            (match-string 3 date))
+                    ;; `(ignore-errors (timezone-make-date-sortable date))'
+                    ;; - timezone.el is not ported, so an old-style date
+                    ;; answers nil (a named gap; the caller then inserts
+                    ;; at the start, which is what a nil date comparison
+                    ;; does in Emacs too).
+                    #f)
+                #f))
+          (error "Bad date")))
+
+    (define (change-log-resolve-conflict)
+      "Function to be used in `smerge-resolve-function'."
+      (save-excursion
+        (save-restriction
+          (narrow-to-region (match-beginning 0) (match-end 0))
+          (let ((mb1 (match-beginning 1))
+                (me1 (match-end 1))
+                (mb3 (match-beginning 3))
+                (me3 (match-end 3))
+                (tmp1 (generate-new-buffer " *changelog-resolve-1*"))
+                (tmp2 (generate-new-buffer " *changelog-resolve-2*")))
+            (dynamic-wind
+              (lambda () #f)
+              (lambda ()
+                (let ((buf (current-buffer)))
+                  (with-current-buffer tmp1
+                    (change-log-mode)
+                    (insert-buffer-substring buf mb1 me1))
+                  (with-current-buffer tmp2
+                    (change-log-mode)
+                    (insert-buffer-substring buf mb3 me3)
+                    ;; Do the merge here instead of inside `buf' so as
+                    ;; to be more robust in case change-log-merge fails.
+                    (change-log-merge tmp1))
+                  (goto-char (point-max))
+                  ;; `(delete-region (point-min) (prog1 (point)
+                  ;;   (insert-buffer-substring tmp2)))'.
+                  (delete-region
+                   (point-min)
+                   (let ((p (point)))
+                     (insert-buffer-substring tmp2)
+                     p))))
+              (lambda ()
+                (kill-buffer tmp1)
+                (kill-buffer tmp2)))))))
+
+    (define-command (change-log-merge other-log)
+      "Merge the contents of change log file OTHER-LOG with this buffer.
+Both must be found in Change Log mode (since the merging depends on
+the appropriate motion commands).  OTHER-LOG can be either a file name
+or a buffer.
+
+Entries are inserted in chronological order.  Both the current and
+old-style time formats for entries are supported."
+      (interactive "*fLog file name to merge: ")
+      (if (not (derived-mode-p 'change-log-mode))
+          (error "Not in Change Log mode"))
+      (let ((other-buf (if (bufferp other-log)
+                           other-log
+                           (find-file-noselect other-log)))
+            (buf (current-buffer))
+            (date1 #f) (start #f) (end #f))
+        (save-excursion
+          (goto-char (point-min))
+          (set-buffer other-buf)
+          (goto-char (point-min))
+          (if (not (derived-mode-p 'change-log-mode))
+              (error "~a not found in Change Log mode" other-log))
+          ;; Loop through all the entries in OTHER-LOG.
+          (while-e (not (eobp))
+            (set! date1 (change-log-sortable-date-at))
+            (set! start (point))
+            (set! end (begin (forward-page) (point)))
+            ;; Look for an entry in original buffer that isn't later.
+            (with-current-buffer buf
+              (while-e (and (not (eobp))
+                            (string< date1 (change-log-sortable-date-at)))
+                (forward-page))
+              (if (not (eobp))
+                  (insert-buffer-substring other-buf start end)
+                  ;; At the end of the original buffer, insert a
+                  ;; newline to separate entries and then the rest of
+                  ;; the file being merged. Emacs's `if' takes several
+                  ;; ELSE forms; Scheme's needs a `begin'.
+                  (begin
+                    (if (not (or (bobp)
+                                 (and (char=? (char-before) #\newline)
+                                      (or (<= (- (point) 1) (point-min))
+                                          (char=? (char-before (- (point) 1))
+                                                  #\newline)))))
+                        (insert (if (*use-hard-newlines*) hard-newline "\n")))
+                    ;; Move to the end of it to terminate outer loop.
+                    (with-current-buffer other-buf
+                      (goto-char (point-max)))
+                    (insert-buffer-substring other-buf start))))))))
 
     ))

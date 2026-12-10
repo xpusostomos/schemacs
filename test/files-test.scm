@@ -35,6 +35,7 @@
        file-exists-p set-file-times file-modes)
  (only (schemacs search) regexp-quote)
  (only (schemacs files)
+       insert-file-contents
        *abbreviated-home-dir* *directory-abbrev-alist*
        file-name-split file-name-parent-directory
        find-file-visit-truename
@@ -669,3 +670,23 @@
         (find-file-visit-truename)))
 
 (test-end "schemacs_editor_files_name_split")
+
+(test-begin "schemacs_editor_files_tilde")
+
+;; `locate-user-emacs-file` answers an *abbreviated* `~/...` path (as
+;; Emacs's does), and `insert-file-contents` must expand it: the C calls
+;; `Fexpand_file_name (args[0], Qnil)`, while Guile's `open-input-file`
+;; expands nothing. Measured on Emacs: `(insert-file-contents
+;; "~/nonexistent")` names `/home/.../nonexistent` in its error.
+(define %tilde-file (expand-file-name "~/.schemacs-tilde-insert-test"))
+(call-with-output-file %tilde-file
+  (lambda (port) (display "tilde\n" port)))
+(test-equal "insert-file-contents expands a ~ filename"
+  "tilde\n"
+  (let ((b (allocate-buffer)))
+    (with-current-buffer b
+      (insert-file-contents "~/.schemacs-tilde-insert-test")
+      (buffer-string))))
+(delete-file %tilde-file)
+
+(test-end "schemacs_editor_files_tilde")

@@ -2235,7 +2235,7 @@ nil    Never show counts."
                 (let ((limit (save-excursion
                                (and (re-search-forward non-graph-re #f #t)
                                     (match-beginning 0)))))
-                  (unless (oref magit-insert-section--current content)
+                  (unless (oref (magit-insert-section--current) content)
                     (magit-insert-heading))
                   (delete-char (if (looking-at "\n") 1 4))
                   (magit-diff-wash-diffs (list "--stat") limit))
@@ -2855,12 +2855,12 @@ Show the last `magit-log-section-commit-count' commits."
 
     (define (magit-log-insert-child-count)
       (when (magit-section-show-child-count)
-        (let ((count (length (oref magit-insert-section--current children))))
+        (let ((count (length (oref (magit-insert-section--current) children))))
           (when (> count 0)
             (when (eq? count (magit-log-get-commit-limit))
               (set! count (format "%s+" count)))
             (save-excursion
-              (goto-char (- (oref magit-insert-section--current content) 2))
+              (goto-char (- (%pos (oref (magit-insert-section--current) content)) 2))
               (insert (format " (%s)" count))
               (delete-char 1))))))
 

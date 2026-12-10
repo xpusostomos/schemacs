@@ -28349,3 +28349,49 @@ What the next session needs:
 
 Magit is unaffected: all 47 Magit libraries remain ported, with
 `magit-ediff` last.
+
+**`C-x g` was unbound at startup and is now bound (2026-12-10).** The
+Magit global keys come from `schemacs/external/magit/magit-autoloads.scm`
+- Emacs's generated `magit-autoloads.el`'s form - which `schemacs/main.scm`
+loads before the editor starts; the keys are command *symbols* resolved
+through `%command-autoloads` on the first press, so Magit is not loaded at
+startup. Driving it found two Magit bugs, both fixed: `oref` on a
+buffer-local accessor's bare name (Elisp evaluates the symbol, Scheme
+calls the accessor), in three magit-log sites; and arithmetic on markers,
+which Emacs allows and Guile does not (position 1 of `-` raised) - the
+site coerces with `%pos`. **The marker-arithmetic departure is
+tree-wide**: ported Elisp that adds or compares section positions must
+coerce. The concrete hit was the graphical section indicator: the
+overlay primitives (`overlays-at`/`-in`, `next-`/`previous-overlay-change`)
+did not coerce markers either; they do now (`buffer.scm`), with
+`buffer-test`'s `overlay_markers` group and `magit-section-test`'s
+`visibility` group (under `*window-system*` = `pgtk`) pinning it. A new pty check `magit` and `magit-autoloads-test.scm` (5) pin it.
+A running editor keeps its old code - restart, and `make install-local`
+if you run the installed `se`.
+
+**`insert-file-contents` now expands `~`.** `locate-user-emacs-file`
+returns an abbreviated path (as Emacs does), `file-exists-p` expands it,
+but `insert-file-contents` handed it to Guile's `open-input-file`, which
+does not - so transient's values read raised "Transient error: ...
+No such file or directory ~/.config/schemacs/transient/values.el" on
+the first `C-x g`. The primitive expands at the top now, as the C does;
+`write-region` already did. `files-test` has a `files_tilde` group.
+
+**And `make` was compiling against an installed snapshot.** After that
+fix, `make install-local` failed on `pgtk.scm` with "no binding
+`display-set-frame-position' in module (schemacs dispnew)": `guild
+compile` PREPENDS each `-L`, so `-L . -L ~/.local/share/guile/site/3.0`
+put the installed Dec-2 source in front of the tree. The Makefile now
+passes the shared site first in `GUILD_LOADPATH_FLAGS` (`. ` last), and
+the `build/%.go` rule uses it; `LOADPATH_FLAGS` is unchanged for the
+`guile -c '(compile-file ...)'` rules, where `-L` order is normal.
+
+**Follow-up: the add-log resolver is real now.** The mode-specific
+`smerge-resolve-function` smerge's header had called a gap is in:
+`change-log-sortable-date-at`, `change-log-resolve-conflict` and
+`change-log-merge` are ported in add-log.scm, and `change-log-mode`
+installs the resolver in the buffer's slot (written directly, as the
+mode does for `version-control`, to avoid a menu-bar cycle).
+`test/vc/add-log-test.scm` (4) pins the date, the merge and a
+`smerge-resolve` of two ChangeLog entries, all Emacs-measured; the only
+named gap left is timezone.el for old-style dates.

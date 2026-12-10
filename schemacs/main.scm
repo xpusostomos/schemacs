@@ -446,6 +446,19 @@
   ;;--------------------------------------------------------------
   (module-ref (resolve-module '(schemacs startup)) '*init-file-user*))
 
+(define (load-package-autoloads)
+  ;; Emacs's package system loads every installed package's autoload file
+  ;; before the init file - and that is what binds, for instance, Magit's
+  ;; `C-x g' before any of Magit is loaded. There is no package system
+  ;; here, so the packages that need it are named. `(schemacs external
+  ;; magit magit-autoloads)' is the generated `magit-autoloads.el''s
+  ;; global-binding form: it registers on `after-init-hook' now (or binds
+  ;; at once if the init file has already run), and the command it binds
+  ;; is resolved through `%command-autoloads' on the first press.
+  ;;--------------------------------------------------------------
+  (resolve-module '(schemacs external magit magit-autoloads))
+  #t)
+
 (define (start-editor files window no-init-file)
   ;; Start the front end the command line asked for, with `load-init''s
   ;; question answered: `--no-init-file' is bound *around the editor*, not
@@ -453,6 +466,7 @@
   ;; about it.
   ;;--------------------------------------------------------------
   (let ((start (lambda ()
+                 (load-package-autoloads)
                  (if window
                      (begin
                        (check-cairo!)

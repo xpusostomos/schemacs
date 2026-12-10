@@ -3203,8 +3203,19 @@ and should return either a buffer or nil."
       ;; through `after-insert-file-set-coding', which the visit-time
       ;; callers do. The answer is `(FILENAME SIZE)' - the C's, which
       ;; `insert-file-1' takes the second of.
+      ;;
+      ;; **FILENAME is expanded first**, as the C's `insert_file_contents'
+      ;; does with `Fexpand_file_name (args[0], Qnil)`. Guile's
+      ;; `open-input-file` expands nothing, so without it a name like
+      ;; `~/.config/schemacs/transient/values.el` - which
+      ;; `locate-user-emacs-file` answers, abbreviated, as in Emacs - was
+      ;; handed to the OS as a literal directory named `~` and raised
+      ;; "No such file or directory". Measured against Emacs:
+      ;; `(insert-file-contents "~/nonexistent")` names
+      ;; `/home/chris/nonexistent` in its error.
       ;;--------------------------------------------------------------
-      (let* ((visit (and (pair? args) (car args)))
+      (let* ((filename (expand-file-name filename))
+             (visit (and (pair? args) (car args)))
              ;; Emacs's argument list is (FILENAME &optional VISIT BEG END
              ;; REPLACE); the port had read REPLACE out of BEG's slot.
              ;; BEG and END are 0-based *byte* offsets into the file

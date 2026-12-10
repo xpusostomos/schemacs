@@ -14,9 +14,9 @@
   ;;     expose. `noninteractive` is always `#f` here, so the function's
   ;;     reachable arm - its "only with -batch" error - is what a port
   ;;     would answer anyway.
-  ;;   * `change-log-resolve-conflict` (add-log.el) is a mode-specific
-  ;;     `smerge-resolve-function' and waits on `change-log-merge`,
-  ;;     declared a named gap in add-log.scm.
+  ;;   * `change-log-resolve-conflict` (add-log.el) is carried there,
+  ;;     with `change-log-merge`, and Change Log mode installs it as its
+  ;;     buffer's `smerge-resolve-function`.
   ;;   * `vc-find-conflicted-file' is `vc.el''s, not ported; the seam
   ;;     `*vc-find-conflicted-file-function*' signals by name.
   ;;

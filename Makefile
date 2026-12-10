@@ -78,6 +78,21 @@ SHARED_SITE ?= $(if $(XDG_DATA_HOME),$(XDG_DATA_HOME),$(HOME)/.local/share)/guil
 # should not have a load path entry for a directory that does not exist.
 LOADPATH_FLAGS := -L . $(if $(wildcard $(SHARED_SITE)),-L $(SHARED_SITE),)
 
+# **THE SAME ENTRIES, REVERSED, FOR `guild compile`.** `guild compile`
+# PREPENDS each `-L` to `%load-path` as it reads it (measured), so
+# `-L . -L $(SHARED_SITE)` leaves the shared site directory in FRONT of the
+# tree - and when that directory holds an installed `schemacs/` (which
+# `make install-local` puts there), an import resolves to the snapshot, not
+# the tree. Measured: after the transient frame-geometry pass added
+# `display-set-frame-position` to `dispnew.scm`, `make` failed compiling
+# `pgtk.scm` with "no binding `display-set-frame-position' in module
+# (schemacs dispnew)" while the same file compiled from the tree with
+# `guile -c '(compile-file ...)'`; the interface being read was the
+# installed Dec-2 snapshot. Naming the shared site first here leaves the
+# tree in front. `LOADPATH_FLAGS` above stays in normal order for the
+# `$(GUILE) ... -c '(compile-file ...)'` rules, which do not reverse it.
+GUILD_LOADPATH_FLAGS := $(if $(wildcard $(SHARED_SITE)),-L $(SHARED_SITE),) -L .
+
 DIRS    := schemacs
 SCRIPTS := script/prelude.scm
 # Every .scm under the tree, not only at its top: `schemacs/external/` and the
@@ -110,7 +125,7 @@ all: $(GOS)
 # SHARED_SITE so an import from a shared library resolves too.
 build/%.go: %.scm
 	@mkdir -p $(dir $@)
-	$(GUILD) compile $(LOADPATH_FLAGS) -o $@ $<
+	$(GUILD) compile $(GUILD_LOADPATH_FLAGS) -o $@ $<
 
 # **cc-cmds is compiled at -O1, on purpose.**  Guile 3.0.11's optimizer
 # miscompiles `c-append-backslashes-forward' at its default level (2): the
@@ -185,7 +200,7 @@ install-local: all
 	@# that a later `make' has nothing to redo.
 	find $(LOCALCCACHEDIR) -name '*-tests.go' -delete
 	install -m 755 bin/se $(LOCALBINDIR)/se
-	cd $(LOCALBINDIR) ; ln -s se schemacs
+	cd $(LOCALBINDIR) ; ln -sfn se schemacs
 	for f in $(MANPAGES); do install -D -m 644 $$f $(LOCALMAN1DIR)/$$(basename $$f); done
 
 # --- Omarchy desktop integration ---------------------------------------------

@@ -1897,7 +1897,12 @@ Lisp programs may give this variable certain special values:
       ;; `overlays_at' is `overlays_in (pos, pos + 1, extend, ...,
       ;; false, true, next)'.
       ;;--------------------------------------------------------------
-      (let ((buffer (overlay-current-buffer)))
+      (let* ((buffer (overlay-current-buffer))
+             ;; "POSITION may be a marker": the C's
+             ;; `CHECK_FIXNUM_COERCE_MARKER (pos)' (`buffer.c:3925'),
+             ;; and the `+ 1' below is arithmetic, so it must come
+             ;; first.
+             (pos ((*check-fixnum-coerce-marker-function*) pos buffer)))
         (if (not (buffer-has-overlays? buffer))
             '()
             (let ((found (call-with-values
@@ -1969,7 +1974,11 @@ Lisp programs may give this variable certain special values:
       ;; `overlays_in (beg, end, 1, ..., true, false, NULL)' - EXTEND is
       ;; the C's vector-growth flag, which a list does not need.
       ;;--------------------------------------------------------------
-      (let ((buffer (overlay-current-buffer)))
+      (let* ((buffer (overlay-current-buffer))
+             ;; The C's two `CHECK_FIXNUM_COERCE_MARKER' calls
+             ;; (`buffer.c:3979').
+             (beg ((*check-fixnum-coerce-marker-function*) beg buffer))
+             (end ((*check-fixnum-coerce-marker-function*) end buffer)))
         (if (not (buffer-has-overlays? buffer))
             '()
             (call-with-values
@@ -1980,7 +1989,10 @@ Lisp programs may give this variable certain special values:
       ;; GNU Emacs's `next_overlay_change' (`buffer.c:3181'): "Return the
       ;; next position after POS where an overlay starts or ends."
       ;;--------------------------------------------------------------
-      (let ((buffer (current-buffer)))
+      (let* ((buffer (current-buffer))
+             ;; `CHECK_FIXNUM_COERCE_MARKER (pos)' - `buffer.c:4006'
+             ;; and `:4022'.
+             (pos ((*check-fixnum-coerce-marker-function*) pos buffer)))
         (if (not (buffer-has-overlays? buffer))
             (buffer-z buffer)
             (let ((next (buffer-z buffer)))
@@ -2010,7 +2022,10 @@ Lisp programs may give this variable certain special values:
       ;; the previous position before POS where an overlay starts or
       ;; ends."
       ;;--------------------------------------------------------------
-      (let ((buffer (current-buffer)))
+      (let* ((buffer (current-buffer))
+             ;; `CHECK_FIXNUM_COERCE_MARKER (pos)' - `buffer.c:4006'
+             ;; and `:4022'.
+             (pos ((*check-fixnum-coerce-marker-function*) pos buffer)))
         (if (not (buffer-has-overlays? buffer))
             (buffer-beg buffer)
             (let ((prev (buffer-beg buffer)))

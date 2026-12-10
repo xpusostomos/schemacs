@@ -7021,7 +7021,35 @@ def check_smerge():
     return problems
 
 
+def check_magit():
+    """C-x g opens Magit's status buffer with no init file importing Magit.
+
+    The global binding is `(schemacs external magit magit-autoloads)`'s -
+    Emacs's generated `magit-autoloads.el`'s form, loaded by
+    `schemacs/main.scm` before the editor starts - and the command it
+    names is resolved through `%command-autoloads` on the first press,
+    so none of Magit's 47 libraries is loaded until then. The repository
+    is this tree, which `drive` makes the default directory.
+    """
+    problems = []
+    out = drive([C_x + b"g", WAIT(b"Head:")], None, settle=6.0)
+    screen = screen_of(out)
+    if "harness: gave up waiting" in screen:
+        problems.append("C-x g never drew the Magit status buffer")
+    if "Head:" not in screen:
+        problems.append("the status buffer's Head: header is not drawn")
+    if "magit: " not in screen:
+        problems.append("the mode line does not name the status buffer")
+    for bad in ("Wrong type", "Unbound variable", "slot-missing",
+                "magit-process is not ported"):
+        if bad in screen:
+            problems.append("Magit status failed with %r on the screen"
+                            % (bad,))
+    return problems
+
+
 CHECKS = {
+    "magit": check_magit,
     "smerge": check_smerge,
     "buffer-menu": check_buffer_menu,
     "fill-paragraph": check_fill_paragraph,

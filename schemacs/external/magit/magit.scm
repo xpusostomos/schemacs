@@ -57,6 +57,9 @@
           (schemacs external llama llama)
           (only (schemacs external magit magit-base) magit--chase-links
                 magit--minimal-emacs *magit-start-process-function*)
+          (only (schemacs external magit magit-autoloads)
+                *magit-define-global-key-bindings*
+                magit-maybe-define-global-key-bindings)
           (only (schemacs external magit magit-git) magit-get
                 magit-with-editor magit-git-string magit-toplevel
                 magit-git-global-arguments magit--safe-git-version
@@ -260,34 +263,11 @@ own faces for the `header-line', or for parts of the
     ;; Global Bindings - `magit.el:291-368'
     ;;----------------------------------------------------------------
 
-    (define-custom *magit-define-global-key-bindings* 'default
-      "Which set of key bindings to add to the global keymap, if any."
-      :type '(choice (const :tag "Add no binding" nil)
-                     (const :tag "Use default bindings" default)
-                     (const :tag "Use recommended bindings" recommended)))
-
-    (define (magit-maybe-define-global-key-bindings . rest)
-      "See variable `magit-define-global-key-bindings'."
-      (let ((force (and (pair? rest) (car rest))))
-        (when (*magit-define-global-key-bindings*)
-          (let ((map (current-global-map)))
-            (dolist (pair (if (eq? (*magit-define-global-key-bindings*)
-                                   'recommended)
-                             '(("C-x g"   . magit-status)
-                               ("C-c g"   . magit-dispatch)
-                               ("C-c f"   . magit-file-dispatch))
-                             '(("C-x g"   . magit-status)
-                               ("C-x M-g" . magit-dispatch)
-                               ("C-c M-g" . magit-file-dispatch))))
-              (when (or force
-                        (not (or (lookup-key map (kbd (car pair)))
-                                 (where-is-internal (cdr pair)
-                                                    (make-sparse-keymap) #t))))
-                (define-key map (kbd (car pair)) (cdr pair))))))))
-
-    (if after-init-time
-        (magit-maybe-define-global-key-bindings)
-        (add-hook *after-init-hook* magit-maybe-define-global-key-bindings #t))
+    ;; `*magit-define-global-key-bindings*` and
+    ;; `magit-maybe-define-global-key-bindings` are defined in
+    ;; `(schemacs external magit magit-autoloads)` - Emacs's generated
+    ;; `magit-autoloads.el` holds the `;;;###autoload` progn, so the keys
+    ;; exist before Magit is loaded - and imported and re-exported here.
 
     ;;----------------------------------------------------------------
     ;; Dispatch Menu - `magit.el:372-407'

@@ -12,13 +12,15 @@
  (only (srfi 64) test-assert test-equal test-begin test-end)
  (only (guile) caddr procedure-name)
  (only (schemacs buffer)
-       get-buffer-create *current-buffer* with-current-buffer erase-buffer)
+       get-buffer-create *current-buffer* with-current-buffer erase-buffer
+       overlays-at overlay-get)
  (only (schemacs editfns)
        point point-min point-max goto-char insert buffer-string)
  (only (schemacs marker) marker-position markerp)
  (only (oop goops) slot-ref)
  (only (schemacs textprop) get-text-property)
  (only (schemacs subr) last)
+ (only (schemacs faces) *window-system*)
  (only (schemacs core eieio) oref oset slot-boundp)
  (only (schemacs core syntax-macros) dolist)
  (only (schemacs simple) set-mark activate-mark)
@@ -346,3 +348,37 @@
                 (eq? root ha))))
 
 (test-end "schemacs_editor_magit_section_hooks")
+
+(test-begin "schemacs_editor_magit_section_visibility")
+
+;; On a graphical frame `magit-section-visibility-indicators` chooses the
+;; fringe pair, and `magit-section-maybe-update-visibility-indicator`
+;; passes the section's start *marker* to `overlays-at` (via
+;; `magit--overlay-at`). Emacs coerces it (`CHECK_FIXNUM_COERCE_MARKER`,
+;; `buffer.c:3925`); the tree's `overlays-at` did the `(+ pos 1)` first
+;; and raised "Wrong type argument in position 1: #<marker ...>" - which
+;; is exactly what a Gtk `C-x g` reported. `*window-system*` is
+;; parameterized to stand in for that frame.
+(fresh-buffer "magit-section-visibility")
+(with-current-buffer (get-buffer-create "magit-section-visibility")
+  (magit-insert-section (root #f #f)
+    (insert "top\n")
+    (magit-insert-section (file "a" #f)
+      (magit-insert-heading "File a:")
+      (insert "body a\n"))))
+
+(with-current-buffer (get-buffer-create "magit-section-visibility")
+  (let* ((root (magit-root-section))
+         (section (car (oref root children))))
+    (parameterize ((*window-system* 'pgtk))
+      (test-assert "a graphical visibility indicator is made without error"
+                   (begin
+                     (magit-section-maybe-update-visibility-indicator section)
+                     #t)))
+    (test-equal "the fringe indicator overlay is on the section's heading"
+      '(fringe)
+      (map (lambda (ov) (overlay-get ov 'magit-vis-indicator))
+           (filter (lambda (ov) (overlay-get ov 'magit-vis-indicator))
+                   (overlays-at (marker-position (oref section start))))))))
+
+(test-end "schemacs_editor_magit_section_visibility")

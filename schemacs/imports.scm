@@ -3229,13 +3229,16 @@
     change-log-find-file
     change-log-indent
     change-log-insert-entries
+    change-log-merge
     change-log-mode
     change-log-mode-map
     change-log-mode-menu
     change-log-mode-syntax-table
     change-log-name
     change-log-read-defuns
+    change-log-resolve-conflict
     change-log-search-file-name
+    change-log-sortable-date-at
     change-log-start-entry-re
     change-log-tag-re
     change-log-unindented-file-names-re

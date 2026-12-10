@@ -544,3 +544,29 @@
                #f))
 
 (test-end "schemacs_editor_buffer_aliases")
+
+(test-begin "schemacs_editor_buffer_overlay_markers")
+
+;; "POSITION may be a marker" - the C's `CHECK_FIXNUM_COERCE_MARKER' on
+;; `overlays-at`, `overlays-in`, `next-overlay-change` and
+;; `previous-overlay-change` (`buffer.c:3925', `:3979', `:4006',
+;; `:4022'). Magit's graphical visibility indicator passes a section's
+;; start *marker* to `overlays-at`, and the uncoerced `(+ pos 1)' there
+;; raised "Wrong type argument in position 1: #<marker ...>" on a Gtk
+;; frame.
+(let ((b (allocate-buffer)))
+  (with-current-buffer b
+    (insert "abcdef")
+    (let* ((o (make-overlay 2 4))
+           (m (make-marker)))
+      (set-marker m 3)
+      (test-equal "overlays-at answers for a marker position"
+        1 (length (overlays-at m)))
+      (test-equal "overlays-in answers for marker positions"
+        1 (length (overlays-in m m)))
+      (test-equal "next-overlay-change accepts a marker"
+        4 (next-overlay-change m))
+      (test-equal "previous-overlay-change accepts a marker"
+        2 (previous-overlay-change m)))))
+
+(test-end "schemacs_editor_buffer_overlay_markers")

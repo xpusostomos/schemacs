@@ -36904,3 +36904,155 @@ tree's recurring classes):
   enabled. The data now holds a lambda that defers the forward
   reference to the function, which is defined further down the file as
   in Emacs.
+
+## add-log: ChangeLog merging, and smerge's last mode-specific resolver
+## (2026-12-10)
+
+The gap smerge's header named is closed on the add-log side:
+`change-log-sortable-date-at`, `change-log-resolve-conflict` and
+`change-log-merge` (`add-log.el:1282`-`:1365`) are ported in the file's
+order, and `change-log-mode` installs `change-log-resolve-conflict` as
+the buffer's `smerge-resolve-function` - the slot is written directly,
+as the mode already does for `version-control`, because smerge-mode
+owns the reader and importing it here would close a cycle through
+menu-bar.
+
+`change-log-merge` is a `define-command` with the C's interactive spec
+`"*fLog file name to merge: "` (both the `*` marker and the `f` code
+are carried). Its several ELSE forms in the C's `if` are wrapped in a
+`begin`, Emacs's `if` taking any number of them.
+
+**Named gap**: the old-style-date arm of `change-log-sortable-date-at`
+is `timezone-make-date-sortable`, and `timezone.el` is not ported; a
+date that is not `YYYY-MM-DD ...` answers nil, which is what Emacs's
+`ignore-errors` answers when that call fails. The `YYYYMMDD` arm is
+exact.
+
+Measured on Emacs 31.1 first, and pinned in
+`test/vc/add-log-test.scm` (4): `(change-log-sortable-date-at)` ->
+`"20210101"`; `change-log-merge` of a descending two-entry log with a
+2019 entry inserted at the end with the blank line the C inserts; and
+`smerge-resolve` on a conflict of two ChangeLog entries, whose merged
+text has a single newline between them (the C's `prog1`).
+
+## Magit's global keys, and two defects `C-x g` exposed (2026-12-10)
+
+Chris reported `C-x g` did not start `magit-status`. It could not: in
+Emacs the binding comes from `magit-autoloads.el` - the generated file
+into which the `;;;###autoload` cookie before `magit.el`'s
+`(progn (defun magit-maybe-define-global-key-bindings ...) ...)` is
+copied - and the package system loads that file at startup, before any
+of Magit. This tree has no autoload files, and magit.scm was only
+loaded on demand, so the binding appeared only once Magit had been
+loaded by something else.
+
+**`schemacs/external/magit/magit-autoloads.scm`** is that generated
+file's form: the option `*magit-define-global-key-bindings*`, the
+function, and the C's tail (bind now if `after-init-time`, else
+register on `after-init-hook`). `magit.scm` imports and re-exports the
+two names - the form lives once, where the autoloads would have put it.
+**`schemacs/main.scm` loads the library before the editor starts**
+(`load-package-autoloads`), which is Emacs's package-autoload step; the
+keys are bound to command *symbols* and the dispatcher resolves them
+through `%command-autoloads` on the first press, so `C-x g` loads
+Magit then and not at startup.
+
+Driving the key in a pty found the status buffer half-drawn and then two
+real Magit port bugs:
+
+1. **A buffer-local accessor was passed as an object.** Three sites in
+   `magit-log.scm` wrote Emacs's `(oref magit-insert-section--current
+   content)`; in Elisp that symbol evaluates to the *section*, while
+   here it evaluates to the accessor procedure, so EIEIO dispatched
+   `slot-missing` on a procedure. They are `(oref
+   (magit-insert-section--current) content)` now - the Lisp-1 spelling
+   of Elisp's implicit symbol-value.
+2. **Arithmetic on markers is not carried.** Emacs's `+`, `-` and the
+   comparisons accept markers (`(- (point-marker) 2)` is 5); Guile's
+   do not, so Magit's `(- (oref section content) 2)` raised "Wrong type
+   argument in position 1: #<marker ...>". The site coerces with
+   magit-section's `%pos`. **This is a shared departure, not just
+   Magit's**: any ported Elisp that does arithmetic on a section
+   position, a marker from `(point-marker)`, or `(car (markers-in ...))`
+   must coerce the same way; the tree has `%pos` (magit) and
+   `marker-position`, and no global coercion exists because the
+   arithmetic is Guile's.
+
+Tests: `test/external/magit/magit-autoloads-test.scm` (5) pins the
+option and the three `default` keys plus the `recommended` pair, and
+`tools/pty-check.py`'s `magit` check drives `C-x g` in this tree's
+repository with no init file importing Magit, asserting the `Head:`
+header and the `magit: ...` mode line and that none of those errors is
+on the screen.
+
+## `make` compiled against an installed snapshot (`guild compile` reverses `-L`)
+
+`make install-local` failed on `schemacs/ui/gtk/pgtk.scm` with
+
+    no binding `display-set-frame-position' in module (schemacs dispnew)
+
+while the same file compiled from the tree with
+`guile -c '(compile-file ...)'`. The generic is in `dispnew.scm`
+(exported and defined); the interface being read was the **installed
+Dec-2 snapshot** under `~/.local/share/guile/site/3.0/schemacs`, which
+predates it.
+
+**`guild compile` PREPENDS each `-L` to `%load-path` as it reads them**
+(measured: `guild compile -L . -L SITE` leaves SITE in front of `.`),
+so `LOADPATH_FLAGS := -L . -L $(SHARED_SITE)` - correct for the
+`guile -c '(compile-file ...)'` rules, whose `-L` keeps its order -
+selected the installed source for imports. The Makefile now has
+`GUILD_LOADPATH_FLAGS` with the shared site named first and `.` last,
+which leaves the tree in front, and the `build/%.go` rule uses it. With
+it, `make build/schemacs/ui/gtk/pgtk.go` compiles and writes the `.go`.
+
+This is the same shadowing the Makefile's own note records for an
+installed *test* `.go`; the fix is in the build's flag order, not in
+clearing anyone's cache.
+
+## `insert-file-contents` did not expand `~` (2026-12-10)
+
+`locate-user-emacs-file` answers an **abbreviated** path - Emacs does
+too, measured: `(locate-user-emacs-file "transient/values.el")` is
+`"~/.config/emacs/transient/values.el"`. `transient--read-file-contents`
+guards with `file-exists-p` (which expands) and then hands the same
+string to `insert-file-contents`; C's `insert_file_contents` opens with
+`Fexpand_file_name (args[0], Qnil)`, while Guile's `open-input-file`
+expands nothing, so the OS was asked for a directory literally named
+`~` and the transient values read raised
+
+    Transient error: ... "No such file or directory"
+    "~/.config/schemacs/transient/values.el"
+
+The primitive now expands at the top and answers the expanded name, as
+the C's `(FILENAME SIZE)` does; measured against Emacs,
+`(insert-file-contents "~/nonexistent")` names
+`/home/chris/nonexistent` in its error. `write-region` already expanded
+(`~` there produced `/home/chris/...`), which is why only reading was
+broken. `test/files-test.scm` has a `files_tilde` group writing a file
+under HOME and reading it back through the `~` spelling.
+
+## Overlay positions are markers too (`overlays-at`, and the Gtk `C-x g` error)
+
+The marker in the `C-x g` report was Magit's **graphical visibility
+indicator**: on a window-system frame
+`magit-section-visibility-indicators` chooses the fringe pair, and
+`magit-section-maybe-update-visibility-indicator` passes a section's
+start *marker* to `magit--overlay-at`, which calls `(overlays-at pos
+#t)`. Emacs's `Foverlays_at` opens with
+`CHECK_FIXNUM_COERCE_MARKER (pos)` (`buffer.c:3925`), and so do
+`Foverlays_in` (`:3979`), `Fnext_overlay_change` (`:4006`) and
+`Fprevious_overlay_change` (`:4022`). Ours did not, so the `(+ pos 1)`
+inside `overlays-at` raised "Wrong type argument in position 1:
+#<marker ... charpos: 1 insertion-type: #t>" - a terminal frame takes
+the ellipsis branch (integer positions) and never noticed, which is
+why every pty check of Magit passed.
+
+`buffer.scm` coerces the position in `overlays-at`, both ends in
+`overlays-in`, and the position in `next-overlay-change` and
+`previous-overlay-change`, through the existing
+`*check-fixnum-coerce-marker-function*` seam.
+`test/buffer-test.scm`'s `overlay_markers` group pins all four, and
+`magit-section-test.scm`'s `visibility` group drives
+`magit-section-maybe-update-visibility-indicator` with
+`*window-system*` bound to `pgtk`, which is the branch that failed.
