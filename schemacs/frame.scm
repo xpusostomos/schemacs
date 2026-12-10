@@ -30,7 +30,7 @@
     ;; symbol properties - `fns.c`'s `put`, in its leaf library.
     (only (schemacs symbol-props) put)
     (only (schemacs subr) kbd run-hooks run-hook-with-args
-          assq-delete-all)
+          assq-delete-all posn-x-y posn-window posn-area nth)
     (scheme base)
     ;; `set-window-scroll-bars`'s optional arguments are read as the C's
     ;; positional ones.
@@ -438,6 +438,9 @@
    ;; Where the text area begins and what the scroll bar takes from it -
    ;; `WINDOW_BOX_LEFT_EDGE_X` and the `WINDOW_*_SCROLL_BAR_*` macros.
    window-body-left
+   window-text-width window-text-height window-inside-edges
+   window-font-width window-font-height posn-col-row
+   make-frame-on-current-monitor
    window-vertical-scroll-bar-type
    window-config-scroll-bar-width window-config-scroll-bar-cols
    window-scroll-bar-cols window-left-scroll-bar-cols window-right-scroll-bar-cols
@@ -1645,6 +1648,93 @@
       ;;--------------------------------------------------------------
       (+ (window-left window)
          (window-left-scroll-bar-cols window)))
+
+    ;;----------------------------------------------------------------
+    ;; `window.c`'s text-area DEFUNs and `subr.el`'s `posn-col-row'
+    ;;
+    ;; `window-text-width`/`window-text-height` are the body's width and
+    ;; height; the PIXELWISE argument asks for pixels, and the answer
+    ;; here is the column/line count, the cell grid being this tree's
+    ;; layout (the pixel sizes are `window-pixel-width`/`-height`, which
+    ;; include the fringes and the scroll bars).
+    ;;----------------------------------------------------------------
+
+    (define (window-text-width window . args)
+      ;; GNU Emacs's `window-text-width' (`window.c`): "Return width of
+      ;; text display area of WINDOW."
+      ;;--------------------------------------------------------------
+      (window-body-width window))
+
+    (define (window-text-height window . args)
+      ;; GNU Emacs's `window-text-height' (`window.c`): "Return height
+      ;; of text display area of WINDOW."
+      ;;--------------------------------------------------------------
+      (window-body-height window))
+
+    (define (window-inside-edges . args)
+      ;; GNU Emacs's `window-inside-edges' (`window.c`): "Return the
+      ;; inside edges of WINDOW as a list of the form (LEFT TOP RIGHT
+      ;; BOTTOM)." The inside edges are the text area's, which is what
+      ;; `window-body-left` and `window-body-top` give here.
+      ;;
+      ;; **WINDOW is optional and defaults to the selected one**
+      ;; (`window.el`; `windmove-reference-loc` is a caller that passes
+      ;; nil), so a nil argument is the selected window, not an error.
+      ;;--------------------------------------------------------------
+      (let ((window (or (and (pair? args) (car args)) (selected-window))))
+        (list (window-body-left window)
+              (window-body-top window)
+              (+ (window-body-left window) (window-body-width window))
+              (+ (window-body-top window) (window-body-height window)))))
+
+    (define (window-font-width window . args)
+      ;; GNU Emacs's `window-font-width' (`xdisp.c`): the width in
+      ;; pixels of the window's default font. One cell is one character
+      ;; here, so the frame's cell width is the answer.
+      ;;--------------------------------------------------------------
+      (frame-char-width (window-frame window)))
+
+    (define (window-font-height window . args)
+      ;; GNU Emacs's `window-font-height' (`xdisp.c`).
+      ;;--------------------------------------------------------------
+      (frame-char-height (window-frame window)))
+
+    (define (posn-col-row position . args)
+      ;; GNU Emacs's `posn-col-row' (`subr.el:2037'): "Return the nominal
+      ;; column and row in POSITION, measured in characters." It is here
+      ;; and not in `subr.scm', which is below this library, because it
+      ;; needs the frame's cell size. **`line-spacing` is not carried**
+      ;; (the renderer has no line-spacing pass), so the extra spacing
+      ;; term is zero; and `window-font-width`/`-height` are cell-sized,
+      ;; so USE-WINDOW and the frame answer the same thing.
+      ;;--------------------------------------------------------------
+      (let* ((use-window (and (pair? args) (car args)))
+             (pair (posn-x-y position))
+             (frame-or-window (posn-window position)))
+        (cond
+         ((not frame-or-window) (cons 0 0))
+         ((eq? (posn-area position) 'vertical-scroll-bar)
+          ;; `scroll-bar-scale` (`scroll-bar.el:43`) is `(truncate (* NUM
+          ;; WHOLE) DENOM)`, the truncating quotient of non-negative
+          ;; numbers; it is written out here because that library is
+          ;; above this one.
+          (cons 0 (quotient (* (car pair)
+                               (- (window-height frame-or-window) 1))
+                            (cdr pair))))
+         ((eq? (posn-area position) 'horizontal-scroll-bar)
+          (cons (quotient (* (car pair)
+                             (window-width frame-or-window))
+                          (cdr pair))
+                0))
+         (else
+          (let* ((window (and (window-type? frame-or-window)
+                              frame-or-window))
+                 (frame (if window (window-frame window) frame-or-window)))
+            (if use-window
+                (cons (quotient (car pair) (window-font-width window))
+                      (quotient (cdr pair) (window-font-height window)))
+                (cons (quotient (car pair) (frame-char-width frame))
+                      (quotient (cdr pair) (frame-char-height frame)))))))))
 
     (define (frame-graphical? frame)
       (let ((display (frame-output frame)))
@@ -5896,8 +5986,12 @@ first (leftmost) menu-bar item; you can select other items by typing
       ;; change is applied only if the window can still hold its minimum
       ;; text width, and the window is marked for redisplay.
       ;;--------------------------------------------------------------
-      (let ((window (%decode-live-window window)))
-        (if (not (window-system-display? (frame-output (window-frame window))))
+      (let* ((window (%decode-live-window window))
+             (display (frame-output (window-frame window))))
+        ;; A frame with no display behind it - a test frame - answers
+        ;; nil, as a terminal frame does; `window-system-display?`
+        ;; dispatches on a display and has no method for `#f`.
+        (if (not (and display (window-system-display? display)))
             #f
             (let* ((vertical-type (if (pair? args) (car args) #f))
                    (height (if (and (pair? args) (pair? (cdr args)))
@@ -6457,6 +6551,19 @@ first (leftmost) menu-bar item; you can select other items by typing
               (map (lambda (attrs bucket)
                      (append attrs (list (cons 'frames (reverse bucket)))))
                    attrs buckets)))))
+
+    (define (make-frame-on-current-monitor . args)
+      ;; GNU Emacs's `make-frame-on-current-monitor` (`frame.el:862'):
+      ;; "Make a frame on the currently selected monitor." The workarea
+      ;; places it; PARAMETERS are the caller's.
+      ;;--------------------------------------------------------------
+      (let* ((parameters (if (pair? args) (car args) '()))
+             (workarea (cdr (assq 'workarea (frame-monitor-attributes))))
+             (geometry (if workarea
+                           (list (cons 'top (nth 1 workarea))
+                                 (cons 'left (nth 0 workarea)))
+                           '())))
+        (make-frame (append geometry (or parameters '())))))
 
     (define (frame-monitor-attributes . args)
       ;; GNU Emacs's `frame-monitor-attributes` (`frame.el:2389'):

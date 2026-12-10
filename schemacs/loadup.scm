@@ -325,6 +325,7 @@
         (schemacs transient)
         (schemacs tooltip)
         (schemacs mwheel)
+        (schemacs windmove)
         (schemacs uniquify)
         (schemacs term tty-colors)
         (schemacs undo)

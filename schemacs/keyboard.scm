@@ -86,6 +86,10 @@
           read-input-event
           ;; `Frecursive_edit`'s `update_mode_lines = 17` (`keyboard.c:822`)
           set-update-mode-lines!)
+    ;; `display-buffer-override-next-command` reads `last-input-event`
+    ;; through window.scm's seam, and `*last-read-event*` is this
+    ;; library's: the install at the end of the file.
+    (only (schemacs window) *last-input-event-function*)
     (only (schemacs frame)
           *current-frame* *pre-command-hook* *post-command-hook*
           blink-cursor-check
@@ -4568,5 +4572,10 @@ With argument, insert ARG copies of the character."
     ;; it - so the redisplay calls back up through this parameter, as it
     ;; does for the menu bar's items.
     (*show-help-echo-function* show-help-echo)
+
+    ;; `last-input-event`, which `display-buffer-override-next-command`
+    ;; reads to tell a mouse event from a key. It is `*last-read-event*`
+    ;; here (the display's own event value), and this library owns it.
+    (*last-input-event-function* (lambda () (*last-read-event*)))
 
     ))

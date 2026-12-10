@@ -87,6 +87,8 @@
           ;; redisplay's, so it arrives through frame.scm's seam.
           adjust-frame-glyphs
           window-type?
+          *minibuffer*
+          *post-command-hook* window-text-width window-text-height
           make<window>
           make-frame select-frame frame-list frame-visible-p
           frame-selected-window frame-windows select-window
@@ -191,9 +193,11 @@
     ;; most-recently-used order, which is Emacs's `record_buffer';
     ;; `pop-to-buffer' makes a buffer current by name when a string is
     ;; what it was given, and `switch-to-buffer' does the same.
+    (only (schemacs core syntax-macros) dolist)
     (only (schemacs buffer)
           bury-buffer default-directory erase-buffer
           get-buffer-create
+          overlays-in overlay-get overlay-put
           kill-all-local-variables %kill-buffer other-buffer
           *scratch-buffer-name* *other-buffer-scratch-function*
           set-buffer save-current-buffer
@@ -225,7 +229,7 @@
     (only (schemacs frame) set!%window-height set!%window-width
           set!%window-top set!%window-left window-internal?)
     (only (schemacs subr) assq-delete-all delq kbd run-hooks user-error nth
-          with-temp-buffer ignore-errors cdr-safe car-safe)
+          with-temp-buffer ignore-errors cdr-safe car-safe add-hook remove-hook)
     ;; `window--display-buffer`'s `body-function` fills a read-only
     ;; special buffer with modification hooks off, as `window.el:7802`
     ;; binds them.
@@ -255,6 +259,9 @@
    display-buffer-pop-up-frame display-buffer-in-previous-window
    display-buffer--maybe-same-window display-buffer--maybe-pop-up-window
    display-buffer--maybe-pop-up-frame display-buffer--maybe-pop-up-frame-or-window
+   display-buffer-override-next-command *switch-to-buffer-obey-display-actions*
+   *last-input-event-function* window-swap-states
+   window--maybe-raise-frame
    display-buffer-below-selected
    display-buffer-no-window
    pop-up-windows pop-up-frames display-buffer-reuse-frames
@@ -887,6 +894,11 @@ narrower, explicitly specify the SIZE argument of that function."
       ;; C's would not, and the next run finds nothing changed and runs
       ;; no hook - which is the same outcome, one pass earlier.
       ;;--------------------------------------------------------------
+      ;; WINDOW may be nil, meaning the selected window - the Lisp
+      ;; wrapper normalizes it first (`window.el:5715`, "WINDOW ...
+      ;; defaults to the selected one"), and `windmove' and
+      ;; `display-buffer' both rely on it.
+      (if (not window) (set! window (selected-window)))
       (set!frame-window-change (window-frame window) #t)
       ;; GNU Emacs's `split-window' - `Fsplit_window' in window.c - the
       ;; one primitive every split is: divide the live window WINDOW in
@@ -2717,6 +2729,102 @@ If non-nil, the value you specify here is used by the default
       (pop-to-buffer buffer display-buffer--same-window-action
                      (if (pair? args) (car args) #f)))
 
+    ;;----------------------------------------------------------------
+    ;; `display-buffer-override-next-command` (`window.el:9764') and the
+    ;; option it turns on (`window.el:9571')
+    ;;
+    ;; The override is pushed onto `display-buffer-overriding-action`,
+    ;; which `display-buffer` reads first, and removed by a
+    ;; `post-command-hook` entry once the next command has run.
+    ;; `minibuffer-selected-window` is `minibuffer.scm`'s, above this
+    ;; library, so the window selected when the override was made is
+    ;; `(selected-window)` - a command sets an override from the
+    ;; command loop, where no prompt is being read. The echo string
+    ;; (`prefix-command-echo-keystrokes-functions`) is not carried:
+    ;; that hook is not ported, so the prompt echo is absent.
+    ;;----------------------------------------------------------------
+
+    (define-custom *switch-to-buffer-obey-display-actions* #f
+      "If non-nil, `switch-to-buffer' runs `pop-to-buffer-same-window' instead.
+This means that when switching the buffer it respects display actions
+specified by `display-buffer-overriding-action', `display-buffer-alist'
+and other display related variables.  So `switch-to-buffer' will display
+the buffer in the window specified by the rules from these variables."
+      :type 'boolean
+      :group 'windows)
+
+    (define *last-input-event-function* (make-parameter (lambda () #f)))
+    ;; ^ The seam for `last-input-event`, which is `keyboard.scm`'s
+    ;; `*last-read-event*`; keyboard installs it as it loads.
+
+    (define (display-buffer-override-next-command pre-function . args)
+      "Set `display-buffer-overriding-action' for the next command.
+PRE-FUNCTION is called to prepare the window where the buffer should be
+displayed.  This function takes two arguments BUFFER and ALIST, and
+should return a cons with the displayed window and its type.  See the
+meaning of these values in `window--display-buffer'.
+Optional POST-FUNCTION is called after the buffer is displayed in the
+window; the function takes two arguments: an old and new window.
+Optional string argument ECHO can be used to add a prefix to the
+command echo keystrokes that should describe the current prefix state.
+This returns an \"exit function\", which can be called with no argument
+to deactivate this overriding action."
+      (let* ((post-function (and (pair? args) (car args)))
+             (echo (and (pair? args) (pair? (cdr args)) (cadr args)))
+             (old-window (selected-window))
+             (new-window #f)
+             (minibuffer-depth (*minibuffer*))
+             (obey-display (*switch-to-buffer-obey-display-actions*))
+             (previous-action (*display-buffer-overriding-action*))
+             (command ((*this-command-function*))))
+        (letrec*
+            ((clearfun
+              (lambda ()
+                (*switch-to-buffer-obey-display-actions* obey-display)
+                (*display-buffer-overriding-action* previous-action)))
+             (exitfun
+              (lambda ()
+                (clearfun)
+                (remove-hook *post-command-hook* postfun)
+                (when post-function
+                  (post-function old-window new-window))))
+             (postfun
+              (lambda ()
+                ;; Remove the hook immediately after exiting the
+                ;; minibuffer, but not immediately after adding it by the
+                ;; command that set the override, and not on a mouse
+                ;; event (more related events may follow). A mouse
+                ;; event's `last-input-event` is a cons here;
+                ;; `mouse-event-p` is `mouse.scm`'s, above this library.
+                (unless (or (and (not minibuffer-depth) (*minibuffer*))
+                            (eq? ((*this-command-function*)) command)
+                            (let ((ev ((*last-input-event-function*))))
+                              (and (pair? ev) #t)))
+                  (exitfun))))
+             (action
+              (lambda (buffer alist)
+                ;; Only while not inside a minibuffer read that began
+                ;; after the override was set (Emacs compares numeric
+                ;; depths; this tree's is a presence test - see above).
+                (unless (and (not minibuffer-depth) (*minibuffer*))
+                  (let* ((ret (pre-function buffer alist))
+                         (window (car ret))
+                         (type (cdr ret)))
+                    (set! new-window
+                          (window--display-buffer buffer window type alist))
+                    ;; Reset display-buffer-overriding-action after the
+                    ;; first display-buffer action (bug#39722).
+                    (clearfun)
+                    new-window)))))
+          ;; ECHO (`prefix-command-echo-keystrokes-functions`) is not
+          ;; carried; see this section's note.
+          (if echo echo #f)
+          (add-hook *post-command-hook* postfun)
+          (*switch-to-buffer-obey-display-actions* #t)
+          (*display-buffer-overriding-action*
+           (cons (list action) '()))
+          exitfun)))
+
     (define-command (switch-to-buffer buffer-or-name . args)
       "Display buffer BUFFER-OR-NAME in the selected window.
 
@@ -2772,9 +2880,11 @@ Return the buffer switched to."
       ;;
       ;; **Emacs's next branches are not here**, each for the reason its
       ;; test is missing: `(eq buffer (window-buffer nil))' is the no-op
-      ;; case, then the minibuffer window, a dedicated window, and
-      ;; `switch-to-buffer-obey-display-actions' (nil in Emacs by default
-      ;; and not ported). What is left is the C's ending.
+      ;; case, then the minibuffer window and a dedicated window. What is
+      ;; left is the C's ending - plus
+      ;; `switch-to-buffer-obey-display-actions`, which routes through
+      ;; `pop-to-buffer-same-window` so a display action (a windmove
+      ;; display override, say) decides the window.
       ;;
       ;; The argument may be a buffer or a name, as in Emacs, and a name
       ;; with no buffer behind it makes one - Emacs's `switch-to-buffer'
@@ -2792,14 +2902,20 @@ Return the buffer switched to."
       (let* ((norecord (if (pair? args) (car args) #f))
              (buffer (window-normalize-buffer-to-switch-to buffer-or-name))
              (window (selected-window)))
-        (set-window-buffer! window buffer)
+        (when (*switch-to-buffer-obey-display-actions*)
+          (pop-to-buffer-same-window buffer norecord))
+        (unless (*switch-to-buffer-obey-display-actions*)
+          (set-window-buffer! window buffer))
         ;; Emacs's tail: `(unless norecord (select-window
         ;; (selected-window)))' (`window.el:9700`) - selecting the
         ;; window that is already selected is the C's way to call
         ;; `record_buffer' from Lisp (`window.c:540`) - and then
         ;; `(set-buffer buffer)'.
+        ;; **`(selected-window)` and not the WINDOW captured above**: the
+        ;; obey-display branch has already selected a window, and Emacs's
+        ;; tail selects whichever is selected now.
         (unless norecord
-          (select-window window))
+          (select-window (selected-window)))
         ;; The C's last line is `(set-buffer buffer)' (window.el:9706):
         ;; switching to a buffer *switches to it*, so the commands that
         ;; follow act on it. Without this the window showed the new buffer
@@ -7547,6 +7663,95 @@ column narrower."
              frame window-state-put-kept-windows 'state)
             (set! window-state-put-kept-windows '()))
           (window--check frame))))
+
+    (define (window-swap-states . args)
+      "Swap the states of live windows WINDOW-1 and WINDOW-2.
+WINDOW-1 must specify a live window and defaults to the selected
+one.  WINDOW-2 must specify a live window and defaults to the
+window following WINDOW-1 in the cyclic ordering of windows,
+excluding minibuffer windows and including live windows on all
+visible frames.
+
+Optional argument SIZE non-nil means to try swapping the sizes of
+WINDOW-1 and WINDOW-2 as well.  A value of `height' means to swap
+heights only, a value of `width' means to swap widths only, while
+t means to swap both widths and heights, if possible.  Frames are
+not resized by this function."
+      ;; GNU Emacs's `window-swap-states` (`window.el:6917').  The sizes
+      ;; are `window-text-width`/`-height`, whose PIXELWISE form is the
+      ;; cell count here (see their note in frame.scm).
+      ;;--------------------------------------------------------------
+      ;; Emacs's `(&optional window-1 window-2 size)': SIZE is the third
+      ;; argument. It used to read the *second* - the window - which
+      ;; then made every swap run the size branch with nil widths and
+      ;; compare a number with #f.
+      (let ((window-1 (window-normalize-window
+                       (and (pair? args) (car args)) #t))
+            (window-2 (and (pair? args) (cadr args)))
+            (size (and (pair? args) (pair? (cdr args)) (pair? (cddr args))
+                       (caddr args))))
+        (if window-2
+            (unless (window-live-p window-2)
+              (error "~a is not a live window" window-2))
+            (set! window-2 (next-window window-1 'nomini 'visible)))
+        (unless (eq? window-1 window-2)
+          (let* ((height (memq size '(t height)))
+                 (width (memq size '(t width)))
+                 (state-1 (window-state-get window-1))
+                 (width-1 (and width (window-text-width window-1 #t)))
+                 (height-1 (and height (window-text-height window-1 #t)))
+                 (state-2 (window-state-get window-2))
+                 (width-2 (and width (window-text-width window-2 #t)))
+                 (height-2 (and height (window-text-height window-2 #t)))
+                 (old #f)
+                 (preserved #f))
+            ;; Swap basic states.
+            (window-state-put state-1 window-2 #t)
+            (window-state-put state-2 window-1 #t)
+            ;; Swap overlays with `window' property.
+            (with-current-buffer (window-buffer window-1)
+              (dolist (overlay (overlays-in (point-min) (point-max)))
+                (let ((window (overlay-get overlay 'window)))
+                  (cond
+                   ((not window) #f)
+                   ((eq? window window-1)
+                    (overlay-put overlay 'window window-2))
+                   ((eq? window window-2)
+                    (overlay-put overlay 'window window-1))))))
+            (unless (eq? (window-buffer window-1) (window-buffer window-2))
+              (with-current-buffer (window-buffer window-2)
+                (dolist (overlay (overlays-in (point-min) (point-max)))
+                  (let ((window (overlay-get overlay 'window)))
+                    (cond
+                     ((not window) #f)
+                     ((eq? window window-1)
+                      (overlay-put overlay 'window window-2))
+                     ((eq? window window-2)
+                      (overlay-put overlay 'window window-1)))))))
+            ;; Try to swap window sizes.
+            (when size
+              (unless (= (begin (set! old (window-text-width window-1 #t))
+                                old)
+                         width-2)
+                (window-resize-no-error window-1 (- width-2 old) #t #t #t))
+              (unless (= (begin (set! old (window-text-width window-2 #t))
+                                old)
+                         width-1)
+                (set! preserved (window-preserved-size window-1 #t))
+                (window-preserve-size window-1 #t #t)
+                (window-resize-no-error window-2 (- width-1 old) #t #t #t)
+                (window-preserve-size window-1 #t preserved))
+              (unless (= (begin (set! old (window-text-height window-1 #t))
+                                old)
+                         height-2)
+                (window-resize-no-error window-1 (- height-2 old) #f #t #t))
+              (unless (= (begin (set! old (window-text-height window-2 #t))
+                                old)
+                         height-1)
+                (set! preserved (window-preserved-size window-1))
+                (window-preserve-size window-1 #f #t)
+                (window-resize-no-error window-2 (- height-1 old) #f #t #t)
+                (window-preserve-size window-1 #f preserved)))))))
 
     (define (window-state-buffers state)
       ;; GNU Emacs's `window-state-buffers` (`window.el:6900`): "Return

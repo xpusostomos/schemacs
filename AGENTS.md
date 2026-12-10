@@ -28765,3 +28765,80 @@ x_root/y_root 56/64) to the area's `GdkWindow` with
 `gdk_display_put_event`; the window scrolled (start 1 -> 95). A user
 who reports it not scrolling is running an editor started before the
 wheel landed - restart.
+
+# Handoff - windmove.el, and the window primitives it needed (2026-12-10)
+
+`lisp/windmove.el` is ported whole as `schemacs/windmove.scm`, in the
+file's order: the six options and the four `*-default-keybindings`
+defcustoms, the obsolete loc helpers (`windmove-coord-add` through
+`windmove-other-window-loc`, each with `make-obsolete`), the commands
+(`windmove-{left,up,right,down}`), `windmove-mode`, the installers
+(`windmove-install-defaults` and the four `*-default-keybindings`
+commands), the directional display family (with
+`display-buffer-override-next-command`), the delete family and the
+state-swap family. `test/windmove-test.scm` (20) is in
+`tools/run-suites.py`; `(schemacs windmove)` is in `loadup.scm`'s
+editor list and `imports.scm` is regenerated.
+
+## The primitives it forced (all shared; full battery run)
+
+- `frame.scm`: `window-text-width`/`-height` (PIXELWISE is the cell
+  count - the tree is a cell grid), `window-inside-edges`,
+  `window-font-width`/`-height`, `posn-col-row` (line-spacing not
+  carried) and `make-frame-on-current-monitor`.
+- `window.scm`: `display-buffer-override-next-command` (with
+  `*last-input-event-function*` as its `last-input-event`), the
+  `switch-to-buffer-obey-display-actions` option and its branch in
+  `switch-to-buffer`, `window-swap-states`, and two fixes below.
+- `keyboard.scm` installs `*last-input-event-function*` as its last
+  form (it reads `*last-read-event*`).
+
+## Five bugs this pass found
+
+1. **`window-swap-states` read SIZE from the second argument** - the
+   window - so every swap ran the size branch with `#f` widths and died
+   (`(= 39 #f)`). Emacs's is the third (`&optional window-1 window-2
+   size`). Pinned by the swap test.
+2. **`split-window` did not normalize a nil WINDOW**; the Lisp wrapper
+   defaults it to the selected one (`window.el:5715`), and windmove's
+   create-window path and `display-buffer` both pass nil.
+3. **`set-window-scroll-bars` called `window-system-display?` on a
+   `#f` display** (a test frame's `frame-output`), raising from GOOPS
+   dispatch; it guards like its siblings now.
+4. **The delete installer's default PREFIX was `(vector 24)` where
+   Emacs has `'(?\C-x)`** - a list - so `ensure-list` wrapped the
+   vector and `vconcat` built a key with a vector *inside* it
+   ("a key is a sequence of events").
+
+5. **`windmove-find-other-window` parsed its parameters in the wrong
+   order.** Emacs's is `(dir &optional ARG WINDOW)`; the port read
+   `(window arg)` and `windmove-do-window-select` passed them to match,
+   so a numeric prefix argument was taken for a window (`window-in-
+   direction` then raised) and the real WINDOW was lost. Every test
+   passed because they all used a nil ARG; the ARG regression test now
+   pins `(windmove-find-other-window 'right 1)` and `(windmove-right
+   1)`.
+
+Also: `warn` here is Emacs's one-argument form (`(warn MESSAGE ...)`),
+not `(warn TYPE MESSAGE ...)`; the installer's two warnings were
+passing a type and printing it as the format. And `lookup-key`'s
+"too long" answer is a *number*, so the "Overriding" warning is behind
+Emacs's `(functionp old-fn)` test (a procedure, or a symbol resolved
+through the command table).
+
+## Test expectations measured on Emacs
+
+`window-swap-states` puts the left window's state - the `selected` slot
+included - into the right window, so after a swap **the other window is
+selected**: Emacs answers `(nil t t)` for
+`(eq (selected-window) w1)`, `(eq (selected-window) w2)`,
+`(eq (window-buffer w1) b)`. Do not "fix" the command to reselect.
+
+Uninstalling the default keybindings goes through Customize
+(`(customize-set-variable '*windmove-default-keybindings* #f)`), because
+calling a `define-custom` parameter does not run its `:set`; a test
+that calls the parameter only sees the value change.
+
+Verified on the settled tree: the full suite battery **exit 0**
+(239 suites, `windmove-test` 21, now registered in
+`tools/run-suites.py`) and `tools/pty-check.py` **128/128**, run alone.

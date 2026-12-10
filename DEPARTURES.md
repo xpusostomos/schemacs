@@ -37540,3 +37540,70 @@ the current buffer), so the walk is wrapped in
 same thing around a window (`set_buffer_internal`); without it
 `vertical-motion` - which lays out a buffer no window shows - raised
 "expecting struct: #f" from the current buffer being unset.
+
+# windmove.el: the options, the installer and the display override
+# (2026-12-10)
+
+`lisp/windmove.el` is ported whole. Emacs's names, arguments, order and
+wording are kept; the departures are the ones the representation
+forces, each named at its site:
+
+* **The options are `define-custom` parameters with stars**
+  (`*windmove-wrap-around*`, `*windmove-create-window*`,
+  `*windmove-window-distance-delta*` (obsolete, as in Emacs),
+  `*windmove-allow-all-windows*`,
+  `*windmove-allow-repeated-command-override*`,
+  `*windmove-display-no-select*`), read by calling them.
+* **The four `windmove-*-default-keybindings` names collide between a
+  defcustom and a command** (Emacs's Lisp-2 keeps both): the option is
+  the starred name and the command keeps Emacs's plain one. The
+  option's `:set` is `(lambda (sym val) (windmove-install-defaults
+  ... val) (custom-set-default sym val))`, so only Customize (or
+  `customize-set-variable`/`setopt`) runs the uninstall; calling the
+  parameter does not, which a test must remember.
+* **`windmove-install-defaults` builds the key itself** with
+  `event-convert-list` over `(append modifiers (list KEY))`, because a
+  key here is a vector of *events* (`define-key` stores that), where
+  Emacs's `vconcat` stores the Lucid type list and the C's
+  `access_keymap` converts it. `define-key` unbinds the previous keys
+  and the "shadowing self-insert" and "Overriding" warnings keep
+  Emacs's tests - `(functionp old-fn)` here is a procedure or a symbol
+  naming a command, never the "too long" count `lookup-key` answers.
+* **`this-command-name`** (`keyboard.c`, private in this tree) is
+  spelled `windmove--this-command-name`: the `this-command` procedure's
+  record name, or a symbol the command renamed itself to. The
+  `-override` symbol the repeated-command feature writes is compared
+  with `last-command` through `intern`, as Emacs makes it.
+* **`windmove-display-in-direction`** uses
+  `display-buffer-override-next-command`, which is new in
+  `window.scm`; its `last-input-event` (`keyboard.c`) arrives through
+  the `*last-input-event-function*` seam, installed by `keyboard.scm`.
+  `(consp arg)` is `(pair? arg)` (a raw `C-u` is the list `(4)`);
+  `prefix-command-echo-keystrokes-functions`/the echo of the override
+  are not carried, so the "[display-left]" description is the
+  command's `:description` string only.
+* **`windmove-display-new-frame`** builds its frame with the ported
+  `make-frame-on-current-monitor` over `pop-up-frame-alist` and asks
+  `window--maybe-raise-frame` (now exported) unless
+  `inhibit-switch-frame`; `windmove-display-new-tab` binds
+  `tab-bar-new-tab-choice` to t and calls `tab-bar-new-tab`.
+* **The split fallback is `(split-window nil nil dir)`**, which required
+  `split-window` to normalize a nil WINDOW to the selected one
+  (`window.el:5715`) - a real defect the port fixed.
+* **`windmove-find-other-window`'s ARG is its second parameter,
+  WINDOW its third** (`windmove.el:362`), and
+  `windmove-do-window-select` passes them in that order. The first
+  port had them reversed, which no nil-ARG test could see; a numeric
+  ARG is now exercised by the suite.
+* **`posn-col-row`** divides the click's x/y by the frame's char size
+  (or the window parameter's for a scroll bar) as `subr.el:2037`
+  does; `line-spacing` is not carried (the tree has none).
+* **`window-text-width`/`-height`'s PIXELWISE is the cell count** -
+  the tree's rectangles are cells - see the note in `frame.scm`.
+* **`window-swap-states`** is ported whole; its SIZE argument had been
+  read from the wrong slot (the window), which made every swap run the
+  resize branch with nil widths. It swaps the `window`-property overlays
+  and the sizes (`window-resize-no-error`/`window-preserve-size`), as
+  Emacs does. A test must not expect the original window to stay
+  selected: Emacs's state carries the `selected` slot, and the measured
+  answer is `(nil t t)`.

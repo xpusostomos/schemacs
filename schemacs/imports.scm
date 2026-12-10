@@ -229,6 +229,7 @@
     (schemacs view)
     (schemacs wid-edit)
     (schemacs widget)
+    (schemacs windmove)
     (except (schemacs window)  *cursor-in-echo-area* window-live-p window-normal-size window-size)
     (schemacs window-x)
     (except (schemacs xdisp)  *truncate-partial-width-windows* line-display-rows invisible-p window-line-rows window-line-slices window-start window-truncates-lines? vertical-motion)
@@ -1078,6 +1079,7 @@
     *last-command*
     *last-command-event*
     *last-command-function*
+    *last-input-event-function*
     *last-nonmenu-event*
     *last-read-event*
     *last-thing-searched*
@@ -1400,6 +1402,7 @@
     *standard-display-table*
     *standard-output*
     *suppress-keymap-function*
+    *switch-to-buffer-obey-display-actions*
     *switch-to-prev-buffer-skip*
     *switch-to-prev-buffer-skip-regexp*
     *switch-to-visible-buffer*
@@ -1563,6 +1566,16 @@
     *widget-move-hook*
     *widget-plist-value-type*
     *widget-put-function*
+    *windmove-allow-all-windows*
+    *windmove-allow-repeated-command-override*
+    *windmove-create-window*
+    *windmove-default-keybindings*
+    *windmove-delete-default-keybindings*
+    *windmove-display-default-keybindings*
+    *windmove-display-no-select*
+    *windmove-swap-states-default-keybindings*
+    *windmove-window-distance-delta*
+    *windmove-wrap-around*
     *window--resize-root-window-vertically-function*
     *window-combination-limit*
     *window-combination-resize*
@@ -4643,6 +4656,7 @@
     display-buffer-below-selected
     display-buffer-in-previous-window
     display-buffer-no-window
+    display-buffer-override-next-command
     display-buffer-pop-up-frame
     display-buffer-pop-up-window
     display-buffer-record-window
@@ -6827,6 +6841,7 @@
     make-file-notify
     make-frame
     make-frame-command
+    make-frame-on-current-monitor
     make-frame-visible
     make-frame-window
     make-fringe-draw-params
@@ -7413,6 +7428,7 @@
     posn-area
     posn-at-point
     posn-at-x-y
+    posn-col-row
     posn-object
     posn-point
     posn-set-point
@@ -10150,11 +10166,51 @@
     widget-visibility-value-create
     widgetp
     wildcard-to-regexp
+    windmove-constrain-around-range
+    windmove-constrain-loc-for-movement
+    windmove-constrain-to-range
+    windmove-coord-add
+    windmove-default-keybindings
+    windmove-delete-default-keybindings
+    windmove-delete-down
+    windmove-delete-in-direction
+    windmove-delete-left
+    windmove-delete-right
+    windmove-delete-up
+    windmove-display-default-keybindings
+    windmove-display-down
+    windmove-display-in-direction
+    windmove-display-left
+    windmove-display-new-frame
+    windmove-display-new-tab
+    windmove-display-right
+    windmove-display-same-window
+    windmove-display-up
+    windmove-do-window-select
+    windmove-down
+    windmove-find-other-window
+    windmove-frame-edges
+    windmove-install-defaults
+    windmove-left
+    windmove-mode
+    windmove-mode-map
+    windmove-other-window-loc
+    windmove-reference-loc
+    windmove-right
+    windmove-swap-states-default-keybindings
+    windmove-swap-states-down
+    windmove-swap-states-in-direction
+    windmove-swap-states-left
+    windmove-swap-states-right
+    windmove-swap-states-up
+    windmove-up
+    windmove-wrap-loc-for-movement
     window--check
     window--even-window-sizes
     window--frame-usable-p
     window--in-direction-2
     window--max-delta-1
+    window--maybe-raise-frame
     window--min-delta-1
     window--min-size-1
     window--min-size-ignore-p
@@ -10217,6 +10273,8 @@
     window-desired-matrix
     window-edges
     window-end
+    window-font-height
+    window-font-width
     window-force-start?
     window-frame
     window-fringe-cols
@@ -10229,6 +10287,7 @@
     window-height
     window-hscroll
     window-in-direction
+    window-inside-edges
     window-internal?
     window-last-buffer
     window-last-child
@@ -10340,9 +10399,12 @@
     window-state-put-list
     window-state-put-selected-window
     window-state-put-stale-windows
+    window-swap-states
     window-system-display?
     window-tab-line-height
+    window-text-height
     window-text-pixel-size
+    window-text-width
     window-top
     window-top-child
     window-top-line

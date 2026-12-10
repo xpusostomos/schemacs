@@ -273,6 +273,7 @@ SUITES = [
     'test/window-test.scm',
     'test/uniquify-test.scm',
     'test/window-display-test.scm',
+    'test/windmove-test.scm',
     'test/xfaces-test.scm',
 ]
 
