@@ -74,6 +74,7 @@
           point point-min point-max point-marker goto-char insert
           insert-into-buffer buffer-substring buffer-string delete-region
           bolp bobp eobp eolp char-after char-before save-excursion
+          save-restriction narrow-to-region
           with-restriction forward-line message format)
     (only (schemacs print)
           *standard-output* prin1 princ)
@@ -105,8 +106,9 @@
     (only (schemacs marker) copy-marker markerp marker-position)
     (only (schemacs character) string-width)
     (only (schemacs cmds) forward-char backward-char beginning-of-line
-          end-of-line)
+          end-of-line delete-char)
     (only (schemacs core cl-macs) cl-case)
+    (only (schemacs core syntax-macros) progn)
     (only (schemacs core gv) decf)
     (only (schemacs button) insert-text-button)
     (only (schemacs frame)
@@ -120,6 +122,7 @@
     (only (schemacs lread) read-from-string values--store-value))
 
   (export pp-escape-newlines pp-max-width pp-use-max-width
+          indent-pp-sexp
           pp-default-function *pp--inhibit-function-formatting*
           pp--object pp--region pp-29 pp-to-string pp--within-fill-column-p
           pp-fill pp-buffer pp-28 pp pp-display-expression
@@ -1005,5 +1008,26 @@ the bounds of a region containing Lisp code to pretty-print."
           (lisp-indent-line)
           (forward-line 1)
           (loop))))
+
+    (define-command (indent-pp-sexp arg)
+      "Indent each line of the list starting just after point, or prettyprint it.
+A prefix argument specifies pretty-printing."
+      ;; `lisp-mode.el:1503'. A placement departure: Emacs has it in
+      ;; `lisp-mode.el`, whose library here is below `pp.el` (this
+      ;; library imports `indent-sexp` from it and `pp-buffer` is here),
+      ;; so the command lives beside the pretty-printer it drives.
+      ;;--------------------------------------------------------------
+      (interactive (list (current-prefix-arg)))
+      (when arg
+        (save-excursion
+          (save-restriction
+            (narrow-to-region (point) (progn (forward-sexp 1) (point)))
+            (pp-buffer)
+            (goto-char (point-max))
+            (if (char=? (char-before) #\newline)
+                (delete-char -1)))))
+      (indent-sexp))
+
+
 
     ))

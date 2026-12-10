@@ -28965,3 +28965,71 @@ which is what the undo correctly restores).
 
 Verified: the full suite battery is green (see the commit), and the
 pty battery is run alone.
+
+# Handoff - the scratch buffer's C-j, and evaluation printing (2026-12-11)
+
+Chris: "in emacs C-j in the scratch buffer executes some code and prints
+the result. Find that code in emacs, and make sure all the scratch buffer
+functionality is implemented."
+
+## Where it is in Emacs
+
+- `lisp/progmodes/elisp-mode.el:1765` - `"C-j" #'eval-print-last-sexp`
+  in `lisp-interaction-mode-map` (`:1756`), whose parent is
+  `lisp-mode-shared-map`. The same map binds `C-M-x` `eval-defun`,
+  `C-M-q` `indent-pp-sexp`, `C-c C-e` `elisp-eval-region-or-buffer`,
+  `C-c C-b` `elisp-byte-compile-buffer` and `M-TAB`
+  `completion-at-point`; `emacs-lisp-mode-map` (`:50`) has the same
+  evaluators.
+- `eval-print-last-sexp` (`elisp-mode.el:1859`): bind `standard-output`
+  to the current buffer, `(terpri)`, `(eval-last-sexp (or arg t))`,
+  `(terpri)`. The `t` is what makes the value *inserted*:
+  `eval-expression-get-print-arguments` reads any non-nil, non-`-`
+  argument as `insert-value`.
+- `elisp--eval-last-sexp` (`:2021`) evaluates the sexp before point and
+  calls `elisp--eval-last-sexp-print-value`, which prints with `prin1`
+  under `print-length`/`print-level` (and adds
+  `eval-expression-print-format`'s integer formats when a
+  `char-print-limit` is given - `C-u 0`).
+
+## What landed here
+
+- **C-j is bound**, and the command is Emacs's body - `*standard-output*`
+  is the tree's `standard-output` parameter, and the two `terpri`s are
+  `print.scm`'s.
+- **`print-object-to-string` (`print.scm`)** is `print.c`'s
+  `print_object` for the types this tree produces, with
+  `*print-length*`, `*print-level*` and `*print-quoted*` (default t)
+  as parameters. It is what evaluation results are echoed with now, in
+  `eval-expression`, `eval-last-sexp`, `eval-print-last-sexp`,
+  `eval-defun`'s integer suffix and `eval-region`; `nil` is `nil`, `t`
+  is `t`, `(quote a)` is `'a`. **`prin1-to-string` keeps Guile's
+  spelling** - the Scheme-data writers (dir-locals, custom, transient
+  values) serialize through it and need `#f` to read back as `#f`.
+- **`indent-pp-sexp`** (C-M-q in both maps) is in `(schemacs core pp)` -
+  a placement departure: Emacs has it in `lisp-mode.el`, which here is
+  below pp (pp imports `indent-sexp` from it and owns `pp-buffer`).
+  Both mode maps bind it as a **symbol**, with a `%command-autoloads`
+  entry, because elisp-mode cannot import pp (pp imports elisp-mode).
+- **`elisp-eval-region-or-buffer`** (`C-c C-e`) and **`eval-buffer`**
+  (`Feval_buffer`, `lread.c:2358`) - the latter beside `eval-region` in
+  `simple.scm`, with the C's five optional arguments and printflag
+  semantics.
+- Not carried, named in the map comment: `C-c C-b`/`C-c C-f` (the byte
+  compiler does not exist here) and `M-TAB` (`completion-at-point`,
+  COMPLETION-PLAN step G).
+
+## The measuring notes
+
+Every printer rule in `test/print-test.scm` was measured on Emacs 31.1
+(`prin1-to-string`) first - including that `print-level` abbreviates a
+too-deep list with `...` (not `#`), that `print-level 0` is `...`, and
+that `(quote a)` is `'a` only while `print-quoted` is on. The scratch
+pty check (`scratch-eval`) asserts the initial message, the
+`(Lisp Interaction)` mode line, `(+ 1 2)` printing `3` below it, and a
+false value printing `nil`.
+
+The evaluator is Scheme (the tree's standing departure), so the code a
+user types at C-j is Scheme; `(if #f 1)` returns the unspecified value
+and prints as the runtime writes it, while `(and #f 1)` - Emacs's nil -
+prints `nil`.

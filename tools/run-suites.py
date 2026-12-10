@@ -275,6 +275,8 @@ SUITES = [
     'test/window-display-test.scm',
     'test/windmove-test.scm',
     'test/winner-test.scm',
+    'test/print-test.scm',
+    'test/progmodes/elisp-mode-test.scm',
     'test/xfaces-test.scm',
 ]
 

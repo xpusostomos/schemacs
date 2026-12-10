@@ -31,7 +31,7 @@
     (only (guile) current-module)
     ;; `caddr' is `(scheme cxr)'s, and `push-mark' takes Emacs's three
     ;; optional arguments.
-    (only (scheme cxr) caddr)
+    (only (scheme cxr) caddr cdddr cddddr)
     ;; The prefix echo is a timer rather than a time now - Emacs waits
     ;; `echo-keystrokes' out in `read_char' and this tree arms a one-shot
     ;; timer for it, which is the same facility a message's timeout uses.
@@ -141,6 +141,7 @@
           ;; `callproc.scm` because that is where `call-process` is;
           ;; its two settings are simple.el's and are re-exported below.
           call-process-shell-command shell-file-name shell-command-switch)
+    (only (schemacs print) *standard-output* prin1 print print-object-to-string)
     (only (schemacs editfns)
           with-output-to-string *standard-output*
           bobp bolp buffer-size buffer-substring delete-and-extract-region delete-region eobp
@@ -394,8 +395,10 @@ prefix-argument-description
    *view-exit-and-edit-function*
    what-cursor-position
    ;; `eval-region' is `lread.c''s, M-x only as it is in Emacs -
-   ;; `(where-is-internal 'eval-region)' is nil.
-   eval-region
+   ;; `(where-is-internal 'eval-region)' is nil. `eval-buffer' is its
+   ;; neighbour there (`Feval_buffer', `:2358') and a command with no
+   ;; arguments (the DEFUN's empty interactive string).
+   eval-region eval-buffer
    make-separator-line
    open-line open-line-command delete-indentation-command
 just-one-space delete-horizontal-space delete-blank-lines
@@ -4590,8 +4593,9 @@ If N is omitted or nil, move point 1 character to the left."
     ;; `eval-expression' carries.
 
     (define (%eval-region-value->string value)
-      (call-with-port (open-output-string)
-        (lambda (port) (write value port) (get-output-string port))))
+      ;; Emacs data, not a Scheme datum - see `print.scm`'s
+      ;; `print-object-to-string`.
+      (print-object-to-string value))
 
     (define-command (eval-region start end . rest)
       "Execute the region as Scheme code.
@@ -4637,6 +4641,45 @@ This function does not move point."
                           (message "%s" (%eval-region-value->string value))
                           (write value printflag))))
                   (loop)))))))))
+
+
+    (define-command (eval-buffer . args)
+      "Execute the accessible portion of current buffer as Scheme code.
+You can use \\[narrow-to-region] to limit the part of buffer to evaluate.
+This function preserves the position of point."
+      (interactive '())
+      (let* ((buffer (and (pair? args) (car args)))
+             (printflag (and (pair? args) (pair? (cdr args)) (cadr args)))
+             (do-allow-print
+              (and (pair? args) (pair? (cdr args))
+                   (pair? (cddr args)) (pair? (cdddr args))
+                   (pair? (cddddr args))
+                   (cadr (cddddr args))))
+             (buf (if buffer (get-buffer buffer) (current-buffer))))
+        (unless buf (error "No such buffer"))
+        (with-current-buffer buf
+          (save-excursion
+            (let ((text (buffer-substring (point-min) (point-max)))
+                  (print? (or printflag do-allow-print)))
+              (if print?
+                  (parameterize ((*standard-output* (or printflag #t)))
+                    (let ((port (open-input-string text)))
+                      (let loop ()
+                        (let ((form (read port)))
+                          (unless (eof-object? form)
+                            (let ((value (eval form (current-module))))
+                              (if (eq? (*standard-output*) #t)
+                                  (prin1 value)
+                                  (print value)))
+                            (loop))))))
+                  (parameterize ((current-output-port (open-output-string)))
+                    (let ((port (open-input-string text)))
+                      (let loop ()
+                        (let ((form (read port)))
+                          (unless (eof-object? form)
+                            (eval form (current-module))
+                            (loop))))))))))
+        #f))
 
 
     ;;------------------------------------------------------------------

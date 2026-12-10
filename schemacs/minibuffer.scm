@@ -73,6 +73,7 @@
     ;; (`minibuffer.el:5518') - the `%s' directives, not Guile's `~a' -
     ;; so editfns' `format' arrives under another name: `format' itself
     ;; is Guile's here (`minibuffer-default-clause' uses it).
+    (only (schemacs print) print-object-to-string)
     (rename (only (schemacs editfns) format) (format %emacs-format))
     ;; The `*Completions*' buffer is filled with the `face' text property
     ;; and shown in a window. (`keymap' above is `(schemacs keymap)''s,
@@ -5026,8 +5027,9 @@ If nil, don't change the value of `debug-on-error'."
                     (else (*eval-expression-print-maximum-character*))))))
 
     (define (%eval-expression-value->string value)
-      (call-with-port (open-output-string)
-        (lambda (port) (write value port) (get-output-string port))))
+      ;; Emacs's `prin1`, whose printed form is Emacs data - nil is
+      ;; `nil`, a symbol is bare - through `print.scm`'s `print_object`.
+      (print-object-to-string value))
 
     (define (%condition-message condition)
       ;; The error's own words, for the `*Backtrace*' header. Guile's

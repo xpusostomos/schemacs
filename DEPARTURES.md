@@ -37662,3 +37662,38 @@ are the representation departures, each also in the library headers.
   `set!magit-revision-stack` for the cross-library write.
 - **winner.el compares `last-command` with the command *procedure***,
   the tree's command representation, where Emacs compares the symbol.
+
+# The scratch buffer's C-j, and evaluation printing (2026-12-11)
+
+`lisp-interaction-mode-map`'s `C-j` (`elisp-mode.el:1765`) is
+`eval-print-last-sexp`, which prints the value into the buffer with
+Emacs's `prin1` under `print-length`/`print-level`. The tree now binds
+it and prints that way.
+
+- **A second printer, because the first is a serializer.**
+  `prin1-to-string` here is Guile's `write`, and the Scheme-data
+  writers depend on its spelling (`#f` reading back as `#f`). Evaluation
+  results are Emacs data, so `print.scm` gained `print-object-to-string`
+  - `print_object` for the types this tree produces - and the eval
+  commands echo through it. The types Emacs prints that have no Scheme
+  datum here fall back to the runtime's `write`.
+- **`*print-length*`, `*print-level*`, `*print-quoted*`** are parameters
+  (Emacs `let`-binds them in the eval commands; the star rule follows).
+  `print-level` abbreviates a too-deep list with `...`, measured on
+  Emacs 31.1 - not with `#`.
+- **The scratch evaluation is Scheme**, the standing departure; `nil`
+  in that sense is `(and #f 1)`, and an unspecified Scheme value prints
+  as the runtime writes it.
+- **`indent-pp-sexp` is in `(schemacs core pp)`**, not `lisp-mode.scm`:
+  pp imports `indent-sexp` from the lisp-mode library and owns
+  `pp-buffer`, so the command lives where both are reachable; the mode
+  maps bind the *symbol*, with a `%command-autoloads` entry, because
+  elisp-mode cannot import pp back.
+- **`eval-buffer`** (`lread.c:2358`) is in `simple.scm` beside
+  `eval-region`, reads the buffer's text from a string (as
+  `eval-region` does - the narrowing it stands for is not carried), and
+  keeps `Feval_buffer`'s five optional arguments and its printflag
+  rules. Not carried: `FILENAME`/`load-history` (no history) and
+  `UNIBYTE` (obsolete).
+- **Not carried from the maps**: `C-c C-b`/`C-c C-f` (byte compiler),
+  `M-TAB` (`completion-at-point`).

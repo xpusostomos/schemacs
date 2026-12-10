@@ -52,7 +52,12 @@
           forward-sexp beginning-of-defun end-of-defun)
     (only (schemacs editfns)
           point point-marker point-min point-max goto-char insert
-          buffer-substring save-excursion message char-equal)
+          buffer-substring save-excursion message char-equal
+          region-beginning region-end)
+    (only (schemacs buffer) buffer-name)
+    (only (schemacs print) print-object-to-string terpri *standard-output*)
+    (only (schemacs simple)
+          use-region-p eval-region eval-buffer)
     (only (schemacs minibuffer)
           eval-expression-print-format eval-expression-get-print-arguments)
     (only (schemacs loadup) open-user-environment!)
@@ -67,6 +72,7 @@
   (export emacs-lisp-mode emacs-lisp-mode-map emacs-lisp-mode-hook
           emacs-lisp-mode-syntax-table elisp-mode-syntax-propertize
           eval-last-sexp eval-print-last-sexp eval-defun
+          elisp-eval-region-or-buffer
           prin1-char elisp--preceding-sexp
           lisp-interaction-mode lisp-interaction-mode-map
           lisp-interaction-mode-hook)
@@ -280,8 +286,11 @@ If CHAR is not a character, return nil."
           (read (open-input-string (buffer-substring (point) opoint))))))
 
     (define (%eval-last-sexp-value->string value)
-      (call-with-port (open-output-string)
-        (lambda (port) (write value port) (get-output-string port))))
+      ;; Emacs's value printer - `prin1` with `print-length` and
+      ;; `print-level` bound - is `print.scm`'s `print_object` port;
+      ;; the operation's output is Emacs data (nil is `nil`, a symbol
+      ;; is bare), not a Scheme datum.
+      (print-object-to-string value))
 
     (define (elisp--eval-last-sexp-print-value value output no-truncate
                                                char-print-limit)
@@ -319,15 +328,24 @@ If CHAR is not a character, return nil."
       (elisp--eval-last-sexp arg))
 
     (define-command (eval-print-last-sexp . rest)
-      "Evaluate sexp before point; print value into current buffer."
+      "Evaluate sexp before point; print value into current buffer.
+
+Interactively, EVAL-LAST-SEXP-ARG-INTERNAL is the prefix numeric
+argument.  Zero means no truncation and the integer formats.
+If `eval-expression-debug-on-error' is non-nil, which is the
+default, this command arranges for all errors to enter the debugger."
+      ;; `elisp-mode.el:1859' - EVAL-LAST-SEXP-ARG-INTERNAL is the
+      ;; prefix argument, and `(or ARG t)' is what makes the value be
+      ;; *inserted*: `eval-expression-get-print-arguments' reads any
+      ;; non-nil, non-`-' argument as "insert into the buffer". The
+      ;; newlines are `terpri' to `standard-output', bound to the
+      ;; current buffer, exactly as the C binds it.
       (interactive (list (current-prefix-arg)))
       (let ((arg (if (pair? rest) (car rest) #f)))
-        ;; `(let ((standard-output (current-buffer))) (terpri) ...)' -
-        ;; this tree has no `standard-output', so the newlines are put
-        ;; where that binding would have put them.
-        (insert "\n")
-        (eval-last-sexp arg)
-        (insert "\n")))
+        (parameterize ((*standard-output* (current-buffer)))
+          (terpri)
+          (eval-last-sexp (or arg #t))
+          (terpri))))
 
     (define (elisp--eval-defun)
       ;; GNU Emacs's `elisp--eval-defun' (`elisp-mode.el:2159'):
@@ -358,5 +376,39 @@ If CHAR is not a character, return nil."
 
     (define-key km:*default-keymap* (kbd "C-x C-e") eval-last-sexp)
     (define-key km:*default-keymap* (kbd "C-M-x") eval-defun)
+
+    (define-command (elisp-eval-region-or-buffer)
+      "Evaluate the forms in the active region or the whole current buffer.
+In Transient Mark mode when the mark is active, call `eval-region'.
+Otherwise, call `eval-buffer'."
+      ;; `elisp-mode.el:2846'.
+      (interactive '())
+      (if (use-region-p)
+          (eval-region (region-beginning) (region-end))
+          (eval-buffer))
+      (message "Evaluated the %s%s buffer"
+               (if (use-region-p) "region in the " "")
+               (buffer-name)))
+
+    ;;----------------------------------------------------------------
+    ;; The mode maps' keys - `elisp-mode.el:50', `:1756'
+    ;;----------------------------------------------------------------
+    ;;
+    ;; Emacs's maps also bind `M-TAB' (`completion-at-point', COMPLETION-
+    ;; PLAN step G), `C-c C-f'/`C-c C-b' (the byte compiler, which this
+    ;; tree does not have) and `C-c C-e'/`C-M-q'. Of those this tree has
+    ;; `C-M-x', `C-c C-e', `C-M-q' (`indent-pp-sexp`, whose command lives
+    ;; in `(schemacs core pp)`; it is bound as a *symbol* with an autoload
+    ;; entry because `elisp-mode' cannot import that library - pp imports
+    ;; this one) and, in the interaction map, `C-j'.
+    (define-key emacs-lisp-mode-map (kbd "C-M-x") eval-defun)
+    (define-key emacs-lisp-mode-map (kbd "C-c C-e") elisp-eval-region-or-buffer)
+    (define-key emacs-lisp-mode-map (kbd "C-M-q") 'indent-pp-sexp)
+
+    (define-key lisp-interaction-mode-map (kbd "C-M-x") eval-defun)
+    (define-key lisp-interaction-mode-map (kbd "C-M-q") 'indent-pp-sexp)
+    (define-key lisp-interaction-mode-map (kbd "C-c C-e")
+      elisp-eval-region-or-buffer)
+    (define-key lisp-interaction-mode-map (kbd "C-j") eval-print-last-sexp)
 
     ))

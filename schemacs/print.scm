@@ -24,13 +24,18 @@
   ;; from a caller's module. Its default is `t' - Emacs's initial value,
   ;; the echo area.
   ;;
-  ;; Not carried: `print-length'/`print-level' and the rest of the
-  ;; `print_*' variables, `print-circle' and the `#N=' notation,
-  ;; `print-gensym', `print-escape-*', `print-charset-text-property',
-  ;; the `float-output-format' machinery and the `#<...>' forms.
+  ;; `print-length', `print-level' and `print-quoted' *are* carried,
+  ;; by `print-object-to-string` below for evaluation results; the
+  ;; Guile-writing `prin1-to-string' above does not read them, because
+  ;; the Scheme-data writers need its spelling. Not carried at all:
+  ;; `print-circle' and the `#N=' notation, `print-gensym',
+  ;; `print-escape-newlines'/`-control-characters',
+  ;; `print-charset-text-property', the `float-output-format'
+  ;; machinery and most of the `#<...>' forms.
   ;;------------------------------------------------------------
   (import (scheme base)
           (scheme write)
+          (only (scheme char) char-whitespace?)
           (only (guile) call-with-output-string)
           (only (schemacs buffer)
                 bufferp buffer-name buffer-pt set!buffer-pt
@@ -40,7 +45,9 @@
                 markerp marker-buffer marker-position set-marker))
 
   (export *standard-output* *print-echo-function*
-          prin1-to-string princ-to-string prin1 princ terpri print)
+          *print-length* *print-level* *print-quoted*
+          prin1-to-string print-object-to-string
+          princ-to-string prin1 princ terpri print)
 
   (begin
 
@@ -168,5 +175,144 @@
         (prin1 object dest)
         (terpri dest)
         object))
+
+    ;;----------------------------------------------------------------
+    ;; The Emacs object printer, for evaluation results - `print.c`'s
+    ;; `print_object`
+    ;;----------------------------------------------------------------
+    ;;
+    ;; `prin1-to-string' above keeps Guile's spelling on purpose: the
+    ;; Scheme-data writers (`dir-locals-to-string`, the custom file, the
+    ;; transient values file) serialize through it and rely on `#f`
+    ;; reading back as `#f'. An *evaluation result* is Emacs data - nil
+    ;; is `nil', `t' is `t', a symbol is bare - and this is the printer
+    ;; for it, the one `eval-expression', `eval-last-sexp',
+    ;; `eval-print-last-sexp' and `eval-region' echo with.
+    ;;
+    ;; The variables are the C's `print_length', `print_level' and
+    ;; `print_quoted' (`print.c`): a list longer than `print-length'
+    ;; ends in `...', a nesting deeper than `print-level' is `...',
+    ;; and `(quote X)' prints `'X' when `print-quoted' is on (its
+    ;; default). The rest of the `print_*' variables are not carried;
+    ;; the header above names them.
+    ;;--------------------------------------------------------------
+
+    (define *print-length* (make-parameter #f))
+    (define *print-level* (make-parameter #f))
+    (define *print-quoted* (make-parameter #t))
+
+    (define (%print-symbol-name name)
+      ;; `print_symbol` (`print.c:1583'): a character that has read
+      ;; syntax of its own, or whitespace, is prefixed with a
+      ;; backslash.
+      ;;--------------------------------------------------------------
+      (call-with-output-string
+       (lambda (port)
+         (string-for-each
+          (lambda (ch)
+            (when (or (char-whitespace? ch)
+                      (memv ch (list #\( #\) #\[ #\] #\' #\"
+                                     #\; #\\ #\` #\, #\? #\#)))
+              (write-char #\\ port))
+            (write-char ch port))
+          name))))
+
+    (define (%print-string-escaped string port)
+      ;; `print_string` (`print.c`): quote the string and escape the
+      ;; quote and the backslash; a newline and a control character
+      ;; are written as they are unless `print-escape-newlines' or
+      ;; `print-escape-control-characters' say otherwise (neither is
+      ;; carried - their defaults print them raw).
+      ;;--------------------------------------------------------------
+      (write-char #\" port)
+      (string-for-each
+       (lambda (ch)
+         (when (or (char=? ch #\") (char=? ch #\\))
+           (write-char #\\ port))
+         (write-char ch port))
+       string)
+      (write-char #\" port))
+
+    (define (%print-quoted-head obj)
+      ;; The `'`/`#'`/`` ` ``/`,` prefixes `print_object` writes for
+      ;; the two-element forms, when `print-quoted' is on
+      ;; (`print.c:1962-2030').
+      ;;--------------------------------------------------------------
+      (and (*print-quoted*)
+           (pair? obj)
+           (symbol? (car obj))
+           (pair? (cdr obj))
+           (null? (cddr obj))
+           (case (car obj)
+             ((quote) "'")
+             ((function) "#'")
+             ((backquote) "`")
+             ((unquote) ",")
+             ((unquote-splicing) ",@")
+             (else #f))))
+
+    (define (%print-object obj port level)
+      ;; `print_object` (`print.c:1280'), for the types this tree
+      ;; produces. A type with no Emacs printed form (a char-table, a
+      ;; keymap, a record, a procedure) is written as `#<...>`.
+      ;;--------------------------------------------------------------
+      (let ((plevel (*print-level*)))
+        (cond
+         ((or (not obj) (null? obj)) (display "nil" port))
+         ((eq? obj #t) (display "t" port))
+         ((char? obj) (display (number->string (char->integer obj)) port))
+         ((integer? obj) (display (number->string obj) port))
+         ((number? obj) (display (number->string obj) port))
+         ((symbol? obj) (display (%print-symbol-name (symbol->string obj)) port))
+         ((string? obj) (%print-string-escaped obj port))
+         ((bufferp obj)
+          (display "#<buffer " port)
+          (display (or (buffer-name obj) "killed buffer") port)
+          (display ">" port))
+         ((and plevel (>= level plevel))
+          (display "..." port))
+         ((%print-quoted-head obj)
+          (display (%print-quoted-head obj) port)
+          (%print-object (cadr obj) port (+ level 1)))
+         ((pair? obj)
+          (display "(" port)
+          (let loop ((rest obj) (count 0))
+            (cond
+             ((or (not rest) (null? rest)) (display ")" port))
+             ((and (*print-length*) (>= count (*print-length*)))
+              (display " ...)" port))
+             ((pair? rest)
+              (when (> count 0) (display " " port))
+              (%print-object (car rest) port (+ level 1))
+              (loop (cdr rest) (+ count 1)))
+             (else
+              (display " . " port)
+              (%print-object rest port (+ level 1))
+              (display ")" port)))))
+         ((vector? obj)
+          (display "[" port)
+          (let ((n (vector-length obj)))
+            (let loop ((i 0))
+              (when (< i n)
+                (when (> i 0) (display " " port))
+                (%print-object (vector-ref obj i) port (+ level 1))
+                (loop (+ i 1)))))
+          (display "]" port))
+         ((procedure? obj) (display "#<procedure>" port))
+         (else
+          ;; Whatever kind of object this is, the runtime knows how to
+          ;; write it; that is the same fallback `prin1-to-string'
+          ;; takes for everything.
+          (write obj port)))))
+
+    (define (print-object-to-string object)
+      "Return OBJECT's printed representation, as Emacs prints an
+evaluation result (`print_object`): nil is `nil`, t is `t`, a symbol is
+bare, and `print-length`/`print-level`/`print-quoted` are obeyed."
+      ;;--------------------------------------------------------------
+      (call-with-output-string
+       (lambda (port) (%print-object object port 0))))
+
+
 
     ))

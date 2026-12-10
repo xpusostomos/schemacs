@@ -6383,6 +6383,41 @@ def check_auto_revert():
     return problems
 
 
+def check_scratch_eval():
+    """C-j in `*scratch*' evaluates the sexp and prints the value below it.
+
+    `lisp-interaction-mode-map` binds `C-j` to `eval-print-last-sexp`
+    (`elisp-mode.el:1765`), whose body inserts the value between two
+    newlines (`:1859`). The editor starts with no file, so the buffer is
+    `*scratch*' in Lisp Interaction mode; the code typed is Scheme, the
+    tree's evaluator. A false value prints as Emacs's `nil`.
+    """
+    import os as _os
+    d = tempfile.mkdtemp(prefix="schemacs-scratch-")
+    cfg = _os.path.join(d, "config")
+    _os.makedirs(_os.path.join(cfg, "schemacs"), exist_ok=True)
+    open(_os.path.join(cfg, "schemacs", "init.scm"), "w").write(
+        NO_SPLASH_INIT)
+    problems = []
+    C_J = b"\n"          # the C-j event on a terminal is a line feed
+    out = drive([b"(+ 1 2)", C_J, b"(and #f 1)", C_J], None, config=cfg)
+    screen = screen_of(out)
+    if "This buffer is for text that is not saved" not in screen:
+        problems.append("the *scratch* buffer's initial message is not "
+                        "on the screen: %r" % (screen,))
+    if "(Lisp Interaction)" not in screen:
+        problems.append("*scratch* is not in Lisp Interaction mode: %r"
+                        % (screen,))
+    if "\n3" not in screen and not re.search(r"^\(\+ 1 2\)\s*\n3\b",
+                                            screen, re.M):
+        problems.append("C-j did not print the value of (+ 1 2) below it: "
+                        "%r" % (screen,))
+    if "nil" not in screen:
+        problems.append("C-j of a false value did not print nil: %r"
+                        % (screen,))
+    return problems
+
+
 def check_winner():
     """`C-c <left>` restores the window configuration before the split.
 
@@ -7194,6 +7229,7 @@ CHECKS = {
     "view": check_view,
     "auto-revert": check_auto_revert,
     "winner": check_winner,
+    "scratch-eval": check_scratch_eval,
     "find-file-read-only": check_find_file_read_only,
     "find-alternate-file": check_find_alternate_file,
     "revert-buffer": check_revert_buffer,

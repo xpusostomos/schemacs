@@ -1280,6 +1280,9 @@
     *prefix-digits*
     *prefix-negative*
     *print-echo-function*
+    *print-length*
+    *print-level*
+    *print-quoted*
     *process-connection-type*
     *process-environment*
     *process-event-function*
@@ -5503,6 +5506,7 @@
     electric-quote-mode-value
     electric-quote-post-self-insert-function
     elisp--preceding-sexp
+    elisp-eval-region-or-buffer
     elisp-mode-syntax-propertize
     elisp-shorthand-font-lock-face
     elt
@@ -5547,6 +5551,7 @@
     erevision
     error-message-string
     eval-and-compile
+    eval-buffer
     eval-defun
     eval-expression
     eval-expression-get-print-arguments
@@ -6316,6 +6321,7 @@
     indent-line-to
     indent-new-comment-line
     indent-next-tab-stop
+    indent-pp-sexp
     indent-region
     indent-region-function
     indent-region-line-by-line
@@ -7521,6 +7527,7 @@
     print
     print-buffer
     print-coding-system-briefly
+    print-object-to-string
     print-region
     print-region-1
     print-region-function
