@@ -155,7 +155,8 @@
        buffer-local-value set-buffer-local-value!
        *buffer-list* *current-buffer* *kill-buffer-query-functions*
        buffer-cursor-in-non-selected-windows buffer-cursor-type
-       buffer-list buffer-name bufferp get-buffer get-buffer-create
+       buffer-list buffer-name bufferp buffer-live-p get-buffer
+       get-buffer-create
        %kill-buffer
        set-buffer-local-value!
        current-buffer set-buffer
@@ -2127,6 +2128,28 @@
     (parameterize ((*current-frame* frame))
       (split-window (selected-window-of frame) -6 #f))
     (window-rects frame)))
+
+;; Killing a buffer gives every window that shows it another buffer,
+;; not only the selected window: `replace_buffer_in_windows' walks all
+;; windows (`window.c:3722'). The transient menu's window is not
+;; selected; the selected-window-only walk left it showing the killed
+;; buffer, so the menu stayed on screen after it had exited.
+(test-equal '(#f #t #t)
+  (let* ((frame (frame-with "top\n"))
+         (upper (selected-window-of frame))
+         (doomed (get-buffer-create "killed-in-other-window"))
+         (keeper (get-buffer-create "keeper-window")))
+    (parameterize ((*current-frame* frame) (*frame-list* (list frame))
+                   (*buffer-list* '()) (*current-buffer* #f)
+                   (*kill-buffer-query-functions* #f))
+      (set-window-buffer! upper doomed)
+      (let ((lower (split-window upper -6 #f)))
+        (set-window-buffer! lower keeper)
+        (select-window lower)
+        (%kill-buffer doomed)
+        (list (buffer-live-p doomed)
+              (not (eq? (window-buffer upper) doomed))
+              (eq? (window-buffer lower) keeper))))))
 
 ;; Splitting a window with no room for two signals GNU Emacs's error
 ;; rather than making a window nothing can be read in.

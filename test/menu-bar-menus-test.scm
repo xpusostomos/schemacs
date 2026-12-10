@@ -67,7 +67,8 @@
         (only (guile) hashv-ref)
         (only (schemacs character) kbd)
         (only (schemacs keyboard) menu-bar-items *menu-bar-final-items*)
-        (only (schemacs buffer) get-buffer-create buffer-list)
+        (only (schemacs buffer) allocate-buffer get-buffer-create buffer-list
+              set!buffer-name *buffer-list*)
         ;; Save Options' `customize-mark-to-save` and the Custom table
         ;; the Blink Cursor item is declared in.
         (only (schemacs custom) custom-variable-p)
@@ -266,6 +267,25 @@
            (changed (frame-or-buffer-changed-p))
            (settled (frame-or-buffer-changed-p)))
       (list same changed settled))))
+
+;; `FOR_EACH_LIVE_BUFFER' walks the buffer alist, where a killed buffer
+;; is never present; our list can briefly hold one without a name, and
+;; the old filter's `(string-ref (buffer-name b) 0)' crashed the editor
+;; when a transient's menu buffer was killed mid-redisplay.
+(test-equal "a nameless buffer in the buffer list is skipped, not crashed on"
+  'ok
+  ;; A buffer outside the list: a *listed* buffer renamed to #f would
+  ;; stay listed and break every later menu update, which is the very
+  ;; state this test is about the filter surviving.
+  (let ((nameless (allocate-buffer)))
+    (set!buffer-name nameless #f)
+    (let ((before (*buffer-list*)))
+      (guard (ex (else 'raised))
+        (dynamic-wind
+          (lambda () (*buffer-list* (cons (cons #f nameless) (*buffer-list*))))
+          (lambda () (frame-or-buffer-changed-p))
+          (lambda () (*buffer-list* before)))
+        'ok))))
 
 (test-assert "the Buffers menu lists a live buffer and the command entries"
   (begin

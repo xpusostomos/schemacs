@@ -313,6 +313,7 @@
     %unknown-modtime-nsecs
     %upcase
     %uppercasep
+    %visible-line-start
     %widget-function
     %widget-functionp
     %widget-nil?
@@ -9406,6 +9407,7 @@
     transient--redisplay
     transient--refresh-transient
     transient--refreshp
+    transient--register-suffix!
     transient--resolve-pre-command
     transient--resume-override
     transient--resume-which-key-mode

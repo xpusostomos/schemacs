@@ -66,7 +66,7 @@
     (only (schemacs fns) %count-lines)
     (only (schemacs textprop)
           get-text-property get-char-property text-prop-means-invisible
-          next-single-property-change)
+          next-single-property-change next-single-char-property-change)
     (only (schemacs syntax) skip-chars-forward)
     (only (schemacs character) string-width)
     )
@@ -95,7 +95,7 @@
    window-line-rows-at window-line-rows %window-line-rows
    window-line-slices-at window-line-slices %window-line-slices
    rows-above rows-row-of-column %row-of-position %row-beginning
-   vertical-motion line-next-start window-start
+   vertical-motion line-next-start %visible-line-start window-start
    ;; The horizontal unit, bound by the display layer around a line's
    ;; layout: the advance of one column in the display's own units
    ;; (`face-text-width`), and one cell's width there.
@@ -482,6 +482,16 @@
                       (cond
                        ((not ed) (fetch-char ed pos))
                        ((string? prop) prop)
+                       ;; `(left-fringe BITMAP [FACE])' and its right
+                       ;; twin: `handle_single_display_spec'
+                       ;; (`xdisp.c:6378') advances the iterator across
+                       ;; the covered text and produces no character
+                       ;; glyph - the bitmap is a FRINGE_BITMAP glyph for
+                       ;; the row's fringe, which `build-row!` puts on the
+                       ;; row from the string/overlay it came from.
+                       ((and (pair? prop)
+                             (memq (car prop) '(left-fringe right-fringe)))
+                        "")
                        ((= invisible 1) "")
                        ((= invisible 2)
                         (let ((before (and (> pos (buffer-beg ed))
@@ -1128,6 +1138,39 @@
         (set-point ed (car answer))
         (if down? (cadr answer) (- (cadr answer)))))
 
+
+    (define (%visible-line-start ed pos)
+      ;; The first position at or after POS whose line is not wholly
+      ;; invisible. GNU Emacs's `handle_invisible_prop` (`xdisp.c:5206')
+      ;; gives a run of invisible characters no screen space, *its
+      ;; newlines included*, so a run that covers whole lines
+      ;; contributes no rows at all and the next visible line is drawn
+      ;; directly below the one before the run. Treating the characters
+      ;; as zero-width while still ending a row at each hidden newline
+      ;; left one blank row per hidden line - Magit's sections never
+      ;; "closed up" - while every character of the run was correctly
+      ;; hidden. A run with ellipsis (value 2) is not skipped: Emacs
+      ;; draws its "..." and keeps the line.
+      ;;--------------------------------------------------------------
+      (let loop ((p pos))
+        (if (>= p (buffer-z ed))
+            p
+            (let* ((eol (text-editor-get-end-of-line ed p))
+                   (invisible-at
+                    (lambda (q)
+                      (= 1 (text-prop-means-invisible
+                            (get-char-property q 'invisible ed) ed)))))
+              ;; The C's `skip_invisible` walks invisible *runs* rather
+              ;; than characters: a run reaching the line's own end means
+              ;; the whole line - its newline too - is invisible.
+              (if (and (< eol (buffer-z ed))
+                       (invisible-at p)
+                       (invisible-at eol)
+                       (let ((next (next-single-char-property-change
+                                    p 'invisible ed eol)))
+                         (or (not next) (>= next eol))))
+                  (loop (+ eol 1))
+                  p)))))
 
     (define (line-next-start ed line-start)
       ;; Where the line after the one at LINE-START begins, or #f when it

@@ -92,6 +92,7 @@
           magit-update-other-window-delay magit-custom-initialize-reset
           magit-set-header-line-format)
     (only (schemacs external magit magit-section)
+          magit--register-section-jumper!
           magit-insert-section magit-insert-heading magit-run-section-hook
           magit-register-section-hook! magit-menu-item magit-cancel-section
           magit-section-value-if magit-section-show magit--imenu-group-types
@@ -891,5 +892,11 @@ that make up the stash."
     (register-magit-setup-buffer! 'magit-stash-mode magit-stash-setup-buffer)
     (register-magit-setup-buffer! 'magit-stashes-mode
                                   magit-stashes-setup-buffer)
+
+    ;; The transient half of `magit-define-section-jumper'
+    ;; (`magit-stash.el:509'): the body is written out above.
+    (magit--register-section-jumper!
+     magit-jump-to-stashes "Stashes" 'stashes "refs/stash"
+     magit-insert-stashes)
 
     ))

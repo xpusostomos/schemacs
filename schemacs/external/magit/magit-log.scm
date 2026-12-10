@@ -286,6 +286,7 @@
     (only (schemacs external magit magit-process)
           magit-process-git magit-run-git)
     (only (schemacs external magit magit-section)
+          magit--register-section-jumper!
           magit-insert-section magit-wash-sequence magit-insert-heading
           magit-section-value-if magit-menu-item magit-menu-common-value
           set!magit-section-preserve-visibility
@@ -2905,5 +2906,24 @@ all others with \"-\"."
                                   magit-cherry-setup-buffer)
 
     
+    ;; The transient half of the four `magit-define-section-jumper'
+    ;; forms (`magit-log.el:1978-2080'): the bodies are written out
+    ;; above. The unpushed-to-upstream jumper's `:if' covers both
+    ;; inserters it may be given, as its own `:if' does in Emacs.
+    (magit--register-section-jumper!
+     magit-jump-to-unpulled-from-upstream "Unpulled from @{upstream}"
+     'unpulled "..@{upstream}" magit-insert-unpulled-from-upstream)
+    (magit--register-section-jumper!
+     magit-jump-to-unpulled-from-pushremote "Unpulled from <push-remote>"
+     'unpulled "..@{push}" magit-insert-unpulled-from-pushremote)
+    (magit--register-section-jumper!
+     magit-jump-to-unpushed-to-upstream "Unpushed to @{upstream}"
+     'unpushed "@{upstream}.."
+     (list magit-insert-unpushed-to-upstream-or-recent
+           magit-insert-unpushed-to-upstream))
+    (magit--register-section-jumper!
+     magit-jump-to-unpushed-to-pushremote "Unpushed to <push-remote>"
+     'unpushed "@{push}.." magit-insert-unpushed-to-pushremote)
+
   )
 )

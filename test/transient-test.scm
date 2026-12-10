@@ -34,7 +34,7 @@
        <transient-suffix> <transient-value-preset>
        <transient-describe-target>
        transient-show-common-commands
-       transient-define-suffix
+       transient-define-suffix transient-define-prefix
        transient-noop transient-show transient-help
        transient-toggle-level-limit transient-toggle-common
        transient-toggle-docstrings transient-toggle-debug
@@ -1080,3 +1080,46 @@
                    (buffer-local-value (current-buffer) 'test-ly))))))
 
 (test-end "schemacs_editor_transient_help")
+
+;;------------------------------------------------------------------
+;; Prefix setup, and three reads that used to apply a list
+;;
+;; Each of these is a bug the Magit menus found: the prefix's state
+;; variable was assigned by *applying* the setter's old value; the
+;; minor-mode fallback called `(*minor-mode-list*)' and applied the
+;; list; and `transient--maybe-set-value' sent the nil `remember-value'
+;; to the variable reader.
+;;------------------------------------------------------------------
+
+(transient-define-prefix t-test-prefix ()
+  "Test prefix for `transient--init-objects'."
+  #("Do"
+    ("n " transient-noop))
+  (interactive))
+
+(test-begin "schemacs_editor_transient_setup")
+
+(test-equal "transient--init-objects sets the prefix without applying it"
+  '(#t #t)
+  (let ((init (@@ (schemacs transient) transient--init-transient))
+        (get-pre (@@ (schemacs transient) transient--get-pre-command)))
+    (init 't-test-prefix #f '())
+    (let ((ok (eq? (oref (*transient--prefix*) command) 't-test-prefix))
+          (pre (get-pre 'transient-noop #f)))
+      (*transient--prefix* #f)
+      (list ok (and (symbol? pre) #t)))))
+
+(test-equal "the minor-mode variable fallback reads the list, not applies it"
+  #f
+  ((@@ (schemacs transient) transient--symbol-value) 'overwrite-mode))
+
+(test-equal "a nil remember-value exits without reading `#f' as a variable"
+  (list #f 'no-error)
+  (let ((init-objects (@@ (schemacs transient) transient--init-objects)))
+    (init-objects 't-test-prefix #f '())
+    (let ((answer (guard (ex (else 'no-error))
+                    (transient--maybe-set-value 'exit))))
+      (*transient--prefix* #f)
+      (list answer 'no-error))))
+
+(test-end "schemacs_editor_transient_setup")

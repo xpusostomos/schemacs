@@ -83,7 +83,8 @@
           (only (schemacs eval) funcall)
           (only (schemacs core subr-x) string-join string-remove-suffix
                 when-let* if-let* and-let* thread-last)
-          (only (schemacs subr) add-hook remove-hook run-hooks
+          (only (schemacs subr) error-message-string
+                add-hook remove-hook run-hooks
                 split-string ignore-errors string-replace string-trim-left
                 with-temp-buffer delete-dups
                 user-error car-safe string-suffix-p delq ensure-list all
@@ -315,6 +316,7 @@
           transient--post-exit transient--stack-push transient--stack-pop
           transient--stack-zap transient--redisplay
           transient--timer-start transient--timer-cancel
+          transient--register-suffix!
           transient--debug transient--exit-and-debug
           transient--emergency-exit transient--quit-kludge
           transient--call-pre-command transient--get-pre-command
@@ -560,9 +562,18 @@ the cursor in the menu.  See `transient-enable-menu-navigation'."
       :type 'boolean)
 
     (define-custom transient-display-buffer-action
-      '(display-buffer-in-side-window
-        (side . bottom)
-        (dedicated . #t)
+      ;; Emacs's `(display-buffer-in-side-window (side . bottom) ...)'.
+      ;; **Side windows are not ported** (no `window-side`/`window-slot`
+      ;; parameters, no side-window redisplay, and no
+      ;; `display-buffer-in-side-window' at all), so naming that
+      ;; function here made the action list fall through to the generic
+      ;; policy, which reused a window and recorded a `quit-restore'
+      ;; of `other' - and `transient--delete-window' then leaves such a
+      ;; window alone, so every transient left a stray window behind
+      ;; showing the menu buffer's replacement. `display-buffer-below-
+      ;; selected' is Emacs's own non-side placement for this case and
+      ;; its window is the type transient deletes on exit.
+      '(display-buffer-below-selected
         (inhibit-same-window . #t))
       "The action used to display transient's menu buffer.
 
@@ -3831,7 +3842,12 @@ of the corresponding object."
               ;; predicate that names one.
               ((default-boundp symbol) (default-value symbol))
               ((and (procedure? *minor-mode-list*)
-                    (memq symbol ((*minor-mode-list*))))
+                    ;; `(memq SYMBOL minor-mode-list)': the parameter
+                    ;; *read* - an extra pair of parens applied the list
+                    ;; itself, and any `:if-nil'/`:if-non-nil' naming a
+                    ;; symbol that got this far died with "Wrong type to
+                    ;; apply: (magit-wip-mode ... abbrev-mode)".
+                    (memq symbol (*minor-mode-list*)))
                #f)
               (else
                (error "No way to read the variable `~a' here" symbol)))))
@@ -3959,7 +3975,12 @@ value.  Otherwise return CHILDREN as is.")
             (layout (list-ref-safe args 1))
             (params (list-ref-safe args 2)))
         (if name
-            ((*transient--prefix* (transient--init-prefix name params)))
+            ;; `(setq transient--prefix (transient--init-prefix ...))'
+            ;; (`transient.el:2588'): the setter is the assignment. An
+            ;; extra pair of parens here applies the *old* value (a
+            ;; parameter's setter answers it) and every prefix setup
+            ;; died with "Wrong type to apply: #f".
+            (*transient--prefix* (transient--init-prefix name params))
             (set! name (oref (*transient--prefix*) command)))
         (set! transient--refreshp
               (oref (*transient--prefix*) refresh-suffixes))
@@ -4363,8 +4384,13 @@ value.  Otherwise return CHILDREN as is.")
                          (if (and (error-object? err)
                                   (string-prefix-p "Abort"
                                                    (error-object-message err)))
-                             (message "~a" (error-object-message err))
-                             (message "transient--recursive-edit: ~s" err))))
+                             (message "%s" (error-object-message err))
+                             ;; Emacs's `%S` prints the error data;
+                             ;; `error-message-string` renders this
+                             ;; tree's condition the same way the
+                             ;; command loop's reporter does.
+                             (message "transient--recursive-edit: %s"
+                                      (error-message-string err)))))
               (dynamic-wind
                (lambda () #f)
                (lambda () (fn))
@@ -4401,7 +4427,7 @@ value.  Otherwise return CHILDREN as is.")
                   (exit (datum->syntax stx (gensym "exit"))))
              #`(if (and transient--transient-map
                         (memq transient--transient-map
-                              (*overriding-terminal-local-map*)))
+                              *overriding-terminal-local-map*))
                    (let ((#,depth (+ 1 (minibuffer-depth))))
                      (letrec
                          ((#,setup
@@ -5029,7 +5055,7 @@ prefix argument and pivot to `transient-update'."
                      "")))
       (unless (and transient--transient-map
                    (memq transient--transient-map
-                         (or (*overriding-terminal-local-map*) '())))
+                         (or *overriding-terminal-local-map* '())))
         (let ((saved (*transient--prefix*)))
           (*transient--prefix* (or saved 'sic))
           (transient--emergency-exit)
@@ -5855,8 +5881,14 @@ See also `transient-prefix-set'.")
                         event))
              (spec (oref (*transient--prefix*) remember-value))
              (spec (cond ((list? spec) spec)
-                         ((memq spec '(export exit quit)) (list spec))
-                         (else (transient--symbol-value spec)))))
+                         ((memq spec '(export exit quit)))
+                         ;; Emacs's `(symbolp spec)':
+                         ;; `(symbol-value nil)' is nil, so #f is nil
+                         ;; here and must not reach the reader - it
+                         ;; used to, and every exit asked "No way to
+                         ;; read the variable `#f' here".
+                         ((symbol? spec) (transient--symbol-value spec))
+                         (else #f))))
         (and (list? spec)
              (memq event spec)
              (begin

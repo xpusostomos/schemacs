@@ -102,6 +102,7 @@
           magit-bind-match-strings magit-custom-initialize-reset)
     (only (schemacs core derived) define-derived-mode)
     (only (schemacs external magit magit-section)
+          magit--register-section-jumper!
           magit-insert-section magit-insert-heading
           magit-root-section magit-section-ident
           magit-insert-section-body magit-run-section-hook
@@ -956,20 +957,42 @@ Honor the buffer's file filter, which can be set using \"D - -\"."
              'magit-section-insert-in-reverse #t
              (lambda ()
                (let ((limit (*magit-status-file-list-limit*)))
-                 (while-e (and files (> limit 0))
+                 (while-e (and (pair? files) (> limit 0))
                    (decf limit)
                    (let ((file (pop files)))
                      (magit-insert-section (file file)
                        (insert (funcall (*magit-format-file-function*)
                                         'list file 'magit-filename))
                        (insert "\n"))))
-                 (when files
+                 (when (pair? files)
                    (magit-insert-section (info)
                      (insert (propertize
                               (format "%s files not listed\n" (%length files))
                               'face 'warning)))))))
             (insert "\n")
             (oset section children (nreverse (oref section children)))))))
+
+    ;; Emacs's `magit-define-section-jumper' gives each jumper its
+    ;; transient description, an `:if' asking whether the current mode's
+    ;; sections hook inserts the section, and an `:inapt-if-not' asking
+    ;; whether the section is present. The four libraries write the
+    ;; command bodies out (the macro could not be used before transient
+    ;; was ported), so the same prototype is registered here.
+    (magit--register-section-jumper!
+     magit-jump-to-untracked "Untracked files" 'untracked #f
+     magit-insert-untracked-files)
+    (magit--register-section-jumper!
+     magit-jump-to-tracked "Tracked files" 'tracked #f
+     magit-insert-tracked-files)
+    (magit--register-section-jumper!
+     magit-jump-to-ignored "Ignored files" 'ignored #f
+     magit-insert-ignored-files)
+    (magit--register-section-jumper!
+     magit-jump-to-skip-worktree "Skip-worktree files" 'skip-worktree #f
+     magit-insert-skip-worktree-files)
+    (magit--register-section-jumper!
+     magit-jump-to-assume-unchanged "Assume-unchanged files"
+     'assume-unchanged #f magit-insert-assume-unchanged-files)
 
     ;; The hook's standard, installed where the inserters exist. The
     ;; bisect inserters are omitted until magit-bisect.el lands (the

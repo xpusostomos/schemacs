@@ -7045,6 +7045,26 @@ def check_magit():
         if bad in screen:
             problems.append("Magit status failed with %r on the screen"
                             % (bad,))
+    # The Jump transient and one of its section jumpers. Its suffixes are
+    # `magit-define-section-jumper's, so the menu must show Emacs's
+    # descriptions (`(BUG: no description)' is the missing prototype) and
+    # choosing one must close the menu and put point on the section. The
+    # bugs this walks over - the prefix setter, the overriding keymap
+    # read, the minor-mode list, the nil remember-value - each left an
+    # error on this screen.
+    out = drive([C_x + b"g", WAIT(b"Head:"), b"j", WAIT(b"Jump to"),
+                 b"n", ("sleep", 0.6)], None, settle=6.0)
+    screen = screen_of(out)
+    if "harness: gave up waiting" in screen:
+        problems.append("the Jump transient never drew")
+    if "BUG: no description" in screen:
+        problems.append("the Jump menu lost its suffix descriptions")
+    if "Jump to" in screen and "Untracked files" not in screen:
+        problems.append("choosing a jumper did not leave the transient")
+    if "Wrong type" in screen or "No way to read" in screen \
+            or "Unbound variable" in screen:
+        problems.append("choosing a jumper raised: %r"
+                        % (screen[-200:],))
     return problems
 
 

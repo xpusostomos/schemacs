@@ -1726,8 +1726,20 @@ Buffers menu is regenerated."
       (let* ((frames (map (lambda (f) (list 'frame f (frame-name f)))
                           (frame-list)))
              (buffers (filter (lambda (b)
-                                (not (char=? (string-ref (buffer-name b) 0)
-                                             #\space)))
+                                ;; `FOR_EACH_LIVE_BUFFER' walks the
+                                ;; buffer alist, which holds a buffer only
+                                ;; while it has a name (`BUFFER_LIVE_P').
+                                ;; A dead buffer can still be visible to
+                                ;; this list for the instant around a
+                                ;; kill, and `buffer-name' then answers
+                                ;; #f - the C never sees it, and the
+                                ;; `string-ref' here crashed the editor
+                                ;; while a transient's menu buffer was
+                                ;; being killed.
+                                (let ((name (buffer-name b)))
+                                  (and (string? name)
+                                       (not (char=? (string-ref name 0)
+                                                    #\space)))))
                               (buffer-list)))
              (state (append
                      frames

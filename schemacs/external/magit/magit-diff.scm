@@ -107,7 +107,7 @@
     (only (schemacs core pcase) pcase-exhaustive)
     (only (schemacs core seq) seq-filter)
     (only (schemacs transient)
-          transient-define-suffix
+          transient-define-suffix transient--register-suffix! transient-suffix
           transient-current-command transient-args transient-values
           transient-save-values transient--history-push
           transient-init-value transient-prefix-value
@@ -210,6 +210,7 @@
           magit-file-at-point magit-convert-filename-for-git
           magit-object-type)
     (only (schemacs external magit magit-section)
+          magit--register-section-jumper!
           magit--imenu-item-types set!magit--imenu-item-types
           magit-insert-section magit-insert-heading magit-insert-section-body
           magit-run-section-hook magit-register-section-hook!
@@ -4609,12 +4610,17 @@ it receives either three or five arguments; the signature has to be
 
     (define (magit-insert-diff)
       "Insert the diff into this `magit-diff-mode' buffer."
-      (magit--insert-diff #t
-        "diff" (magit-buffer-diff-range) "-p" "--no-prefix"
-        (and (member "--stat" (magit-buffer-diff-args)) "--numstat")
-        (magit-buffer-diff-typearg)
-        (magit-buffer-diff-args) "--"
-        (magit-buffer-diff-files)))
+      ;; The buffer's argument and file lists are Emacs's nil where
+      ;; nothing set them, and Guile's `member' raises on #f where
+      ;; Emacs's answers nil; the accessors answer this tree's #f.
+      (let ((args (or (magit-buffer-diff-args) '()))
+            (files (or (magit-buffer-diff-files) '())))
+        (magit--insert-diff #t
+          "diff" (magit-buffer-diff-range) "-p" "--no-prefix"
+          (and (member "--stat" args) "--numstat")
+          (magit-buffer-diff-typearg)
+          args "--"
+          files)))
 
     (define (magit--insert-diff keep-error . args)
       ;; GNU Emacs's `magit--insert-diff' (`:2552'). The C's
@@ -4655,6 +4661,7 @@ it receives either three or five arguments; the signature has to be
                   (wash)))))))
 
     (define (magit-diff--maybe-add-stat-arguments args)
+      (set! args (or args '()))
       (if (member "--stat" args)
           (append (let ((extra (*magit-diff-extra-stat-arguments*)))
                     (if (procedure? extra) (extra) extra))
@@ -5206,5 +5213,50 @@ With a prefix argument also expand it."
                                   magit-revision-setup-buffer)
     (register-magit-setup-buffer! 'magit-merge-preview-mode
                                   magit-merge-preview-setup-buffer)
+
+    ;; The section hooks' real standards. The declarations above leave
+    ;; them empty because `define-custom' evaluates STANDARD when it
+    ;; runs; Emacs's standards name inserters defined later in this
+    ;; file, so they are installed here. `magit-insert-xref-buttons'
+    ;; is not carried (xref is not ported) and is left out, as are the
+    ;; six revision inserters' neighbours' dependencies.
+    (magit-diff-sections-hook (list magit-insert-diff))
+    (magit-revision-sections-hook
+     (list magit-insert-revision-tag
+           magit-insert-revision-headers
+           magit-insert-revision-message
+           magit-insert-revision-notes
+           magit-insert-revision-diff))
+
+    ;; The transient half of the five revision-sections jumpers and the
+    ;; two changes jumpers (`magit-diff.el:2307-2313', `:3497-3519'):
+    ;; the bodies are written out above.
+    (magit--register-section-jumper!
+     magit-jump-to-revision-headers "Headings" 'headers #f
+     magit-insert-revision-headers)
+    (magit--register-section-jumper!
+     magit-jump-to-revision-message "Message" 'commit-message #f
+     magit-insert-revision-message)
+    (magit--register-section-jumper!
+     magit-jump-to-revision-notes "Notes" 'notes #f
+     magit-insert-revision-notes)
+    (magit--register-section-jumper!
+     magit-jump-to-unstaged "Unstaged changes" 'unstaged #f
+     magit-insert-unstaged-changes)
+    (magit--register-section-jumper!
+     magit-jump-to-staged "Staged changes" 'staged #f
+     magit-insert-staged-changes)
+    ;; `magit-jump-to-diffstat-or-diff' is a `transient-define-suffix'
+    ;; in Emacs (`magit-diff.el:2317'), not a section jumper.
+    (transient--register-suffix!
+     magit-jump-to-diffstat-or-diff transient-suffix
+     (list ':description "Diffstat"
+           ':inapt-if-not
+           (lambda ()
+             (let loop ((children (oref (magit-root-section) children)))
+               (cond ((null? children) #f)
+                     ((eq? (oref (car children) type) 'diffstat)
+                      (car children))
+                     (else (loop (cdr children))))))))
 
   ))

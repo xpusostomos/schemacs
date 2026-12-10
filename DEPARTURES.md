@@ -37056,3 +37056,136 @@ why every pty check of Magit passed.
 `magit-section-test.scm`'s `visibility` group drives
 `magit-section-maybe-update-visibility-indicator` with
 `*window-system*` bound to `pgtk`, which is the branch that failed.
+
+# Magit's screen, and the transient bugs under it (2026-12-10)
+
+Chris, from using the Magit status buffer: the word "fringe" came out before
+items; TAB on a section then TAB again left every line showing only its first
+character; there was no blank line after the last untracked item; the Stashes
+section looked open with only first characters; and Magit felt very slow to
+start. The first four were the redisplay and Magit's section visibility; the
+fifth is measured below. Chasing them found a chain of transient bugs that no
+test had reached, and two window/buffer lifecycle bugs.
+
+## The redisplay
+
+**A `display` property of `(left-fringe BITMAP [FACE])` replaces the text it
+covers with a fringe glyph; the text itself is not displayed.** `xdisp.c:6378`
+`handle_single_display_spec`: on a non-window frame it returns 1 ("POSITION
+has been advanced across the text") without pushing an iterator; on a window
+frame it records `it->left_user_fringe_bitmap`/`..._face_id` and the glyph
+replaces the characters. Magit's visibility indicator is an overlay
+`before-string` of `(propertize "fringe" 'display '(left-fringe ...))`
+(`magit-section.el`), so the literal word is only the carrier and must never
+be drawn. `indentc.scm`'s `line-display-texts` now answers "" for a
+`(left-fringe ...)`/`(right-fringe ...)` run, and `xdisp.scm`'s
+`%push-overlay-string!` skips the carrier characters while
+`%fringe-display-at`/`%string-fringe-display` record the bitmap on the row.
+`build-row!` sets `glyph-row-left/right-user-fringe-bitmap` and
+`draw-row-fringes!` draws it in preference to the continuation indicator. On
+a terminal the fringe width is 0 and the carrier is simply suppressed, which
+is the C's `return 1` for `!FRAME_WINDOW_P`.
+
+**A line hidden by `invisible` produces no row at all, newlines included.**
+`handle_invisible_prop` (xdisp.c:5206) and `skip_invisible` (xdisp.c) move
+the scan across the whole hidden run, including the line breaks; Emacs's rows
+are built from what is visible. The renderer stepped a line at a time, so a
+wholly invisible line produced a row containing only the characters before
+the hidden run began - the user's "every line now shows only the first
+character". `indentc.scm` has `%visible-line-start`, the C's skip over hidden
+lines, and the redisplay's row loop uses it for the window's start and for
+each next row.
+
+**Overlay strings at an invisible position are not loaded.** `load_overlay_strings`
+(xdisp.c:7080) skips a string anchored at an invisible position unless the
+overlay itself is what makes the position invisible (`position_invisible` and
+`reached`). Without that test the ellipsis/indicator before-strings of a
+collapsed section kept being drawn over the blank rows the hidden text left.
+`overlay-strings-at` computes the position's invisibility and records only
+the strings the C would load.
+
+## The transient bugs
+
+1. **`transient--init-objects` applied the prefix's setter.** The C is
+   `(setq transient--prefix (transient--init-prefix ...))`
+   (`transient.el:2588`); the port wrote `((*transient--prefix* (transient--init-prefix name params)))`,
+   whose extra parens apply the setter's answer - a parameter's setter
+   answers the old value - so the first prefix setup applied #f and every
+   Magit prefix died with "Wrong type to apply: #f".
+2. **`*overriding-terminal-local-map*` is a plain variable, not a
+   parameter.** `keyboard.scm` defines it with `define`; its value is the
+   list of pushed keymaps. Two transient sites called it
+   (`(*overriding-terminal-local-map*)`), applying that list - "Wrong type
+   to apply: (#<keymap> #<keymap>)". They read it bare now.
+3. **`transient--symbol-value`'s minor-mode fallback applied the list**:
+   `((*minor-mode-list*))` instead of `(*minor-mode-list*)`, so any
+   `:if-nil`/`:if-non-nil` naming a symbol that reached that arm died with
+   the whole minor-mode list as the operator.
+4. **`transient--maybe-set-value` sent the nil `remember-value` to the
+   variable reader.** The C's `(symbolp nil)` is true and `(symbol-value
+   nil)` is nil; the port's cond fell through to
+   `transient--symbol-value` with #f, so every transient exit with the
+   default (nil) `remember-value` reported "No way to read the variable
+   `#f' here". The cond now mirrors the C, with an explicit #f arm.
+5. **The menu's display action named `display-buffer-in-side-window`,
+   which is not ported.** Side windows (`window-side`, `window-slot`, the
+   side-window redisplay) do not exist here, so the action list fell
+   through to the generic policy, which reused a window and recorded a
+   `quit-restore` of `other`; `transient--delete-window` leaves such a
+   window alone by design, so every transient left a stray window showing
+   the killed menu buffer. The option's default is now
+   `display-buffer-below-selected` (Emacs's non-side placement), whose
+   window transient deletes on exit. **Named departure**: Emacs's
+   side-bottom window is a below-selected window here.
+
+## Magit's section jumpers
+
+`magit-define-section-jumper` had been a plain command since before transient
+was ported; its suffixes therefore had no `:description`, `:if` or
+`:inapt-if-not`, so the Jump menu read `(BUG: no description)` and showed
+sections that were not there. `magit-section.scm` now has
+`magit--register-section-jumper!`, the runtime half of Emacs's macro
+expansion (`magit-section.el:911`), registering the prototype through
+`transient--register-suffix!` (exported for it): description, an `:inapt-if-not`
+that asks `magit-get-section` for the section, and an `:if` that asks whether
+the current mode's `<mode-without-mode>-sections-hook` inserts the section -
+the C's `(symbol-value (intern (format ...)))`, resolved through the section
+hook registry. The fifteen jumpers in `magit-status`, `magit-diff`,
+`magit-log` and `magit-stash` register it after defining their bodies.
+
+Two Magit sections hooks were declared with an empty standard and never given
+theirs: `magit-diff-sections-hook` and `magit-revision-sections-hook`
+(`magit-diff.el:128`, `:404`). They are now Emacs's lists, less
+`magit-insert-xref-buttons` (xref is not ported), installed at the end of the
+library. That exposed a nil-list bug in `magit-insert-diff`: Emacs's
+`(member "--stat" nil)` is nil and Guile's raises, and the buffer's argument
+list answers this tree's #f when nothing set it. It coerces now.
+
+## Two window and buffer lifecycle departures
+
+- **`replace-buffer-in-windows` walked only the selected window.** The
+  comment said so; `replace_buffer_in_windows` (`window.c:3722`) walks every
+  window of every frame. The transient menu's window is not selected, so it
+  kept showing its killed buffer and the menu stayed on screen after exit.
+  It now replaces the buffer in every window of `(*frame-list*)`, leaving
+  the minibuffer window alone.
+- **`frame-or-buffer-changed-p` assumed every buffer in the list has a
+  name.** `FOR_EACH_LIVE_BUFFER` (`buffer.h:1329`) walks the buffer alist,
+  where a killed buffer is not present; the tree's list can briefly hold one,
+  and `(string-ref (buffer-name b) 0)` then crashed the editor when a
+  transient's menu buffer was killed inside a redisplay. The filter skips a
+  buffer without a string name.
+- `%kill-buffer`'s query loop treated `*kill-buffer-query-functions*` of #f
+  as a list. Emacs's nil is this tree's #f as well as '(); it walks nothing
+  when the option is #f, as `(while (consp tail) ...)` does.
+
+## Startup: measured, not pathological
+
+`C-x g` to the status text drawn on a terminal, compiled: **1.20 s** here;
+real Emacs 31.1 with the developer's installed Magit, loading Magit on the
+first `C-x g` through autoloads and with local variables disabled:
+**0.95 s**, on the same repository. So the first Magit start is within about a
+quarter of Emacs's; the status build itself was measured earlier at ~1.0 s
+headless, 0.67 s of it GC. An editor started before these fixes is running the
+old code, and the installed `se` is a snapshot: reinstall and restart before
+judging the speed or the menu.

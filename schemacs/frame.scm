@@ -5326,13 +5326,23 @@ first (leftmost) menu-bar item; you can select other items by typing
       ;; here rather than by the caller: while the dying buffer is still
       ;; listed, `other-buffer' cannot hand it straight back.
       ;;
-      ;; One window per frame for now, so the walk is the selected
-      ;; frame's window.
+      ;; **Every window of every frame**, which is the C's
+      ;; `walk_windows' - not just the selected window. A transient
+      ;; menu's window is not selected and used to keep showing its
+      ;; killed buffer, so the menu stayed on screen and the
+      ;; redisplay met a buffer with no name. The minibuffer window
+      ;; is left alone, as the C's `replace_buffer_in_windows_safely'
+      ;; does for a prompt.
       ;;--------------------------------------------------------------
-      (let ((window (and (*current-frame*) (selected-window))))
-        (when (and window (eq? (window-buffer window) buffer))
-          (set-window-buffer! window (other-buffer buffer)))
-        #t))
+      (for-each
+       (lambda (window)
+         (when (and (window-live-p window)
+                    (eq? (window-buffer window) buffer))
+           (set-window-buffer! window (other-buffer buffer))))
+       (apply append
+              (map (lambda (frame) (window-list frame 'never))
+                   (*frame-list*))))
+      #t)
     ;; The two seams, installed here because this is the library that has
     ;; the window code. `(schemacs buffer)' calls them where the C
     ;; would call into `window.c' directly.

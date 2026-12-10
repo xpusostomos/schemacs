@@ -28395,3 +28395,111 @@ mode does for `version-control`, to avoid a menu-bar cycle).
 `test/vc/add-log-test.scm` (4) pins the date, the merge and a
 `smerge-resolve` of two ChangeLog entries, all Emacs-measured; the only
 named gap left is timezone.el for old-style dates.
+
+# Handoff — Magit's screen, the fringe display spec, and the transient bug chain (2026-12-10)
+
+Chris used the Magit status buffer and reported: the literal word "fringe"
+before many items; TAB to open a section then TAB to close left every line
+showing only its first character; no blank line after the last untracked
+item (real Emacs has one); Stashes looked open but showed first characters;
+and Magit started very slowly. The first four are fixed; the fifth is
+measured and within a quarter of Emacs's own first start. DEPARTURES.md's
+section of this date has the C for every rule; this is what the next session
+needs.
+
+## The redisplay (shared; full battery run)
+
+- **A `display` spec of `(left-fringe BITMAP [FACE])` suppresses its carrier
+  text and sets the row's user fringe bitmap** (`xdisp.c:6378`). Magit's
+  section indicator is a `before-string` of `(propertize "fringe" 'display
+  '(left-fringe ...))`, so the word was drawn. `line-display-texts` answers
+  "" for a fringe run; `%push-overlay-string!` skips the carrier;
+  `%fringe-display-at`/`%string-fringe-display` record the bitmap, which
+  `build-row!` puts on the row and `draw-row-fringes!` draws ahead of the
+  continuation indicator. On a terminal a fringe frame has width 0, and the
+  C's non-window arm (`return 1`) only suppresses the carrier.
+- **A wholly invisible line produces no row.** `%visible-line-start`
+  (`indentc.scm`) is `handle_invisible_prop`/`skip_invisible`: the newline
+  belongs to the hidden run. The redisplay's row loop starts the window at
+  `%visible-line-start` and steps by it. This is what made a closed section
+  show every line's first character.
+- **Overlay strings at an invisible position are not loaded**
+  (`load_overlay_strings`, `xdisp.c:7080`): `overlay-strings-at` now checks
+  the position's invisibility and the overlay's own contribution.
+
+## The transient bugs (one chain, found by driving the real menus)
+
+1. `transient--init-objects` double-applied the prefix setter:
+   `((*transient--prefix* ...))` applies the *old* value a parameter setter
+   answers, so every prefix setup died with "Wrong type to apply: #f". The
+   C is `(setq transient--prefix ...)` (`transient.el:2588`).
+2. `*overriding-terminal-local-map*` is a **plain variable** in
+   `keyboard.scm` (the list of pushed keymaps). Two transient sites called
+   it; fixed to bare reads.
+3. `transient--symbol-value`'s minor-mode fallback was
+   `((*minor-mode-list*))` - applied the list. Fixed.
+4. `transient--maybe-set-value` sent a nil `remember-value` to the variable
+   reader; Emacs's `(symbolp nil)` is true and `(symbol-value nil)` is nil.
+   The cond mirrors the C now, with `(else #f)`.
+5. The menu action named `display-buffer-in-side-window`, **not ported**
+   (no side windows); the fall-through recorded a `quit-restore` of `other`,
+   which `transient--delete-window` deliberately leaves alone, so every
+   transient left a stray window. The default action is now
+   `display-buffer-below-selected`, Emacs's non-side placement - a named
+   departure until side windows exist.
+
+## Magit's jump menu and diff buffer
+
+- `magit--register-section-jumper!` (`magit-section.scm`) is the runtime
+  half of `magit-define-section-jumper`: `:description`, `:inapt-if-not`
+  (`magit-get-section`), `:if` (the current mode's `<mode>-sections-hook`
+  contains the inserter, through the section-hook registry). The fifteen
+  handwritten jumpers in magit-status/diff/log/stash register it. The Jump
+  menu shows Emacs's labels and hides sections that are absent.
+- `magit-diff-sections-hook` and `magit-revision-sections-hook` had empty
+  standards and never got theirs; they are Emacs's lists less
+  `magit-insert-xref-buttons` (xref unported), installed at the end of
+  `magit-diff.scm`. Enabling them exposed `magit-insert-diff` passing #f to
+  `member`, which Emacs's nil tolerates; it coerces now.
+- `transient--register-suffix!` is exported; `magit-section` imports it and
+  `transient-suffix` for the helper.
+
+## Two lifecycle bugs
+
+- `replace-buffer-in-windows` walked only the selected window; it now walks
+  every window of every frame (`window.c:3722`), which is what removes the
+  menu window's killed buffer and lets the transient window go.
+- `frame-or-buffer-changed-p` skipped no-named buffers; `FOR_EACH_LIVE_BUFFER`
+  never sees one, and the crash ("string-ref #f") was how a transient exit
+  killed the editor. `%kill-buffer` also now tolerates a #f
+  `kill-buffer-query-functions`.
+
+## Startup
+
+`C-x g` to the status text, terminal, compiled: **1.20 s**; real Emacs 31.1
+with installed Magit autoloaded on the same repo: **0.95 s**. No pathological
+cost was found. **Restart and `make install-local` before judging** - a
+running editor keeps its code and the installed `se` is a snapshot.
+
+## Tests and wiring
+
+- `test/apps/tty-editor-test.scm` +1 (401): a buffer shown only in a
+  *non-selected* window is replaced when killed; it binds `*frame-list*` and
+  `*current-buffer*` (select-window pins the latter).
+- `test/menu-bar-menus-test.scm` +1 (44): a nameless buffer in the list is
+  skipped by `frame-or-buffer-changed-p`; the test uses `allocate-buffer`
+  because renaming a *listed* buffer to #f leaves it in the list.
+- `test/transient-test.scm` +3 (157): `transient--init-objects`/`-init-transient`
+  sets the prefix without applying it; `transient--symbol-value` on a
+  minor-mode variable reads the list; `transient--maybe-set-value 'exit`
+  with a nil `remember-value` does not raise.
+- `test/external/magit/magit-diff-test.scm`: the sections hooks' standards
+  are now Emacs's (`(magit-insert-diff)`, and the five revision inserters).
+- **`schemacs/imports.scm` needs regeneration** (`tools/gen-imports.scm`;
+  `--check` reports it) for the new exports; it was not regenerated while
+  the full battery was running and is owed before commit.
+
+**Owed:** the full suite battery on the settled tree (started; see
+`/tmp/full-suites.out`) and `tools/pty-check.py` alone. Named gaps left:
+side windows, the transient window's quit-restore on a reused window, and
+`magit-jump-to-diffstat-or-diff`'s `:inapt-if-not` simplification.

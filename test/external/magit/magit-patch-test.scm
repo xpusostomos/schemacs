@@ -29,6 +29,10 @@
  (only (schemacs external magit magit-git)
        *magit-process-git-function* magit--git-executable
        magit-process-git-arguments)
+ ;; Loaded for its seam: the diff insertion now runs the real
+ ;; `magit-diff-sections-hook`, and `magit-maybe-make-margin-overlay`
+ ;; comes through the function magit-margin installs as it loads.
+ (schemacs external magit magit-margin)
  (only (schemacs external magit magit-patch)
        magit-patch magit-patch-create magit-patch-save
        magit-format-patch-select-thread-style

@@ -167,6 +167,7 @@
          frame-edges frame-position frame-parent frame-monitor-attributes
          frame-parameter modify-frame-parameters frame-resize-pixelwise
          window-box-width window-box-height window-right-fringe-width
+         recenter set-window-start
          window-scroll-bar-height window-bottom-divider-width
          window-wants-tab-line window-wants-mode-line
          *window-mode-line-format-function* window-tab-line-height
@@ -287,6 +288,7 @@
     ;; library's; the bitmaps, their faces and the alist it chooses them
     ;; through are `(schemacs fringe)`'s.
     (only (schemacs fringe)
+          lookup-fringe-bitmap
           get-logical-fringe-bitmap get-fringe-bitmap-data
           fringe-bitmap-bits fringe-bitmap-height fringe-bitmap-width
           fringe-bitmap-period fringe-bitmap-align fringe-bitmap-face
@@ -317,7 +319,7 @@
           *line-reserve-width* *line-unit-width*
           *line-reserve-width-function*
           %call-with-line-measure
-          vertical-motion line-next-start window-start)
+          vertical-motion line-next-start %visible-line-start window-start)
     ;; `mode-line-eol-desc' reads the buffer's coding system: its eol
     ;; half is what the mnemonic is drawn from.
     (only (schemacs coding)
@@ -418,6 +420,10 @@
           glyph-row-visible-height set-glyph-row-visible-height!
           glyph-row-left-fringe-bitmap set-glyph-row-left-fringe-bitmap!
           glyph-row-right-fringe-bitmap set-glyph-row-right-fringe-bitmap!
+          glyph-row-left-user-fringe-bitmap
+          set-glyph-row-left-user-fringe-bitmap!
+          glyph-row-right-user-fringe-bitmap
+          set-glyph-row-right-user-fringe-bitmap!
           glyph-row-left-fringe-face set-glyph-row-left-fringe-face!
           glyph-row-right-fringe-face set-glyph-row-right-fringe-face!
           glyph-row-left-fringe-offset set-glyph-row-left-fringe-offset!
@@ -509,7 +515,7 @@
     ;; `find_newline' (`search.c:675'), which is what the C's
     ;; `scan_newline' is - the line arithmetic `message-dolog' walks the
     ;; log with.
-    (only (schemacs search) find-newline)
+    (only (schemacs search) find-newline re-search-forward)
     (only (schemacs faces) *undefined-face-attribute*
           ;; `%z' asks whether this frame has a window system behind it,
           ;; and the mode line's `:box` is read with the base face as the
@@ -3685,10 +3691,19 @@ buffer size, the line number and the column number."
                          ((glyph-row-continued? row)
                           (get-logical-fringe-bitmap 'continuation #t #f))
                          (else 0))))
-            (when (> left-width 0)
-              (draw-fringe-bitmap! window row left #t))
-            (when (> right-width 0)
-              (draw-fringe-bitmap! window row right #f))))))
+            ;; **A user fringe bitmap wins over the indicator**
+            ;; (`draw_row_fringe_bitmaps`, `fringe.c:891': the row's
+            ;; `left_user_fringe_bitmap` is drawn when non-zero, else
+            ;; the continuation/truncation one).
+            (let ((user-left (glyph-row-left-user-fringe-bitmap row))
+                  (user-right (glyph-row-right-user-fringe-bitmap row)))
+              (when (> left-width 0)
+                (draw-fringe-bitmap! window row
+                                     (if (> user-left 0) user-left left) #t))
+              (when (> right-width 0)
+                (draw-fringe-bitmap! window row
+                                     (if (> user-right 0) user-right right)
+                                     #f)))))))
 
     (define (draw-special-glyph! window row x glyph)
       ;; The continuation glyph (`\') or the truncation glyph (`$') in a
@@ -3884,7 +3899,21 @@ buffer size, the line number and the column number."
       ;; shows both the before- and after-strings of an overlay whose
       ;; text is hidden (there is no `invisible' property here).
       ;;--------------------------------------------------------------
-      (let ((entries
+      (let* ((here (current-buffer))
+             ;; Would the iterator *visit* this position? Invisible text
+             ;; is skipped by `handle_invisible_prop`, and overlay
+             ;; strings are loaded only at positions the iterator
+             ;; reaches - so a section's per-heading visibility
+             ;; indicator, whose overlay is hidden under the section's
+             ;; own `invisible' overlay, is not drawn once the section
+             ;; is closed. The C still shows the before/after strings of
+             ;; the overlay that *causes* the invisibility
+             ;; (`load_overlay_strings`' `add_overlay_start`,
+             ;; `xdisp.c:7085`), which the `own` test below keeps.
+             (position-invisible
+              (text-prop-means-invisible
+               (get-char-property position 'invisible here) here))
+             (entries
              ;; the C's query is over `[charpos - 1, charpos + 1]' - the
              ;; tree walk's coarse filter - and the exact `start ==
              ;; charpos' / `end == charpos' test comes after; an overlay
@@ -3899,10 +3928,17 @@ buffer size, the line number and the column number."
                  (let* ((ov (car ovs))
                         (start (overlay-start ov))
                         (end (overlay-end ov))
-                        (before (and (overlay-applies-to-window? ov)
+                        (own-invisible
+                         (text-prop-means-invisible
+                          (overlay-get ov 'invisible) here))
+                        (reached? (or (= position-invisible 0)
+                                      (not (= own-invisible 0))))
+                        (before (and reached?
+                                     (overlay-applies-to-window? ov)
                                      (= start position)
                                      (overlay-get ov 'before-string)))
-                        (after (and (overlay-applies-to-window? ov)
+                        (after (and reached?
+                                    (overlay-applies-to-window? ov)
                                     (= end position)
                                     (overlay-get ov 'after-string))))
                    (loop (cdr ovs)
@@ -4969,6 +5005,35 @@ buffer size, the line number and the column number."
               (loop (+ i 1) (+ col w) rs))))
         (cons vec n)))
 
+    (define (%fringe-display-at text i)
+      ;; The `(left-fringe BITMAP [FACE])' / `(right-fringe ...)' display
+      ;; specification on character I of TEXT, as `(SIDE . BITMAP-ID)',
+      ;; or #f. GNU Emacs's `handle_single_display_spec'
+      ;; (`xdisp.c:6378') reads the same three elements; the text it
+      ;; covers produces no character glyph anywhere - on a non-window
+      ;; frame the C returns 1 ("POSITION has been advanced across the
+      ;; text") and on a window-system frame it produces a FRINGE_BITMAP
+      ;; glyph for the row's fringe instead.
+      ;;--------------------------------------------------------------
+      (let ((spec (get-text-property i 'display text)))
+        (if (and (pair? spec)
+                 (memq (car spec) '(left-fringe right-fringe))
+                 (pair? (cdr spec))
+                 (symbol? (cadr spec)))
+            (cons (car spec) (lookup-fringe-bitmap (cadr spec)))
+            #f)))
+
+    (define (%string-fringe-display text)
+      ;; The first fringe display specification in STRING, as
+      ;; `(SIDE . BITMAP-ID)' - the C walks the string with the same
+      ;; `handle_single_display_spec' it walks buffer text with.
+      ;;--------------------------------------------------------------
+      (let loop ((i 0))
+        (if (>= i (string-length text))
+            #f
+            (let ((f (%fringe-display-at text i)))
+              (if (and f (> (cdr f) 0)) f (loop (+ i 1)))))))
+
     (define (%push-overlay-string! push! display ov+str)
       ;; Push one overlay string's characters through PUSH!, each run in
       ;; its own face: the overlay's face merged with the string's own
@@ -4985,10 +5050,15 @@ buffer size, the line number and the column number."
                  (token (lookup-face display (caddr run))))
              (let loop ((i (car run)))
                (when (< i (cadr run))
-                 (let ((ch (string (string-ref text i))))
-                   (push! ch token
-                          (max 1 (face-text-width display attrs ch)))
-                   (loop (+ i 1)))))))
+                 ;; A fringe display property makes its text produce no
+                 ;; character glyph (`handle_single_display_spec'); the
+                 ;; bitmap itself is put on the row separately.
+                 (if (%fringe-display-at text i)
+                     #f
+                     (let ((ch (string (string-ref text i))))
+                       (push! ch token
+                              (max 1 (face-text-width display attrs ch)))))
+                 (loop (+ i 1))))))
          (%string-face-runs text base))))
 
     (define (line-slice-glyphs-with-strings ed texts from to line-start ovs width)
@@ -5341,6 +5411,31 @@ buffer size, the line number and the column number."
              (n (cdr made)))
         (set-glyph-row-glyphs! row vec)
         (set-glyph-row-used! row n)
+        ;; **A fringe display property's bitmap belongs to the row's
+        ;; fringe**, not to the text: `handle_single_display_spec` makes
+        ;; a FRINGE_BITMAP glyph for the row (`xdisp.c:6378`), which
+        ;; `draw_row_fringe_bitmaps` draws in preference to the
+        ;; continuation/truncation indicators. The carrier text already
+        ;; produces no character glyph (see `%push-overlay-string!`).
+        (when any-strings?
+          (let ((left 0) (right 0))
+            (let loop ((i 0))
+              (when (< i (vector-length ovs))
+                (let ((entry (vector-ref ovs i)))
+                  (when (pair? entry)
+                    (for-each
+                     (lambda (ov+str)
+                       (let ((f (%string-fringe-display (cdr ov+str))))
+                         (when f
+                           (if (eq? (car f) 'left-fringe)
+                               (set! left (cdr f))
+                               (set! right (cdr f))))))
+                     (append (car entry) (cdr entry))))
+                  (loop (+ i 1)))))
+            (when (> left 0)
+              (set-glyph-row-left-user-fringe-bitmap! row left))
+            (when (> right 0)
+              (set-glyph-row-right-user-fringe-bitmap! row right))))
         ;; **The newline's own space glyph**, which `display_line` adds
         ;; when the row reaches the end of its line (`xdisp.c:26597`).
         ;; A row cut off at the right edge (`truncated?`) has not reached
@@ -5580,7 +5675,12 @@ buffer size, the line number and the column number."
              (window-body-height window))))
         (let loop ((row 0)
                    (y (window-box-top window))
-                   (line-start (window-start window)))
+                   ;; **A wholly invisible line has no row.** See
+                   ;; `%visible-line-start`: Emacs's `handle_invisible_prop`
+                   ;; skips the run, newlines included, so the first row of
+                   ;; a window that starts in a hidden section is the next
+                   ;; visible line.
+                   (line-start (%visible-line-start ed (window-start window))))
           (if (or (>= row vheight) (>= y y-limit) (not desired))
               #t
               (let* ((texts (line-display-texts ed line-start))
@@ -5779,7 +5879,8 @@ buffer size, the line number and the column number."
                                 (>= (car next-row) vheight))
                             #t
                             (if next
-                                (loop (car next-row) (cdr next-row) next)
+                                (loop (car next-row) (cdr next-row)
+                                      (%visible-line-start ed next))
                                 ;; **Past the buffer's end the rows below
                                 ;; the last line are built too**, which is
                                 ;; `try_window`'s loop - `while

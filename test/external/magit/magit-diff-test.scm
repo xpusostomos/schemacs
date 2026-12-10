@@ -236,11 +236,22 @@
 ;; `magit-highlight-bracket-keywords'), which are values here where
 ;; Emacs holds their symbols.
 (test-equal "the hooks that name later functions"
-  (list '() '() '()
+  ;; The sections hooks' standards are Emacs's (`magit-diff.el:128',
+  ;; `:404') and are installed at the end of the library, where the
+  ;; inserters exist; `magit-insert-xref-buttons' is not carried
+  ;; (xref is not ported) and is left out.
+  (list '() '(magit-insert-diff) '()
         '(magit-highlight-squash-markers magit-highlight-bracket-keywords))
-  (list (magit-diff-mode-hook) (magit-diff-sections-hook)
+  (list (magit-diff-mode-hook)
+        (map procedure-name (magit-diff-sections-hook))
         (magit-revision-mode-hook)
         (map procedure-name (magit-revision-wash-message-hook))))
+
+(test-equal "the revision sections hook lists Emacs's five inserters"
+  '(magit-insert-revision-tag magit-insert-revision-headers
+    magit-insert-revision-message magit-insert-revision-notes
+    magit-insert-revision-diff)
+  (map procedure-name (magit-revision-sections-hook)))
 
 (test-equal "the hunk-region hook option is a parameter"
   #t

@@ -1203,7 +1203,10 @@ Lisp programs may give this variable certain special values:
         (unless (bufferp buffer)
           (error "No such buffer" thing))
         (let ((name (buffer-name buffer))
-              (refused (let loop ((rest (*kill-buffer-query-functions*)))
+              ;; Emacs's nil is this tree's #f as well as '(): an
+              ;; unbound-everywhere option answers #f, and the C's
+              ;; `(while (consp tail) ...)' walks nothing.
+              (refused (let loop ((rest (or (*kill-buffer-query-functions*) '())))
                          (cond ((null? rest) #f)
                                ((not ((car rest))) #t)
                                (else (loop (cdr rest)))))))

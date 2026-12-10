@@ -112,6 +112,11 @@
           bookmark-get-filename bookmark-make-record-default
           bookmark-prop-get bookmark-prop-set)
     (only (schemacs core cursor-sensor) cursor-sensor-move-to-tangible)
+    ;; The runtime half of `magit-define-section-jumper`'s expansion:
+    ;; Emacs's macro emits `transient-define-suffix`, and the jumpers
+    ;; this tree writes out by hand get the same prototype from here.
+    (only (schemacs transient)
+          transient--register-suffix! transient-suffix)
     (only (schemacs thingatpt) thing-at-point)
     (only (schemacs core pcase)
           pcase pcase-let pcase-let* pcase-dolist pcase-lambda)
@@ -169,12 +174,12 @@
           add-hook remove-hook run-hooks run-hook-with-args
           run-hook-with-args-until-success define-key-after suppress-keymap
           delq remq last ensure-list user-error intern ignore-errors
-          with-silent-modifications all xor car-safe)
+          with-silent-modifications all xor car-safe string-suffix-p)
     (only (schemacs cmds) delete-char forward-char)
     (only (schemacs fns)
           mapcar mapcan mapc nreverse nconc rassq copy-sequence
-          concat mapconcat substring-no-properties %substring plist-get
-          line-number-at-pos)
+          concat mapconcat substring-no-properties %substring %length
+          plist-get line-number-at-pos)
     (only (schemacs intervals) plist-member)
     (only (schemacs fns) symbol-name)
     (only (schemacs data) make-local-variable aref)
@@ -258,7 +263,8 @@
     magit-section-forward magit-section-backward magit-section-up
     magit-section-forward-sibling magit-section-backward-sibling
     magit-mouse-set-point magit-section-goto magit-section-set-window-start
-    magit-define-section-jumper magit-section-show magit-section-hide
+    magit-define-section-jumper magit--register-section-jumper!
+    magit-section-show magit-section-hide
     magit-section-toggle magit-section-toggle-children
     magit-section-show-children magit-section-show-children-1
     magit-section-hide-children magit-section-show-headings
@@ -1429,6 +1435,48 @@ With a prefix argument also expand it." heading-datum))
                        (with-local-quit (magit-section-show section))
                        (recenter 0)))
                     (#t (message #,(datum->syntax stx not-found))))))))))))
+
+    (define (magit--register-section-jumper!
+             command heading type value inserter)
+      ;; The transient half of `magit-define-section-jumper'
+      ;; (`magit-section.el:911'): the macro expands to
+      ;; `transient-define-suffix' with a `:description', an `:if' that
+      ;; asks whether this mode's sections hook inserts the section, and
+      ;; an `:inapt-if-not' that asks whether the section is present.
+      ;; The four libraries below still write the command bodies out (the
+      ;; macro could not be used before transient was ported), so they
+      ;; register the same prototype here.
+      ;;--------------------------------------------------------------
+      (transient--register-suffix!
+       command transient-suffix
+       (list ':description heading
+             ':inapt-if-not
+             (lambda ()
+               (magit-get-section
+                (cons (cons type value)
+                      (magit-section-ident (magit-root-section)))))
+             ':if
+             (lambda ()
+               ;; `(symbol-value (intern (format "%s-sections-hook"
+               ;; (substring (symbol-name major-mode) 0 -5))))' - the
+               ;; mode's hook comes from the registry `magit-section'
+               ;; keeps for every sections hook (`%hook-parameter').
+               (let* ((name (symbol->string (major-mode)))
+                      (stem (if (string-suffix-p "-mode" name)
+                                (substring name 0 (- (%length name) 5))
+                                name))
+                      (hook (hashq-ref
+                             %section-hook-parameters
+                             (string->symbol
+                              (string-append stem "-sections-hook"))
+                             #f)))
+                 (and hook
+                      (let loop ((wanted (if (procedure? inserter)
+                                             (list inserter)
+                                             inserter)))
+                        (cond ((null? wanted) #f)
+                              ((memq (car wanted) (hook)) #t)
+                              (else (loop (cdr wanted)))))))))))
 
     ;;;;; Visibility - `:943'
 
