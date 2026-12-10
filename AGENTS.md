@@ -28715,3 +28715,53 @@ does not inherit text properties. Point in the middle of that count
 therefore does not find the section's RET remap; point on the heading
 text or its line start does. A probe that leaves point at the end of
 "Stashes" is testing the count, not the heading.
+
+# Handoff — the property walk that made Magit's arrows slow (2026-12-10)
+
+Chris: "down arrow through the unstaged changes is so so so slow ... we
+must be doing something different to emacs."
+
+## What was measured
+
+In a tty editor on this repository (status buffer, point in the
+unstaged diff, 20 x `C-n` with a redisplay each): dispatch 1-2 ms per
+key; redisplay **20-390 ms**. The same text inserted into a plain
+buffer (no text properties, no overlays) cost **2-6 ms**. So the cost
+was all in property handling, not in Magit's command or the loop.
+
+## The departure
+
+`line-display-texts` (`indentc.scm`) asked `display` and `invisible`
+at **every character**: `get-text-property`, `get-char-property`
+(overlays + text) and, on the ellipsis branch, a second
+`get-char-property` - three interval/overlay lookups a column, where
+GNU Emacs's display iterator asks at *stops*. `handle_stop`
+(`xdisp.c:3790`) computes the next `display` property change and the
+next overlay boundary, and `handle_display_prop`/
+`handle_invisible_prop` run only when the iterator arrives there.
+
+It now computes the stop with `next-single-property-change (pos,
+Qdisplay, ED, line-end)` and `next-char-property-change (pos,
+line-end)`, and fills the characters in between from the run's
+answers (only the character itself is read). The vector it answers is
+unchanged. Same state: **6-29 ms** per redisplay through the diff.
+
+The walk is wrapped in `(parameterize ((*current-buffer* ed)) ...)`:
+`next-char-property-change` has no OBJECT argument (the C works on the
+current buffer), and `vertical-motion` lays out a buffer no window
+shows - Emacs's redisplay binds the buffer for the same reason.
+
+What is left is not the property walk: on a command that moves an
+overlay Emacs also declines `current_matrix_up_to_date_p` and
+`try_window_id` (GIVE_UP 200) and falls through to `try_window`
+(`xdisp.c:20954`-`:21090`) - and lays the visible rows out in C, where
+this tree builds them in Scheme. The named next step is `try_window_id`'s
+row reuse, or cheaper per-row construction.
+
+The wheel was checked end to end on a Gtk editor under broadway by
+posting a `GdkEventScroll` (80-byte struct: type 31 at 0, window at 8,
+time 20, x/y doubles 24/32, state 40, direction 44, device 48,
+x_root/y_root 56/64) to the area's `GdkWindow` with
+`gdk_display_put_event`; the window scrolled (start 1 -> 95). A user
+who reports it not scrolling is running an editor started before the
+wheel landed - restart.

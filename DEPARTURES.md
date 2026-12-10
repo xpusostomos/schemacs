@@ -37501,3 +37501,42 @@ the second. The port read `(major-mode)` for both, so a buffer's fate
 was decided by whatever buffer point was in. Fixed; pinned in
 `magit-mode-test.scm` (a diff buffer from a magit buffer gets another
 window; a magit-mode buffer gets the selected one).
+
+## `line-display-texts` asked per character (2026-12-10)
+
+Each buffer column of a line had its `display` and `invisible`
+properties fetched, three interval/overlay lookups a character, where
+GNU Emacs's display iterator asks at *stops* - `handle_stop`
+(`xdisp.c:3790`) computes the next `display` property change and the
+next overlay boundary, and `handle_display_prop`/
+`handle_invisible_prop` run only when the iterator arrives there.
+
+Measured on the Magit status buffer (22-row terminal window): a C-n
+through the unstaged diff cost **130-390 ms** of redisplay, against
+**2-6 ms** for the same text inserted without properties.
+
+`line-display-texts` (`indentc.scm`) now walks by run:
+`next-single-property-change (pos, Qdisplay)` and
+`next-char-property-change (pos)` give the stop, and the characters in
+between reuse the run's answers, reading only their character. The
+vector it answers is unchanged (a `display` string still appears at
+each covered column, the fringe specs still answer `""`, the ellipsis
+is still the run's first column). Same state: C-n through the diff is
+now **6-27 ms**, with occasional 80 ms stops.
+
+The remaining cost is not the property walk: Emacs also lays the
+window out again on a command that moves an overlay (its
+`current_matrix_up_to_date_p` and `try_window_id`'s GIVE_UP 200 both
+decline an overlay-changed window and fall through to `try_window`,
+`xdisp.c:20954`-`:21090`), and does it in C; ours builds the same rows
+in Scheme. The next step there is the one this file has named for two
+years - `try_window_id`'s row reuse - or making the per-row Scheme
+work cheaper.
+
+A second note on the same walk: `next-char-property-change` has **no
+OBJECT argument** here (as in the C, where the Lisp function works on
+the current buffer), so the walk is wrapped in
+`(parameterize ((*current-buffer* ed)) ...)`. Emacs's redisplay does the
+same thing around a window (`set_buffer_internal`); without it
+`vertical-motion` - which lays out a buffer no window shows - raised
+"expecting struct: #f" from the current buffer being unset.

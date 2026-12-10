@@ -30,7 +30,7 @@
     (scheme base)
     (only (schemacs character) char-width)
     
-    (only (schemacs buffer) buffer-tab-width current-buffer
+    (only (schemacs buffer) buffer-tab-width current-buffer *current-buffer*
           ;; `FETCH_CHAR` (`buffer.h`) - the raw read of a named
           ;; buffer. It has no Lisp name, and it was the engine's
           ;; until 2026-10-13.
@@ -66,7 +66,8 @@
     (only (schemacs fns) %count-lines)
     (only (schemacs textprop)
           get-text-property get-char-property text-prop-means-invisible
-          next-single-property-change next-single-char-property-change)
+          next-single-property-change next-single-char-property-change
+          next-char-property-change)
     (only (schemacs syntax) skip-chars-forward)
     (only (schemacs character) string-width)
     )
@@ -449,22 +450,34 @@
       ;; The line beginning at buffer position LINE-START as the vector of
       ;; texts described above, one entry per buffer column. LINE-START is
       ;; an engine position, which is what `get-text-property' takes; the
-      ;; overlay layer is not consulted, because the C's
+      ;; overlay layer is not consulted for `display`, because the C's
       ;; `handle_display_prop' reads the text property.
       ;;
-      ;; **The characters are read at their positions** - `fetch-char' at
-      ;; `(+ line-start i)' - where this was handed the whole line as a
-      ;; string and indexed it. `init_iterator' (`xdisp.c') finds the
-      ;; row's end with `find_newline' and produces a glyph per position;
-      ;; building a string of the line first is the shortcut this file is
-      ;; shedding, one reader at a time.
+      ;; **The properties are read once per RUN, not once per
+      ;; character.** GNU Emacs's `handle_stop` (`xdisp.c:3790`) computes
+      ;; a stopping position - "process special meanings at it" - from the
+      ;; next `display` property change and the next overlay boundary, and
+      ;; the iterator calls `handle_display_prop`/`handle_invisible_prop`
+      ;; only when it arrives at a stop; between stops it copies
+      ;; characters. Asking at every character is three interval/overlay
+      ;; lookups a character (the face merge alone measured 8us a call),
+      ;; and a 90-column line of Magit's diff made a 22-row redisplay cost
+      ;; 20-36 ms against 2-6 ms for the same text with no text
+      ;; properties.
       ;;--------------------------------------------------------------
-      (let ((line-end (text-editor-get-end-of-line ed line-start)))
+      ;; **ED is made current for the walk.** `next-char-property-change`
+      ;; and `next-overlay-change` take no buffer argument (`textprop.c`'s
+      ;; `next_char_property_change` works on the current buffer, with
+      ;; OBJECT nil), and `vertical-motion` lays out a buffer no window
+      ;; shows - Emacs's `set_buffer_internal` does the same around a
+      ;; window's display (`display_mode_lines` and the row loop).
+      (parameterize ((*current-buffer* ed))
+       (let ((line-end (text-editor-get-end-of-line ed line-start)))
         (let loop ((i 0) (acc '()))
           (if (>= (+ line-start i) line-end)
               (list->vector (reverse acc))
               (let* ((pos (+ line-start i))
-                     (prop (and ed (get-text-property pos 'display ed)))
+                     (prop (get-text-property pos 'display ed))
                      ;; **`invisible` text is zero columns wide.**
                      ;; `handle_invisible_prop` (`xdisp.c:5206`) runs
                      ;; after `handle_display_prop` (`:1018`), so a
@@ -475,12 +488,32 @@
                      ;; non-nil). The ellipsis belongs to the *start* of
                      ;; a run, not to every character in it.
                      (invisible
-                      (and ed
-                           (text-prop-means-invisible
-                            (get-char-property pos 'invisible ed) ed)))
+                      (text-prop-means-invisible
+                       (get-char-property pos 'invisible ed) ed))
+                     ;; `handle_stop`: the next position either property
+                     ;; can differ at, never past the line and never the
+                     ;; position itself.
+                     (stop
+                      (let ((a (or (next-single-property-change
+                                    pos 'display ed line-end)
+                                   line-end))
+                            (b (or (next-char-property-change
+                                    pos line-end)
+                                   line-end)))
+                        (max (+ pos 1) (min line-end (min a b)))))
+                     ;; The ellipsis is the first character's, and only
+                     ;; when the character before the run is visible.
+                     (ellipsis
+                      (and (= invisible 2)
+                           (let ((before
+                                  (and (> pos (buffer-beg ed))
+                                       (not (= 0 (text-prop-means-invisible
+                                                  (get-char-property
+                                                   (- pos 1) 'invisible ed)
+                                                  ed))))))
+                             (not before))))
                      (text
                       (cond
-                       ((not ed) (fetch-char ed pos))
                        ((string? prop) prop)
                        ;; `(left-fringe BITMAP [FACE])' and its right
                        ;; twin: `handle_single_display_spec'
@@ -493,15 +526,30 @@
                              (memq (car prop) '(left-fringe right-fringe)))
                         "")
                        ((= invisible 1) "")
-                       ((= invisible 2)
-                        (let ((before (and (> pos (buffer-beg ed))
-                                           (not (= 0 (text-prop-means-invisible
-                                                      (get-char-property
-                                                       (- pos 1) 'invisible ed)
-                                                      ed))))))
-                          (if before "" "...")))
+                       ((= invisible 2) (if ellipsis "..." ""))
                        (else (fetch-char ed pos)))))
-                (loop (+ i 1) (cons text acc)))))))
+                (loop (- stop line-start)
+                      (let fill ((p pos) (acc acc))
+                        (if (>= p stop)
+                            acc
+                            (fill (+ p 1)
+                                  (cons
+                                   (if (= p pos)
+                                       text
+                                       ;; The rest of the run: the same
+                                       ;; answer, so only the character
+                                       ;; itself is read here.
+                                       (cond
+                                        ((string? prop) prop)
+                                        ((and (pair? prop)
+                                              (memq (car prop)
+                                                    '(left-fringe
+                                                      right-fringe)))
+                                         "")
+                                        ((= invisible 1) "")
+                                        ((= invisible 2) "")
+                                        (else (fetch-char ed p))))
+                                   acc)))))))))))
 
     (define (buffer-line-texts-at window line-start . args)
       ;; The texts of the line beginning at buffer position LINE-START in
@@ -1196,3 +1244,4 @@
         (if (< end (buffer-z ed)) (+ end 1) #f)))
 
     ))
+
