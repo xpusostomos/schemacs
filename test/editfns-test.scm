@@ -255,6 +255,65 @@
   "two one"
   (format "%2$s %1$s" "one" "two"))
 
+;; `styled_format' carries text properties: the format string's own move
+;; with their text to the output, and a `%s` of a *string* also carries
+;; the argument's properties (`editfns.c:3823', `:4393'). The argument's
+;; properties cover the right padding but not the left - measured on
+;; Emacs 31.1, `(format (propertize "[%5s]" 'face 'italic)
+;; (propertize "ab" 'face 'bold))' is italic at 0, bold at 1..5 and
+;; italic at 6. `%S` drops them: it is `prin1` of the string.
+(define (format-faces string)
+  (let loop ((i 0) (out '()))
+    (if (>= i (string-length string))
+        (reverse out)
+        (loop (+ i 1) (cons (get-text-property i 'face string) out)))))
+
+(test-equal "format: a %s argument's properties survive, over the right padding"
+  '(italic bold bold bold bold bold italic)
+  (format-faces (format (propertize "[%5s]" 'face 'italic)
+                        (propertize "ab" 'face 'bold))))
+
+(test-equal "format: left alignment puts the argument first, and padding after it is its own"
+  '(italic bold bold bold bold bold italic)
+  (format-faces (format (propertize "[%-5s]" 'face 'italic)
+                        (propertize "ab" 'face 'bold))))
+
+(test-equal "format: a precision truncates the argument and its properties with it"
+  '(italic bold bold italic)
+  (format-faces (format (propertize "[%.2s]" 'face 'italic)
+                        (propertize "abcdef" 'face 'bold))))
+
+;; With no properties on the format string, the argument's properties
+;; start after the *left* padding, not at the field's start (measured:
+;; `(format "%5s" (propertize "ab" 'face 'bold))' is bold only at 3..5;
+;; `%-5s' is bold throughout because the padding is on the right).
+(test-equal "format: without format properties, left padding is not the argument's"
+  '(#f #f #f bold bold)
+  (format-faces (format "%5s" (propertize "ab" 'face 'bold))))
+
+(test-equal "format: and a left-aligned field's right padding is"
+  '(bold bold bold bold bold)
+  (format-faces (format "%-5s" (propertize "ab" 'face 'bold))))
+
+(test-equal "format: a precision with a width leaves only the shown argument's own"
+  '(#f #f #f #f bold)
+  (format-faces (format "%5.1s" (propertize "ab" 'face 'bold))))
+
+(test-equal "format: %s of a string with no properties leaves the format's"
+  '(italic italic italic italic)
+  (format-faces (format (propertize "[%s]" 'face 'italic) "ab")))
+
+(test-assert "format: %S carries the format's properties, not the argument's"
+  ;; Measured on Emacs: the whole result is the format string's;
+  ;; `prin1' renders the argument as read syntax and its own `bold'
+  ;; never reaches the output. The positive half - the format's
+  ;; `italic' is there - is what keeps this from passing on an empty
+  ;; string.
+  (let ((faces (format-faces (format (propertize "[%S]" 'face 'italic)
+                                     (propertize "ab" 'face 'bold)))))
+    (and (memq 'italic faces)
+         (not (memq 'bold faces)))))
+
 (test-equal "format: the float conversions are C's, exponent and all"
   '("[3.14][1.234500e+03][1e-05]")
   (list (format "[%.2f][%e][%g]" 3.14159 1234.5 0.00001)))

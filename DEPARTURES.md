@@ -37189,3 +37189,77 @@ quarter of Emacs's; the status build itself was measured earlier at ~1.0 s
 headless, 0.67 s of it GC. An editor started before these fixes is running the
 old code, and the installed `se` is a snapshot: reinstall and restart before
 judging the speed or the menu.
+
+# 2026-12-10 - the fringe row fields, the display spec, and `format's argument properties
+
+## The fringe audit
+
+GNU Emacs computes a row's *physical* fringe bitmaps in
+`update_window_fringes` (`fringe.c:966`) and draws them in
+`draw_row_fringe_bitmaps` (`fringe.c:891`). The tree computed them at
+draw time, from the row's *user* bitmap, which had two consequences:
+
+- **A display-spec bitmap never changed.** `row_equal_p`
+  (`dispnew.c:1272`) compares the row's physical fringe fields; those
+  were never written at build time, so a row whose only change was the
+  user `(left-fringe BITMAP ...)` looked equal and was skipped - the
+  section indicator stayed as it was until something else redrew the
+  row.
+- **Spurious glyphs.** `build-row!` assigned a user bitmap only when
+  the row had overlay strings, and never reset the field otherwise;
+  `display_line` assigns `row->left_user_fringe_bitmap` from the
+  iterator and then resets the iterator every row
+  (`xdisp.c:26887`-`:26892`), so an unrelated row inherited the
+  previous row's indicator.
+
+What is carried now:
+
+- `build-row!` scans its overlay strings for a
+  `(left-fringe|right-fringe BITMAP FACE)` display spec
+  (`handle_single_display_spec`, `xdisp.c:6378`; the FACE is the spec's
+  third element over `FRINGE_FACE_ID`, `:6450`-`:6469`), assigns *both*
+  user fields and faces on every row - zero and `#f` included - then
+  calls `update-row-fringes!`.
+- `update-row-fringes!` is the C's selection: left = 0 when the fringe
+  has no width, else the user bitmap, else truncation when hscroll is
+  on and the window does not wrap, else continuation for a
+  continuation row; right = 0, else the user bitmap, else truncation
+  on a truncated row, else continuation on a continued row. The face is
+  the user face or the bitmap's own over `fringe`.
+- `draw-row-fringes!` now reads those fields instead of deciding
+  again, which is `draw_row_fringe_bitmaps`.
+- `build-blank-row!` resets every user/physical field and face to
+  zero/`#f`.
+- `row_equal?` already compares the physical fields, so a changed user
+  bitmap is a changed row even when no glyph changed.
+
+**Not carried**, and named in `update-row-fringes!`:
+`indicate_buffer_boundaries` and `indicate_empty_lines` (the
+buffer-boundary and empty-line indicators), the overlay arrow, the
+cursor bitmaps, and buffer-local fringe widths. The row fields exist
+and `row_equal_p` compares them; nothing sets them.
+`row->visible_height` is not maintained either (it stays 0), so the
+gutter clear uses `row->height`; the backends clip to the window's box,
+which is the same pixels for every row that is not partially visible at
+the window's bottom.
+
+## `format` carries argument text properties
+
+`styled_format` (`editfns.c:3823`, `:4393`) translates the format
+string's own properties with their text and, for a `%s` whose argument
+is a *string with properties*, carries the argument's too - over the
+output and its right padding, but not its left padding. `%S` (prin1)
+and non-string arguments carry none. `%styled-format` did the format
+string's and dropped the argument's, which is why Magit's "Unmerged
+into origin/master" had no `magit-branch-remote` face on the branch: the
+branch was already propertized, and `format` discarded it.
+
+The port records each `%s` string argument's interval run
+(`extend_property_ranges`' rule, `textprop.c:2123`) and applies it to
+the output at `start + (arg precision minus width)`.
+
+**Departure**: `%S` of a string renders Guile's `write` spelling, not
+Emacs's `#(\"...\" 0 2 (face bold))` read syntax, so the printed text
+differs. The properties are Emacs's (all the format string's); only the
+printed representation of the argument differs, and that is the
+standing Scheme-printer departure.

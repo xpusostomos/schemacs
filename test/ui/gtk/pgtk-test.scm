@@ -98,7 +98,8 @@
  (only (schemacs marker) marker-position set-marker)
  (only (schemacs textprop) put-text-property)
  (prefix (schemacs isearch) is:)
- (only (schemacs buffer) overlays-at overlay-get overlay-start)
+ (only (schemacs buffer) overlays-at overlay-get overlay-start
+       make-overlay overlay-put delete-overlay)
  ;; Imported for the *faces* it defines - `dired-marked' and the two
  ;; beside it are dired.el's own `defface's - which the test below
  ;; realizes. Loaded by both front ends in the real editor, so this is
@@ -2573,6 +2574,116 @@
 (set-buffer-local-value! (fr:window-buffer fringed-window)
                          'fringe-indicator-alist #f)
 (destroy-fringe-bitmap 'fringe-test-solid)
+
+;;------------------------------------------------------------------
+;; A `display' property of `(left-fringe BITMAP FACE)' - Magit's
+;; section indicator. The carrier text is not drawn, the bitmap is the
+;; row's left fringe, and the bitmap must change when the property
+;; changes: `update_window_fringes` (`fringe.c:966') records the
+;; physical bitmap on the row, `row_equal_p` compares it
+;; (`dispnew.c:1310`), and the row is redrawn. A row that no longer
+;; carries a spec must lose the bitmap - `display_line` resets the
+;; iterator's user bitmap per row (`xdisp.c:26892').
+;;------------------------------------------------------------------
+
+(define-fringe-bitmap 'fringe-test-chevron-right
+  (vector #b01100000 #b00110000 #b00011000 #b00001100
+          #b00011000 #b00110000 #b01100000 #b00000000))
+(define-fringe-bitmap 'fringe-test-chevron-down
+  (vector #b00000000 #b10000010 #b11000110 #b01101100
+          #b00111000 #b00010000 #b00000000 #b00000000))
+
+(define (indicator-frame)
+  (let* ((d (new-display))
+         (ed (allocate-buffer)))
+    (with-current-buffer ed
+      (insert "alpha\nbeta\ngamma\n")
+      (set-point ed 1)
+      (let* ((fr (fr:new-frame ed 24 80))
+             (ov (make-overlay 1 1)))
+        (fr:set-frame-parameter fr 'left-fringe 8)
+        (fr:set-frame-parameter fr 'right-fringe 8)
+        (overlay-put ov 'before-string
+                     (propertize "fringe" 'display
+                                 (list 'left-fringe
+                                       'fringe-test-chevron-right
+                                       'fringe)))
+        (list d fr ov)))))
+
+(define indicator (indicator-frame))
+(define ind-display (car indicator))
+(define ind-frame (cadr indicator))
+(define ind-ov (caddr indicator))
+(define ind-window (fr:frame-selected-window ind-frame))
+(define (render-indicator!)
+  (parameterize ((fr:*current-frame* ind-frame))
+    (xd:render! ind-frame)))
+(render-indicator!)
+
+(define (left-gutter-ink pix)
+  ;; One '#' or '.' per pixel row of the first text row's left gutter.
+  ;; The gutter is `FRAME_LEFT_FRINGE_WIDTH' pixels - 8 here - not the
+  ;; whole 9-pixel cell: the cell's last column is the text area, whose
+  ;; first glyph is ink on every row, which made every row look "inked"
+  ;; and hid the bitmap underneath.
+  (let ((gutter (fr:window-left-fringe-width ind-window)))
+    (let loop ((y 0) (acc '()))
+      (if (>= y cell-h)
+          (apply string-append (reverse acc))
+          (loop (+ y 1)
+                (cons (if (ink-in-box? pix 0 y gutter (+ y 1)) "#" ".")
+                      acc))))))
+
+(define ind-ink-right (left-gutter-ink (shot-of ind-display)))
+(test-equal "the fringe display spec chooses the row's left bitmap"
+  'fringe-test-chevron-right
+  (car (fringe-bitmaps-at-pos 1 ind-window)))
+
+;; The expanded section's indicator is the other bitmap; the row's
+;; glyphs do not change, so this is exactly the case the row diff used
+;; to skip.
+(with-current-buffer (fr:window-buffer ind-window)
+  (overlay-put ind-ov 'before-string
+               (propertize "fringe" 'display
+                           (list 'left-fringe 'fringe-test-chevron-down
+                                 'fringe))))
+(render-indicator!)
+(define ind-ink-down (left-gutter-ink (shot-of ind-display)))
+(test-equal "changing the spec changes the physical bitmap"
+  'fringe-test-chevron-down
+  (car (fringe-bitmaps-at-pos 1 ind-window)))
+(test-assert "and the gutter is actually repainted"
+  (not (string=? ind-ink-right ind-ink-down)))
+
+;; The spec moves to the third line. The first line's row is rebuilt
+;; with no user bitmap; had the build only assigned non-zero bitmaps,
+;; the old row object would keep this one.
+(with-current-buffer (fr:window-buffer ind-window)
+  (delete-overlay ind-ov)
+  (set! ind-ov (make-overlay 12 12))
+  (overlay-put ind-ov 'before-string
+               (propertize "fringe" 'display
+                           (list 'left-fringe 'fringe-test-chevron-right
+                                 'fringe))))
+(render-indicator!)
+(test-equal "a row that no longer carries the spec has no user bitmap"
+  (list #f 'fringe-test-chevron-right)
+  (list (car (fringe-bitmaps-at-pos 1 ind-window))
+        (car (fringe-bitmaps-at-pos 12 ind-window))))
+(test-assert "and its gutter is left empty"
+  (not (ink-in-box? (shot-of ind-display) 0 0
+                    (fr:window-left-fringe-width ind-window) cell-h)))
+
+;; No spec at all: no row carries one, blank rows included.
+(with-current-buffer (fr:window-buffer ind-window)
+  (delete-overlay ind-ov))
+(render-indicator!)
+(test-equal "with the overlay gone every row's fringe is empty"
+  '(#f #f #f)
+  (map (lambda (pos) (car (fringe-bitmaps-at-pos pos ind-window)))
+       (list 1 7 12)))
+(destroy-fringe-bitmap 'fringe-test-chevron-right)
+(destroy-fringe-bitmap 'fringe-test-chevron-down)
 
 (test-end "schemacs_pgtk_fringes")
 

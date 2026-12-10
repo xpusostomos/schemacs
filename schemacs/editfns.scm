@@ -46,7 +46,7 @@
     (only (scheme write) display write)
     ;; `current-buffer' and `set-buffer', which `save-excursion' saves
     ;; and restores beside point.
-    (only (guile) caddr cadddr cadr cdddr call-with-output-string
+    (only (guile) caddr cadddr cadr cdddr cddddr call-with-output-string
           datum->syntax quasisyntax syntax syntax-case unsyntax
           unsyntax-splicing with-syntax
           exact->inexact inexact->exact string-index
@@ -2922,12 +2922,19 @@ argument.  To gain access to other portions of the buffer, use
       ;; accents and apostrophes requoted by `%requote'.
       ;;
       ;; The conversions are the C's list (editfns.c:3855): s S c d i o
-      ;; x X b B e f g, and `%%'. Two named departures from the C: the
+      ;; x X b B e f g, and `%%'. One named departure from the C: the
       ;; float conversions are Guile's `~f'/`~e'/`~g' at a fixed
       ;; precision, so `%e' writes an upper-case `E' and a one-or-more
       ;; digit exponent where C writes a lower-case `e' and at least
-      ;; two; and `%s' carries none of the *argument's* text properties
-      ;; into the result, where the C carries the argument's intervals.
+      ;; two.
+      ;;
+      ;; **A `%s' string argument's own text properties are carried**
+      ;; (`arg_intervals', editfns.c:3823; the copy at `:4393'), over
+      ;; the field's right padding and not its left (`spec->start' is
+      ;; after the left padding unless the format string itself has
+      ;; properties, `:3786'-`:3800'). `%S', and `%s' of a non-string,
+      ;; go through `prin1-to-string'/`princ', whose product has no
+      ;; intervals to carry.
       ;;
       ;; **The FORMAT STRING's properties are carried**, as the C
       ;; carries them ("If the format string has text properties, ...
@@ -2938,19 +2945,25 @@ argument.  To gain access to other portions of the buffer, use
       ;; walk translates it.
       ;;--------------------------------------------------------------
       (let ((len (string-length format-string))
-            (nargs (length args)))
+            (nargs (length args))
+            (fmt-props? (pair? (text-property-list format-string 0
+                                                   (string-length format-string)
+                                                   #f))))
         (let-values
-            (((text segs)
-              (let loop ((i 0) (n 0) (parts '()) (segs '()) (pos 0))
+            (((text segs arg-props)
+              (let loop ((i 0) (n 0) (parts '()) (segs '()) (arg-props '())
+                         (pos 0))
                 (cond
                  ((>= i len)
                   (values (apply string-append (reverse parts))
-                          (reverse segs)))
+                          (reverse segs)
+                          (reverse arg-props)))
                  (else
                   (let ((ch (string-ref format-string i)))
                     (if (not (char=? ch #\%))
                         (loop (+ i 1) n (cons (string ch) parts)
                               (cons (list i (+ i 1) pos (+ pos 1)) segs)
+                              arg-props
                               (+ pos 1))
                         (let*-values
                             (((next n conversion argn flags width precision)
@@ -2958,22 +2971,37 @@ argument.  To gain access to other portions of the buffer, use
                           (if (char=? conversion #\%)
                               (loop next n (cons "%" parts)
                                     (cons (list i next pos (+ pos 1)) segs)
+                                    arg-props
                                     (+ pos 1))
                               (begin
                                 (when (>= argn nargs)
                                   (error "Not enough arguments for format string"))
-                                (let ((piece (%format-one
-                                              conversion (list-ref args argn)
-                                              (list-ref flags 0)
-                                              (list-ref flags 1)
-                                              (list-ref flags 2)
-                                              (list-ref flags 3)
-                                              (list-ref flags 4)
-                                              width precision)))
+                                (let* ((arg (list-ref args argn))
+                                       (piece (%format-one
+                                               conversion arg
+                                               (list-ref flags 0)
+                                               (list-ref flags 1)
+                                               (list-ref flags 2)
+                                               (list-ref flags 3)
+                                               (list-ref flags 4)
+                                               width precision))
+                                       (arg-props
+                                        (if (and (char=? conversion #\s)
+                                                 (string? arg)
+                                                 (pair? (text-property-list
+                                                         arg 0
+                                                         (string-length arg)
+                                                         #f)))
+                                            (cons (list arg precision
+                                                        (list-ref flags 0)
+                                                        width pos)
+                                                  arg-props)
+                                            arg-props)))
                                   (loop next n (cons piece parts)
                                         (cons (list i next pos
                                                     (+ pos (string-length piece)))
                                               segs)
+                                        arg-props
                                         (+ pos (string-length piece))))))))))))))
           (define (translate p)
             ;; A source boundary as an output boundary. The C's
@@ -3006,6 +3034,54 @@ argument.  To gain access to other portions of the buffer, use
                             (caddr item)))
                     (reverse props))
                0)))
+          ;; The arguments' intervals, `editfns.c:4390-4407': each
+          ;; string's output range is its field's start (after the left
+          ;; padding unless the format string has properties) to the
+          ;; end of the piece; a property is dropped when it starts at
+          ;; or past the new length, and stretched to it when it ended
+          ;; at the old one (`extend_property_ranges',
+          ;; textprop.c:2123).
+          (for-each
+           (lambda (rec)
+             (let* ((arg (car rec))
+                    (precision (cadr rec))
+                    (minus (caddr rec))
+                    (width (cadddr rec))
+                    (start-pos (car (cddddr rec)))
+                    (shown (%truncate-to-precision arg precision))
+                    (left (if (and (not minus) width
+                                   (> width (string-length shown)))
+                              (- width (string-length shown))
+                              0))
+                    (start (+ start-pos (if fmt-props? 0 left)))
+                    (end (let loop ((ss segs))
+                           (cond ((null? ss) (string-length text))
+                                 ((= (caddr (car ss)) start-pos)
+                                  (cadddr (car ss)))
+                                 (else (loop (cdr ss))))))
+                    (new-len (- end start))
+                    (old-len (string-length arg))
+                    (items (text-property-list arg 0 old-len #f)))
+               (when (> new-len 0)
+                 (add-text-properties-from-list
+                  text
+                  (let loop ((is items) (acc '()))
+                    (cond
+                     ((null? is) (reverse acc))
+                     (else
+                      (let* ((item (car is))
+                             (beg (car item))
+                             (finish (cadr item)))
+                        (cond ((>= beg new-len) (loop (cdr is) acc))
+                              ((or (> finish new-len)
+                                   (and (= finish old-len)
+                                        (not (= finish new-len))))
+                               (loop (cdr is)
+                                     (cons (list beg new-len (caddr item))
+                                           acc)))
+                              (else (loop (cdr is) (cons item acc))))))))
+                  start))))
+           arg-props)
           text)))
 
     (define (format format-string . args)

@@ -28503,3 +28503,63 @@ running editor keeps its code and the installed `se` is a snapshot.
 `/tmp/full-suites.out`) and `tools/pty-check.py` alone. Named gaps left:
 side windows, the transient window's quit-restore on a reused window, and
 `magit-jump-to-diffstat-or-diff`'s `:inapt-if-not` simplification.
+
+# Handoff - the fringe audit, and Magit's section indicator (2026-12-10)
+
+Chris: *"The fringe glyph is supposed to change as you expand and
+contract the section. It doesn't do it here. Even worse if you expand
+and contract sections, the side fringe gets filled with spurious fringe
+glyphs that don't belong... also when it says 'Unmerged into [branch]'
+the branch is a different color in emacs."*
+
+## Both were real, and both are fixed
+
+- **The indicator never changed** because the tree decided a row's
+  physical fringe bitmaps at *draw* time; `row_equal_p` compares the
+  physical fields, which were never written while the row was built, so
+  a row whose only change was the user `(left-fringe BITMAP FACE)`
+  compared equal and was skipped. It is `update_window_fringes` now, in
+  `xdisp.scm`'s `update-row-fringes!`, called at the end of
+  `build-row!` before the row's hash is taken. `draw-row-fringes!` reads
+  the fields rather than deciding again.
+- **Spurious glyphs** came from `build-row!` assigning a user bitmap
+  only when the row had overlay strings and never resetting it. Every
+  row assigns both user bitmaps and faces now, zero and `#f` included
+  (`display_line` resets its iterator per row, `xdisp.c:26892`).
+- **The branch's colour** was `format` dropping a `%s` argument's text
+  properties (`styled_format`, `editfns.c:3823`/`:4393`). Ported, with
+  Emacs's right-padding-not-left-padding rule.
+
+## Tests
+
+- `test/ui/gtk/pgtk-test.scm`'s `schemacs_pgtk_fringes` group: six new
+  pixel checks - the display-spec bitmap is the row's physical left
+  bitmap, changing the spec changes it and repaints the gutter, moving
+  the overlay away clears row 1, a row that no longer carries a spec has
+  no user bitmap, and with no overlay every row's fringe is empty.
+  **The gutter width is 8 pixels, not `cell-w`**: the 9th column is the
+  text area, whose first glyph is ink on every row and made every row
+  look inked. pgtk-test is 231 passes, 0 fails.
+- `test/editfns-test.scm`'s format group: eight rows measured on Emacs
+  31.1 - with format-string properties, `%5s`/`%-5s` carry the
+  argument's face over its text and the right padding and `%.2s`
+  truncates with it; without them, `%5s` leaves the left padding
+  unpropertized and `%5.1s` shows only the shown character's; `%s` of a
+  plain string keeps only the format's, and `%S` keeps the format's and
+  never the argument's (asserted positive-and-negative). editfns-test
+  is 90.
+- The touch-down probe for the fringe machinery is `/tmp/fringe-probe.scm`
+  (not checked in): build a `<pgtk-display>` frame with 8-pixel
+  fringes, add/change/remove an overlay `before-string` with a
+  `(left-fringe ...)` display spec, and read the row fields and PNG.
+
+## Verified
+
+The full suite battery on the settled tree: **238 suites, exit 0**
+(`editfns-test` 90, `pgtk-test` 231), and `tools/pty-check.py`
+**128/128**, run alone. `tools/gen-imports.scm --check` is clean (no
+exports changed). The remaining fringe items - buffer-boundary/
+empty-line indicators, overlay arrow, cursor bitmaps, buffer-local
+fringe widths, `visible_height` - are named in `update-row-fringes!`
+and DEPARTURES.md. `make -j8 install-local` refreshes the `se`
+snapshot; restart a running editor before looking.

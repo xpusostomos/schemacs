@@ -424,6 +424,10 @@
           set-glyph-row-left-user-fringe-bitmap!
           glyph-row-right-user-fringe-bitmap
           set-glyph-row-right-user-fringe-bitmap!
+          glyph-row-left-user-fringe-face
+          set-glyph-row-left-user-fringe-face!
+          glyph-row-right-user-fringe-face
+          set-glyph-row-right-user-fringe-face!
           glyph-row-left-fringe-face set-glyph-row-left-fringe-face!
           glyph-row-right-fringe-face set-glyph-row-right-fringe-face!
           glyph-row-left-fringe-offset set-glyph-row-left-fringe-offset!
@@ -3608,7 +3612,17 @@ buffer size, the line number and the column number."
             (face->attribute (list face 'fringe))
             (face->attribute 'fringe))))
 
-    (define (draw-fringe-bitmap! window row index left?)
+    (define (fringe-token-for face index)
+      ;; `draw_fringe_bitmap_1`'s face when the row names one: the face
+      ;; is the user fringe's (`(left-fringe BITMAP FACE)`), or the
+      ;; bitmap's own, merged over the `fringe` face. A row with no
+      ;; bitmap (index 0) still repaints the gutter in the fringe face.
+      ;;--------------------------------------------------------------
+      (if (and (> index 0) face)
+          (face->attribute (list face 'fringe))
+          (fringe-token index)))
+
+    (define (draw-fringe-bitmap! window row index left? . face-arg)
       ;; One bitmap in the left or right fringe: `fringe.c`'s
       ;; `draw_fringe_bitmap_1` (`:576`). The bitmap is clipped to the
       ;; gutter, centred in it, and aligned in the row by its own
@@ -3616,7 +3630,8 @@ buffer size, the line number and the column number."
       ;; bitmap index of 0 draws no bits but still repaints the gutter,
       ;; which is the C's clear-the-fringe path.
       ;;--------------------------------------------------------------
-      (let* ((display (current-display))
+      (let* ((face (if (pair? face-arg) (car face-arg) #f))
+             (display (current-display))
              (box-left (window-box-left window))
              (box-width (window-box-width window))
              (gutter (if left? (window-left-fringe-width window)
@@ -3641,69 +3656,43 @@ buffer size, the line number and the column number."
                          (else 0))))
              (clear-x (if left? (- box-left gutter)
                           (+ box-left box-width))))
-        (set-glyph-row-left-fringe-bitmap! row
-          (if left? index (glyph-row-left-fringe-bitmap row)))
-        (set-glyph-row-right-fringe-bitmap! row
-          (if left? (glyph-row-right-fringe-bitmap row) index))
-        (if left?
-            (begin
-              (set-glyph-row-left-fringe-face! row (fringe-bitmap-face index))
-              (set-glyph-row-left-fringe-offset! row 0))
-            (begin
-              (set-glyph-row-right-fringe-face! row (fringe-bitmap-face index))
-              (set-glyph-row-right-fringe-offset! row 0)))
-        (set-glyph-row-fringe-bitmap-periodic! row (> period 0))
+        ;; **The row's fields are not written here.** `fringe.c`'s
+        ;; `update_window_fringes` has already chosen the physical
+        ;; bitmap, face, offset and period and recorded them on the row
+        ;; (`update-row-fringes!`), and `draw_row_fringe_bitmaps` only
+        ;; draws what they say. Writing them again at draw time made the
+        ;; draw path a second decider - and a row that was never drawn
+        ;; kept whatever this had put there.
         (draw-fringe! display window row
                       (make-fringe-draw-params
                        x y wd h
                        (if fb (fringe-bitmap-bits fb) #f)
                        bw dh
                        clear-x y0 gutter (glyph-row-height row)
-                       (fringe-token index)
+                       (fringe-token-for face index)
                        #f))))
 
     (define (draw-row-fringes! window row)
-      ;; `draw_row_fringe_bitmaps` (`fringe.c:891`). The logical
-      ;; indicators and their physical bitmaps are chosen through
-      ;; `fringe-indicator-alist`, so a user's replacement is honoured;
-      ;; the buffer-boundary and empty-line indicators join this pass
-      ;; when `update_window_fringes` is ported.
+      ;; `draw_row_fringe_bitmaps` (`fringe.c:891`): draw the row's two
+      ;; physical bitmaps. `update_window_fringes` (`fringe.c:966') has
+      ;; already chosen them from the user bitmap or the
+      ;; continuation/truncation indicators, and recorded them on the
+      ;; row, so this reads the fields rather than deciding again -
+      ;; deciding here as well is how the two could disagree.
       ;;--------------------------------------------------------------
       (let ((display (current-display)))
         (when (and display
                    (window-system-display? display)
                    (or (> (window-left-fringe-width window) 0)
                        (> (window-right-fringe-width window) 0)))
-          (let* ((left-width (window-left-fringe-width window))
-                 (right-width (window-right-fringe-width window))
-                 (left (cond
-                        ((zero? left-width) 0)
-                        ((and (not (window-wraps? window))
-                              (> (%window-hscroll window) 0))
-                         (get-logical-fringe-bitmap 'truncation #f #f))
-                        ((glyph-row-continuation-line? row)
-                         (get-logical-fringe-bitmap 'continuation #f #f))
-                        (else 0)))
-                 (right (cond
-                         ((zero? right-width) 0)
-                         ((glyph-row-truncated-on-right? row)
-                          (get-logical-fringe-bitmap 'truncation #t #f))
-                         ((glyph-row-continued? row)
-                          (get-logical-fringe-bitmap 'continuation #t #f))
-                         (else 0))))
-            ;; **A user fringe bitmap wins over the indicator**
-            ;; (`draw_row_fringe_bitmaps`, `fringe.c:891': the row's
-            ;; `left_user_fringe_bitmap` is drawn when non-zero, else
-            ;; the continuation/truncation one).
-            (let ((user-left (glyph-row-left-user-fringe-bitmap row))
-                  (user-right (glyph-row-right-user-fringe-bitmap row)))
-              (when (> left-width 0)
-                (draw-fringe-bitmap! window row
-                                     (if (> user-left 0) user-left left) #t))
-              (when (> right-width 0)
-                (draw-fringe-bitmap! window row
-                                     (if (> user-right 0) user-right right)
-                                     #f)))))))
+          (when (> (window-left-fringe-width window) 0)
+            (draw-fringe-bitmap! window row
+                                 (glyph-row-left-fringe-bitmap row) #t
+                                 (glyph-row-left-fringe-face row)))
+          (when (> (window-right-fringe-width window) 0)
+            (draw-fringe-bitmap! window row
+                                 (glyph-row-right-fringe-bitmap row) #f
+                                 (glyph-row-right-fringe-face row))))))
 
     (define (draw-special-glyph! window row x glyph)
       ;; The continuation glyph (`\') or the truncation glyph (`$') in a
@@ -5020,7 +5009,12 @@ buffer size, the line number and the column number."
                  (memq (car spec) '(left-fringe right-fringe))
                  (pair? (cdr spec))
                  (symbol? (cadr spec)))
-            (cons (car spec) (lookup-fringe-bitmap (cadr spec)))
+            ;; `(SIDE BITMAP-ID FACE)': `handle_single_display_spec'
+            ;; derives the row's fringe face from the spec's third
+            ;; element over `FRINGE_FACE_ID' (`xdisp.c:6450-6469'); a
+            ;; spec without one uses the frame's fringe face.
+            (list (car spec) (lookup-fringe-bitmap (cadr spec))
+                  (and (pair? (cddr spec)) (caddr spec)))
             #f)))
 
     (define (%string-fringe-display text)
@@ -5032,7 +5026,7 @@ buffer size, the line number and the column number."
         (if (>= i (string-length text))
             #f
             (let ((f (%fringe-display-at text i)))
-              (if (and f (> (cdr f) 0)) f (loop (+ i 1)))))))
+              (if (and f (> (cadr f) 0)) f (loop (+ i 1)))))))
 
     (define (%push-overlay-string! push! display ov+str)
       ;; Push one overlay string's characters through PUSH!, each run in
@@ -5362,7 +5356,70 @@ buffer size, the line number and the column number."
         (set-glyph-row-used! row need)
         need))
 
-    (define (build-row! ed row texts from to x0 y width
+    (define (update-row-fringes! window row)
+      ;; GNU Emacs's `update_window_fringes` (`fringe.c:966'), the part
+      ;; this renderer carries: for each row, choose the physical left
+      ;; and right fringe bitmaps from the row's *user* bitmap and its
+      ;; continuation/truncation state, and record the face and offset
+      ;; the drawing reads. The C recomputes these into the current
+      ;; matrix and marks `redraw_fringe_bitmaps_p` when they change;
+      ;; here the fields are part of the desired row, and `row_equal_p`
+      ;; already compares them (`glyph.scm`), so a changed user bitmap
+      ;; redraws the row even when no glyph changed.
+      ;;
+      ;; Not carried here, as before this pass: the buffer-boundary and
+      ;; empty-line indicators (`indicate_buffer_boundaries`,
+      ;; `indicate_empty_lines`), the overlay arrow, and the cursor
+      ;; bitmaps - the row fields exist and `row_equal_p` compares them,
+      ;; but nothing sets them.
+      ;;--------------------------------------------------------------
+      (let* ((left-width (window-left-fringe-width window))
+             (right-width (window-right-fringe-width window))
+             (user-left (glyph-row-left-user-fringe-bitmap row))
+             (user-right (glyph-row-right-user-fringe-bitmap row))
+             (left (cond
+                    ((zero? left-width) 0)
+                    ((> user-left 0) user-left)
+                    ((and (not (window-wraps? window))
+                          (> (%window-hscroll window) 0))
+                     (get-logical-fringe-bitmap 'truncation #f #f))
+                    ((glyph-row-continuation-line? row)
+                     (get-logical-fringe-bitmap 'continuation #f #f))
+                    (else 0)))
+             (right (cond
+                     ((zero? right-width) 0)
+                     ((> user-right 0) user-right)
+                     ((glyph-row-truncated-on-right? row)
+                      (get-logical-fringe-bitmap 'truncation #t #f))
+                     ((glyph-row-continued? row)
+                      (get-logical-fringe-bitmap 'continuation #t #f))
+                     (else 0))))
+        (set-glyph-row-left-fringe-bitmap! row left)
+        (set-glyph-row-left-fringe-face!
+         row (if (> user-left 0)
+                 (glyph-row-left-user-fringe-face row)
+                 (and (> left 0) (fringe-bitmap-face left))))
+        (set-glyph-row-left-fringe-offset! row 0)
+        (set-glyph-row-right-fringe-bitmap! row right)
+        (set-glyph-row-right-fringe-face!
+         row (if (> user-right 0)
+                 (glyph-row-right-user-fringe-face row)
+                 (and (> right 0) (fringe-bitmap-face right))))
+        (set-glyph-row-right-fringe-offset! row 0)
+        ;; `periodic_p` (`fringe.c:1255`): either physical bitmap's own
+        ;; period, which `draw_fringe_bitmap_1` uses to start part-way
+        ;; into its rows on a scrolled row. Recorded on the row so
+        ;; `row_equal_p` compares it, as the C does.
+        (set-glyph-row-fringe-bitmap-periodic!
+         row
+         (let ((lf (and (> left 0) (get-fringe-bitmap-data left)))
+               (rf (and (> right 0) (get-fringe-bitmap-data right))))
+           (or (and lf (> (fringe-bitmap-period lf) 0))
+               (and rf (> (fringe-bitmap-period rf) 0))
+               #f)))
+        row))
+
+    (define (build-row! window ed row texts from to x0 y width
                         line-start more? truncated? row-width fill-width
                         metrics continuation-start?)
       ;; Fill ROW from one screen row of a line: `display_line`.
@@ -5417,8 +5474,16 @@ buffer size, the line number and the column number."
         ;; `draw_row_fringe_bitmaps` draws in preference to the
         ;; continuation/truncation indicators. The carrier text already
         ;; produces no character glyph (see `%push-overlay-string!`).
-        (when any-strings?
-          (let ((left 0) (right 0))
+        ;; **Every row is assigned both user bitmaps, zero included.**
+        ;; `display_line` sets `row->left_user_fringe_bitmap` from the
+        ;; iterator's value and *then resets the iterator*
+        ;; (`xdisp.c:26887`-`:26892`), so a row that carries no spec has
+        ;; 0, never whatever the row object held before. Assigning only
+        ;; the non-zero ones left a section's indicator bitmap on a row
+        ;; reused for unrelated text - the side fringe filled with
+        ;; indicators that did not belong there.
+        (let ((left 0) (left-face #f) (right 0) (right-face #f))
+          (when any-strings?
             (let loop ((i 0))
               (when (< i (vector-length ovs))
                 (let ((entry (vector-ref ovs i)))
@@ -5428,14 +5493,16 @@ buffer size, the line number and the column number."
                        (let ((f (%string-fringe-display (cdr ov+str))))
                          (when f
                            (if (eq? (car f) 'left-fringe)
-                               (set! left (cdr f))
-                               (set! right (cdr f))))))
+                               (begin (set! left (cadr f))
+                                      (set! left-face (caddr f)))
+                               (begin (set! right (cadr f))
+                                      (set! right-face (caddr f)))))))
                      (append (car entry) (cdr entry))))
-                  (loop (+ i 1)))))
-            (when (> left 0)
-              (set-glyph-row-left-user-fringe-bitmap! row left))
-            (when (> right 0)
-              (set-glyph-row-right-user-fringe-bitmap! row right))))
+                  (loop (+ i 1))))))
+          (set-glyph-row-left-user-fringe-bitmap! row left)
+          (set-glyph-row-left-user-fringe-face! row left-face)
+          (set-glyph-row-right-user-fringe-bitmap! row right)
+          (set-glyph-row-right-user-fringe-face! row right-face))
         ;; **The newline's own space glyph**, which `display_line` adds
         ;; when the row reaches the end of its line (`xdisp.c:26597`).
         ;; A row cut off at the right edge (`truncated?`) has not reached
@@ -5482,6 +5549,7 @@ buffer size, the line number and the column number."
         (set-glyph-row-displays-text! row #t)
         (set-glyph-row-ends-at-zv! row #f)
         (set-glyph-row-fill-line! row (>= row-width width))
+        (update-row-fringes! window row)
         (set-glyph-row-hash! row (row-hash row))
         (set-glyph-row-enabled! row #t)
         row))
@@ -5528,6 +5596,21 @@ buffer size, the line number and the column number."
       (set-glyph-row-continued! row #f)
       (set-glyph-row-continuation-line! row #f)
       (set-glyph-row-truncated-on-right! row #f)
+      ;; A blank row carries no fringe anything: `prepare_desired_row`
+      ;; clears the row first (`xdisp.c`), and a reused row object kept
+      ;; its predecessor's user bitmap otherwise - the spurious
+      ;; indicators in the gutter.
+      (set-glyph-row-left-user-fringe-bitmap! row 0)
+      (set-glyph-row-left-user-fringe-face! row #f)
+      (set-glyph-row-right-user-fringe-bitmap! row 0)
+      (set-glyph-row-right-user-fringe-face! row #f)
+      (set-glyph-row-left-fringe-bitmap! row 0)
+      (set-glyph-row-left-fringe-face! row #f)
+      (set-glyph-row-right-fringe-bitmap! row 0)
+      (set-glyph-row-right-fringe-face! row #f)
+      (set-glyph-row-left-fringe-offset! row 0)
+      (set-glyph-row-right-fringe-offset! row 0)
+      (set-glyph-row-fringe-bitmap-periodic! row #f)
       (set-glyph-row-displays-text! row #f)
       ;; **This row *is* the end of its line**, which is what
       ;; `ends_at_zv_p` means - the C's flag for a row whose last
@@ -5826,7 +5909,7 @@ buffer size, the line number and the column number."
                                                              row-width
                                                              (+ row-width
                                                                 (or right-reserve 0)))))
-                                        (build-row! ed slot texts (car slice) (cdr slice)
+                                        (build-row! window ed slot texts (car slice) (cdr slice)
                                                     row-x yy row-width line-start
                                                     continued? truncated?
                                                     0 fill-width metrics
