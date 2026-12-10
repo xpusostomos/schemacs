@@ -96,6 +96,7 @@
    custom-declare-face
    defface
    face-differs-from-default-p
+   face-equal
    face-attr-construct
    face-attr-match-p
    face-attribute-name-alist
@@ -456,6 +457,29 @@
                                   ':foreground (face-attribute 'default ':background frame)
                                   ':background (face-attribute 'default ':foreground frame))))
         face))
+
+    (define (face-equal face1 face2 . args)
+      ;; GNU Emacs's `face-equal' (`faces.el:295'): "Non-nil if faces
+      ;; FACE1 and FACE2 are equal.  Faces are considered equal if all
+      ;; their attributes are equal."
+      ;;
+      ;; The C's `internal-lisp-face-equal-p' compares the two faces'
+      ;; *realized* attribute vectors (inheritance merged in) over every
+      ;; attribute but `:font'. This walks `face-attribute-name-alist'
+      ;; with INHERIT t, which is the same merged value
+      ;; `face-differs-from-default-p' reads; `:font' is included and
+      ;; answers alike for faces that name no font. FRAME is accepted
+      ;; and not consulted, as in `face-attribute' above.
+      ;;--------------------------------------------------------------
+      (let ((frame (if (pair? args) (car args) #f))
+            (equal #t))
+        (for-each
+         (lambda (pair)
+           (if (not (equal? (face-attribute face1 (car pair) frame #t)
+                            (face-attribute face2 (car pair) frame #t)))
+               (set! equal #f)))
+         *face-attribute-name-alist*)
+        equal))
 
     (define (face-differs-from-default-p face . args)
       ;; GNU Emacs's `face-differs-from-default-p' (`faces.el:304'):

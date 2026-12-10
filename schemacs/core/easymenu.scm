@@ -179,7 +179,11 @@
                                    ;; backwards compatibility."
                                    (intern (downcase (car menu)))))
              (easy-menu-binding keymap (car menu))))
-         (if (keymapp maps) (list maps) maps))))
+         (cond ((keymapp maps) (list maps))
+               ((pair? maps) maps)
+               ;; Emacs's MAPS may be nil: the menu is `defvar'ed and
+               ;; the popup command made, but no keymap gets the binding.
+               (else '())))))
 
     (define (easy-menu-resolve-menu menu)
       ;; Emacs's `(or (and (symbolp keymap) (funcall (or (plist-get (get

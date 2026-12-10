@@ -86,7 +86,8 @@
           hashq-ref hashq-set! hashq-remove!
           hashv-ref hashv-set! hashv-remove! hash-table?
           make-object-property make-weak-key-hash-table
-          make-weak-value-hash-table make-doubly-weak-hash-table)
+          make-weak-value-hash-table make-doubly-weak-hash-table
+          hash-count const)
     (rename (only (guile) make-hash-table sort)
             (make-hash-table %guile-make-hash-table)
             (sort %guile-sort))
@@ -121,6 +122,7 @@
           buffer-line-statistics
           maphash
           make-hash-table gethash puthash remhash hash-table-p
+          hash-table-count
           sort
           concat
           vconcat
@@ -568,8 +570,15 @@
         (else (hash-remove! table key)))
       #f)
 
+    (define (hash-table-count table)
+      ;; GNU Emacs's `hash-table-count' (`fns.c:5929'): "Return the
+      ;; number of elements in TABLE."  The C walks its count field;
+      ;; Guile's `hash-count' is the same answer.
+      ;;--------------------------------------------------------------
+      (hash-count (const #t) table))
+
     ;; Not carried from the hash-table API, each because nothing in this
-    ;; tree calls it: `clrhash', `hash-table-count',
+    ;; tree calls it: `clrhash',
     ;; `hash-table-keys'/`-values', `hash-table-size' and the size and
     ;; weakness readers, `define-hash-table-test', `sxhash' and
     ;; `sxhash-equal'. `maphash' above is the iteration hook, and

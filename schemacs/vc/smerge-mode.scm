@@ -1,38 +1,58 @@
 (define-library (schemacs vc smerge-mode)
-  ;; GNU Emacs's `lisp/vc/smerge-mode.el' (Emacs 31.1) - **tranche 1**:
-  ;; the conflict model (`smerge-match-conflict`, `smerge-find-conflict`,
-  ;; `smerge-check`), the keep/kill/diff commands, the combine pair,
-  ;; `smerge-ediff`, the minor mode and `smerge-start-session`.
+  ;; GNU Emacs's `lisp/vc/smerge-mode.el' (Emacs 31.1), ported whole in
+  ;; the file's order: the conflict model (`smerge-match-conflict`,
+  ;; `smerge-find-conflict`, `smerge-check`), the keep/kill/diff
+  ;; commands, the combine pair, the refined change highlighting
+  ;; (`smerge-refine' and the `smerge--refine-*' machinery), the
+  ;; intelligent resolver (`smerge-resolve', `smerge-resolve-all'), the
+  ;; context menu, `smerge-makeup-conflict', `smerge-ediff', the minor
+  ;; mode, the navigation and `smerge-vc-next-conflict'.
   ;;
-  ;; **Not yet in this file**, with what each waits on, in Emacs's
-  ;; order: the resolve cluster (`smerge-resolve` and its helpers,
-  ;; `smerge-resolve-all`, `smerge-batch-resolve`) - it leans on
-  ;; `diff-mode`'s refinement and `vc`; the refine cluster
-  ;; (`smerge-refine-regions`, `smerge--refine-*`, `smerge-refine`,
-  ;; `smerge-refine-exchange-point`, `smerge-extend`); `smerge-swap`,
-  ;; `smerge-makeup-conflict`, `smerge-popup-context-menu` (the refine
-  ;; overlay menu), `smerge-vc-next-conflict` (vc) and
-  ;; `smerge-batch-resolve`.
+  ;; **Not carried**, each with what it waits on:
+  ;;   * `smerge-batch-resolve`: it walks `command-line-args-left',
+  ;;     which this tree's launcher (SRFI 37 `args-fold') does not
+  ;;     expose. `noninteractive` is always `#f` here, so the function's
+  ;;     reachable arm - its "only with -batch" error - is what a port
+  ;;     would answer anyway.
+  ;;   * `change-log-resolve-conflict` (add-log.el) is a mode-specific
+  ;;     `smerge-resolve-function' and waits on `change-log-merge`,
+  ;;     declared a named gap in add-log.scm.
+  ;;   * `vc-find-conflicted-file' is `vc.el''s, not ported; the seam
+  ;;     `*vc-find-conflicted-file-function*' signals by name.
   ;;
   ;; **Departures.**
   ;;
   ;;   * The three `define-obsolete-face-alias` forms are not carried
   ;;     (`smerge-mine`, `smerge-other`, `smerge-refined-change`): the
-  ;;     macro is faces.el's and this tree has no face aliases; only the
-  ;;     new names are used.
+  ;;     macro is faces.el's and this tree has no face aliases. The
+  ;;     refine code names `smerge-refined-changed', the face the alias
+  ;;     resolves to in Emacs, so the visible face is the same.
   ;;   * `smerge-auto-leave`'s `(push (list 'apply 'smerge-mode 1)
   ;;     buffer-undo-list)` is not carried - this tree has no undo-list
   ;;     variable to push onto; the mode is still turned off.
-  ;;   * `smerge-text-properties` omits its `keymap` entry (the popup
-  ;;     context menu, refine tranche); the help-echo is kept.
+  ;;   * `smerge-text-properties`' keymap is built from the tree's
+  ;;     keymap object rather than read as `(keymap (down-mouse-3 . ...))'.
+  ;;   * `smerge-resolve-function` is `defvar` in Emacs and modes
+  ;;     `setq-local' it; here it is a buffer-local accessor pair over
+  ;;     the starred global parameter `*smerge-resolve-function*'. A
+  ;;     symbol value resolves through the command table, Emacs's
+  ;;     `funcall' of a function symbol.
+  ;;   * The refined change's `diff-command` calls pass `utf-8-emacs`'s
+  ;;     word as nothing: `call-process` here does not consult
+  ;;     `coding-system-for-read`, and `utf-8-emacs-unix` has no
+  ;;     counterpart; the write side binds `utf-8-unix`.
+  ;;   * `smerge-refine-shadow-cursor`'s overlay property
+  ;;     `cursor-sensor-functions` holds a *list* of the function (this
+  ;;     tree's cursor-sensor reads a list); Emacs stores the bare symbol.
+  ;;   * Placement: the resolve and refine clusters are appended after
+  ;;     the keep/diff commands, where Emacs has them before; and
+  ;;     `smerge--refine-at-right-margin-p'/`-shadow-cursor' sit above
+  ;;     the function that names the latter, where Emacs has them after.
   ;;   * `smerge-mode-menu` carries the items whose commands this file
-  ;;     defines, in Emacs's order; Resolve and Refine come with their
-  ;;     tranches, and a few deferred commands' separators are dropped.
+  ;;     defines, in Emacs's order.
   ;;   * `diff-refine` (diff-mode's defcustom) is declared here so the
   ;;     mode and the navigation read a real option - a placement
-  ;;     departure until `diff-mode.scm` lands.
-  ;;   * The navigation's BODY (the optional `smerge-refine` after
-  ;;     `smerge-next`) is not passed: it is the refine tranche's.
+  ;;     departure until `diff-mode.scm' lands.
   ;;--------------------------------------------------------------
   (import
     (scheme base)
@@ -43,35 +63,66 @@
           with-current-buffer default-directory set!buffer-default-directory
           set-buffer-local-value! buffer-local-value remove-overlays
           overlays-at overlay-start overlay-end overlay-get overlay-put
-          move-overlay make-overlay delete-overlay *inhibit-read-only*
-          major-mode buffer-modified-tick save-current-buffer set-buffer)
+          move-overlay make-overlay delete-overlay overlay-buffer
+          *inhibit-read-only* *case-fold-search*
+          major-mode buffer-modified-tick buffer-chars-modified-tick
+          buffer-modified-p save-current-buffer set-buffer)
     (only (schemacs editfns) point point-min point-max goto-char insert message
           buffer-substring buffer-substring-no-properties delete-region
           line-beginning-position forward-line save-excursion
-          insert-buffer-substring)
+          insert-buffer-substring subst-char-in-region char-after eolp bolp
+          line-end-position delete-and-extract-region mark-marker propertize
+          eobp point-marker narrow-to-region save-restriction buffer-string)
     (only (schemacs search) looking-at re-search-forward re-search-backward
           string-match regexp-quote replace-match
           match-beginning match-end match-data set-match-data
-          match-string-no-properties)
+          match-string match-string-no-properties)
     (only (schemacs files) write-region make-temp-file file-relative-name
-          delete-file kill-buffer)
-    (only (schemacs fileio) expand-file-name file-name-nondirectory)
-    (only (schemacs fns) mapcar concat nth)
-    (only (schemacs data) aref /=)
-    (only (schemacs textprop) remove-text-properties)
-    (only (schemacs marker) move-marker copy-marker)
-    (only (schemacs subr) with-silent-modifications user-error add-hook)
+          delete-file kill-buffer insert-file-contents save-buffer
+          null-device)
+    (only (schemacs fileio) expand-file-name file-name-nondirectory
+          *write-region-inhibit-fsync*)
+    (only (schemacs fns) mapcar concat nth gethash puthash make-hash-table
+          hash-table-count sort nreverse)
+    (only (schemacs data) aref /= string-to-number mod number-to-string)
+    (only (schemacs textprop) remove-text-properties put-text-property
+          get-text-property get-char-property
+          next-single-char-property-change previous-single-char-property-change)
+    (only (schemacs marker) move-marker copy-marker markerp marker-buffer
+          marker-position)
+    (only (schemacs subr) with-silent-modifications user-error add-hook
+          with-temp-buffer car-safe replace-regexp-in-string event-end
+          ignore-errors)
     (only (schemacs core byte-run) define-obsolete-function-alias)
-    (only (schemacs core syntax-macros) while-e)
-    (only (schemacs simple) buffer-disable-undo buffer-enable-undo)
-    (only (schemacs cmds) beginning-of-line)
+    (only (schemacs core syntax-macros) while-e push)
+    (only (schemacs core cl-macs) cl-assert)
+    (only (schemacs coding) *coding-system-for-write*)
+    (only (schemacs syntax) skip-chars-forward skip-chars-backward)
+    (only (schemacs simple) buffer-disable-undo buffer-enable-undo
+          use-region-p atomic-change-group count-lines pop-mark mark
+          *last-command* *this-command*)
+    (only (schemacs cmds) beginning-of-line forward-char delete-char)
+    (only (schemacs newcomment) comment-search-forward comment-forward
+          comment-enter-backward comment-only-p)
+    (only (schemacs syntax) syntax-ppss forward-comment)
+    (only (schemacs callproc) call-process-region)
+    (only (schemacs keyboard) *unread-command-events* sit-for)
+    (only (schemacs mouse) posn-set-point)
+    (only (schemacs menu-bar) popup-menu)
     (only (schemacs vc diff) *diff-command* *diff-switches*
           diff-check-labels *diff-mode-function*)
+    (only (schemacs frame) window-buffer window-parameter
+          set-window-parameter window-point)
     (only (schemacs window) current-window-configuration
-          set-window-configuration display-buffer)
-    (only (schemacs command) define-command)
+          set-window-configuration display-buffer with-selected-window)
+    (only (schemacs xdisp) posn-at-point string-pixel-width
+          window-text-pixel-size)
+    (only (schemacs command) define-command prefix-numeric-value
+          *last-command-event* current-prefix-arg uarg->integer)
     (only (schemacs custom) define-custom defgroup)
-    (only (schemacs faces) defface)
+    (only (schemacs faces) defface face-equal face-differs-from-default-p)
+    (only (schemacs character) *tab-width*)
+    (only (schemacs core cursor-sensor) cursor-sensor-mode)
     (only (schemacs font-lock) font-lock-add-keywords
           font-lock-remove-keywords font-lock-fontify-region
           font-lock-mode-on?)
@@ -105,7 +156,23 @@
           smerge-check-cache set!smerge-check-cache
           smerge-conflict-style set!smerge-conflict-style
           smerge-ediff-windows set!smerge-ediff-windows
-          smerge-ediff-buf set!smerge-ediff-buf)
+          smerge-ediff-buf set!smerge-ediff-buf
+          smerge-refine-forward-function
+          *smerge-refine-ignore-whitespace*
+          smerge-refine-weight-hack smerge--refine-forward
+          smerge--refine-long-words smerge--refine-chopup-region
+          smerge--refine-highlight-change smerge-refine-shadow-cursor
+          smerge--refine-prepare-regions smerge-refine-regions
+          smerge-refine smerge-refine-exchange-point smerge-swap
+          smerge-extend
+          smerge-resolve--normalize-re *smerge-resolve-function*
+          smerge-resolve-function set!smerge-resolve-function
+          smerge-apply-resolution-patch smerge-resolve--extract-comment
+          smerge-resolve--normalize smerge-resolve smerge-resolve-all
+          smerge-text-properties smerge-context-menu
+          smerge-popup-context-menu smerge-makeup-conflict
+          *smerge-change-buffer-confirm* *vc-find-conflicted-file-function*
+          smerge-vc-next-conflict)
   (begin
     (defgroup smerge ()
       "Minor mode to highlight and resolve diff3 conflicts."
@@ -185,7 +252,7 @@ This has no effect on the selected changes (which are always refined)."
       "Face used for char-based changes shown by `smerge-refine'.")
 
     (defface 'smerge-refined-removed
-      '((default :inherit smerge-refined-change)
+      '((default :inherit smerge-refined-changed)
         (((class color) (min-colors 88) (background light))
          :background "#ffbbbb")
         (((class color) (min-colors 88) (background dark))
@@ -195,7 +262,7 @@ This has no effect on the selected changes (which are always refined)."
       ':version "24.3")
 
     (defface 'smerge-refined-added
-      '((default :inherit smerge-refined-change)
+      '((default :inherit smerge-refined-changed)
         (((class color) (min-colors 88) (background light))
          :background "#aaffaa")
         (((class color) (min-colors 88) (background dark))
@@ -322,12 +389,22 @@ This has no effect on the selected changes (which are always refined)."
         #("Invoke Ediff" smerge-ediff
           :help "Use Ediff to resolve the conflicts"
           :active (smerge-check 1))
+        #("Refine" smerge-refine
+          :help "Highlight different words of the conflict"
+          :active (smerge-check 1))
+        #("Auto Resolve" smerge-resolve
+          :help "Try auto-resolution heuristics"
+          :active (smerge-check 1))
         #("Combine" smerge-combine-with-next
           :help "Combine current conflict with next"
           :active (smerge-check 1))))
 
     (define smerge-font-lock-keywords
-      (list (list 'smerge-find-conflict
+      ;; Emacs stores the *symbol* `smerge-find-conflict' and `funcall's
+      ;; it through the obarray; a value here is the procedure itself,
+      ;; and the lambda defers the forward reference (the function is
+      ;; defined further down the file, as in Emacs).
+      (list (list (lambda (limit) (smerge-find-conflict limit))
                   (list 1 'smerge-upper-face 'prepend #t)
                   (list 2 'smerge-base-face 'prepend #t)
                   (list 3 'smerge-lower-face 'prepend #t)
@@ -339,7 +416,12 @@ This has no effect on the selected changes (which are always refined)."
     ;; faces are the *variables* above, as the C's data has them.
 
     ;; Define smerge-next and smerge-prev (`:287').
-    (easy-mmode-define-navigation smerge smerge-begin-re "conflict")
+    (easy-mmode-define-navigation
+      smerge smerge-begin-re "conflict" #f #f
+      ;; `(if diff-refine (condition-case nil (smerge-refine) (error nil)))'
+      ;; - the C's body, run after the move.
+      (if (*diff-refine*)
+          (guard (e (else #f)) (smerge-refine))))
 
     (define (smerge-ensure-match n)
       (if (not (match-end n))
@@ -889,4 +971,1120 @@ If no conflict maker is found, turn off `smerge-mode'."
               (guard (e (else (smerge-auto-leave)))
                 (if (not (looking-at smerge-begin-re))
                     (smerge-next)))))))
+    
+    ;;----------------------------------------------------------------
+    ;; Refined change highlighting (`smerge-mode.el:935'-`:1503')
+    ;;----------------------------------------------------------------
+    ;;
+    ;; **Placement**: appended after this file's diff commands, where
+    ;; Emacs has the refine cluster *before* them; the tranche order put
+    ;; the keep/diff commands in first. `smerge--refine-at-right-margin-p'
+    ;; and `smerge--refine-shadow-cursor' sit above
+    ;; `smerge--refine-set-overlay-props', which names the latter - a
+    ;; Scheme value is the procedure itself, not a symbol to resolve.
+    ;;
+    ;; **`smerge-refined-change`**: Emacs defines the face as
+    ;; `smerge-refined-changed' and makes the old name an obsolete alias.
+    ;; Face aliases are not carried here, so the code below names the
+    ;; face the alias resolves to.
+
+    (define (%smerge-nonnil v)
+      ;; The file's Emacs-nil test: `#f' and `()' are both nil.
+      (if (null? v) #f v))
+
+    (define-custom *smerge-refine-ignore-whitespace* #t
+      "If non-nil, `smerge-refine' should try to ignore change in whitespace."
+      :type 'boolean
+      :version "29.1"
+      :group 'diff)
+
+    (define smerge-refine-weight-hack #t)
+    ;; ^ `(defvar smerge-refine-weight-hack t ...)'.
+
+    (define *smerge--refine-long-words* (make-parameter #f))
+    ;; ^ `(defvar smerge--refine-long-words)', which
+    ;; `smerge--refine-prepare-regions' `let`-binds.
+
+    (define (smerge--refine-forward n)
+      (let ((re "[[:upper:]]?[[:lower:]]+\\|[[:upper:]]+\\|[[:digit:]]+\\|.\\|\n"))
+        (parameterize ((*case-fold-search* #f))
+          (when (and (*smerge-refine-ignore-whitespace*)
+                     ;; smerge-refine-weight-hack causes additional
+                     ;; spaces to appear as additional lines as well, so
+                     ;; even if diff ignores whitespace changes, it'll
+                     ;; report added/removed lines :-(
+                     (not smerge-refine-weight-hack))
+            (set! re (concat "[ \t]*\\(?:" re "\\)")))
+          (let loop ((i 0))
+            (when (< i n)
+              (if (not (looking-at re)) (error "Smerge refine internal error"))
+              (goto-char (match-end 0))
+              (loop (+ i 1)))))))
+
+    (define smerge-refine-forward-function smerge--refine-forward)
+    ;; ^ `(defvar smerge-refine-forward-function #'smerge--refine-forward)'.
+    ;; It is not `let`-bound, so it is a plain variable.
+
+    (define (smerge--refine-chopup-region overlay file . rest)
+      "Chopup the region covered by OVERLAY into small elements, one per line.
+Save the result into FILE.
+If non-nil, PREPROC is called with no argument in a buffer that contains
+a copy of the text, just before chopping it up.  It can be used to replace
+chars to try and eliminate some spurious differences."
+      (let ((preproc (and (pair? rest) (car rest))))
+        (with-temp-buffer
+          (insert-buffer-substring (overlay-buffer overlay)
+                                   (overlay-start overlay)
+                                   (overlay-end overlay))
+          (when preproc (goto-char (point-min)) (preproc))
+          (when (*smerge-refine-ignore-whitespace*)
+            ;; It doesn't make much of a difference for
+            ;; diff-fine-highlight because we still have the
+            ;; _/+/</>/! prefix anyway.  Can still be useful in other
+            ;; circumstances.
+            (subst-char-in-region (point-min) (point-max) #\newline #\space))
+          (goto-char (point-min))
+          (while-e (not (eobp))
+            (cl-assert (bolp))
+            (let ((start (point)))
+              (smerge-refine-forward-function 1)
+              (let ((len (- (point) start)))
+                (cl-assert (>= len 1))
+                ;; We add \n after each chunk except after \n, so we get
+                ;; one line per text chunk, where each line contains
+                ;; just one chunk, except for \n chars which are
+                ;; represented by the empty line.
+                (if (not (bolp)) (insert #\newline))
+                (when (and smerge-refine-weight-hack (> len 1))
+                  (let ((s (buffer-substring-no-properties start (point))))
+                    ;; The weight-hack inserts N copies of words of size
+                    ;; N, so it naturally suffers from an O(N^2) blow up.
+                    ;; To circumvent this, we map each long word to a
+                    ;; shorter (but still unique) replacement.
+                    (when (> len 8)
+                      (let ((short (gethash s (*smerge--refine-long-words*))))
+                        (if (not short)
+                            (begin
+                              ;; To avoid accidental conflicts with <=8
+                              ;; words, we make sure the replacement is
+                              ;; >8 chars.
+                              (set! short
+                                    (concat (substring s 0 7)
+                                            " "
+                                            (string
+                                             (integer->char
+                                              (+ (char->integer #\0)
+                                                 (hash-table-count
+                                                  (*smerge--refine-long-words*)))))
+                                            "\n"))
+                              (puthash s short (*smerge--refine-long-words*))))
+                        (delete-region start (point))
+                        (insert short)
+                        (set! s short)))
+                    (let loop ((i 1))
+                      (when (< i len)
+                        (insert s)
+                        (loop (+ i 1)))))))))
+          (if (not (bolp)) (error "Smerge refine internal error"))
+          ;; `utf-8-emacs-unix' has no counterpart here; UTF-8 is what
+          ;; this tree writes, and the named departure is recorded.
+          (parameterize ((*coding-system-for-write* 'utf-8-unix))
+            (write-region (point-min) (point-max) file #f 'nomessage)))))
+
+    (define (smerge--refine-highlight-change ol match-num1 match-num2 props)
+      ;; TODO: Add a property pointing to the corresponding text in the
+      ;; other region.
+      (with-current-buffer (overlay-buffer ol)
+        (goto-char (overlay-start ol))
+        (let* ((startline (- (string-to-number match-num1) 1))
+               (beg (begin
+                      ((if smerge-refine-weight-hack
+                           forward-char
+                           smerge-refine-forward-function)
+                       startline)
+                      (point)))
+               (end (if (eq? #t match-num2)
+                        beg
+                        (begin
+                          ((if smerge-refine-weight-hack
+                               forward-char
+                               smerge-refine-forward-function)
+                           (if match-num2
+                               (- (string-to-number match-num2) startline)
+                               1))
+                          (point)))))
+          (cl-assert (<= beg end))
+          (when (and (eq? #t match-num2) (not (eolp)))
+            ;; FIXME: No idea where this off-by-one comes from, nor why
+            ;; it's only within lines.
+            (set! beg (+ beg 1))
+            (set! end (+ end 1))
+            (goto-char end))
+          (let ((olbeg beg)
+                (olend end))
+            (if (> end beg)
+                (when (*smerge-refine-ignore-whitespace*)
+                  (let ((newend (begin (skip-chars-backward " \t\n" beg)
+                                       (point)))
+                        (newbeg #f))
+                    (set! newbeg (begin (goto-char beg)
+                                        (skip-chars-forward " \t\n" newend)
+                                        (point)))
+                    (if (not (= newend newbeg))
+                        (begin
+                          ;; The C's backquote is an improper list:
+                          ;; `(sym ,A . ,B)', so the property's value
+                          ;; is the dotted pair (A . B).
+                          (push (cons 'smerge--refine-adjust
+                                      (cons (- newbeg beg)
+                                            (- end newend)))
+                                props)
+                          (set! olend newend)
+                          (set! olbeg newbeg)))))
+                (begin
+                  ;; If BEG=END, we have nothing to highlight, but we
+                  ;; still want to create an overlay that we can find
+                  ;; with char properties, so as to keep track of the
+                  ;; position where a text was inserted/deleted, so make
+                  ;; it span at a char.
+                  (cl-assert (= end beg))
+                  (push (cond ((< beg (point-max))
+                               (set! olend (+ beg 1))
+                               '(smerge--refine-adjust 0 . -1))
+                              (else
+                               (cl-assert (< (point-min) end))
+                               (set! olbeg (- end 1))
+                               '(smerge--refine-adjust -1 . 0)))
+                        props)))
+            (let ((new-ol (make-overlay olbeg olend #f
+                                        'front-advance #f)))
+              (overlay-put new-ol 'evaporate #t)
+              (for-each
+               (lambda (x)
+                 (if (or (> end beg)
+                         (not (memq (car-safe x) '(face font-lock-face))))
+                     (overlay-put new-ol (car x) (cdr x))))
+               props)
+              new-ol)))))
+
+    (define-custom *smerge-refine-shadow-cursor* #t
+      "If non-nil, display a shadow cursor on the other side of smerge refined regions.
+Its appearance is controlled by the face `smerge-refine-shadow-cursor'."
+      :type 'boolean
+      :version "31.1")
+
+    (defface 'smerge-refine-shadow-cursor
+      '((t :box (:line-width (-1 . -1))))
+      "Face placed on a character to highlight it as the shadow cursor.
+The presence of the shadow cursor depends on the
+variable `smerge-refine-shadow-cursor'.")
+
+    (define (smerge--refine-at-right-margin-p pos window)
+      ;; FIXME: `posn-at-point' seems to be costly/slow.
+      (let ((posn (posn-at-point pos window)))
+        (if posn
+            (let ((xy (nth 2 posn)))
+              (if (and (pair? xy) (number? (car-safe xy)))
+                  (> (+ (car xy)
+                        (with-selected-window window
+                          (string-pixel-width " ")))
+                     (car (window-text-pixel-size window)))
+                  #f))
+            #f)))
+
+    (define (smerge--refine-shadow-cursor window oldpos dir)
+      (let ((ol (window-parameter window 'smerge--refine-shadow-cursor)))
+        (if (not (and (*smerge-refine-shadow-cursor*)
+                      (memq dir '(entered moved))))
+            (if ol (delete-overlay ol))
+            (with-current-buffer (window-buffer window)
+              (let* ((cursor (window-point window))
+                     (other-beg (guard (e (else #f))
+                                  (smerge--refine-other-pos cursor))))
+                (if (not other-beg)
+                    (if ol (delete-overlay ol))
+                    (let ((other-end (min (point-max) (+ other-beg 1))))
+                      ;; If other-beg/end covers a "wide" char like TAB
+                      ;; or LF, the resulting shadow cursor doesn't look
+                      ;; like a cursor, so try and convert it to a
+                      ;; before-string space.
+                      (if (or (and (char=? #\newline (char-after other-beg))
+                                   (not (smerge--refine-at-right-margin-p
+                                         other-beg window)))
+                              (and (char=? #\tab (char-after other-beg))
+                                   ;; FIXME: `posn-at-point' seems to be
+                                   ;; costly/slow.
+                                   (let ((posn (posn-at-point other-beg window)))
+                                     (and posn
+                                          (let ((xy (nth 2 posn)))
+                                            (and (pair? xy)
+                                                 (number? (car-safe xy))
+                                                 (< (+ 1 (mod (car xy)
+                                                              (*tab-width*)))
+                                                    (*tab-width*))))))))
+                          (set! other-end other-beg))
+                      ;; FIXME: Doesn't obey
+                      ;; `cursor-in-non-selected-windows'.
+                      (if ol
+                          (move-overlay ol other-beg other-end)
+                          (begin
+                            (set! ol (make-overlay other-beg other-end
+                                                   #f #t #f))
+                            (set-window-parameter
+                             window 'smerge--refine-shadow-cursor ol)
+                            (overlay-put ol 'window window)
+                            (overlay-put ol 'face
+                                         'smerge-refine-shadow-cursor)))
+                      ;; When the shadow cursor needs to be at EOB (or
+                      ;; TAB or EOL), "draw" it as a pseudo space
+                      ;; character.
+                      (overlay-put ol 'before-string
+                                   (if (= other-beg other-end)
+                                       (propertize
+                                        " " 'face
+                                        'smerge-refine-shadow-cursor)
+                                       #f)))))))))
+
+    (define (smerge--refine-set-overlay-props ol1 ol2 props-c props-r props-a)
+      (let* ((common-props
+              (let ((props (list (cons 'evaporate #t)
+                                 (cons 'smerge--refine-region #t)
+                                 (cons 'cursor-sensor-functions
+                                       (list smerge--refine-shadow-cursor)))))
+                (for-each
+                 (lambda (prop)
+                   (when (and (not (memq (car prop) '(face font-lock-face)))
+                              (member prop (or (%smerge-nonnil props-r)
+                                               props-c))
+                              (or (not (and (%smerge-nonnil props-c)
+                                            (%smerge-nonnil props-a)
+                                            (%smerge-nonnil props-r)))
+                                  (member prop props-c)))
+                     ;; This PROP is shared among all those overlays.
+                     ;; Better keep it also for the
+                     ;; `smerge--refine-region' overlays, so the client
+                     ;; package recognizes them as being part of the
+                     ;; refinement.
+                     (push prop props)))
+                 (or (%smerge-nonnil props-a) props-c '()))
+                props)))
+        (when (*smerge-refine-shadow-cursor*)
+          (cursor-sensor-mode 1))
+        (for-each (lambda (prop)
+                    (overlay-put ol1 (car prop) (cdr prop))
+                    (overlay-put ol2 (car prop) (cdr prop)))
+                  common-props)))
+
+    (define (smerge--refine-prepare-regions ol1 ol2 preproc)
+      (let* ((file1 (make-temp-file "diff1"))
+             (file2 (make-temp-file "diff2")))
+        (parameterize
+            ((*smerge--refine-long-words*
+              (if smerge-refine-weight-hack
+                  (make-hash-table ':size 64 ':test 'equal)
+                  #f))
+             ;; Don't fsync temp files (Bug#12747).
+             (*write-region-inhibit-fsync* #t))
+          ;; Chop up regions into smaller elements and save into files.
+          (smerge--refine-chopup-region ol1 file1 preproc)
+          (smerge--refine-chopup-region ol2 file2 preproc))
+        (list file1 file2)))
+
+    (define (smerge-refine-regions beg1 end1 beg2 end2 props-c . rest)
+      "Show fine differences in the two regions BEG1..END1 and BEG2..END2.
+PROPS-C is an alist of properties to put (via overlays) on the changes.
+PROPS-R is an alist of properties to put on removed characters.
+PROPS-A is an alist of properties to put on added characters.
+If PROPS-R and PROPS-A are nil, put PROPS-C on all changes.
+If PROPS-C is nil, but PROPS-R and PROPS-A are non-nil,
+put PROPS-A on added characters, PROPS-R on removed characters.
+If PROPS-C, PROPS-R and PROPS-A are non-nil, put PROPS-C on changed characters,
+PROPS-A on added characters, and PROPS-R on removed characters.
+
+If non-nil, PREPROC is called with no argument in a buffer that contains
+a copy of a region, just before preparing it to for `diff'.  It can be
+used to replace chars to try and eliminate some spurious differences.
+The two regions can be in different buffers (in which case, BEG1 and BEG2
+need to be markers to indicate the corresponding buffers)."
+      (let ((preproc (and (pair? rest) (car rest)))
+            (props-r (and (pair? rest) (pair? (cdr rest)) (cadr rest)))
+            (props-a (and (pair? rest) (pair? (cdr rest))
+                          (pair? (cddr rest)) (car (cddr rest)))))
+        ;; Cover the two regions with one `smerge--refine-region'
+        ;; overlay each.
+        (let* ((ol1 (make-overlay beg1 end1
+                                  (if (markerp beg1) (marker-buffer beg1) #f)
+                                  ;; Make it shrink rather than spread when
+                                  ;; editing.
+                                  'front-advance #f))
+               (ol2 (make-overlay beg2 end2
+                                  (if (markerp beg2) (marker-buffer beg2) #f)
+                                  'front-advance #f))
+               (files (smerge--refine-prepare-regions ol1 ol2 preproc))
+               (file1 (car files))
+               (file2 (cadr files)))
+          (smerge--refine-set-overlay-props ol1 ol2 props-c props-r props-a)
+          ;; Call diff on those files.
+          (with-temp-buffer
+            ;; Allow decoding the EOL format, as on MS-Windows the Diff
+            ;; utility might produce CR-LF EOLs.  `utf-8-emacs' has no
+            ;; counterpart here; call-process does not consult
+            ;; `coding-system-for-read' in this tree (a named
+            ;; departure), so only the write side is bound.
+            (dynamic-wind
+              (lambda () #f)
+              (lambda ()
+                (call-process (*diff-command*) #f #t #f
+                              (if (and (*smerge-refine-ignore-whitespace*)
+                                       (not smerge-refine-weight-hack))
+                                  ;; Pass -a so diff treats it as a
+                                  ;; text file even if it contains \0
+                                  ;; and such.  Pass -d so as to get the
+                                  ;; smallest change, but also and more
+                                  ;; importantly because otherwise it
+                                  ;; may happen that diff doesn't behave
+                                  ;; like smerge-refine-weight-hack
+                                  ;; expects it to.
+                                  "-awd" "-ad")
+                              file1 file2))
+              (lambda ()
+                (delete-file file1)
+                (delete-file file2)))
+            ;; Process diff's output.
+            (smerge--refine-apply-diff (current-buffer) ol1 ol2
+                                       props-c props-r props-a)))))
+
+    (define-obsolete-function-alias smerge-refine-subst
+      smerge-refine-regions "26.1")
+
+    (define (smerge--refine-apply-diff diffbuf ol1 ol2 props-c props-r props-a)
+      ;; `smerge--refine-apply-diff-1' isn't careful to preserve the
+      ;; position of point, so do it here.
+      (let ((pt1 (with-current-buffer (overlay-buffer ol1) (point)))
+            (pt2 (with-current-buffer (overlay-buffer ol2) (point))))
+        (dynamic-wind
+          (lambda () #f)
+          (lambda ()
+            (smerge--refine-apply-diff-1 diffbuf ol1 ol2
+                                         props-c props-r props-a))
+          (lambda ()
+            (with-current-buffer (overlay-buffer ol1)
+              (goto-char pt1)
+              ;; Usually ol1 and ol2 are in the same buffer, so do the
+              ;; `set-buffer' from ol1 to maximize the chance that it's
+              ;; a no-op.
+              (with-current-buffer (overlay-buffer ol2)
+                (goto-char pt2)))))))
+
+    (define (smerge--refine-apply-diff-1 diffbuf ol1 ol2
+                                         props-c props-r props-a)
+      (with-current-buffer diffbuf
+        (goto-char (point-min))
+        (let ((last1 #f)
+              (last2 #f)
+              (end1 (overlay-end ol1))
+              (end2 (overlay-end ol2)))
+          (while-e (not (eobp))
+            (if (not (looking-at
+                      "\\([0-9]+\\)\\(?:,\\([0-9]+\\)\\)?\\([acd]\\)\\([0-9]+\\)\\(?:,\\([0-9]+\\)\\)?$"))
+                (error "Unexpected patch hunk header: ~a"
+                       (buffer-substring (point) (line-end-position))))
+            (let ((op (char-after (match-beginning 3)))
+                  (m1 (match-string-no-properties 1))
+                  (m2 (match-string-no-properties 2))
+                  (m4 (match-string-no-properties 4))
+                  (m5 (match-string-no-properties 5)))
+              (set! last1
+                    (smerge--refine-highlight-change
+                     ol1 m1 (if (char=? op #\a) #t m2)
+                     ;; Try to use props-c only for changed chars,
+                     ;; fallback to props-r for changed/removed chars,
+                     ;; but if props-r is nil then fallback to props-c.
+                     (or (and (char=? op #\c) props-c) props-r props-c)))
+              (set! last2
+                    (smerge--refine-highlight-change
+                     ol2 m4 (if (char=? op #\d) #t m5)
+                     ;; Same logic as for removed chars above.
+                     (or (and (char=? op #\c) props-c) props-a props-c))))
+            (overlay-put last1 'smerge--refine-other last2)
+            (overlay-put last2 'smerge--refine-other last1)
+            (forward-line 1)              ; Skip hunk header.
+            (and (re-search-forward "^[0-9]" #f 'move) ; Skip hunk body.
+                 (goto-char (match-beginning 0))))
+          (if smerge-refine-weight-hack
+              #f
+              (begin
+                ;; smerge-refine-forward-function when calling in
+                ;; chopup may have stopped because it bumped into EOB
+                ;; whereas in smerge-refine-weight-hack it may go a bit
+                ;; further.
+                (if (and last1 (> (overlay-end last1) end1))
+                    (move-overlay last1 (overlay-start last1) end1))
+                (if (and last2 (> (overlay-end last2) end2))
+                    (move-overlay last2 (overlay-start last2) end2)))))))
+
+    (define-command (smerge-refine . rest)
+      "Highlight the words of the conflict that are different.
+For 3-way conflicts, highlights only two of the three parts.
+A numeric argument PART can be used to specify which two parts;
+repeating the command will highlight other two parts."
+      (interactive
+       (if (integer? (*current-prefix-arg*))
+           (list (*current-prefix-arg*))
+           (begin
+             (smerge-match-conflict)
+             (let* ((prop (get-text-property (match-beginning 0)
+                                             'smerge-refine-part))
+                    (part (if (and (consp prop)
+                                   (eqv? (buffer-chars-modified-tick)
+                                         (car prop)))
+                              (cdr prop))))
+               ;; If already highlighted, cycle.
+               (list (if (integer? part) (+ 1 (mod part 3))))))))
+      (let ((part (and (pair? rest) (car rest))))
+        (if (and (integer? part) (or (< part 1) (> part 3)))
+            (error "No conflict part nb ~a" part))
+        (smerge-match-conflict)
+        (remove-overlays (match-beginning 0) (match-end 0) 'smerge 'refine)
+        ;; Ignore PART if not applicable, and default it if not provided.
+        (set! part (cond ((not (match-end 2)) 2)
+                         ((= (match-end 1) (match-end 3)) 1)
+                         ((integer? part) part)
+                         ;; If one of the parts is empty, any refinement
+                         ;; using it is trivial and uninteresting.
+                         ((= (match-end 1) (match-beginning 1)) 1)
+                         ((= (match-end 3) (match-beginning 3)) 3)
+                         (else 2)))
+        (let* ((n1 (if (= part 1) 2 1))
+               (n2 (if (= part 3) 2 3))
+               (smerge-use-changed-face
+                (and (face-differs-from-default-p 'smerge-refined-changed)
+                     (not (face-equal 'smerge-refined-changed
+                                      'smerge-refined-added))
+                     (not (face-equal 'smerge-refined-changed
+                                      'smerge-refined-removed)))))
+          (smerge-ensure-match n1)
+          (smerge-ensure-match n2)
+          (with-silent-modifications
+            (put-text-property (match-beginning 0) (+ (match-beginning 0) 1)
+                               'smerge-refine-part
+                               (cons (buffer-chars-modified-tick) part)))
+          (smerge-refine-regions
+           (match-beginning n1) (match-end n1)
+           (match-beginning n2) (match-end n2)
+           (if smerge-use-changed-face
+               '((smerge . refine)
+                 (font-lock-face . smerge-refined-changed))
+               #f)
+           #f
+           (if (not smerge-use-changed-face)
+               '((smerge . refine)
+                 (font-lock-face . smerge-refined-removed))
+               #f)
+           (if (not smerge-use-changed-face)
+               '((smerge . refine)
+                 (font-lock-face . smerge-refined-added))
+               #f)))))
+
+    (define (smerge--refine-other-pos pos)
+      (let* ((covering-ol
+              (let ((ols (overlays-at pos)))
+                (while-e (and (pair? ols)
+                              (not (overlay-get (car ols)
+                                                'smerge--refine-region)))
+                  (set! ols (cdr ols)))
+                (or (car ols)
+                    (user-error "Not inside a refined region"))))
+             (ref-pos
+              (if (or (get-char-property pos 'smerge--refine-other)
+                      (get-char-property (- pos 1) 'smerge--refine-other))
+                  pos
+                  (let ((next (next-single-char-property-change
+                               pos 'smerge--refine-other #f
+                               (overlay-end covering-ol)))
+                        (prev (previous-single-char-property-change
+                               pos 'smerge--refine-other #f
+                               (overlay-start covering-ol))))
+                    (cond
+                     ((and (> prev (overlay-start covering-ol))
+                           (or (>= next (overlay-end covering-ol))
+                               (> (- next pos) (- pos prev))))
+                      prev)
+                     ((< next (overlay-end covering-ol)) next)
+                     (else (user-error
+                            "No \"other\" position info found"))))))
+             (boundary
+              (cond
+               ((< ref-pos pos)
+                (let ((adjust (get-char-property (- ref-pos 1)
+                                                 'smerge--refine-adjust)))
+                  (min pos (+ ref-pos (or (cdr adjust) 0)))))
+               ((> ref-pos pos)
+                (let ((adjust (get-char-property ref-pos
+                                                 'smerge--refine-adjust)))
+                  (max pos (- ref-pos (or (car adjust) 0)))))
+               (else ref-pos)))
+             (other-forw (get-char-property ref-pos 'smerge--refine-other))
+             (other-back (get-char-property (- ref-pos 1)
+                                            'smerge--refine-other))
+             (other (or other-forw other-back))
+             (dist (- boundary pos)))
+        (if (not (overlay-start other))
+            (user-error "The \"other\" position has vanished")
+            (- (if other-forw
+                   (- (overlay-start other)
+                      (or (car (overlay-get other 'smerge--refine-adjust)) 0))
+                   (+ (overlay-end other)
+                      (or (cdr (overlay-get other 'smerge--refine-adjust)) 0)))
+               dist))))
+
+    (define-command (smerge-refine-exchange-point)
+      "Go to the matching position in the other chunk."
+      (interactive '())
+      (goto-char (smerge--refine-other-pos (point))))
+
+    (define-command (smerge-swap)
+      "Swap the \"Upper\" and the \"Lower\" chunks.
+Can be used before things like `smerge-keep-all' or `smerge-resolve' where the
+ordering can have some subtle influence on the result, such as preferring the
+spacing of the \"Lower\" chunk."
+      (interactive '())
+      (smerge-match-conflict)
+      (goto-char (match-beginning 3))
+      (let ((txt3 (delete-and-extract-region (point) (match-end 3))))
+        (insert (delete-and-extract-region (match-beginning 1)
+                                           (match-end 1)))
+        (goto-char (match-beginning 1))
+        (insert txt3)))
+
+    (define-command (smerge-extend otherpos)
+      "Extend current conflict with some of the surrounding text.
+Point should be inside a conflict and OTHERPOS should be either a marker
+indicating the position until which to extend the conflict (either before
+or after the current conflict),
+OTHERPOS can also be an integer indicating the number of lines over which
+to extend the conflict.  If positive, it extends over the lines following
+the conflict and other, it extends over the lines preceding the conflict.
+When used interactively, you can specify OTHERPOS either using an active
+region, or with a numeric prefix.  By default it uses a numeric prefix of 1."
+      (interactive
+       (list (if (use-region-p) (mark-marker)
+                 (prefix-numeric-value (*current-prefix-arg*)))))
+      ;; FIXME: If OTHERPOS is inside (or next to) another conflict
+      ;; or if there are conflicts between the current conflict and
+      ;; OTHERPOS, we end up messing up the conflict markers.  We should
+      ;; merge the conflicts instead!
+      (guard (e (else (if (not (markerp otherpos))
+                          (raise e)
+                          (begin
+                            (goto-char (let ((p otherpos))
+                                         (set! otherpos (point-marker))
+                                         p))
+                            (smerge-match-conflict)))))
+        (smerge-match-conflict))
+      (let ((beg (match-beginning 0))
+            (end (copy-marker (match-end 0)))
+            (text #f))
+        (when (integer? otherpos)
+          (goto-char (if (>= otherpos 0) end beg))
+          (set! otherpos
+                (copy-marker (line-beginning-position (+ otherpos 1)))))
+        (set! text (cond
+                    ((<= (marker-position end)
+                         (if (markerp otherpos)
+                             (marker-position otherpos)
+                             otherpos))
+                     (buffer-substring end otherpos))
+                    ((<= (if (markerp otherpos)
+                             (marker-position otherpos)
+                             otherpos)
+                         beg)
+                     (buffer-substring otherpos beg))
+                    (else (user-error
+                           "The other end should be outside the conflict"))))
+        (let ((forw? (<= (marker-position end)
+                         (if (markerp otherpos)
+                             (marker-position otherpos)
+                             otherpos))))
+          (let loop ((i 0))
+            (when (< i 3)
+              (let* ((mn (- 3 i))
+                     (me ((if forw? match-end match-beginning) mn)))
+                (when me
+                  (goto-char me)
+                  (insert text)))
+              (loop (+ i 1))))
+          (delete-region (if forw? end beg) otherpos))))
+
+    
+    ;;----------------------------------------------------------------
+    ;; Intelligent resolution (`smerge-mode.el:421'-`:661')
+    ;;----------------------------------------------------------------
+    ;;
+    ;; A placement departure: Emacs has this cluster before the keep
+    ;; commands; the tranche order put the keep/diff commands in first.
+    ;;
+    ;; `smerge-batch-resolve' is **not carried**: it walks
+    ;; `command-line-args-left', which this tree's launcher does not
+    ;; expose (it parses with SRFI 37 and keeps no remainder).
+
+    (define smerge-resolve--normalize-re "[\n\t][ \t\n]*\\| [ \t\n]+")
+    ;; ^ `(defconst smerge-resolve--normalize-re ...)'.
+
+    (define (smerge--default-resolve-function)
+      ;; Emacs's default `(lambda () (user-error ...))': it takes *no*
+      ;; argument, so the one-argument call `smerge-resolve' makes for
+      ;; SAFE is a wrong-number-of-arguments error, caught by the same
+      ;; `ignore-errors' that catches the user-error.
+      (user-error "Don't know how to resolve"))
+
+    (define *smerge-resolve-function*
+      (make-parameter smerge--default-resolve-function))
+    ;; ^ `(defvar smerge-resolve-function (lambda () (user-error ...)))':
+    ;; modes `setq-local' it, so it is a buffer-local accessor pair over
+    ;; this global default.
+
+    (define (smerge-resolve-function)
+      (let ((v (buffer-local-value (current-buffer)
+                                   'smerge-resolve-function
+                                   (*smerge-resolve-function*))))
+        (if v v (*smerge-resolve-function*))))
+    (define (set!smerge-resolve-function value)
+      (set-buffer-local-value! (current-buffer)
+                               'smerge-resolve-function value)
+      value)
+
+    (define (smerge-apply-resolution-patch buf m0b m0e m3b m3e . rest)
+      "Replace the conflict with a bunch of subconflicts.
+BUF contains a plain diff between match-1 and match-3."
+      (let* ((m2b (and (pair? rest) (car rest)))
+             (line 1)
+            (textbuf (current-buffer))
+            (name1 (begin (goto-char m0b)
+                          (buffer-substring (+ (point) 8)
+                                            (line-end-position))))
+            (name2 (if m2b
+                       (begin (goto-char m2b)
+                              (forward-line -1)
+                              (buffer-substring (+ (point) 8)
+                                                (line-end-position)))
+                       #f))
+            (name3 (begin (goto-char m0e)
+                          (forward-line -1)
+                          (buffer-substring (+ (point) 8)
+                                            (line-end-position)))))
+        (smerge-remove-props m0b m0e)
+        (delete-region m3e m0e)
+        (delete-region m0b m3b)
+        (set! m3b m0b)
+        (set! m3e (- m3e (- m3b m0b)))
+        (goto-char m3b)
+        (with-current-buffer buf
+          (goto-char (point-min))
+          (while-e (not (eobp))
+            (if (not (looking-at
+                      "\\([0-9]+\\)\\(?:,\\([0-9]+\\)\\)?\\([acd]\\)\\([0-9]+\\)\\(?:,\\([0-9]+\\)\\)?$"))
+                (error "Unexpected patch hunk header: ~a"
+                       (buffer-substring (point) (line-end-position)))
+                (let* ((op (char-after (match-beginning 3)))
+                       (startline (+ (string-to-number (match-string 1))
+                                     ;; No clue why this is the way it
+                                     ;; is, but line numbers seem to be
+                                     ;; off-by-one for `a' ops.
+                                     (if (char=? op #\a) 1 0)))
+                       (endline (if (char=? op #\a)
+                                    startline
+                                    (+ 1 (if (match-end 2)
+                                             (string-to-number
+                                              (match-string 2))
+                                             startline))))
+                       (lines (- endline startline))
+                       (otherlines (cond
+                                    ((char=? op #\d) #f)
+                                    ((not (match-end 5)) 1)
+                                    (else (- (string-to-number
+                                              (match-string 5))
+                                             (string-to-number
+                                              (match-string 4))
+                                             -1))))
+                       (othertext #f))
+                  (forward-line 1)                  ; Skip header.
+                  (forward-line lines)              ; Skip deleted text.
+                  (if (char=? op #\c) (forward-line 1)) ; Skip separator.
+                  (set! othertext
+                        (if (not otherlines)
+                            ""
+                            (let ((pos (point)))
+                              (let loop ((i 0))
+                                (when (< i otherlines)
+                                  (delete-char 2)
+                                  (forward-line 1)
+                                  (loop (+ i 1))))
+                              (buffer-substring pos (point)))))
+                  (with-current-buffer textbuf
+                    (forward-line (- startline line))
+                    (insert "<<<<<<< " name1 "\n" othertext
+                            (if name2 (concat "||||||| " name2 "\n") "")
+                            "=======\n")
+                    (forward-line lines)
+                    (insert ">>>>>>> " name3 "\n")
+                    (set! line endline))))))))
+
+    (define (smerge-resolve--extract-comment beg end)
+      "Extract the text within the comments that span BEG..END."
+      (save-excursion
+        (let ((comments '())
+              (combeg #f))
+          (goto-char beg)
+          (let loop ()
+            (when (< (point) end)
+              (set! combeg (comment-search-forward end #t))
+              (when combeg
+                (let ((beg (point)))
+                  (goto-char combeg)
+                  (comment-forward 1)
+                  (save-excursion
+                    (comment-enter-backward)
+                    (push " " comments)
+                    (push (buffer-substring-no-properties beg (point))
+                          comments)))
+                (loop))))
+          (push " " comments)
+          (with-temp-buffer
+            (apply insert (nreverse comments))
+            (goto-char (point-min))
+            (while-e (re-search-forward smerge-resolve--normalize-re #f #t)
+              (replace-match " "))
+            (buffer-string)))))
+
+    (define (smerge-resolve--normalize beg end)
+      (replace-regexp-in-string
+       smerge-resolve--normalize-re " "
+       (concat " " (buffer-substring-no-properties beg end) " ")))
+
+    (define (%smerge-call-resolve-function . args)
+      ;; Emacs `funcall's the variable, which modes hold as a *symbol*;
+      ;; a symbol naming a command resolves through the command table.
+      (let ((f (smerge-resolve-function)))
+        (cond ((procedure? f) (apply f args))
+              ((symbol? f)
+               (let ((record (command-record-named (symbol->string f))))
+                 (if record
+                     (apply (command-procedure record) args)
+                     (error "Void function: ~a" f))))
+              (else (error "Invalid function: ~a" f)))))
+
+    (define-command (smerge-resolve . rest)
+      "Resolve the conflict at point intelligently.
+This relies on mode-specific knowledge and thus only works in some
+major modes.  Uses `smerge-resolve-function' to do the actual work."
+      (interactive '())
+      (let ((safe (and (pair? rest) (car rest)))
+            (m #f) (b #f) (o #f)
+            (choice #f))
+        (smerge-match-conflict)
+        ;; FIXME: This ends up removing the refinement-highlighting when
+        ;; no resolution is performed.
+        (smerge-remove-props (match-beginning 0) (match-end 0))
+        (let ((md (match-data))
+              (m0b (match-beginning 0))
+              (m1b (match-beginning 1))
+              (m2b (match-beginning 2))
+              (m3b (match-beginning 3))
+              (m0e (match-end 0))
+              (m1e (match-end 1))
+              (m2e (match-end 2))
+              (m3e (match-end 3))
+              (buf (generate-new-buffer " *smerge*")))
+          (dynamic-wind
+            (lambda () #f)
+            (lambda ()
+              (cond
+               ;; Trivial diff3 -A non-conflicts.
+               ((and (= (match-end 1) (match-end 3))
+                     (= (match-beginning 1) (match-beginning 3)))
+                (smerge-keep-n 3))
+               ;; Mode-specific conflict resolution.
+               ((ignore-errors
+                  (atomic-change-group
+                    (if safe
+                        (%smerge-call-resolve-function safe)
+                        (%smerge-call-resolve-function))
+                    #t))
+                ;; Nothing to do: the resolution function has done it
+                ;; already.
+                #f)
+               ;; Non-conflict.
+               ((and (= m1e m3e) (= m1b m3b))
+                (set-match-data md) (smerge-keep-n 3))
+               ;; Refine a 2-way conflict using "diff -b".
+               ;; In case of a 3-way conflict with an empty base
+               ;; (i.e. 2 conflicting additions), we do the same,
+               ;; presuming that the 2 additions should be somehow
+               ;; merged rather than concatenated.
+               ((let ((lines (count-lines m3b m3e)))
+                  (set! m (make-temp-file "smm"))
+                  (write-region m1b m1e m #f 'silent)
+                  (set! o (make-temp-file "smo"))
+                  (write-region m3b m3e o #f 'silent)
+                  (not (or (= m1b m1e) (= m3b m3e)
+                           (and (not (= 0 (call-process (*diff-command*)
+                                                        #f buf #f "-b" o m)))
+                                ;; TODO: We don't know how to do the
+                                ;; refinement if there's a non-empty
+                                ;; ancestor and m1 and m3 aren't just
+                                ;; plain equal.
+                                m2b (not (= m2b m2e)))
+                           (with-current-buffer buf
+                             (goto-char (point-min))
+                             ;; Make sure there's some refinement.
+                             (looking-at
+                              (concat "1," (number-to-string lines)
+                                      "c"))))))
+                (smerge-apply-resolution-patch buf m0b m0e m3b m3e m2b))
+               ;; "Mere whitespace changes" conflicts.
+               ((and m2e
+                     (begin
+                       (set! b (make-temp-file "smb"))
+                       (write-region m2b m2e b #f 'silent)
+                       (with-current-buffer buf (erase-buffer))
+                       ;; Only minor whitespace changes made locally.
+                       ;; BEWARE: pass "-c" 'cause the output is reused
+                       ;; in the next test.
+                       (= 0 (call-process (*diff-command*) #f buf #f
+                                          "-bc" b m))))
+                (set-match-data md)
+                (smerge-keep-n 3))
+               ;; Try "diff -b BASE UPPER | patch LOWER".
+               ((and (not safe) m2e b
+                     ;; If the BASE is empty, this would just
+                     ;; concatenate the two, which is rarely right.
+                     (not (= m2b m2e))
+                     ;; BEWARE: we're using here the patch of the
+                     ;; previous test.
+                     (begin
+                       (with-current-buffer buf
+                         (= 0 (call-process-region
+                               (point-min) (point-max) "patch" #t #f #f
+                               "-r" null-device "--no-backup-if-mismatch"
+                               "-fl" o)))))
+                (save-restriction
+                  (narrow-to-region m0b m0e)
+                  (smerge-remove-props m0b m0e)
+                  (insert-file-contents o #f #f #f #t)))
+               ;; Try "diff -b BASE LOWER | patch UPPER".
+               ((and (not safe) m2e b
+                     ;; If the BASE is empty, this would just
+                     ;; concatenate the two, which is rarely right.
+                     (not (= m2b m2e))
+                     (begin
+                       (write-region m3b m3e o #f 'silent)
+                       (call-process (*diff-command*) #f buf #f "-bc" b o)
+                       (with-current-buffer buf
+                         (= 0 (call-process-region
+                               (point-min) (point-max) "patch" #t #f #f
+                               "-r" null-device "--no-backup-if-mismatch"
+                               "-fl" m)))))
+                (save-restriction
+                  (narrow-to-region m0b m0e)
+                  (smerge-remove-props m0b m0e)
+                  (insert-file-contents m #f #f #f #t)))
+               ;; If the conflict is only made of comments, and one of
+               ;; the two changes is only rearranging spaces (e.g.
+               ;; reflowing text) while the other is a real change, drop
+               ;; the space-rearrangement.
+               ((and m2e
+                     (comment-only-p m1b m1e)
+                     (comment-only-p m2b m2e)
+                     (comment-only-p m3b m3e)
+                     (let ((t1 (smerge-resolve--extract-comment m1b m1e))
+                           (t2 (smerge-resolve--extract-comment m2b m2e))
+                           (t3 (smerge-resolve--extract-comment m3b m3e)))
+                       (cond
+                        ((and (equal? t1 t2) (not (equal? t2 t3)))
+                         (set! choice 3))
+                        ((and (not (equal? t1 t2)) (equal? t2 t3))
+                         (set! choice 1)))))
+                (set-match-data md)
+                (smerge-keep-n choice))
+               ;; Idem, when the conflict is contained within a single
+               ;; comment.
+               ((save-excursion
+                  (and m2e
+                       (nth 4 (syntax-ppss m0b))
+                       ;; If there's a conflict earlier in the file,
+                       ;; syntax-ppss is not reliable.
+                       (not (re-search-backward smerge-begin-re #f #t))
+                       (begin (goto-char (nth 8 (syntax-ppss m0b)))
+                              (forward-comment 1)
+                              (> (point) m0e))
+                       (let ((t1 (smerge-resolve--normalize m1b m1e))
+                             (t2 (smerge-resolve--normalize m2b m2e))
+                             (t3 (smerge-resolve--normalize m3b m3e)))
+                         (cond
+                          ((and (equal? t1 t2) (not (equal? t2 t3)))
+                           (set! choice 3))
+                          ((and (not (equal? t1 t2)) (equal? t2 t3))
+                           (set! choice 1))))))
+                (set-match-data md)
+                (smerge-keep-n choice))
+               (else
+                (user-error "Don't know how to resolve"))))
+            (lambda ()
+              (if (buffer-name buf) (kill-buffer buf))
+              (if m (delete-file m))
+              (if b (delete-file b))
+              (if o (delete-file o))))
+          (smerge-auto-leave))))
+
+    (define-command (smerge-resolve-all)
+      "Perform automatic resolution on all conflicts."
+      (interactive '())
+      (save-excursion
+        (goto-char (point-min))
+        (while-e (re-search-forward smerge-begin-re #f #t)
+          (guard (e (else (message "~a" e)))
+            (smerge-match-conflict)
+            (smerge-resolve 'safe)))))
+
+    (define smerge-text-properties
+      ;; ^ `(defvar smerge-text-properties '(help-echo ... keymap ...))'.
+      ;; The keymap is built with the tree's keymap object rather than
+      ;; read as `(keymap (down-mouse-3 . ...))'; the command it names is
+      ;; resolved by the dispatcher when the key is pressed.
+      (list 'help-echo "merge conflict: mouse-3 shows a menu"
+            'keymap (let ((m (make-sparse-keymap)))
+                      (define-key m (kbd "<down-mouse-3>")
+                                  'smerge-popup-context-menu)
+                      m)))
+    ;; ^ mouse-face highlight is the overlay's `mouse-face', set where
+    ;; the conflict overlay is made.
+
+    (easy-menu-define smerge-context-menu #f
+      "Context menu for upper area in `smerge-mode'."
+      '(nil
+        #("Keep Current" smerge-keep-current
+          :help "Use current (at point) version")
+        #("Kill Current" smerge-kill-current
+          :help "Remove current (at point) version")
+        #("Keep All" smerge-keep-all :help "Keep all three versions")
+        "---"
+        #("More..." (popup-menu smerge-mode-menu)
+          :help "Show full SMerge mode menu")))
+
+    (define-command (smerge-popup-context-menu event)
+      "Pop up the Smerge mode context menu under mouse."
+      (interactive "e")
+      (if (and (smerge-mode-variable)
+               (save-excursion
+                 (posn-set-point (event-end event))
+                 (smerge-check 1)))
+          (begin
+            (posn-set-point (event-end event))
+            (smerge-match-conflict)
+            (let ((i (smerge-get-current))
+                  (o #f))
+              (if (<= i 0)
+                  ;; Out of range.
+                  (popup-menu smerge-mode-menu)
+                  ;; Install overlay.
+                  (begin
+                    (set! o (make-overlay (match-beginning i)
+                                          (match-end i)))
+                    (dynamic-wind
+                      (lambda () #f)
+                      (lambda ()
+                        (overlay-put o 'face 'highlight)
+                        (sit-for 0)     ; Display the new highlighting.
+                        (popup-menu smerge-context-menu))
+                      ;; Delete overlay.
+                      (lambda () (delete-overlay o)))))))
+          ;; There's no conflict at point, the text-props are just
+          ;; obsolete.
+          (save-excursion
+            (let ((beg (re-search-backward smerge-end-re #f #t))
+                  (end (re-search-forward smerge-begin-re #f #t)))
+              (smerge-remove-props (or beg (point-min))
+                                   (or end (point-max)))
+              ;; `(push event unread-command-events)'.
+              (*unread-command-events*
+               (cons event (*unread-command-events*)))))))
+
+    (define-command (smerge-makeup-conflict pt1 pt2 pt3 . rest)
+      "Insert diff3 markers to make a new conflict.
+Uses point and mark for two of the relevant positions and previous marks
+for the other ones.
+By default, makes up a 2-way conflict,
+with a \\[universal-argument] prefix, makes up a 3-way conflict."
+      (interactive
+       (list (point)
+             (mark)
+             (begin (pop-mark) (mark))
+             (if (*current-prefix-arg*)
+                 (begin (pop-mark) (mark))
+                 #f)))
+      (let* ((pt4 (and (pair? rest) (car rest)))
+             (pts (sort (append (list pt1 pt2 pt3)
+                                (if pt4 (list pt4) '()))
+                        >=))
+             (pt1 (list-ref pts 0))
+             (pt2 (list-ref pts 1))
+             (pt3 (list-ref pts 2))
+             (pt4 (and pt4 (list-ref pts 3))))
+        ;; Start from the end so as to avoid problems with pos-changes.
+        (goto-char pt1) (beginning-of-line)
+        (insert ">>>>>>> LOWER\n")
+        (goto-char pt2) (beginning-of-line)
+        (insert "=======\n")
+        (goto-char pt3) (beginning-of-line)
+        (when pt4
+          (insert "||||||| BASE\n")
+          (goto-char pt4) (beginning-of-line))
+        (insert "<<<<<<< UPPER\n"))
+      (if (smerge-mode-variable) #f (smerge-mode 1))
+      (smerge-refine))
+
+    (define-custom *smerge-change-buffer-confirm* #t
+      "If non-nil, request confirmation before moving to another buffer."
+      :type 'boolean)
+
+    (define *vc-find-conflicted-file-function*
+      ;; `vc.el's, which is not ported; the seam says so by name.
+      (make-parameter
+       (lambda () (user-error "VC is not ported"))))
+
+    (define-command (smerge-vc-next-conflict)
+      "Go to next conflict, possibly in another file.
+First tries to go to the next conflict in the current buffer, and if not
+found, uses VC to try and find the next file with conflict."
+      (interactive '())
+      (guard (e (else
+                 (if (and (or (*smerge-change-buffer-confirm*)
+                              (and (buffer-modified-p (current-buffer))
+                                   buffer-file-name))
+                          (not (or (eq? (*last-command*) (*this-command*))
+                                   ;; Called via M-x!?
+                                   (eqv? 13 (*last-command-event*)))))
+                     ;; FIXME: Don't emit this message if
+                     ;; `vc-find-conflicted-file' won't go to another
+                     ;; file anyway.
+                     (begin
+                       (message (if (buffer-modified-p (current-buffer))
+                                    "No more conflicts here.  Repeat to save and go to next buffer"
+                                    "No more conflicts here.  Repeat to go to next buffer"))
+                       (if (and (buffer-modified-p (current-buffer))
+                                buffer-file-name)
+                           (save-buffer))
+                       ((*vc-find-conflicted-file-function*))
+                       ;; At this point, the caret will only be at a
+                       ;; conflict marker if the file did not correspond
+                       ;; to an opened buffer.  Otherwise we need to jump
+                       ;; to a marker explicitly.
+                       (if (not (looking-at "^<<<<<<<"))
+                           (let ((prev-pos (point)))
+                             (goto-char (point-min))
+                             (if (not (ignore-errors (not (smerge-next))))
+                                 (goto-char prev-pos))))))))
+        (smerge-next)))
+
     ))

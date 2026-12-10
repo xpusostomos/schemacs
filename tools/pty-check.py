@@ -6992,7 +6992,37 @@ def check_narrow():
     return problems
 
 
+def check_smerge():
+    """M-x smerge-mode on a conflict, then C-c ^ u keeps the upper chunk.
+
+    `smerge-mode` is a minor mode over `smerge-mode-map` (the C-c ^
+    prefix), and `smerge-keep-upper` is `C-c ^ u`. This drives the
+    mode through its command, the prefix lookup, the keep command and
+    the redisplay; the conflict markers and the lower chunk must be
+    gone and the upper chunk left.
+    """
+    path = "/tmp/pty-check-smerge.txt"
+    open(path, "w").write(
+        "<<<<<<< HEAD\nupper\n=======\nlower\n>>>>>>> other\n")
+    problems = []
+    out = drive([C_x + C_f, C_a, C_k, path.encode(), RET,
+                 ESC, b"x", b"smerge-mode", RET,
+                 WAIT(b"SMerge"),
+                 C_c + b"^", b"u"],
+                path)
+    screen = screen_of(out)
+    if "upper" not in screen:
+        problems.append("after C-c ^ u the upper chunk is not on the screen")
+    if "lower" in screen:
+        problems.append("after C-c ^ u the lower chunk is still drawn")
+    if "<<<<<<<" in screen:
+        problems.append("after C-c ^ u the conflict markers are still "
+                        "drawn")
+    return problems
+
+
 CHECKS = {
+    "smerge": check_smerge,
     "buffer-menu": check_buffer_menu,
     "fill-paragraph": check_fill_paragraph,
     "comment-continuation": check_comment_continuation,

@@ -36822,3 +36822,85 @@ gates that block on `(called-interactively-p 'interactive)`; here the
 seam guards on a current frame instead, because the caller is always
 the generated command - a named departure. Without a frame (a headless
 test) it does nothing, which is what the uninstalled default did.
+
+## smerge-mode: the refine cluster and the resolver (2026-12-10)
+
+`schemacs/vc/smerge-mode.scm` is now the whole of
+`lisp/vc/smerge-mode.el` (Emacs 31.1) apart from the named gaps in its
+header. This pass added the refined change highlighting
+(`smerge-refine` and the `smerge--refine-*` machinery, including the
+weight-hack and the `diff` parser), `smerge--refine-other-pos`,
+`smerge-refine-exchange-point`, `smerge-swap`, `smerge-extend`, the
+intelligent resolver (`smerge-resolve`, its comment and whitespace
+heuristics, `smerge-apply-resolution-patch`, `smerge-resolve-all`),
+`smerge-makeup-conflict`, the popup context menu, and
+`smerge-vc-next-conflict`. Every observable expectation was measured
+on Emacs 31.1 first; the differentials are pinned in
+`test/vc/smerge-mode-test.scm` (19).
+
+**Emacs's `(0 . 0)` adjustment pair is an improper list.** The C's
+backquote `` `(smerge--refine-adjust ,A . ,B)`` gives the overlay
+property a dotted pair; the first port built a two-element list, which
+`(car adj)`/`(cdr adj)` read differently. Measured on the same fixture
+(the `abc`/`abd` refinement): Emacs's property is `(0 . 0)`.
+
+**`smerge-refined-change` is an obsolete face alias** for
+`smerge-refined-changed` in Emacs 31.1 (`smerge-mode.el:121`). Face
+aliases are not carried here, so the refine code names
+`smerge-refined-changed` (the face the alias resolves to), and the two
+dependent deffaces' `:inherit` was corrected from the alias name to it.
+
+**Two primitives were missing and are ported at their Emacs homes:**
+
+* `hash-table-count` (`fns.c:5929`) in `fns.scm` - the refine
+  weight-hack counts its long-word table before making the replacement
+  character. It was in the file's own "not carried" note.
+* `face-equal` (`faces.el:295`) in `faces.scm`, over
+  `face-attribute-name-alist` with INHERIT `t` (the C's
+  `internal-lisp-face-equal-p` compares realized attributes).
+  `smerge-refine` asks it of the three refined faces to decide
+  whether to use the changed/removed/added split. The `:font`
+  comparison the C skips is included and answers alike for faces that
+  name no font.
+
+**A bug in `easymenu.el`'s port**: `easy-menu-define` with a nil MAP
+(the context menu is `defvar`ed but bound nowhere) ran `for-each` over
+`#f`. The C's `dolist` over nil does nothing; ours now answers `'()`.
+`smerge-context-menu` is the first caller.
+
+**Named gaps** (in the library header and here): `smerge-batch-resolve`
+needs `command-line-args-left`, which this tree's SRFI 37 launcher does
+not expose; `change-log-resolve-conflict` (add-log.el) waits on
+`change-log-merge`; `vc-find-conflicted-file` is `vc.el`'s and its
+seam `*vc-find-conflicted-file-function*` signals by name.
+
+**Departures**: `smerge-text-properties`' keymap is built from the
+tree's keymap object rather than read as `(keymap (down-mouse-3 . ...))`;
+`smerge-resolve-function` is a buffer-local accessor pair over
+`*smerge-resolve-function*` (a symbol value resolves through the
+command table, Emacs's `funcall`); the refinement's
+`coding-system-for-read 'utf-8-emacs` is not carried because
+`call-process` here consults no such variable, while the write side
+binds `utf-8-unix`; and the shadow cursor's
+`cursor-sensor-functions` property holds a list of the function, where
+Emacs stores the bare symbol (this tree's cursor-sensor reads a list).
+The resolve and refine clusters are appended after the keep/diff
+commands (placement).
+
+**Two defects the new `smerge` pty check found** (both fixed, both the
+tree's recurring classes):
+
+* **`M-x smerge-mode` raised `Unbound variable: current-prefix-arg`.**
+  `define-minor-mode`'s generated interactive form reads
+  `current-prefix-arg` and `uarg->integer` in the command's *defining*
+  library; smerge-mode.scm imported neither, so the command died behind
+  the command loop's guard and the key path then self-inserted. The
+  same class `easy-mmode`'s own handoff already records for
+  `font-lock-mode`, `text-scale-mode` and `auto-fill-mode`.
+* **`smerge-font-lock-keywords`' matcher was a quoted symbol.**
+  Emacs stores `'smerge-find-conflict` and `funcall`s it through the
+  obarray; a value here is the procedure, so font-lock applied the
+  symbol ("Wrong type to apply: smerge-find-conflict") when the mode
+  enabled. The data now holds a lambda that defers the forward
+  reference to the function, which is defined further down the file as
+  in Emacs.

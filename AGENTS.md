@@ -28302,3 +28302,50 @@ vc-next), and magit-ediff's `magit-ediff-stage` needs
 `magit-blob-mode`'s write-back path exercised against a real repo
 (its logic is ported; the test suite covers the prefix and defaults,
 not a live staging session).
+
+# smerge-mode is whole, and the Ediff family it needed (2026-12-10)
+
+`schemacs/vc/smerge-mode.scm` is now the whole of Emacs 31.1's
+`lisp/vc/smerge-mode.el` apart from the named gaps in its header. This
+pass added the refine cluster (`smerge-refine` and the
+`smerge--refine-*` machinery, `smerge-refine-exchange-point`,
+`smerge-swap`, `smerge-extend`), the intelligent resolver
+(`smerge-resolve`, `smerge-resolve-all`, the whitespace and
+comment heuristics, `smerge-apply-resolution-patch`),
+`smerge-makeup-conflict`, the popup context menu and
+`smerge-vc-next-conflict`; the mode menu's Refine and Auto Resolve
+items are back and `smerge-next`/`smerge-prev` run the C's refinement
+body again (`diff-refine`).
+
+What the next session needs:
+
+* **Two Emacs-measured data shapes** that cost a round each: the
+  refinement's `smerge--refine-adjust` property is the *improper* pair
+  `` `(sym ,A . ,B)`` - writing `(list sym A B)` makes `(cdr adj)` a
+  one-element list; and `smerge-refined-change` is an obsolete alias
+  for `smerge-refined-changed`, which is the name the code uses here
+  because face aliases are not carried.
+* **Primitives ported for it**: `hash-table-count` (`fns.scm`),
+  `face-equal` (`faces.scm`) and a fix in `core/easymenu.scm` -
+  `easy-menu-define` with a nil MAP now iterates nothing instead of
+  `for-each`ing `#f`, which is what the context menu needed.
+* **`smerge-resolve-function` is a buffer-local accessor pair** over
+  the starred parameter, because Emacs `setq-local`s it; a symbol value
+  resolves through the command table (Emacs `funcall`s a function
+  symbol). add-log's `change-log-resolve-conflict` is not ported yet
+  (its `change-log-merge` is a named gap).
+* **Named gaps**: `smerge-batch-resolve` (`command-line-args-left` is
+  not exposed by the SRFI 37 launcher), the add-log resolver, and
+  `vc-find-conflicted-file` (a signalling seam).
+* Tests: `test/vc/smerge-mode-test.scm` is 19, every expectation
+  measured in `emacs -Q --batch` first, and `tools/pty-check.py`'s new
+  `smerge` check drives M-x `smerge-mode` and `C-c ^ u` on a conflict
+  file. **The pty check found two defects the suite could not**: the
+  mode's generated interactive form needed `current-prefix-arg` and
+  `uarg->integer` imported into smerge-mode.scm (the missing-import
+  class), and `smerge-font-lock-keywords`' matcher must be the
+  procedure (a lambda deferring the forward reference), not the quoted
+  symbol Emacs funcalls through its obarray.
+
+Magit is unaffected: all 47 Magit libraries remain ported, with
+`magit-ediff` last.

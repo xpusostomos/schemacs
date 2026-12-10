@@ -143,6 +143,14 @@
 ;;----------------------------------------------------------------------
 ;; `easy-menu-define` and the add/remove/change API (Emacs-measured)
 ;;----------------------------------------------------------------------
+;; A menu with no keymap: MAP is nil, so `easy-menu-define' makes the
+;; variable and the popup command but binds them nowhere. Emacs's
+;; `dolist' over nil does nothing; this tree ran `for-each' over `#f'
+;; until the context-menu port found it.
+(easy-menu-define menuless #f
+  "A menu defined with no keymap."
+  '(nil #("X" ignore-cmd)))
+
 (test-begin "schemacs_editor_easymenu_define")
 
 (define test-map (make-sparse-keymap))
@@ -226,5 +234,11 @@
 (test-assert "a menu with :filter is a box" (easy-menu-box? filtered))
 (test-equal "and resolving it runs the filter into a keymap" "Filtered"
             (keymap-prompt (easy-menu-resolve-menu filtered)))
+
+
+(test-assert "a nil-MAP menu is still a keymap variable"
+             (keymap-type? menuless))
+(test-assert "and its popup command is registered"
+             (command-record-named "menuless"))
 
 (test-end "schemacs_editor_easymenu_define")

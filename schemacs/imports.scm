@@ -1390,6 +1390,9 @@
     *signal-wake-function*
     *small-temporary-file-directory*
     *smerge-auto-leave*
+    *smerge-change-buffer-confirm*
+    *smerge-refine-ignore-whitespace*
+    *smerge-resolve-function*
     *special-event-map*
     *split-string-default-separators*
     *standard-display-table*
@@ -1534,6 +1537,7 @@
     *vc-backend-function*
     *vc-delete-file-function*
     *vc-file-tree-walk-function*
+    *vc-find-conflicted-file-function*
     *vc-register-function*
     *vc-rename-file-function*
     *vc-responsible-backend-function*
@@ -5553,6 +5557,7 @@
     face-defface-spec
     face-differs-from-default-p
     face-documentation
+    face-equal
     face-foreground
     face-inverse-video-p
     face-list
@@ -6113,6 +6118,7 @@
     handle-delete-frame
     handle-interrupt
     hard-newline
+    hash-table-count
     hash-table-p
     help--analyze-key
     help--binding-undefined-p
@@ -8352,6 +8358,7 @@
     set!smerge-conflict-style
     set!smerge-ediff-buf
     set!smerge-ediff-windows
+    set!smerge-resolve-function
     set!string-intervals
     set!subword-mode-variable!
     set!superword-mode-variable!
@@ -8677,6 +8684,12 @@
     smallest-font-height
     smath
     smax
+    smerge--refine-chopup-region
+    smerge--refine-forward
+    smerge--refine-highlight-change
+    smerge--refine-long-words
+    smerge--refine-prepare-regions
+    smerge-apply-resolution-patch
     smerge-auto-combine
     smerge-auto-leave
     smerge-base-face
@@ -8687,6 +8700,7 @@
     smerge-check-cache
     smerge-combine-with-next
     smerge-conflict-style
+    smerge-context-menu
     smerge-diff
     smerge-diff-base-lower
     smerge-diff-base-upper
@@ -8696,6 +8710,7 @@
     smerge-ediff-windows
     smerge-end-re
     smerge-ensure-match
+    smerge-extend
     smerge-find-conflict
     smerge-keep-all
     smerge-keep-base
@@ -8706,6 +8721,7 @@
     smerge-kill-current
     smerge-lower-face
     smerge-lower-re
+    smerge-makeup-conflict
     smerge-markers-face
     smerge-match-conflict
     smerge-match-names
@@ -8713,10 +8729,26 @@
     smerge-mode-map
     smerge-mode-variable
     smerge-next
+    smerge-popup-context-menu
     smerge-prev
+    smerge-refine
+    smerge-refine-exchange-point
+    smerge-refine-forward-function
+    smerge-refine-regions
+    smerge-refine-shadow-cursor
+    smerge-refine-weight-hack
     smerge-remove-props
+    smerge-resolve
+    smerge-resolve--extract-comment
+    smerge-resolve--normalize
+    smerge-resolve--normalize-re
+    smerge-resolve-all
+    smerge-resolve-function
     smerge-start-session
+    smerge-swap
+    smerge-text-properties
     smerge-upper-face
+    smerge-vc-next-conflict
     some-window
     sopen
     sort
