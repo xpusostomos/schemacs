@@ -6383,6 +6383,42 @@ def check_auto_revert():
     return problems
 
 
+def check_winner():
+    """`C-c <left>` restores the window configuration before the split.
+
+    `winner.el` records the configuration on `post-command-hook` and
+    restores it on a `winner-undo' keystroke; the mode must be on, which
+    the init file here does. The check splits with `C-x 2` and presses
+    the default key `C-c <left>` - two mode lines become one.
+    """
+    import os as _os
+    d = tempfile.mkdtemp(prefix="schemacs-winner-")
+    cfg = _os.path.join(d, "config")
+    _os.makedirs(_os.path.join(cfg, "schemacs"), exist_ok=True)
+    open(_os.path.join(cfg, "schemacs", "init.scm"), "w").write(
+        NO_SPLASH_INIT)
+    path = _os.path.join(d, "win.txt")
+    open(path, "w").write("alpha\nbravo\ncharlie\n")
+    problems = []
+    M_X = b"\x1bx"
+    LEFT = b"\x1bOD"      # an arrow key in application mode
+    # The mode is enabled *after* the file is open, as a user would:
+    # enabled from the init file it first records the scratch frame.
+    out = drive([M_X + b"winner-mode", RET, C_x + b"2", C_c + LEFT],
+                path, config=cfg)
+    screen = screen_of(out)
+    mode_lines = len(MODE_LINE_RE.findall(screen))
+    if mode_lines != 1:
+        problems.append(
+            "after C-x 2 and C-c <left> the screen has %d mode lines, "
+            "not 1 (the split was not undone):\n  %r"
+            % (mode_lines, screen))
+    if "alpha" not in screen:
+        problems.append("the buffer text is gone after the undo: %r"
+                        % (screen,))
+    return problems
+
+
 def check_view():
     """`v' in Dired examines the file in View mode; `q' returns to Dired.
 
@@ -7157,6 +7193,7 @@ CHECKS = {
     "dired-delete": check_dired_delete,
     "view": check_view,
     "auto-revert": check_auto_revert,
+    "winner": check_winner,
     "find-file-read-only": check_find_file_read_only,
     "find-alternate-file": check_find_alternate_file,
     "revert-buffer": check_revert_buffer,

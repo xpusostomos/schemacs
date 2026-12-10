@@ -53,6 +53,7 @@
   ;; See LAYOUT-PLAN.txt for the rule this library is a step of.
 
   (import
+    (only (schemacs core gv) gv-define-simple-setter)
     (scheme base)
     (scheme char)
     ;; `getcwd' is what `default-directory' answers with when there is no
@@ -3130,5 +3131,18 @@ Lisp programs may give this variable certain special values:
         (if (not (and (<= (buffer-beg ed) beg) (<= end (buffer-z ed))))
             (error "Args out of range" ed b e))
         (values beg end)))
+
+    ;;----------------------------------------------------------------
+    ;; The generalized-variable places of this file - `gv.el:370`.
+    ;;----------------------------------------------------------------
+
+    (gv-define-simple-setter overlay-get overlay-put)
+    ;; `gv.el:376`: `(setf (overlay-start OV) POS)` moves the overlay.
+    (gv-define-simple-setter overlay-start
+      (lambda (ov pos) (move-overlay ov pos (overlay-end ov)) pos))
+    (gv-define-simple-setter overlay-end
+      (lambda (ov pos) (move-overlay ov (overlay-start ov) pos) pos))
+
+
 
     ))

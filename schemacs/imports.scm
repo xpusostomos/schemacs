@@ -232,6 +232,7 @@
     (schemacs windmove)
     (except (schemacs window)  *cursor-in-echo-area* window-live-p window-normal-size window-size)
     (schemacs window-x)
+    (schemacs winner)
     (except (schemacs xdisp)  *truncate-partial-width-windows* line-display-rows invisible-p window-line-rows window-line-slices window-start window-truncates-lines? vertical-motion)
     (schemacs xfaces)
     )
@@ -281,6 +282,15 @@
     %frame-tool-bar-lines
     %frame-total-scroll-bar-cols
     %frame-vertical-scroll-bar-type
+    %gv-assq
+    %gv-get
+    %gv-get-value
+    %gv-register-expander!
+    %gv-register-simple-setter!
+    %gv-set!
+    %gv-user
+    %gv-user-tag
+    %gv-user?
     %help-arg
     %history-cell-add!
     %history-cell-entries
@@ -1589,6 +1599,10 @@
     *window-scroll-function*
     *window-setup-hook*
     *window-system*
+    *winner-boring-buffers*
+    *winner-boring-buffers-regexp*
+    *winner-dont-bind-my-keys*
+    *winner-ring-size*
     *word-combining-categories*
     *word-separating-categories*
     *words-include-escapes*
@@ -3331,7 +3345,6 @@
     cl-block
     cl-case
     cl-coerce
-    cl-decf
     cl-defgeneric
     cl-defmethod
     cl-defun
@@ -6132,6 +6145,10 @@
     gui-select-text
     gui-selection-value
     gui-set-selection
+    gv-define-expander
+    gv-define-simple-setter
+    gv-get
+    gv-setter
     hack-dir-local--get-variables
     hack-dir-local-get-variables-functions
     hack-dir-local-variables
@@ -6561,6 +6578,7 @@
     keymap-prompt
     keymap-set
     keymap-type?
+    keymap-unset
     keymapp
     keyword?
     keywordp
@@ -8665,6 +8683,7 @@
     set-windows-or-buffers-changed!
     setenv
     setenv-internal
+    setf
     setopt
     setopt--set
     setopt--set-local
@@ -10421,6 +10440,42 @@
     window-width
     window-wraps?
     windows-or-buffers-changed?
+    winner--set-dont-bind-my-keys
+    winner-active-region
+    winner-change-fun
+    winner-conf
+    winner-configuration
+    winner-currents
+    winner-get-point
+    winner-insert-if-new
+    winner-last-command
+    winner-last-frames
+    winner-make-point-alist
+    winner-mode
+    winner-mode-hook
+    winner-mode-map
+    winner-mode-off-hook
+    winner-mode-variable
+    winner-modified-list
+    winner-pending-undo-ring
+    winner-point-alist
+    winner-redo
+    winner-remember
+    winner-repeat-map
+    winner-ring
+    winner-ring-alist
+    winner-save-conditionally
+    winner-save-old-configurations
+    winner-save-unconditionally
+    winner-set
+    winner-set-conf
+    winner-sorted-window-list
+    winner-undo
+    winner-undo-counter
+    winner-undo-frame
+    winner-undo-this
+    winner-undone-data
+    winner-win-data
     with-buffer-modified-unmodified
     with-buffer-unmodified-if-unchanged
     with-connection-local-variables

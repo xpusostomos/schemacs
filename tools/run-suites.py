@@ -274,6 +274,7 @@ SUITES = [
     'test/uniquify-test.scm',
     'test/window-display-test.scm',
     'test/windmove-test.scm',
+    'test/winner-test.scm',
     'test/xfaces-test.scm',
 ]
 

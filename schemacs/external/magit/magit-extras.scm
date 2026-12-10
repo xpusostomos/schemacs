@@ -17,7 +17,7 @@
   ;;   commands behave as their plain `previous-line`/`next-line`.
   (export *magit-gitk-executable* *magit-reshelve-since-committer-only*
           *magit-pop-revision-stack-format* *magit-copy-revision-abbreviated*
-          *magit-revision-stack* set!*magit-revision-stack*
+          magit-revision-stack set!magit-revision-stack
           *vc-git-command-function* *diff-add-log-current-defuns-function*
           *vc-file-clearprops-function*
           *date-to-time-function* *decode-time-function*
@@ -582,9 +582,9 @@ Otherwise the author dates are also changed."
     ;; Revision Stack - `:564-700'.
     ;;----------------------------------------------------------------
 
-    (define *magit-revision-stack* '())
-    (define (set!*magit-revision-stack* value)
-      (set! *magit-revision-stack* value))
+    (define magit-revision-stack '())
+    (define (set!magit-revision-stack value)
+      (set! magit-revision-stack value))
 
     (define-custom *magit-pop-revision-stack-format*
       '("[%N: %h] "
@@ -608,17 +608,17 @@ the current buffer."
 (define-command (magit-pop-revision-stack rev toplevel)
   "Insert a representation of a revision into the current buffer."
   (interactive
-   (if (or (current-prefix-arg) (not *magit-revision-stack*))
+   (if (or (current-prefix-arg) (not magit-revision-stack))
        (let ((default-directory
               (or (and (not (= (prefix-numeric-value (current-prefix-arg)) 16))
                        (or (magit-toplevel)
-                           (cadr (car *magit-revision-stack*))))
+                           (cadr (car magit-revision-stack))))
                   (magit-read-repository))))
          (list (magit-read-branch-or-commit "Insert revision")
                default-directory))
        (begin
-         (push (caar *magit-revision-stack*) magit-revision-history)
-         (pop *magit-revision-stack*))))
+         (push (caar magit-revision-stack) magit-revision-history)
+         (pop magit-revision-stack))))
   (unless rev
     (user-error "Revision stack is empty"))
   (let* ((fmt *magit-pop-revision-stack-format*)
@@ -692,7 +692,7 @@ the current buffer."
             (set! value (magit-rev-parse
                          (and (*magit-copy-revision-abbreviated*) "--short")
                          value))
-            (push (list value default-directory) *magit-revision-stack*)
+            (push (list value default-directory) magit-revision-stack)
             (kill-new (message "%s" (or (and (current-prefix-arg) ref)
                                         value)))))
          (else (kill-new (message "%s" value))))))))
@@ -715,7 +715,7 @@ the current buffer."
      (set! rev (magit-rev-parse
                 (and (*magit-copy-revision-abbreviated*) "--short")
                 rev))
-     (push (list rev (default-directory)) *magit-revision-stack*)
+     (push (list rev (default-directory)) magit-revision-stack)
      (kill-new (message "%s" rev)))))
 
     ;;----------------------------------------------------------------

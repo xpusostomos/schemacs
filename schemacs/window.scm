@@ -194,6 +194,7 @@
     ;; `pop-to-buffer' makes a buffer current by name when a string is
     ;; what it was given, and `switch-to-buffer' does the same.
     (only (schemacs core syntax-macros) dolist)
+    (only (schemacs core gv) gv-define-simple-setter)
     (only (schemacs buffer)
           bury-buffer default-directory erase-buffer
           get-buffer-create
@@ -7864,5 +7865,16 @@ When point is already on that position, then signal an error."
      'display-buffer-in-direction display-buffer-in-direction)
     (register-display-buffer-action!
      'display-buffer-no-window display-buffer-no-window)
+
+    ;;----------------------------------------------------------------
+    ;; The generalized-variable places of this file - see the note in
+    ;; `frame.scm`; `gv.el` registers them in gv.el itself.
+    ;;----------------------------------------------------------------
+
+    (gv-define-simple-setter window-hscroll set-window-hscroll!)
+    (gv-define-simple-setter window-prev-buffers set-window-prev-buffers)
+    (gv-define-simple-setter window-next-buffers set-window-next-buffers)
+
+
 
     ))

@@ -326,6 +326,7 @@
         (schemacs tooltip)
         (schemacs mwheel)
         (schemacs windmove)
+        (schemacs winner)
         (schemacs uniquify)
         (schemacs term tty-colors)
         (schemacs undo)

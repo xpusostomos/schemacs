@@ -37607,3 +37607,58 @@ forces, each named at its site:
   Emacs does. A test must not expect the original window to stay
   selected: Emacs's state carries the `selected` slot, and the measured
   answer is `(nil t t)`.
+
+# gv.el's engine, and winner.el (2026-12-10)
+
+The tree's `gv.scm` was a two-place `incf`/`decf`. `winner.el` needs
+`setf`, generalized `push` and `cl-letf` places, so the engine was
+extended. Emacs's names, argument lists and algorithms are kept; these
+are the representation departures, each also in the library headers.
+
+- **Simple places are registered as procedures and dispatched at run
+  time.** `gv.el:220`'s `gv--defsetter` emits a call of the setter by
+  *name*; with no obarray here the owning library registers the getter
+  and setter procedures (`gv-define-simple-setter`, whose arguments -
+  getter, setter - are evaluated at the registration site), and the
+  generated code calls `%gv-get-value`/`%gv-set!`. The `:set` of an
+  unregistered place is reported when it runs.
+- **Simple places are not resolved at macroexpansion**, so the
+  registration may follow the use in the same file, and Emacs's
+  `(declare (gv-setter ...))` inside a `defun` (which its compiler
+  applies before later forms expand) becomes an explicit
+  `gv-define-simple-setter` after the definition.
+- **Not carried**: `gv-letplace`/`gv-define-setter` as macros,
+  `gv-define-expand`, `gv-ref`, the `macroexpand-1` and compiler-macro
+  arms of `gv-get` (there is no macroexpander for Scheme forms), and
+  the places for primitives this tree lacks (`symbol-function`,
+  `symbol-value`, `terminal-parameter`, the font and charset plists).
+  The `alist-get` expander's REMOVE argument signals.
+- **`cl-letf`'s simple-variable branch binds a starred parameter with
+  `let*`** rather than calling it, as before this pass; Emacs's branch
+  is the same `let`, over a special variable.
+- **`cl-incf`/`cl-decf` are `rename` re-exports** of gv's macros.
+  A forwarding `syntax-rules` macro puts the forwarding library's
+  context between the user and the place engine, and the engine's
+  identifiers then resolve there - measured as "Unbound variable" for a
+  `let`-bound name.
+- **`window-list` normalizes a nil FRAME** as Emacs's wrapper does.
+  Before, `(window-list nil 0)` - which every winner loop uses -
+  answered no windows.
+- **winner.el's placements**: `winner-mode-hook` is declared after
+  `define-minor-mode` (which defines the hook), and `winner-repeat-map`
+  and `(setopt winner-dont-bind-my-keys ...)` stand at the end of the
+  file because a Scheme keymap holds the command procedure, not the
+  symbol; Emacs's `defvar-keymap` and `setopt` lines name symbols and
+  can run before the commands exist.
+- **winner.el's five `cl-loop`s are named `let`s**, the C loop quoted
+  beside each; `cl-loop` is not ported. One semantics point is
+  measured and pinned by the test: `(cl-loop ... if C do A collect B)`
+  collects B for every element (the `collect` is a new main clause),
+  which is why a same-buffer split restores both windows.
+- **`magit-extras`' revision stack lost its stars**: it was a plain
+  variable named `*magit-revision-stack*`, and `push`/`pop` now follow
+  this tree's star rule (a starred name is set by calling it). It is
+  Emacs's `magit-revision-stack`, unstarred, with
+  `set!magit-revision-stack` for the cross-library write.
+- **winner.el compares `last-command` with the command *procedure***,
+  the tree's command representation, where Emacs compares the symbol.

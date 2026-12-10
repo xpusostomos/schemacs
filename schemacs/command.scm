@@ -1294,6 +1294,9 @@
       ;; - the moment Emacs's autoload fires.
       ;;--------------------------------------------------------------
       '(("c-macro-expand" . (schemacs progmodes cmacexp))
+        ;; `winner.el`'s one `;;;###autoload` cookie (`winner.el:347`):
+        ;; `M-x winner-mode` must reach the library before it is loaded.
+        ("winner-mode" . (schemacs winner))
         ;; `subword.el`'s five `;;;###autoload` cookies: the two modes,
         ;; the two globalized modes, and `capitalized-words-mode`
         ;; (`subword.el:88`-`:121`, `:261`, `:275`). Emacs's `M-x` finds

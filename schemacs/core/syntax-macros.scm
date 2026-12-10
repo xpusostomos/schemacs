@@ -72,12 +72,15 @@
     (scheme base)
     ;; `syntax-case' and its friends are what `setq' is written with;
     ;; `(scheme base)' has none of them.
-    (only (guile) quasisyntax syntax syntax->datum syntax-case unsyntax)
+    (only (guile) datum->syntax gensym quasisyntax syntax syntax->datum
+          syntax-case unsyntax)
     ;; `incf' and `decf' are `gv.el`'s (`:319', `:334'), not
     ;; `subr.el`'s. This library keeps its name for them and
     ;; re-exports them, so every importer is unchanged - the
     ;; `(schemacs core gv)` library owns the definitions.
-    (only (schemacs core gv) incf decf))
+    (only (schemacs core gv) incf decf
+          %gv-get %gv-user %gv-user? %gv-user-tag
+          %gv-get-value %gv-set! %gv-assq))
 
   (export
    progn prog1 prog2
@@ -193,6 +196,15 @@
     ;;------------------------------------------------------------------
     ;; The list places - `subr.el'
     ;;------------------------------------------------------------------
+
+    (define (%elisp-parameter-name? id)
+      (and (symbol? id)
+           (let ((name (symbol->string id)))
+             (and (> (string-length name) 1)
+                  (char=? (string-ref name 0) #\*)
+                  (char=? (string-ref name (- (string-length name) 1))
+                          #\*)))))
+
     ;;
     ;; Emacs's `push' and `pop' take a generalized variable; they are
     ;; written with `gv-letplace' (`subr.el:261', `:280'). The
@@ -206,18 +218,81 @@
     ;; All answer Elisp's value - `set!` answers the unspecified value
     ;; here, so each expansion finishes by naming the new value.
 
+    (define (%sm-emit ctx-user ctx-lib form)
+      ;; A datum built by `(schemacs core gv)`'s engine: user forms
+      ;; keep the call site's context, everything else resolves here.
+      ;; This is `cl-macs.scm`'s `%cl-emit` with the gv marker.
+      ;;------------------------------------------------------------------
+      (cond ((%gv-user? form)
+             (datum->syntax ctx-user (cdr form)))
+            ((symbol? form)
+             (datum->syntax ctx-lib form))
+            ((pair? form)
+             (cons (%sm-emit ctx-user ctx-lib (car form))
+                   (%sm-emit ctx-user ctx-lib (cdr form))))
+            ((vector? form)
+             (list->vector
+              (map (lambda (elt) (%sm-emit ctx-user ctx-lib elt))
+                   (vector->list form))))
+            (else form)))
+
     (define-syntax push
-      (syntax-rules ()
-        ((_ item var)
-         (begin (set! var (cons item var))
-                var))))
+      ;; `subr.el:261': "Add NEWELT to the list stored in PLACE" - a
+      ;; `setq' for a symbol, and `gv-letplace's setter for a
+      ;; generalized place. The generalized half is
+      ;; `(schemacs core gv)`'s engine; this library imports the
+      ;; helper names its expansions name.
+      ;;------------------------------------------------------------------
+      (lambda (stx)
+        (define (emit form) (%sm-emit stx (syntax push) form))
+        (syntax-case stx ()
+          ((_ item place)
+           (let ((place-d (syntax->datum (syntax place)))
+                 (item-d (syntax->datum (syntax item))))
+             (if (symbol? place-d)
+                 (if (%elisp-parameter-name? place-d)
+                     (syntax
+                      (let ((%push-new (cons item place)))
+                        (place %push-new)
+                        %push-new))
+                     (syntax
+                      (let ((%push-new (cons item place)))
+                        (set! place %push-new)
+                        %push-new)))
+                 (emit (%gv-get
+                        place-d
+                        (lambda (getter setter)
+                          (setter (list 'cons
+                                        (%gv-user item-d)
+                                        getter)))))))))))
 
     (define-syntax pop
-      (syntax-rules ()
-        ((_ var)
-         (let ((%pop-result (car var)))
-           (set! var (cdr var))
-           %pop-result))))
+      ;; `subr.el:280': "Remove and return the first element of the
+      ;; list stored in PLACE."
+      ;;------------------------------------------------------------------
+      (lambda (stx)
+        (define (emit form) (%sm-emit stx (syntax pop) form))
+        (syntax-case stx ()
+          ((_ place)
+           (if (symbol? (syntax->datum (syntax place)))
+               (let ((p (syntax->datum (syntax place))))
+                 (if (%elisp-parameter-name? p)
+                     (syntax
+                      (let ((%pop-cell (place)))
+                        (place (cdr %pop-cell))
+                        (car %pop-cell)))
+                     (syntax
+                      (let ((%pop-cell place))
+                        (set! place (cdr %pop-cell))
+                        (car %pop-cell)))))
+               (emit (%gv-get
+                      (syntax->datum (syntax place))
+                      (lambda (getter setter)
+                        (let ((g (gensym "pop-cell")))
+                          (list 'let (list (list g getter))
+                                (list 'begin
+                                      (setter (list 'cdr g))
+                                      (list 'car g))))))))))))
 
     ;;------------------------------------------------------------------
     ;; `setq' - `eval.c'
@@ -228,14 +303,6 @@
     ;; calling it. Everything else is a plain Scheme variable and is
     ;; set with `set!'. The value of the form is the last value set, as
     ;; Elisp's `setq' answers it.
-
-    (define (%elisp-parameter-name? id)
-      (and (symbol? id)
-           (let ((name (symbol->string id)))
-             (and (> (string-length name) 1)
-                  (char=? (string-ref name 0) #\*)
-                  (char=? (string-ref name (- (string-length name) 1))
-                          #\*)))))
 
     (define-syntax setq
       ;; Elisp's `setq' evaluates each VALUE once and answers the last

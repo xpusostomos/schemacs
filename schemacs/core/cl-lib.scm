@@ -34,7 +34,14 @@
           (only (schemacs core cl-extra) cl--mapcar-many)
           (only (schemacs core gv) incf decf))
 
-  (export cl-pushnew cl-incf cl-decf cl-mapcar cl-mapcon cl-oddp cl-evenp)
+  ;; `cl-incf'/`cl-decf' are gv's `incf'/`decf' (cl-lib.el aliases them
+  ;; with `defalias'), re-exported under cl-lib's names. A *forwarding
+  ;; macro* - `(incf args ...)' in a template - would put cl-lib's
+  ;; expansion context between the caller and gv, and the engine's
+  ;; identifers would resolve in cl-lib instead of at the call site;
+  ;; the rename keeps the caller's own form.
+  (export cl-pushnew cl-mapcar cl-mapcon cl-oddp cl-evenp
+          (rename (incf cl-incf) (decf cl-decf)))
 
   (begin
 
@@ -140,14 +147,6 @@
     ;; Emacs `defalias'es them to gv's `incf'/`decf' macros; a Scheme
     ;; binding cannot alias a macro, so they forward. The arguments
     ;; carry the caller's identifiers unchanged.
-
-    (define-syntax cl-incf
-      (syntax-rules ()
-        ((_ args ...) (incf args ...))))
-
-    (define-syntax cl-decf
-      (syntax-rules ()
-        ((_ args ...) (decf args ...))))
 
     (define-syntax cl-pushnew
       (lambda (stx)

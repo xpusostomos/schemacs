@@ -31,8 +31,8 @@
  (only (schemacs external magit magit-status) magit-status-setup-buffer)
  (only (schemacs external magit magit-extras)
        magit-git-mergetool magit--turn-on-shift-select-mode-p
-       *magit--reshelve-history* *magit-revision-stack*
-       set!*magit-revision-stack*
+       *magit--reshelve-history* magit-revision-stack
+       set!magit-revision-stack
        *magit-copy-revision-abbreviated* *magit-pop-revision-stack-format*
        magit-clean magit-copy-buffer-revision magit-abort-dwim))
 
@@ -96,13 +96,13 @@
     (test-equal "copying a status buffer's revision pushes the commit it shows"
       #t
       (begin
-        (set! *magit-revision-stack* '())
+        (set! magit-revision-stack '())
         (magit-status-setup-buffer %repo)
         (let ((sb (magit-get-mode-buffer 'magit-status-mode)))
           (with-current-buffer sb
             (let ((expected (magit-rev-parse "HEAD")))
               (magit-copy-buffer-revision)
-              (equal? (list expected) (map car *magit-revision-stack*)))))))
+              (equal? (list expected) (map car magit-revision-stack)))))))
 
     (test-equal "an untracked file is removed by magit-clean when confirmed"
       #f

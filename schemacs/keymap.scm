@@ -31,6 +31,7 @@
   ;; See LAYOUT-PLAN.txt for the rule this library is a step of.
 
   (import
+    (only (schemacs core gv) gv-define-simple-setter)
     (scheme base)
     (scheme char)
     (only (guile)
@@ -82,7 +83,7 @@
    ;; `keymap.el`'s: the string-key spelling and its parser, the
    ;; keymap builder and its defining macro, and the two seams the
    ;; builder needs from libraries above this one.
-   key-parse keymap-set define-keymap defvar-keymap
+   key-parse keymap-set keymap-unset define-keymap defvar-keymap
    *define-keymap-warn-function* *suppress-keymap-function*
    store-in-keymap access-keymap
    keymap-parent set-keymap-parent keymap-prompt
@@ -1847,4 +1848,25 @@
                  ((and (integer? key) (= key 27))
                   (loop (cdr rest) acc #t))
                  (else (loop (cdr rest) (cons key acc) #f))))))))
+
+    (define (keymap-unset keymap key . args)
+      ;; GNU Emacs's `keymap-unset` (`keymap.el`): "Remove key sequence
+      ;; KEY from KEYMAP. This is the same as `keymap-set`, but with a
+      ;; nil definition. If optional argument REMOVE is non-nil, remove
+      ;; the key from the keymap instead of binding it to `undefined`."
+      ;;--------------------------------------------------------------
+      (let ((remove (and (pair? args) (car args))))
+        (if remove
+            (keymap-set keymap key #f)
+            ;; `undefined` is `keyboard.scm`'s command, above this
+            ;; library; the symbol is stored and the dispatcher finds
+            ;; it when a key reaches it.
+            (keymap-set keymap key 'undefined))))
+
+    ;;----------------------------------------------------------------
+    ;; The generalized-variable places of this file - `gv.el:353`.
+    ;;----------------------------------------------------------------
+
+    (gv-define-simple-setter keymap-parent set-keymap-parent)
+
 	))

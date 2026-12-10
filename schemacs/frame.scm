@@ -163,6 +163,7 @@
     ;; A colour *name*'s RGB - `tty-colors.el''s table, which is what a
     ;; name means here, as `xfaces.c''s `tty_lookup_color' is.
     (only (schemacs term tty-colors) tty-color-standard-values)
+    (only (schemacs core gv) gv-define-simple-setter)
     (only (schemacs core timer)
           cancel-timer run-at-time run-with-idle-timer run-with-timer))
 
@@ -887,7 +888,10 @@
       ;; what keeps `posn-at-x-y` from answering the echo row when
       ;; nothing is being prompted there.
       ;;--------------------------------------------------------------
-      (let* ((frame (if (pair? args) (car args) (*current-frame*)))
+      (let* ((frame (or (if (pair? args) (car args) #f) (*current-frame*)))
+             ;; ^ Emacs's `window-list' normalizes FRAME, so an explicit
+             ;; nil is the selected frame - `winner.el' calls
+             ;; `(window-list nil 0)'.
              (minibuf (if (and (pair? args) (pair? (cdr args))) (cadr args) #f))
              (all (let walk ((windows (if frame (frame-windows frame) '())))
                     (cond ((null? windows) '())
@@ -6580,6 +6584,27 @@ first (leftmost) menu-bar item; you can select other items by typing
                 ((memq frame (or (cdr (assq 'frames (car rest))) '()))
                  (car rest))
                 (else (loop (cdr rest) (car rest)))))))
+
+
+    ;;----------------------------------------------------------------
+    ;; The generalized-variable places of this file
+    ;;----------------------------------------------------------------
+    ;;
+    ;; `gv.el`'s "Elisp-specific generalized variables" (`gv.el:370`)
+    ;; register these in gv.el itself; this library is where the
+    ;; getters and setters live, and `(schemacs core gv)` cannot
+    ;; import it (gv sits under `syntax-macros.scm`, which this
+    ;; library imports), so each owning library registers its own.
+    ;; The getter is gv.el's name; the setter is this tree's, which
+    ;; sometimes carries the `!` (`set-window-buffer!`).
+
+    (gv-define-simple-setter window-buffer set-window-buffer!)
+    (gv-define-simple-setter window-point set-window-point)
+    (gv-define-simple-setter window-start set-window-start)
+    (gv-define-simple-setter window-dedicated-p set-window-dedicated-p)
+    (gv-define-simple-setter window-parameter set-window-parameter)
+    (gv-define-simple-setter frame-parameter set-frame-parameter)
+
 
 
     ))

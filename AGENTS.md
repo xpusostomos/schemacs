@@ -28842,3 +28842,126 @@ that calls the parameter only sees the value change.
 Verified on the settled tree: the full suite battery **exit 0**
 (239 suites, `windmove-test` 21, now registered in
 `tools/run-suites.py`) and `tools/pty-check.py` **128/128**, run alone.
+
+# Handoff - gv.el's generalized variables, and winner.el (2026-12-10)
+
+`(schemacs core gv)` was a two-place `incf`/`decf` (a variable and
+`(get SYM PROP)`). It is now the generalized-variable engine the tree
+was missing, and `winner.el` - the first ported file that needed it -
+is in whole.
+
+## What landed
+
+- **`schemacs/core/gv.scm`**: `setf`, `incf` and `decf` over any
+  registered place; `gv-get`, `gv-define-simple-setter`,
+  `gv-define-expander` and `gv-setter`; the `alist-get` expander
+  (minus its REMOVE argument); places for `car`/`cdr`/`caar`/`cadr`/
+  `cdar`/`cddr`/`get`.
+- **`syntax-macros.scm`**: `push` and `pop` take a generalized place
+  (Emacs's `subr.el:261`/`:280`), a symbol place still taking the
+  `setq`/parameter rule.
+- **`cl-macs.scm`**: `cl-letf`/`cl-letf*` rebuilt on `gv-get` with
+  `cl--letf`'s algorithm (`cl-macs.el:2876`) - place subexpressions
+  then value per binding, old values in one `let*`, assignments at the
+  top of the body, restore in a `dynamic-wind` - and `%cl-emit`
+  understands gv's user marker. `cl-lib.scm` re-exports gv's macros as
+  `cl-incf`/`cl-decf` **by `rename`**, not a forwarding macro (see
+  below).
+- **Registrations** in the libraries that own the getters:
+  `frame.scm` (window-buffer/-point/-start/-dedicated-p/-parameter,
+  frame-parameter), `window.scm` (window-hscroll,
+  window-prev/next-buffers), `buffer.scm` (overlay-get and the
+  overlay-start/-end movers), `keymap.scm` (keymap-parent), plus
+  `keymap-unset` (`keymap.el`).
+- **`schemacs/winner.scm`**, `lisp/winner.el` whole, with
+  `test/winner-test.scm` (9) in the runner and a pty `winner` check.
+
+## The engine's two departures (read the gv.scm header)
+
+1. **The dispatch is at run time.** Emacs's expander returns code that
+   calls the setter by name; this tree has no obarray, so the getter
+   and setter are registered as *procedures* (by the owning library as
+   it loads) and the generated code calls `%gv-get-value` /
+   `%gv-set!`. A place not registered signals at run time.
+2. **A plain function place does not need registration at expansion
+   time** - the lookup is deferred to the call - so a library may
+   register a place after the code that uses it (winner does, with
+   `winner-active-region`). Emacs's `declare (gv-setter ...)` is the
+   same registration spelled as a lambda.
+
+Not carried: `gv-letplace` and `gv-define-setter` as macros (a setter
+procedure covers them here), `gv-define-expand`, `gv-ref`, the
+`macroexpand-1`/compiler-macro arms of `gv-get`, and the places whose
+primitives are absent (`symbol-function`, `symbol-value`,
+`terminal-parameter`, fonts, charsets).
+
+## The bug this pass paid most for: nested macro context
+
+`datum->syntax STX DATUM` gives DATUM the *call site's* context only
+when STX is the user's own invocation. A macro that forwards to
+another with a template - `(define-syntax cl-incf (syntax-rules ()
+((_ args ...) (incf args ...))))` - hands the inner macro a form whose
+context is the *forwarding* library, so the place's symbol resolved in
+cl-lib and was unbound at run time. The cure is a `rename` re-export,
+and one-argument `incf`/`decf`/`setf` expand themselves directly rather
+than recursing through a syntax template. **A forwarding macro over a
+place-taking macro is the trap**; check it whenever `setf`/`incf`
+answers "Unbound variable" for a `let`-bound name.
+
+## Measurements that surprised, both from Emacs's own source
+
+- **`cl-loop`'s `if COND do A collect B` collects B unconditionally**
+  (the `collect` starts a new main clause). `winner-set`'s alive
+  positions therefore have one entry per *window*, and a
+  same-buffer split restores both windows in Emacs (measured); a
+  version that collected only for new buffers deleted one.
+- **`cl-loop` is not ported**; winner's five loops are named `let`s,
+  with the C loop named in a comment, the same translation
+  `auth-source.scm` uses.
+
+## Winner's own placements
+
+`winner-mode-hook` is a `define-custom` *after* `define-minor-mode`
+(the macro defines the hook itself; before it, the custom writer would
+hold a replaced parameter). `winner-repeat-map` and the
+`(setopt winner-dont-bind-my-keys ...)` line also sit at the end of the
+file: a Scheme keymap holds the *procedure*, so the commands must
+exist when the map is made, where Emacs stores symbols. The mode's
+body reads `(winner-mode-variable)`; `last-command` is compared with
+the *procedure* (`winner-undo`), the tree's command representation.
+
+## Three defects the pty check found (2026-12-11)
+
+1. **`winner-set` answered `#f` when there was nothing to delete.** Emacs's
+   `(or (null xwins) (progn ...))` answers **t** there - "this is still a
+   possible configuration" - and `winner-undo-this` discharges the entry
+   otherwise, so an ordinary undo restored one configuration and then
+   discarded it with "No further window configuration undo information".
+2. **`winner-mode`'s generated interactive form needed
+   `current-prefix-arg`/`uarg->integer`** imported into winner.scm (the
+   `define-minor-mode` missing-import class); `M-x winner-mode` raised and
+   the loop swallowed it, leaving the key to `tab-bar-history-back`.
+3. **`winner-mode` had no `%command-autoloads` entry**; Emacs's
+   `;;;###autoload` cookie was not carried, so `M-x winner-mode` could not
+   find the library before it loaded.
+
+The pty check now enables the mode with `M-x winner-mode` *after* the file
+is open (enabled from the init file it first records the scratch frame,
+which is what the undo correctly restores).
+
+## Shared primitives fixed
+
+- **`push`/`pop` follow the star rule**, so `magit-extras.scm`'s
+  `*magit-revision-stack*` - a *plain* variable that had a starred name,
+  the one convention violation among push users - is now Emacs's own
+  unstarred `magit-revision-stack` (with `set!magit-revision-stack` as
+  its cross-library setter). A starred plain variable pushed onto would
+  be called as a procedure.
+- **`window-list` with an explicit nil FRAME** returned the empty list
+  (`#f` is not `*current-frame*` here); Emacs normalizes it, and
+  winner's every loop calls `(window-list nil 0)`.
+- `set-window-scroll-bars`' display guard and the windmove pass's
+  window fixes landed earlier the same day (see that handoff).
+
+Verified: the full suite battery is green (see the commit), and the
+pty battery is run alone.

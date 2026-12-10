@@ -46,7 +46,10 @@
           (only (guile)
                 array? caddr cdddr catch throw datum->syntax gensym inexact?
                 syntax syntax-case syntax->datum)
-          (only (schemacs symbol-props) get put))
+          (only (schemacs symbol-props) get put)
+          (only (schemacs core gv)
+                %gv-get %gv-user? %gv-user-tag
+                %gv-get-value %gv-set! %gv-assq))
 
   (export cl-defun cl-flet cl-flet*
           cl-do cl-do* cl-psetq
@@ -73,6 +76,10 @@
 
     (define (%cl-emit ctx-user ctx-lib form)
       (cond ((%cl-user? form)
+             (datum->syntax ctx-user (cdr form)))
+            ((%gv-user? form)
+             ;; `(schemacs core gv)`'s marker: a place's
+             ;; subexpressions, which `cl-letf` hands to `%gv-get`.
              (datum->syntax ctx-user (cdr form)))
             ((symbol? form)
              (datum->syntax ctx-lib form))
@@ -834,101 +841,88 @@
     ;; the value read is the place's own getter, and the set and
     ;; restore both put back what was there.
 
-    (define (%cl-letf-get-place? place)
-      (and (pair? place) (eq? (car place) 'get)
-           (pair? (cdr place)) (pair? (cddr place))
-           (null? (cdddr place))))
-
     (define (%cl-letf-expand bindings body)
-      ;; BINDINGS is the datum of `((PLACE VALUE) ...)'; BODY is the
-      ;; list of user-marked body forms. Answers the expansion datum,
-      ;; with library identifiers left as plain symbols (they resolve
-      ;; in this library) and every user expression marked.
+      ;; `cl--letf' (`cl-macs.el:2876') over this tree's place engine,
+      ;; `(schemacs core gv)`'s `%gv-get`.
+      ;;
+      ;; BINDINGS is the datum of `((PLACE VALUE) ...)`; BODY is the
+      ;; list of user-marked body forms. Emacs's evaluation order is
+      ;; Common Lisp's `psetf': each binding's PLACE subexpressions,
+      ;; then its VALUE, in binding order; the old values are read
+      ;; into temporaries by the innermost `let*`, the assignments run
+      ;; at the top of the body, and the after thunk of a
+      ;; `dynamic-wind` - Emacs's `unwind-protect` - restores every
+      ;; place, even after an error.
+      ;;
+      ;; A binding with no VALUE is Emacs's "do not modify this
+      ;; place": the assignment is skipped and the restore still puts
+      ;; the old value back, which is what protects a place a command
+      ;; is about to clobber (`winner.el`'s `cl-letf` of a
+      ;; minibuffer window's buffer and point).
+      ;;
+      ;; A simple variable is Emacs's special case - the place *is*
+      ;; its getter, so `let*` binds it. A starred name is a parameter
+      ;; and `gv-get` would call it; the simple case binds it instead,
+      ;; as this macro has always done.
       ;;--------------------------------------------------------------
-      (let ((gets '())      ; (ST PT NEW SYMEXPR PROPEXPR NEWEXPR) in order
-            (simple '()))   ; (USER-SYM USERVALUE) in order
-        (for-each
-         (lambda (binding)
-           (unless (pair? binding)
-             (error "cl-letf: malformed binding ~a" binding))
-           (let ((place (car binding))
-                 (values-arg (cdr binding)))
-             (cond
-              ((symbol? place)
-               (set! simple
-                     (cons (list (%cl-user place)
-                                 (%cl-user (if (pair? values-arg)
-                                               (car values-arg)
-                                               place)))
-                           simple)))
-              ((%cl-letf-get-place? place)
-               (let ((st (gensym "sym")) (pt (gensym "prop"))
-                     (nt (gensym "new")))
-                 (set! gets
-                       (cons (list st pt nt
-                                   (%cl-user (cadr place))
-                                   (%cl-user (caddr place))
-                                   (%cl-user
-                                    (if (pair? values-arg)
-                                        (car values-arg)
-                                        (list 'get
-                                              (%cl-user (cadr place))
-                                              (%cl-user (caddr place))))))
-                             gets))))
-              (else
-               (error "cl-letf: PLACE is not ported (a variable or `(get SYM PROP)' only): ~a"
-                      place)))))
-         bindings)
-        (set! gets (reverse gets))
-        (set! simple (reverse simple))
-        ;; Each get-place gets a saved-value name, after the values
-        ;; have been evaluated.
-        (let* ((olds (map (lambda (g) (gensym "old")) gets))
-               (inner-bindings
-                (append
-                 (map (lambda (g old)
-                        (list (%cl-var old)
-                              (list 'get (%cl-var (list-ref g 0))
-                                    (%cl-var (list-ref g 1)))))
-                      gets olds)
-                 simple))
-               (sets (map (lambda (g)
-                            (list 'put (%cl-var (list-ref g 0))
-                                  (%cl-var (list-ref g 1))
-                                  (%cl-var (list-ref g 2))))
-                          gets))
-               (restores
-                (map (lambda (g old)
-                       (list 'put (%cl-var (list-ref g 0))
-                             (%cl-var (list-ref g 1))
-                             (%cl-var old)))
-                     gets olds))
-               (inner
-                (if (null? gets)
-                    (%cl-begin body)
-                    (list 'dynamic-wind
-                          (list 'lambda '() #f)
-                          (cons 'lambda
-                                (cons '()
-                                      (append sets
-                                              (list (%cl-begin body)))))
-                          (cons 'lambda (cons '() restores))))))
-          ;; The final let* holds the saved values and the simple
-          ;; variables; each get-place's subexpressions and value are
-          ;; evaluated in nested lets outside it, in binding order.
-          (let loop ((gs gets) (result (list 'let* inner-bindings inner)))
-            (if (null? gs)
-                result
-                (loop (cdr gs)
-                      (let ((g (car gs)))
-                        (list 'let*
-                              (list (list (%cl-var (list-ref g 0))
-                                          (list-ref g 3))
-                                    (list (%cl-var (list-ref g 1))
-                                          (list-ref g 4))
-                                    (list (%cl-var (list-ref g 2))
-                                          (list-ref g 5)))
-                              result))))))))
+      (define (build bs simple binds)
+        (if (null? bs)
+            (let* ((simple (reverse simple))
+                   (binds (reverse binds))
+                   (sets (let loop ((rest binds) (acc '()))
+                           (cond ((null? rest) (reverse acc))
+                                 ((list-ref (car rest) 3)
+                                  (loop (cdr rest)
+                                        (cons ((list-ref (car rest) 2)
+                                               (%cl-var (list-ref (car rest) 4)))
+                                              acc)))
+                                 (else (loop (cdr rest) acc)))))
+                   (body-form (%cl-begin (append sets body)))
+                   (let-bindings
+                    (append
+                     (map (lambda (b)
+                            (list (%cl-var (list-ref b 0))
+                                  (list-ref b 1)))
+                          binds)
+                     simple)))
+              (if (null? binds)
+                  (if (null? simple)
+                      body-form
+                      (list 'let* let-bindings body-form))
+                  (list 'let* let-bindings
+                        (list 'dynamic-wind
+                              (list 'lambda '() #f)
+                              (list 'lambda '() body-form)
+                              (cons
+                               'lambda
+                               (cons '()
+                                     (map (lambda (b)
+                                            ((list-ref b 2)
+                                             (%cl-var (list-ref b 0))))
+                                          binds)))))))
+            (let* ((binding (car bs))
+                   (place (car binding))
+                   (has-value (pair? (cdr binding)))
+                   (value (and has-value (cadr binding))))
+              (if (symbol? place)
+                  (build (cdr bs)
+                         (cons (list (%cl-var place)
+                                     (%cl-user (if has-value value place)))
+                               simple)
+                         binds)
+                  (%gv-get
+                   place
+                   (lambda (getter setter)
+                     (let ((vnew (gensym "cl-vnew"))
+                           (old (gensym "cl-old")))
+                       (list 'let*
+                             (list (list (%cl-var vnew)
+                                         (%cl-user (if has-value value #f))))
+                             (build (cdr bs) simple
+                                    (cons (list old getter setter
+                                                has-value vnew)
+                                          binds))))))))))
+      (build bindings '() '()))
 
     (define-syntax cl-letf
       (lambda (stx)
