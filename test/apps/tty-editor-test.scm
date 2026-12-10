@@ -29,6 +29,9 @@
        select-window window-frame
        delete-frame delete-other-frames other-frame make-frame
        set-window-buffer! set!window-width
+       ;; the recenter-at-the-end group: the start writer, the force
+       ;; flag it raises, and the command that writes the start directly
+       set-window-start! window-force-start? recenter
        set!%window-width set-window-pixel-width! window-pixel-width
        frame-root-window
        window-internal?
@@ -44,10 +47,12 @@
        *post-command-hook* *pre-command-hook*
        window-width)
  (only (schemacs subr) add-hook remove-hook)
+ (only (schemacs mwheel) mouse-wheel-mode-variable mwheel-scroll)
  (only (schemacs abbrev)
        make-abbrev-table define-abbrev set!local-abbrev-table
        set!abbrev-mode-variable! abbrev-mode-variable)
  (only (schemacs keyboard)
+       key-binding
        command-remapping dispatch-key-event dispatch-input-event timer-check!
        *unread-command-events*
        recursive-edit exit-recursive-edit recursion-depth
@@ -86,7 +91,7 @@
  (only (schemacs xdisp)
        *truncate-partial-width-windows* get-window-cursor-type face->attribute
        line-display-rows render! window-truncates-lines? scroll-to-cursor!
-       window-start window-end pos-visible-in-window-p
+       window-start window-end pos-visible-in-window-p posn-at-x-y
        ;; the recentring group below: the cursor's screen position and the
        ;; row-accurate mover a scroll uses
        cursor-screen-position window-move-screen-lines)
@@ -95,6 +100,7 @@
  ;; all the character events these tests feed ever need (only an extended
  ;; keycode would ask the terminal's terminfo, and none is used here).
  (only (schemacs dispnew) current-display key-event->key
+       update-mode-lines? set-update-mode-lines!
        lookup-face realize-face face-metrics
        ;; The generic the test below extends, so that its method attaches to
        ;; the display's own and not to a fresh generic of that name.
@@ -265,6 +271,7 @@
        visual-line-mode beginning-of-visual-line end-of-visual-line
        kill-visual-line next-logical-line previous-logical-line
        set-goal-column
+       beginning-of-buffer end-of-buffer
        *next-error-highlight*)
  (only (schemacs isearch)
        *search-case-fold?* *search-pattern*
@@ -288,7 +295,7 @@
        set-window-hscroll!
        split-window
        switch-to-buffer)
- (only (schemacs indentc) window-full-width?)
+ (only (schemacs indentc) window-full-width? window-line-rows-at)
  (only (schemacs xdisp)
        *mode-line-format* cursor-screen-position format-mode-line
        line-display-width
@@ -3834,7 +3841,12 @@
             (let* ((frame (new-frame (allocate-buffer) 24 cols))
                    (buffer (get-buffer-create "*Completions*")))
               (parameterize ((*current-frame* frame))
-                (display-buffer buffer)
+                ;; The buffer goes in the frame's window at its full width:
+                ;; a nil ACTION would split the frame now (Emacs's
+                ;; `display-buffer-fallback-action' splits before it reuses
+                ;; or replaces a window), and a 160-column frame would then
+                ;; measure an 80-column window.
+                (display-buffer buffer '(display-buffer-same-window))
                 (fill-completions! names "")
                 (let* ((text (with-current-buffer buffer (buffer-substring-no-properties (point-min) (point-max))))
                        (at (string-contains text "possible completions:\n"))
@@ -4761,6 +4773,67 @@
                                                    (- half)))))))))
 
 (test-end "schemacs_ncurses_editor_recenter")
+
+;;--------------------------------------------------------------------
+;; The redisplay must not move point after `recenter' or after a forced
+;; start that already has point on screen.
+;;
+;; Emacs's `recenter' writes `w->start' with `set_marker_both'
+;; (`window.c:7439') and sets `optional_new_start' - it does *not* set
+;; `w->force_start'. The difference only shows when point sits at the
+;; end of the buffer: `redisplay_window`'s `force_start:` label moves
+;; point into the window when it is not on screen ("Give up and just
+;; move to the middle of the window", `xdisp.c:20823`), and the
+;; positional stand-in for `cursor_row_fully_visible_p` used to call a
+;; point at ZV invisible because the walk's answer at the buffer's end
+;; is ZV itself - the last row drawn *is* the row that ends at ZV
+;; (`ends_at_zv_p`), and Emacs draws the cursor on it.
+;;
+;; Measured through `M-> C-l` in a 24-row terminal: point ended 11
+;; lines above the end instead of at it.
+;;--------------------------------------------------------------------
+
+(test-begin "schemacs_ncurses_editor_recenter_end")
+
+(test-equal '(#t #t)
+  (let* ((ed (allocate-buffer))
+         (frame (test-frame ed)))
+    (parameterize ((*current-frame* frame) (*current-buffer* ed)
+                   (*echo-area-buffer* #f))
+      (let loop ((i 40))
+        (unless (zero? i)
+          (with-current-buffer ed
+            (insert (string-append "line " (number->string i) "\n")))
+          (loop (- i 1))))
+      (set-window-buffer! (frame-selected-window frame) ed)
+      (let ((w (frame-selected-window frame)))
+        (with-current-buffer ed (goto-char (point-min)))
+        (scroll-to-cursor! w)
+        (end-of-buffer)
+        (recenter #f)
+        (scroll-to-cursor! w)
+        (list (with-current-buffer ed (= (point) (point-max)))
+              (if (cursor-screen-position w) #t #f))))))
+
+;; ...and the same rule through `set-window-start', which *does* set
+;; `w->force_start' (`window.c:1968'): a start that already has point
+;; on screen is honoured and point is left alone. A five-line buffer
+;; shown whole is the case whose bottom answer is ZV.
+(test-equal '(#t #t)
+  (let* ((ed (allocate-buffer))
+         (frame (test-frame ed)))
+    (parameterize ((*current-frame* frame) (*current-buffer* ed)
+                   (*echo-area-buffer* #f))
+      (with-current-buffer ed (insert "aaa\nbbb\nccc\n"))
+      (set-window-buffer! (frame-selected-window frame) ed)
+      (let ((w (frame-selected-window frame)))
+        (with-current-buffer ed (goto-char (point-max)))
+        (set-window-start! w 1)
+        (scroll-to-cursor! w)
+        (list (with-current-buffer ed (= (point) (point-max)))
+              (= (window-start w) 1))))))
+
+(test-end "schemacs_ncurses_editor_recenter_end")
 
 (test-begin "schemacs_ncurses_editor_frames")
 
@@ -6636,3 +6709,103 @@
      (lambda () (set! command-error-function old)))))
 
 (test-end "schemacs_ncurses_editor_error_function")
+
+
+;;----------------------------------------------------------------------
+;; A wholly invisible line takes no screen row - `handle_invisible_prop`
+;; (`xdisp.c:5206`): its newlines are hidden too, so the display closes
+;; the run up. `window-line-rows-at` must answer 0 for such a line, or
+;; every walk that counts display rows (the scroll decision, the echo
+;; area's height, `last-visible-line-start`) overcounts by the number of
+;; collapsed lines and - measured on the Magit status buffer - recentres
+;; the window on every `C-n` past a collapsed section.
+(test-begin "schemacs_ncurses_editor_invisible_rows")
+(let* ((ed (allocate-buffer))
+       (frame (new-frame ed 9 24)))
+  (parameterize ((*current-frame* frame) (*current-buffer* ed)
+                 (*echo-area-buffer* #f))
+    (set-window-buffer! (frame-selected-window frame) ed)
+    (let ((w (frame-selected-window frame)))
+      (with-current-buffer ed
+        (insert "a\nb\nc\nd\ne\nf\ng\nh\ni\nz\n")
+        ;; lines 2..9 are wholly invisible, newlines included
+        (put-text-property 3 19 'invisible #t))
+      (test-equal "a hidden line has no rows; a visible one has its own"
+        '(1 0 0 0 0 0 0 0 0 1)
+        (map (lambda (p) (window-line-rows-at w p))
+             '(1 3 5 7 9 11 13 15 17 19)))
+      ;; Point is on the first visible line after the hidden block. The
+      ;; row walk from the window start must see one visible row above
+      ;; it, not one per hidden line, so it is on screen and the start
+      ;; does not move. Before the fix the walk counted nine rows and
+      ;; recentred.
+      (set-window-point! w 19)
+      (scroll-to-cursor! w)
+      (test-equal "a hidden block above point does not make the window scroll"
+        1 (window-start w))
+      (test-equal "and the cursor is on screen" #t
+        (pos-visible-in-window-p 19 w)))))
+
+(test-end "schemacs_ncurses_editor_invisible_rows")
+
+
+;;----------------------------------------------------------------------
+;; `beginning-of-buffer` (`simple.el:1388`) moves point and pushes the
+;; mark; it does not write the window's start. The version it replaces
+;; called `set-window-start!`, which sets `w->update_mode_line` - so
+;; every `M-<` rebuilt the frame's menu bar, and in a Magit buffer that
+;; was seconds for a command that should be instant.
+(test-begin "schemacs_ncurses_editor_buffer_moves")
+(let* ((ed (allocate-buffer))
+       (frame (new-frame ed 9 24)))
+  (parameterize ((*current-frame* frame) (*current-buffer* ed)
+                 (*echo-area-buffer* #f))
+    (set-window-buffer! (frame-selected-window frame) ed)
+    (let ((w (frame-selected-window frame)))
+      (with-current-buffer ed
+        (insert (let loop ((i 20) (acc ""))
+                  (if (zero? i)
+                      acc
+                      (loop (- i 1)
+                            (string-append (number->string i) "\n" acc)))))
+        (goto-char 30))
+      (let ((start-before (window-start w)))
+        (set-update-mode-lines! #f)
+        (beginning-of-buffer)
+        (test-equal "M-< moves point to the beginning" 1 (with-current-buffer ed (point)))
+        (test-equal "and leaves the window start to the redisplay"
+          start-before (window-start w))
+        (test-equal "and does not ask for the menu bar to be rebuilt"
+          #f (update-mode-lines?))))))
+
+(test-end "schemacs_ncurses_editor_buffer_moves")
+
+
+;;----------------------------------------------------------------------
+;; The mouse wheel: `mwheel.el`'s bindings, installed by the mode at
+;; load, and `mwheel-scroll` over a real window. The front-end half (a
+;; Gtk scroll-event becoming `(wheel-up POSN)`) is pgtk.scm's; this is
+;; the command the binding reaches.
+(test-begin "schemacs_ncurses_editor_mouse_wheel")
+(let* ((ed (allocate-buffer))
+       (frame (new-frame ed 24 80)))
+  (parameterize ((*current-frame* frame) (*current-buffer* ed)
+                 (*echo-area-buffer* #f))
+    (set-window-buffer! (frame-selected-window frame) ed)
+    (with-current-buffer ed
+      (insert (let loop ((i 100) (acc ""))
+                (if (zero? i)
+                    acc
+                    (loop (- i 1)
+                          (string-append (number->string i) "\n" acc))))))
+    (let ((w (frame-selected-window frame)))
+      (test-assert "mouse-wheel-mode is on before any wheel turns"
+        (mouse-wheel-mode-variable))
+      (test-assert "the wheel's event is bound to mwheel-scroll"
+        (eq? mwheel-scroll (key-binding (vector 'wheel-down))))
+      (let ((start (window-start w)))
+        (mwheel-scroll (list 'wheel-down (posn-at-x-y 5 5 frame)))
+        (test-assert "a wheel-down event scrolls the selected window"
+          (> (window-start w) start))))))
+
+(test-end "schemacs_ncurses_editor_mouse_wheel")

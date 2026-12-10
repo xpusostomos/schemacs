@@ -637,7 +637,8 @@
       '(down-mouse-1 mouse-1 drag-mouse-1
         down-mouse-2 mouse-2 drag-mouse-2
         down-mouse-3 mouse-3 drag-mouse-3
-        mouse-movement))
+        mouse-movement
+        wheel-up wheel-down wheel-left wheel-right))
 
     (define-generic display-mouse-absolute-pixel-position)
     ;; ^ `gdk_device_get_position` (`pgtkfns.c:3518`), which `frame.el`'s

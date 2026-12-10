@@ -27,6 +27,7 @@
        display-buffer display-buffer-same-window display-buffer-reuse-window
        display-buffer-pop-up-window display-buffer-use-some-window
        display-buffer-below-selected
+       same-window-p same-window-buffer-names same-window-regexps
        register-display-buffer-action!
        get-lru-window get-mru-window get-largest-window
        delete-other-windows-vertically
@@ -222,3 +223,99 @@
   )
 
 (test-end "schemacs_window_display_actions")
+
+;;--------------------------------------------------------------------
+;; The fallback action list (`display-buffer-fallback-action',
+;; `window.el:8138') in the C's order: `display-buffer--maybe-same-window',
+;; `display-buffer-reuse-window',
+;; `display-buffer--maybe-pop-up-frame-or-window' (the split),
+;; `display-buffer-in-previous-window', `display-buffer-use-some-window',
+;; `display-buffer-pop-up-frame'.
+;;
+;; **The split comes before "some other window".** That is what makes a
+;; buffer displayed with a nil ACTION open beside what is on screen
+;; rather than replace another window - measured on Emacs 31.1 in batch:
+;; an 80-column, 23-row window becomes two windows of 11 rows each, and a
+;; 200-column window splits into 99 and 100 columns side by side.
+;;--------------------------------------------------------------------
+
+(test-begin "schemacs_window_display_fallback")
+
+;; One window and a nil ACTION: the frame splits below, and the buffer
+;; that was showing stays in the selected window.
+(test-equal
+ '(#t #t #t #t)
+ (let ((frame (fresh-frame "dbf1-frame"))
+       (buffer (get-buffer-create "dbf1-new"))
+       (current (get-buffer-create "dbf1-cur")))
+   (in-frame
+    frame
+    (lambda ()
+      (set-window-buffer! (selected-window) current)
+      (let* ((selected (selected-window))
+             (shown (display-buffer buffer #f)))
+        (list (= 2 (length (window-list)))
+              (eq? buffer (window-buffer shown))
+              (eq? current (window-buffer selected))
+              (and (= (window-pixel-left selected)
+                      (window-pixel-left shown))
+                   (< (window-pixel-top selected)
+                      (window-pixel-top shown)))))))))
+
+;; A wide frame (200 columns - landscape by the terminal rule
+;; `(> width (* 2 height))') splits side by side instead.
+(test-equal
+ '(#t #t #t #t)
+ (let ((frame (new-frame (get-buffer-create "dbf2-cur") 24 200))
+       (buffer (get-buffer-create "dbf2-new")))
+   (in-frame
+    frame
+    (lambda ()
+      (let* ((selected (selected-window))
+             (shown (display-buffer buffer #f)))
+        (list (= 2 (length (window-list)))
+              (eq? buffer (window-buffer shown))
+              (= (window-pixel-top selected) (window-pixel-top shown))
+              (< (window-pixel-left selected) (window-pixel-left shown))))))))
+
+;; `same-window-p' reads the two lists.
+(test-equal
+ '(#t #t #f #f)
+ (parameterize ((same-window-buffer-names '("dbf3-name"))
+                (same-window-regexps '("\\`dbf3-")))
+   (list (same-window-p "dbf3-name")
+         (same-window-p "dbf3-other")
+         (same-window-p "no-match")
+         (same-window-p 5))))
+
+;; ...and a name matching one is shown in the selected window by the
+;; fallback's first step, with no split.
+(parameterize ((same-window-buffer-names '("dbf4-name")))
+  (test-equal
+   '(#t #t)
+   (let ((frame (fresh-frame "dbf4-frame"))
+         (name "dbf4-name"))
+     (in-frame
+      frame
+      (lambda ()
+        (set-window-buffer! (selected-window) (get-buffer-create "dbf4-cur"))
+        (let ((window (display-buffer (get-buffer-create name) #f)))
+          (list (= 1 (length (window-list)))
+                (eq? (get-buffer-create name) (window-buffer window)))))))))
+
+;; The old first-argument form - a non-list ACTION meaning "not the
+;; selected window" - still splits when there is nowhere else.
+(test-equal
+ '(#t #t)
+ (let ((frame (fresh-frame "dbf5-frame"))
+       (buffer (get-buffer-create "dbf5-new")))
+   (in-frame
+    frame
+    (lambda ()
+      (set-window-buffer! (selected-window) (get-buffer-create "dbf5-cur"))
+      (let ((window (display-buffer
+                     buffer (list #f (cons 'inhibit-same-window #t)))))
+        (list (= 2 (length (window-list)))
+              (eq? buffer (window-buffer window))))))))
+
+(test-end "schemacs_window_display_fallback")

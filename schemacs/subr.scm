@@ -223,7 +223,7 @@
    with-silent-modifications
    nthcdr
    ;; `nth' and the `posn-' cluster - see the note on them below.
-   nth event-start event-end
+   nth event-start event-end event-click-count event-line-count
    posn-window posn-area posn-point posn-x-y posn-string posn-object
    ;; The seam `event-start`/`event-end` reach the point-position
    ;; fallback through (`xdisp.scm` installs it).
@@ -2261,6 +2261,20 @@ one is kept."
           (let ((fallback (*event--posn-at-point-function*)))
             (and fallback (fallback)))
           #f))
+
+    (define (event-click-count event)
+      ;; GNU Emacs's `event-click-count` (`subr.el:1967`): "Return the
+      ;; multi-click count of EVENT, a click or drag event. The return
+      ;; value is a positive integer."
+      ;;--------------------------------------------------------------
+      (if (and (pair? event) (integer? (nth 2 event))) (nth 2 event) 1))
+
+    (define (event-line-count event)
+      ;; GNU Emacs's `event-line-count` (`subr.el:1973`): "Return the
+      ;; line count of EVENT, a mousewheel event. The return value is a
+      ;; positive integer."
+      ;;--------------------------------------------------------------
+      (if (and (pair? event) (integer? (nth 3 event))) (nth 3 event) 1))
 
     (define (event-end event)
       ;; GNU Emacs's `event-end' (`subr.el:1952'): "Return the ending

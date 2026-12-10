@@ -869,21 +869,35 @@
     (define (window-line-rows-at window line-start)
       ;; How many screen rows the line beginning at LINE-START takes in
       ;; WINDOW: one when it is short enough or truncated, more when it
-      ;; wraps.
+      ;; wraps, and **zero when the line is wholly invisible**.
+      ;;
+      ;; GNU Emacs's display iterator gives a run of invisible text no
+      ;; screen space (`handle_invisible_prop`, `xdisp.c:5206'), its
+      ;; newlines included, so a hidden line contributes no row at all -
+      ;; the same rule `%visible-line-start` applies to the redisplay's
+      ;; own row loop. Counting it as one made every display-row
+      ;; arithmetic (the scroll decision, `last-visible-line-start`,
+      ;; the echo area's height, `pos-visible-in-window-p`) overcount by
+      ;; the number of collapsed lines above point: Magit's status
+      ;; buffer recentred on every `C-n` past a collapsed section
+      ;; because the walk thought point had fallen off the bottom.
       ;;--------------------------------------------------------------
-      (let ((texts (buffer-line-texts-at window line-start)))
-        (if texts (%window-line-rows window texts line-start) 1)))
+      (let ((ed (window-buffer window)))
+        (if (> (%visible-line-start ed line-start) line-start)
+            0
+            (let ((texts (buffer-line-texts-at window line-start)))
+              (if texts (%window-line-rows window texts line-start) 1)))))
 
     (define (window-line-rows window line-index)
       ;; `window-line-rows-at' for a caller with a line number and no
       ;; position.
       ;;--------------------------------------------------------------
-      (let ((texts (buffer-line-texts window line-index)))
-        (if texts
-            (%window-line-rows window texts
-                               (window-line-start (window-buffer window)
-                                                  line-index))
-            1)))
+      (let* ((ed (window-buffer window))
+             (start (window-line-start ed line-index)))
+        (if (> (%visible-line-start ed start) start)
+            0
+            (let ((texts (buffer-line-texts window line-index)))
+              (if texts (%window-line-rows window texts start) 1)))))
 
     (define (%window-line-rows window texts line-start)
       ;; `window-line-rows' over texts already in hand.

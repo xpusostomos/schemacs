@@ -458,7 +458,9 @@
           *pre-redisplay-functions*
           ;; the `*Messages*' buffer's own mode, which `message-dolog'
           ;; switches a newly made buffer into
-          messages-buffer-mode)
+          messages-buffer-mode
+          ;; `end-of-buffer` asks `window-end` through this seam.
+          *window-end-function*)
     ;; `run_window_change_functions` is `window.c`'s and lives in
     ;; `window.scm`; `redisplay_internal` calls it (`xdisp.c:17588`), so
     ;; this library calls it in `redisplay-frames!`. `window.scm` reaches
@@ -1087,9 +1089,22 @@
               (set-window-force-start?! window #f)
               ;; The end position belongs to the row *after* the last
               ;; one drawn, which is not visible - the same strict test
-              ;; the fast path below makes.
+              ;; the fast path below makes. **Except at the end of the
+              ;; buffer**: the last row drawn reaches `ZV` and carries
+              ;; the position ZV on it, so a point there is on the screen
+              ;; - Emacs asks `cursor_row_fully_visible_p` about the row
+              ;; `try_window` built, whose `ends_at_zv_p` row contains ZV
+              ;; (`xdisp.c:20810`, `:20834`). The walk answering `ZV`
+              ;; means the last line was reached, so ZV is the bottom
+              ;; row's own position and point there is visible. Without
+              ;; this a forced start at the end of the buffer dragged
+              ;; point to the middle of the window - measured with
+              ;; `M-> C-l`: point ended 11 lines above the end.
               (let ((bottom (window-move-screen-lines window start vheight)))
-                (unless (and (<= start pt) (< pt bottom))
+                (unless (and (<= start pt)
+                             (or (< pt bottom)
+                                 (and (= pt (buffer-z ed))
+                                      (= bottom (buffer-z ed)))))
                   (set-point ed (window-move-screen-lines
                                  window start (quotient vheight 2)))))
               #t)
@@ -9498,6 +9513,7 @@ buffer size, the line number and the column number."
     ;; `scroll-up-command` is `simple.el`'s and a screen line is this
     ;; library's, so the command calls through here. Installed at load.
     (*window-scroll-function* window-scroll)
+    (*window-end-function* window-end)
 
     ;; **The redisplay seam** (`frame.scm`'s
     ;; `*mark-window-redisplay-function*`): `set-window-scroll-bars` is

@@ -28563,3 +28563,155 @@ empty-line indicators, overlay arrow, cursor bitmaps, buffer-local
 fringe widths, `visible_height` - are named in `update-row-fringes!`
 and DEPARTURES.md. `make -j8 install-local` refreshes the `se`
 snapshot; restart a running editor before looking.
+
+# Handoff - the wheel, section RET, Magit's scroll and the menu bar's cost
+# (2026-12-10, second pass)
+
+Chris reported, from the Gtk editor: arrow-down past the first unstaged
+change scrolled the whole screen; `C-x g` took ~14 s; `M-<` took
+seconds; the scroll wheel worked nowhere; RET on "Unmerged into" and
+on Stashes did nothing (Stashes seemed to freeze). All are addressed,
+and each was compared with Emacs - `simple.el`, `xdisp.c`'s display
+iterator, `keymap.c`, `mwheel.el`/`pgtkterm.c` - rather than fitted.
+
+## What changed, in one line each
+
+- **Scroll rows**: `window-line-rows-at`/`window-line-rows` answer 0
+  for a wholly invisible line (`handle_invisible_prop`, `xdisp.c:5206`),
+  so the scroll decision stops overcounting collapsed sections.
+- **`M-<`**: `beginning-of-buffer`/`end-of-buffer` are `simple.el`'s
+  again (mark + `goto-char`; `recenter -3` for end-of-buffer), not a
+  `set-window-start!` that set `w->update_mode_line` and rebuilt the
+  menu bar. `window-end` reaches it through `*window-end-function*`.
+- **Section RET**: `defvar-keymap` registers its variable's name as the
+  map's label (the `symbol-value` stand-in); `lookup-keymaps` reads the
+  keymap/local-map text properties at point (the C's
+  `current_active_maps (Qt, nil)`); `remapped-command` resolves a
+  symbol binding through the command table.
+- **Speed**: the command table is hash-indexed and `command-value-of`
+  memoizes its `procedure-name` (ELF) answer; `where-is-internal`
+  resolves through `command-record-filed`, never autoloading; menu
+  widget setters go through `dynamic-func` FFI instead of guile-gi.
+  Measured broadway: `C-x g` 8.3 -> 1.9 s, startup-to-door 14.3 -> 6.4 s.
+- **The wheel**: `schemacs/mwheel.scm` is `mwheel.el` ported;
+  `event-click-count`/`event-line-count` in `subr.scm`; Gtk
+  `scroll-event` -> `(wheel-up/down POSN [COUNT N-LINES])` with smooth
+  deltas coalesced, masks 1<<21|1<<23, `%assoc` for the amount list.
+- **`scroll-left`/`scroll-right`** take SET-MINIMUM optionally (rest
+  argument), as `window.c` does.
+
+## Tests
+
+- `tty-editor-test.scm` (410): invisible rows (`(1 0 0 0 0 0 0 0 0
+  1)` and "a hidden block above point does not make the window scroll"),
+  M-< leaving the window start and `update-mode-lines` alone, and the
+  wheel group ("mouse-wheel-mode is on", the binding, a wheel-down
+  event scrolling the window).
+- `keymap-test.scm` (138): `defvar-keymap` registers its name.
+- Live Gtk probes under broadway measured
+  `C-x g` 2.4 s, `M-<` 24.6 ms, RET Stashes 0.4 s (magit-stashes),
+  RET Unmerged 1.7 s (magit-diff), a wheel event scrolling, and the
+  menu bar losing its 8 s rebuild.
+
+## Owed
+
+`tools/pty-check.py` cannot wheel or click a Gtk menu; the wheel's
+front-end half is exercised by code review and the dispatch-level test.
+The terminal has no mouse reporting (wheel absent there, as before).
+Full suite and pty batteries run on the settled tree after this pass
+(see the commit). Killed test editors: perf1-perf19 were mine; a
+running editor keeps its code, and `make install-local` refreshes the
+snapshot.
+
+# Handoff — `display-buffer`'s fallback list, and Magit's popup windows
+# (2026-12-10)
+
+Chris: "emacs magit opens another window to show things usually to the
+right of the current window, if it's big enough and wide enough, check
+the emacs algorithm." It was right, and the tree's `display-buffer`
+departure was the cause (DEPARTURES.md's three same-date sections have
+the C and the measured tables).
+
+## What the algorithm is
+
+Magit's default `magit-display-buffer-function` is
+`magit-display-buffer-traditional` (`magit-mode.el:731`): for a
+diff/revision/stash/status/process buffer it passes a **nil ACTION**,
+and Emacs answers that with `display-buffer-fallback-action`
+(`window.el:8138`), in this order:
+
+    display-buffer--maybe-same-window     ; same-window-p names only
+    display-buffer-reuse-window
+    display-buffer--maybe-pop-up-frame-or-window   ; the split
+    display-buffer-in-previous-window
+    display-buffer-use-some-window
+    display-buffer-pop-up-frame
+
+**The split comes before "some other window".** The split itself is
+`split-window-sensibly` (`window.el:7602`): horizontal first when
+`split-window-preferred-direction` is 'longest and the frame is
+landscape (`(> width (* 2 height))` on a tty), if the window is at
+least `split-width-threshold` (150) wide; else vertical when at least
+`split-height-threshold` (80) tall; and vertically regardless when it
+is its frame's only window. On an 80x24 tty that is *below*, on a wide
+graphical frame *to the right* — the "if it's big enough and wide
+enough" Chris saw.
+
+Measured on Emacs 31.1 in batch (and pinned in
+`window-display-test.scm`'s `schemacs_window_display_fallback`): 80x23
+one window → 11+11 rows; 200 columns → 99+100 side by side; two 11-row
+windows → reuse (nothing can split).
+
+## What was wrong here, and is fixed
+
+1. `%display-buffer-fallback` was one hand-rolled policy: reuse, then
+   "any other window" (replacing its buffer), then split **below**.
+   Magit's nil action therefore replaced a window and never opened to
+   the right. It is now the action list above, with
+   `same-window-p`/`same-window-buffer-names`/`same-window-regexps`,
+   `display-buffer-in-previous-window`, `display-buffer-pop-up-frame`,
+   `pop-up-frame-function`/`pop-up-frame-alist`, and the `--maybe-*`
+   functions ported (`window.scm`). `display-buffer-same-window` runs
+   through the action registry; the private predicate that stood in for
+   it is deleted.
+2. `display-buffer-pop-up-window` had `(set! window (or ...))` in an
+   `and` test — Guile's `set!` answers the unspecified value (true),
+   so when both splits failed the branch ran with WINDOW = #f and
+   `(window-frame #f)` raised "Wrong type argument ... #f". That was
+   the echo-area error after RET on a Magit section when the frame had
+   two windows. Four `(and (set! left/right (window-parent ...)) ...)`
+   sites in the resize code were the same shape and are fixed.
+3. `magit-display-buffer-traditional` tested `(major-mode)` for the
+   *displayed* buffer where Emacs uses
+   `(with-current-buffer buffer (major-mode))`.
+
+## Verification
+
+- `window-display-test.scm` 32 (the fallback group: below on a small
+  frame, side by side on a 200-column frame, `same-window-p`, the old
+  non-list ACTION form), `magit-mode-test.scm` 35 (the traditional
+  display function's two arms).
+- `tools/pty-check.py magit` now presses RET on the Stashes heading
+  through the back door (`dispatch-input-event`, the front end's own
+  event) and asserts the `magit-stashes:` buffer is drawn - RET on a
+  section heading runs the section map's `[remap magit-visit-thing]`,
+  so it also pins the remap path.
+- Live, tty editor via the back door: RET on "Unstaged changes" opens
+  `magit-diff: schemacs`; RET on the Stashes heading opens
+  `magit-stashes: schemacs`; neither raises.
+- On the settled tree: **238 suites, exit 0** (10,262 assertions), and
+  `tools/pty-check.py` **128/128**, run alone. (`tty-editor-test`'s
+  completion-columns test needed one change: it called
+  `(display-buffer buffer)` with no action and measured a 160-column
+  window - which is now an 80-column window, because a nil action
+  splits the frame first, as Emacs does. It asks for
+  `display-buffer-same-window` explicitly now, so the layout is still
+  measured against a known width.)
+
+Note for the next session: a heading's child-count text (`" (6)"`,
+inserted by `magit-insert-child-count` after the heading map is put on)
+carries **no** keymap property - in Emacs either, since plain `insert`
+does not inherit text properties. Point in the middle of that count
+therefore does not find the section's RET remap; point on the heading
+text or its line start does. A probe that leaves point at the end of
+"Stashes" is testing the count, not the heading.

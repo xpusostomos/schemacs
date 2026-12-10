@@ -55,7 +55,13 @@
  (only (schemacs command) command-record-named)
  (only (schemacs subr) kbd)
  (only (schemacs custom) custom-variable-p)
- (only (schemacs help) help-xref-stack-item))
+ (only (schemacs help) help-xref-stack-item)
+ (only (oop goops) make)
+ (only (schemacs dispnew) current-display)
+ (only (schemacs test-display) <test-display>)
+ (only (schemacs frame) new-frame *current-frame* *default-frame-alist*
+       selected-window frame-selected-window set-window-buffer! window-list
+       window-buffer))
 
 (define %repo (string-append (make-temp-file "magit-mode-test" #t) "/"))
 
@@ -251,5 +257,54 @@
                   magit-display-buffer-traditional))
 (test-assert "the bury function standard is quit-window"
              (eq? (magit-bury-buffer-function) magit-mode-quit-window))
+
+;;----------------------------------------------------------------------
+;; `magit-display-buffer-traditional' judges the buffer it is given
+;;
+;; Emacs's test is `(derived-mode-p 'magit-mode)' for the *current*
+;; buffer and `(memq (with-current-buffer buffer major-mode) ...)' for
+;; the buffer being displayed (`magit-mode.el:731-742').  The port read
+;; the current buffer's mode for both, so a diff buffer was judged by
+;; whatever buffer point happened to be in.
+;;
+;; Measured on Emacs 31.1: from the status buffer, a diff buffer gets a
+;; nil action - another window - and a magit-mode buffer that is not one
+;; of the five gets `display-buffer-same-window'.  A nil action splits
+;; the only window (`display-buffer-fallback-action'), which is the
+;; "opens a window" Magit users see.
+;;----------------------------------------------------------------------
+(let ((display (make <test-display>)))
+  (current-display display)
+  (*default-frame-alist* (cons '(menu-bar-lines . 0) (*default-frame-alist*)))
+  (let ((frame (new-frame (get-buffer-create "mdt-cur") 24 80)))
+    (parameterize ((*current-frame* frame))
+      (let ((current (get-buffer-create "mdt-status"))
+            (diff (get-buffer-create "mdt-diff")))
+        (set!major-mode 'magit-mode current)
+        (set!major-mode 'magit-diff-mode diff)
+        (set-window-buffer! (selected-window) current)
+        (with-current-buffer current
+          (magit-display-buffer-traditional diff))
+        (test-equal "a diff buffer from a magit buffer gets another window"
+          '(2 #t #t)
+          (list (length (window-list))
+                (let loop ((ws (window-list)))
+                  (cond ((null? ws) #f)
+                        ((eq? diff (window-buffer (car ws))) #t)
+                        (else (loop (cdr ws)))))
+                (eq? current (window-buffer (selected-window)))))))
+    (let ((frame (new-frame (get-buffer-create "mdt-cur2") 24 80)))
+      (parameterize ((*current-frame* frame))
+        (let ((current (get-buffer-create "mdt-status2"))
+              (log (get-buffer-create "mdt-log")))
+          (set!major-mode 'magit-mode current)
+          (set!major-mode 'magit-mode log)
+          (set-window-buffer! (selected-window) current)
+          (with-current-buffer current
+            (magit-display-buffer-traditional log))
+          (test-equal "a magit-mode buffer gets the selected window"
+            '(1 #t)
+            (list (length (window-list))
+                  (eq? log (window-buffer (selected-window))))))))))
 
 (test-end "schemacs_external_magit_mode")

@@ -746,6 +746,14 @@
             (list (lookup-key test-km-var (kbd "C-t"))
                   (get 'test-km-var 'variable-documentation)))
 (defvar-keymap test-km-quoted :doc "doc" "C-t" #'show)
+(test-eq "defvar-keymap registers the variable's name"
+  test-km-var (keymap-by-name 'test-km-var))
+;; ^ GNU Emacs reaches the value through the obarray; a Scheme binding has
+;; no symbol to read, so the label is the registry's key. Without it
+;; Magit's section maps - all made with `defvar-keymap` - could not be
+;; resolved from a section's `keymap` slot, and RET at their headings ran
+;; the placeholder `magit-visit-thing`.
+
 (test-eq "defvar-keymap stores a #'FOO definition as the symbol"
          'show (lookup-key test-km-quoted (kbd "C-t")))
 (test-eq ":suppress binds the remap"

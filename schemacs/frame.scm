@@ -5279,7 +5279,22 @@ first (leftmost) menu-bar item; you can select other items by typing
         ;; Set the new window start: the line IARG screen lines above
         ;; point's, or the top when there are not that many lines
         ;; above it - which is where `vmotion' stops, at `point-min'.
-        (set-window-start!
+        ;;
+        ;; **The start is written directly, not through `set-window-start'**
+        ;; - `set_marker_both (w->start, ...)`, `w->start_at_line_beg` and
+        ;; `w->optional_new_start` at `window.c:7439-7454`, none of
+        ;; `w->force_start`. The DEFUN's flag is what makes the redisplay
+        ;; *move point* into the window when point is off screen
+        ;; (`redisplay_window`'s `force_start:` label, `xdisp.c:20823`,
+        ;; "Give up and just move to the middle of the window"); a
+        ;; recentred window has point on the line it was asked for, so
+        ;; setting the flag made the next redisplay drag point back to
+        ;; the middle of the window - measured at a buffer's end, where
+        ;; `M-> C-l` left point 11 lines above the end instead of at it.
+        ;; `optional_new_start` has no counterpart here; the redisplay's
+        ;; own `scroll-to-cursor!` recentres on point when it is off
+        ;; screen, which is the behaviour that flag allows.
+        (%window-start-set!
          window
          (let loop ((n iarg) (pos (text-editor-get-start-of-line ed)))
            (if (or (<= n 0) (= pos (buffer-beg ed)))

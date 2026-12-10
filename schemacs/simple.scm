@@ -111,7 +111,7 @@
           with-current-buffer set-buffer-modified-p
           *show-trailing-whitespace*
           buffer-local-value buffer-truncate-lines current-buffer mark-active
-          next-overlay-change previous-overlay-change
+          next-overlay-change previous-overlay-change overlay-recenter
           local-variable-p
           set!buffer-truncate-lines set!mark-active
           set-buffer-local-value! transient-mark-mode-value kill-local-variable
@@ -354,7 +354,7 @@
    activate-mark deactivate-mark universal-argument digit-argument
    mark mark-ring mark-whole-buffer negative-argument
    pop-mark pop-to-mark-command push-mark push-mark-command
-   region-active-p set-mark set-mark-command
+   region-active-p set-mark set-mark-command *window-end-function*
    highlight-nonselected-windows
    redisplay--unhighlight-overlay-function redisplay-unhighlight-region-function
    redisplay--highlight-overlay-function redisplay-highlight-region-function
@@ -1684,18 +1684,65 @@ non-nil."
          (string-append "Truncate long lines "
                         (if truncate "enabled" "disabled")))))
 
-    (define-command (beginning-of-buffer)
-      "Move point to the beginning of the buffer."
-      (interactive)
-      (let ((window (selected-window)))
-        (set-window-start! window 1)
-        (set-point (window-buffer window) 1)))
+    ;; `window-end` is `xdisp.c`'s and this library is below it; the
+    ;; seam lets `end-of-buffer` ask Emacs's question ("is the end of
+    ;; the buffer already on screen?") without importing upward.
+    (define *window-end-function* (make-parameter #f))
 
-    (define-command (end-of-buffer)
-      "Move point to the end of the buffer."
-      (interactive)
-      (let ((ed (current-buffer)))
-        (set-point ed (buffer-z ed))))
+    ;; GNU Emacs's `beginning-of-buffer` (`simple.el:1388`). **It does
+    ;; not set the window's start.** It pushes the mark and moves point;
+    ;; the redisplay's own recentring is what brings the beginning into
+    ;; view. The version this replaces called `set-window-start!`, which
+    ;; sets `w->update_mode_line` - so every `M-<` rebuilt the frame's
+    ;; menu bar, and with a Magit buffer's menus that took seconds.
+    (define-command (beginning-of-buffer . args)
+      "Move point to the beginning of the buffer.
+With numeric arg N, put point N/10 of the way from the beginning.
+If the buffer is narrowed, this command uses the beginning of the
+accessible part of the buffer.
+
+Push mark at previous position, unless either a \\[universal-argument] prefix
+is supplied, or Transient Mark mode is enabled and the mark is active."
+      (interactive (list (current-prefix-arg)))
+      (let ((arg (if (pair? args) (car args) #f)))
+        (or (pair? arg)
+            (region-active-p)
+            (push-mark))
+        (let ((size (- (point-max) (point-min))))
+          (goto-char (if (and arg (not (pair? arg)))
+                         (+ (point-min) 1
+                            (quotient (* size (prefix-numeric-value arg)) 10))
+                         (point-min))))
+        (if (and arg (not (pair? arg))) (forward-line 1))))
+
+    ;; GNU Emacs's `end-of-buffer` (`simple.el:1408`): `scroll-minibuffer-
+    ;; conservatively` is not carried (its default nil makes the -3 arm
+    ;; the one taken), and `window-end` arrives through the seam above.
+    (define-command (end-of-buffer . args)
+      "Move point to the end of the buffer.
+With numeric arg N, put point N/10 of the way from the end.
+If the buffer is narrowed, this command uses the end of the
+accessible part of the buffer.
+
+Push mark at previous position, unless either a \\[universal-argument] prefix
+is supplied, or Transient Mark mode is enabled and the mark is active."
+      (interactive (list (current-prefix-arg)))
+      (let ((arg (if (pair? args) (car args) #f)))
+        (or (pair? arg) (region-active-p) (push-mark))
+        (let ((size (- (point-max) (point-min))))
+          (goto-char (if (and arg (not (pair? arg)))
+                         (- (point-max)
+                            (quotient (* size (prefix-numeric-value arg)) 10))
+                         (point-max))))
+        (cond ((and arg (not (pair? arg))) (forward-line 1))
+              ((and (eq? (current-buffer) (window-buffer (selected-window)))
+                    (> (point)
+                       (let ((end-fn (*window-end-function*)))
+                         (if end-fn
+                             (end-fn (selected-window))
+                             (point-max)))))
+               (overlay-recenter (point))
+               (recenter -3)))))
 
     ;;----------------------------------------------------------------
     ;; Kill ring and word motion

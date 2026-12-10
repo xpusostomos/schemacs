@@ -64,6 +64,7 @@
     (only (schemacs search) search-failed? search-failed-error)
     
     (only (schemacs command)
+          command-record-filed
           ;; The quit condition and its flag, which `keyboard-quit`
           ;; (`simple.scm`) has to reach and this library is above it.
           quit-char *quit-flag* *inhibit-quit* quit-condition?
@@ -166,7 +167,7 @@
     ;; `uarg->integer' is `callint.c''s, in the command library the
     ;; commands' interactive specs come from.
     (only (schemacs command) uarg->integer current-prefix-arg
-          *pending-coding-system* command-record-named command-value-of
+          *pending-coding-system* command-record-named command-record-filed command-value-of
           *barf-if-buffer-read-only-function* *read-char-event-function*
           *read-key-sequence-function* *read-key-sequence-vector-function*)
     ;; The two variables C-x RET c names for the next command. They are
@@ -1052,7 +1053,17 @@
       ;; record carries the symbol it was defined under, and the symbol is
       ;; what a `[remap ...]' binding names.
       ;;--------------------------------------------------------------
-      (let* ((record (if (command-type? action) action (command-record-of action)))
+      ;; **A binding may be a symbol** - a menu item or a section map
+      ;; written the Elisp way names its command rather than holding the
+      ;; procedure - and the C's `command_remapping` is handed the
+      ;; symbol from `command-execute`. Resolving only procedures left
+      ;; every `[remap ...]` on a symbol-valued binding dead: Magit's
+      ;; section maps bind RET's command by symbol, so RET at the
+      ;; Stashes heading ran the placeholder `magit-visit-thing`.
+      (let* ((record (cond ((command-type? action) action)
+                           ((procedure? action) (command-record-of action))
+                           ((symbol? action) (command-record-named action))
+                           (else #f)))
              (name (and record (command-name record)))
              (mapped (and name (command-remapping name))))
         (or mapped action)))
@@ -1107,14 +1118,20 @@
              ;; no buffer location - a mode line, a tab - asks about PT;
              ;; and one outside the clicked buffer's accessible range is
              ;; ignored, which is the C's `BEG <= pos && pos <= Z` test.
+             ;; `click_position` (`keymap.c:1640') with no position is
+             ;; PT of the current buffer; with a click it is the clicked
+             ;; buffer's, PT when the position names no buffer location.
              (buffer-pos
-              (and click-buffer
-                   (let ((posn (and position (posn-point position))))
-                     (if (and (integer? posn)
-                              (>= posn (buffer-beg click-buffer))
-                              (<= posn (buffer-z click-buffer)))
-                         posn
-                         (buffer-pt click-buffer))))))
+              (cond
+               (click-buffer
+                (let ((posn (and position (posn-point position))))
+                  (if (and (integer? posn)
+                           (>= posn (buffer-beg click-buffer))
+                           (<= posn (buffer-z click-buffer)))
+                      posn
+                      (buffer-pt click-buffer))))
+               ((current-buffer) (buffer-pt (current-buffer)))
+               (else #f))))
         ;; "If a mouse click position is given, our variables are based on
         ;; the buffer clicked on, not the current buffer" - the C's
         ;; `set_buffer_internal`, which is restored when it is done.
@@ -1127,14 +1144,16 @@
               ;; buffer's own map, exactly as the C's does.
               (position-map
                (or (and string-props (car string-props))
-                   (and click-buffer
+                   (and buffer-pos
                         ((*get-local-map-function*)
-                         buffer-pos click-buffer 'keymap))))
+                         buffer-pos (or click-buffer (current-buffer))
+                         'keymap))))
               (local-map
                (or (and string-props (cdr string-props))
-                   (and click-buffer
+                   (and buffer-pos
                         ((*get-local-map-function*)
-                         buffer-pos click-buffer 'local-map)))))
+                         buffer-pos (or click-buffer (current-buffer))
+                         'local-map)))))
         ;; **`overriding-terminal-local-map' first**, which is where
         ;; `keyboard.c:8704' puts it: ahead of the buffer's own map, the
         ;; mode maps and `global-map'. That is the whole of what makes a
@@ -3479,7 +3498,7 @@ With argument, insert ARG copies of the character."
       ;; as it is, so two identical symbols still compare equal.
       ;;--------------------------------------------------------------
       (if (symbol? x)
-          (let ((record (command-record-named x)))
+          (let ((record (command-record-filed x)))
             (if record (command-value-of record) x))
           x))
 
@@ -3508,8 +3527,15 @@ With argument, insert ARG copies of the character."
     (define (where-is-internal-walk definition keymaps noindirect nomenus)
       ;; GNU Emacs's static `where_is_internal` (`keymap.c:2496`): every
       ;; sequence that reaches DEFINITION, in `accessible-keymaps`' order.
+      ;;
+      ;; **The definition is resolved here, without autoloading.** A
+      ;; menu item or key names its command by symbol; this tree's
+      ;; keymaps hold procedures, so both sides go through
+      ;; `command-record-filed`. The autoloading lookup would make the
+      ;; walk load every library a binding names (see its docstring).
       ;;--------------------------------------------------------------
-      (let ((sequences '()))
+      (let ((definition (%where-is-value definition))
+            (sequences '()))
         (for-each
          (lambda (map)
            (for-each

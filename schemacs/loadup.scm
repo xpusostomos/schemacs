@@ -324,6 +324,7 @@
         (schemacs tool-bar)
         (schemacs transient)
         (schemacs tooltip)
+        (schemacs mwheel)
         (schemacs uniquify)
         (schemacs term tty-colors)
         (schemacs undo)

@@ -1605,7 +1605,27 @@
                       (loop (cddr bs)
                             (cons (%defvar-keymap-literal-definition (cadr bs))
                                   (cons (car bs) out))))))))
-        (let ((form (quasisyntax
+        ;; **The variable's name is the map's label.** GNU Emacs's
+        ;; `defvar-keymap` needs none: `\{NAME}` and a section's
+        ;; `keymap` slot read the *symbol's value* through the obarray.
+        ;; A Scheme binding cannot be reached from a symbol, so this
+        ;; tree's `keymap-by-name` reads a registry filled by the
+        ;; `keymap` constructor's label - and a map made by
+        ;; `defvar-keymap` was therefore unreachable by name. Magit's
+        ;; section maps are all made that way: `magit-stashes-section-map`
+        ;; could not be resolved from the section's `keymap` slot, so
+        ;; RET at the Stashes heading ran the placeholder
+        ;; `magit-visit-thing` instead of `magit-stash-list`. Registering
+        ;; the variable name is the faithful stand-in for `symbol-value`.
+        (let* ((opt-data (map syntax->datum opts))
+               (opts (if (memq ':name opt-data)
+                         opts
+                         (append opts
+                                 (list (datum->syntax
+                                        stx (list 'quote ':name))
+                                       (datum->syntax
+                                        stx (list 'quote variable-datum))))))
+               (form (quasisyntax
                      (define #,variable-id
                          (define-keymap #,@(append opts bindings)))))
                 (props '()))

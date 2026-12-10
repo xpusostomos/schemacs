@@ -82,6 +82,7 @@
     ;; the mode installs `show-help-function`, which is what turns a
     ;; `help-echo` under the pointer into a tooltip on this front end.
     (only (schemacs tooltip))
+    (only (schemacs mwheel))
     ;; `scroll-bar.el`: the `[vertical-scroll-bar mouse-1]` binding and
     ;; `scroll-bar-mode`, made when the library loads. Both front ends
     ;; load it, as Emacs preloads `scroll-bar.el` in every build - a

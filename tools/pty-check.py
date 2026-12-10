@@ -7065,6 +7065,75 @@ def check_magit():
             or "Unbound variable" in screen:
         problems.append("choosing a jumper raised: %r"
                         % (screen[-200:],))
+    # RET on a section heading opens its buffer in another window rather
+    # than replacing what a window already shows: that is
+    # `display-buffer-fallback-action' (`window.el:8138') - the split
+    # (`display-buffer--maybe-pop-up-frame-or-window') comes *before*
+    # `display-buffer-use-some-window', and Magit's traditional display
+    # function passes a nil action for a diff/revision/stash/status
+    # buffer. The heading is found through the back door because it sits
+    # after the diff text the status buffer carries; the RET itself is
+    # the front end's own event (`dispatch-input-event'), not a call to
+    # the command.
+    instance = "pty-magit-ret"
+    answer = {}
+    saved = {k: os.environ.get(k)
+             for k in ("SCHEMACS_REPL", "SCHEMACS_INSTANCE",
+                       "XDG_RUNTIME_DIR")}
+    os.environ["SCHEMACS_REPL"] = "1"
+    os.environ["SCHEMACS_INSTANCE"] = instance
+    os.environ["XDG_RUNTIME_DIR"] = tempfile.mkdtemp(prefix="magit-ret-")
+
+    def client(expr, timeout=120):
+        # The door serves one session at a time; a client that loses the
+        # race with the previous one's disconnect gets no greeting and
+        # waits for ever (`repl` has no timeout of its own).
+        for attempt in range(3):
+            try:
+                res = subprocess.run(["repl", "-e", expr, instance],
+                                     capture_output=True, text=True,
+                                     cwd=REPO, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                continue
+            if "nothing is answering" not in (res.stderr or ""):
+                return res
+            time.sleep(0.5)
+        return None
+
+    def press_ret_on_stashes():
+        # ONE session for both steps: the door serves one at a time, and
+        # two clients back to back race the previous session's teardown.
+        found = client(
+            '(with-current-buffer (get-buffer "magit: schemacs")'
+            ' (goto-char (point-min))'
+            ' (if (re-search-forward "^Stashes" #f #t)'
+            '     (begin (beginning-of-line)'
+            '            (set-window-point (selected-window) (point))'
+            '            (dispatch-input-event (*current-frame*) 13)'
+            '            "found")'
+            '     "missing"))')
+        answer["stashes"] = (found.stdout.strip() if found else "")
+        time.sleep(0.5)
+
+    try:
+        out = drive([C_x + b"g", WAIT(b"Head:"), ("sleep", 1.0)], None,
+                    settle=6.0, during=press_ret_on_stashes)
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    screen = screen_of(out)
+    if "harness: gave up waiting" in screen:
+        problems.append("the status buffer never drew before RET on Stashes")
+    elif "found" not in answer.get("stashes", ""):
+        problems.append("the status buffer has no Stashes heading to press "
+                        "RET on (%r)" % (answer.get("stashes"),))
+    if "magit-stashes: schemacs" not in screen:
+        problems.append(
+            "RET on the Stashes heading did not open magit-stashes in a "
+            "window (screen %r)" % (screen[-300:],))
     return problems
 
 

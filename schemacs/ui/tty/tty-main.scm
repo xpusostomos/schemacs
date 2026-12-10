@@ -91,6 +91,7 @@
     ;; the mode installs `show-help-function` and the delay timer, and
     ;; with no mouse on a terminal the echo-area half is what would show.
     (only (schemacs tooltip))
+    (only (schemacs mwheel))
     ;; The multilingual commands (`C-x RET ...`), which install their own
     ;; keys - `mule-cmds.el`. Not for a name: for the load.
     (only (schemacs international mule-cmds))

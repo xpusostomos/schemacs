@@ -54,7 +54,7 @@
     (only (ice-9 control) let/ec)
     ;; `switch-to-prev-buffer-skip-regexp` is matched against a buffer
     ;; name: `search.c`'s `string-match`.
-    (only (schemacs search) string-match)
+    (only (schemacs search) string-match string-match-p)
     
     ;; `define-key' and the global map: the window keys are stated here,
     ;; beside the commands they run.
@@ -221,7 +221,7 @@
     ;; `/=` is `data.c`'s, and `quit-restore-window` compares sizes with
     ;; it as the Lisp does.
     (only (schemacs data) /= mod)
-    (only (schemacs fns) mapc)
+    (only (schemacs fns) mapc %assoc)
     (only (schemacs frame) set!%window-height set!%window-width
           set!%window-top set!%window-left window-internal?)
     (only (schemacs subr) assq-delete-all delq kbd run-hooks user-error nth
@@ -252,9 +252,14 @@
    ;; they read, and the registry that stands in for the obarray.
    display-buffer-same-window display-buffer-reuse-window
    display-buffer-pop-up-window display-buffer-use-some-window
+   display-buffer-pop-up-frame display-buffer-in-previous-window
+   display-buffer--maybe-same-window display-buffer--maybe-pop-up-window
+   display-buffer--maybe-pop-up-frame display-buffer--maybe-pop-up-frame-or-window
    display-buffer-below-selected
    display-buffer-no-window
    pop-up-windows pop-up-frames display-buffer-reuse-frames
+   pop-up-frame-function pop-up-frame-alist
+   same-window-buffer-names same-window-regexps same-window-p
    split-window-preferred-function split-window-preferred-direction
    split-height-threshold split-width-threshold even-window-sizes
    split-window-sensibly window--try-to-split-window window-splittable-p
@@ -1220,19 +1225,6 @@ narrower, explicitly specify the SIZE argument of that function."
       ;;--------------------------------------------------------------
       (list 'display-buffer-same-window (cons 'inhibit-same-window #f)))
 
-    (define (display-buffer--same-window-action? action)
-      ;; Whether ACTION asks for `display-buffer-same-window'. Emacs's
-      ;; action lists hold the *function* first and its alist after; this
-      ;; tree has one policy rather than a list of action functions, so
-      ;; the name is what is read - and it is the name Emacs's own value
-      ;; carries. Named rather than faked: no other action function is
-      ;; ported, and one that is would have to be dispatched on here.
-      ;;--------------------------------------------------------------
-      ;; `pair?`, not `list?`: `(car '())` raises where Elisp's answers
-      ;; nil.
-      (and (pair? action)
-           (eq? (car action) 'display-buffer-same-window)))
-
     (define (display-buffer-record-window type window buffer)
       ;; GNU Emacs's `display-buffer-record-window' (`window.el:6986'):
       ;; "Record information for window used by `display-buffer'."
@@ -1453,6 +1445,59 @@ narrower, explicitly specify the SIZE argument of that function."
     ;; `window--opt` is defined further down; a module-level reference to
     ;; a later definition is resolved when the library finishes loading.
     ;;--------------------------------------------------------------
+
+    ;;----------------------------------------------------------------
+    ;; `same-window-p' and the two lists it reads (`window.el:7355-7397')
+    ;;
+    ;; `display-buffer--maybe-same-window' (`display-buffer's fallback
+    ;; action list) is its one user, and it is what lets a user say "show
+    ;; this buffer in the selected window". The elements of both lists
+    ;; may be a name (or regexp) or a cons cell whose car is one; the
+    ;; cdr is a leftover from the days it held display parameters.
+    ;;----------------------------------------------------------------
+
+    (define-custom same-window-buffer-names
+      '()
+      "List of names of buffers that should be displayed in the \"same\" window.
+`display-buffer', `pop-to-buffer' and other buffer display functions
+will show a buffer in the selected window when its name matches an
+element of this list.  Elements of the list may also be cons cells
+whose cars are buffer names.  How the value is used is described in
+the docstring of `same-window-p'."
+      :type '(repeat (choice string (cons string t)))
+      :group 'windows)
+
+    (define-custom same-window-regexps
+      '()
+      "List of regexps saying which buffers should be displayed in the \"same\" window.
+`display-buffer', `pop-to-buffer' and other buffer display functions
+will show a buffer in the selected window when its name matches one
+of these regexps.  Elements of the list may also be cons cells whose
+cars are regexps.  How the value is used is described in the
+docstring of `same-window-p'."
+      :type '(repeat (choice regexp (cons regexp t)))
+      :group 'windows)
+
+    (define (same-window-p buffer-name)
+      ;; GNU Emacs's `same-window-p' (`window.el:7377'): "Return non-nil
+      ;; if buffer BUFFER-NAME would be shown in the \"same\" window."
+      ;;--------------------------------------------------------------
+      (cond
+       ((not (string? buffer-name)) #f)
+       ((member buffer-name (same-window-buffer-names)) #t)
+       ((%assoc buffer-name (same-window-buffer-names)) #t)
+       (else
+        (let loop ((rest (same-window-regexps)))
+          (cond
+           ((null? rest) #f)
+           ((let ((regexp (car rest)))
+              (or (and (string? regexp)
+                       (string-match-p regexp buffer-name))
+                  (and (pair? regexp)
+                       (string? (car regexp))
+                       (string-match-p (car regexp) buffer-name))))
+            #t)
+           (else (loop (cdr rest))))))))
 
     (define-custom pop-up-windows
       #t
@@ -2097,11 +2142,22 @@ This may be a useful alternative binding for \\[delete-other-windows]
                           (not (frame-parameter frame 'unsplittable))))
                    ;; Attempt to split largest or least recently used
                    ;; window.
-                   (set! window
-                         (or (window--try-to-split-window
-                              (get-largest-window frame #t) alist)
-                             (window--try-to-split-window
-                              (get-lru-window frame #t) alist))))
+                   ;; **The `set!`'s value in a test position must be
+                   ;; written out**: Guile's `set!` answers the
+                   ;; unspecified value, which is true, where Emacs's
+                   ;; `setq` answers the new value - so when both splits
+                   ;; failed the branch was entered with WINDOW false and
+                   ;; `(window-frame window)` raised "expecting struct:
+                   ;; #f". Reached with two windows whose split is not
+                   ;; allowed (`split-window-sensibly` answers nil for
+                   ;; both directions).
+                   (begin
+                     (set! window
+                           (or (window--try-to-split-window
+                                (get-largest-window frame #t) alist)
+                               (window--try-to-split-window
+                                (get-lru-window frame #t) alist)))
+                     window))
             (let ((result (window--display-buffer buffer window 'window alist)))
               (unless (cdr-safe (assq 'inhibit-switch-frame alist))
                 (window--maybe-raise-frame (window-frame window)))
@@ -2158,6 +2214,137 @@ This may be a useful alternative binding for \\[delete-other-windows]
               (window--maybe-raise-frame (window-frame window)))
             result))
           #f)))
+
+    ;; The rest of `display-buffer-fallback-action` (`window.el:8138'):
+    ;; the pieces that decide between "same window", "an existing window"
+    ;; and "a new window". `display-buffer' runs them in that order after
+    ;; the ACTION's own functions, and the split arm is *third* - before
+    ;; `display-buffer-use-some-window' - which is what makes a popup
+    ;; window appear beside the current one rather than replace what
+    ;; another window shows.
+    (define-custom pop-up-frame-function
+      (lambda () (make-frame (pop-up-frame-alist)))
+      "Function to call to make a new frame for `display-buffer'."
+      :type 'function
+      :group 'frames)
+
+    (define-custom pop-up-frame-alist
+      '()
+      "Alist of parameters for automatically generated new frames.
+If non-nil, the value you specify here is used by the default
+`pop-up-frame-function' for the creation of new frames."
+      :type '(repeat (cons symbol sexp))
+      :group 'frames)
+
+    (define (display-buffer--maybe-same-window buffer alist)
+      ;; GNU Emacs's `display-buffer--maybe-same-window'
+      ;; (`window.el:8537'): "If `same-window-p' returns non-nil for
+      ;; BUFFER's name, call `display-buffer-same-window' and return its
+      ;; value. Otherwise, return nil."
+      ;;--------------------------------------------------------------
+      (and (same-window-p (buffer-name buffer))
+           (display-buffer-same-window buffer alist)))
+
+    (define (display-buffer-pop-up-frame buffer alist)
+      ;; GNU Emacs's `display-buffer-pop-up-frame' (`window.el:8719'):
+      ;; "Display BUFFER in a new frame. This works by calling
+      ;; `pop-up-frame-function'."
+      ;;
+      ;; `pop-up-frame-alist` is `let`-bound in the C, so it is
+      ;; `parameterize`d here.
+      ;;--------------------------------------------------------------
+      (let* ((params (cdr-safe (assq 'pop-up-frame-parameters alist)))
+             (frame #f)
+             (window #f))
+        (parameterize ((pop-up-frame-alist
+                        (append (or params '()) (pop-up-frame-alist))))
+          (if (and (pop-up-frame-function)
+                   ;; Make BUFFER current so `make-frame' will use it as
+                   ;; the new frame's buffer (bug#15133).
+                   (with-current-buffer buffer
+                     (begin (set! frame ((pop-up-frame-function))) frame))
+                   (set! window (frame-selected-window frame)))
+              (let ((result (window--display-buffer buffer window 'frame alist)))
+                (unless (cdr-safe (assq 'inhibit-switch-frame alist))
+                  (window--maybe-raise-frame frame))
+                result)
+              #f))))
+
+    (define (display-buffer--maybe-pop-up-frame buffer alist)
+      ;; GNU Emacs's `display-buffer--maybe-pop-up-frame'
+      ;; (`window.el:8801'): "Try displaying BUFFER based on
+      ;; `pop-up-frames'."
+      ;;--------------------------------------------------------------
+      (and (window--pop-up-frames alist)
+           (display-buffer-pop-up-frame buffer alist)))
+
+    (define (display-buffer--maybe-pop-up-window buffer alist)
+      ;; GNU Emacs's `display-buffer--maybe-pop-up-window'
+      ;; (`window.el:8812'): "If `pop-up-windows' is non-nil, try with
+      ;; `display-buffer-pop-up-window'."
+      ;;--------------------------------------------------------------
+      (and (pop-up-windows)
+           (display-buffer-pop-up-window buffer alist)))
+
+    (define (display-buffer--maybe-pop-up-frame-or-window buffer alist)
+      ;; GNU Emacs's `display-buffer--maybe-pop-up-frame-or-window'
+      ;; (`window.el:8788').
+      ;;--------------------------------------------------------------
+      (or (display-buffer--maybe-pop-up-frame buffer alist)
+          (display-buffer--maybe-pop-up-window buffer alist)))
+
+    (define (display-buffer-in-previous-window buffer alist)
+      ;; GNU Emacs's `display-buffer-in-previous-window'
+      ;; (`window.el:9127'): "Display BUFFER in a window previously
+      ;; showing it."
+      ;;
+      ;; The order of preference is the C's: a window that showed BUFFER
+      ;; before and is not selected, then one ALIST's `previous-window'
+      ;; names, then the selected window when one of those two rules
+      ;; allows it. **A `previous-window` given as a symbol naming a
+      ;; variable is not carried** - this tree has no `symbol-value` for
+      ;; a library variable - so only a window object is read.
+      ;;--------------------------------------------------------------
+      (let* ((alist-entry (assq 'reusable-frames alist))
+             (inhibit-same-window (cdr-safe (assq 'inhibit-same-window alist)))
+             (frames (cond (alist-entry (cdr alist-entry))
+                           ((window--pop-up-frames alist) 0)
+                           ((display-buffer-reuse-frames) 0)
+                           (else (last-nonminibuffer-frame))))
+             (previous-window (cdr-safe (assq 'previous-window alist)))
+             (best-window #f)
+             (second-best-window #f))
+        ;; Scan windows whether they have shown the buffer recently.
+        (let/ec best
+          (for-each
+           (lambda (window)
+             (when (and (assq buffer (window-prev-buffers window))
+                        (not (window-dedicated-p window)))
+               (if (eq? window (selected-window))
+                   (unless inhibit-same-window
+                     (set! second-best-window window))
+                   (begin
+                     (set! best-window window)
+                     (best #t)))))
+           (window-list-1 (frame-first-window) 'nomini frames)))
+        ;; When ALIST has a `previous-window' entry, that entry may
+        ;; override anything we found so far.
+        (when (and previous-window (symbol? previous-window))
+          (set! previous-window #f))
+        (let ((window previous-window))
+          (when (and window
+                     (window-live-p window)
+                     (or (eq? buffer (window-buffer window))
+                         (not (window-dedicated-p window))))
+            (if (eq? window (selected-window))
+                (unless inhibit-same-window
+                  (set! second-best-window window))
+                (set! best-window window))))
+        ;; Return best or second best window found.
+        (let ((window (or best-window second-best-window)))
+          (if window
+              (window--display-buffer buffer window 'reuse alist)
+              #f))))
 
     ;; The edge/split helpers `display-buffer-in-direction' stands on,
     ;; and the action function itself (`window.el:8870', `:8914', `:8934').
@@ -2341,9 +2528,6 @@ This may be a useful alternative binding for \\[delete-other-windows]
 
     (define (display-buffer--run-action-functions buffer action)
       ;; Try ACTION's functions in order, until one answers a window.
-      ;; `display-buffer-same-window` is deliberately left to the
-      ;; fallback below, whose same-window path is the one the existing
-      ;; callers were written against (see `display-buffer`).
       (cond
        ((procedure? action)
         ;; A procedure ACTION - this tree's callers pass one when they
@@ -2353,8 +2537,7 @@ This may be a useful alternative binding for \\[delete-other-windows]
         ;; value this tree reads as a function, which is recorded as a
         ;; departure.
         (action buffer '()))
-       ((and (pair? action)
-             (not (eq? (car action) 'display-buffer-same-window)))
+       ((pair? action)
         (let ((functions (%display-buffer-action-function-list (car action)))
               (alist (cdr action)))
           (let loop ((fs functions))
@@ -2389,30 +2572,38 @@ This may be a useful alternative binding for \\[delete-other-windows]
             (apply %display-buffer-fallback buffer args))))
 
     (define (%display-buffer-fallback buffer . args)
-      ;; Show BUFFER in some window without selecting it, and answer with
-      ;; that window, or false when there is none: GNU Emacs's
-      ;; `display-buffer'.
+      ;; The action list GNU Emacs's `display-buffer' falls back on when
+      ;; the ACTION's own functions all fail - `display-buffer-fallback-
+      ;; action' (`window.el:8138'), in the C's order:
       ;;
-      ;; Emacs's second argument, ACTION, is a list of *action functions*
-      ;; tried in order, each answering a window or nil, customizable per
-      ;; caller and per buffer name through `display-buffer-alist'. There
-      ;; is one policy here, which is what Emacs's default action comes to
-      ;; for a buffer like the ones this editor displays, tried in the
-      ;; order Emacs tries them:
+      ;;   display-buffer--maybe-same-window
+      ;;   display-buffer-reuse-window
+      ;;   display-buffer--maybe-pop-up-frame-or-window   ; pop-up-window
+      ;;   display-buffer-in-previous-window
+      ;;   display-buffer-use-some-window
+      ;;   display-buffer-pop-up-frame
       ;;
-      ;;  1. `display-buffer-reuse-window' - a window already showing
-      ;;     BUFFER, unless ACTION refuses the selected one;
-      ;;  2. `display-buffer-use-some-window' - some other window, showing
-      ;;     something else. Emacs reaches this whenever there is another
-      ;;     window to use, and it is why `C-x C-b' in a frame that already
-      ;;     has two windows replaces what is in the other one rather than
-      ;;     splitting again and leaving three;
-      ;;  3. `display-buffer-pop-up-window' - split the selected window
-      ;;     below and use the new one. This is the only choice when the
-      ;;     frame has one window.
+      ;; **The split comes before "some other window".** That is what
+      ;; makes a buffer with a nil ACTION (or one merely adding alist
+      ;; entries) appear in a *new* window beside what is on screen
+      ;; rather than replacing another window's buffer - measured on
+      ;; Emacs 31.1: an 80x23 terminal frame with one window becomes two
+      ;; windows of 11 lines each, and a 200-column frame gets two windows
+      ;; side by side. The old one-policy fallback tried "some other
+      ;; window" first, split only when there was nowhere else, and never
+      ;; side by side - which is why Magit's diff and revision windows
+      ;; replaced the status buffer instead of opening beside it.
       ;;
-      ;; A newly split window uses `split-window-sensibly's even split,
-      ;; which is the default of `split-window-below'.
+      ;; The split choice is `split-window-sensibly`'s (`window.el:7602'):
+      ;; horizontal first when the frame is landscape and wide enough
+      ;; (`split-width-threshold`, 150), otherwise vertical when tall
+      ;; enough (`split-height-threshold`, 80), and vertical regardless
+      ;; when the window is its frame's only one.
+      ;;
+      ;; Emacs also binds `split-window-keep-point` to t around the whole
+      ;; of `display-buffer' (`window.el:8402'); this tree's windows keep
+      ;; their own point through a split already, so there is nothing to
+      ;; bind.
       ;;
       ;; A window that starts showing a buffer takes the buffer's own
       ;; point, which is what Emacs's `set_window_buffer' does with
@@ -2427,94 +2618,31 @@ This may be a useful alternative binding for \\[delete-other-windows]
              ;; "Handle the old form of the first argument:"
              ;; `(inhibit-same-window (and action (not (listp action))))'
              ;; - a non-list ACTION means "not this window", and is not
-             ;; an action list (`window.el:8405').
+             ;; an action list (`window.el:8405').  A *procedure* ACTION
+             ;; is this tree's spelling of a single action function (see
+             ;; `display-buffer--run-action-functions`), not that old
+             ;; form, so it is excluded.
              ;;
              ;; **`'()` is true here where Elisp's nil is false**, so the
-             ;; empty list needs its own test: `(and action (not (pair?
-             ;; action)))` answers #t for it, and a `display-buffer` call
-             ;; with a nil ACTION then refused the selected window and
-             ;; crashed the help window's split ("cdr: Wrong type
-             ;; argument ... ()").
-             (action-alist (if (pair? action) action '()))
-             ;; **The action's *entries* are its cdr.** ACTION is
-             ;; `(FUNCTION . ALIST)`; this tree does not dispatch on the
-             ;; function (it has one policy), but the alist travels to
-             ;; `window--display-buffer` for its `dedicated` entry. Occur
-             ;; passes `(nil (category . occur))` - an entry with no
-             ;; function at all, as Emacs's own `occur-1` does
-             ;; (`replace.el:2327`) - so the cdr is where the entries
-             ;; are, and treating the whole list as the alist made
-             ;; `(assq 'dedicated ...)` die on its nil car.
-             (action-entries (if (pair? action-alist) (cdr action-alist) '()))
-             (refuse-selected (or (and action (not (null? action))
-                                       (not (pair? action)))
-                                  (display-buffer--inhibit-same-window?
-                                   action-alist)))
-             ;; GNU Emacs's `display-buffer-same-window' (window.el:8500):
-             ;; "Display BUFFER in the selected window. ... fails if ALIST
-             ;; has an `inhibit-same-window' element whose value is
-             ;; non-nil, or if the selected window is a minibuffer window
-             ;; or is dedicated to another buffer; in that case, return
-             ;; nil. Otherwise, return the selected window." It is the
-             ;; first - and for `pop-to-buffer-same-window''s action the
-             ;; only - action function, so it is the *first* policy here.
-             ;;
-             ;; Without it `pop-to-buffer-same-window' fell through to
-             ;; the split arm and showed the buffer in a new window below
-             ;; the old one: every `find-file' from a minibuffer left two
-             ;; windows and the old buffer above, which is not what
-             ;; "preferably the same one" means.
-             (same-window? (and (display-buffer--same-window-action? action-alist)
-                                (not refuse-selected))))
-        (let ((showing
-               ;; 1. a window that shows BUFFER already
-               (let loop ((rest (window-list)))
-                 (cond ((null? rest) #f)
-                       ((and (eq? (window-buffer (car rest)) buffer)
-                             (not (and refuse-selected
-                                       (eq? (car rest) (selected-window)))))
-                        (car rest))
-                       (else (loop (cdr rest))))))
-              (other
-               ;; 2. any other window
-               (let loop ((rest (window-list)))
-                 (cond ((null? rest) #f)
-                       ((not (eq? (car rest) (selected-window))) (car rest))
-                       (else (loop (cdr rest)))))))
-          ;; **Displaying a buffer does not record it.** Emacs's
-          ;; `display-buffer` only puts the buffer in a window;
-          ;; `record_buffer` runs from `select-window`
-          ;; (`window.c:575-583`), and `display-buffer` does not select.
-          ;; Measured on Emacs 31.1: after `(display-buffer "bbb")` the
-          ;; buffer list still had "aaa" first and "bbb" last. The
-          ;; `record-buffer!` calls this used to make at each branch were
-          ;; this tree's compensation for a `select-window` that could
-          ;; not record, and they made `display-buffer` reorder the
-          ;; buffer list where Emacs does not.
-          (cond
-           (same-window?
-            (let ((window (selected-window)))
-              (window--display-buffer buffer window 'reuse action-entries)
-              window))
-           (showing
-            (window--display-buffer buffer showing 'reuse action-entries)
-            showing)
-           (other
-            (window--display-buffer buffer other 'reuse action-entries)
-            other)
-           (else
-            (let* ((window (selected-window))
-                   (height (window-height window)))
-              (if (< height (* 2 (window-min-height)))
-                  ;; no room to split: the selected window shows it, which
-                  ;; is Emacs's `display-buffer-use-some-window' fallback
-                  (begin
-                    (window--display-buffer buffer window 'reuse action-entries)
-                    window)
-                  ;; split below, and the new window shows it
-                  (let ((new (split-window window #f #f)))
-                    (window--display-buffer buffer new 'window action-entries)
-                    new))))))))
+             ;; empty list needs its own test.
+             (alist (append (if (and action
+                                    (not (procedure? action))
+                                    (not (null? action))
+                                    (not (pair? action)))
+                               (list (cons 'inhibit-same-window #t))
+                               '())
+                            ;; **The action's *entries* are its cdr.**
+                            ;; ACTION is `(FUNCTION . ALIST)`. Occur passes
+                            ;; `(nil (category . occur))` - an entry with
+                            ;; no function at all, as Emacs's own
+                            ;; `occur-1` does (`replace.el:2327`).
+                            (if (pair? action) (cdr action) '()))))
+        (or (display-buffer--maybe-same-window buffer alist)
+            (display-buffer-reuse-window buffer alist)
+            (display-buffer--maybe-pop-up-frame-or-window buffer alist)
+            (display-buffer-in-previous-window buffer alist)
+            (display-buffer-use-some-window buffer alist)
+            (display-buffer-pop-up-frame buffer alist))))
 
     (define (window-normalize-buffer-to-switch-to buffer-or-name)
       ;; GNU Emacs's `window-normalize-buffer-to-switch-to'
@@ -4311,7 +4439,7 @@ windows on from the selected one; a negative COUNT goes the other way."
                   (set! count (vertical-motion (buffer-size) window))
                   (if end-invisible-p count (+ count 1))))))))
 
-    (define-command (scroll-left arg set-minimum)
+    (define-command (scroll-left . rest)
       "Scroll selected window display ARG columns left.
 Default for ARG is window width minus 2.
 Value is the total amount of leftward horizontal scrolling in
@@ -4328,18 +4456,22 @@ by this function.  This happens in an interactive call."
       ;; counterpart here and the `\n' is only a prompt separator.
       (interactive (list (current-prefix-arg)
                          (uarg->integer 1 (current-prefix-arg))))
-      (let* ((window (selected-window))
-             (requested (cond ((not arg)
-                               (- (window-body-width window) 2))
-                              (else (uarg->integer 1 arg))))
-             (result (set-window-hscroll!
-                      window
-                      (+ (window-hscroll window) requested))))
-        (when set-minimum
-          (set!%window-min-hscroll window (window-hscroll window)))
-        result))
+      (let ((arg (if (pair? rest) (car rest) #f))
+            (set-minimum (if (and (pair? rest) (pair? (cdr rest)))
+                             (cadr rest)
+                             #f)))
+        (let* ((window (selected-window))
+               (requested (cond ((not arg)
+                                 (- (window-body-width window) 2))
+                                (else (uarg->integer 1 arg))))
+               (result (set-window-hscroll!
+                        window
+                        (+ (window-hscroll window) requested))))
+          (when set-minimum
+            (set!%window-min-hscroll window (window-hscroll window)))
+          result)))
 
-    (define-command (scroll-right arg set-minimum)
+    (define-command (scroll-right . rest)
       "Scroll selected window display ARG columns right.
 Default for ARG is window width minus 2.
 Value is the total amount of leftward horizontal scrolling in
@@ -4350,16 +4482,20 @@ will not scroll a window to a column less than the value returned
 by this function.  This happens in an interactive call."
       (interactive (list (current-prefix-arg)
                          (uarg->integer 1 (current-prefix-arg))))
-      (let* ((window (selected-window))
-             (requested (cond ((not arg)
-                               (- (window-body-width window) 2))
-                              (else (uarg->integer 1 arg))))
-             (result (set-window-hscroll!
-                      window
-                      (- (window-hscroll window) requested))))
-        (when set-minimum
-          (set!%window-min-hscroll window (window-hscroll window)))
-        result))
+      (let ((arg (if (pair? rest) (car rest) #f))
+            (set-minimum (if (and (pair? rest) (pair? (cdr rest)))
+                             (cadr rest)
+                             #f)))
+        (let* ((window (selected-window))
+               (requested (cond ((not arg)
+                                 (- (window-body-width window) 2))
+                                (else (uarg->integer 1 arg))))
+               (result (set-window-hscroll!
+                        window
+                        (- (window-hscroll window) requested))))
+          (when set-minimum
+            (set!%window-min-hscroll window (window-hscroll window)))
+          result)))
 
     ;; The window keys, on the ones GNU Emacs binds them to.
     ;; GNU Emacs's `(define-key map "b" #'switch-to-buffer)' is in the
@@ -6496,7 +6632,7 @@ column narrower."
                       (or (window-left-sibling left)
                           (begin
                             (let up ()
-                              (when (and (set! left (window-parent left))
+                              (when (and (begin (set! left (window-parent left)) left)
                                          (not (window-combined-p left horizontal)))
                                 (up)))
                             (window-left-sibling left))))
@@ -6516,7 +6652,7 @@ column narrower."
                         (or (window-left-sibling left)
                             (begin
                               (let up ()
-                                (when (and (set! left (window-parent left))
+                                (when (and (begin (set! left (window-parent left)) left)
                                            (not (window-combined-p left horizontal)))
                                   (up)))
                               (window-left-sibling left))))
@@ -6537,7 +6673,7 @@ column narrower."
                       (or (window-right-sibling right)
                           (begin
                             (let up ()
-                              (when (and (set! right (window-parent right))
+                              (when (and (begin (set! right (window-parent right)) right)
                                          (not (window-combined-p right horizontal)))
                                 (up)))
                             (window-right-sibling right))))
@@ -6555,7 +6691,7 @@ column narrower."
                         (or (window-right-sibling right)
                             (begin
                               (let up ()
-                                (when (and (set! right (window-parent right))
+                                (when (and (begin (set! right (window-parent right)) right)
                                            (not (window-combined-p right horizontal)))
                                   (up)))
                               (window-right-sibling right))))
@@ -7500,13 +7636,21 @@ When point is already on that position, then signal an error."
 
     ;; Emacs resolves an action's function names through its obarray;
     ;; here the registry is filled with the built-in action functions as
-    ;; the library loads.  `display-buffer-same-window` is deliberately
-    ;; absent: `display-buffer--run-action-functions` leaves it to the
-    ;; fallback (see there).
+    ;; the library loads.  `display-buffer-same-window` is among them:
+    ;; `display-buffer--run-action-functions` runs it like any other
+    ;; action function, and the fallback's first step
+    ;; (`display-buffer--maybe-same-window`) is what answers for a
+    ;; `same-window-p` name.
+    (register-display-buffer-action!
+     'display-buffer-same-window display-buffer-same-window)
     (register-display-buffer-action!
      'display-buffer-reuse-window display-buffer-reuse-window)
     (register-display-buffer-action!
      'display-buffer-pop-up-window display-buffer-pop-up-window)
+    (register-display-buffer-action!
+     'display-buffer-pop-up-frame display-buffer-pop-up-frame)
+    (register-display-buffer-action!
+     'display-buffer-in-previous-window display-buffer-in-previous-window)
     (register-display-buffer-action!
      'display-buffer-use-some-window display-buffer-use-some-window)
     (register-display-buffer-action!

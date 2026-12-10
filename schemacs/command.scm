@@ -14,7 +14,7 @@
     ;; `procedure-documentation' read them back for the obarray record.
     (only (guile) current-module procedure-name procedure-documentation
           logand resolve-module procedure-property make-hash-table
-          hashq-ref hashq-set! hashq-remove! hashq)
+          hash-ref hash-set! hashq-ref hashq-set! hashq-remove! hashq)
     ;; The advice chain for command execution. `nadvice.scm` is a leaf
     ;; (it imports no schemacs library), so importing it here is safe.
     (only (schemacs core nadvice)
@@ -25,6 +25,7 @@
 
   (export
    command-type? make<command> new-command new-count-command
+   command-record-filed
    command-name command-procedure command-api command-doc-string
    command-interactive-spec command-spec-form command-module
    command-advice-add! command-advice-remove!
@@ -583,7 +584,21 @@
     ;; ^ The command obarray: GNU Emacs's `command-obarray', an alist of
     ;; (NAME . COMMAND-RECORD) - the record that `M-x' and the
     ;; description commands will read, ordered most-recently-defined
-    ;; first.
+    ;; first. The list is what the completion and apropos walks read;
+    ;; the two indexes below are the C's hash lookup, because the list
+    ;; grew to thousands of entries and every keymap's menu parse asks
+    ;; by name. Measured: `where-is-internal` over the menu bar spent
+    ;; seconds in this linear `equal?` walk and in
+    ;; `command-value-of`'s `procedure-name` (which parses the ELF
+    ;; debug info) on every menu rebuild.
+    (define *command-index* (make-hash-table 1021))
+    ;; ^ name (string, `equal?`) -> record.
+    (define *command-procedure-index* (make-hash-table 1021))
+    ;; ^ the command's API procedure (identity) -> record.
+    (define *command-values* (make-hash-table 1021))
+    ;; ^ record -> the value `command-value-of` answers; a record's
+    ;; value never changes, and resolving the procedure's name is what
+    ;; made the menu parse slow.
 
     (define (funcall-interactively command args)
       ;; GNU Emacs's `funcall-interactively` (`callint.c`): "Call
@@ -1247,7 +1262,11 @@
       ;; command either.
       ;;--------------------------------------------------------------
       (when record
-        (*command-table* (cons (cons name record) (*command-table*))))
+        (*command-table* (cons (cons name record) (*command-table*)))
+        (hash-set! *command-index* name record)
+        (let ((api (command-api record)))
+          (when (procedure? api)
+            (hashq-set! *command-procedure-index* api record))))
       record)
 
     (define (command-record-of thing)
@@ -1258,10 +1277,7 @@
       ;; whose procedure this is".
       ;;--------------------------------------------------------------
       (and (procedure? thing)
-           (let loop ((rest (*command-table*)))
-             (cond ((null? rest) #f)
-                   ((eq? (command-api (cdar rest)) thing) (cdar rest))
-                   (else (loop (cdr rest)))))))
+           (hashq-ref *command-procedure-index* thing #f)))
 
     (define %command-autoloads
       ;; **This tree's stand-in for what an `;;;###autoload' cookie does.**
@@ -1436,10 +1452,18 @@
     (define (%command-table-entry key)
       ;; The command record KEY names in `*command-table*', or #f.
       ;;--------------------------------------------------------------
-      (let loop ((rest (*command-table*)))
-        (cond ((null? rest) #f)
-              ((equal? (caar rest) key) (cdar rest))
-              (else (loop (cdr rest))))))
+      (hash-ref *command-index* key #f))
+
+    (define (command-record-filed name)
+      ;; The record NAME names, *without* consulting the autoload table.
+      ;; `where-is-internal` walks every binding of every keymap and asks
+      ;; this of each symbol; the autoloading lookup made that walk load
+      ;; every library a menu or global key names - measured: a startup
+      ;; with no init file compiled/loaded all of Magit merely because
+      ;; Magit's own autoload form asked `where-is-internal` for C-x g.
+      ;;--------------------------------------------------------------
+      (let ((key (if (symbol? name) (symbol->string name) name)))
+        (%command-table-entry key)))
 
     (define (command-record-named name)
       ;; The command record NAME names, or #f.
@@ -1480,11 +1504,18 @@
       ;; the record itself for a legacy one. This is what a comparison
       ;; like `(eq? (*last-command*) kill-line)' sees both sides of.
       ;;--------------------------------------------------------------
-      (let ((name (and (procedure? (command-api record))
-                       (procedure-name (command-api record)))))
-        (if (and name (equal? (symbol->string name) (command-name record)))
-            (command-api record)
-            record)))
+      (or (hashq-ref *command-values* record #f)
+          (let ((name (and (procedure? (command-api record))
+                           (procedure-name (command-api record))))
+                (value #f))
+            (set! value
+                  (if (and name
+                           (equal? (symbol->string name)
+                                   (command-name record)))
+                      (command-api record)
+                      record))
+            (hashq-set! *command-values* record value)
+            value)))
 
     (define-syntax define-alias
       ;; GNU Emacs's `defalias` (`eval.c`): "Set SYMBOL's function

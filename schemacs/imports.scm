@@ -153,6 +153,7 @@
     (except (schemacs minibuf)  compare-strings)
     (schemacs minibuffer)
     (schemacs mouse)
+    (schemacs mwheel)
     (schemacs newcomment)
     (schemacs novice)
     (schemacs pages)
@@ -1566,6 +1567,7 @@
     *window-combination-limit*
     *window-combination-resize*
     *window-configuration-change-hook*
+    *window-end-function*
     *window-mode-line-format-function*
     *window-persistent-parameters*
     *window-pixel-to-total-function*
@@ -3535,6 +3537,7 @@
     command-name
     command-procedure
     command-query
+    command-record-filed
     command-record-named
     command-record-of
     command-remapping
@@ -4633,8 +4636,14 @@
     dispatch-key-event
     display-buffer
     display-buffer--lru-window
+    display-buffer--maybe-pop-up-frame
+    display-buffer--maybe-pop-up-frame-or-window
+    display-buffer--maybe-pop-up-window
+    display-buffer--maybe-same-window
     display-buffer-below-selected
+    display-buffer-in-previous-window
     display-buffer-no-window
+    display-buffer-pop-up-frame
     display-buffer-pop-up-window
     display-buffer-record-window
     display-buffer-reuse-frames
@@ -5522,8 +5531,10 @@
     even-window-sizes
     event--posn-at-point
     event-basic-type
+    event-click-count
     event-convert-list
     event-end
+    event-line-count
     event-loop
     event-loop-on
     event-modifiers
@@ -7138,6 +7149,28 @@
     mouse-set-region
     mouse-set-region-1
     mouse-start-end
+    mouse-wheel--add-binding
+    mouse-wheel--create-scroll-keys
+    mouse-wheel--get-scroll-window
+    mouse-wheel--installed-bindings-alist
+    mouse-wheel--remove-bindings
+    mouse-wheel--setup-bindings
+    mouse-wheel-click-event
+    mouse-wheel-down-event
+    mouse-wheel-flip-direction
+    mouse-wheel-follow-mouse
+    mouse-wheel-global-text-scale
+    mouse-wheel-inhibit-click-time
+    mouse-wheel-left-event
+    mouse-wheel-mode
+    mouse-wheel-mode-variable
+    mouse-wheel-progressive-speed
+    mouse-wheel-right-event
+    mouse-wheel-scroll-amount
+    mouse-wheel-scroll-amount-horizontal
+    mouse-wheel-text-scale
+    mouse-wheel-tilt-scroll
+    mouse-wheel-up-event
     move-marker
     move-overlay
     move-past-close-and-reindent
@@ -7146,6 +7179,15 @@
     move-to-window-line
     mule-keymap
     mule-menu-keymap
+    mwheel--mods-equal
+    mwheel-event-window
+    mwheel-inhibit-click-event-timer
+    mwheel-install
+    mwheel-scroll
+    mwheel-scroll-down-function
+    mwheel-scroll-left-function
+    mwheel-scroll-right-function
+    mwheel-scroll-up-function
     narrow-map
     narrow-to-defun
     narrow-to-defun-include-comments
@@ -7359,6 +7401,8 @@
     pop-to-buffer
     pop-to-buffer-same-window
     pop-to-mark-command
+    pop-up-frame-alist
+    pop-up-frame-function
     pop-up-frames
     pop-up-windows
     popup-menu
@@ -7787,6 +7831,9 @@
     rx-let-eval
     rx-to-string
     safe-local-variable-p
+    same-window-buffer-names
+    same-window-p
+    same-window-regexps
     sanitize-char-width
     save-buffer
     save-buffers-kill-emacs

@@ -37263,3 +37263,241 @@ Emacs's `#(\"...\" 0 2 (face bold))` read syntax, so the printed text
 differs. The properties are Emacs's (all the format string's); only the
 printed representation of the argument differs, and that is the
 standing Scheme-printer departure.
+
+# 2026-12-10 (second pass) - the wheel, the menu bar's cost, section RET, and scrolling
+
+## Scrolling over invisible text
+
+`window-line-rows-at` (`indentc.scm`) counted a wholly invisible line
+as one screen row. GNU Emacs's display iterator gives an invisible run
+no screen space, its newlines included (`handle_invisible_prop`,
+`xdisp.c:5206`), so such a line contributes *no* row - the same rule
+`%visible-line-start` applies to the redisplay's own row loop. Every
+display-row arithmetic (the scroll decision, `last-visible-line-start`,
+the echo area's height, `pos-visible-in-window-p`) therefore
+overcounted by the number of collapsed lines above point; on Magit's
+status buffer the scroll decision thought point had fallen off the
+bottom and recentred on every `C-n` past a collapsed section.
+`window-line-rows-at` and `window-line-rows` answer 0 when
+`%visible-line-start` moves past the line's start.
+
+## `beginning-of-buffer` / `end-of-buffer` are `simple.el`'s
+
+The tree's versions were shortcuts: `beginning-of-buffer` called
+`set-window-start!`, which sets `w->update_mode_line` - so every `M-<`
+rebuilt the frame's menu bar, seconds in a Magit buffer. GNU Emacs's
+(`simple.el:1388`, `:1408`) pushes the mark and moves point; the
+redisplay scrolls. Both are ported with the numeric-argument
+arithmetic; `end-of-buffer`'s "the end is not on screen" arm calls
+`recenter -3`. `window-end` arrives through a seam
+(`*window-end-function*`, installed by `xdisp.scm`) because `simple.scm`
+is below it; `scroll-minibuffer-conservatively` is not carried (its
+default nil makes the -3 arm the one taken).
+
+## Section RET: three lookups that did not join
+
+1. **`defvar-keymap` did not register the variable's name.** Emacs's
+   `\{NAME}` and a section's `keymap` slot read `symbol-value`; a Scheme
+   binding has no symbol to read, so this tree's `keymap-by-name`
+   registry is the stand-in - and `defvar-keymap` (unlike the `keymap`
+   constructor) never filled it. Magit's section maps are all made with
+   `defvar-keymap`, so `magit-stashes-section-map` could not be resolved
+   from the section's slot, the heading carried only
+   `magit-section-heading-map`, and RET ran the placeholder
+   `magit-visit-thing` instead of `magit-stash-list`. `defvar-keymap`
+   now adds `:name VARIABLE` unless a `:name` was given. (Emacs needs
+   none; this is the `symbol-value` stand-in.)
+2. **`current_active_maps` with no position is PT's `keymap` property.**
+   `lookup-keymaps` only read the `keymap`/`local-map` text properties
+   for a *mouse position*; the C's `Fcurrent_active_maps (Qt, nil)`
+   asks `get_local_map (PT, ..., Qkeymap)` too (`keymap.c:1709`), which
+   is why `key-binding` and `command-remapping` see a section's map
+   while point is in it. It reads the properties at point now.
+3. **`remapped-command` did not resolve a symbol binding.** A keymap
+   may hold the command *symbol* (the Elisp spelling); the C passes that
+   symbol to `Fcommand_remapping`. Ours only handled records and
+   procedures, so every `[remap ...]` on a symbol-valued binding was
+   dead - Magit's section maps bind RET that way. It resolves symbols
+   through the command table now.
+
+Result, measured live on Gtk: RET at "Stashes" opens `magit-stashes`;
+RET at a stash line opens `magit-stash` in 0.4 s; RET at "Unmerged into"
+opens `magit-diff` in 1.7 s.
+
+## The menu bar's cost, and `where-is-internal`'s autoloading
+
+- **`where-is-internal` autoloaded commands.** `%where-is-value`
+  resolved every symbol binding through `command-record-named`, whose
+  miss arm loads the library an autoload entry names. Walking the
+  keymaps therefore loaded every library a menu or key names - measured:
+  a startup with no init file compiled/loaded all of Magit because
+  Magit's own autoload form asks `where-is-internal` for `C-x g`. The
+  walk uses `command-record-filed` now (the table, no autoload), and
+  resolves the definition side too so a symbol binding and a symbol
+  definition compare as symbols before anything is loaded.
+- **The command table is indexed.** `*command-table*` answers in 5
+  entries by linear `equal?` and grew to thousands; `%command-table-entry`
+  and `command-record-of` read hash indexes now, and `command-value-of`
+  memoizes its `procedure-name` answer (which parses ELF debug info)
+  per record. Measured on the menu-bar rebuild: the `where-is` half went
+  from ~5 s to ~0.1 s.
+- **The menu widgets are built through FFI.** guile-gi charges ~3 ms a
+  call; a bar is thousands of small calls. The Magit menu adds ~200
+  items and the status switch took 8.3 s. `pgtk-make-menu-item` and
+  `pgtk-create-menus` now call `gtk_menu_item_set_label`,
+  `gtk_label_set_text`, `gtk_widget_set_sensitive`,
+  `gtk_widget_set_tooltip_text`, `gtk_menu_item_set_submenu`,
+  `gtk_menu_shell_append`, `gtk_container_add`, `gtk_box_set_homogeneous`,
+  `gtk_box_pack_start`, `gtk_widget_set_halign/valign`,
+  `gtk_check_menu_item_set_active` and
+  `gtk_radio_menu_item_join_group` through `dynamic-func` on the widget
+  pointer. Measured under broadway: `C-x g` **8.3 s -> 1.9 s**, startup
+  to the back door **14.3 s -> 6.4 s**. Constructors, signal connections
+  and list reads still cross guile-gi.
+
+## The mouse wheel (`lisp/mwheel.el`, and the front end)
+
+`schemacs/mwheel.scm` is `mwheel.el` ported: the options, `mwheel-scroll`
+(each `mouse-wheel-scroll-amount` entry, progressive speed, line count,
+horizontal `hscroll`, tilt, text-scale/global-text-scale), the two scale
+commands, the click-inhibition timer and filter, `mouse-wheel-mode` (a
+global minor mode, on by default), the bindings for `wheel-up/down/left/right`
+and `mouse-4..7`, and `mwheel-install`. `event-click-count` and
+`event-line-count` are `subr.el`'s and were ported into `subr.scm`.
+`%assoc` (already present) is used for the amount lookup, because the
+list begins with a bare number and R7RS's `assoc` raises on a non-cons
+element where Emacs's skips it (`fns.c:2007`).
+
+Front end: a Gtk `scroll-event` handler (`gdk_event_get_scroll_direction`
+/`_deltas`) makes `keyboard.c`'s WHEEL_EVENT - `(wheel-up POSN
+[COUNT N-LINES])`, with smooth deltas accumulated (`y_per_line` 1,
+`x_per_char` 1) as `pgtkterm.c:6321` does. The drawing area selects
+`GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK` (1<<21 and 1<<23) beside the
+button masks. `key-event->key` recognises a wheel list by its
+`event-basic-type`, so modified wheels (`S-wheel-down`) reach the
+bindings.
+
+Departures: `mwheel-scroll` does not carry the `condition-case` loops
+that scroll line by line to the boundary when `scroll-up`/`scroll-down`
+signal - this tree's scroll commands report the boundary and return -
+and `mouse-wheel--get-scroll-window`'s `mouse-wheel-frame` arm is not
+carried (nothing sets that parameter; it needs `window-edges`' pixel
+form). `scroll-left`/`scroll-right` took SET-MINIMUM required; it is an
+optional rest argument now, as `window.c:7101` has it.
+
+The terminal still has no mouse reporting, so the wheel there remains
+absent, as `term.scm` already says.
+
+## `recenter` writes the start directly, and the forced start at the buffer's end (2026-12-10)
+
+Two departures behind a failing `M-> C-l` in a 24-row pty: after the
+scroll the buffer point was 11 lines above the end.
+
+1. **`recenter` went through `set-window-start!`.** GNU Emacs's
+   `recenter` writes `w->start` with `set_marker_both`, sets
+   `start_at_line_beg`, `w->optional_new_start` and `window_end_valid
+   = false` (`window.c:7439-7454`); it never sets `w->force_start` -
+   that is `Fset_window_start`'s (`window.c:1968`). The DEFUN's flag is
+   what makes `redisplay_window`'s `force_start:` label move *point*
+   into the window when it is off screen (`xdisp.c:20823`), so the
+   redisplay straight after `C-l` dragged point back to the middle of
+   the window. `frame.scm`'s `recenter` uses `%window-start-set!` (the
+   marker pair without the flags) now. `optional_new_start` has no
+   counterpart; `scroll-to-cursor!`'s recentring is the behaviour it
+   allows.
+2. **`cursor_row_fully_visible_p`'s positional stand-in called a point
+   at `ZV` invisible.** The C asks the row `try_window` built: the last
+   row drawn ends at ZV (`ends_at_zv_p`) and carries ZV on it, so point
+   there is on screen. The port compared `pt < bottom` against
+   `window-move-screen-lines`' answer, which is `ZV` itself when the
+   walk reaches the buffer's end - so point at ZV failed the strict
+   comparison and the forced-start branch moved it. The test now
+   accepts `pt = ZV` when `bottom = ZV`; that is the row that ends at
+   the buffer's end (`xdisp.c:20810`, `:20834`).
+
+Both are pinned in `tty-editor-test.scm`'s
+`schemacs_ncurses_editor_recenter_end` group (the `M-> C-l` state and a
+forced start over a whole small buffer), and `tools/pty-check.py`'s
+`recenter` and `show-paren-context` checks are the end-to-end ones -
+both were red on the tree before this fix and green after.
+
+## `display-buffer`'s fallback action list, and the pop-up split (2026-12-10)
+
+Magit's diff and revision buffers replaced another window's buffer
+instead of opening beside it, and the reason was `display-buffer`'s
+fallback: this tree had *one policy* (reuse, then "some other window",
+then split below) where GNU Emacs runs `display-buffer-fallback-action`
+(`window.el:8138`) - and in the C the split
+(`display-buffer--maybe-pop-up-frame-or-window`, which calls
+`display-buffer-pop-up-window` when `pop-up-windows` is non-nil) comes
+**before** `display-buffer-use-some-window`. The old order also always
+split *below*, never side by side, so a wide frame could never get the
+right-hand window Magit users see.
+
+The list is now the C's, in its order:
+
+    display-buffer--maybe-same-window
+    display-buffer-reuse-window
+    display-buffer--maybe-pop-up-frame-or-window
+    display-buffer-in-previous-window
+    display-buffer-use-some-window
+    display-buffer-pop-up-frame
+
+with `same-window-p`, `same-window-buffer-names` and
+`same-window-regexps` (window.el:7355-7397), `pop-up-frame-function` and
+`pop-up-frame-alist`, and the three action functions ported.
+`display-buffer-same-window` is registered in
+`*display-buffer-action-functions*` and run like any other action
+function; the private `display-buffer--same-window-action?` predicate
+that stood in for it is deleted.
+
+Measured on Emacs 31.1 in batch, and pinned in
+`test/window-display-test.scm`'s `schemacs_window_display_fallback`
+group:
+
+| state | `(display-buffer BUF nil)` |
+|---|---|
+| one window, 80 columns x 23 rows | two windows of 11 rows each (below - the "only window" rule, `split-height-threshold` 80 not met) |
+| one window, 200 columns | 99 and 100 columns side by side (`split-window-preferred-direction` 'longest + landscape, `split-width-threshold` 150) |
+| two 11-row windows | reuses one (no split possible, not the only window) |
+| `same-window-buffer-names` match | the selected window, no split |
+
+Two departures remain named: Emacs's `display-buffer` also merges
+`display-buffer-alist` / `display-buffer-default-alist` /
+`display-buffer-base-action`, none of which is modelled here; and
+`split-window-keep-point` is not bound around it because this tree's
+windows already keep their own point through a split.
+
+## The `set!` that filled a test position (2026-12-10)
+
+`display-buffer-pop-up-window` was written
+
+    (and (or (not (frame-parameter ...)) ...)
+         (set! window (or (window--try-to-split-window ...) ...)))
+
+and Guile's `set!` answers the unspecified value - true - where Emacs's
+`setq` answers the new value. With two windows whose split
+`split-window-sensibly` refuses, both attempts answered nil, the branch
+was taken anyway, and `(window-frame #f)` raised "Wrong type argument in
+position 1 (expecting struct): #f" from inside the fallback. It is
+`(begin (set! window ...) window)` now, and the four
+`(and (set! left/right (window-parent ...)) ...)` sites in
+`window--resize-sibling-window`-ward were the same shape and are fixed
+with it.
+
+The user-visible symptom was `C-x g` followed by RET on a section
+leaving "Wrong type argument ... #f" in the echo area instead of a
+window.
+
+## `magit-display-buffer-traditional` read the wrong buffer (2026-12-10)
+
+Emacs's test is
+
+    (and (derived-mode-p 'magit-mode)
+         (not (memq (with-current-buffer buffer major-mode) '(magit-process-mode ...))))
+
+- the *current* buffer for the first test, the *displayed* buffer for
+the second. The port read `(major-mode)` for both, so a buffer's fate
+was decided by whatever buffer point was in. Fixed; pinned in
+`magit-mode-test.scm` (a diff buffer from a magit buffer gets another
+window; a magit-mode buffer gets the selected one).

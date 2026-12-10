@@ -1035,7 +1035,7 @@ and `magit-post-display-buffer-hook'."
       "Display BUFFER the way this has traditionally been done."
       (display-buffer
        buffer (if (and (derived-mode-p 'magit-mode)
-                       (not (memq (major-mode)
+                       (not (memq (with-current-buffer buffer (major-mode))
                                   '(magit-process-mode
                                     magit-revision-mode
                                     magit-diff-mode

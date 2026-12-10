@@ -115,6 +115,7 @@
           ;; press was `down-mouse-1', so a right-click on the tab
           ;; bar could not reach its context menu.
           event:get-button
+          event:get-scroll-direction event:get-scroll-deltas
           ;;----------------------------------------------------------------
           ;; The menu bar's widgets - gtkutil.c's `create_menus',
           ;; `make_menu_item` and `make_widget_for_menu_item`.
@@ -348,7 +349,7 @@
     ;; event - `make_ctrl_char' and `apply_modifiers' - and
     ;; `lispy_function_keys', which names a key that is not a character.
     (only (schemacs character)
-          apply-modifiers char-ctl char-hyper char-meta char-shift
+          apply-modifiers event-basic-type char-ctl char-hyper char-meta char-shift
           char-super function-key-name make-ctrl-char)
     ;; A mouse event needs the *position* it happened at, which is the
     ;; redisplay's own walk - see `posn-at-x-y'.
@@ -1351,6 +1352,10 @@
       ;; whenever the pointer crossed a cell boundary.
       (press-pixel #:init-value #f #:accessor pgtk-press-pixel)
       (press-posn #:init-value #f #:accessor pgtk-press-posn)
+      ;; Gtk smooth-scroll accumulation, `pgtkterm.c''s
+      ;; `dpyinfo->scroll.acc_x'/`acc_y' (y_per_line and x_per_char are 1).
+      (scroll-acc-x #:init-value 0.0 #:accessor pgtk-scroll-acc-x)
+      (scroll-acc-y #:init-value 0.0 #:accessor pgtk-scroll-acc-y)
       ;; Input events the signal handler has collected.
       (queue   #:init-value '() #:accessor pgtk-queue)
       ;; The last allocation a redraw was asked for, so an unchanged one
@@ -1976,6 +1981,57 @@
              (pixel (pgtk-event-pixel e)))
         (posn-at-x-y (car pixel) (cdr pixel) f)))
 
+    (define (pgtk-wheel-event d e)
+      ;; A Gtk scroll event as GNU Emacs's wheel event
+      ;; (`scroll_event', `pgtkterm.c:6252'; `make_lispy_event''s
+      ;; WHEEL_EVENT, `keyboard.c:6776'): `(wheel-up POSN [COUNT
+      ;; N-LINES])'. A discrete direction is one notch; a smooth delta -
+      ;; what Wayland and a touchpad send - is accumulated and emitted
+      ;; only when it reaches a whole line, which is Emacs's
+      ;; `mwheel_coalesce_scroll_events' with `y_per_line' 1.
+      ;;--------------------------------------------------------------
+      (let* ((bits (modifier-bits (event:get-state e)))
+             (posn (pgtk-posn-for d e))
+             (mk (lambda (base) (apply-modifiers bits base))))
+        (let*-values (((ok dir) (event:get-scroll-direction e)))
+          (if ok
+              (let ((n (if (integer? dir) dir (slot-ref dir 'value))))
+                (cond ((= n 0) (list (mk 'wheel-up) posn))
+                      ((= n 1) (list (mk 'wheel-down) posn))
+                      ((= n 2) (list (mk 'wheel-left) posn))
+                      ((= n 3) (list (mk 'wheel-right) posn))
+                      (else #f)))
+              (let*-values (((ok2 dx dy) (event:get-scroll-deltas e)))
+                (if (not ok2)
+                    #f
+                    (let* ((ax (+ (pgtk-scroll-acc-x d) dx))
+                           (ay (+ (pgtk-scroll-acc-y d) dy)))
+                      (cond
+                       ((>= ay 1.0)
+                        (let ((n (inexact->exact (truncate ay))))
+                          (set! (pgtk-scroll-acc-y d) (- ay n))
+                          (set! (pgtk-scroll-acc-x d) ax)
+                          (list (mk 'wheel-down) posn 1 n)))
+                       ((<= ay -1.0)
+                        (let ((n (inexact->exact (truncate (- ay)))))
+                          (set! (pgtk-scroll-acc-y d) (+ ay n))
+                          (set! (pgtk-scroll-acc-x d) ax)
+                          (list (mk 'wheel-up) posn 1 n)))
+                       ((>= ax 1.0)
+                        (let ((n (inexact->exact (truncate ax))))
+                          (set! (pgtk-scroll-acc-x d) (- ax n))
+                          (set! (pgtk-scroll-acc-y d) ay)
+                          (list (mk 'wheel-left) posn 1 n)))
+                       ((<= ax -1.0)
+                        (let ((n (inexact->exact (truncate (- ax)))))
+                          (set! (pgtk-scroll-acc-x d) (+ ax n))
+                          (set! (pgtk-scroll-acc-y d) ay)
+                          (list (mk 'wheel-right) posn 1 n)))
+                       (else
+                        (set! (pgtk-scroll-acc-x d) ax)
+                        (set! (pgtk-scroll-acc-y d) ay)
+                        #f)))))))))
+
     (define (pgtk-key-item d e)
       ;; What a key press is queued as: the event *decoded now*, in the
       ;; signal handler, exactly as GNU Emacs makes the Lisp key event
@@ -2434,7 +2490,8 @@
        ;; read produced *nothing*, the release was thrown away, the
        ;; drag's transient map was never popped, and the pointer went on
        ;; moving the region after the button came up.
-       ((and (pair? ev) (memq (car ev) *mouse-event-keys*))
+       ((and (pair? ev)
+             (memq (event-basic-type ev) *mouse-event-keys*))
         (car ev))
        ;; A menu selection is one key of the sequence the item stands
        ;; for - the C's `MENU_BAR_EVENT`, whose `event->arg` is already
@@ -4659,7 +4716,19 @@
         ;; 768 is press|release; 4 more is `GDK_POINTER_MOTION_MASK'
         ;; (`1 << 2'), which the drag needs to see the pointer move
         ;; with the button held.
-        (widget:add-events area 772)
+        ;; 772 is press|release|motion; scroll and smooth-scroll are
+        ;; `GDK_SCROLL_MASK' (1 << 21) and `GDK_SMOOTH_SCROLL_MASK'
+        ;; (1 << 23, `gdktypes.h:449-451').
+        (widget:add-events area (+ 772 (ash 1 21) (ash 1 23)))
+        (connect area (make <signal> #:name "scroll-event")
+                 (lambda (w e)
+                   ;; The wheel: one event per notch, or per accumulated
+                   ;; line of a smooth delta. `pgtk-wheel-event` answers
+                   ;; #f while a smooth delta has not reached a line.
+                   (let ((ev (pgtk-wheel-event d e)))
+                     (when ev
+                       (pgtk-enqueue! d (cons 'event-item ev)))
+                     #t)))
         (connect area (make <signal> #:name "button-press-event")
                  (lambda (w e)
                    ;; The press's own position is kept, not just queued:
@@ -4911,6 +4980,55 @@
       (set! (pgtk-menubar-held d) (cons w (pgtk-menubar-held d)))
       w)
 
+    ;;----------------------------------------------------------------
+    ;; Menu widget setters through FFI
+    ;;
+    ;; A menu bar of a few hundred items is built with thousands of
+    ;; small calls. Through guile-gi each one is a generic call that
+    ;; measures about 3 ms; measured under broadway, the Magit status
+    ;; buffer's added menu took 8 seconds to build, and the editor's
+    ;; first bar about as long. The C functions take the widget pointer
+    ;; `pgtk-widget-pointer` already hands out, so they are called
+    ;; directly - the same move `gtk_widget_queue_draw`, pango and the
+    ;; clipboard code already make.
+    ;;----------------------------------------------------------------
+    (define %gtk-menu-lib (dynamic-link "libgtk-3.so.0"))
+    (define (pgtk-gtk-ffi name ret args)
+      (pointer->procedure ret (dynamic-func name %gtk-menu-lib) args))
+    (define %gtk-menu-item-set-label
+      (pgtk-gtk-ffi "gtk_menu_item_set_label" void (list '* '*)))
+    (define %gtk-label-set-text
+      (pgtk-gtk-ffi "gtk_label_set_text" void (list '* '*)))
+    (define %gtk-widget-set-sensitive
+      (pgtk-gtk-ffi "gtk_widget_set_sensitive" void (list '* int)))
+    (define %gtk-widget-set-tooltip-text
+      (pgtk-gtk-ffi "gtk_widget_set_tooltip_text" void (list '* '*)))
+    (define %gtk-menu-item-set-submenu
+      (pgtk-gtk-ffi "gtk_menu_item_set_submenu" void (list '* '*)))
+    (define %gtk-menu-shell-append
+      (pgtk-gtk-ffi "gtk_menu_shell_append" void (list '* '*)))
+    (define %gtk-container-add
+      (pgtk-gtk-ffi "gtk_container_add" void (list '* '*)))
+    (define %gtk-box-set-homogeneous
+      (pgtk-gtk-ffi "gtk_box_set_homogeneous" void (list '* int)))
+    (define %gtk-box-pack-start
+      (pgtk-gtk-ffi "gtk_box_pack_start" void (list '* '* int int unsigned-int)))
+    (define %gtk-widget-set-halign
+      (pgtk-gtk-ffi "gtk_widget_set_halign" void (list '* int)))
+    (define %gtk-widget-set-valign
+      (pgtk-gtk-ffi "gtk_widget_set_valign" void (list '* int)))
+    (define %gtk-check-menu-item-set-active
+      (pgtk-gtk-ffi "gtk_check_menu_item_set_active" void (list '* int)))
+    (define %gtk-radio-menu-item-join-group
+      (pgtk-gtk-ffi "gtk_radio_menu_item_join_group" void (list '* '*)))
+
+    (define (pgtk-menu-ptr w) (pgtk-widget-pointer w))
+    (define (pgtk-menu-align value)
+      (cond ((integer? value) value)
+            (else (slot-ref value 'value))))
+    (define (pgtk-menu-flag value) (if value 1 0))
+    (define (pgtk-menu-text text) (string->pointer text "UTF-8"))
+
     (define (pgtk-widget-for-menu-item d label key)
       ;; gtkutil.c's `make_widget_for_menu_item` (`:3222`): a horizontal
       ;; box with the label and, right-aligned, the key's description.
@@ -4918,15 +5036,15 @@
       (let ((wbox (pgtk-hold-widget! d (make <GtkBox>)))
             (wlbl (pgtk-hold-widget! d (make <GtkLabel>)))
             (wkey (pgtk-hold-widget! d (make <GtkLabel>))))
-        (box:set-homogeneous wbox #f)
-        (label:set-text wlbl label)
-        (label:set-text wkey key)
-        (widget:set-halign wlbl (symbol->enum <GtkAlign> 'start))
-        (widget:set-valign wlbl (symbol->enum <GtkAlign> 'center))
-        (widget:set-halign wkey (symbol->enum <GtkAlign> 'start))
-        (widget:set-valign wkey (symbol->enum <GtkAlign> 'center))
-        (box:pack-start wbox wlbl #t #t 0)
-        (box:pack-start wbox wkey #f #f 0)
+        (%gtk-box-set-homogeneous (pgtk-menu-ptr wbox) 0)
+        (%gtk-label-set-text (pgtk-menu-ptr wlbl) (pgtk-menu-text label))
+        (%gtk-label-set-text (pgtk-menu-ptr wkey) (pgtk-menu-text key))
+        (%gtk-widget-set-halign (pgtk-menu-ptr wlbl) 1)
+        (%gtk-widget-set-valign (pgtk-menu-ptr wlbl) 3)
+        (%gtk-widget-set-halign (pgtk-menu-ptr wkey) 1)
+        (%gtk-widget-set-valign (pgtk-menu-ptr wkey) 3)
+        (%gtk-box-pack-start (pgtk-menu-ptr wbox) (pgtk-menu-ptr wlbl) 1 1 0)
+        (%gtk-box-pack-start (pgtk-menu-ptr wbox) (pgtk-menu-ptr wkey) 0 0 0)
         wbox))
 
     (define (pgtk-make-menu-item d label key item group)
@@ -4939,27 +5057,29 @@
              (w (cond
                  ((eq? type 'toggle)
                   (let ((w (pgtk-hold-widget! d (make <GtkCheckMenuItem>))))
-                    (unless wtoadd (menu-item:set-label w label))
-                    (check-menu-item:set-active w
-                                                (widget-value-selected? item))
+                    (unless wtoadd (%gtk-menu-item-set-label (pgtk-menu-ptr w) (pgtk-menu-text label)))
+                    (%gtk-check-menu-item-set-active (pgtk-menu-ptr w)
+                                                       (pgtk-menu-flag (widget-value-selected? item)))
                     w))
                  ((eq? type 'radio)
                   (let ((w (pgtk-hold-widget! d (make <GtkRadioMenuItem>))))
-                    (unless wtoadd (menu-item:set-label w label))
+                    (unless wtoadd (%gtk-menu-item-set-label (pgtk-menu-ptr w) (pgtk-menu-text label)))
                     ;; `gtk_radio_menu_item_new (group)` - joining a group
                     ;; that already has a first item is the same call.
-                    (when group (radio-menu-item:join-group w group))
+                    (when group (%gtk-radio-menu-item-join-group (pgtk-menu-ptr w) (pgtk-menu-ptr group)))
                     (when (widget-value-selected? item)
-                      (check-menu-item:set-active w #t))
+                      (%gtk-check-menu-item-set-active (pgtk-menu-ptr w) 1))
                     w))
                  (else
                   (let ((w (pgtk-hold-widget! d (make <GtkMenuItem>))))
-                    (unless wtoadd (menu-item:set-label w label))
+                    (unless wtoadd (%gtk-menu-item-set-label (pgtk-menu-ptr w) (pgtk-menu-text label)))
                     w)))))
-        (when wtoadd (container:add w wtoadd))
-        (unless (widget-value-enabled? item) (widget:set-sensitive w #f))
+        (when wtoadd (%gtk-container-add (pgtk-menu-ptr w) (pgtk-menu-ptr wtoadd)))
+        (unless (widget-value-enabled? item)
+          (%gtk-widget-set-sensitive (pgtk-menu-ptr w) 0))
         (when (widget-value-help item)
-          (widget:set-tooltip-text w (widget-value-help item)))
+          (%gtk-widget-set-tooltip-text (pgtk-menu-ptr w)
+                                        (pgtk-menu-text (widget-value-help item))))
         (cons w (if (eq? type 'radio) (or group w) #f))))
 
     (define *menubar-widget-sink* (make-parameter #f))
@@ -5031,9 +5151,10 @@
           (cond
            ((not item) wmenu)
            ((menu-separator-name? (widget-value-name item))
-            (menu-shell:append wmenu
-                               (pgtk-hold-widget! d
-                                                  (make <GtkSeparatorMenuItem>)))
+            (%gtk-menu-shell-append (pgtk-menu-ptr wmenu)
+                                    (pgtk-menu-ptr
+                                     (pgtk-hold-widget!
+                                      d (make <GtkSeparatorMenuItem>))))
             (loop (widget-value-next item) #f))
            (else
             (let* ((made (pgtk-create-one-menuitem d item select-proc group))
@@ -5042,10 +5163,11 @@
               ;; since some themes don't highlight items correctly
               ;; without it" - the C's own note.
               (when (or (widget-value-contents item) menu-bar-p)
-                (menu-item:set-submenu
-                 w (pgtk-create-menus (widget-value-contents item) d
-                                      select-proc #f #f)))
-              (menu-shell:append wmenu w)
+                (%gtk-menu-item-set-submenu
+                 (pgtk-menu-ptr w)
+                 (pgtk-menu-ptr (pgtk-create-menus (widget-value-contents item)
+                                                   d select-proc #f #f))))
+              (%gtk-menu-shell-append (pgtk-menu-ptr wmenu) (pgtk-menu-ptr w))
               (loop (widget-value-next item) (cdr made))))))))
 
 
