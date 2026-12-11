@@ -180,6 +180,7 @@
         (schemacs progmodes cc-langs)
         (schemacs progmodes cc-menus)
         (schemacs progmodes cc-mode)
+        (schemacs progmodes which-func)
         (schemacs progmodes cc-vars)
         (schemacs progmodes cc-styles)
         (schemacs progmodes cmacexp)

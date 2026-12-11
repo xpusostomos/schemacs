@@ -271,6 +271,7 @@
    set!buffer-fill-column
    buffer-left-margin
    set!buffer-left-margin
+   buffer-saved-size set!buffer-saved-size
    buffer-auto-fill-function
    set!buffer-auto-fill-function
    buffer-tab-width
@@ -887,6 +888,20 @@ Lisp programs may give this variable certain special values:
       (buffer-local-value buffer 'fill-column 70))
     (define (set!buffer-fill-column buffer value)
       (set-buffer-local-value! buffer 'fill-column value))
+    (define (buffer-saved-size buffer)
+      ;; GNU Emacs's `buffer-saved-size` (`buffer.c:4910`), the Lisp face
+      ;; of `struct buffer`'s `save_length`: "Length of the buffer when it
+      ;; was last saved, or -1 if unknown." -1 is Emacs's initial value,
+      ;; which `which-function-mode`'s MAXOUT test compares against.
+      ;;
+      ;; **This tree's save path does not write it yet** - the reader is
+      ;; carried because `which-func` asks; a save leaves -1, so the
+      ;; MAXOUT test always lets the index be built. A named departure.
+      ;;--------------------------------------------------------------
+      (buffer-local-value buffer 'buffer-saved-size -1))
+    (define (set!buffer-saved-size buffer value)
+      (set-buffer-local-value! buffer 'buffer-saved-size value))
+
     (define (buffer-left-margin buffer)
       ;; The column `indent-to-left-margin' and the fill commands indent
       ;; to: GNU Emacs's `left-margin', a buffer-local DEFVAR_PER_BUFFER

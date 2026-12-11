@@ -38042,7 +38042,7 @@ Each of these is an Emacs package Magit talks to, not Magit code:
 | `vc.el`/`vc-git.el`/`vc-hooks.el` | the vc family, large |
 | `completion-in-region` + `crm.el` (`completing-read-multiple`) | COMPLETION-PLAN step G; crm is 289 lines on top of it |
 | `parse-time.el` + `iso8601.el` (`date-to-time`, blame dates) | ~630 lines |
-| `which-func.el` | 412 lines, over imenu (ported) |
+| ~~`which-func.el`~~ | ported 2026-12-12 (header-line arm still a gap) |
 | ~~`move-file-to-trash`~~ | ported 2026-12-12 (with `file-already-exists`, below) |
 | `make-indirect-buffer` | an indirect-buffer primitive; a buffer.c pass |
 | `epa`, `message.el`, `project.el`, `Info`, `gravatar`, `all-the-icons`/`nerd-icons`, `elp`, `forge` | each a package of its own |
@@ -38525,3 +38525,84 @@ four-element answer; `cl-parse-integer`'s whitespace test is
 space class), which is the same for every call here; and
 `parse-time-rules`' predicate closure is a message test rather than a
 condition type.
+
+# `which-func.el` (2026-12-12)
+
+`schemacs/progmodes/which-func.scm` is `lisp/progmodes/which-func.el`
+whole, in the file's order, with `test/progmodes/which-func-test.scm`
+(8) in the runner. Two primitives and one display variable came with
+it, and a pre-existing bug fell out.
+
+## The display variable
+
+- **`mode-line-misc-info`** is in `xdisp.scm` now: Emacs's default
+  `((global-mode-string ("" global-mode-string)))`, a parameter because
+  a mode `add-to-list`s it, registered with
+  `register-mode-line-variable!`, and **named in the default
+  `mode-line-format`** where the `global-mode-string` construct used to
+  be inlined. The rendered mode line is byte-identical (mode-line-tests
+  and tab-line unchanged); what is new is that a mode can add to it.
+- which-func's construct is Emacs's
+  `(which-function-mode (which-func-mode (which-func--use-mode-line
+  ("" which-func-format " "))))`, added at load through the same
+  `assq` guard. Its four names are read by `mode-line-symbol-value`
+  from the buffer's slots (`which-func-mode`,
+  `which-func--use-mode-line`), the custom registry
+  (`which-func-format`, starred as `*which-func-format*`) and a new
+  registry entry for `which-func-current` (a defconst whose value is
+  `(:eval ...)`, which the format's `:propertize` evaluates).
+
+## The two primitives
+
+- **`buffer-saved-size`** (`buffer.c:4910`, the Lisp face of
+  `save_length`) is a buffer-local accessor pair in `buffer.scm`.
+  **This tree's save path does not write it yet** - the reader is
+  carried because `which-func-maxout` compares it; a save leaves -1,
+  which only means the size test always lets the index be built.
+- **`number-or-marker-p`** (`data.c:1804`) is in `marker.scm` - a
+  placement note: the C has it in data.c, but `markerp` is this
+  library's and data.scm is below it.
+
+## The bug it found in `add-log-current-defun`
+
+`add-log.scm`'s port ended in a `when`; when the header regexp did not
+match it answered the *unspecified* value, which is true in Scheme.
+`which-function` takes any non-nil answer as the name, so every
+fundamental-mode buffer got an unspecified "name" and the imenu search
+never ran. It is an `if` with an explicit `#f`, which is Emacs's nil -
+the same `when`-in-value-position class the tree has fixed repeatedly.
+
+## The `add-hook` argument order, which the tab-line battery caught
+
+Emacs 31's `add-hook` is `(HOOK FUNCTION &optional DEPTH LOCAL)`, so
+`which-func.el:209`'s `(add-hook 'after-change-major-mode-hook
+#'which-func-ff-hook t)` passes `t` as **DEPTH (append)** and leaves
+LOCAL nil - a *global* hook. This tree's `add-hook` takes
+`(hook function . DEPTH LOCAL)` with the parameter as HOOK, and the
+first draft passed `#f #t` - DEPTH 0, LOCAL true. The global hook had
+been the point; a buffer-local one was added to whichever buffer the
+user environment was built in instead, and `tools/pty-check.py`'s
+`tab-line` check caught the consequence (the user-environment import
+did not finish, so `global-tab-line-mode` in an init file was unbound
+and the tab line never came on). The call is `(#t)` - the DEPTH that
+means append - now, with a comment saying which argument is which.
+
+## Named gaps
+
+- **The header-line arm** (`which-func--use-header-line`,
+  `which-func--header-line-remove`, `which-func-display` `header` and
+  `mode-and-header`): this tree has a tab line, not a header line.
+  `which-func--header-line-remove` is a no-op and the option's
+  header values set the slot but draw nothing.
+- **The ediff integration**: Emacs `defvar`s `ediff-window-A/B/C` in
+  ediff.el, which it does not load from which-func. This tree's
+  `ediff-window-A` is a buffer-local accessor in ediff-wind.scm, and
+  importing that from which-func would make every editor load ediff at
+  startup. `which-func-update-ediff-windows` reads the three slots
+  through `buffer-local-value` instead, and `ediff-select-hook` is not
+  added to.
+- **`idle-update-delay`**: its obsolete indirection resolves to 0.5,
+  which is the option's default here.
+- `which-func-ff-hook`'s `condition-case` on `imenu-unavailable`
+  separately from `error`: one error condition here, and both arms
+  disable the mode; the branch messages and disables.

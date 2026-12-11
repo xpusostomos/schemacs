@@ -983,15 +983,20 @@ Runs `change-log-mode-hook'.
                     (result #f))
                 (parameterize ((*case-fold-search* #f))
                   (end-of-line)
-                  (when (re-search-backward (*add-log-current-defun-header-regexp*)
-                                            (- (point) 10000) #t)
-                    (set! result (or (match-string-no-properties 1)
-                                     (match-string-no-properties 0)))
-                    ;; Strip whitespace away
-                    (when (string-match "\\([^ \t\n\r\f].*[^ \t\n\r\f]\\)"
-                                        result)
-                      (set! result (match-string-no-properties 1 result)))
-                    result)))))))
+                  (if (re-search-backward (*add-log-current-defun-header-regexp*)
+                                          (- (point) 10000) #t)
+                      (begin
+                        (set! result (or (match-string-no-properties 1)
+                                         (match-string-no-properties 0)))
+                        ;; Strip whitespace away
+                        (when (string-match "\\([^ \t\n\r\f].*[^ \t\n\r\f]\\)"
+                                            result)
+                          (set! result (match-string-no-properties 1 result)))
+                        result)
+                      ;; Emacs's `when` answers nil here; Scheme's answers
+                      ;; the unspecified value, which `which-function`
+                      ;; would take as a name.
+                      #f)))))))
 
     (define (change-log-beginning-of-defun)
       ;; GNU Emacs's `change-log-beginning-of-defun' (`add-log.el:1370').

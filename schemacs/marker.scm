@@ -64,7 +64,7 @@
     )
 
   (export
-   <marker>  markerp  make<marker>
+   <marker>  markerp  make<marker> number-or-marker-p
    make-marker  build-marker  move-marker
    marker-buffer  %marker-charpos  set!%marker-charpos
    marker-position  marker-last-position
@@ -347,6 +347,14 @@
     ;; ^ `(defalias 'move-marker #'set-marker)' (`subr.el:2264'). A plain
     ;; value alias: it is not a command, so there is no command record to
     ;; share, and a caller reads it as the procedure it is.
+
+    (define (number-or-marker-p object)
+      ;; GNU Emacs's `number-or-marker-p` (`data.c:1804`): "Return t if
+      ;; OBJECT is a number or a marker." A *placement* departure: the
+      ;; C has it in data.c, but the marker predicate is this library's
+      ;; and `data.scm` is below it.
+      ;;--------------------------------------------------------------
+      (or (number? object) (markerp object)))
 
     (define (marker-position marker)
       ;; GNU Emacs's `marker-position' (`marker.c:447'): "Return the

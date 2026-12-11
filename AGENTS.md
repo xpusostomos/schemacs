@@ -29451,3 +29451,33 @@ and the bug; what the next session needs:
 Still unported on the old list: diff-mode, vc, crm/completion-in-region,
 which-func, `make-indirect-buffer`, and the separate packages (epa,
 message, project, Info, gravatar, icons, elp, forge).
+
+# Handoff - which-func.el (2026-12-12)
+
+`(schemacs progmodes which-func)` is `which-func.el` whole, with 8
+tests. What the next session needs:
+
+- **`mode-line-misc-info` is a real variable now** (xdisp.scm, a
+  parameter + registry entry), and the default mode line names it
+  instead of inlining the `global-mode-string` construct. A mode adds
+  to it with the parameter call; Emacs's rendered line is unchanged.
+- `buffer-saved-size` is a buffer-local accessor (the save path does
+  not write it yet - a named gap), and `number-or-marker-p` lives in
+  `marker.scm` (placement).
+- **`add-log-current-defun` answered the unspecified value on no
+  match** (a `when` in value position); fixed to `#f`. Any ported
+  function whose value feeds a "did it find something" test needs the
+  same check; this one broke which-function's imenu fallback.
+- **`add-hook`'s third argument is DEPTH here, and the fourth LOCAL.**
+  Emacs's `(add-hook HOOK FN t)` is a *global append* (DEPTH t); the
+  first draft here wrote `#f #t`, which this tree read as LOCAL, and
+  the pty `tab-line` check failed because the user-environment import
+  did not finish. Read an Emacs `add-hook` call's argument count before
+  translating it.
+- Named gaps: the header-line arm (no header line here) and the ediff
+  select hook (importing ediff into which-func would load ediff at
+  startup).
+
+Remaining on the old unported list: diff-mode, the vc family,
+crm/completion-in-region, `make-indirect-buffer`, and the separate
+packages (epa, message, project, Info, gravatar, icons, elp, forge).

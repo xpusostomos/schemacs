@@ -549,7 +549,7 @@
    ;; The seam a front end fills with the desktop's `toolbar-style`
    ;; setting - Emacs's `current_tool_bar_style`.
    *tool-bar-system-style-function*
-   *global-mode-string*
+   *global-mode-string* *mode-line-misc-info*
    overlay-arrow-position overlay-arrow-string
    ;; `Vinhibit_redisplay`, bound while a menu is up.
    *inhibit-redisplay*
@@ -2216,6 +2216,16 @@ buffer size, the line number and the column number."
       ;;--------------------------------------------------------------
       (make-parameter '()))
 
+    (define *mode-line-misc-info*
+      ;; GNU Emacs's `mode-line-misc-info` (`bindings.el:809`): "Mode
+      ;; line construct for miscellaneous information. By default, this
+      ;; shows the information specified by `global-mode-string`." It is
+      ;; a defvar a mode `add-to-list`s (which-func does), so it is a
+      ;; parameter here - and a compiled library that reads it without
+      ;; assigning it would otherwise see its load-time value.
+      (make-parameter
+       '((global-mode-string ("" global-mode-string)))))
+
     (define overlay-arrow-position #f)
     ;; ^ GNU Emacs's `overlay-arrow-position' (`xdisp.c:38716'): "Marker
     ;; for where to display an arrow on top of the buffer text. This
@@ -2297,13 +2307,14 @@ buffer size, the line number and the column number."
        ;; here, so the construct that produces it is spelled out.
        "  "
        (list ':eval mode-line-mode-name)
-       ;; `(global-mode-string (" " global-mode-string))' - Emacs's
-       ;; element (`bindings.el'), a conditional: a space and the
-       ;; variable, when the variable is non-nil, and nothing when it is
-       ;; empty. `read-passwd-mode' puts its show/hide icon there while a
-       ;; password is being read, and `tab-bar-format-global' reads the
-       ;; same variable for the tab bar's right-hand end.
-       (list 'global-mode-string (list " " 'global-mode-string)))))
+       ;; `mode-line-misc-info` - Emacs's element (`bindings.el:836`),
+       ;; whose default value is
+       ;; `((global-mode-string ("" global-mode-string)))`: the
+       ;; conditional shows a space and the variable when `read-passwd-mode`
+       ;; or a mode has put something there. Naming the variable rather
+       ;; than inlining the construct is what lets `which-func-mode` and
+       ;; the rest of `mode-line-misc-info`'s users add to it.
+       'mode-line-misc-info)))
 
     (define (mode-line-format)
       ;; GNU Emacs's `mode-line-format' as a buffer-local variable: the
@@ -2902,6 +2913,8 @@ buffer size, the line number and the column number."
     ;; first mode to put anything in it (`auth-source.scm`).
     (register-mode-line-variable! 'global-mode-string
                                   (lambda () (*global-mode-string*)))
+    (register-mode-line-variable! 'mode-line-misc-info
+                                  (lambda () (*mode-line-misc-info*)))
 
     (define (mode-line-symbol-value symbol buffer)
       ;; The value a mode-line construct names - GNU Emacs's

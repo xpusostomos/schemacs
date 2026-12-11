@@ -238,6 +238,7 @@ SUITES = [
     'test/progmodes/cc-langs-test.scm',
     'test/progmodes/cc-menus-test.scm',
     'test/progmodes/cc-mode-test.scm',
+    'test/progmodes/which-func-test.scm',
     'test/progmodes/cc-styles-test.scm',
     'test/progmodes/cc-vars-test.scm',
     'test/progmodes/cmacexp-test.scm',

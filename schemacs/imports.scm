@@ -182,6 +182,7 @@
     (schemacs progmodes prog-mode)
     (schemacs progmodes scheme)
     (schemacs progmodes subword)
+    (schemacs progmodes which-func)
     (schemacs regex-emacs)
     (schemacs region-cache)
     (schemacs repl)
@@ -1218,6 +1219,7 @@
     *minor-mode-map-alist*
     *mode-line-default-help-echo*
     *mode-line-format*
+    *mode-line-misc-info*
     *mode-line-percent-position*
     *mode-line-position*
     *mode-line-position-column-format*
@@ -1584,6 +1586,12 @@
     *warning-inhibit-types*
     *warning-prefix-function*
     *warning-series*
+    *which-func-display*
+    *which-func-functions*
+    *which-func-maxout*
+    *which-func-modes*
+    *which-func-non-auto-modes*
+    *which-func-update-delay*
     *widget--completing-widget*
     *widget-alist-value-type*
     *widget-backward-hook*
@@ -2308,6 +2316,7 @@
     buffer-posn-from-coords
     buffer-pt
     buffer-read-only?
+    buffer-saved-size
     buffer-size
     buffer-stale--default-function
     buffer-stale-function
@@ -7407,6 +7416,7 @@
     null-device
     num-processors
     number-at-point
+    number-or-marker-p
     number-sequence
     number-to-string
     objc-font-lock-keywords
@@ -8224,6 +8234,7 @@
     set!buffer-overwrite-mode
     set!buffer-pt
     set!buffer-read-only
+    set!buffer-saved-size
     set!buffer-stale-function
     set!buffer-tab-width
     set!buffer-text-beg-unchanged
@@ -10052,6 +10063,27 @@
     when-let*
     where-is
     where-is-internal
+    which-func--disable
+    which-func--header-line-remove
+    which-func--use-header-line
+    which-func--use-mode-line
+    which-func-cleanup-function
+    which-func-current
+    which-func-ff-hook
+    which-func-format
+    which-func-imenu-joiner-function
+    which-func-keymap
+    which-func-mode
+    which-func-table
+    which-func-try-to-enable
+    which-func-unknown
+    which-func-update
+    which-func-update-1
+    which-func-update-ediff-windows
+    which-func-update-timer
+    which-function
+    which-function-imenu-failed
+    which-function-mode
     while-e
     widen
     widen-automatically
