@@ -37697,3 +37697,165 @@ it and prints that way.
   `UNIBYTE` (obsolete).
 - **Not carried from the maps**: `C-c C-b`/`C-c C-f` (byte compiler),
   `M-TAB` (`completion-at-point`).
+
+# The Customize Face crash, and Magit's "c" (2026-12-11)
+
+Two reports from using the editor, each a rule the tree had not carried.
+
+## `merge_face_ref`'s `(FOREGROUND-COLOR . COLOR)` arm
+
+Opening `M-x customize-face RET mode-line` killed the editor:
+
+    ERROR: In procedure reverse:
+    Wrong type argument in position 1: (foreground-color . "#64887b")
+
+`wid-edit.el`'s colour widget builds its sample as
+`(list (cons 'foreground-color value))` (`widget-color-sample-face-get`),
+and GNU Emacs's `merge_face_ref` has a first arm for exactly that shape
+(`xfaces.c:2727`):
+
+    if (EQ (first, Qforeground_color) || EQ (first, Qbackground_color))
+      { /* One of (FOREGROUND-COLOR . COLOR) or (BACKGROUND-COLOR . COLOR).
+           COLOR must be a string.  */ ... }
+
+The tree's `merge-face-ref` had no such arm, so the dotted pair was taken
+for a list of face references and `reverse` got it.  The arm maps the two
+symbols onto `:foreground`/`:background`.  A non-string colour is
+*ignored*, which is the C's display path: with ERR_MSGS nil it marks the
+reference invalid and merges nothing; only the Lisp entry points log
+"Invalid face color".
+
+Regression: `test/xfaces-test.scm`'s two rows, seen failing with the arm
+removed and with the user's own `reverse` irritant.
+
+## Magit's "c" did nothing: the minor-mode variable read as its command
+
+`c` in a Magit buffer is `magit-commit`, whose body is
+
+    (let ((buffer (magit-commit-message-buffer)))
+      (if buffer (switch-to-buffer buffer) (transient-setup 'magit-commit)))
+
+`magit-commit-message-buffer` (`magit-commit.el:762`) searches the buffer
+list for one where `(and git-commit-mode (magit-toplevel))` holds.  In
+Emacs `git-commit-mode` there is the **variable** (a minor mode,
+`git-commit.el:604`).  This tree's `define-minor-mode` keeps that
+variable in a buffer-local slot behind `git-commit-mode-variable`; the
+binding named `git-commit-mode` is the *command*.  The port called the
+command, which is a procedure and therefore always true, so every buffer
+in the repository matched; the function answered the status buffer
+itself, `switch-to-buffer` was a no-op and no transient was set up.
+
+Fixed at both sites - `magit-commit-message-buffer` and
+`magit-commit-diff` (`magit-commit.el:659`, the hook function's
+`(when (and git-commit-mode magit-commit-show-diff) ...)`) - to read
+`(git-commit-mode-variable)`, the tree's spelling of the variable.
+
+The same function also had two smaller departures, fixed:
+
+- `(let* ((find-file-visit-truename t) ...)` bound a Scheme local.  The
+  option is a `define-custom` parameter (`files.scm`), and
+  `magit-toplevel` reads it in magit-git's module, where a local in
+  magit-commit is invisible: it is `parameterize` now, which is what
+  Emacs's dynamic `let` is here.
+- `(append (buffer-list) (buffer-list))` stood in for Emacs's
+  `(append (buffer-list (selected-frame)) (buffer-list))`; there is one
+  buffer list, so it is `(buffer-list)`.
+
+Regression: `test/external/magit/magit-commit-test.scm`'s two rows
+(the message buffer is nil without the mode, the buffer itself with it),
+seen failing with the old reads, and `tools/pty-check.py`'s `magit`
+check now presses `c` and asserts the commit menu draws ("Arguments",
+"Create", "Commit"); the check was seen failing with the old code and
+passing after.
+
+**The class worth grepping for**: a ported Elisp expression that reads a
+minor-mode variable must read the tree's `-variable` accessor.  A scan of
+the Magit libraries for the six minor-mode names they define found no
+other site.  (A `:if-nil`/`:if-non-nil` transient slot naming such a
+symbol is fine - `transient--symbol-value` reads the buffer slot by the
+mode's symbol.)
+
+## `magit-status`'s optional CACHE
+
+Emacs's signature is `(&optional directory cache)`; the port read CACHE
+as `(cadr args)` unconditionally, so a one-argument `(magit-status DIR)`
+raised "Wrong type (expecting pair): ()" where Emacs's `(cadr nil)` is
+nil.  The optionals are parsed with `pair?` guards now.
+`test/external/magit/magit-status-test.scm`'s one-argument row pins it.
+
+# with-editor is wired: committing from Magit works (2026-12-11)
+
+Chris: *"if I try and commit I get the error 'magit-with-editor:
+with-ditor is not ported'"*.  with-editor has been ported since
+2026-12-08 (`(schemacs external with-editor with-editor)`) but nothing
+had installed it on the seams `magit-git.scm` and `magit-process.scm`
+declare, so `magit-with-editor` signalled and `magit-commit` - which
+reaches `magit-run-git-with-editor` - could not start git.
+
+## What was wired
+
+- **`with-editor.scm` exports `%with-editor-runtime`**, the runtime half
+  of its two macros. Emacs splices a *macro* into
+  `magit-with-editor`'s expansion; a library's macro cannot be applied
+  as a value here, and the seam parameter is a procedure, so the
+  runtime is exported (`with-editor*`), with the reason on the
+  definition. It is a `%`-named internal being reachable across
+  libraries - the module graph's price, not a second API.
+- **`*magit-with-editor-function*` defaults to it** (`magit-git.scm`),
+  so `magit-with-editor` runs its body with `$GIT_EDITOR` exported
+  instead of signalling; the parameter stays so a test can stand in
+  for the editor.
+- **`magit-process.scm` installs the other two seams**:
+  `*with-editor*-function*` is the runtime and
+  `*with-editor-set-process-filter-function*` is
+  `with-editor-set-process-filter`. **`*with-editor-emacsclient-executable*`
+  is now imported and re-exported from with-editor** - it is that
+  package's own option, one variable as in Emacs, not a second copy
+  that could disagree.
+- The duplicate `%us` definition in with-editor.scm (the control
+  character used by the sleeping editor and its regexp) was removed;
+  it shadowed the first and was the library's only compiler warning.
+
+## The bare-variable bug the newly reachable branch exposed
+
+`magit-run-git-with-editor`'s editor branch ends with
+
+    (setenv "MAGIT_HOOK_EDITOR" (getenv magit-with-editor-envvar))
+
+`magit-with-editor-envvar` is a plain variable holding `"GIT_EDITOR"`
+(it exists for users to `setq`), and the port called it as a function:
+`Wrong type to apply: "GIT_EDITOR"`.  The branch was unreachable while
+the executable seam was `#f`, so nothing had run it.  It is the tree's
+bare-variable-read rule in its other direction; fixed to
+`(getenv magit-with-editor-envvar)`.  The process suite's
+`magit-run-git-with-editor` row is the regression.
+
+## Verified end to end, and the O2 segfault it runs into
+
+In a real pty on a temporary repository with a staged change: `C-x g`,
+`c`, `c` (Commit) opens `COMMIT_EDITMSG` through the ported server
+(the buffer list shows it beside `*server*` and `magit-process: ...`),
+and `C-c C-c` finishes; `git log` then shows the commit.  That is the
+whole with-editor chain: `GIT_EDITOR` = emacsclient against this
+editor's own server, `server-done` on finish.
+
+**In a checkout-built editor the first finish was a SIGSEGV (exit
+139).**  `with-editor-finish` ends with `(accept-process-output #f
+0.1)`, and `accept-process-output` with WAIT-PROCESS `#f` is the
+documented Guile 3.0.11 `-O2` miscompile (`process.scm` has the
+Makefile's `#:optimization-level 1` rule for exactly it).  A/B on the
+same tree and flow: `process.scm` at `-O2` dies with 139 after the
+commit is recorded; at `-O1` the editor survives and the commit is
+recorded.  `make`/`install-local` ship the `-O1` object, so an
+installed editor is safe; the checkout's user cache must carry the
+`-O1` entry too (the compile recipe in AGENTS.md).  The commit itself
+is never lost - git gets its editor's DONE before the crash - but the
+editor dying is unacceptable; the workaround stands.
+
+## Tests
+
+`test/external/magit/magit-process-test.scm` 53 (two rows: the seams
+default to with-editor's, and `magit-with-editor` exports an editor
+and runs the body with the client off), both seen failing with the old
+`#f` defaults.  `with-editor-test` 12, `magit-commit-test` 9,
+`magit-status-test` 12, `magit-git-test` 196, `loadup-test` 16.

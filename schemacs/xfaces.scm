@@ -216,6 +216,26 @@
                 (merge-face-ref (cdr remapping) (face-attributes-empty)
                                 (cons face-ref pending))
                 (merge-face-vectors (face-realized-attributes face-ref) to))))
+         ((and (pair? face-ref)
+               (memq (car face-ref) '(foreground-color background-color)))
+          ;; `(FOREGROUND-COLOR . COLOR)' or `(BACKGROUND-COLOR .
+          ;; COLOR)', Emacs's `merge_face_ref' first arm
+          ;; (`xfaces.c:2727'). `wid-edit.scm`'s colour widget builds
+          ;; exactly this - `(list (cons 'foreground-color value))' -
+          ;; as a sample spec, and without the arm the list was taken
+          ;; for a list of face references and `reverse' got the dotted
+          ;; pair, which is the crash that opening Customize Face hit.
+          ;;
+          ;; A colour that is not a string is *ignored*: the C marks the
+          ;; reference invalid and, on the display path (ERR_MSGS nil),
+          ;; simply merges nothing; only the Lisp entry points log it.
+          (if (string? (cdr face-ref))
+              (merge-face-vectors
+               (list (if (eq? (car face-ref) 'foreground-color)
+                         ':foreground ':background)
+                     (cdr face-ref))
+               to)
+              to))
          ((pair? face-ref)
           (if (keyword? (car face-ref))
               ;; The property-list form: the attributes themselves.

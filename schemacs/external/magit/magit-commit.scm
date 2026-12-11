@@ -85,7 +85,7 @@
           set-buffer-local-value! with-current-buffer major-mode
           buffer-list *inhibit-read-only* buffer-modified-p)
     (only (schemacs files) expand-file-name file-exists-p
-          insert-file-contents y-or-n-p)
+          find-file-visit-truename insert-file-contents y-or-n-p)
     (only (schemacs keyboard) sit-for recursive-edit exit-recursive-edit)
     (only (schemacs command) define-command current-prefix-arg
           command-record-of command-name called-interactively?)
@@ -149,7 +149,8 @@
     (only (schemacs external magit git-rebase)
           git-rebase-current-line)
     (only (schemacs external magit git-commit)
-          git-commit-mode git-commit-filename-regexp
+          git-commit-mode git-commit-mode-variable
+          git-commit-filename-regexp
           git-commit--goto-insert-position git-commit--trailer-regexp)
     (only (schemacs window) *display-buffer-overriding-action*
           switch-to-buffer unrecord-window-buffer))
@@ -836,7 +837,7 @@ is updated:
        (if (eq? (%cmd-sym (*this-command*)) 'with-editor-finish)
            'magit-commit--rebase
            (%cmd-sym (*last-command*))))
-      (when (and (git-commit-mode) (*magit-commit-show-diff*))
+      (when (and (git-commit-mode-variable) (*magit-commit-show-diff*))
         ;; This signals an error if not inside a Git repository, but the
         ;; user may be visiting COMMIT_EDITMSG using a tool other than
         ;; git, which can be used outside a Git repository.  See #5527.
@@ -950,13 +951,21 @@ is updated:
     ;;----------------------------------------------------------------
 
     (define (magit-commit-message-buffer)
-      (let* ((find-file-visit-truename #t) ; git uses truename of COMMIT_EDITMSG
-             (topdir (magit-toplevel)))
-        (seq-find (lambda (buffer)
-                    (equal? topdir
-                            (with-current-buffer buffer
-                              (and (git-commit-mode) (magit-toplevel)))))
-                  (append (buffer-list) (buffer-list)))))
+      ;; git uses the truename of COMMIT_EDITMSG, and the option is
+      ;; Emacs's dynamic variable - a parameter here, bound with
+      ;; `parameterize` (`magit-toplevel` reads it in magit-git's module,
+      ;; so a Scheme `let` would shadow only this library's binding and
+      ;; change nothing there).
+      (parameterize ((find-file-visit-truename #t))
+        (let ((topdir (magit-toplevel)))
+          (seq-find (lambda (buffer)
+                      (equal? topdir
+                              (with-current-buffer buffer
+                                (and (git-commit-mode-variable)
+                                     (magit-toplevel)))))
+                    ;; Emacs's `(append (buffer-list (selected-frame))
+                    ;; (buffer-list))`; there is one buffer list here.
+                    (buffer-list)))))
 
     ;; Function installed after its definition (`:766').
     (define magit-commit-add-log-insert-function #f)

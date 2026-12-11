@@ -15,7 +15,10 @@
        *magit-commit-diff-inhibit-same-window*
        magit-commit-ask-to-stage magit-commit-show-diff
        magit-commit-add-log-insert-function
+       magit-commit-message-buffer
        magit-post-commit-hook magit-post-commit-hook-commands)
+ (only (schemacs external magit git-commit)
+       git-commit-mode git-commit-mode-variable)
  (only (schemacs external magit magit-git)
        *magit-process-git-function* magit--git-executable
        magit-process-git-arguments)
@@ -84,5 +87,28 @@
          "magit-commit-alter" "magit-commit-augment" "magit-commit-revise"
          "magit-commit-instant-fixup" "magit-commit-instant-squash"
          "magit-commit-reshelve" "magit-commit-add-log")))
+
+;; `magit-commit-message-buffer' reads `git-commit-mode', which in Emacs
+;; is a *variable*.  This tree's `define-minor-mode' keeps the variable in
+;; a buffer-local slot behind `git-commit-mode-variable', and the command
+;; of the same name toggles the mode - a bare `(git-commit-mode)' call is
+;; the command, always truthy.  The first version of this port read the
+;; command, every buffer matched the repository, and `M-x magit-commit'
+;; answered the status buffer itself: no transient, and "c in Magit does
+;; nothing" (measured: `(magit-commit-message-buffer)' returned the status
+;; buffer instead of nil).
+(parameterize ((*current-buffer* %buf)
+               (*magit-process-git-function* test-process-git))
+  (with-current-buffer %buf
+    (set!buffer-default-directory (current-buffer) %repo)
+    (git-commit-mode -1)
+    (test-assert "without git-commit-mode there is no message buffer"
+      (and (not (git-commit-mode-variable))
+           (not (magit-commit-message-buffer))))
+    (git-commit-mode 1)
+    (test-assert "with git-commit-mode the buffer itself is the message buffer"
+      (and (git-commit-mode-variable)
+           (eq? (magit-commit-message-buffer) (current-buffer))))
+    (git-commit-mode -1)))
 
 (test-end)

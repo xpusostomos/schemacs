@@ -163,4 +163,33 @@
                    (x:merge-face-ref 'bold (x:face-attributes-empty)))))
     (list (value answer ':background) (value answer ':weight))))
 
+;;------------------------------------------------------------------
+;; `(FOREGROUND-COLOR . COLOR)' and `(BACKGROUND-COLOR . COLOR)'
+;;
+;; GNU Emacs's `merge_face_ref' first arm (`xfaces.c:2906').  It exists
+;; for the sample spec `wid-edit.el`'s colour widget builds,
+;; `(list (cons 'foreground-color value))' (`widget-color-sample-face-get'),
+;; and the Customize Face buffer renders it through the display path.
+;; Without the arm the dotted pair was taken for a list of face
+;; references, `reverse` got it and the editor died with
+;; "Wrong type argument in position 1: (foreground-color . \"#64887b\")"
+;; the moment Customize Mode Line was opened.
+;;------------------------------------------------------------------
+
+(test-equal "a color-cons reference merges its colour"
+  (list "red" "blue")
+  (let ((to (x:merge-face-ref '(foreground-color . "red")
+                              (x:face-attributes-empty))))
+    (set! to (x:merge-face-ref '(background-color . "blue") to))
+    (list (value to ':foreground) (value to ':background))))
+
+;; Emacs marks a non-string colour invalid and the display path merges
+;; nothing (`xfaces.c:2737-2747'), so the reference is ignored rather
+;; than raising.
+(test-equal "a color-cons with a non-string colour is ignored"
+  (list 'unspecified 'unspecified)
+  (let ((to (x:merge-face-ref '(foreground-color . 5)
+                              (x:face-attributes-empty))))
+    (list (value to ':foreground) (value to ':background))))
+
 (test-end "schemacs_editor_xfaces")

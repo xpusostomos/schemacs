@@ -363,8 +363,13 @@ prefix arguments:
                        (magit-read-repository
                         (>= (prefix-numeric-value (current-prefix-arg)) 16))))
                 (*magit--refresh-cache*))))
+      ;; Emacs's signature is `(&optional directory cache)'; reading
+      ;; CACHE as `(cadr args)` raised on a one-argument call, where
+      ;; Emacs's `(cadr nil)` is nil.
       (let ((directory (if (pair? args) (car args) #f))
-            (cache (or (if (pair? args) (cadr args) #f)
+            (cache (or (if (and (pair? args) (pair? (cdr args)))
+                          (cadr args)
+                          #f)
                        (list (cons 0 0)))))
         (parameterize ((*magit--refresh-cache* cache))
           (if directory

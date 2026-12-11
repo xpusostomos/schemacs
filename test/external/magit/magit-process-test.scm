@@ -38,11 +38,17 @@
        magit-process-format-arguments magit-process-truncate-log
        magit-process-match-prompt magit-process-error-summary
        magit-process-error-tooltip magit-process-environment
-       magit-process-finish magit-process-finish-section)
+       magit-process-finish magit-process-finish-section
+       *with-editor*-function* *with-editor-set-process-filter-function*
+       *with-editor-emacsclient-executable*)
  (only (schemacs external magit magit-mode)
        *magit-save-repository-buffers*)
  (only (schemacs external magit magit-git)
-       *magit-with-editor-function* magit-rev-parse)
+       *magit-with-editor-function* magit-with-editor magit-rev-parse)
+ (rename (only (schemacs external with-editor with-editor)
+               *with-editor-emacsclient-executable*)
+         (*with-editor-emacsclient-executable* with-editor-exe))
+ (rename (only (schemacs env) getenv) (getenv env-getenv))
  (only (schemacs external magit magit-section)
        magit-root-section magit--section-type-alist)
  (only (schemacs external magit magit-git)
@@ -87,9 +93,10 @@
 (define %trunc (make-repo "magit-process-trunc"))
 (define %async (make-repo "magit-process-async"))
 
-;; `magit-with-editor' signals without with-editor, so a pass-through
-;; stands in for it here - the same stub `*magit-with-editor-function*'
-;; is the seam a with-editor port would install.
+;; The real `*magit-with-editor-function*' is with-editor's runtime, and
+;; stubbing it keeps this suite from starting a server and waiting on an
+;; editor; a pass-through stands in for it (the seam exists for exactly
+;; this).
 (define (with-editor-stub envvar thunk) (thunk))
 
 (define (in-repo repo thunk)
@@ -409,5 +416,32 @@
     (not (magit-maybe-start-credential-cache-daemon))))
 (test-equal "the credential manager ignores other prompts"
   #f (magit-process-git-credential-manager-core #f "Password: "))
+
+;; with-editor is ported, and its runtime and filter setter are the
+;; defaults of the seams this library declares (Emacs splices the
+;; `with-editor*` macro into `magit-with-editor` and calls
+;; `with-editor-set-process-filter` directly). Before this,
+;; `magit-with-editor` signalled "magit-with-editor: with-editor is not
+;; ported" - the error a commit hit - and the executable parameter was a
+;; local #f, so no branch that needs an editor was ever taken.
+(test-assert "the with-editor seams default to with-editor's"
+  (and (procedure? (*with-editor*-function*))
+       (procedure? (*with-editor-set-process-filter-function*))
+       (eq? *with-editor-emacsclient-executable* with-editor-exe)))
+
+;; `magit-with-editor` runs its body through with-editor's runtime; with
+;; the client off, the sleeping editor is exported instead of starting a
+;; server, which is what makes this safe in a batch test.
+(test-equal "magit-with-editor exports an editor and runs the body"
+  '(body-ran #t)
+  (let ((buf (allocate-buffer)))
+    (parameterize ((*current-buffer* buf)
+                   (*with-editor-emacsclient-executable* #f))
+      (with-current-buffer buf
+        (set!buffer-default-directory (current-buffer) %async)
+        (list (magit-with-editor 'body-ran)
+              (let ((v (env-getenv "GIT_EDITOR")))
+                (and (string? v)
+                     (string-prefix? "sh -c" v))))))))
 
 (test-end "schemacs_external_magit_process")

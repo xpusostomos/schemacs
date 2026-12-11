@@ -7136,6 +7136,27 @@ def check_magit():
             or "Unbound variable" in screen:
         problems.append("choosing a jumper raised: %r"
                         % (screen[-200:],))
+    # "c" opens the commit transient (`magit-mode-map`'s "c" ->
+    # `magit-commit', a `transient-define-prefix').  Its body answers
+    # `magit-commit-message-buffer' first and calls `transient-setup'
+    # only when that is nil; the port read `(git-commit-mode)` - the
+    # *command* of that name - where Emacs reads the minor-mode
+    # *variable*, so every buffer in the repository matched, the command
+    # answered the status buffer itself and no menu appeared: "c in
+    # Magit does nothing".
+    # (No C-g afterwards: `screen_of` is the newest full repaint, and
+    # quitting the transient repaints the status buffer over it.)
+    out = drive([C_x + b"g", WAIT(b"Head:"), b"c", WAIT(b"Arguments"),
+                 ("sleep", 0.5)], None, settle=6.0)
+    screen = screen_of(out)
+    if "harness: gave up waiting" in screen:
+        problems.append("the commit transient never drew")
+    if "Create" not in screen or "Commit" not in screen:
+        problems.append("c did not open the commit menu (screen %r)"
+                        % (screen[-300:],))
+    for bad in ("Wrong type", "Unbound variable", "No way to read"):
+        if bad in screen:
+            problems.append("c in Magit raised %r" % (bad,))
     # RET on a section heading opens its buffer in another window rather
     # than replacing what a window already shows: that is
     # `display-buffer-fallback-action' (`window.el:8138') - the split

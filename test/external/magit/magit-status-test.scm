@@ -217,6 +217,16 @@ Recent commits
       (in-repo
        (lambda ()
          (magit-insert-section (root)
-           (magit-insert-tracked-files)))))))
+           (magit-insert-tracked-files)))))
+
+    ;; `magit-status' is Emacs's `(&optional directory cache)'.  A direct
+    ;; one-argument call used to read the optional CACHE slot
+    ;; unconditionally - `(cadr nil)' is nil in Emacs and an error here -
+    ;; which made every `(magit-status DIR)' call from a test or the back
+    ;; door raise "Wrong type (expecting pair): ()".
+    (test-assert "a one-argument magit-status call works"
+      (begin
+        (magit-status %repo)
+        (not (not (magit-get-mode-buffer 'magit-status-mode)))))))
 
 (test-end "schemacs_external_magit_magit_status")

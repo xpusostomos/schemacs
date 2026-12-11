@@ -127,6 +127,7 @@
           with-editor-finish with-editor-cancel with-editor-return
           with-editor-mode with-editor-mode-variable with-editor
           with-editor* with-editor--setup with-editor-set-process-filter
+          %with-editor-runtime
           with-editor-sleeping-editor-filter with-editor-process-filter
           with-editor-server-window with-editor-kill-buffer-noop
           with-editor-usage-message
@@ -439,6 +440,14 @@ try again."
     (define (%with-editor-runtime envvar thunk)
       ;; The runtime half of the two macros: bind the envvar and a copy
       ;; of `process-environment', set the editor up, run the body.
+      ;;
+      ;; **Exported for the Magit process layer**, which holds a
+      ;; *procedure* where Emacs splices the `with-editor*` macro into
+      ;; `magit-with-editor`'s expansion (`magit-git.scm`: the seam is
+      ;; `*magit-with-editor-function*`, called with an environment
+      ;; variable's name and a thunk). Emacs has no such procedure;
+      ;; reaching a `%`-named internal across libraries is the price of
+      ;; the tree's module graph, not a second API.
       (parameterize ((*with-editor--envvar* envvar)
                      (*process-environment* (*process-environment*)))
         (with-editor--setup)
@@ -609,8 +618,6 @@ try again."
     ;;----------------------------------------------------------------
 
     (define with-editor-filter-visit-hook '())
-
-    (define %us (string (integer->char 31)))
 
     (define with-editor-sleeping-editor-regexp
       (string-append

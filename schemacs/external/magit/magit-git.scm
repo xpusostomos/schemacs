@@ -35,9 +35,10 @@
   ;;     `magit-githook-directory' is carried so the port is complete
   ;;     when the client lands.
   ;;   * `magit-with-editor''s body runs through
-  ;;     `*magit-with-editor-function*' (with-editor is a package of its
-  ;;     own); the default signals. The Windows `shell-file-name'
-  ;;     kludge is dead here (`system-type' is `gnu/linux').
+  ;;     `*magit-with-editor-function*', whose default is with-editor's
+  ;;     runtime (`%with-editor-runtime' - the macro cannot be a value).
+  ;;     The Windows `shell-file-name' kludge is dead here
+  ;;     (`system-type' is `gnu/linux').
   ;;   * every `windows-nt' arm: `magit-git-executable''s w32 default,
   ;;     `magit--git-w32-path-hack', `magit-cygwin-mount-points''s
   ;;     standard (nil on this platform, where the C's `and' never
@@ -110,6 +111,8 @@
             (cond-let--while-let* while-let*)
             (cond-let--while-let while-let))
     (schemacs external llama llama)
+    (only (schemacs external with-editor with-editor)
+          %with-editor-runtime)
     (only (schemacs external magit magit-base)
           magit--minimal-git magit--version>= magit--eol-substring
           magit-file-line magit--ext-regexp-quote magit--ellipsis
@@ -682,12 +685,17 @@ See info node `(magit)Debugging Tools' for more information."
     ;; sequences."
     (set! magit-with-editor-envvar magit-with-editor-envvar)
 
-    (define *magit-with-editor-function* (make-parameter #f))
+    (define *magit-with-editor-function*
+      (make-parameter
+       (lambda (envvar thunk) (%with-editor-runtime envvar thunk))))
     ;; ^ The with-editor seam. Emacs's `magit-with-editor' expands to
     ;; `(with-editor* magit-with-editor-envvar BODY...)', and
     ;; `with-editor*' is the with-editor package's macro. The seam takes
-    ;; the environment variable's name and a thunk for the body; until
-    ;; `with-editor.scm' exists its default signals.
+    ;; the environment variable's name and a thunk for the body, and its
+    ;; default is with-editor's runtime - a procedure, where Emacs
+    ;; splices the macro, because a library's macro cannot be applied as
+    ;; a value here. A test that wants to skip setting an editor up
+    ;; overrides the parameter.
 
     (define *magit-process-popup-time* (make-parameter -1))
     ;; ^ GNU Emacs's `magit-process-popup-time' (`magit-process.el'):
@@ -699,8 +707,8 @@ See info node `(magit)Debugging Tools' for more information."
 
     (define (magit--with-editor envvar thunk)
       ;; The C's `(with-editor* magit-with-editor-envvar BODY...)' goes
-      ;; through `*magit-with-editor-function*' - with-editor is a
-      ;; package of its own and is a named gap until it is ported.
+      ;; through `*magit-with-editor-function*', which is with-editor's
+      ;; runtime - a library's macro cannot be applied as a value here.
       ;;--------------------------------------------------------------
       (let ((f (*magit-with-editor-function*)))
         (if f

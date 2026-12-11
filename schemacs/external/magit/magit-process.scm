@@ -15,12 +15,13 @@
   ;; magit-git.scm declares; magit-git cannot import it back (a cycle),
   ;; so the wrappers there stay and delegate.
   ;;
-  ;; **`with-editor` is behind a signalling seam.** Its real
-  ;; implementation needs `server.el` (emacsclient/server-eval), which
-  ;; this tree does not have. `*with-editor*-function*` and
-  ;; `*with-editor-set-process-filter-function*` are parameters; the
-  ;; defaults signal, naming with-editor. The asynchronous tranche uses
-  ;; them.
+  ;; **`with-editor` is installed, not a gap.** The package is ported
+  ;; (`(schemacs external with-editor with-editor)`), so
+  ;; `*with-editor*-function*` and
+  ;; `*with-editor-set-process-filter-function*` default to its runtime
+  ;; and its filter setter, and `*with-editor-emacsclient-executable*`
+  ;; is re-exported from it - one variable, as in Emacs. The parameters
+  ;; stay so a test can stand in for the editor.
   ;;
   ;; A `defcustom` is a parameter named `*...*`, read/set by calling it
   ;; (AGENTS.md).
@@ -43,6 +44,9 @@
             (cond-let--while-let while-let))
     (only (schemacs external cond-let cond-let) cond-let)
     (schemacs external llama llama)
+    (only (schemacs external with-editor with-editor)
+          %with-editor-runtime with-editor-set-process-filter
+          *with-editor-emacsclient-executable*)
     (only (schemacs external magit magit-base)
           *magit-start-process-function*
           magit--ellipsis magit-confirm magit-msg)
@@ -585,7 +589,7 @@ optional NODISPLAY is non-nil also display it."
                (file-remote-p (default-directory)))
            (magit-start-git #f args)
            (begin
-             (setenv "MAGIT_HOOK_EDITOR" (getenv (magit-with-editor-envvar)))
+             (setenv "MAGIT_HOOK_EDITOR" (getenv magit-with-editor-envvar))
              (magit-start-git #f args)))))
 
     (define (magit-run-git-sequencer . args)
@@ -689,13 +693,20 @@ optional NODISPLAY is non-nil also display it."
           (cons (cons 'process 'magit-process-section)
                 (assq-delete-all 'process magit--section-type-alist)))
 
-    (define *with-editor*-function* (make-parameter #f))
-    (define *with-editor-set-process-filter-function* (make-parameter #f))
-    (define *with-editor-emacsclient-executable* (make-parameter #f))
-    ;; ^ `with-editor-emacsclient-executable' (`with-editor.el'): the
-    ;; editor's client. with-editor is the approved seam; while nothing
-    ;; installs it, this is `#f' and Magit starts Git without wrapping
-    ;; the editor, which is what Emacs does when it cannot find one.
+    (define *with-editor*-function*
+      (make-parameter
+       (lambda (envvar thunk) (%with-editor-runtime envvar thunk))))
+    (define *with-editor-set-process-filter-function*
+      (make-parameter with-editor-set-process-filter))
+    ;; ^ with-editor's runtime and filter setter. Emacs writes
+    ;; `(with-editor* ...)` and `(with-editor-set-process-filter ...)`
+    ;; directly; a library's macro cannot be a value here, so the
+    ;; runtime half is what the parameter is seeded with, and the
+    ;; parameters stay for a test that stands in for the editor.
+    ;;
+    ;; `*with-editor-emacsclient-executable*' is imported and
+    ;; re-exported above: it is with-editor's own option
+    ;; (`with-editor.el`), one variable as in Emacs, not a second copy.
     (define (with-editor*-available?)
       (and (*with-editor*-function*)
            (*with-editor-set-process-filter-function*)))

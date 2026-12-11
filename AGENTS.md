@@ -29033,3 +29033,124 @@ The evaluator is Scheme (the tree's standing departure), so the code a
 user types at C-j is Scheme; `(if #f 1)` returns the unspecified value
 and prints as the runtime writes it, while `(and #f 1)` - Emacs's nil -
 prints `nil`.
+
+# Handoff - Customize's colour crash, and Magit's "c" (2026-12-11)
+
+Two reports from using the editor, fixed at the level Emacs has each
+rule; DEPARTURES.md's section of this date has the C and the detail.
+
+## The Customize Face crash
+
+`M-x customize-face RET mode-line` died in `reverse` on
+`(foreground-color . "#64887b")`.  `wid-edit.el`'s colour widget builds
+its sample as `(list (cons 'foreground-color VALUE))`, and
+`merge_face_ref`'s **first** arm (`xfaces.c:2727`) is that shape - one
+of `(FOREGROUND-COLOR . COLOR)`/`(BACKGROUND-COLOR . COLOR)`, mapped to
+`:foreground`/`:background`.  `schemacs/xfaces.scm` had no such arm, so
+the dotted pair was merged as a list of face references and `reverse`
+got it.  A non-string colour is ignored, which is the C's display path
+(ERR_MSGS nil: invalid, merge nothing).
+
+`test/xfaces-test.scm` has both rows and they were seen failing with
+the arm removed.
+
+## Magit's "c": the minor-mode variable read as its command
+
+`c` runs `magit-commit`, whose body calls `magit-commit-message-buffer`
+and falls back to `(transient-setup 'magit-commit)`.  That function
+reads Emacs's **variable** `git-commit-mode`; here the variable is a
+buffer-local slot behind `git-commit-mode-variable`, and the binding of
+the same name is the command - a procedure, so always true.  Every
+buffer in the repository matched, the command answered the status
+buffer, and no menu appeared.  Both sites (`magit-commit-message-buffer`
+and `magit-commit-diff`, the server-switch hook) read
+`(git-commit-mode-variable)` now.
+
+Two smaller fixes in the same function: `find-file-visit-truename` is
+`parameterize`d (the option is a parameter, read by `magit-toplevel` in
+another module), and the buffer list is Emacs's one list.  A scan for
+the other five minor-mode names across the Magit libraries found no
+further site; **when porting an Elisp read of a minor-mode variable,
+use the `-variable` accessor.**
+
+Also fixed: `magit-status` read its optional `cache` with `(cadr args)`
+unconditionally (one-argument `(magit-status DIR)` raised where
+`(cadr nil)` is nil in Emacs).
+
+## Tests
+
+`test/xfaces-test.scm` 19 (the two colour rows),
+`test/external/magit/magit-commit-test.scm` 9 (message buffer without
+and with the mode), `test/external/magit/magit-status-test.scm` 12 (the
+one-argument call), each seen failing on the old code.
+`tools/pty-check.py`'s `magit` gained the `c` segment: `C-x g`, `c`,
+wait for "Arguments", assert "Create"/"Commit" draw; seen failing with
+the old reads (screen: the status buffer only).
+
+## Verification
+
+xfaces is shared, so the full suite battery and the pty battery were
+the gates: **242 suites, exit 0**, and `tools/pty-check.py` **130/130**,
+run alone on the settled tree (`xfaces-test` 19, `cus-edit-ui-test` 97,
+`magit-commit-test` 9, `magit-status-test` 12).
+A running editor keeps the code it started with - restart, and
+`make -j8 all && make install-local` refreshes the installed `se`.
+
+# Handoff - with-editor wired, so Magit can commit (2026-12-11)
+
+Chris's report: committing from Magit said "magit-with-editor:
+with-editor is not ported".  with-editor has been ported since
+2026-12-08, but nothing installed it on the seams magit-git.scm and
+magit-process.scm declare.  DEPARTURES.md's section of this date has
+the C, the measurements and the crash; this is what the next session
+needs.
+
+## What changed
+
+- `with-editor.scm` exports **`%with-editor-runtime`** - the runtime
+  half of its macros - because a macro cannot be a value for the seam
+  parameter.  `*magit-with-editor-function*` (magit-git) now defaults
+  to it; `*with-editor*-function*` and
+  `*with-editor-set-process-filter-function*` (magit-process) default
+  to the runtime and `with-editor-set-process-filter`; and
+  `*with-editor-emacsclient-executable*` is imported and re-exported
+  from with-editor (one variable, as in Emacs).  The parameters stay
+  so tests can stand in for the editor.
+- The duplicate `%us` in with-editor.scm is gone (its only compile
+  warning).
+- **`magit-with-editor-envvar` was called as a function** in
+  `magit-run-git-with-editor`'s editor branch - a plain string, "Wrong
+  type to apply" - reachable only now that the branch is.  Fixed; the
+  process suite pins it.
+
+## The crash a checkout sees, and its documented cause
+
+In a pty, `C-x g`, `c`, `c`, a message, `C-c C-c`: `COMMIT_EDITMSG`
+opens through the ported server, the commit is recorded, and at `-O2`
+the editor dies with SIGSEGV (139) in `with-editor-finish`'s
+`(accept-process-output #f 0.1)` - the known Guile 3.0.11 miscompile
+(`process.scm`'s Makefile `-O1` rule).  A/B: `-O2` crashes, `-O1`
+survives, same commit.  `make install-local` ships the `-O1` object;
+a checkout cache needs the explicit `-O1` compile:
+
+    SITE=${XDG_DATA_HOME:-$HOME/.local/share}/guile/site/3.0
+    FB=$(guile -q -c '(display %compile-fallback-path)')
+    guile -L . -L "$SITE" -c "(compile-file \"$PWD/schemacs/process.scm\" #:output-file \"$FB$PWD/schemacs/process.scm.go\" #:optimization-level 1)"
+
+Do that after clearing a cache, or a commit in a checkout editor can
+kill it.
+
+## Verification
+
+magit-process-test 53 (the two new seam rows, seen failing on the old
+`#f` defaults), with-editor-test 12, magit-commit-test 9,
+magit-status-test 12, magit-git-test 278.  The full suite battery on the
+settled tree is **242 suites, exit 0**, and `tools/pty-check.py` is
+**130/130**, run alone - its `magit` check presses `c` and asserts the
+commit menu draws.  `tools/gen-imports.scm --check` is clean (external
+package libraries are not in `imports.scm`).  `build/schemacs/process.go`
+is the Makefile's `-O1` object (856,907 bytes) and is what the install
+copied into `~/.local/lib/guile/3.0/site-ccache`.
+A running editor keeps its code - restart; `make -j8 all &&
+make install-local` refreshes the installed `se` with the `-O1`
+objects.
