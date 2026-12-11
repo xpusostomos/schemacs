@@ -29393,3 +29393,29 @@ came from and the full carried/not list.  What the next session needs:
 
 A running editor keeps the code it started with: restart, and
 `make -j8 all && make install-local` for the installed `se`.
+
+# Handoff - `move-file-to-trash`, and `file-already-exists` (2026-12-12)
+
+The last small named Magit gap of `files.el` is ported:
+`schemacs/files.scm` has `trash-directory` (`*trash-directory*`),
+`trash--hexify-table`, `directory-empty-p` and `move-file-to-trash`
+(`files.el:9130`), and `delete-file`/`delete-directory` take their real
+TRASH arms (`files.el:6869`, `:6905`). DEPARTURES.md's section of this
+date has every rule and the named departure; what the next session
+needs:
+
+- **`file-already-exists` is a record condition now**, defined in
+  `fileio.scm` where `fileio.c` defines it, raised by `write-region`'s
+  `excl` arm and by `%file-already-exists`, and rendered by the command
+  reporter in `keyboard.scm`. The C's two raisers use different texts -
+  measured: `(file-already-exists "File exists" FILE)` from
+  `write-region`, `"File already exists"` from `rename-file`.
+- The freedesktop branch reproduces the C's `.trashinfo` machinery
+  (O_EXCL, the two uniquification fallbacks); `parameterize`, never
+  `let`, for its three parameters.
+- `system-move-file-to-trash` is w32-only and the branch is a named
+  absence; `connection-local-value` reads the parameter.
+- The remaining unported packages on the old list are unchanged:
+  diff-mode, vc, crm/completion-in-region, parse-time/iso8601,
+  which-func, `make-indirect-buffer`, and the separate packages (epa,
+  message, project, Info, gravatar, icons, elp, forge).

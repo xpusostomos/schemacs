@@ -137,6 +137,12 @@
    find-file-name-handler
    make-directory-internal
    rename-file
+   ;; `file-already-exists', the condition `fileio.c' defines
+   ;; (`syms_of_fileio'): `move-file-to-trash' catches it to uniquify a
+   ;; name, as the C's `condition-case' does.
+   <file-already-exists> make-file-already-exists file-already-exists?
+   file-already-exists-message file-already-exists-filename
+   file-already-exists-error
    make-symbolic-link add-name-to-file
    set-file-modes set-default-file-modes set-file-times
    file-newer-than-file-p
@@ -1115,6 +1121,42 @@
       ;;--------------------------------------------------------------
       (guard (e (#t #f)) (delete-file (expand-file-name filename))))
 
+    ;;----------------------------------------------------------------
+    ;; `file-already-exists' as a condition
+    ;;
+    ;; The C defines it in `syms_of_fileio` (`fileio.c:6793`) as a
+    ;; condition of its own, below `file-error`: `report_file_errno`
+    ;; answers it for EEXIST (`:278`) and `barf_or_query_if_file_exists`
+    ;; signals it (`:2215`).  This tree has one error condition, so the
+    ;; callers that have to *tell it apart* - `move-file-to-trash`
+    ;; catches it to uniquify a name, as the C's `condition-case`
+    ;; does - get it as a record, the `<search-failed>` pattern.
+    ;; `file-already-exists-error` renders Emacs's
+    ;; `error-message-string`: "MESSAGE: FILE" ("File exists" from
+    ;; `write-region`'s `report_file_errno`, "File already exists" from
+    ;; `barf_or_query_if_file_exists`).
+    ;;----------------------------------------------------------------
+    (define-record-type <file-already-exists>
+      (make-file-already-exists message filename) file-already-exists?
+      (message file-already-exists-message)
+      (filename file-already-exists-filename))
+
+    (define (file-already-exists-error err)
+      (string-append (file-already-exists-message err) ": "
+                     (file-already-exists-filename err)))
+
+    (define (%file-already-exists newname)
+      ;; `barf_or_query_if_file_exists`' non-interactive arm
+      ;; (`fileio.c:2214`): a directory is the C's `file-error` "File is
+      ;; a directory"; anything else is `file-already-exists`, whose
+      ;; message `error-message-string` renders as "File already exists:
+      ;; NAME".
+      ;;--------------------------------------------------------------
+      (if (file-directory-p newname)
+          (error "File is a directory: ~a" newname)
+          (raise (make-file-already-exists "File already exists"
+                                           newname))))
+
     (define (rename-file file newname . rest)
       ;; GNU Emacs's `rename-file' (fileio.c:2724): "Rename FILE as
       ;; NEWNAME. Both args must be strings. If NEWNAME is a directory
@@ -1130,7 +1172,7 @@
       ;;--------------------------------------------------------------
       (let ((ok (and (pair? rest) (car rest))))
         (when (and (not ok) (file-exists-p newname))
-          (error "Renaming: file already exists" newname))
+          (%file-already-exists (expand-file-name newname)))
         (rename-file-internal (expand-file-name file) newname)))
 
     (define (rename-file-internal file newname)
@@ -1212,17 +1254,6 @@
       (catch 'system-error
         (lambda () (cons #t (thunk)))
         (lambda args (cons #f (car (list-ref args 4))))))
-
-    (define (%file-already-exists newname)
-      ;; `barf_or_query_if_file_exists`' non-interactive arm
-      ;; (`fileio.c:2214`): a directory is the C's `file-error` "File is
-      ;; a directory"; anything else is `file-already-exists`, whose
-      ;; message `error-message-string` renders as "File already exists:
-      ;; NAME".
-      ;;--------------------------------------------------------------
-      (if (file-directory-p newname)
-          (error "File is a directory: ~a" newname)
-          (error "File already exists: ~a" newname)))
 
     (define (make-symbolic-link target linkname . rest)
       ;; GNU Emacs's `make-symbolic-link` (`fileio.c:2911`): "Make a

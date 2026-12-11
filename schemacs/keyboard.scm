@@ -62,6 +62,10 @@
     ;; printing "error".
     (only (schemacs syntax) scan-error? scan-error-string)
     (only (schemacs search) search-failed? search-failed-error)
+    ;; `fileio.c`'s `file-already-exists` condition (`move-file-to-trash`
+    ;; raises and catches it) is rendered as Emacs's
+    ;; `error-message-string` does, "File already exists: FILE".
+    (only (schemacs fileio) file-already-exists? file-already-exists-error)
     
     (only (schemacs command)
           command-record-filed
@@ -911,6 +915,7 @@
           (quit "Quit")
           ((scan-error? ex) (scan-error-string ex))
           ((search-failed? ex) (search-failed-error ex))
+          ((file-already-exists? ex) (file-already-exists-error ex))
           ((error-object? ex)
            (let ((message (error-object-message ex))
                  (irritants (error-object-irritants ex)))

@@ -16,8 +16,9 @@
 ;;-------------------------------------------------------------
 (import
  (scheme base)
- (only (guile) getenv mkdir sort symlink delete-file string-rindex
+ (only (guile) getenv setenv unsetenv mkdir sort symlink delete-file string-rindex
        call-with-output-file)
+ (only (srfi srfi-13) string-contains)
  (only (srfi 64) test-assert test-equal test-begin test-end)
  
  (only (schemacs buffer) buffer-local-value default-directory current-buffer allocate-buffer
@@ -32,7 +33,10 @@
  (only (schemacs fileio)
        directory-file-name file-directory-p file-name-case-insensitive-p
        file-name-directory-part file-name-nondirectory-part expand-file-name
-       file-exists-p set-file-times file-modes)
+       file-exists-p set-file-times file-modes rename-file
+       <file-already-exists> make-file-already-exists file-already-exists?
+       file-already-exists-message file-already-exists-filename
+       file-already-exists-error)
  (only (schemacs search) regexp-quote)
  (only (schemacs files)
        insert-file-contents
@@ -57,8 +61,13 @@
        file-modes-symbolic-to-number file-modes-char-to-who
        file-modes-rights-to-number default-file-modes
        file-in-directory-p file-equal-p copy-directory delete-directory
-       locate-user-emacs-file convert-standard-filename with-file-modes)
- (only (schemacs diredc) file-name-all-completions file-attributes))
+       locate-user-emacs-file convert-standard-filename with-file-modes
+       write-region move-file-to-trash *trash-directory*
+       *delete-by-moving-to-trash* directory-empty-p)
+ (rename (only (schemacs files) delete-file)
+         (delete-file files-delete-file))
+ (only (schemacs diredc) file-name-all-completions file-attributes
+       directory-files))
 
 (setvbuf (current-output-port) 'none)
 
@@ -690,3 +699,138 @@
 (delete-file %tilde-file)
 
 (test-end "schemacs_editor_files_tilde")
+
+(test-begin "schemacs_editor_files_trash")
+
+;; `file-already-exists` is `fileio.c`'s condition (`syms_of_fileio`),
+;; and the two raisers name it with the texts Emacs measured:
+;;
+;;   (write-region "" nil FILE nil nil nil 'excl)
+;;     -> (file-already-exists "File exists" FILE)
+;;   (rename-file FILE FILE)
+;;     -> (file-already-exists "File already exists" FILE)
+;;--------------------------------------------------------------
+(define %excl-file (make-temp-file "schemacs-excl"))
+(test-equal "write-region's excl arm signals file-already-exists"
+  (list "File exists" %excl-file)
+  (guard (e ((file-already-exists? e)
+             (list (file-already-exists-message e)
+                   (file-already-exists-filename e))))
+    (write-region "" #f %excl-file #f 0 #f 'excl)
+    'no-error))
+(test-equal "rename-file's arm renders File already exists"
+  (string-append "File already exists: " %excl-file)
+  (guard (e ((file-already-exists? e) (file-already-exists-error e)))
+    (rename-file %excl-file %excl-file)
+    "no-error"))
+(files-delete-file %excl-file)
+
+;; The `trash-directory` branch (`files.el:9161`): the file lands under
+;; that directory under its own name, and a second of the same name is
+;; uniquified through `find-backup-file-name`.
+(define %trash-root (make-temp-file "schemacs-trash" 'dir))
+(define %trash-src (make-temp-file "schemacs-trash-src"))
+(call-with-output-file %trash-src (lambda (p) (display "one\n" p)))
+(test-equal "move-file-to-trash moves the file under trash-directory"
+  #t
+  (parameterize ((*trash-directory* %trash-root))
+    (move-file-to-trash %trash-src)
+    (and (not (file-exists-p %trash-src))
+         (file-exists-p
+          (string-append %trash-root "/"
+                         (file-name-nondirectory-part %trash-src))))))
+(define %trash-src2 (make-temp-file "schemacs-trash-src"))
+(call-with-output-file %trash-src2 (lambda (p) (display "two\n" p)))
+(test-equal "a repeated name is uniquified, so both survive"
+  #t
+  (parameterize ((*trash-directory* %trash-root))
+    (move-file-to-trash %trash-src2)
+    ;; The first file is there and the second under a backup name.
+    (and (file-exists-p (string-append
+                         %trash-root "/"
+                         (file-name-nondirectory-part %trash-src)))
+         (> (length (directory-files %trash-root #f "schemacs-trash-src"))
+            1))))
+
+;; `delete-file` with TRASH (`files.el:6869`).
+(define %del-src (make-temp-file "schemacs-del-src"))
+(test-equal "delete-file with TRASH honours delete-by-moving-to-trash"
+  '(#t #t)
+  (parameterize ((*delete-by-moving-to-trash* #t)
+                 (*trash-directory* %trash-root))
+    (files-delete-file %del-src #t)
+    (list (not (file-exists-p %del-src))
+          (file-exists-p (string-append
+                          %trash-root "/"
+                          (file-name-nondirectory-part %del-src))))))
+
+;; `delete-directory`'s trash arm (`files.el:6905`).
+(define %del-dir (make-temp-file "schemacs-del-dir" 'dir))
+(test-equal "an empty directory is trashed"
+  #t
+  (parameterize ((*delete-by-moving-to-trash* #t)
+                 (*trash-directory* %trash-root))
+    (delete-directory %del-dir #f #t)
+    (not (file-exists-p %del-dir))))
+(define %full-dir (make-temp-file "schemacs-full-dir" 'dir))
+(call-with-output-file (string-append %full-dir "/x")
+  (lambda (p) (display "x\n" p)))
+(test-equal "a non-empty directory refuses without RECURSIVE"
+  "Directory is not empty, not moving to trash"
+  (parameterize ((*delete-by-moving-to-trash* #t)
+                 (*trash-directory* %trash-root))
+    (message-of (lambda () (delete-directory %full-dir #f #t)))))
+(test-equal "and with RECURSIVE it is trashed whole"
+  #t
+  (parameterize ((*delete-by-moving-to-trash* #t)
+                 (*trash-directory* %trash-root))
+    (delete-directory %full-dir #t #t)
+    (not (file-exists-p %full-dir))))
+
+;; `directory-empty-p` (`files.el:1145`).
+(define %empty (make-temp-file "schemacs-empty" 'dir))
+(define %nonempty (make-temp-file "schemacs-nonempty" 'dir))
+(call-with-output-file (string-append %nonempty "/x")
+  (lambda (p) (display "x" p)))
+(test-equal "directory-empty-p"
+  '(#t #f #f)
+  (list (directory-empty-p %empty)
+        (directory-empty-p %nonempty)
+        (directory-empty-p (string-append %empty "/missing"))))
+
+;; The freedesktop.org branch (`files.el:9183`): `$XDG_DATA_HOME/Trash`
+;; gets files/ and info/, the info file is URL-encoded (a space is %20)
+;; and carries a DeletionDate.
+(define %xdg (make-temp-file "schemacs-xdg" 'dir))
+(define %fd-dir (make-temp-file "schemacs-fd" 'dir))
+(define %fd-src (string-append %fd-dir "/a b.txt"))
+(call-with-output-file %fd-src (lambda (p) (display "fd\n" p)))
+(define %fd-info (string-append %xdg "/Trash/info/a b.txt.trashinfo"))
+(test-equal "the freedesktop branch writes files/ and info/"
+  #t
+  (let ((old (getenv "XDG_DATA_HOME")))
+    (dynamic-wind
+      (lambda () (setenv "XDG_DATA_HOME" %xdg))
+      (lambda ()
+        (parameterize ((*trash-directory* #f))
+          (move-file-to-trash %fd-src)
+          (and (not (file-exists-p %fd-src))
+               (file-exists-p (string-append %xdg "/Trash/files/a b.txt"))
+               (file-exists-p %fd-info))))
+      (lambda ()
+        (if old (setenv "XDG_DATA_HOME" old) (unsetenv "XDG_DATA_HOME"))))))
+(test-equal "the info file is URL-encoded and dated"
+  '(#t #t #t)
+  (let ((info (call-with-input-file %fd-info
+                (lambda (p)
+                  (let loop ((chars '()))
+                    (let ((c (read-char p)))
+                      (if (eof-object? c)
+                          (list->string (reverse chars))
+                          (loop (cons c chars)))))))))
+    (list (and (string-contains info "Path=") #t)
+          (and (string-contains info "a%20b.txt") #t)
+          (and (string-contains info "DeletionDate=") #t))))
+
+(test-end "schemacs_editor_files_trash")
+

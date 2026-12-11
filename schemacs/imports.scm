@@ -1536,6 +1536,7 @@
     *transient-post-exit-hook*
     *transient-setup-buffer-hook*
     *transpose-sexps-function*
+    *trash-directory*
     *truncate-partial-width-windows*
     *tty-colors*
     *tty-menu--initial-menu-x*
@@ -1629,6 +1630,7 @@
     /=
     <display>
     <eieio-default-superclass>
+    <file-already-exists>
     <fringe-bitmap>
     <fringe-draw-params>
     <glyph-matrix>
@@ -4371,6 +4373,7 @@
     dir-locals-to-string
     directory-abbrev-apply
     directory-abbrev-make-regexp
+    directory-empty-p
     directory-entries
     directory-file-name
     directory-files
@@ -5648,6 +5651,10 @@
     field-string
     field-string-no-properties
     file-accessible-directory-p
+    file-already-exists-error
+    file-already-exists-filename
+    file-already-exists-message
+    file-already-exists?
     file-attribute-access-time
     file-attribute-device-number
     file-attribute-group-id
@@ -6904,6 +6911,7 @@
     make-empty-face
     make-empty-file
     make-face
+    make-file-already-exists
     make-file-notify
     make-frame
     make-frame-command
@@ -7252,6 +7260,7 @@
     mouse-wheel-text-scale
     mouse-wheel-tilt-scroll
     mouse-wheel-up-event
+    move-file-to-trash
     move-marker
     move-overlay
     move-past-close-and-reindent
@@ -9756,6 +9765,7 @@
     transpose-sexps
     transpose-sexps-default-function
     transpose-words
+    trash--hexify-table
     truncate-line
     truncate-string-ellipsis
     truncate-string-ellipsis-string

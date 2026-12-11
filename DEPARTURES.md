@@ -38043,7 +38043,7 @@ Each of these is an Emacs package Magit talks to, not Magit code:
 | `completion-in-region` + `crm.el` (`completing-read-multiple`) | COMPLETION-PLAN step G; crm is 289 lines on top of it |
 | `parse-time.el` + `iso8601.el` (`date-to-time`, blame dates) | ~630 lines |
 | `which-func.el` | 412 lines, over imenu (ported) |
-| `move-file-to-trash` | ~120 lines; needs `connection-local-value` (or a substitution) and `with-file-modes` |
+| ~~`move-file-to-trash`~~ | ported 2026-12-12 (with `file-already-exists`, below) |
 | `make-indirect-buffer` | an indirect-buffer primitive; a buffer.c pass |
 | `epa`, `message.el`, `project.el`, `Info`, `gravatar`, `all-the-icons`/`nerd-icons`, `elp`, `forge` | each a package of its own |
 
@@ -38352,3 +38352,85 @@ command a `transient-define-suffix`.  Emacs does not: the suffix is
 gave a plain command suffix metadata) but wrong, and it is removed.
 `magit-diff-test` pins both facts: the revision diffstat jumper has a
 `transient--suffix`, the plain jumper does not.
+
+# `move-file-to-trash`, and `file-already-exists` as a condition
+# (2026-12-12)
+
+The last named Magit gap that was a small `files.el` function is ported:
+`schemacs/files.scm` has `trash-directory` (a `define-custom` parameter,
+`*trash-directory*`), `trash--hexify-table`, `directory-empty-p` and
+`move-file-to-trash` (`files.el:9130`-`:9280`), in the file's order;
+`delete-file` and `delete-directory` now take their real TRASH arms
+(`files.el:6869`, `:6905`) instead of signalling.
+
+## The two branches, and the one the C has that this tree cannot
+
+- `(connection-local-value trash-directory)` is this tree's plain read of
+  `(*trash-directory*)`: there are no connection profiles (no TRAMP), so
+  the C's connection-local value is the global one.
+- `system-move-file-to-trash` is `w32fns.c`'s; `(fboundp ...)` is the
+  constant false here, so the w32 branch is not carried and is named at
+  the arm.
+- The freedesktop.org branch is the C's: `$XDG_DATA_HOME/Trash` (or
+  `~/.local/share`), the permission and subdirectory guards, `files/`
+  and `info/` created with mode `#o700`, the URL-encoded `Path=` (the
+  C's unreserved-character list, `/` kept literal), a
+  `DeletionDate=` from `format-time-string "%Y-%m-%dT%T"`, the
+  `O_EXCL` `.trashinfo` write and the C's two uniquification fallbacks
+  (`make-temp-file` under the trash directory, then a temp `.trashinfo`
+  when the exclusive write loses a race), and the directory case copied
+  with `copy-directory` and removed recursively.
+- The C's `let`s of `delete-by-moving-to-trash`, `version-control` and
+  `backup-directory-alist` are `parameterize`s: all three are parameters
+  here, and a Scheme `let` would shadow the parameter object while the
+  callee still read the old value.
+
+## `file-already-exists` is a condition, as `fileio.c` defines it
+
+The C defines it in `syms_of_fileio` (`fileio.c:6793`) as a condition
+below `file-error`, and `move-file-to-trash` is the first caller that
+must *tell it apart*: its `.trashinfo` race arm is
+`(condition-case ... (file-already-exists (uniquify ...)))`. This tree
+has one `error` condition, so it now has a record condition, the
+`<search-failed>` pattern:
+
+- `schemacs/fileio.scm` has `<file-already-exists>`,
+  `make-file-already-exists`, `file-already-exists?`,
+  `file-already-exists-message`, `file-already-exists-filename` and
+  `file-already-exists-error` (Emacs's `error-message-string` rendering,
+  `"MESSAGE: FILE"`). They are defined above `rename-file`, which is the
+  C's own order (the barf helper precedes `rename-file`).
+- `write-region`'s `excl` arm raises it for `EEXIST`, with the errno's
+  text: measured on Emacs 31.1,
+  `(write-region "" nil FILE nil nil nil 'excl)` is
+  `(file-already-exists "File exists" FILE)`.
+- `%file-already-exists` (the non-interactive
+  `barf_or_query_if_file_exists`, used by `rename-file`,
+  `make-symbolic-link` and `add-name-to-file`) raises it with the other
+  text: measured, `(rename-file FILE FILE)` is
+  `(file-already-exists "File already exists" FILE)`. A directory keeps
+  the C's `file-error` "File is a directory: NAME".
+- `schemacs/keyboard.scm`'s command-error reporter renders it through
+  `file-already-exists-error`, beside `scan-error` and `search-failed`.
+- **A named departure remains**: Emacs's `file-error`/`file-missing`/
+  `permission-denied`/... family is still the one `error` here; only the
+  member a caller in this tree has to distinguish is a record.
+
+## `delete-directory` and `directory-empty-p`
+
+`delete-directory`'s trash arm is the C's ("Move non-empty dir to trash
+only if recursive deletion was requested ... as `move-file-to-trash`
+trashes directories as a unit"), and uses `directory-empty-p`
+(`files.el:1145`, ported here), whose COUNT argument is
+`directory-files`'s fifth and stops before the sort.
+
+## Verification
+
+`test/files-test.scm`'s `schemacs_editor_files_trash` group (11): the
+two `file-already-exists` texts and filenames from `write-region` and
+`rename-file`; the `trash-directory` branch moving the file and
+uniquifying a repeated name; `delete-file` and `delete-directory`
+honouring `delete-by-moving-to-trash` (empty, non-empty without
+RECURSIVE - the C's exact message - and with it); `directory-empty-p`'s
+three answers; and the freedesktop branch's `files/` + `info/`,
+`a%20b.txt` URL-encoding and `DeletionDate=`. `files-test` is 97.

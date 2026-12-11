@@ -9,9 +9,9 @@
   ;; the four readers, where Emacs has them (the two placements are
   ;; marked in place).
   ;;
-  ;; **Gap**: the trash arm of `magit-worktree-delete` goes through
-  ;; `delete-directory`'s TRASH argument, which signals
-  ;; "move-file-to-trash is not ported" (files.scm's named gap).
+  ;; The trash arm of `magit-worktree-delete` goes through
+  ;; `delete-directory`'s TRASH argument, which is now
+  ;; `files.scm`'s `move-file-to-trash` (2026-12-12).
   (export *magit-read-worktree-directory-function*
           *magit-read-worktree-offsite-directory*
           *magit-worktree-read-directory-name-function*

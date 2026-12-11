@@ -42,6 +42,7 @@
           detect-coding-bytes find-operation-coding-system
           coding-system-bom
           decode-eol encode-eol *last-coding-system-used*
+          encode-coding-string
           *coding-system-for-read* *coding-system-for-write*
           decode-coding-bytes)
     (only (schemacs international mule) set-auto-coding)
@@ -81,7 +82,7 @@
           seq-filter seq-take seq-some seq-difference)
     ;; A dir-locals cache entry is valid while the file's modification
     ;; time still matches (`files.el:4962`).
-    (only (schemacs timefns) time-less-p time-equal-p)
+    (only (schemacs timefns) time-less-p time-equal-p format-time-string)
     ;; `hack-dir-local-variables` warns that `coding` cannot be a
     ;; dir-local (`files.el:5186`).
     (only (schemacs core warnings) display-warning)
@@ -228,6 +229,12 @@
           make-directory-internal make-temp-file-internal
           copy-file make-symbolic-link
           file-modes set-file-modes set-file-times file-newer-than-file-p
+          file-name-concat rename-file
+          ;; `file-already-exists` is the condition `move-file-to-trash`
+          ;; catches to uniquify a name, as the C's `condition-case` does.
+          <file-already-exists> make-file-already-exists
+          file-already-exists? file-already-exists-message
+          file-already-exists-filename file-already-exists-error
           %stat-mtime
           file-accessible-directory-p set-default-file-modes
           ;; `dir-locals--all-files' keeps only readable regular files.
@@ -254,7 +261,7 @@
     ;; the truename walk, the home directory, and the last-dot search
     ;; `file-name-sans-extension' does
     (only (guile) canonicalize-path getenv resolve-module string-rindex list-head
-          catch)
+          catch EEXIST list->u32vector)
     ;; `file-name-sans-versions' matches a regexp, as the C's does
     ;; `regexp-quote' and the match-data accessors are what
     ;; `abbreviate-file-name`'s regexp and its `match-beginning 1' need.
@@ -380,6 +387,8 @@
    get-free-disk-space
    *delete-by-moving-to-trash*
    *directory-files-no-dot-files-regexp*
+   *trash-directory* trash--hexify-table directory-empty-p
+   move-file-to-trash
    delete-directory
    delete-file
    make-empty-file
@@ -777,8 +786,17 @@ the message need the numeric APPEND."
                              (cons #f (car (list-ref args 4)))))))
                     (if (car opened)
                         (call-with-port (fdopen (cdr opened) "w") write-bytes)
-                        (error "Opening output file: ~a, ~a"
-                               (strerror (cdr opened)) path)))
+                        ;; `report_file_errno` (`fileio.c:290`): EEXIST is
+                        ;; the `file-already-exists` condition, with the
+                        ;; errno's own text - "File exists". The other
+                        ;; errnos stay the one `error` this tree signals;
+                        ;; `move-file-to-trash` is the caller that has to
+                        ;; tell the two apart.
+                        (if (= (cdr opened) EEXIST)
+                            (raise (make-file-already-exists
+                                    "File exists" path))
+                            (error "Opening output file: ~a, ~a"
+                                   (strerror (cdr opened)) path))))
                   (call-with-port (open-output-file path #:encoding #f)
                                   write-bytes))))
           (*last-coding-system-used* coding)
@@ -4033,16 +4051,15 @@ If called interactively, then PARENTS is non-nil."
       ;; non-nil means to trash the file instead of deleting, provided
       ;; `delete-by-moving-to-trash' is non-nil."
       ;;
-      ;; `move-file-to-trash' is not ported, and the arm that calls it
-      ;; cannot be reached while `delete-by-moving-to-trash' is false,
-      ;; which is its default.
+      ;; The handler arm is nil here (no file name handlers), and the
+      ;; trash arm is `move-file-to-trash`, as `files.el:6869`.
       ;;--------------------------------------------------------------
       (let ((trash (if (pair? rest) (car rest) #f)))
         (if (and (file-directory-p filename) (not (file-symlink-p filename)))
             (error "Removing old name: is a directory")
             (let ((filename (expand-file-name filename)))
               (cond ((and (*delete-by-moving-to-trash*) trash)
-                     (error "move-file-to-trash is not ported"))
+                     (move-file-to-trash filename))
                     (else (delete-file-internal filename)))))))
 
     (define (delete-directory directory . rest)
@@ -4054,19 +4071,20 @@ If called interactively, then PARENTS is non-nil."
       ;; The C's `(files--force t #'directory-files ...)' is an
       ;; autoload-forcing call, which has no equivalent here, and its
       ;; `(files--force t #'delete-file file)' likewise; the calls are
-      ;; made directly. `move-file-to-trash' is not ported, as in
-      ;; `delete-file' above.
+      ;; made directly.
       ;;--------------------------------------------------------------
       (let* ((recursive (if (pair? rest) (car rest) #f))
              (trash (if (and (pair? rest) (pair? (cdr rest))) (cadr rest) #f))
              (directory (directory-file-name (expand-file-name directory))))
         (cond
          ((and (*delete-by-moving-to-trash*) trash)
-          (if (not (or recursive
-                       (null? (directory-files directory #t
-                                               *directory-files-no-dot-files-regexp*))))
+          ;; "Move non-empty dir to trash only if recursive deletion was
+          ;; requested. ... As `move-file-to-trash' trashes directories
+          ;; (empty or otherwise) as a unit, we do not need to recurse
+          ;; here."
+          (if (not (or recursive (directory-empty-p directory)))
               (error "Directory is not empty, not moving to trash")
-              (error "move-file-to-trash is not ported")))
+              (move-file-to-trash directory)))
          (else
           ;; "Otherwise, call ourselves recursively if needed."
           (when (or (not recursive)
@@ -4085,6 +4103,197 @@ If called interactively, then PARENTS is non-nil."
                        files)
                       #t))
             (delete-directory-internal directory))))))
+
+    ;;----------------------------------------------------------------
+    ;; Trashcan handling - `files.el:9128'.
+    ;;----------------------------------------------------------------
+
+    (define-custom *trash-directory* #f
+      "Directory for `move-file-to-trash' to move files and directories to.\nThis directory is used only when the function `system-move-file-to-trash'\nis not defined.\nRelative paths are interpreted relative to `default-directory'.\nIf the value is nil, Emacs uses a freedesktop.org-style trashcan."
+      :type '(choice (const nil) directory)
+      :group 'auto-save
+      :version "23.2")
+    ;; ^ GNU Emacs's `trash-directory' (`files.el:9130'). A parameter
+    ;; like every `define-custom'; the C's
+    ;; `(connection-local-value trash-directory)` is this tree's plain
+    ;; read, because there are no connection profiles here.
+
+    (define trash--hexify-table #f)
+    ;; ^ `(defvar trash--hexify-table)` (`files.el:9140'): built once, on
+    ;; the first trashing, by `move-file-to-trash' itself.
+
+    (define (directory-empty-p dir)
+      ;; GNU Emacs's `directory-empty-p' (`files.el:1145'): "Return t if
+      ;; DIR names an existing directory containing no other files.
+      ;; Return nil if DIR does not name a directory, or if there was
+      ;; trouble determining whether DIR is a directory or empty."
+      ;;--------------------------------------------------------------
+      (and (file-directory-p dir)
+           (null? (directory-files dir #f
+                                   *directory-files-no-dot-files-regexp*
+                                   #t 1))))
+
+    (define-command (move-file-to-trash filename)
+      "Move the file (or directory) named FILENAME to the trash.
+When `delete-by-moving-to-trash' is non-nil, this function is
+called by `delete-file' and `delete-directory' instead of
+deleting files outright.
+
+If the function `system-move-file-to-trash' is defined, call it
+ with FILENAME as an argument.
+Otherwise, if `trash-directory' is non-nil, move FILENAME to that
+ directory.
+Otherwise, trash FILENAME using the freedesktop.org conventions,
+ like the GNOME, KDE and XFCE desktop environments.  Emacs moves
+ files only to \"home trash\", ignoring per-volume trashcans."
+      (interactive "fMove file to trash: ")
+      ;; GNU Emacs's `move-file-to-trash' (`files.el:9144'). The first
+      ;; arm - `(fboundp 'system-move-file-to-trash)` - is the constant
+      ;; #f here: that function is w32fns.c's and is not ported. The
+      ;; other two arms are the C's, in its order.
+      ;;--------------------------------------------------------------
+      (cond
+       ((*trash-directory*)
+        ;; "If `trash-directory' is non-nil, move the file there."
+        (let* ((trash-dir (expand-file-name (*trash-directory*)))
+               (fn (directory-file-name (expand-file-name filename)))
+               (new-fn (concat (file-name-as-directory trash-dir)
+                               (file-name-nondirectory fn))))
+          ;; "We can't trash a parent directory of trash-directory."
+          (if (string-prefix-p fn trash-dir)
+              (error "Trash directory `~a' is a subdirectory of `~a'"
+                     trash-dir filename))
+          (unless (file-directory-p trash-dir)
+            (make-directory trash-dir #t))
+          ;; "Ensure that the trashed file-name is unique."
+          (if (file-attributes new-fn)
+              (parameterize ((version-control #t)
+                             (backup-directory-alist #f))
+                (set! new-fn (car (find-backup-file-name new-fn)))))
+          ;; A parameter is `parameterize`d, never `let`-bound: a `let`
+          ;; would shadow the parameter object and `rename-file` would
+          ;; still read the old value.
+          (parameterize ((*delete-by-moving-to-trash* #f))
+            (rename-file fn new-fn))))
+       (else
+        ;; "Otherwise, use the freedesktop.org method, as specified at
+        ;; https://freedesktop.org/wiki/Specifications/trash-spec"
+        (let* ((xdg-data-dir
+                (directory-file-name
+                 (expand-file-name "Trash"
+                                   (or (getenv "XDG_DATA_HOME")
+                                       "~/.local/share"))))
+               (trash-files-dir (expand-file-name "files" xdg-data-dir))
+               (trash-info-dir (expand-file-name "info" xdg-data-dir))
+               (fn (directory-file-name (expand-file-name filename))))
+          ;; "Check if we have permissions to delete."
+          (unless (file-writable-p
+                   (directory-file-name (file-name-directory fn)))
+            (error "Cannot move ~a to trash: Permission denied" filename))
+          ;; "The trashed file cannot be the trash dir or its parent."
+          (if (string-prefix-p fn trash-files-dir)
+              (error "The trash directory ~a is a subdirectory of ~a"
+                     trash-files-dir filename))
+          (if (string-prefix-p fn trash-info-dir)
+              (error "The trash directory ~a is a subdirectory of ~a"
+                     trash-info-dir filename))
+          ;; "Ensure that the trash directory exists; otherwise, create
+          ;; it."
+          (with-file-modes #o700
+            (unless (file-exists-p trash-files-dir)
+              (make-directory trash-files-dir #t))
+            (unless (file-exists-p trash-info-dir)
+              (make-directory trash-info-dir #t)))
+          ;; "Try to move to trash with .trashinfo undo information."
+          (save-excursion
+            (with-temp-buffer
+              (set!buffer-file-coding-system (current-buffer) 'utf-8-unix)
+              (insert "[Trash Info]\nPath=")
+              ;; "Perform url-encoding on FN. For compatibility with
+              ;; other programs (e.g. XFCE Thunar), allow literal \"/\"
+              ;; for path separators."
+              (unless trash--hexify-table
+                (set! trash--hexify-table (make-vector 256 #f))
+                (let ((unreserved
+                       (map char->integer
+                            (string->list
+                             "/abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.!~*'()"))))
+                  (let loop ((byte 0))
+                    (if (< byte 256)
+                        (begin
+                          (vector-set! trash--hexify-table byte
+                                       (if (memv byte unreserved)
+                                           (string (integer->char byte))
+                                           (string-append
+                                            "%" (if (< byte 16) "0" "")
+                                            (number->string byte 16))))
+                          (loop (+ byte 1)))))))
+              ;; Emacs maps over the UTF-8 *bytes* of FN; the string is
+              ;; always multibyte here, so it always encodes.
+              (let ((encoded (encode-coding-string
+                              (list->u32vector
+                               (map char->integer (string->list fn)))
+                              'utf-8)))
+                (let loop ((i 0))
+                  (if (< i (bytevector-length encoded))
+                      (begin
+                        (insert (vector-ref trash--hexify-table
+                                            (bytevector-u8-ref encoded i)))
+                        (loop (+ i 1))))))
+              (insert "\nDeletionDate="
+                      (format-time-string "%Y-%m-%dT%T")
+                      "\n")
+              ;; "Make a .trashinfo file. Use O_EXCL, as per trash-spec
+              ;; 1.0."
+              (let* ((files-base (file-name-nondirectory fn))
+                     (is-directory (and (file-directory-p fn)
+                                        (not (file-symlink-p fn))))
+                     (overwrite #f)
+                     (info-fn #f))
+                ;; "We're checking further down whether the info file
+                ;; exists, but the file name may exist in the trash
+                ;; directory even if there is no info file for it."
+                (when (file-attributes
+                       (file-name-concat trash-files-dir files-base))
+                  (set! overwrite #t)
+                  (set! files-base
+                        (file-name-nondirectory
+                         (make-temp-file
+                          (file-name-concat trash-files-dir files-base)
+                          is-directory))))
+                (set! info-fn
+                      (file-name-concat trash-info-dir
+                                        (string-append files-base
+                                                       ".trashinfo")))
+                ;; "Re-check the existence (sort of)."
+                (guard (e ((file-already-exists? e)
+                           ;; "Uniquify new-fn. Some file managers do not
+                           ;; like Emacs-style backup file names."
+                           (set! info-fn
+                                 (make-temp-file
+                                  (file-name-concat trash-info-dir files-base)
+                                  #f ".trashinfo"))
+                           (set! files-base
+                                 (substring (file-name-nondirectory info-fn)
+                                            0
+                                            (- (string-length ".trashinfo"))))
+                           (write-region #f #f info-fn #f 'quiet info-fn #f))
+                          (else (raise e)))
+                  (write-region #f #f info-fn #f 'quiet info-fn 'excl))
+                ;; "Finally, try to move the item to the trashcan. ...
+                ;; Rather than worry about whether we're crossing
+                ;; filesystems, just check if we've moving a directory
+                ;; and the target directory already exists."
+                (let ((new-fn (file-name-concat trash-files-dir files-base)))
+                  (parameterize ((*delete-by-moving-to-trash* #f))
+                  (if (or (not is-directory)
+                          (not (file-attributes new-fn)))
+                      (rename-file fn new-fn overwrite)
+                      (begin
+                        (copy-directory fn
+                                        (file-name-as-directory new-fn)
+                                        #t #f #t)
+                        (delete-directory fn #t))))))))))))
 
     (define (file-size-human-readable file-size . rest)
       ;; GNU Emacs's `file-size-human-readable' (files.el:1689): "Produce
