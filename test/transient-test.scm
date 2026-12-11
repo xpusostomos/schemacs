@@ -12,6 +12,7 @@
  (only (srfi 64) test-assert test-equal test-eq test-begin test-end)
  (only (schemacs transient)
        transient-version
+       transient-display-buffer-action
        transient-show-menu transient-enable-menu-navigation
        transient-align-variable-pitch
        transient-default-level transient-save-history
@@ -113,6 +114,15 @@
 (test-assert "an option is listed in its group"
              (pair? (assq 'transient-show-menu
                           (get 'transient 'custom-group))))
+;; Emacs's default (`transient.el:195'): the menu is a SIDE window at the
+;; bottom of the selected frame, so it spans the frame's whole width when
+;; the main area is split left and right. `display-buffer-below-selected'
+;; (the stand-in while side windows were unported) split the selected
+;; window instead and gave a band only under one column.
+(test-equal "the display action is Emacs's bottom side window"
+            '(display-buffer-in-side-window
+              (side . bottom) (dedicated . #t) (inhibit-same-window . #t))
+            (transient-display-buffer-action))
 
 ;; The two obsolete aliases share the new option's parameter object,
 ;; which is what the tree's `define-obsolete-variable-alias' does.

@@ -13,11 +13,12 @@
   ;; that can be given a window configuration to start from - in this
   ;; tree a new frame shows the selected window's buffer and copies
   ;; nothing - which is `window-state-put` applied to a new frame's
-  ;; root, and nothing has asked for it yet. Also not carried, from the
-  ;; same file: the side-window placement functions
-  ;; (`display-buffer-in-side-window' and the `window--make-*' helpers)
-  ;; and the atomic-window ones (`window-atom-root' and friends) -
-  ;; neither side nor atomic windows exist in this tree.
+  ;; root, and nothing has asked for it yet. The side-window placement
+  ;; functions are in `(schemacs window)`, where `display-buffer` and the
+  ;; state functions that need them are (a placement departure: this
+  ;; file's side functions call `display-buffer` helpers below `window`).
+  ;; Also not carried, from the same file: the atomic-window ones
+  ;; (`window-atom-root' and friends) - there are no atomic windows.
   ;;
   ;; See `(schemacs window)` for the tree algebra and
   ;; `combine-windows` it is built on.

@@ -184,7 +184,7 @@
           ;; The `display-buffer' action protocol's frame queries: which
           ;; frames to search, whether a frame may be used, and raising
           ;; the one a window landed on.
-          frame-parameter make-frame-visible raise-frame
+          frame-parameter set-frame-parameter make-frame-visible raise-frame
           visible-frame-list last-nonminibuffer-frame
           window-list-1 next-window window-use-time display-graphic-p
           frame-pixel-width frame-pixel-height
@@ -193,7 +193,7 @@
     ;; most-recently-used order, which is Emacs's `record_buffer';
     ;; `pop-to-buffer' makes a buffer current by name when a string is
     ;; what it was given, and `switch-to-buffer' does the same.
-    (only (schemacs core syntax-macros) dolist)
+    (only (schemacs core syntax-macros) dolist while-e)
     (only (schemacs core gv) gv-define-simple-setter)
     (only (schemacs buffer)
           bury-buffer default-directory erase-buffer
@@ -204,7 +204,8 @@
           set-buffer save-current-buffer
           set!buffer-default-directory set!buffer-file-name set!buffer-read-only
           set-buffer-modified-p
-          with-current-buffer *inhibit-read-only* buffer-pt bufferp
+          with-current-buffer set-buffer-local-value!
+          *inhibit-read-only* buffer-pt bufferp
           buffer-list buffer-live-p buffer-name current-buffer
           buffer-local-value get-buffer
           *buffer-list-update-hook*)
@@ -226,7 +227,12 @@
     ;; `/=` is `data.c`'s, and `quit-restore-window` compares sizes with
     ;; it as the Lisp does.
     (only (schemacs data) /= mod)
-    (only (schemacs fns) mapc %assoc)
+    (only (schemacs symbol-props) get)
+    ;; The side-window options' initializer, and the echo-area message
+    ;; `window--sides-check` reports a reset with.
+    (only (schemacs custom) custom-initialize-default)
+    (only (schemacs editfns) *message-function*)
+    (only (schemacs fns) mapc %assoc nreverse)
     (only (schemacs frame) set!%window-height set!%window-width
           set!%window-top set!%window-left window-internal?)
     (only (schemacs subr) assq-delete-all delq kbd run-hooks user-error nth
@@ -237,7 +243,7 @@
     (only (schemacs insdel) *inhibit-modification-hooks*)
     ;; `temp-buffer-window-show' puts point at the beginning of the
     ;; buffer it is about to show, which `goto-char' is.
-    (only (schemacs editfns) buffer-size char-before goto-char
+    (only (schemacs editfns) buffer-size char-before format goto-char
           narrow-to-region point-max point-min save-excursion
           save-restriction widen)
     ;; `count-screen-lines` measures with `vertical-motion` and asks
@@ -278,7 +284,21 @@
    delete-other-windows-vertically window-in-direction
    window--in-direction-2 window--pop-up-frames window--frame-usable-p
    *posn-at-point-function* *active-minibuffer-window-function*
-   ignore-window-parameters
+   *ignore-window-parameters*
+   ;; Side windows - `window.el:646-1310'.  The options, the placement
+   ;; function `display-buffer' resolves by symbol, and the helpers a
+   ;; caller (transient, the mouse code) asks about a side window.
+   display-buffer-in-side-window window-toggle-side-windows
+   window-with-parameter window-total-size
+   *window-sides-vertical* *window-sides-reversed* *window-sides-slots*
+   window--sides-shown set!window--sides-shown
+   *window--sides-inhibit-check*
+   window--sides-check window--sides-check-failed
+   window--sides-reverse-all window--sides-reverse-frame
+   window--sides-reverse-side window--sides-reverse-on-frame-p
+   window--sides-reverse window--sides-verticalize
+   window--sides-verticalize-frame
+   window--make-major-side-window window--make-major-side-window-next-to
    get-buffer-window
    get-buffer-window-list
    list-substitute
@@ -888,6 +908,28 @@ narrower, explicitly specify the SIZE argument of that function."
               (window-set-parent-and-normal-sizes parent)
               new))))
 
+    (define (%split-window-assign-side! new window side parent-before)
+      ;; `split-window`'s tail (`window.el:5954-5972`): when the split was
+      ;; made with `window-combination-resize` equal to `side`, the new
+      ;; window is a side window, and a split of a side root gives the
+      ;; new parent the same `window-side` parameter.
+      ;;--------------------------------------------------------------
+      (when (eq? (*window-combination-resize*) 'side)
+        (let ((window-side
+               (or (window-parameter window 'window-side)
+                   (cond ((eq? side 'above) 'top)
+                         ((eq? side 'below) 'bottom)
+                         (else side)))))
+          (set-window-parameter new 'window-side window-side)
+          ;; The C's `new_parent`: only a split that needed a NEW parent
+          ;; gives that parent WINDOW's side; otherwise `window-parent
+          ;; new` is the existing combination, and marking it a side
+          ;; window would make the tree invalid (`window.el:5963').
+          (when (and (not (eq? (window-parent new) parent-before))
+                     (window-parameter window 'window-side))
+            (set-window-parameter (window-parent new)
+                                  'window-side window-side)))))
+
     (define (split-window window size . args)
       ;; `FRAME_WINDOW_CHANGE` (`window.c:5681`). **At the top rather
       ;; than at the C's end**, where this function has two return points
@@ -936,6 +978,31 @@ narrower, explicitly specify the SIZE argument of that function."
                               (cells (round (/ (abs size) step))))
                          (if (< size 0) (- cells) cells))
                        size)))
+        ;; GNU Emacs's `split-window` prologue (`window.el:5758-5799').
+        (window--check frame)
+        ;; If WINDOW's frame has a side window and WINDOW is the frame's
+        ;; root window, split the frame's main window instead
+        ;; (Bug#73627).
+        (when (and (eq? window (frame-root-window frame))
+                   (not (*ignore-window-parameters*))
+                   (window-with-parameter 'window-side #f frame))
+          (set! window (window-main-window frame)))
+        ;; A side window cannot be split unless the caller says so by
+        ;; binding `window-combination-resize` to `side`.
+        (when (and (not (eq? (*window-combination-resize*) 'side))
+                   (window-parameter window 'window-side))
+          (error "Cannot split side window or parent of side window"))
+        ;; If WINDOW has a side-window sibling, force a new parent so
+        ;; the side arrangement survives the split.
+        (parameterize
+            ((*window-combination-limit*
+              (if (and (not (eq? (*window-combination-resize*) 'side))
+                       (or (let ((s (window-prev-sibling window)))
+                             (and s (window-parameter s 'window-side)))
+                           (let ((s (window-next-sibling window)))
+                             (and s (window-parameter s 'window-side)))))
+                  #t
+                  (*window-combination-limit*))))
         (if horizontal
           (let* ((frame (window-frame window))
                  ;; The C's reference window (`window.c:5443`): "if
@@ -959,7 +1026,8 @@ narrower, explicitly specify the SIZE argument of that function."
                  (p-top (window-pixel-top window))
                  (p-height (window-pixel-height window))
                  (p-left (window-pixel-left window))
-                 (p-width (window-pixel-width window)))
+                 (p-width (window-pixel-width window))
+                 (parent-before (window-parent window)))
             (when (or (< left 1) (< right 1)
                       (and (not size)
                            (or (< left (window-min-width))
@@ -1017,10 +1085,13 @@ narrower, explicitly specify the SIZE argument of that function."
                 (%split-window-install! frame window new horizontal before?
                                         top height start width
                                         p-top p-height p-left p-width)
+                (%split-window-assign-side! new window side parent-before)
                 ;; `adjust_frame_glyphs (f)` (`window.c:5677`): a leaf
                 ;; split is the C's other `adjust_frame_glyphs` site, and
                 ;; the grown/new window must draw every row it owns.
                 (adjust-frame-glyphs frame)
+                ;; See the vertical branch's note on `window--check`.
+                (window--check frame)
                 new)))
           (let* ((frame (window-frame window))
                  (refer (if (window-live-p window)
@@ -1036,7 +1107,8 @@ narrower, explicitly specify the SIZE argument of that function."
                  (p-top (window-pixel-top window))
                  (p-height (window-pixel-height window))
                  (p-left (window-pixel-left window))
-                 (p-width (window-pixel-width window)))
+                 (p-width (window-pixel-width window))
+                 (parent-before (window-parent window)))
             (when (or (< upper 1) (< lower 1)
                       (and (not size)
                            (or (< upper (window-min-height))
@@ -1084,19 +1156,26 @@ narrower, explicitly specify the SIZE argument of that function."
                 (%split-window-install! frame window new horizontal before?
                                         top height left width
                                         p-top p-height p-left p-width)
+                (%split-window-assign-side! new window side parent-before)
                 ;; `adjust_frame_glyphs (f)` (`window.c:5677`).
                 (adjust-frame-glyphs frame)
-                new))))))
+                ;; `window--check` (`window.el:5977'): the side/atomic
+                ;; configuration the split just made, checked as Emacs
+                ;; checks it - splitting a live side window into two
+                ;; siblings is what it reports.
+                (window--check frame)
+                new)))))))
     (define (split-main-window-below buffer size)
       ;; Show BUFFER in a new window at the bottom of the frame, SIZE rows
       ;; tall and spanning the frame's whole width: GNU Emacs's
       ;; `display-buffer-at-bottom' does `(split-window-no-error
-      ;; (window-main-window))', and with no side windows - which is all
-      ;; this editor has - the main window is the frame's root window.
-      ;; Splitting the *root* is what makes a completion list a
-      ;; full-width window at the bottom even in a frame that is divided
-      ;; left and right: the window above keeps its own arrangement and
-      ;; gives up SIZE rows at the bottom.
+      ;; (window-main-window))'.  With no side windows the main window
+      ;; is the frame's root window; with them it is the non-side area
+      ;; beside them, which is what a full-width bottom band must split.
+      ;; Splitting it is what makes a completion list a full-width
+      ;; window at the bottom even in a frame that is divided left and
+      ;; right: the window above keeps its own arrangement and gives up
+      ;; SIZE rows at the bottom.
       ;;--------------------------------------------------------------
       ;;
       ;; **It is `split-window` now** - "Splitting the *root* is what
@@ -1204,6 +1283,584 @@ narrower, explicitly specify the SIZE argument of that function."
                                ((eq? (window-buffer (car rest)) buffer)
                                 (inner (cdr rest) (cons (car rest) acc)))
                                (else (inner (cdr rest) acc))))))))))
+
+    ;;------------------------------------------------------------------
+    ;; Side windows - `window.el:646-1310'
+    ;;
+    ;; A side window is an ordinary window carrying a `window-side'
+    ;; window parameter (`left', `top', `right' or `bottom') and a
+    ;; `window-slot' number, arranged at the frame's edge.  GNU Emacs
+    ;; implements them in Lisp on top of `split-window': the major side
+    ;; window is made by splitting the frame's *main* window, so a
+    ;; bottom side window spans the frame's whole width even when the
+    ;; main area is divided left and right - which is what makes
+    ;; transient's menu a full-width band rather than the bottom half of
+    ;; one column.
+    ;;
+    ;; **The bidi arms are not carried**: this tree has no
+    ;; `bidi-paragraph-direction', so a `window-sides-reversed' value of
+    ;; `bidi' lays side windows out in the `nil' (left-to-right) order.
+    ;; `window-sides-vertical' and the slot options are carried whole.
+    ;;------------------------------------------------------------------
+
+    (define (window--sides-verticalize-frame . args)
+      ;; GNU Emacs's `window--sides-verticalize-frame' (`window.el:1216'):
+      ;; "Maybe change side windows layout on specified FRAME."
+      ;;--------------------------------------------------------------
+      (let* ((frame (window-normalize-frame (window--opt args 0)))
+             (root (frame-root-window frame))
+             (main (window-main-window frame)))
+        (when (and (not (eq? main root))
+                   (not (eq? (window-parent main) root))
+                   (window-combined-p main (*window-sides-vertical*)))
+          (parameterize ((*window--sides-inhibit-check* #t)
+                         (*ignore-window-parameters* #t))
+            (let* ((first (window-child root))
+                   (first-state
+                    (and first (window-parameter first 'window-side)
+                         (window-state-get first)))
+                   (last (window-last-child root))
+                   (last-state
+                    (and last (window-parameter last 'window-side)
+                         (window-state-get last)))
+                   (dummy (get-buffer-create " *dummy*")))
+              (dynamic-wind
+                (lambda () #f)
+                (lambda ()
+                  (when first-state (delete-window first))
+                  (when last-state (delete-window last))
+                  (let ((major #f))
+                    (when first-state
+                      (set! major
+                            (window--make-major-side-window
+                             dummy
+                             (if (*window-sides-vertical*) 'top 'left) 0))
+                      (window-state-put first-state major #t))
+                    (when last-state
+                      (set! major
+                            (window--make-major-side-window
+                             dummy
+                             (if (*window-sides-vertical*) 'bottom 'right) 0))
+                      (window-state-put last-state major #t))))
+                (lambda ()
+                  (let ((dummy-buffer (get-buffer " *dummy*")))
+                    (when dummy-buffer (%kill-buffer dummy-buffer))))))))))
+
+    (define (window--sides-verticalize symbol value)
+      ;; GNU Emacs's `window--sides-verticalize' (`window.el:1230'):
+      ;; helper for customizing `window-sides-vertical'.
+      ;;--------------------------------------------------------------
+      ((get symbol 'custom-writer) symbol value)
+      (dolist (frame (frame-list))
+        (window--sides-verticalize-frame frame)))
+
+    (define (window--sides-reverse-on-frame-p frame)
+      ;; GNU Emacs's `window--sides-reverse-on-frame-p' (`window.el:879'):
+      ;; "Return non-nil when side windows should appear reversed on
+      ;; FRAME."
+      ;;
+      ;; Only the option's own arm is carried. The three `bidi' arms ask
+      ;; `bidi-paragraph-direction', which this tree does not have, so a
+      ;; `bidi' value answers nil - the `nil' order, named at the section
+      ;; header.
+      ;;--------------------------------------------------------------
+      (let ((value (*window-sides-reversed*)))
+        (cond
+         ((or (eq? value #f) (eq? value #t)) value)
+         (else #f))))
+
+    (define (window--sides-reverse-all)
+      ;; GNU Emacs's `window--sides-reverse-all' (`window.el:1244'):
+      ;; "Maybe reverse side windows on all frames."
+      ;;--------------------------------------------------------------
+      (unless (*window--sides-inhibit-check*)
+        (dolist (frame (frame-list))
+          (window--sides-reverse-frame frame))))
+
+    (define (window--sides-reverse-frame frame)
+      ;; GNU Emacs's `window--sides-reverse-frame' (`window.el:1250'):
+      ;; "Maybe reverse side windows on FRAME." The `bidi' arm that
+      ;; records `window-sides-main-selected-window' is not carried
+      ;; (no bidi).
+      ;;--------------------------------------------------------------
+      (window--sides-reverse-side frame 'top)
+      (window--sides-reverse-side frame 'bottom))
+
+    (define (window--sides-reverse-side frame side)
+      ;; GNU Emacs's `window--sides-reverse-side' (`window.el:1261'):
+      ;; "Maybe reverse windows on SIDE of FRAME."
+      ;;--------------------------------------------------------------
+      (parameterize ((*window--sides-inhibit-check* #t))
+        (let ((major (window-with-parameter 'window-side side frame #t)))
+        (when (and major (not (window-live-p major)))
+          (let* ((first (window-child major))
+                 (reversed (> (window-parameter first 'window-slot)
+                              (window-parameter
+                               (window-next-sibling first) 'window-slot)))
+                 (reverse (window--sides-reverse-on-frame-p frame)))
+            (unless (eq? reversed reverse)
+              (let ((last (window-last-child major)))
+                (while-e (and (not (eq? first last))
+                              (not (eq? first (window-next-sibling last))))
+                  (window-swap-states first last #t)
+                  (set! first (window-next-sibling first))
+                  (set! last (window-prev-sibling last))))))))))
+
+    (define (window--sides-reverse symbol value)
+      ;; GNU Emacs's `window--sides-reverse' (`window.el:1280'): helper
+      ;; for customizing `window-sides-reversed'.
+      ;;--------------------------------------------------------------
+      ((get symbol 'custom-writer) symbol value)
+      (remove-hook *buffer-list-update-hook* window--sides-reverse-all)
+      (remove-hook *window-configuration-change-hook* window--sides-reverse-all)
+      (dolist (frame (frame-list))
+        (set-frame-parameter frame 'window-sides-main-selected-window #f))
+      (when (eq? value 'bidi)
+        (add-hook *buffer-list-update-hook* window--sides-reverse-all)
+        (add-hook *window-configuration-change-hook* window--sides-reverse-all))
+      (window--sides-reverse-all))
+
+    (define-custom *window-sides-vertical* #f
+      "If non-nil, left and right side windows occupy full frame height.
+If nil, top and bottom side windows occupy full frame width."
+      :type 'boolean
+      :initialize custom-initialize-default
+      :set window--sides-verticalize
+      :group 'windows
+      :version "26.1")
+
+    (define-custom *window-sides-reversed* #f
+      "Whether top/bottom side windows appear in reverse order.
+When this is nil, side windows on the top and bottom of a frame
+are always drawn from left to right with increasing slot values.
+When this is t, side windows on the top and bottom of a frame are
+always drawn from right to left with increasing slot values.
+
+When this is `bidi', the drawing order is like that for the value
+t if the value of `bidi-paragraph-direction' is `right-to-left'
+in the buffer most recently shown in the window selected within
+the main window area of this frame.  (This tree has no bidi, so
+`bidi' is drawn in the nil order.)
+
+The layout of side windows on the left or right of a frame is not
+affected by the value of this variable."
+      :type '(choice (const :tag "Never" #f)
+                     (const :tag "Bidi" bidi)
+                     (const :tag "Always" #t))
+      :initialize custom-initialize-default
+      :set window--sides-reverse
+      :group 'windows
+      :version "26.1")
+
+    (define-custom *window-sides-slots* '(#f #f #f #f)
+      "Number of available side window slots on each side of a frame.
+The value is a list of four elements specifying the maximum
+number of side windows that may be created on the left, top,
+right and bottom side of any frame.
+
+If an element is a number, `display-buffer-in-side-window' will
+refrain from making a new side window if the number of windows on
+that side is equal to or exceeds that number.  Rather, it will
+reuse the window whose `window-slot' value is nearest to the slot
+specified via its ALIST argument.  If an element is nil, this
+means there's no bound on the number of windows on that side."
+      :type 'list
+      :version "24.1"
+      :risky #t
+      :group 'windows)
+
+    (define (window--sides-shown . args)
+      ;; GNU Emacs's `window--sides-shown' (`window.el:866', a
+      ;; `defvar-local'): "Non-nil if this buffer was shown in a side
+      ;; window once."
+      ;;--------------------------------------------------------------
+      (let ((buffer (or (window--opt args 0) (current-buffer))))
+        (buffer-local-value buffer 'window--sides-shown #f)))
+    (define (set!window--sides-shown value . args)
+      (let ((buffer (or (window--opt args 0) (current-buffer))))
+        (set-buffer-local-value! buffer 'window--sides-shown value)
+        value))
+
+    (define *window--sides-inhibit-check* (make-parameter #f))
+    ;; ^ GNU Emacs's `window--sides-inhibit-check' (`window.el:876'):
+    ;; "Non-nil means inhibit any checks on side windows." Emacs
+    ;; `let`-binds it around the routines that rearrange side windows,
+    ;; so it is a parameter.
+
+    (define (window-with-parameter parameter . args)
+      ;; GNU Emacs's `window-with-parameter' (`window.el:646'): "Return
+      ;; first window on FRAME with PARAMETER non-nil."
+      ;;--------------------------------------------------------------
+      (let ((value (window--opt args 0))
+            (frame (window--opt args 1))
+            (any (window--opt args 2))
+            (minibuf (window--opt args 3)))
+        (let/ec found
+          (walk-window-tree
+           (lambda (window)
+             (let ((this-value (window-parameter window parameter)))
+               (when (and this-value
+                          (or (not value) (equal? value this-value)))
+                 (found window))))
+           (or frame (selected-frame)) any minibuf)
+          #f)))
+
+    (define (window-total-size . args)
+      ;; GNU Emacs's `window-total-size' (`window.el:1483'): "Return the
+      ;; total height or width of WINDOW." ROUND is not carried: the
+      ;; pixel arithmetic here is the window's exact size.
+      ;;--------------------------------------------------------------
+      (let ((window (window--opt args 0))
+            (horizontal (window--opt args 1)))
+        (if horizontal
+            (window-total-width window)
+            (window-total-height window))))
+
+    (define (window--make-major-side-window-next-to side)
+      ;; GNU Emacs's `window--make-major-side-window-next-to'
+      ;; (`window.el:938'): "Return window to split for making a major
+      ;; side window."
+      ;;
+      ;; The C's `(setq window ...)` used as a condition is
+      ;; `(begin (set! window ...) window)` here: Guile's `set!` answers
+      ;; the unspecified value, which is true, so the plain `set!`
+      ;; spelling took the branch for every side and called
+      ;; `window-next-sibling` on #f.
+      ;;--------------------------------------------------------------
+      (let ((root (frame-root-window))
+            (window #f))
+        (parameterize ((*window--sides-inhibit-check* #t))
+          (cond
+           ((or (and (eq? side 'left)
+                     (begin (set! window
+                                  (window-with-parameter
+                                   'window-side 'right #f #t))
+                            window))
+                (and (eq? side 'top)
+                     (begin (set! window
+                                  (window-with-parameter
+                                   'window-side 'bottom #f #t))
+                            window)))
+            (window-prev-sibling window))
+           ((or (and (eq? side 'right)
+                     (begin (set! window
+                                  (window-with-parameter
+                                   'window-side 'left #f #t))
+                            window))
+                (and (eq? side 'bottom)
+                     (begin (set! window
+                                  (window-with-parameter
+                                   'window-side 'top #f #t))
+                            window)))
+            (window-next-sibling window))
+           ((memq side '(left right))
+            (cond
+             ((*window-sides-vertical*) root)
+             ((begin (set! window
+                           (window-with-parameter 'window-side 'top #f #t))
+                     window)
+              (window-next-sibling window))
+             ((begin (set! window
+                           (window-with-parameter
+                            'window-side 'bottom #f #t))
+                     window)
+              (window-prev-sibling window))
+             (else root)))
+           ((memq side '(top bottom))
+            (cond
+             ((not (*window-sides-vertical*)) root)
+             ((begin (set! window
+                           (window-with-parameter 'window-side 'left #f #t))
+                     window)
+              (window-next-sibling window))
+             ((begin (set! window
+                           (window-with-parameter
+                            'window-side 'right #f #t))
+                     window)
+              (window-prev-sibling window))
+             (else root)))
+           (else root)))))
+
+    (define (window--make-major-side-window buffer side slot . args)
+      ;; GNU Emacs's `window--make-major-side-window' (`window.el:991'):
+      ;; "Display BUFFER in a new major side window on the selected
+      ;; frame."
+      ;;--------------------------------------------------------------
+      (let* ((alist (if (pair? args) (car args) '()))
+             (left-or-right (memq side '(left right)))
+             (next-to (window--make-major-side-window-next-to side))
+             (on-side (cond ((eq? side 'top) 'above)
+                            ((eq? side 'bottom) 'below)
+                            (else side)))
+             (window
+              (parameterize ((*window--sides-inhibit-check* #t)
+                             (*window-combination-resize* 'side)
+                             (*window-combination-limit* #f)
+                             (*ignore-window-parameters* #t))
+                (split-window-no-error next-to #f on-side)))
+             (alist
+              (if (assq 'dedicated alist)
+                  alist
+                  (cons (cons 'dedicated
+                              (or (*display-buffer-mark-dedicated*) 'side))
+                        alist))))
+        (when window
+          ;; Protect the sibling (the main-window group) from
+          ;; recombination (`window.el:1015', Bug#80665).
+          (let ((sibling (or (window-prev-sibling window)
+                             (window-next-sibling window))))
+            (when (and sibling (window-child sibling))
+              (set-window-combination-limit sibling #t)))
+          ;; "Initialize `window-side' parameter of new window to SIDE
+          ;; and make that parameter persistent."
+          (set-window-parameter window 'window-side side)
+          (unless (member '(window-side . writable)
+                          (*window-persistent-parameters*))
+            (*window-persistent-parameters*
+             (cons '(window-side . writable)
+                   (*window-persistent-parameters*))))
+          (set-window-parameter window 'window-slot slot)
+          (unless (member '(window-slot . writable)
+                          (*window-persistent-parameters*))
+            (*window-persistent-parameters*
+             (cons '(window-slot . writable)
+                   (*window-persistent-parameters*))))
+          ;; Auto-adjust the size unless one was explicitly requested.
+          (unless (if left-or-right
+                      (cdr-safe (assq 'window-width alist))
+                      (cdr-safe (assq 'window-height alist)))
+            (set! alist
+                  (cons (cons (if left-or-right 'window-width 'window-height)
+                              (quotient
+                               (window-total-size (frame-root-window)
+                                                  left-or-right)
+                               4))
+                        alist)))
+          (with-current-buffer buffer
+            (set!window--sides-shown #t))
+          ;; Install BUFFER in the new window and return WINDOW.
+          (window--display-buffer buffer window 'window alist))))
+
+    (define (display-buffer-in-side-window buffer alist)
+      ;; GNU Emacs's `display-buffer-in-side-window' (`window.el:1048'):
+      ;; "Display BUFFER in a side window of the selected frame."
+      ;;--------------------------------------------------------------
+      (let* ((side (or (cdr-safe (assq 'side alist)) 'bottom))
+             (slot (or (cdr-safe (assq 'slot alist)) 0))
+             (left-or-right (memq side '(left right))))
+        (unless (memq side '(top bottom left right))
+          (error "Invalid side ~a specified" side))
+        (unless (number? slot)
+          (error "Invalid slot ~a specified" slot))
+        (let* ((major (window-with-parameter 'window-side side #f #t))
+               (reversed (window--sides-reverse-on-frame-p (selected-frame)))
+               (windows
+                (cond
+                 ((window-live-p major) (list major))
+                 ((window-valid-p major)
+                  (let* ((first (window-child major))
+                         (next (window-next-sibling first))
+                         (windows (if next (list next first) (list first))))
+                    (when next
+                      (set! reversed
+                            (> (window-parameter first 'window-slot)
+                               (window-parameter next 'window-slot)))
+                      (let loop ((next (window-next-sibling next)))
+                        (when next
+                          (set! windows (cons next windows))
+                          (loop (window-next-sibling next)))))
+                    (if reversed windows (nreverse windows))))
+                 (else '())))
+               (slots (and major (max 1 (window-child-count major))))
+               (max-slots
+                (nth (cond ((eq? side 'left) 0)
+                           ((eq? side 'top) 1)
+                           ((eq? side 'right) 2)
+                           (else 3))
+                     (*window-sides-slots*)))
+               (alist (if (assq 'dedicated alist)
+                          alist
+                          (cons (cons 'dedicated
+                                      (or (*display-buffer-mark-dedicated*)
+                                          'side))
+                                alist)))
+               (window #f)
+               (this-window #f) (this-slot #f)
+               (prev-window #f) (next-window #f)
+               (best-window #f) (best-slot #f) (abs-slot #f))
+          (parameterize ((*window--sides-inhibit-check* #t))
+            (cond
+             ((and (number? max-slots) (<= max-slots 0))
+              ;; No side-slots available on this side.
+              #f)
+             ((not (pair? windows))
+              ;; No major side window exists on this side: make one.
+              (window--make-major-side-window buffer side slot alist))
+             (else
+              ;; Scan the windows on SIDE.
+              (for-each
+               (lambda (window)
+                 (set! this-slot (window-parameter window 'window-slot))
+                 (cond
+                  ;; The following should not happen and probably be
+                  ;; checked by `window--sides-check'.
+                  ((not (number? this-slot)) #f)
+                  ((= this-slot slot)
+                   ;; A window with a matching slot has been found.
+                   (set! this-window window))
+                  (else
+                   ;; Check if this window has a better slot value wrt
+                   ;; the slot of the window we want.
+                   (set! abs-slot
+                         (if (or (and (> this-slot 0) (> slot 0))
+                                 (and (< this-slot 0) (< slot 0)))
+                             (abs (- slot this-slot))
+                             (+ (abs slot) (abs this-slot))))
+                   (unless (and best-slot (<= best-slot abs-slot))
+                     (set! best-window window)
+                     (set! best-slot abs-slot))
+                   (if reversed
+                       (cond ((<= this-slot slot)
+                              (set! next-window window))
+                             ((not prev-window)
+                              (set! prev-window window)))
+                       (cond ((<= this-slot slot)
+                              (set! prev-window window))
+                             ((not next-window)
+                              (set! next-window window)))))))
+               windows)
+              ;; `this-window' is the first window with the same SLOT,
+              ;; `prev-window' the window with the largest slot < SLOT
+              ;; (a new window is created after it), `next-window' the
+              ;; one with the smallest slot > SLOT (created before it),
+              ;; `best-window' has the smallest absolute difference.
+              (or (and this-window
+                       ;; Reuse `this-window'.
+                       (begin
+                         (with-current-buffer buffer
+                           (set!window--sides-shown #t))
+                         (window--display-buffer buffer this-window
+                                                 'reuse alist)))
+                  (and (or (not max-slots) (< slots max-slots))
+                       (or (and next-window
+                                ;; Make the new window before
+                                ;; `next-window'.
+                                (let ((next-side (if left-or-right
+                                                     'above 'left)))
+                                  (parameterize
+                                      ((*window-combination-resize* 'side))
+                                    (set! window
+                                          (split-window-no-error
+                                           next-window #f next-side))
+                                    window)))
+                           (and prev-window
+                                ;; Make the new window after
+                                ;; `prev-window'.
+                                (let ((prev-side (if left-or-right
+                                                     'below 'right)))
+                                  (parameterize
+                                      ((*window-combination-resize* 'side))
+                                    (set! window
+                                          (split-window-no-error
+                                           prev-window #f prev-side))
+                                    window))))
+                       (set-window-parameter window 'window-slot slot)
+                       (with-current-buffer buffer
+                         (set!window--sides-shown #t))
+                       (window--display-buffer buffer window 'window
+                                               alist))
+                  (and best-window
+                       ;; Reuse `best-window'.
+                       (begin
+                         ;; Give best-window the new slot value.
+                         (set-window-parameter best-window 'window-slot slot)
+                         (with-current-buffer buffer
+                           (set!window--sides-shown #t))
+                         (window--display-buffer buffer best-window
+                                                 'reuse alist))))))))))
+
+    (define (window-toggle-side-windows . args)
+      ;; GNU Emacs's `window-toggle-side-windows' (`window.el:1213'):
+      ;; "Toggle display of side windows on specified FRAME."
+      ;;--------------------------------------------------------------
+      (let* ((frame (window-normalize-frame (window--opt args 0)))
+             (state (frame-parameter frame 'window-state)))
+        (parameterize ((*window--sides-inhibit-check* #t))
+          (cond
+           ((window-with-parameter 'window-side #f frame)
+            ;; At least one side window exists: remove all of them after
+            ;; saving FRAME's state in its `window-state' parameter.
+            (set-frame-parameter
+             frame 'window-state (window-state-get (frame-root-window frame)))
+            (parameterize ((*ignore-window-parameters* #t))
+              (delete-other-windows (window-main-window frame))))
+           (state
+            ;; A window state was saved for FRAME: restore it and put the
+            ;; current root window into its main window.
+            (parameterize ((*window-combination-resize* #t))
+              (let ((main-state
+                     (window-state-get (frame-root-window frame))))
+                (window-state-put state (frame-root-window frame) #t)
+                (window-state-put main-state (window-main-window frame))))
+            (window--sides-reverse-frame frame))
+           (else
+            (error "No side windows state found"))))))
+
+    (define (window--sides-check-failed frame)
+      ;; GNU Emacs's `window--sides-check-failed' (`window.el:1333'):
+      ;; "Helper function for `window--sides-check'." Emacs wraps the
+      ;; body in `(catch 'failed ...)` but signals before every
+      ;; `(throw 'failed t)`, so the signal is the whole contract; the
+      ;; port keeps the checks and lets the error out.
+      ;;--------------------------------------------------------------
+      (unless (window-main-window frame)
+        (error "Frame ~a has no main window" frame))
+      (dolist (side '(left top right bottom))
+        (let ((window (window-with-parameter 'window-side side frame #t)))
+          (when window
+            ;; If WINDOW is live there must be no other window on this
+            ;; frame with the same `window-side' parameter.
+            (if (window-live-p window)
+                (walk-window-tree
+                 (lambda (this)
+                   (when (and (eq? (window-parameter this 'window-side) side)
+                              (not (eq? this window)))
+                     (error "Window ~a has same side ~a as window ~a but no common parent"
+                            this side window)))
+                 frame #t 'nomini)
+                (walk-window-tree
+                 (lambda (this)
+                   (if (eq? (window-parent this) window)
+                       (unless (eq? (window-parameter this 'window-side) side)
+                         (error "Window ~a has not same side ~a as its parent ~a"
+                                this side window))
+                       (when (and (eq? (window-parameter this 'window-side)
+                                       side)
+                                  (not (eq? this window)))
+                         (error "Window ~a has same side ~a as major side window ~a but its parent is ~a"
+                                this side window (window-parent this)))))
+                 frame #t 'nomini)))))
+      #f)
+
+    (define (window--sides-check frame)
+      ;; GNU Emacs's `window--sides-check' (`window.el:1369'): "Check
+      ;; side windows configuration of FRAME... If the configuration is
+      ;; invalid, reset the `window-side' parameters of all windows on
+      ;; FRAME."
+      ;;--------------------------------------------------------------
+      (when (and (not (*window--sides-inhibit-check*))
+                 (window-with-parameter 'window-side #f frame #t)
+                 (window--sides-check-failed frame))
+        ;; Reset all `window-side' parameters.
+        (walk-window-tree
+         (lambda (window)
+           (set-window-parameter window 'window-side #f))
+         frame #t 'nomini)
+        ((*message-function*)
+         ;; `editfns.scm`'s `format` is Emacs's - the template first,
+         ;; not Guile's destination argument.
+         (format "Side windows configuration reset for frame ~a"
+                 frame))))
 
     ;; GNU Emacs's `display-buffer-overriding-action' (`window.el:8393'):
     ;; "The action to override all other actions in `display-buffer'."
@@ -1598,10 +2255,12 @@ any of them."
               (const :tag "Always" t))
       :group 'windows)
 
-    ;; `window.el's `(defvar ignore-window-parameters nil)': a plain
-    ;; variable, read by `window-no-other-p' and by the side-window
-    ;; machinery (which this tree does not have).
-    (define ignore-window-parameters #f)
+    ;; GNU Emacs's `ignore-window-parameters` (`window.el:76'): "If
+    ;; non-nil, ignore `window-atom' and `window-side' parameters while
+    ;; splitting and deleting windows unless the `ignore' parameter of
+    ;; the respective window is t." Emacs `let`-binds it around the
+    ;; side-window routines, so it is a parameter.
+    (define *ignore-window-parameters* (make-parameter #f))
 
     (define *display-buffer-action-functions* (make-hash-table))
 
@@ -1625,7 +2284,7 @@ any of them."
     (define (window-no-other-p . args)
       ;; GNU Emacs's `window-no-other-p' (`window.el:431').
       (let ((window (window-normalize-window (window--opt args 0) #t)))
-        (and (not ignore-window-parameters)
+        (and (not (*ignore-window-parameters*))
              (window-parameter window 'no-other-window))))
 
     (define (get-window-with-predicate predicate . args)
@@ -3172,6 +3831,12 @@ Also see `switch-to-prev-buffer-skip'."
       (let* ((window (or (and (pair? args) (car args)) (selected-window)))
              (bury-or-kill (and (and (pair? args) (pair? (cdr args)))
                                 (cadr args)))
+             ;; Emacs's `(window-side (window-parameter window
+             ;; 'window-side))`: a side window never switches to a buffer
+             ;; from the frame's list (`window.el:4865'), and a buffer
+             ;; shown in a side window before is skipped as a candidate
+             ;; there.
+             (window-side (window-parameter window 'window-side))
              (old-buffer (window-buffer window))
              ;; "Save this since it's destroyed by `set-window-buffer'."
              (next-buffers (%window-next-buffers window))
@@ -3204,20 +3869,24 @@ Also see `switch-to-prev-buffer-skip'."
                        (found #t))))))
            (%window-prev-buffers window))
           ;; "Scan reverted buffer list of WINDOW's frame next, skipping
-          ;; entries of next buffers."
-          (for-each
-           (lambda (buffer)
-             (when (and (buffer-live-p buffer)
-                        (not (eq? buffer old-buffer))
-                        (not (char=? #\space (string-ref (buffer-name buffer) 0)))
-                        (or bury-or-kill (not (memq buffer next-buffers))))
-               (if (switch-to-prev-buffer-skip-p skip window buffer bury-or-kill)
-                   (set! skipped (or skipped buffer))
-                   (begin
-                     (set! new-buffer buffer)
-                     (set-window-buffer-start-and-point window new-buffer)
-                     (found #t)))))
-           (if bury-or-kill (buffer-list) (reverse (buffer-list))))
+          ;; entries of next buffers." Skip this step for side windows
+          ;; (`window.el:4855').
+          (unless window-side
+            (for-each
+             (lambda (buffer)
+               (when (and (buffer-live-p buffer)
+                          (not (eq? buffer old-buffer))
+                          (not (char=? #\space (string-ref (buffer-name buffer) 0)))
+                          ;; "Skip buffers shown in a side window before."
+                          (not (window--sides-shown buffer))
+                          (or bury-or-kill (not (memq buffer next-buffers))))
+                 (if (switch-to-prev-buffer-skip-p skip window buffer bury-or-kill)
+                     (set! skipped (or skipped buffer))
+                     (begin
+                       (set! new-buffer buffer)
+                       (set-window-buffer-start-and-point window new-buffer)
+                       (found #t)))))
+             (if bury-or-kill (buffer-list) (reverse (buffer-list)))))
           ;; "Scan reverted next buffers last (must not use nreverse
           ;; here!)"
           (unless bury-or-kill
@@ -3263,6 +3932,10 @@ Also see `switch-to-prev-buffer-skip'."
       ;; opposite order.
       ;;--------------------------------------------------------------
       (let* ((window (or (and (pair? args) (car args)) (selected-window)))
+             ;; A side window never shows a buffer from the frame's
+             ;; list (`window.el:4965'), and buffers shown in a side
+             ;; window before are skipped there.
+             (window-side (window-parameter window 'window-side))
              (old-buffer (window-buffer window))
              (next-buffers (%window-next-buffers window))
              (skip (cond ((or (procedure? (*switch-to-prev-buffer-skip*))
@@ -3292,20 +3965,24 @@ Also see `switch-to-prev-buffer-skip'."
                        (found #t))))))
            next-buffers)
           ;; "Scan the buffer list of WINDOW's frame next, skipping
-          ;; previous buffers entries."
-          (for-each
-           (lambda (buffer)
-             (when (and (buffer-live-p buffer)
-                        (not (eq? buffer old-buffer))
-                        (not (char=? #\space (string-ref (buffer-name buffer) 0)))
-                        (not (assq buffer (%window-prev-buffers window))))
-               (if (switch-to-prev-buffer-skip-p skip window buffer)
-                   (set! skipped (or skipped buffer))
-                   (begin
-                     (set! new-buffer buffer)
-                     (set-window-buffer-start-and-point window new-buffer)
-                     (found #t)))))
-           (buffer-list))
+          ;; previous buffers entries." Skip this step for side
+          ;; windows.
+          (unless window-side
+            (for-each
+             (lambda (buffer)
+               (when (and (buffer-live-p buffer)
+                          (not (eq? buffer old-buffer))
+                          (not (char=? #\space (string-ref (buffer-name buffer) 0)))
+                          ;; "Skip buffers shown in a side window before."
+                          (not (window--sides-shown buffer))
+                          (not (assq buffer (%window-prev-buffers window))))
+                 (if (switch-to-prev-buffer-skip-p skip window buffer)
+                     (set! skipped (or skipped buffer))
+                     (begin
+                       (set! new-buffer buffer)
+                       (set-window-buffer-start-and-point window new-buffer)
+                       (found #t)))))
+             (buffer-list)))
           ;; "Scan WINDOW's reverted previous buffers last (must not use
           ;; nreverse here!)"
           (for-each
@@ -4235,12 +4912,13 @@ minibuffer window or is dedicated to its buffer."
       ;; would grow the frame by one window's worth per sibling.
       ;;
       ;; Not carried, each for want of what it reads: the
-      ;; `delete-window` window parameter and `ignore-window-parameters`
-      ;; (no side windows, no such parameter), `window--check`'s atomic
-      ;; window handling, the "Attempt to delete main window of frame"
-      ;; check (no side windows means the main window is the root, which
-      ;; the parentless test already refuses) and
+      ;; `delete-window` window parameter (this tree's window parameters
+      ;; exist, but no caller sets that one), `window--check`'s atomic
+      ;; window handling (there are no atomic windows), and
       ;; `delete-window-choose-selected` (this tree has no MRU list).
+      ;; The "Attempt to delete main window of frame" check is carried
+      ;; below, because side windows make the main window different from
+      ;; the root.
       "Delete WINDOW, giving its space to a sibling.
 WINDOW defaults to the selected one. Return nil."
       (interactive (list (selected-window)))
@@ -4248,6 +4926,11 @@ WINDOW defaults to the selected one. Return nil."
              (parent (window-parent window)))
         (when (not parent)
           (error "Attempt to delete minibuffer or sole ordinary window"))
+        ;; `window.el:4362`: the main window of a frame with side
+        ;; windows is not the root, and deleting it would destroy the
+        ;; main area while the side windows stayed.
+        (when (eq? window (window-main-window frame))
+          (error "Attempt to delete main window of frame ~a" frame))
         (let* ((horizontal (and (window-left-child parent) #t))
                (size (window-size window horizontal #t))
                (sibling (or (window-prev-sibling window)
@@ -7094,11 +7777,11 @@ column narrower."
       ;; non-side window such that all other non-side windows on FRAME
       ;; descend from it, or the single live non-side window of FRAME."
       ;;
-      ;; There are no side windows in this tree - `window-side` is a
-      ;; window parameter nothing sets - so the walk never finds a main
-      ;; window and the answer is the root. The walk is ported as it
-      ;; stands because the parameter machinery is here and a side
-      ;; window, if one ever comes, is what would make it matter.
+      ;; `window-side` is a window parameter (`display-buffer-in-side-
+      ;; window` sets it, and `split-window` propagates it for
+      ;; `window-combination-resize` `side`), so the walk finds the main
+      ;; window whenever side windows exist and answers the root
+      ;; otherwise.
       ;;--------------------------------------------------------------
       (let ((frame (or (window--opt args 0) (selected-frame)))
             (main #f))
@@ -7131,9 +7814,11 @@ column narrower."
 
     (define (window--check . args)
       ;; GNU Emacs's `window--check` (`window.el:1390`) checks side and
-      ;; atomic windows; this tree has neither, so there is nothing to
-      ;; check. It is here because `window-state-put` ends with it.
+      ;; atomic windows. Atomic windows are not carried (the
+      ;; `window-atom` parameter is read by nothing here), so only the
+      ;; side half runs.
       ;;--------------------------------------------------------------
+      (window--sides-check (window-normalize-frame (window--opt args 0)))
       #t)
 
     ;;------------------------------------------------------------------
@@ -7878,6 +8563,8 @@ When point is already on that position, then signal an error."
      'display-buffer-use-some-window display-buffer-use-some-window)
     (register-display-buffer-action!
      'display-buffer-below-selected display-buffer-below-selected)
+    (register-display-buffer-action!
+     'display-buffer-in-side-window display-buffer-in-side-window)
     (register-display-buffer-action!
      'display-buffer-in-direction display-buffer-in-direction)
     (register-display-buffer-action!

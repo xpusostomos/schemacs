@@ -562,18 +562,16 @@ the cursor in the menu.  See `transient-enable-menu-navigation'."
       :type 'boolean)
 
     (define-custom transient-display-buffer-action
-      ;; Emacs's `(display-buffer-in-side-window (side . bottom) ...)'.
-      ;; **Side windows are not ported** (no `window-side`/`window-slot`
-      ;; parameters, no side-window redisplay, and no
-      ;; `display-buffer-in-side-window' at all), so naming that
-      ;; function here made the action list fall through to the generic
-      ;; policy, which reused a window and recorded a `quit-restore'
-      ;; of `other' - and `transient--delete-window' then leaves such a
-      ;; window alone, so every transient left a stray window behind
-      ;; showing the menu buffer's replacement. `display-buffer-below-
-      ;; selected' is Emacs's own non-side placement for this case and
-      ;; its window is the type transient deletes on exit.
-      '(display-buffer-below-selected
+      ;; Emacs's own default (`transient.el:195'): a SIDE window at the
+      ;; bottom of the selected frame.  That is what makes the menu span
+      ;; the frame's whole width when the main area is split left and
+      ;; right; `display-buffer-below-selected' splits the selected
+      ;; window instead and gave "the bottom bit of the current
+      ;; window".  `display-buffer-in-side-window' and the side-window
+      ;; machinery it needs are in `(schemacs window)'.
+      '(display-buffer-in-side-window
+        (side . bottom)
+        (dedicated . #t)
         (inhibit-same-window . #t))
       "The action used to display transient's menu buffer.
 

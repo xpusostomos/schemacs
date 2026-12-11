@@ -22,11 +22,12 @@
        set-window-buffer! select-window selected-window selected-frame
        window-buffer window-list window-pixel-top window-pixel-left
        window-pixel-width window-pixel-height window-width window-height
-       delete-frame)
+       window-parameter delete-frame)
  (only (schemacs window)
        display-buffer display-buffer-same-window display-buffer-reuse-window
        display-buffer-pop-up-window display-buffer-use-some-window
-       display-buffer-below-selected
+       display-buffer-below-selected display-buffer-in-side-window
+       *window-combination-resize*
        same-window-p same-window-buffer-names same-window-regexps
        register-display-buffer-action!
        get-lru-window get-mru-window get-largest-window
@@ -319,3 +320,59 @@
               (eq? buffer (window-buffer window))))))))
 
 (test-end "schemacs_window_display_fallback")
+
+;;----------------------------------------------------------------------
+;; Side windows - `window.el:646-1310'.  The frame-wide bottom band is
+;; what transient's menu is: `display-buffer-in-side-window' with
+;; `(side . bottom)' splits the frame's MAIN window, not the selected
+;; one, so a frame divided left and right gets one window across its
+;; whole bottom.  With the window the menu was displayed in only the
+;; bottom of one column, and empty.
+(test-begin "schemacs_window_display_side")
+(let* ((frame (new-frame (get-buffer-create "side-main") 34 120))
+       (menu (get-buffer-create "*side-menu*"))
+       (action (list 'display-buffer-in-side-window
+                     (cons 'side 'bottom)
+                     (cons 'dedicated #t)
+                     (cons 'inhibit-same-window #t))))
+  (in-frame
+   frame
+   (lambda ()
+     (split-window #f #f 'right)
+     (let ((w (display-buffer menu action)))
+       (test-equal "a bottom side window spans the frame's whole width"
+         (list 'bottom 0 0 (window-pixel-width (frame-root-window frame)))
+         (list (window-parameter w 'window-side)
+               (window-parameter w 'window-slot)
+               (window-pixel-left w)
+               (window-pixel-width w)))
+       (test-equal "and shows the buffer it was asked to"
+         menu (window-buffer w))
+       (test-equal "a matching slot reuses the side window"
+         #t
+         (eq? w (display-buffer (get-buffer-create "*side-menu-2*")
+                                action)))
+       (test-assert "a side window cannot be split unless told to"
+         (guard (e (else #t))
+           (split-window w #f 'below)
+           #f))
+       ;; Splitting the frame's ROOT with a side window present splits
+       ;; the main window instead (Bug#73627); the side window survives.
+       (test-equal "splitting the root with a side window spares the side"
+         'bottom
+         (begin
+           (split-window (frame-root-window frame) #f 'below)
+           (window-parameter w 'window-side)))
+       ;; Emacs's own answer to splitting a LIVE side window with
+       ;; `window-combination-resize' bound to `side' is the side-config
+       ;; error from the `window--check` at the split's end
+       ;; (`window.el:5977'): "Window ... has same side bottom as window
+       ;; ... but no common parent" - the two windows end up siblings of
+       ;; the main window rather than children of a side root. Measured
+       ;; on Emacs 31.1 in batch.
+       (test-assert "splitting a side window into siblings signals"
+         (guard (e (else #t))
+           (parameterize ((*window-combination-resize* 'side))
+             (split-window w #f 'below))
+           #f))))))
+(test-end "schemacs_window_display_side")

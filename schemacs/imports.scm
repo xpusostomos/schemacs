@@ -1012,6 +1012,7 @@
     *hl-line-sticky-flag*
     *icon-preference*
     *idl-font-lock-extra-types*
+    *ignore-window-parameters*
     *ignored-local-variable-values*
     *ignored-local-variables*
     *image-load-path*
@@ -1596,6 +1597,7 @@
     *windmove-window-distance-delta*
     *windmove-wrap-around*
     *window--resize-root-window-vertically-function*
+    *window--sides-inhibit-check*
     *window-combination-limit*
     *window-combination-resize*
     *window-configuration-change-hook*
@@ -1607,6 +1609,9 @@
     *window-restore-killed-buffer-windows*
     *window-scroll-function*
     *window-setup-hook*
+    *window-sides-reversed*
+    *window-sides-slots*
+    *window-sides-vertical*
     *window-system*
     *winner-boring-buffers*
     *winner-boring-buffers-regexp*
@@ -4677,6 +4682,7 @@
     display-buffer--maybe-same-window
     display-buffer-below-selected
     display-buffer-in-previous-window
+    display-buffer-in-side-window
     display-buffer-no-window
     display-buffer-override-next-command
     display-buffer-pop-up-frame
@@ -6289,7 +6295,6 @@
     if-let*
     ignore
     ignore-errors
-    ignore-window-parameters
     image-mask-p
     image-property
     image-search-load-path
@@ -8541,6 +8546,7 @@
     set!widget-value-next
     set!widget-value-selected!
     set!widget-value-value
+    set!window--sides-shown
     set!window-buffer
     set!window-change-stamp
     set!window-children
@@ -10275,6 +10281,8 @@
     window--even-window-sizes
     window--frame-usable-p
     window--in-direction-2
+    window--make-major-side-window
+    window--make-major-side-window-next-to
     window--max-delta-1
     window--maybe-raise-frame
     window--min-delta-1
@@ -10295,6 +10303,16 @@
     window--resize-siblings
     window--resize-this-window
     window--sanitize-margin
+    window--sides-check
+    window--sides-check-failed
+    window--sides-reverse
+    window--sides-reverse-all
+    window--sides-reverse-frame
+    window--sides-reverse-on-frame-p
+    window--sides-reverse-side
+    window--sides-shown
+    window--sides-verticalize
+    window--sides-verticalize-frame
     window--size-fixed-1
     window--size-to-pixel
     window--state-assq
@@ -10471,10 +10489,12 @@
     window-text-height
     window-text-pixel-size
     window-text-width
+    window-toggle-side-windows
     window-top
     window-top-child
     window-top-line
     window-total-height
+    window-total-size
     window-total-width
     window-truncates-lines?
     window-type?
@@ -10485,6 +10505,7 @@
     window-wants-mode-line
     window-wants-tab-line
     window-width
+    window-with-parameter
     window-wraps?
     windows-or-buffers-changed?
     winner--set-dont-bind-my-keys

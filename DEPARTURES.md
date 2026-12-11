@@ -38198,3 +38198,134 @@ Suite battery: `mouse-test` 92, `window-test` 39, `tty-editor-test`
 413, `transient-test` 158, `magit-commit-test` 11; the full suite
 battery on the settled tree is **245 suites, exit 0**, and
 `tools/pty-check.py` is **130/130**, run alone.
+
+# Side windows, and the transient menu that was in one column
+# (2026-12-12)
+
+Chris: *"if you press 'c' it is supposed to bring up the commit menu in a
+window. If I have it split left and right windows in emacs, it's the
+whole bottom that the new window takes. Here it takes only the bottom
+bit of the current window. Even then it's fucked, it's an empty window."*
+
+## The departure
+
+`transient-display-buffer-action`'s default is Emacs's
+
+    (display-buffer-in-side-window
+      (side . bottom)
+      (dedicated . t)
+      (inhibit-same-window . t))
+
+(`transient.el:195'`) - a **side window at the bottom of the selected
+frame**, which spans the frame's whole width even when the main area is
+divided left and right.  Side windows were not ported, so the option had
+been translated to `display-buffer-below-selected` (itself an Emacs
+action, but one that splits the *selected* window): a frame with two
+columns got a band under one column only, and that band's resize went
+through the horizontal-combination path that produced the "Failed to
+apply resizing" errors and a window tree whose children no longer filled
+the root.
+
+`display-buffer-in-side-window` and what it stands on are now ported
+(`schemacs/window.scm', `window.el:646'-`:1310'`), in Emacs's order:
+
+- **The side is a pair of window parameters**: `window-side` (`left',
+  `top', `right', `bottom') and `window-slot' (an integer; 0 is the
+  middle slot, negative above/left of it, positive below/right).  This
+  tree already had window parameters; nothing was missing at the C
+  level.
+- `window-with-parameter', `window-total-size', `window-main-window'
+  (already ported, its "there are no side windows" comment corrected),
+  `window--make-major-side-window-next-to',
+  `window--make-major-side-window', `display-buffer-in-side-window',
+  `window-toggle-side-windows'.
+- The three options, as `define-custom` parameters read by calling:
+  `window-sides-vertical' (`nil'), `window-sides-reversed' (`nil'),
+  `window-sides-slots' (`(nil nil nil nil)'), with their `:set'
+  re-layout functions (`window--sides-verticalize',
+  `window--sides-reverse') as Emacs has them.
+- `window--sides-inhibit-check' as a parameter (Emacs `let`-binds it),
+  `window--sides-shown' as a buffer-local accessor pair, and
+  `window--sides-check-failed'/`window--sides-check' with `window--check'
+  calling them.
+- **`split-window`'s side rules** (`window.el:5758'-`:5799'`): splitting
+  a side window signals "Cannot split side window or parent of side
+  window" unless `window-combination-resize' is `side'; splitting the
+  frame's ROOT while a side window exists splits the frame's *main*
+  window instead (Bug#73627); a split whose window has a side-window
+  sibling forces a new parent (`window-combination-limit' t); and the
+  tail that assigns `window-side' to a split made with
+  `window-combination-resize' `side' - **including Emacs's `new_parent'
+  rule**: only a split that created a new parent gives that parent the
+  side, which the C computes in `Fsplit_window_internal' (window.c:5427)
+  and `window.el:5911'.
+- **`delete-window`'s main-window guard** ("Attempt to delete main
+  window of frame"), and `switch-to-prev-buffer'/'switch-to-next-buffer'
+  skipping side windows and buffers with `window--sides-shown' already
+  set (`window.el:4855', `:4965').
+- The Emacs-named `display-buffer' action registry gained
+  `display-buffer-in-side-window'.
+
+`ignore-window-parameters' is a parameter now
+(`*ignore-window-parameters*'): Emacs `let`-binds it around the
+side-window routines, so a Scheme `let` could not be seen by
+`split-window` several frames down.
+
+## What is not carried
+
+- **The bidi arms** of `window--sides-reverse-on-frame-p' and
+  `window--sides-reverse-frame': this tree has no
+  `bidi-paragraph-direction`, so a `window-sides-reversed' value of
+  `bidi' lays side windows out in the `nil' (left-to-right) order.
+  Every other arm is Emacs's.
+- **Atomic windows** (`window-atom' parameter, `window--atom-check',
+  `display-buffer-in-atom-window'): unchanged from before this pass; the
+  parameter is read by nothing here.
+- `window--sides-reverse-frame' is called by the option's `:set' and by
+  `window-toggle-side-windows', not from `buffer-list-update-hook'
+  outside `bidi' mode - which is Emacs's condition too (the hooks are
+  installed only when the value is `bidi').
+
+## Emacs's own answer, measured
+
+Splitting a *live* side window with `window-combination-resize' bound to
+`side' does **not** make a nested side root: the new window lands as a
+sibling of the old one under the existing combination, and the
+`window--check' at the split's end reports
+
+    Window #<window 5 on *m*> has same side bottom as window #<window 4
+    on *m*> but no common parent
+
+(measured on Emacs 31.1 in batch).  The test suite pins the same signal
+rather than "it splits successfully" - the port had exactly Emacs's
+behaviour once `new_parent' was respected, and the earlier expectation
+was the departure.
+
+## Verification
+
+- `test/window-display-test.scm`'s `schemacs_window_display_side'
+  group (6): a bottom side window spans the frame's whole pixel width
+  on a frame split left and right, shows the asked-for buffer, a
+  matching slot reuses its window, a plain split of a side window
+  signals, splitting the root spares the side, and the sibling-split
+  side-config error above.
+- `test/transient-test.scm': the display action is Emacs's list.
+- Live, terminal, 120x34 and 82x18: `c' in a Magit status buffer split
+  left/right draws the menu as one full-width band at the bottom
+  (`Arguments', the flags, `Create Edit HEAD ...'), `C-g' takes it down
+  and restores the two columns.  Live, Gtk under broadway:
+  `pgtk-write-screenshot!' shows the same layout and menu text.
+- Full suite battery: **245 suites, exit 0**; `tools/pty-check.py`
+  **130/130**, run alone.
+
+**Observation, not fixed here**: on a Gtk frame whose *drawing area* is
+not a whole number of lines (broadway's 394 px at 20 px lines, after
+the menu and tool bars take their height) and whose windows received
+large pixel remainders, the two status windows' mode lines were drawn
+over their last text row in the screenshot while the terminal at the
+same character grid drew them correctly.  The geometry is internally
+consistent (the windows' pixel heights sum to the frame's inner height);
+the mode-line row's y and the text rows' y come from different
+arithmetic once a window's pixel height is not a multiple of the line
+height.  This is separate from the side-window placement and is named
+here for its own pass.

@@ -29333,3 +29333,56 @@ cache path (the command is in DEPARTURES.md's same-date section) before
 trusting a commit in a checkout; `make install-local` ships the right
 objects.  **A running editor keeps the code it started with** -
 restart, and reinstall if judging the installed `se`.
+
+# Handoff - side windows, and the transient menu's proper placement
+# (2026-12-12)
+
+Chris, using Magit: `c` must bring up the commit menu as a full-width
+band at the bottom of the frame even when the frame is split left and
+right; ours split only the selected window, was empty on Gtk, and threw
+"Failed to apply resizing".  The cause was the named departure in
+`transient.scm`: side windows were unported and the default action had
+been translated to `display-buffer-below-selected`.  Side windows are
+ported now - DEPARTURES.md's section of this date has the C each rule
+came from and the full carried/not list.  What the next session needs:
+
+- **Side windows are ordinary windows with `window-side`/`window-slot`
+  PARAMETERS.** `display-buffer-in-side-window` makes the major side
+  window by splitting the frame's MAIN window (`window-main-window`), so
+  a bottom side window spans the frame's whole width regardless of the
+  main area's own split.  The rest is normal window-tree machinery.
+- **`split-window` has three side rules** and they are load-bearing:
+  splitting a side window errors unless `window-combination-resize` is
+  `side`; splitting the frame ROOT while a side exists splits the main
+  window instead (Bug#73627); a split whose window has a side sibling
+  forces `window-combination-limit` t.  Its tail assigns the side to a
+  split made with `window-combination-resize` `side`, and **only a split
+  that created a new parent gives that parent the side** ("new_parent").
+  Without that condition the parent (often the frame root) was marked a
+  side window and `window--check` then reported a side configuration
+  with no common parent.
+- **`window--check` now checks side windows** (`window--sides-check`),
+  and `split-window` calls it at the start AND the end as Emacs does.
+  Note Emacs's own measured answer: splitting a *live* side window with
+  `window-combination-resize` `side` leaves two same-side siblings under
+  the main combination and raises "has same side ... but no common
+  parent" - the test pins the signal, not success.
+- **`ignore-window-parameters` is `*ignore-window-parameters*` now** (a
+  parameter: Emacs `let`-binds it).
+- **`transient-display-buffer-action`'s default is Emacs's list again**,
+  and `(schemacs window)` registers `display-buffer-in-side-window` in
+  the action registry.
+- Not carried: the bidi arms of the sides-reversal functions (no
+  `bidi-paragraph-direction`); atomic windows (unchanged, still none).
+- Tests: `window-display-test.scm`'s `schemacs_window_display_side` (6)
+  and the transient action row.  The menu was verified live on the
+  terminal (120x34, 82x18) and on Gtk under broadway by screenshot.
+- **Open, named in DEPARTURES**: on a Gtk frame whose drawing area is
+  not a whole number of lines and whose windows got large pixel
+  remainders, the broadway screenshot showed mode lines over the last
+  text row; the geometry was internally consistent, so this is the
+  mode-line row y vs text-row y arithmetic for remainder heights, not
+  the side layout.  Its own pass.
+
+A running editor keeps the code it started with: restart, and
+`make -j8 all && make install-local` for the installed `se`.
