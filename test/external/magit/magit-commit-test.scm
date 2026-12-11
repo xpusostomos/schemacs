@@ -112,3 +112,41 @@
     (git-commit-mode -1)))
 
 (test-end)
+
+;;----------------------------------------------------------------------
+;; `magit-commit-assert` with no ARGS.  Emacs's nil list is `#f` here, and
+;; the `(member "--all" args)` that guards "Everything of nothing is still
+;; nothing" received it raw: "Wrong type argument in position 1 (expecting
+;; pair): #f" as soon as `c c` was pressed with nothing staged - before the
+;; "Commit all uncommitted changes?" question, and long before
+;; COMMIT_EDITMSG would have opened.  `*magit-commit-ask-to-stage*` is
+;; bound to `stage` so the answer is computed without a prompt or a diff
+;; window.
+(test-begin "schemacs_external_magit_commit_ask_to_stage")
+(define %repo2 (string-append (make-temp-file "magit-commit-ask" #t) "/"))
+(call-process "git" #f #f #f "-C" %repo2 "init" "-q" "-b" "main")
+(call-process "git" #f #f #f "-C" %repo2 "config" "user.email" "t@e")
+(call-process "git" #f #f #f "-C" %repo2 "config" "user.name" "T")
+(call-with-output-file (string-append %repo2 "u.txt")
+  (lambda (out) (display "one\n" out)))
+(call-process "git" #f #f #f "-C" %repo2 "add" "u.txt")
+(call-process "git" #f #f #f "-C" %repo2 "commit" "-qm" "one")
+(call-with-output-file (string-append %repo2 "u.txt")
+  (lambda (out) (display "two\n" out)))
+
+(parameterize ((*current-buffer* %buf)
+               (*magit-process-git-function* test-process-git))
+  (with-current-buffer %buf
+    (set!buffer-default-directory (current-buffer) %repo2)
+    (parameterize ((*magit-commit-ask-to-stage* 'stage))
+      (test-equal "a nil ARGS list is Emacs's nil, and the assert answers"
+        '("--all" "--")
+        (magit-commit-assert #f)))
+    ;; And the fourth arm's guard: with the option off, Emacs falls to
+    ;; `(t (user-error "Nothing staged"))` instead of asking.
+    (parameterize ((*magit-commit-ask-to-stage* #f))
+      (test-assert "with the option off, committing nothing staged signals"
+        (guard (e (else #t))
+          (magit-commit-assert #f)
+          #f)))))
+(test-end)

@@ -29262,3 +29262,74 @@ Suggested order, by what Magit shows the user: **parse-time/iso8601**
 want their own decision.
 
 The full suite and pty batteries are the gates after this pass.
+
+# Handoff - the arrow keys over a collapsed section, and `c c` (2026-12-11)
+
+Two reports from Magit, both departures in primitives the rest of the
+editor shares.  DEPARTURES.md's section of this date has the C quoted
+and the measured before/after tables; this is what the next session
+needs.
+
+## What was wrong
+
+1. **`vertical-motion` counted wholly invisible lines as screen rows.**
+   `window-line-slices-at` laid out a line whose characters *and newline*
+   are `invisible` and answered one row, where the redisplay (and
+   Emacs's `handle_invisible_prop`) gives it none.  Point then walked
+   into hidden text; a landing there with column goal 0 ran the column
+   walk over zero-width characters and answered the *end* of the line.
+   That is the reported "cursor jumps to beginning-of-line then
+   end-of-line" in a collapsed Magit section.
+   - `window-line-slices-at` now answers `'()` for a line
+     `%visible-line-start` would skip - one rule for the redisplay and
+     the geometry.
+   - `vertical-motion`'s up and down loops do not decrement their count
+     for a zero-row line; a hidden line is a position, not a screen
+     line.
+2. **`line-move-visual` did not carry the goal for a remapped command.**
+   Emacs's test is `` (memq last-command `(next-line previous-line
+   ,this-command)) `` (`simple.el:8141`); this tree lacked the
+   `this-command` arm, so Magit's `<remap> next-line` to
+   `magit-next-line` recomputed the goal from the clamped column on every
+   press.
+3. **`set-window-buffer-start-and-point` called `marker-position` on its
+   START and POINT.** A `quit-restore` record carries integers
+   (`window.el:4043`), a `window-prev-buffers` entry markers; Emacs
+   passes both to `set-window-start`/`-point`, which coerce
+   (`CHECK_FIXNUM_COERCE_MARKER`).  The integer raised "Wrong type
+   argument in position 1 (expecting struct): 1" from
+   `magit-commit-assert` -> `quit-restore-window`, so `c c` never
+   opened COMMIT_EDITMSG.  The function is now Emacs's body
+   (`window-normalize-window`, `'side` dedicated flag, NOFORCE), and
+   `set-window-start!` takes Emacs's optional NOFORCE and coerces a
+   marker, and the Emacs-named `set-window-start` wrapper forwards
+   NOFORCE (Magit passes `t`; dropping it forced every Magit refresh's
+   start) and answers POSITION.
+4. **A nil list argument is `#f` here.** `magit-commit-assert` passed
+   its `args` raw to `member`; Emacs's `(member x nil)` is nil, Guile's
+   raises.  `(or args '())` at the guard's `member`s and inside
+   `transient-arg-value`.  The option's own condition was also missing:
+   with `magit-commit-ask-to-stage` nil Emacs signals "Nothing staged";
+   the port asked anyway.
+
+## Tests
+
+`test/mouse-test.scm` (92) pins both halves of the invisible-line rule
+(each fails with its half reverted), `test/apps/tty-editor-test.scm`
+(413) the remapped-command goal, `test/window-test.scm` (37) the
+integer and marker START/POINT, `test/transient-test.scm` (158) the nil
+argument list, and `test/external/magit/magit-commit-test.scm` (11) the
+assert with a nil ARGS list (fails with the raw `member`) and the
+option-off error.  The full suite battery and the pty battery are the
+gates on the settled tree.
+
+## The checkout cache and the `-O1` files - again
+
+Committing after the fix died once with SIGSEGV: a checkout that
+auto-compiles had `schemacs/process.scm` in `~/.cache/guile/ccache` at
+`-O2`, and `accept-process-output` miscompiles there (with-editor-finish
+is the caller).  Recompile the two `-O1` libraries into the fallback
+cache path (the command is in DEPARTURES.md's same-date section) before
+trusting a commit in a checkout; `make install-local` ships the right
+objects.  **A running editor keeps the code it started with** -
+restart, and reinstall if judging the installed `se`.

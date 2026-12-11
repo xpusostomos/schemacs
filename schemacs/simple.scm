@@ -755,9 +755,18 @@ This has no effect when the variable `line-move-visual' is non-nil."
              ;; Emacs keeps it as a `(COL . HSCROLL)` cons here; the hscroll
              ;; is 0 because `line-move` only comes this way when the window
              ;; is not scrolled.
+             ;;
+             ;; **`this-command` is in the list too** (`simple.el:8141`,
+             ;; `` `(next-line previous-line ,this-command)``): a command
+             ;; that calls `next-line' - Magit's `<remap> next-line' to
+             ;; `magit-next-line', for one - makes `last-command' itself,
+             ;; so without it the goal was recomputed from the just-clamped
+             ;; column on every press and the motion walked down the edge
+             ;; of a short line instead of keeping the column.
              (goal (if (and (pair? (*temporary-goal-column*))
                             (memq (*last-command*)
-                                  (list next-line previous-line)))
+                                  (list next-line previous-line
+                                        (*this-command*))))
                        (car (*temporary-goal-column*))
                        (let ((g (- (line-texts-column texts (- pt line-start))
                                    (line-texts-column texts row-start))))

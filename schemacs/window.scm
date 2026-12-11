@@ -3127,21 +3127,38 @@ Also see `switch-to-prev-buffer-skip'."
                                  (delq buffer (%window-next-buffers window))))
 
     (define (set-window-buffer-start-and-point window buffer . args)
-      ;; GNU Emacs's `set-window-buffer-start-and-point` (`window.el:4670`):
+      ;; GNU Emacs's `set-window-buffer-start-and-point` (`window.el:4670'):
       ;; show BUFFER in WINDOW, and put the window's start and point at
       ;; what the history recorded for it.
+      ;;
+      ;; START and POINT are "a number or marker" - the `window-prev-buffers'
+      ;; entries carry markers, while a `quit-restore' record (`window.el:4043')
+      ;; carries integers - so they go straight to `set-window-start'/
+      ;; `set-window-point', which coerce both, exactly as Emacs passes
+      ;; them. Calling `marker-position' here (as this port did) made the
+      ;; integer from a `quit-restore' record an error: "Wrong type
+      ;; argument in position 1 (expecting struct): 1", raised out of
+      ;; `magit-commit-assert' -> `quit-restore-window'.
+      ;;
+      ;; The start is set with NOFORCE (`window.el:4709'): a restore must
+      ;; not move point merely because the remembered start would hide it.
       ;;--------------------------------------------------------------
-      (let ((start (and (pair? args) (car args)))
-            (point (and (and (pair? args) (pair? (cdr args))) (cadr args)))
-            (selected (eq? window (selected-window)))
-            (current (eq? (window-buffer window) (current-buffer))))
+      (let* ((window (window-normalize-window window #t))
+             (start (and (pair? args) (car args)))
+             (point (and (and (pair? args) (pair? (cdr args))) (cadr args)))
+             (selected (eq? window (selected-window)))
+             (current (eq? (window-buffer window) (current-buffer)))
+             (dedicated-side (eq? (window-dedicated-p window) 'side)))
         (set-window-buffer! window buffer)
+        (when dedicated-side
+          (set-window-dedicated-p window 'side))
         (when (and selected current)
           (set-buffer buffer))
         (when start
-          (set-window-start! window (marker-position start)))
+          ;; Don't force window-start here (even if POINT is nil).
+          (set-window-start! window start #t))
         (when point
-          (set-window-point! window (marker-position point)))))
+          (set-window-point! window point))))
 
     (define (switch-to-prev-buffer . args)
       ;; GNU Emacs's `switch-to-prev-buffer` (`window.el:4782`): "In

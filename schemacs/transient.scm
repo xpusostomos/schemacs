@@ -6090,6 +6090,9 @@ the option does not appear in ARGS.
 
 Append \"= to ARG to indicate that it is an option."
       (save-match-data
+        ;; ARGS may be Emacs's nil, which is #f or `'()` here - a nil list
+        ;; is not a pair, and `member` must not receive it.
+        (let ((args (or args '())))
         (cond
          ((member arg args) #t)
          ((string-suffix-p "=" arg)
@@ -6101,7 +6104,7 @@ Append \"= to ARG to indicate that it is an option."
                                              (string-match re a)))
                                       args))))
             (and match (match-string 1 match))))
-         (else #f))))
+         (else #f)))))
 
     ;; The readers are resolved through the registry: a layout stores the
     ;; symbol (`transient-read-number-N0'), as Emacs does, and there is

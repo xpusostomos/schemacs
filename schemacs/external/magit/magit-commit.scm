@@ -262,17 +262,22 @@ option because its value doesn't make a difference for them."
             (strict (and (pair? rest) (pair? (cdr rest)) (cadr rest))))
         (cond
          (nopatch (or args (list "--")))
+         ;; ARGS is Emacs's nil when the caller passed none, and a nil
+         ;; list is `'()`/#f here - `member` must not receive it. (Emacs's
+         ;; `(member x nil)` is nil; Guile's raises "expecting pair".) The
+         ;; ask-to-stage path below is where it showed: `c c` with nothing
+         ;; staged died here before the question was even asked.
          ((or (magit-anything-staged-p)
               (and (magit-anything-unstaged-p)
                    ;; ^ Everything of nothing is still nothing.
-                   (member "--all" args))
+                   (member "--all" (or args '())))
               (and (not strict)
                    ;; ^ For amend variants that don't make sense
                    ;; otherwise.
-                   (or (member "--amend" args)
-                       (member "--allow-empty" args)
-                       (member "--reset-author" args)
-                       (member "--signoff" args)
+                   (or (member "--amend" (or args '()))
+                       (member "--allow-empty" (or args '()))
+                       (member "--reset-author" (or args '()))
+                       (member "--signoff" (or args '()))
                        (transient-arg-value "--author=" args)
                        (transient-arg-value "--date=" args))))
           (or args (list "--")))
@@ -292,14 +297,13 @@ option because its value doesn't make a difference for them."
                 ((or args (list "--")))))
          ((not (magit-anything-unstaged-p))
           (user-error "Nothing staged (or unstaged)"))
-         (else
-          ;; Emacs 4.7.2's clause calls `(magit-commit-ask-to-stage DIFF
-          ;; STAGE)' as if a function of that name existed; there is none
-          ;; (the name is the defcustom), so the C would signal
-          ;; void-function here.  The evident intent - the two forms run
-          ;; for effect and the stage form's value is the answer - is
-          ;; what this does; the upstream bug is recorded in
-          ;; DEPARTURES.md.
+         ;; The C's clause condition is the *option* itself: with it
+         ;; off there is no asking and the next `t' arm errors.  (The
+         ;; bodies below are the intent of Emacs 4.7.2's
+         ;; `(magit-commit-ask-to-stage DIFF STAGE)', a call to a name
+         ;; that is only the defcustom - void-function there - as
+         ;; recorded in DEPARTURES.md.)
+         ((not (eq? (*magit-commit-ask-to-stage*) #f))
           (let ((verbose (eq? (*magit-commit-ask-to-stage*) 'verbose)))
             (when verbose
               (apply magit-diff-unstaged (magit-diff-arguments)))
@@ -310,7 +314,9 @@ option because its value doesn't make a difference for them."
                   (*this-command* 'magit-commit--all)
                   (cons "--all" (or args (list "--"))))
               (when (and verbose (derived-mode-p 'magit-diff-mode))
-                (magit-mode-bury-buffer #f))))))))
+                (magit-mode-bury-buffer #f)))))
+         (else
+          (user-error "Nothing staged")))))
 
     (define (magit-commit-squash-internal option commit args nopatch edit rebase
                                           . rest)

@@ -1933,12 +1933,20 @@
                                          (window-parameters window)))))
       value)
 
-    (define (set-window-start! window position)
+    (define (set-window-start! window position . rest)
       ;; Make WINDOW's display begin at buffer position POSITION - GNU
       ;; Emacs's `set-window-start' (`window.c`), whose body is
       ;;
       ;;     set_marker_restricted (w->start, pos, w->contents);
-      ;;     w->start_at_line_beg = (pos == BEGV || FETCH_BYTE (pos - 1) == '\n');
+      ;;     w->start_at_line_beg = false;
+      ;;     if (NILP (noforce)) w->force_start = true;
+      ;;     wset_update_mode_line (w);
+      ;;
+      ;; POS is "a number or marker" like every C position argument, so a
+      ;; marker is read out here. NOFORCE (`window.c:1968') stops the next
+      ;; redisplay from disregarding POS to keep point visible - which is
+      ;; what `set-window-buffer-start-and-point' passes when it restores a
+      ;; `quit-restore' record (`window.el:4709').
       ;;
       ;; The C sets the two together at *every* site that touches
       ;; `start', so they cannot disagree, and `%window-start-set!` is that
@@ -1951,23 +1959,30 @@
       ;; point. Our scroll-to-cursor! reads it and, like the C, moves
       ;; *point* into the window instead of moving the window.
       ;;--------------------------------------------------------------
-      (%window-start-set! window position)
-      (set-window-force-start?! window #t)
-      (set-update-mode-lines! #t)
-      position)
+      (let ((position (if (markerp position)
+                          (marker-position position)
+                          position)))
+        (%window-start-set! window position)
+        (unless (and (pair? rest) (car rest))
+          (set-window-force-start?! window #t))
+        (set-update-mode-lines! #t)
+        position))
 
     (define (set-window-start window position . noforce-arg)
       ;; GNU Emacs's `set-window-start` (`window.c:1914'): "Display
       ;; starting at POSITION in WINDOW. ... NOFORCE non-nil means
-      ;; don't force redisplay of this window."
+      ;; don't force redisplay of this window." The DEFUN's body is the
+      ;; same marker write, `w->force_start` when NOFORCE is nil, and
+      ;; `wset_update_mode_line`; it answers POSITION.
       ;;
-      ;; **NOFORCE is accepted and has no effect**: the C uses it to skip
-      ;; `wset_update_mode_line`, and `set-window-start!` always sets
-      ;; that flag (see its comment). A caller that needs the flag left
-      ;; alone must use the internal pair - none here does.
+      ;; **NOFORCE is forwarded.** Magit's buffer setup passes it
+      ;; (`(set-window-start window pos t)`, magit-mode.el's display
+      ;; code): a restore must not force the start, and dropping the
+      ;; argument here made every Magit refresh set `w->force_start`.
       ;;--------------------------------------------------------------
-      (set-window-start! window position)
-      #f)
+      (set-window-start! window position
+                         (and (pair? noforce-arg) (car noforce-arg)))
+      position)
 
     (define (window-force-start? window)
       ;; GNU Emacs's `w->force_start` (`window.h`): "Set to mean that

@@ -971,21 +971,32 @@
       ;; The `(FIRST . LAST)' buffer columns of each screen row the line
       ;; beginning at LINE-START takes in WINDOW - the rows to draw, in
       ;; order.
+      ;;
+      ;; **A wholly invisible line takes no screen rows.** The redisplay
+      ;; skips such a line (`%visible-line-start`, the port of
+      ;; `handle_invisible_prop`), and the display engine lays out no row
+      ;; for it either - so the geometry has to answer the same thing.
+      ;; Counting a row for it made `vertical-motion' land point inside
+      ;; hidden text, where the cursor cannot be drawn and the column
+      ;; walk - every character there is zero columns wide - runs to the
+      ;; line's end: that was the "arrow keys jump to beginning-of-line
+      ;; then end-of-line" report on a Magit status buffer whose section
+      ;; was collapsed.
       ;;--------------------------------------------------------------
-      (let ((texts (apply buffer-line-texts-at window line-start args)))
-        (if texts
-            (apply %window-line-slices window texts line-start args)
-            '())))
+      (let ((ed (if (pair? args) (car args) (window-buffer window))))
+        (let ((texts (and (= (%visible-line-start ed line-start) line-start)
+                          (apply buffer-line-texts-at window line-start args))))
+          (if texts
+              (apply %window-line-slices window texts line-start args)
+              '()))))
 
     (define (window-line-slices window line-index)
       ;; `window-line-slices-at' for a caller with a line number and no
       ;; position.
       ;;--------------------------------------------------------------
-      (let ((texts (buffer-line-texts window line-index)))
-        (if texts
-            (%window-line-slices
-             window texts
-             (window-line-start (window-buffer window) line-index))
+      (let ((start (window-line-start (window-buffer window) line-index)))
+        (if start
+            (window-line-slices-at window start)
             '())))
 
     (define (%window-line-slices window texts line-start . args)
@@ -1181,8 +1192,16 @@
                       (loop line row-slices (+ k 1) (- left 1) (+ moved 1))
                       (let ((next (line-next-start ed line)))
                         (if next
-                            (loop next (window-line-slices-at window next ed)
-                                  0 (- left 1) (+ moved 1))
+                            (let ((next-slices
+                                   (window-line-slices-at window next ed)))
+                              ;; A wholly invisible line has no screen row
+                              ;; (`handle_invisible_prop`), so arriving at
+                              ;; it moves no line: leave LEFT alone and
+                              ;; keep walking until a line that is drawn.
+                              (if (null? next-slices)
+                                  (loop next next-slices 0 left moved)
+                                  (loop next next-slices
+                                        0 (- left 1) (+ moved 1))))
                             ;; the end of the buffer: the C's walk stops
                             ;; at ZV and says how far it got
                             (list (buffer-z ed) moved)))))
@@ -1194,9 +1213,13 @@
                  (else
                   (let* ((prev (text-editor-get-start-of-line ed (- line 1)))
                          (prev-slices (window-line-slices-at window prev ed)))
-                    (loop prev prev-slices
-                          (max 0 (- (length prev-slices) 1))
-                          (- left 1) (+ moved 1))))))))
+                    ;; The same rule upward: a hidden line is no row, so it
+                    ;; neither counts nor stops the walk.
+                    (if (null? prev-slices)
+                        (loop prev prev-slices 0 left moved)
+                        (loop prev prev-slices
+                              (max 0 (- (length prev-slices) 1))
+                              (- left 1) (+ moved 1)))))))))
         (set-point ed (car answer))
         (if down? (cadr answer) (- (cadr answer)))))
 

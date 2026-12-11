@@ -38042,3 +38042,159 @@ Each of these is an Emacs package Magit talks to, not Magit code:
 | `move-file-to-trash` | ~120 lines; needs `connection-local-value` (or a substitution) and `with-file-modes` |
 | `make-indirect-buffer` | an indirect-buffer primitive; a buffer.c pass |
 | `epa`, `message.el`, `project.el`, `Info`, `gravatar`, `all-the-icons`/`nerd-icons`, `elp`, `forge` | each a package of its own |
+
+# The arrow keys in a collapsed Magit section, and the commit that never
+# opened its message buffer (2026-12-11)
+
+Two reports from using Magit, both fixed at the layer Emacs fixes them,
+with the C quoted below.  The user's words: *"when I go up and down
+arrow in 'Unstaged changes' section, instead of the cursor going
+straight up and down like in emacs it jumps to the beginning of the line
+then the end of the line"*, and *"when I hit 'c c' in magit, it says
+'Running git commit --verbose' in the status line, then nothing happens.
+What I expect to happen is it brings up a window to enter comments."*
+
+## A wholly invisible line has no screen row
+
+GNU Emacs's display iterator handles `invisible` text in
+`handle_invisible_prop` (`xdisp.c:5206`): a run whose newline is part of
+the run consumes no screen space at all, so the next visible line is
+drawn directly below the line before the run.  This tree's *redisplay*
+already implemented that (`%visible-line-start`, used by the row walk) -
+but the *geometry* did not: `window-line-slices-at` laid every line out
+and answered one row for a hidden line.  `vertical-motion` therefore
+counted rows the screen does not draw:
+
+- it walked point into hidden text, where the cursor cannot be drawn;
+- a landing on the hidden line with column goal 0 then ran
+  `%row-position-of-column` over zero-width characters, and that walk
+  answers the end of the row - the *end of the line* - so successive
+  presses alternated "beginning of a visible line" and "end of a hidden
+  one".  That is the reported jumping.
+
+Measured on Emacs 31.1 in a tmux `emacs -nw` with Magit 4.7.2 on the same
+repository, and on this tree in a tmux editor with the same buffer and
+keys: point started at the `modified   f.txt` heading.  Down presses in
+Emacs: `104 (blank), 105 (Recent commits), 141 (blank)`; ours before the
+fix: `61 (EOL of the HEADING), 104, 105, 119 (hidden commit line), 141`.
+After the fix ours is Emacs's sequence, and Up gives Emacs's
+`105, 104, 45, 24, 23, 1` in both.
+
+The fix is two lines of geometry plus the walk's counter:
+
+- `window-line-slices-at` answers `'()` for a line `%visible-line-start`
+  would skip, so one rule decides for both the redisplay and the
+  geometry (`indentc.scm`; `window-line-slices` now delegates to it).
+- `vertical-motion`'s down and up loops treat a zero-row line as costing
+  no line: it advances to it (or back to it) without decrementing the
+  remaining count (`indentc.scm`).  A hidden line is only a *position*,
+  not a screen line.
+
+Regression: `test/mouse-test.scm`'s "a wholly invisible line has no
+screen rows" and "vertical-motion steps over a hidden line, both ways"
+(both fail with either half reverted, measured).
+
+## `line-move-visual` keeps its goal for the *remapped* command
+
+Emacs decides whether to carry `temporary-goal-column` with
+
+    (and (consp temporary-goal-column)
+         (memq last-command `(next-line previous-line ,this-command)))
+                              ; `simple.el:8141'
+
+and the `,this-command` arm exists for a command that *calls*
+`next-line` - Magit's `<remap> next-line` -> `magit-next-line`, which
+does exactly that.  This port had only `(next-line previous-line)`, so
+every press under Magit recomputed the goal from the just-clamped
+column: moving down from column 3 through the short line ` ddd` (5
+characters) landed in column 0 on the blank line and stayed there, where
+Emacs came back to column 3 on `Recent commits` (position 108).  Added;
+`test/apps/tty-editor-test.scm` pins it with a command procedure of the
+test's own ("a command that calls `next-line' is its own
+`last-command'", fails with the arm removed).
+
+## `set-window-buffer-start-and-point` takes "a number or marker"
+
+The commit path: `magit-commit-assert`'s ask-to-stage arm displays the
+unstaged diff (`magit-diff-unstaged`) and then buries that window
+(`magit-mode-bury-buffer` -> `quit-restore-window`).  A `quit-restore`
+record stores its start and point as **integers**
+(`display-buffer-record-window`, `window.el:4043`), while a
+`window-prev-buffers` entry stores **markers**.  Emacs's
+`set-window-buffer-start-and-point` (`window.el:4670`) passes both
+straight to `set-window-start`/`set-window-point`, which coerce them
+(`CHECK_FIXNUM_COERCE_MARKER`); this port called `marker-position` on the
+argument, so the integer from the `quit-restore` record raised
+
+    Wrong type argument in position 1 (expecting struct): 1
+
+out of `magit-commit-assert`, after the "Commit all uncommitted
+changes?" question had been answered: the commit process said *Running
+git commit --verbose* and COMMIT_EDITMSG never opened.  Fixed faithfully
+to the C/Lisp:
+
+- `set-window-buffer-start-and-point` (window.scm) is Emacs's body:
+  `window-normalize-window`, the `'side` dedicated flag preserved, START
+  and POINT passed as they come, and the start set with `NOFORCE`.
+- `set-window-start!` (frame.scm) takes Emacs's optional NOFORCE: POS is
+  coerced when it is a marker, `w->force_start` is set only when NOFORCE
+  is nil, and `wset_update_mode_line` runs either way - which is
+  `window.c`'s DEFUN body.
+- the Emacs-named wrapper `set-window-start` **forwards** NOFORCE now
+  (it used to drop it, with a comment saying it had no effect) and
+  answers POSITION as the DEFUN does.  Magit's buffer setup calls it
+  with `t` (`magit-mode.el`'s display code), so dropping the argument
+  made every Magit refresh force the start.
+
+Regression for both: `test/window-test.scm`'s
+`schemacs_window_set_start_noforce` (NOFORCE non-nil leaves
+`force_start` alone and answers POS; a plain call forces it).
+
+Regression: `test/window-test.scm`'s
+`schemacs_window_set_buffer_start_and_point` (an integer `quit-restore`
+pair and a marker pair; the first fails with the old coercion), and
+`test/external/magit/magit-commit-test.scm`'s ask-to-stage rows.
+
+## A nil argument list is Emacs's nil, and `member` must not receive it
+
+With nothing staged, `magit-commit-assert` evaluates
+`(member "--all" args)` where ARGS is the caller's nil.  In Emacs that is
+`(member "--all" nil)` -> nil; here the value is `#f` and Guile's
+`member` raises "expecting pair".  Every `member`/`assoc` in that guard
+now receives `(or args '())`, and `transient-arg-value` (which the same
+guard calls) coerces its ARGS the same way.
+
+The C's clause condition is the *option*, not `t`: with
+`magit-commit-ask-to-stage` nil, Emacs falls through to
+`(t (user-error "Nothing staged"))`.  The port had an unconditional
+`else` that asked anyway; the condition and the error arm are Emacs's
+now.
+
+Regression: `test/external/magit/magit-commit-test.scm`'s
+`schemacs_external_magit_commit_ask_to_stage` (an unstaged-only
+repository, the option bound to `stage`, so the answer is computed with
+no prompt or diff window; the nil-args row fails with the raw `member`),
+and `test/transient-test.scm`'s nil-argument row.
+
+## Verified
+
+End to end through real keys in a tty editor: `C-x g`, `c`, `c`, `y`
+opens COMMIT_EDITMSG with the staged diff and the "Type C-c C-c to
+finish" line; typing a message and `C-c C-c` commits (`git log` shows
+it).  **The editor died once at `C-c C-c`** with a SIGSEGV - the
+documented Guile 3.0.11 `-O2` miscompile of `process.scm`'s
+`accept-process-output` (with-editor-finish is its caller).  A checkout
+cache must hold that file at `#:optimization-level 1`:
+
+    SITE=${XDG_DATA_HOME:-$HOME/.local/share}/guile/site/3.0
+    FB=$(guile -q -c '(display %compile-fallback-path)')
+    guile -L . -L "$SITE" -c "(compile-file \"$PWD/schemacs/process.scm\" #:output-file \"$FB$PWD/schemacs/process.scm.go\" #:optimization-level 1)"
+
+(`make install-local` already ships the `-O1` object; only a checkout
+running `--auto-compile` can be wrong.  Same rule for cc-cmds.scm.)
+After recompiling, the same commit completed and the editor stayed up.
+
+Suite battery: `mouse-test` 92, `window-test` 39, `tty-editor-test`
+413, `transient-test` 158, `magit-commit-test` 11; the full suite
+battery on the settled tree is **245 suites, exit 0**, and
+`tools/pty-check.py` is **130/130**, run alone.

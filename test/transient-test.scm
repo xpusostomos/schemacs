@@ -808,6 +808,13 @@
 (test-equal "a switch is true when present"
             #t
             (transient-arg-value "--debug" '("--debug")))
+;; Emacs's nil ARGS is `#f` in this tree; `(member x nil)` is nil there,
+;; and `member` on `#f` raises here. `magit-commit-assert`'s `--all`
+;; guard is the caller that found it with nothing staged.
+(test-equal "a nil argument list is Emacs's nil, not an error"
+            '(#f #f)
+            (list (transient-arg-value "--debug" #f)
+                  (transient-arg-value "--color=" #f)))
 (test-equal "extraction strips the argument prefix"
             "yz"
             ((transient--extract-value

@@ -98,6 +98,10 @@
  (only (schemacs window) other-window split-window
        adjust-window-trailing-edge)
  (only (schemacs keymap) *default-keymap*)
+ ;; The screen geometry a line takes - `window-line-slices-at` - which
+ ;; `vertical-motion` walks; the invisible-line case below reads it
+ ;; directly.
+ (only (schemacs indentc) window-line-slices-at)
  (only (schemacs simple) region-active-p)
  (only (schemacs editfns) point insert
 )
@@ -264,6 +268,40 @@
     (list 0 (buffer-z (window-buffer w)))
     (list (vertical-motion 5 w)
           (buffer-pt (window-buffer w)))))
+
+;; A wholly invisible line takes no screen row. GNU Emacs's display
+;; iterator skips the run - `handle_invisible_prop` (`xdisp.c:5206') -
+;; so `vertical-motion' steps straight over it and point lands on the
+;; next visible line. Counting a row for it made point land inside the
+;; hidden text, where the cursor cannot be drawn and every column
+;; question runs to the end of the line: that was the "arrow keys jump
+;; to beginning-of-line then end-of-line" report from a Magit status
+;; buffer whose section was collapsed.
+(test-equal "a wholly invisible line has no screen rows"
+  '()
+  (let ((ed (allocate-buffer)))
+    (with-current-buffer ed (insert "one\ntwo\nthree\nfour\n"))
+    (put-text-property 5 9 'invisible #t ed)
+    (let* ((f (new-frame ed 24 80)) (w (frame-selected-window f)))
+      (parameterize ((*current-frame* f) (*frame-list* (list f))
+                     (*echo-area-buffer* #f) (*current-buffer* ed))
+        (set-window-buffer! w ed)
+        (window-line-slices-at w 5)))))
+
+(test-equal "vertical-motion steps over a hidden line, both ways"
+  '(1 9 -1 1)
+  (let ((ed (allocate-buffer)))
+    (with-current-buffer ed (insert "one\ntwo\nthree\nfour\n"))
+    (put-text-property 5 9 'invisible #t ed)
+    (set-point ed 1)
+    (let* ((f (new-frame ed 24 80)) (w (frame-selected-window f)))
+      (parameterize ((*current-frame* f) (*frame-list* (list f))
+                     (*echo-area-buffer* #f) (*current-buffer* ed))
+        (set-window-buffer! w ed)
+        (let ((down (vertical-motion 1 w))
+              (at (buffer-pt ed)))
+          (let ((up (vertical-motion -1 w)))
+            (list down at up (buffer-pt ed))))))))
 
 ;;-------------------------------------------------------------------
 ;; `mouse-position' is the display's answer, dotted as Emacs gives it

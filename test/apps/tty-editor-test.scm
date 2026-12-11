@@ -5369,6 +5369,27 @@
       (next-line 1)
       (point))))
 
+;; **A command that calls `next-line' is its own `last-command'.**
+;; Emacs's goal test names `this-command' for exactly that reason
+;; (`simple.el:8141`, `` `(next-line previous-line ,this-command)``).
+;; Magit remaps `<next-line>' to `magit-next-line', which then calls
+;; `next-line': without the arm, each press recomputed the goal from the
+;; just-clamped column and the run crawled down the edge of a short line
+;; instead of holding the column.
+(test-equal '(2 3)
+  (with-narrow-frame 20 "abcdefghij\nxy\nabcdefghij\n"
+    (lambda (ed frame)
+      (let ((remapped (lambda () (next-line 1))))
+        (set-point ed (+ (buffer-beg ed) 3))
+        (*this-command* remapped)
+        (remapped)                            ; line 2 is short: column 2
+        (let ((first (text-editor-cursor-column ed)))
+          (*last-command* remapped)
+          (*this-command* remapped)
+          (remapped)                          ; the goal survives: column 3
+          (list first (text-editor-cursor-column ed)))))))
+
+
 ;; "A window that is horizontally scrolled also forces movement by logical
 ;; lines" - `line-move-visual`'s docstring. A truncated, scrolled line is
 ;; one row whatever its length, so the two answers coincide.

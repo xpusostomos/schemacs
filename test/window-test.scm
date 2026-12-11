@@ -26,7 +26,12 @@
        adjust-window-trailing-edge
        current-window-configuration set-window-configuration
        *window-configuration-change-hook*
-       run-window-change-functions)
+       run-window-change-functions
+       set-window-buffer-start-and-point)
+ (only (schemacs frame) window-point window-start
+       set-window-start set-window-force-start?! window-force-start?)
+ (only (schemacs editfns) insert)
+ (only (schemacs marker) make-marker set-marker)
  (only (schemacs buffer) get-buffer-create buffer-list buffer-name
        record-buffer!))
 
@@ -447,3 +452,53 @@
         (apply + (map window-pixel-height (window-list frame #f)))))
     (delete-frame frame)))
 (test-end "schemacs_window_resize_normals")
+
+;;----------------------------------------------------------------------
+;; `set-window-buffer-start-and-point` takes "a number or marker"
+;; (`window.el:4670`). `window-prev-buffers` entries carry markers, while
+;; a `quit-restore` record carries INTEGER positions
+;; (`display-buffer-record-window`, `window.el:4043`) - and calling
+;; `marker-position` on the integer raised "Wrong type argument in
+;; position 1 (expecting struct): 1" out of Magit's
+;; `magit-commit-assert` -> `quit-restore-window`, so `c c` never opened
+;; COMMIT_EDITMSG window.
+(test-begin "schemacs_window_set_buffer_start_and_point")
+(let* ((b1 (get-buffer-create "*wsbp-1*"))
+       (b2 (get-buffer-create "*wsbp-2*"))
+       (frame (new-frame b1 24 80))
+       (w (frame-selected-window frame)))
+  (parameterize ((*current-buffer* b1)) (insert "abcdef\nghijkl\n"))
+  (parameterize ((*current-frame* frame) (*current-buffer* b2))
+    (insert "abcdef\nghijkl\n")
+    (test-equal "a quit-restore record's integer start and point are accepted"
+      '(4 9)
+      (begin
+        (set-window-buffer-start-and-point w b2 4 9)
+        (list (window-start w) (window-point w))))
+    (test-equal "and so are the markers of a buffer-history entry"
+      '(2 7)
+      (let ((ms (make-marker)) (mp (make-marker)))
+        (set-marker ms 2 b2)
+        (set-marker mp 7 b2)
+        (set-window-buffer-start-and-point w b1 ms mp)
+        (list (window-start w) (window-point w))))))
+(test-end "schemacs_window_set_buffer_start_and_point")
+
+;; `set-window-start`'s NOFORCE (`window.c:1914'): non-nil leaves
+;; `w->force_start` alone, nil sets it. Magit's buffer setup passes `t`,
+;; and the port dropped the argument - every Magit refresh forced the
+;; start.
+(test-begin "schemacs_window_set_start_noforce")
+(let* ((b (get-buffer-create "*wsnoforce*"))
+       (frame (new-frame b 24 80))
+       (w (frame-selected-window frame)))
+  (parameterize ((*current-frame* frame) (*current-buffer* b))
+    (insert "abc\ndef\n")
+    (set-window-force-start?! w #f)
+    (test-equal "NOFORCE non-nil leaves force_start alone, and answers POS"
+      '(3 #f)
+      (list (set-window-start w 3 #t) (window-force-start? w)))
+    (test-equal "and a plain call forces the start"
+      '(2 #t)
+      (list (set-window-start w 2) (window-force-start? w)))))
+(test-end "schemacs_window_set_start_noforce")
