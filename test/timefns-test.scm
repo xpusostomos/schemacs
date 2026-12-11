@@ -3,9 +3,9 @@
  (scheme char)
  (only (srfi 64) test-assert test-equal test-begin test-end)
  (only (schemacs timefns) decode-time current-time format-time-string
-       time-convert make-lisp-time lisp-time-arguments time-since
+       time-convert make-lisp-time lisp-time-arguments
        time-less-p time-equal-p float-time current-time-string
-       time-add time-subtract)
+       time-add time-subtract encode-time)
  (only (schemacs simple) decoded-time-second decoded-time-minute
        decoded-time-hour decoded-time-day decoded-time-month
        decoded-time-year decoded-time-weekday decoded-time-dst
@@ -171,4 +171,34 @@ rest into USEC and PSEC" '(1 0 500000 0)
   (list (decoded-time-month #f) (decoded-time-day #f)
         (decoded-time-year #f)))
 
+
+;;----------------------------------------------------------------
+;; `encode-time' (`timefns.c:1662'), and the `time-convert` form it
+;; shares with `decoded-time-add`. Measured on Emacs 31.1 in this
+;; machine's +07 zone:
+;;
+;;   (float-time (encode-time (list 0 0 12 1 1 2020 nil -1 nil)))
+;;     -> 1577854800
+;;   ... ZONE 3600 -> 1577878200; ZONE t -> 1577880000
+;;   (time-convert 0 t) -> (0 . 1)
+;;----------------------------------------------------------------
 (test-end "schemacs_editor_timefns")
+
+(test-begin "schemacs_editor_timefns_encode")
+
+(test-equal "encode-time, local, a fixed offset and UTC"
+  '(1577854800 1577878200 1577880000)
+  (list (exact (round (float-time
+                       (encode-time (list 0 0 12 1 1 2020 #f -1 #f)))))
+        (exact (round (float-time
+                       (encode-time (list 0 30 12 1 1 2020 #f -1 3600)))))
+        (exact (round (float-time
+                       (encode-time (list 0 0 12 1 1 2020 #f -1 #t)))))))
+(test-equal "a whole second's (TICKS . HZ) is (SECS . 1)"
+  '(0 . 1)
+  (time-convert 0 #t))
+(test-equal "and time-add of two whole times is an integer"
+  2
+  (time-add (time-convert 0 #t) (time-convert 2 #t)))
+
+(test-end "schemacs_editor_timefns_encode")

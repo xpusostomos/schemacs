@@ -57,7 +57,8 @@
     (only (schemacs diredc) file-attribute-size file-attributes)
     (only (schemacs xdisp) file-remote-p)
     (only (schemacs search) save-match-data string-match)
-    (only (schemacs timefns) current-time float-time time-since)
+    (only (schemacs timefns) current-time float-time)
+    (only (schemacs calendar time-date) time-since)
     (only (schemacs undo) undo-boundary)
     (only (schemacs subr)
           add-hook remove-hook run-hooks delq alist-get assoc-delete-all

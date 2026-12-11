@@ -8,8 +8,8 @@
   ;;   defaults signal below;
   ;; * `magit-project-status`/`magit-project-dispatch` need `project.el`;
   ;;   they take the C's own `fboundp` fallback (a `user-error`),
-  ;; * `magit-reshelve-since` needs `date-to-time` and `decode-time`
-  ;;   (`time-date.el`'s parsing half, not ported) - seams below;
+  ;; * `magit-reshelve-since` needs `date-to-time`, which is now ported
+  ;;   (`calendar/time-date.scm`), and `decode-time`;
   ;; * `magit-insert-nested-repositories` needs
   ;;   `magit--insert-modules-overview` (`magit-submodule.el`) - a seam;
   ;; * the shift-selection line commands need `shift-select-mode`, which
@@ -89,6 +89,7 @@
     (only (schemacs minibuffer) yes-or-no-p make<history> read-buffer
           read-from-minibuffer)
     (only (schemacs timefns) float-time format-time-string decode-time)
+    (only (schemacs calendar time-date) date-to-time)
     (only (schemacs env) with-environment-variables)
     (only (schemacs newcomment) comment-start)
     (only (schemacs external magit magit-transient)
@@ -178,9 +179,9 @@
     (define *vc-file-clearprops-function*
       (make-parameter
        (lambda (file) (error "vc-file-clearprops is not ported (vc-hooks.el)"))))
+    ;; `date-to-time` (`calendar/time-date.el`) is ported 2026-12-12.
     (define *date-to-time-function*
-      (make-parameter
-       (lambda (string) (error "date-to-time is not ported (calendar/time-date.el)"))))
+      (make-parameter date-to-time))
     (define *magit--insert-modules-overview-function*
       (make-parameter
        (lambda args (error "magit--insert-modules-overview is not ported (magit-submodule.el)"))))

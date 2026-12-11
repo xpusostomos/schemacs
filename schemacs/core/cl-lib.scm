@@ -26,6 +26,7 @@
   ;; caller uses yet.
 
   (import (scheme base)
+          (scheme char)
           (only (guile)
                 caddr cdddr datum->syntax gensym syntax syntax-case
                 syntax->datum)
@@ -40,10 +41,88 @@
   ;; expansion context between the caller and gv, and the engine's
   ;; identifers would resolve in cl-lib instead of at the call site;
   ;; the rename keeps the caller's own form.
-  (export cl-pushnew cl-mapcar cl-mapcon cl-oddp cl-evenp
+  (export cl-pushnew cl-mapcar cl-mapcon cl-oddp cl-evenp cl-digit-char-p
+          cl-parse-integer
           (rename (incf cl-incf) (decf cl-decf)))
 
   (begin
+
+    (define (cl-digit-char-p char . radix-arg)
+      "Test if CHAR is a digit in the specified RADIX (default 10).
+If true return the decimal value of digit CHAR in RADIX."
+      ;; GNU Emacs's `cl-digit-char-p' (`cl-lib.el:304'). Emacs's CHAR
+      ;; is a character *code*, and its table is indexed by it; this
+      ;; tree's characters are `#\a' objects, so a code is converted.
+      ;;--------------------------------------------------------------
+      (let ((c (if (integer? char) (integer->char char) char))
+            (radix (or (and (pair? radix-arg) (car radix-arg)) 10)))
+        (unless (<= 2 radix 36)
+          (error "args-out-of-range: radix ~a (2 36)" radix))
+        (let ((n (cond ((char-numeric? c) (- (char->integer c) 48))
+                       ((char-alphabetic? c)
+                        (let ((base (char->integer (char-downcase c))))
+                          (- base (char->integer #\a) -10)))
+                       (else #f))))
+          (and n (< n radix) n))))
+
+    (define (cl-parse-integer string . kwargs)
+      "Parse integer from the substring of STRING from START to END.
+STRING may be surrounded by whitespace chars (chars with syntax ` ').
+Other non-digit chars are considered junk.
+RADIX is an integer between 2 and 36, the default is 10.  Signal
+an error if the substring between START and END cannot be parsed
+as an integer unless JUNK-ALLOWED is non-nil."
+      ;; GNU Emacs's `cl-parse-integer' (`cl-extra.el:424').  **A named
+      ;; placement departure**: cl-extra.el is the C's home, but
+      ;; cl-extra imports this library (`cl--mapcar-many'), so the
+      ;; caller's half goes beside `cl-digit-char-p', which it uses.
+      ;; The keywords are data (`:start') at the call sites, as
+      ;; everywhere in this tree; Emacs's `char-syntax' space test is
+      ;; `char-whitespace?' (the standard table's space class - the one
+      ;; a caller parsing a time string needs).
+      ;;--------------------------------------------------------------
+      (let ((start 0) (end #f) (radix 10) (junk-allowed #f))
+        (let loop ((rest kwargs))
+          (when (pair? rest)
+            (let ((k (car rest)) (v (and (pair? (cdr rest)) (cadr rest))))
+              (cond ((eq? k ':start) (set! start (or v 0)))
+                    ((eq? k ':end) (set! end v))
+                    ((eq? k ':radix) (set! radix (or v 10)))
+                    ((eq? k ':junk-allowed) (set! junk-allowed v)))
+              (loop (cddr rest)))))
+        (unless (string? string)
+          (error "Wrong type argument: stringp, ~a" string))
+        (let* ((len (string-length string))
+               (end (or end len)))
+          (unless (<= start end len)
+            (error "Bad interval: [~a, ~a)" start end))
+          (let ((skip-ws!
+                 (lambda ()
+                   (let loop ()
+                     (when (and (< start end)
+                                (char-whitespace? (string-ref string start)))
+                       (set! start (+ start 1))
+                       (loop))))))
+            (skip-ws!)
+            (let* ((c (and (< start end) (string-ref string start)))
+                   (sign (cond ((eqv? c #\+) (set! start (+ start 1)) 1)
+                               ((eqv? c #\-) (set! start (+ start 1)) -1)
+                               (else 1))))
+              (let ((sum #f))
+                (let loop ()
+                  (when (< start end)
+                    (let ((digit (cl-digit-char-p (string-ref string start)
+                                                  radix)))
+                      (when digit
+                        (set! sum (+ (* (or sum 0) radix) digit))
+                        (set! start (+ start 1))
+                        (loop)))))
+                (skip-ws!)
+                (cond ((and junk-allowed (not sum)) #f)
+                      (junk-allowed (* sign sum))
+                      ((or (not (= start end)) (not sum))
+                       (error "Not an integer string: `~a'" string))
+                      (else (* sign sum)))))))))
 
     (define (cl-oddp integer)
       ;; GNU Emacs's `cl-oddp' (`cl-lib.el'): "(oddp INTEGER)". Ediff

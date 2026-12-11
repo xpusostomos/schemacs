@@ -175,6 +175,10 @@
     (only (schemacs custom) define-custom)
     ;; `backward-delete-char-untabify`'s loop: Elisp's `while` answers nil.
     (only (schemacs core syntax-macros) while-e)
+    ;; The `setf` places for the `decode-time` structure: Emacs's
+    ;; `cl-defstruct` declares them, and the registration is this
+    ;; tree's (`gv.scm`'s header explains why it is a run-time table).
+    (only (schemacs core gv) gv-define-simple-setter)
     ;; `count-lines` is a walk of `re-search-forward` matches, wrapped in
     ;; `save-match-data` as its C counterpart's walk is wrapped by the
     ;; Lisp.
@@ -1596,6 +1600,47 @@ This variable has no effect when Transient Mark mode is off."
     (define (decoded-time-weekday time) (%decoded-time-ref time 6))
     (define (decoded-time-dst time) (%decoded-time-ref time 7))
     (define (decoded-time-zone time) (%decoded-time-ref time 8))
+
+    ;; The setters `setf` needs for the nine fields: Emacs's
+    ;; `cl-defstruct` gives the structure `setf` places, and the
+    ;; `time-date.el` ports below `setf` them. The registration is what
+    ;; turns the name into a setter procedure for `(setf
+    ;; (decoded-time-...) ...)`; the names are private because the
+    ;; public spelling is the `setf` place.
+    (define (%decoded-time-set! time n value)
+      (let loop ((tail time) (i n))
+        (if (or (not (pair? tail)) (< i 0))
+            (error "Wrong type argument: listp, ~a" time)
+            (if (= i 0)
+                (begin (set-car! tail value) value)
+                (loop (cdr tail) (- i 1))))))
+    (define (%set-decoded-time-second! time value)
+      (%decoded-time-set! time 0 value))
+    (define (%set-decoded-time-minute! time value)
+      (%decoded-time-set! time 1 value))
+    (define (%set-decoded-time-hour! time value)
+      (%decoded-time-set! time 2 value))
+    (define (%set-decoded-time-day! time value)
+      (%decoded-time-set! time 3 value))
+    (define (%set-decoded-time-month! time value)
+      (%decoded-time-set! time 4 value))
+    (define (%set-decoded-time-year! time value)
+      (%decoded-time-set! time 5 value))
+    (define (%set-decoded-time-weekday! time value)
+      (%decoded-time-set! time 6 value))
+    (define (%set-decoded-time-dst! time value)
+      (%decoded-time-set! time 7 value))
+    (define (%set-decoded-time-zone! time value)
+      (%decoded-time-set! time 8 value))
+    (gv-define-simple-setter decoded-time-second %set-decoded-time-second!)
+    (gv-define-simple-setter decoded-time-minute %set-decoded-time-minute!)
+    (gv-define-simple-setter decoded-time-hour %set-decoded-time-hour!)
+    (gv-define-simple-setter decoded-time-day %set-decoded-time-day!)
+    (gv-define-simple-setter decoded-time-month %set-decoded-time-month!)
+    (gv-define-simple-setter decoded-time-year %set-decoded-time-year!)
+    (gv-define-simple-setter decoded-time-weekday %set-decoded-time-weekday!)
+    (gv-define-simple-setter decoded-time-dst %set-decoded-time-dst!)
+    (gv-define-simple-setter decoded-time-zone %set-decoded-time-zone!)
 
     (define (string-empty-p string)
       ;; GNU Emacs's `string-empty-p` (`simple.el:11590'): "Check whether

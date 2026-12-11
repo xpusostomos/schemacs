@@ -38434,3 +38434,94 @@ honouring `delete-by-moving-to-trash` (empty, non-empty without
 RECURSIVE - the C's exact message - and with it); `directory-empty-p`'s
 three answers; and the freedesktop branch's `files/` + `info/`,
 `a%20b.txt` URL-encoding and `DeletionDate=`. `files-test` is 97.
+
+# time-date.el whole, iso8601.el and parse-time.el (2026-12-12)
+
+The three `lisp/calendar/` files the Magit blame/extras seams waited on
+are ported, bottom up: `encode-time` (`timefns.c:1662`) in
+`schemacs/timefns.scm`, the rest of `lisp/calendar/time-date.el` in
+`schemacs/calendar/time-date.scm`, then `schemacs/calendar/iso8601.scm`
+and `schemacs/calendar/parse-time.scm` as new libraries (both now in
+`loadup.scm`, `imports.scm` and the suite runner; `tools/gen-imports.scm`
+gained the `/calendar` directory, which is why the list had never had
+them).
+
+## `encode-time`, and the two primitives under it
+
+- The TIME list form and the obsolescent six-or-more-argument form are
+  the C's; a nil component signals `fixnump` ("Wrong type argument:
+  fixnump, nil", measured).
+- **ZONE is a process-environment swap**, not a `timezone_t`: Guile's
+  `mktime` reads TZ from the environment, so a named zone (or the
+  `UTC0` + fixed-offset form the C builds for an integer ZONE) is
+  `setenv`'d around the one call and restored. **That is process-global
+  and two threads encoding in different zones would race** - Emacs has
+  no shared state there. A named departure, in the function's comment.
+- The answer is this tree's four-element `(HIGH LOW USEC PSEC)` list,
+  where Emacs 31.1 with `current-time-list` non-nil answers the
+  two-element `(HIGH LOW)`; the same instant, read by
+  `lisp-time-arguments`. A named shape departure.
+- `decoded-time`'s `setf` places: `(setf (decoded-time-second T) V)`
+  and friends. Emacs gets them from `cl-defstruct`; here `simple.scm`
+  defines the nine setters over `set-car!` and registers them with
+  `gv-define-simple-setter` (the tree's runtime place table).
+
+## The bug this found in `time-convert`
+
+`(time-convert X t)` answered `(ps/1000 . 1000)` - a thousand times too
+small - so `decoded-time-add`'s seconds arithmetic looped for ever or
+produced year 3490. Measured Emacs: `(time-convert 0 t)` is `(0 . 1)`,
+and `time-add` of two whole-second times answers the integer. Fixed:
+a whole second is `(SECS . 1)`, a sub-second part is
+`(PS . 1000000000000)`, and `%time-arith` answers an integer when the
+sum has one-second resolution and both inputs do - the C's
+`time_arith` fast path. `time-date-test` and `iso8601-test` pin both.
+
+## The two new libraries
+
+- **`iso8601.el` whole**: the seven date regexps and the combined
+  match, `iso8601-parse`, `-parse-date`, `-parse-time`, `-parse-zone`,
+  `-parse-duration`, `-parse-interval`, the week-date correction and
+  the decimalize helpers. Emacs nil is #f here; `iso8601--value`
+  defaults a missing field, and `iso8601--zone-dst` treats an absent
+  zone as Emacs's zero-length string.
+- **`parse-time.el` whole**: `parse-time-string-chars`,
+  `parse-time-tokenize`, the three alists, `parse-time-rules`,
+  `parse-time-string` and `parse-iso8601-time-string`. Emacs's two
+  `defvar`s are parameters (`*parse-time-elt*`, `*parse-time-val*`);
+  the rules' symbol-named alists go through `%parse-time-alist` (no
+  `symbol-value`), and `(setf (nth N TIME))` is `%set-nth!` (no `nth`
+  place). `parse-time-string` catches *forward* type errors by the
+  message prefix, because this tree has one error condition.
+- `time-date.scm` declares the `(autoload 'parse-time-string
+  "parse-time")` seam (`*parse-time-string-function*`), and
+  `parse-time.scm` installs it as it loads; `date-to-time` and
+  `time-since`'s string arm are therefore real. `time-since` moved home
+  from `timefns.scm` (its Emacs file is `time-date.el`); its five
+  importers now import time-date.
+- `cl-parse-integer` (in `cl-lib.scm`, beside `cl-digit-char-p` - a
+  placement note, cl-extra is the C's home but it imports cl-lib) and
+  `cl-digit-char-p` (`cl-lib.el:304`) are ported for the tokenizer.
+
+## Magit's two seams are now real
+
+`magit-blame`'s `*parse-time-string-function*` defaults to
+`parse-time-string`, and `magit-extras`' `*date-to-time-function*` to
+`date-to-time`.
+
+## Verification
+
+`test/calendar/time-date-test.scm` 31 (the file's arithmetic group,
+every value Emacs 31.1's), `iso8601-test.scm` 12,
+`parse-time-test.scm` 8. The seven measured parse-time rows, six
+iso8601 rows, the interval, `date-to-time`'s instant and the
+decoded-time arithmetic all match Emacs; only nil (#f here) differs.
+`loadup-test`, `autorevert`, `benchmark`, `cl-lib`, `tooltip`,
+`process`, and the Magit blame/extras/mode/diff suites pass.
+
+Departures that remain: `encode-time`'s thread-unsafe TZ swap and its
+four-element answer; `cl-parse-integer`'s whitespace test is
+`char-whitespace?` where Emacs asks the syntax table (`char-syntax`'s
+space class), which is the same for every call here; and
+`parse-time-rules`' predicate closure is a message test rather than a
+condition type.

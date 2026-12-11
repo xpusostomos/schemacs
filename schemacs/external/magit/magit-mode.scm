@@ -206,7 +206,8 @@
     (only (schemacs core pcase) pcase-dolist)
     (only (schemacs core derived) define-derived-mode derived-mode-p)
     (only (schemacs thingatpt) thing-at-point)
-    (only (schemacs timefns) current-time time-since float-time)
+    (only (schemacs timefns) current-time float-time)
+    (only (schemacs calendar time-date) time-since)
     (only (schemacs format-spec) format-spec)
     (only (schemacs subr)
           user-error run-hooks add-hook remove-hook ensure-list

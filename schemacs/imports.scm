@@ -37,6 +37,9 @@
     (schemacs buffer)
     (schemacs buffer-text)
     (schemacs button)
+    (schemacs calendar iso8601)
+    (schemacs calendar parse-time)
+    (schemacs calendar time-date)
     (schemacs callproc)
     (schemacs casefiddle)
     (schemacs casetab)
@@ -1267,6 +1270,9 @@
     *parens-require-spaces*
     *parse-sexp-ignore-comments*
     *parse-sexp-lookup-properties*
+    *parse-time-elt*
+    *parse-time-string-function*
+    *parse-time-val*
     *password-cache*
     *password-cache-expiry*
     *password-colon-equivalents*
@@ -3366,6 +3372,7 @@
     cl-defun
     cl-delete
     cl-delete-duplicates
+    cl-digit-char-p
     cl-do
     cl-do*
     cl-etypecase
@@ -3385,6 +3392,7 @@
     cl-member
     cl-nsubstitute
     cl-oddp
+    cl-parse-integer
     cl-position
     cl-prin1
     cl-prin1-to-string
@@ -4178,6 +4186,13 @@
     cvs-bury-buffer
     cvs-insert-strings
     daemonp
+    date-days-in-month
+    date-leap-year-p
+    date-ordinal-to-time
+    date-to-day
+    date-to-time
+    days-between
+    days-to-time
     deactivate-mark
     debug
     debug-ignored-errors
@@ -4200,12 +4215,18 @@
     decode-coding-string
     decode-eol
     decode-time
+    decoded-time--alter-day
+    decoded-time--alter-month
+    decoded-time--alter-second
+    decoded-time-add
     decoded-time-day
     decoded-time-dst
     decoded-time-hour
     decoded-time-minute
     decoded-time-month
+    decoded-time-period
     decoded-time-second
+    decoded-time-set-defaults
     decoded-time-weekday
     decoded-time-year
     decoded-time-zone
@@ -5539,6 +5560,8 @@
     encode-char
     encode-coding-string
     encode-eol
+    encode-time
+    encode-time-value
     end-of-buffer
     end-of-defun
     end-of-line
@@ -5906,6 +5929,7 @@
     format-mode-line
     format-network-address
     format-prompt
+    format-seconds
     format-spec
     format-spec-make
     format-time-string
@@ -6525,6 +6549,36 @@
     isearch-update-ring
     isearch-word-at-point
     iso-charset-table
+    iso8601--combined-match
+    iso8601--concat-regexps
+    iso8601--date-match
+    iso8601--decimalize
+    iso8601--decoded-time
+    iso8601--duration-combined-match
+    iso8601--duration-full-match
+    iso8601--duration-match
+    iso8601--duration-week-match
+    iso8601--encode-time
+    iso8601--full-date-match
+    iso8601--full-time-match
+    iso8601--match
+    iso8601--ordinal-date-match
+    iso8601--outdated-date-match
+    iso8601--outdated-reduced-precision-date-match
+    iso8601--time-match
+    iso8601--value
+    iso8601--week-date-match
+    iso8601--without-day-match
+    iso8601--year-match
+    iso8601--zone-dst
+    iso8601--zone-match
+    iso8601-parse
+    iso8601-parse-date
+    iso8601-parse-duration
+    iso8601-parse-interval
+    iso8601-parse-time
+    iso8601-parse-zone
+    iso8601-valid-p
     item-property-def
     item-property-enable
     item-property-help
@@ -6904,6 +6958,7 @@
     make-comint-in-buffer
     make-composed-keymap
     make-ctrl-char
+    make-decoded-time
     make-diff-context
     make-directory
     make-directory-internal
@@ -7438,11 +7493,19 @@
     paragraph-separate
     paragraph-start
     parse-colon-path
+    parse-iso8601-time-string
     parse-menu-item
     parse-modifiers-uncached
     parse-partial-sexp
     parse-single-submenu
     parse-solitary-modifier
+    parse-time-months
+    parse-time-rules
+    parse-time-string
+    parse-time-string-chars
+    parse-time-tokenize
+    parse-time-weekdays
+    parse-time-zoneinfo
     parse-tool-bar-item
     password-cache-add
     password-cache-remove
@@ -7922,6 +7985,7 @@
     rx-define
     rx-let-eval
     rx-to-string
+    safe-date-to-time
     safe-local-variable-p
     same-window-buffer-names
     same-window-p
@@ -7996,6 +8060,8 @@
     search-invisible
     search-ring
     search-ring-yank-pointer
+    seconds-to-string
+    seconds-to-time
     select-enable-clipboard
     select-enable-primary
     select-frame
@@ -9362,10 +9428,14 @@
     thread-last
     time-add
     time-convert
+    time-date--day-in-year
     time-equal-p
     time-less-p
     time-since
     time-subtract
+    time-to-day-in-year
+    time-to-days
+    time-to-number-of-days
     timer-args
     timer-armed?
     timer-check!
@@ -10560,6 +10630,7 @@
     with-current-buffer
     with-current-buffer-window
     with-debugger
+    with-decoded-time-value
     with-defun-functions-nil
     with-demoted-errors
     with-environment-variables

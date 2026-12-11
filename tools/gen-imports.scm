@@ -39,7 +39,8 @@
   ;; the `src/*.c' ports at the root, and one directory per `lisp/'
   ;; subdirectory that has one (`emacs-lisp' is `core').
   (map (lambda (d) (string-append root "/schemacs" d))
-       '("" "/core" "/progmodes" "/international" "/textmodes" "/term" "/vc")))
+       '("" "/core" "/progmodes" "/international" "/textmodes" "/term"
+         "/vc" "/calendar")))
 
 ;; The one file not to include: this library itself. Everything else in
 ;; `schemacs' (all six directories of it) is the editor, and a user's environment wants

@@ -45,6 +45,8 @@ SUITES = [
     'test/buffer-test.scm',
     'test/buffer-text-test.scm',
     'test/calendar/time-date-test.scm',
+    'test/calendar/iso8601-test.scm',
+    'test/calendar/parse-time-test.scm',
     'test/casefiddle-test.scm',
     'test/casetab-test.scm',
     'test/category-test.scm',

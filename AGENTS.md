@@ -29419,3 +29419,35 @@ needs:
   diff-mode, vc, crm/completion-in-region, parse-time/iso8601,
   which-func, `make-indirect-buffer`, and the separate packages (epa,
   message, project, Info, gravatar, icons, elp, forge).
+
+# Handoff - time-date.el, iso8601.el and parse-time.el (2026-12-12)
+
+The `lisp/calendar` layer the Magit blame/extras seams waited on is in:
+`encode-time` in `timefns.scm`, the whole of `calendar/time-date.scm`,
+and new `calendar/iso8601.scm` and `calendar/parse-time.scm`.
+DEPARTURES.md's section of this date has every rule, the TZ departure
+and the bug; what the next session needs:
+
+- **`(time-convert X t)` was wrong by 10^3** (it answered `ps/1000`
+  with HZ 1000). A whole second is now `(SECS . 1)`, sub-seconds are
+  picoseconds at 10^12, and `%time-arith` answers an integer for a
+  one-second-resolution sum - Emacs's fast path. Anything ported later
+  that does decoded-time seconds arithmetic depends on this.
+- **`encode-time`'s ZONE is a process-wide `setenv TZ` swap** around
+  Guile's `mktime`; not thread-safe, and its answer is this tree's
+  four-element list (Emacs 31.1 answers `(HI LO)`).
+- `parse-time-string` and `date-to-time` are installed on
+  time-date's `*parse-time-string-function*` seam by parse-time as it
+  loads; `time-since` moved to time-date (five importers updated).
+- `cl-parse-integer`/`cl-digit-char-p` are in `cl-lib.scm` (a named
+  placement; cl-extra imports cl-lib).
+- `tools/gen-imports.scm`'s `editor-dirs` lacked `/calendar`, which is
+  why its libraries had never been in `imports.scm`; that is fixed and
+  the generated file has them.
+- Magit's `*parse-time-string-function*` (blame) and
+  `*date-to-time-function*` (extras) now default to the real
+  functions.
+
+Still unported on the old list: diff-mode, vc, crm/completion-in-region,
+which-func, `make-indirect-buffer`, and the separate packages (epa,
+message, project, Info, gravatar, icons, elp, forge).

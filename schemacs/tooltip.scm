@@ -61,8 +61,8 @@
     (only (schemacs faces) face-attribute)
     (only (schemacs textprop) add-face-text-property)
     (only (schemacs fns) copy-sequence equal-including-properties)
-    (only (schemacs timefns) current-time float-time time-less-p
-          time-since)
+    (only (schemacs timefns) current-time float-time time-less-p)
+    (only (schemacs calendar time-date) time-since)
     (only (schemacs buffer) with-current-buffer)
     (only (schemacs simple) use-region-p)
     (only (schemacs search) looking-at)

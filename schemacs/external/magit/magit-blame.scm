@@ -129,6 +129,7 @@
     (only (schemacs core timer) run-with-idle-timer)
     (only (schemacs timefns) format-time-string)
     (only (schemacs calendar time-date) seconds-to-time)
+    (only (schemacs calendar parse-time) parse-time-string)
     (only (schemacs transient) transient-define-prefix
           transient-define-suffix transient-define-argument
           transient-read-number-N+ transient-args)
@@ -329,13 +330,11 @@ Also see option `magit-blame-styles'."
     (define (set!left-margin-width value)
       (set-buffer-local-value! (current-buffer) 'left-margin-width value))
 
-    ;; `parse-time-string' (`lisp/calendar/parse-time.el') is not
-    ;; ported; the `%z' branch of `magit-blame--format-time-string' is
-    ;; its only caller, and the default time format does not use it.
+    ;; The `%z' branch of `magit-blame--format-time-string' calls
+    ;; `parse-time-string' (`lisp/calendar/parse-time.el'), ported
+    ;; 2026-12-12.
     (define *parse-time-string-function*
-      (make-parameter
-       (lambda (string)
-         (error "parse-time-string is not ported (lisp/calendar/parse-time.el)"))))
+      (make-parameter parse-time-string))
 
     ;;----------------------------------------------------------------
     ;; Chunks - `:240-290'.

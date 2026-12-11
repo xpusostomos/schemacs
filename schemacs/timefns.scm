@@ -53,9 +53,14 @@
     (scheme base)
     (scheme char)
     ;; the clock, and the local-time breakdown SRFI-19's date needs
-    (only (guile) ash cadddr caddr gettimeofday gmtime logand localtime
-          string-index tm:isdst tm:gmtoff tm:hour tm:mday tm:min tm:mon
+    (only (guile) ash cadddr caddr getenv gettimeofday gmtime logand localtime
+          mktime setenv string-index tzset
+          tm:isdst tm:gmtoff tm:hour tm:mday tm:min tm:mon
           tm:sec tm:wday tm:year)
+    ;; `encode-time`'s zone argument is a TZ string (or a fixed offset
+    ;; turned into one); the process environment is the only zone this
+    ;; Guile can hand `mktime`, so the value is swapped around the call.
+    (only (guile) catch unsetenv)
     ;; the substituted implementation - see the comment above
     (only (srfi srfi-19) date->string make-date)
     )
@@ -67,9 +72,9 @@
           format-time-string
           make-lisp-time
           lisp-time-arguments
+          encode-time
           time-equal-p
           time-less-p
-          time-since
           time-add
           time-subtract
           time-convert
@@ -247,6 +252,141 @@
          (else
           (error "decode-time: unsupported zone ~s" zone)))))
 
+    ;;----------------------------------------------------------------
+    ;; `encode-time' - `timefns.c:1662'
+    ;;
+    ;; `mktime' is Guile's, and it reads the process's TZ; Emacs hands
+    ;; `mktime_z' a `timezone_t` made by `tzlookup'. The only zone this
+    ;; Guile can give `mktime' is the environment's, so a ZONE is
+    ;; swapped in with `setenv' around the one call. **That is
+    ;; process-global**, so two threads encoding in different zones at
+    ;; once would race; Emacs has no such shared state. A named
+    ;; departure (`decode-time' documents the same wall for its ZONE).
+    ;;----------------------------------------------------------------
+
+    (define (%tm-member value offset)
+      ;; `check_tm_member` (`timefns.c:1641`): "Return OBJ - OFFSET,
+      ;; checking that OBJ is a valid integer and that the result is
+      ;; representable as an int." A nil SIGNALS - it is not defaulted.
+      ;;--------------------------------------------------------------
+      (unless (integer? value)
+        (error "Wrong type argument: fixnump, ~a" value))
+      (- value offset))
+
+    (define (%tz-string zone)
+      ;; `tzlookup` (`timefns.c:240`): nil is the local zone, `t' and 0
+      ;; are "UTC0", `wall' is the system wall clock (the local zone
+      ;; here - there is no other clock), a string is the TZ value
+      ;; itself, and an integer or a `current-time-zone' list is a
+      ;; fixed offset. Emacs turns an offset into a POSIX TZ string;
+      ;; under "UTC0" the same instant is `components - offset`, which
+      ;; `encode-time' below applies. Answer `(TZ-FOR-SWAP . OFFSET)',
+      ;; with TZ-FOR-SWAP nil for the process's own zone.
+      ;;--------------------------------------------------------------
+      (cond ((not zone) (cons #f 0))
+            ((eq? zone #t) (cons "UTC0" 0))
+            ((eq? zone 'wall) (cons #f 0))
+            ((string? zone) (cons zone 0))
+            ((integer? zone) (cons "UTC0" zone))
+            ((and (pair? zone) (integer? (car zone)))
+             (cons "UTC0" (car zone)))
+            (else
+             ;; `invalid_time_zone_specification` (`timefns.c:317`).
+             (error "Invalid time zone specification: ~s" zone))))
+
+    (define (%mktime-in-zone tm tz)
+      ;; The one `mktime', under TZ when there is one to swap in.
+      ;; `mktime' calls `tzset' itself in glibc; the explicit call is
+      ;; what makes an invalid string fall back the way `tzalloc' would.
+      ;; A range error from the C slot sizes is Emacs's `time_overflow'
+      ;; ("Specified time is not representable").
+      ;;--------------------------------------------------------------
+      (if (not tz)
+          (guard (e (#t (error "Specified time is not representable")))
+            (mktime tm))
+          (let ((old (getenv "TZ")))
+            (dynamic-wind
+              (lambda () (setenv "TZ" tz) (tzset))
+              (lambda ()
+                (guard (e (#t (error "Specified time is not representable")))
+                  (mktime tm)))
+              (lambda ()
+                (if old
+                    (setenv "TZ" old)
+                    (unsetenv "TZ"))
+                (tzset))))))
+
+    (define (encode-time time . rest)
+      "Convert TIME to a timestamp.
+TIME is a list (SECOND MINUTE HOUR DAY MONTH YEAR IGNORED DST ZONE)
+in the style of `decode-time', so that (encode-time (decode-time ...)) works.
+ZONE can be nil for Emacs local time, t for Universal Time, or an
+integer UTC offset applied without consideration for daylight
+saving time.
+
+The answer is this tree's `current-time' shape (a four-element
+(HIGH LOW USEC PSEC) list), where Emacs 31.1 with `current-time-list'
+non-nil answers (HIGH LOW); both forms are the same instant."
+      ;; `timefns.c:1692`'s two calling conventions: one TIME list, or
+      ;; six or more arguments with the *last* one as ZONE.
+      ;;--------------------------------------------------------------
+      (let* ((args (cons time rest))
+             (n (length args))
+             (sec #f) (min #f) (hour #f) (day #f)
+             (month #f) (year #f) (dst #f) (zone #f))
+        (if (= n 1)
+            (let ((lst time))
+              (unless (and (list? lst) (>= (length lst) 6))
+                (error "Wrong number of arguments: encode-time, ~a" n))
+              (set! sec (list-ref lst 0))
+              (set! min (list-ref lst 1))
+              (set! hour (list-ref lst 2))
+              (set! day (list-ref lst 3))
+              (set! month (list-ref lst 4))
+              (set! year (list-ref lst 5))
+              ;; "a nil is sentinel for unknown DST"
+              (set! dst (if (>= (length lst) 8) (list-ref lst 7) -1))
+              (set! zone (if (>= (length lst) 9) (list-ref lst 8) #f)))
+            (if (< n 6)
+                (error "Wrong number of arguments: encode-time, ~a" n)
+                (begin
+                  (set! sec time)
+                  (set! min (list-ref rest 0))
+                  (set! hour (list-ref rest 1))
+                  (set! day (list-ref rest 2))
+                  (set! month (list-ref rest 3))
+                  (set! year (list-ref rest 4))
+                  (set! dst -1)
+                  (set! zone (if (> n 6) (list-ref args (- n 1)) #f)))))
+        (let* ((t (lisp-time-arguments sec))
+               (seconds (car t))
+               (psec (cdr t))
+               (tz (let ((p (%tz-string zone))) (car p)))
+               (offset (let ((p (%tz-string zone))) (cdr p)))
+               ;; "If ZONE specifies a time zone with daylight-saving
+               ;; transitions, DST is t ..., nil ..., and -1 to cause
+               ;; the flag to be guessed." Only a named zone has that
+               ;; choice; a fixed offset leaves `tm_isdst' at -1.
+               (isdst (cond ((or (integer? zone)
+                                 (and (pair? zone) (integer? (car zone))))
+                             -1)
+                            ((eq? dst #t) 1)
+                            ((not dst) 0)
+                            (else -1)))
+               (tm (vector seconds
+                           (%tm-member min 0)
+                           (%tm-member hour 0)
+                           (%tm-member day 0)
+                           (%tm-member month 1)
+                           (%tm-member year 1900)
+                           -1 0 isdst 0 "UTC"))
+               (value (+ (car (%mktime-in-zone tm tz)) (* -1 offset))))
+          ;; The returned tm must have been filled (`tm.tm_wday < 0'
+          ;; was a failure, `timefns.c:1767').
+          (if (zero? psec)
+              (make-lisp-time value 0)
+              (cons (+ (* value 1000000000000) psec) 1000000000000)))))
+
     (define (current-time)
       ;; GNU Emacs's `current-time': "Return the current time, as the
       ;; number of seconds since 1970-01-01 00:00:00."
@@ -279,9 +419,15 @@
           (make-lisp-time secs (quotient psec 1000)))
          ((eq? form #t)
           ;; `(TICKS . PHZ)': "a suitable clock frequency in ticks per
-          ;; second". The C scales to a power of 10 that fits a fixnum;
-          ;; a picosecond resolution is the same choice here.
-          (cons (floor (/ (+ (* secs 1000000000000) psec) 1000)) 1000))
+          ;; second". Emacs answers `(0 . 1)` for a whole second - the
+          ;; lowest frequency that is exact - and a power of two for a
+          ;; float; here an exact whole second is `(SECS . 1)` too, and
+          ;; a sub-second part is picoseconds at 10^12. (The port had
+          ;; `ps/1000` with HZ 1000, a thousand times too small;
+          ;; `decoded-time-add`'s seconds arithmetic is what found it.)
+          (if (zero? psec)
+              (cons secs 1)
+              (cons (+ (* secs 1000000000000) psec) 1000000000000)))
          ((integer? form)
           ;; `(TICKS . FORM)'.
           (cons (floor (/ (* (+ (* secs 1000000000000) psec) form)
@@ -360,10 +506,16 @@
         ;; epoch borrows the way the C's normalisation does
         (let* ((secs (floor-quotient total 1000000000000))
                (rem (floor-remainder total 1000000000000)))
-          (list (ash secs -16)
-                (logand secs #xffff)
-                (quotient rem 1000000)
-                (remainder rem 1000000))))))
+          ;; `time_arith` answers `ticks` alone when the sum's
+          ;; resolution is one second (`timefns.c:1215`); two integral
+          ;; inputs (a decoded time's fields are whole seconds) are
+          ;; that case, and Emacs's `(time-add 1 2)` is 3.
+          (if (and (= 0 rem) (= 0 (cdr ta)) (= 0 (cdr tb)))
+              secs
+              (list (ash secs -16)
+                    (logand secs #xffff)
+                    (quotient rem 1000000)
+                    (remainder rem 1000000)))))))
 
     (define (time-subtract a . rest)
       ;; GNU Emacs's `time-subtract' (`timefns.c:1234'): "Return the
@@ -378,20 +530,6 @@
       ;; stands for the current time."
       ;;--------------------------------------------------------------
       (%time-arith a b #f))
-
-    (define (time-since time)
-      ;; GNU Emacs's `time-since' (`time-date.el:192'): "Return the time
-      ;; elapsed since TIME. TIME should be either a time value or a
-      ;; date-time string." `time-subtract' takes nil A as the current
-      ;; time, so the differential is the whole function; the string arm
-      ;; needs `date-to-time', which is not ported (nothing here passes
-      ;; a date string).
-      ;;
-      ;; **Placement**: `time-date.el` is not otherwise ported, and this
-      ;; is a one-line caller of `time-subtract' - the rule
-      ;; `with-buffer-unmodified-if-unchanged' took into `fill.scm'.
-      ;;--------------------------------------------------------------
-      (time-subtract #f time))
 
     ;;----------------------------------------------------------------
     ;; Formatting

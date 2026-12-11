@@ -35,7 +35,8 @@
           (only (schemacs data) floatp)
           (only (schemacs subr) zerop)
           (only (schemacs core cl-lib) cl-mapcar)
-          (only (schemacs timefns) current-time float-time time-since))
+          (only (schemacs timefns) current-time float-time)
+          (only (schemacs calendar time-date) time-since))
 
   (export benchmark-elapse benchmark-call benchmark-run
           benchmark-run-compiled benchmark benchmark-progn)
