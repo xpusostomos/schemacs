@@ -409,6 +409,16 @@
           (list (oref o argument) (oref o prompt)
                 (oref o multi-value)))))
 
+;; `magit-jump-to-revision-diffstat` is a `transient-define-suffix`
+;; (`magit-diff.el:2316`), so its inapt test and description are
+;; registered by the macro; `magit-jump-to-diffstat-or-diff` is the diff
+;; mode's plain `j` command (`:2349') and must carry no suffix metadata.
+;; A later pass had registered the latter with the former's inapt test.
+(test-equal "only the revision's diffstat jumper is a transient suffix"
+  '(#t #f)
+  (list (if (get 'magit-jump-to-revision-diffstat 'transient--suffix) #t #f)
+        (if (get 'magit-jump-to-diffstat-or-diff 'transient--suffix) #t #f)))
+
 (test-equal "a quoted :if gets its calling closure"
   #t
   (procedure? (get 'magit-diff-argument-predicate 'transient--function)))

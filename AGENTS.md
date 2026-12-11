@@ -28500,9 +28500,14 @@ running editor keeps its code and the installed `se` is a snapshot.
   the full battery was running and is owed before commit.
 
 **Owed:** the full suite battery on the settled tree (started; see
-`/tmp/full-suites.out`) and `tools/pty-check.py` alone. Named gaps left:
-side windows, the transient window's quit-restore on a reused window, and
-`magit-jump-to-diffstat-or-diff`'s `:inapt-if-not` simplification.
+`/tmp/full-suites.out`) and `tools/pty-check.py` alone. The three named
+gaps are closed by the 2026-12-12 side-window pass: side windows are
+ported, so the transient menu gets a fresh side window (no reused
+window's `quit-restore` to special-case), and the stray suffix
+registration on `magit-jump-to-diffstat-or-diff` - the `:inapt-if-not`
+belongs to `magit-jump-to-revision-diffstat`, whose
+`transient-define-suffix` registers it - is removed and pinned in
+`magit-diff-test`.
 
 # Handoff - the fringe audit, and Magit's section indicator (2026-12-10)
 
@@ -29377,12 +29382,14 @@ came from and the full carried/not list.  What the next session needs:
 - Tests: `window-display-test.scm`'s `schemacs_window_display_side` (6)
   and the transient action row.  The menu was verified live on the
   terminal (120x34, 82x18) and on Gtk under broadway by screenshot.
-- **Open, named in DEPARTURES**: on a Gtk frame whose drawing area is
-  not a whole number of lines and whose windows got large pixel
-  remainders, the broadway screenshot showed mode lines over the last
-  text row; the geometry was internally consistent, so this is the
-  mode-line row y vs text-row y arithmetic for remainder heights, not
-  the side layout.  Its own pass.
+- **The height remainder is checked and is not a departure** (see
+  DEPARTURES): the bad screenshot came from a frame left in a broken
+  state, not from remainder arithmetic.  Emacs's formula (mini exactly
+  one line, root the rest, mini top at the root's bottom) is what
+  `%resize-frame-windows-axis` does, and
+  `schemacs_pgtk_frame_height_remainder` (3) now pins it on a
+  394-pixel allocation.  The mode line's y for a remainder-height
+  window was already pinned by `schemacs_pgtk_window_pixels`.
 
 A running editor keeps the code it started with: restart, and
 `make -j8 all && make install-local` for the installed `se`.

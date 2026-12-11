@@ -37136,7 +37136,11 @@ the strings the C would load.
    the killed menu buffer. The option's default is now
    `display-buffer-below-selected` (Emacs's non-side placement), whose
    window transient deletes on exit. **Named departure**: Emacs's
-   side-bottom window is a below-selected window here.
+   side-bottom window is a below-selected window here.  *(Superseded
+   2026-12-12: side windows are ported, the option's default is Emacs's
+   list again, and the menu is a full-width bottom side band - see
+   "A split lost the pixel rectangle's remainder" and the side-window
+   section of that date.)*
 
 ## Magit's section jumpers
 
@@ -38318,14 +38322,33 @@ was the departure.
 - Full suite battery: **245 suites, exit 0**; `tools/pty-check.py`
   **130/130**, run alone.
 
-**Observation, not fixed here**: on a Gtk frame whose *drawing area* is
-not a whole number of lines (broadway's 394 px at 20 px lines, after
-the menu and tool bars take their height) and whose windows received
-large pixel remainders, the two status windows' mode lines were drawn
-over their last text row in the screenshot while the terminal at the
-same character grid drew them correctly.  The geometry is internally
-consistent (the windows' pixel heights sum to the frame's inner height);
-the mode-line row's y and the text rows' y come from different
-arithmetic once a window's pixel height is not a multiple of the line
-height.  This is separate from the side-window placement and is named
-here for its own pass.
+**The height remainder is not a departure (2026-12-12, checked).** The
+observation above - a broadway screenshot whose two status windows'
+mode lines appeared to sit over their last text row - did not reproduce
+on a freshly built frame: the first screenshot was taken from a frame
+left in a broken state by failed REPL expressions (its horizontal split
+had been lost), not from remainder arithmetic.  Emacs's
+`resize_frame_windows` (`window.c:5046`) gives the minibuffer window
+exactly `FRAME_LINE_HEIGHT` pixels and the root the rest, sets the mini
+window's pixel top to the root's new bottom, and the two tile the inner
+height exactly; this tree's `%resize-frame-windows-axis` is that
+formula, and the mode line's y is
+`window-pixel-top + window-pixel-height - line_height`, which is the
+2026-11-28 fix and is pinned for a 479-pixel window in
+`schemacs_pgtk_window_pixels`.  A 394-pixel allocation at 20-pixel
+lines now has a regression: `schemacs_pgtk_frame_height_remainder`
+(3) asserts the minibuffer is one line tall, the root is the inner
+height less that line, and root bottom equals the minibuffer's top.
+
+**The diffstat jumper's suffix metadata (2026-12-12).** The port's
+runtime registration block at the end of `magit-diff.scm` attached
+`':description "Diffstat"` and an `:inapt-if-not` to
+`magit-jump-to-diffstat-or-diff` with a comment saying Emacs makes that
+command a `transient-define-suffix`.  Emacs does not: the suffix is
+`magit-jump-to-revision-diffstat` (`magit-diff.el:2316`), whose
+`transient-define-suffix` carries that description and inapt test, and
+`magit-jump-to-diffstat-or-diff` (`:2349`) is the diff mode's plain
+`j` command.  The extra registration was harmless in practice (it only
+gave a plain command suffix metadata) but wrong, and it is removed.
+`magit-diff-test` pins both facts: the revision diffstat jumper has a
+`transient--suffix`, the plain jumper does not.

@@ -5246,17 +5246,11 @@ With a prefix argument also expand it."
     (magit--register-section-jumper!
      magit-jump-to-staged "Staged changes" 'staged #f
      magit-insert-staged-changes)
-    ;; `magit-jump-to-diffstat-or-diff' is a `transient-define-suffix'
-    ;; in Emacs (`magit-diff.el:2317'), not a section jumper.
-    (transient--register-suffix!
-     magit-jump-to-diffstat-or-diff transient-suffix
-     (list ':description "Diffstat"
-           ':inapt-if-not
-           (lambda ()
-             (let loop ((children (oref (magit-root-section) children)))
-               (cond ((null? children) #f)
-                     ((eq? (oref (car children) type) 'diffstat)
-                      (car children))
-                     (else (loop (cdr children))))))))
+    ;; `magit-jump-to-revision-diffstat' and `-diff' are
+    ;; `transient-define-suffix' forms above (`magit-diff.el:2316',
+    ;; `:2335'), so their description and `:inapt-if-not' are already
+    ;; registered by the macro. `magit-jump-to-diffstat-or-diff' is a
+    ;; plain command in Emacs (`magit-diff.el:2349') - the diff mode's
+    ;; `j' - and gets no suffix metadata.
 
   ))

@@ -2780,6 +2780,40 @@
         (equal? (s 600 450) (s 740 450))))))
 (test-end "schemacs_pgtk_frame_remainder")
 
+;; The height half of the same rule. 394 pixels at this display's line
+;; height is a whole number of lines and a remainder; Emacs's
+;; `resize_frame_windows' (`window.c:5046') gives the minibuffer window
+;; exactly `FRAME_LINE_HEIGHT' pixels - not the frame's remainder - and
+;; the root window the rest, so the two boxes tile the frame's inner
+;; height exactly.  Giving the minibuffer the remainder is the "bottom
+;; half of the minibuffer is cut off"/floating echo row class.
+(test-begin "schemacs_pgtk_frame_height_remainder")
+
+(let* ((d (new-display))
+       (lh (dn:line-height d))
+       (inner 394))
+  (slot-set! d 'allocated-size (cons 738 inner))
+  (let* ((ed (get-buffer-create "frame-remainder-height"))
+         (frame (fr:new-frame ed)))
+    (with-current-buffer ed (insert "a\nb\n"))
+    (parameterize ((fr:*current-frame* frame))
+      (fr:sync-frame-size! frame))
+    (let* ((root (fr:frame-root-window frame))
+           (mini (fr:frame-minibuffer-window frame)))
+      (test-equal "the frame keeps its inner height exactly"
+        394 inner)
+      (test-equal "the minibuffer window is exactly one line tall"
+        lh (fr:window-pixel-height mini))
+      (test-equal "root plus minibuffer tile the inner height"
+        (list (- inner lh) lh inner)
+        (list (fr:window-pixel-height root)
+              (fr:window-pixel-height mini)
+              (+ (fr:window-pixel-top mini)
+                 (fr:window-pixel-height mini)))))))
+
+(test-end "schemacs_pgtk_frame_height_remainder")
+
+
 ;;------------------------------------------------------------------
 ;; The minibuffer window's two views, and a split's pixel rectangles
 ;;
