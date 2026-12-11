@@ -433,9 +433,11 @@
   (let ((b (lookup-key magit-log-read-revs-map "SPC")))
     (and (procedure? b) (procedure-name b))))
 
-;; magit-files.el is not ported: the trace reader signals by name.
+;; Loading magit-log alone leaves the trace reader's seam unset (the
+;; magit-files library installs it, and `magit-all' loads everything);
+;; the error names what to load.
 (test-equal "the trace reader names its missing library"
-  "magit-read-file-from-rev: (schemacs external magit magit-files) is not ported"
+  "magit-read-file-from-rev: load `(schemacs external magit magit-all)' first"
   (guard (e (else (error-message-string e)))
     (magit-read-file-trace)
     #f))

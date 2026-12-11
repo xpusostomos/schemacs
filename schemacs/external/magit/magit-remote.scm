@@ -378,7 +378,7 @@ refspec."
         (let ((f (*magit-git-fetch-function*)))
           (if f
               (f "--unshallow" remote)
-              (error "magit-git-fetch: (schemacs external magit magit-fetch) is not ported")))))
+              (error "magit-git-fetch: load `(schemacs external magit magit-all)' first")))))
 
     ;;----------------------------------------------------------------
     ;; Configure - `:308'

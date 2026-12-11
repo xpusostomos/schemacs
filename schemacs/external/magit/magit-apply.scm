@@ -84,7 +84,8 @@
     (only (schemacs data) atom string-to-number number-to-string)
     (only (schemacs subr) ensure-list with-temp-buffer user-error)
     (only (schemacs core syntax-macros) dolist)
-    (only (schemacs fns) mapcar mapconcat concat length= mapc nreverse nth)
+    (only (schemacs fns) mapcar mapconcat concat length= mapc nreverse nth
+          nconc)
     (only (schemacs core subr-x) string-join)
     (only (schemacs command) define-command call-interactively
           current-prefix-arg command-record-of command-name)
@@ -250,12 +251,12 @@ so causes the change to be applied to the index as well."
                    (let ((am (*magit-am-function*)))
                      (if am
                          (am)
-                         (error "magit-am: (schemacs external magit magit-sequence) is not ported"))))
+                         (error "magit-am: load `(schemacs external magit magit-all)' first"))))
                   ((and (eq? type 'rebase-sequence) (eq? scope 'file))
                    (let ((patch-apply (*magit-patch-apply-function*)))
                      (if patch-apply
                          (patch-apply)
-                         (error "magit-patch-apply: (schemacs external magit magit-patch) is not ported"))))
+                         (error "magit-patch-apply: load `(schemacs external magit magit-all)' first"))))
                   ((eq? scope 'region) (apply magit-apply-region selection args))
                   ((eq? scope 'hunk)   (apply magit-apply-hunk selection args))
                   ((eq? scope 'hunks)  (apply magit-apply-hunks selection args))
@@ -552,7 +553,7 @@ ignored) files."
                          (*magit-submodule-read-name-for-path-function*)))
                     (if (and add read-name)
                         (add url repo (read-name repo package))
-                        (error "magit-submodule-add-1: (schemacs external magit magit-submodule) is not ported"))))))))
+                        (error "magit-submodule-add-1: load `(schemacs external magit magit-all)' first"))))))))
         (magit-run-after-apply-functions files "stage")))
 
     (define magit-post-stage-hook-commands
@@ -768,7 +769,7 @@ a separate commit.  A typical workflow would be:
       (let ((f (%smerge-fn name)))
         (if f
             (apply f args)
-            (error "%s: (schemacs smerge-mode) is not ported" name))))
+            (error "%s: load `(schemacs external magit magit-all)' first" name))))
 
     (define-command (magit-smerge-keep-current)
       "Keep the current version of the conflict at point."
@@ -996,15 +997,15 @@ of a side, then keep that side without prompting."
               (let ((checkout (*magit-checkout-stage-function*)))
                 (if checkout
                     (checkout file arg)
-                    (error "magit-checkout-stage: (schemacs external magit magit-merge) is not ported"))))
+                    (error "magit-checkout-stage: load `(schemacs external magit magit-all)' first"))))
             (dolist (file files)
               (let ((read-stage (*magit-checkout-read-stage-function*)))
                 (if read-stage
                     (let ((checkout (*magit-checkout-stage-function*)))
                       (if checkout
                           (checkout file (read-stage file))
-                          (error "magit-checkout-stage: (schemacs external magit magit-merge) is not ported")))
-                    (error "magit-checkout-read-stage: (schemacs external magit magit-merge) is not ported")))))))
+                          (error "magit-checkout-stage: load `(schemacs external magit magit-all)' first")))
+                    (error "magit-checkout-read-stage: load `(schemacs external magit magit-all)' first")))))))
 
     (define (magit-discard-files--resurrect files)
       (magit-confirm-files 'resurrect files)

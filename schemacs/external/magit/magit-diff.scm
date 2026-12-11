@@ -1847,7 +1847,7 @@ use the commands that allow you to explicitly specify what you need."
                  (let ((f (*magit-stash-show-function*)))
                    (if f
                        (f (cdr dwim) args)
-                       (error "magit-stash-show: (schemacs external magit magit-stash) is not ported"))))
+                       (error "magit-stash-show: load `(schemacs external magit magit-all)' first"))))
                 ((and (pair? dwim) (eq? (car dwim) 'commit))
                  (magit-diff-range (format "%s^..%s" (cdr dwim) (cdr dwim))
                                    args files))
@@ -2046,11 +2046,11 @@ a commit read from the minibuffer."
         (unless (and f (f))
           (if f
               (user-error "No merge is in progress")
-              (error "magit-merge-in-progress-p: (schemacs external magit magit-merge) is not ported"))))
+              (error "magit-merge-in-progress-p: load `(schemacs external magit magit-all)' first"))))
       (let ((g (*magit--merge-range-function*)))
         (magit-diff-setup-buffer (if g
                                      (g)
-                                     (error "magit--merge-range: (schemacs external magit magit-merge) is not ported"))
+                                     (error "magit--merge-range: load `(schemacs external magit magit-all)' first"))
                                  #f
                                  (if (pair? rest-arg) (car rest-arg) #f)
                                  (if (and (pair? rest-arg) (pair? (cdr rest-arg)))
@@ -2068,11 +2068,11 @@ be committed."
         (unless (and f (f))
           (if f
               (user-error "No commit in progress")
-              (error "magit-commit-message-buffer: (schemacs external magit magit-commit) is not ported"))))
+              (error "magit-commit-message-buffer: load `(schemacs external magit magit-all)' first"))))
       (let ((g (*magit-commit-diff--show-function*)))
         (if g
             (g)
-            (error "magit-commit-diff--show: (schemacs external magit magit-commit) is not ported"))))
+            (error "magit-commit-diff--show: load `(schemacs external magit magit-all)' first"))))
 
     (define-command (magit-diff-buffer-file . rest-arg)
       "Show diff for the blob or file visited in the current buffer.
@@ -3250,7 +3250,7 @@ If `magit-diff-visit-previous-blob' is nil, then always return nil."
       (let ((f (*magit-find-file-noselect-function*)))
         (if f
             (apply f rev file rest)
-            (error "magit-find-file-noselect: (schemacs external magit magit-files) is not ported"))))
+            (error "magit-find-file-noselect: load `(schemacs external magit magit-all)' first"))))
 
     ;; smerge-mode.el's `smerge-start-session', behind a seam. It merely
     ;; starts the conflict-resolution minor mode in a visited unmerged
@@ -3424,7 +3424,7 @@ the Magit-Status buffer for DIRECTORY."
             (let ((start (*smerge-start-session-function*)))
               (if start
                   (start)
-                  (message "smerge-start-session: (schemacs vc smerge-mode) is not ported"))))
+                  (message "smerge-start-session: load `(schemacs external magit magit-all)' first"))))
           (run-hooks magit-diff-visit-file-hook))))
 
     (define (magit-diff-visit-file--noselect . goto-file-arg)
@@ -3724,7 +3724,7 @@ commit or stash at point, then prompt for a commit."
       (let ((f (*magit-stash-show-function*)))
         (if f
             (f rev #f)
-            (error "magit-stash-show: (schemacs external magit magit-stash) is not ported"))))
+            (error "magit-stash-show: load `(schemacs external magit magit-all)' first"))))
 
     ;;--------------------------------------------------------------
     ;; Section Commands (`:2300-2331').

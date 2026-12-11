@@ -26,6 +26,7 @@
           magit-submodule-update magit-submodule-synchronize
           magit-submodule-unpopulate magit-submodule-remove
           magit-insert-modules magit-insert-modules-overview
+          magit--insert-modules-overview
           magit-modules-overview-align-numbers
           magit-modules-section-map magit-module-section-map
           magit-submodule-visit magit-insert-modules-unpulled-from-upstream

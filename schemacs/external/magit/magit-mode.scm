@@ -992,7 +992,7 @@ The buffer's major-mode should derive from `magit-section-mode'."
     (define (magit-status-setup-buffer directory)
       (if (*magit-status-setup-buffer-function*)
           ((*magit-status-setup-buffer-function*) directory)
-          (user-error "magit-status is not ported to this editor")))
+          (user-error "magit-status: load `(schemacs external magit magit-all)' first")))
 
     ;;----------------------------------------------------------------
     ;; Display Buffer - `:700'
@@ -1813,7 +1813,7 @@ returns non-nil, the current buffer is saved."
                                         saved
                                         (format "autosave %s after save"
                                                 (file-relative-name (car saved)))))
-                           (error "magit-wip is not ported"))))))))))))
+                           (error "magit-wip: load `(schemacs external magit magit-all)' first"))))))))))))
     (define *magit--blob-cache-zap* (make-parameter (lambda () #f)))
     ;; ^ `magit-files.el`'s `magit--blob-cache-zap`, a no-op until that
     ;; library is ported.

@@ -37859,3 +37859,186 @@ default to with-editor's, and `magit-with-editor` exports an editor
 and runs the body with the client off), both seen failing with the old
 `#f` defaults.  `with-editor-test` 12, `magit-commit-test` 9,
 `magit-status-test` 12, `magit-git-test` 196, `loadup-test` 16.
+
+# The "not ported" audit: Magit's seams, and the imports they hid
+# (2026-12-11)
+
+Chris: *"why does the phrase 'not ported' occur many many times in
+magit? did you lazily not bother to port everything?"*  All 47 of
+Magit's Lisp files are ported (`lisp/*.el` vs our 47, plus the
+assembly and autoload files).  The phrase has two sources, and one of
+them was a real defect:
+
+1. **Seam defaults.**  GNU Magit crosses between its libraries with
+   plain calls because Emacs has one obarray; here a Scheme library
+   cannot import a library that imports it, so each such crossing is a
+   *parameter* whose default signals and names the library that would
+   install it.  Most occurrences were those defaults - and several
+   were **never installed even though the owning library is ported**,
+   so real commands signalled "not ported": `magit-stash-show`,
+   `magit-merge-in-progress-p`, `magit--merge-range`,
+   `magit-commit-message-buffer`, `magit-commit-diff--show`,
+   `magit-insert-head/upstream-branch-header`,
+   `magit-current-blame-chunk`, `magit-git-push`,
+   `magit-branch-unset-pushRemote`/`-maybe-delete-pr-remote`,
+   `magit-git-fetch`, `magit-stash-apply`,
+   `magit-commit-amend-assert`, `magit--select-push-remote`,
+   `magit-branch-read-args`, `magit-pull--pushbranch-description`,
+   `magit-submodule-add-1`/`-read-name-for-path`,
+   `magit-checkout-stage`/`-read-stage`, `magit--blob-cache-zap`,
+   `magit-am`, `magit-patch-apply`,
+   `magit--insert-modules-overview`, and smerge-mode's five commands
+   and `smerge-begin-re`.
+
+   **`magit-all.scm` now installs all of them** after its imports -
+   it is the `(require 'magit)` block, the one place that sees both
+   sides.  `magit-am`/`magit-patch-apply` are installed as
+   `call-interactively` wrappers, because Emacs calls them that way
+   (`magit-apply.el:123-125`) and their procedures take no arguments
+   of their own.  The remaining defaults were reworded:
+   "`...` is not ported" for a Magit library that *is* ported was a
+   lie; they now say "load `(schemacs external magit magit-all)'
+   first", which is what the situation is.  Two seams were deleted
+   outright: magit-repos' `find-file-other-frame` seam (the function
+   is ported; the file now calls it directly, as Emacs does) and its
+   unused `magit-dired-jump` parameter.
+
+2. **Genuinely unported other packages**, which the messages name
+   correctly: `diff-mode.el` (four seams), vc/vc-git/vc-hooks, crm +
+   `completion-in-region`, which-func, epa, message.el, project.el,
+   Info, gravatar, all-the-icons/nerd-icons, elp, forge,
+   `move-file-to-trash`, `make-indirect-buffer`, `date-to-time` (the
+   parsing half of time-date.el), `isearch-range-invisible`, and
+   `hl-line-mode`.  These are not Magit code left unported; they are
+   other Emacs packages Magit talks to.
+
+## The imports the seams hid
+
+`s` on an unstaged change died with `Unbound variable: nconc`.  The
+`nconc` is in **`magit-stage-files`' interactive specification**, and
+a command's interactive spec is stored as data and evaluated at
+keypress time in the defining module - the compiler never checks it,
+so a missing import there is invisible until a key runs the command.
+`nconc` was missing from magit-apply's `(schemacs fns)` import.  Two
+more of the class fell out of a scanner: `last` in magit-branch's two
+interactive specs and `pop` in magit-pop-revision-stack's.  All three
+fixed.
+
+Also fixed on the way: `magit-worktree` used `1+` (unbound; `(+ n 1)`
+here) and `pcase-dolist` without importing it; magit-extras called a
+`decode-time` seam although `timefns.scm` has the function (it is a
+direct call now, as in Emacs); `magit-submodule` now exports
+`magit--insert-modules-overview` so the seam can be installed.
+
+## The tool
+
+**`tools/scan-interactive-specs.scm`** walks the named libraries'
+source, finds every `(interactive ...)` form, and reports a called
+name that belongs to one of the tree's core libraries but is not
+bound in the library's module; exit 1 when anything is found:
+
+    guile --no-auto-compile -L . -L "$SITE" \
+      -s tools/scan-interactive-specs.scm schemacs/external/magit/*.scm
+
+The compiler catches every other missing import; this is the one
+place it cannot, so run it on a package when its commands are
+exercised.  (Its first version used `(resolve-module lib #f)`, which
+returns an *empty* module rather than loading one - the trap
+AGENTS.md already records - and reported a clean tree that was not.)
+
+## Tests
+
+`test/external/magit/magit-all-test.scm` (new, 3): every seam
+magit-all fills is a procedure, six of them are `eq?` the real
+functions, and smerge's registry is filled (including the regexp).
+It was seen failing with the installer removed.  The stage path is
+verified end to end in a pty: `s` on an unstaged file stages it
+(`M  f.txt`).  All 51 Magit/with-editor/loadup suites pass.
+
+# The second "not ported" audit: hl-line and isearch's hidden text
+# (2026-12-11)
+
+The follow-up to the seam audit, from the same question.  Two of the
+remaining occurrences were stale or hid an unported primitive; both are
+now ported, and the reports that named a *ported* Magit file as
+unported were corrected.
+
+## `hl-line.el` is ported
+
+`schemacs/hl-line.scm` is `lisp/hl-line.el` whole: both minor modes,
+the two overlays and their faces, `hl-line-range-function`,
+`hl-line-face`'s buffer loop, the non-sticky `hl-line-maybe-unhighlight`
+and the global mode's three sticky styles.  `magit-repos`' docstring
+had said *"`hl-line-mode` is not ported, so
+`magit-repolist-mode-hook` defaults to the empty list"*; the hook is
+now `(list hl-line-mode)`, as Emacs has it, and the repository list
+highlights its current line.
+
+Two named departures, in the file: `minibufferp` takes no argument
+here (it answers whether a prompt is up), so the `global-hl-line-buffers`
+predicate closes over it with a lambda; and `featurep` does not exist,
+so `hl-line-sticky-flag`'s setter is the loop without its guard.
+
+## `define-minor-mode` hands ARG to the mode's body
+
+`hl-line-mode` reads `arg` - Emacs's macro binds it - and this tree's
+macro bound a *library-context* `arg` that the call-site body could
+not see (the compiler's "possibly unbound").  The identifier is now
+built from the call site's `mode` identifier (`datum->syntax #'mode
+'arg`) and spliced into the generated `let*`, so the body's own `arg`
+resolves to it.  A macro change: the mode libraries are recompiled by
+the build.
+
+## isearch's hidden-text filter is ported
+
+`isearch.el:3795-3932` is in `(schemacs isearch)`:
+`isearch-intersects-p`, `isearch-opened-overlays`, `isearch-hidden`,
+`isearch-hide-immediately`, `isearch-open-overlay-temporary`,
+`isearch-open-necessary-overlays`, `isearch-clean-overlays`,
+`isearch-close-unnecessary-overlays`, `isearch-range-invisible` and
+`isearch-filter-visible`.  `magit-section`'s seam could then go: it
+imports `isearch-range-invisible` and `isearch-clean-overlays` and
+calls them directly, as Emacs does - and its `define-advice` on
+`isearch-clean-overlays` now installs on the shared binding instead of
+being held pending (nadvice follows the import to the defining
+module's cell; the `context-menu-region` advice remains pending).
+
+The nil answers are the C's: a failed outer test and a range that
+reaches visible text are `nil`, which on the Scheme side meant
+`when-e` and an explicit `#f` else arm - `when` and an if without an
+else are the unspecified value, which is true.  `test/isearch-test.scm`
+(9) is Emacs 31.1's own answers, text-property and overlay cases, the
+openable overlay's temporary opening included.
+
+## Stale reports corrected
+
+- **`magit-margin-test` said magit-status.el was not ported** and
+  defined a stand-in option.  magit-status has been ported for months;
+  the test imports the real `magit-status-margin`, and its command
+  sequence was re-measured against Emacs with the *real* default
+  `(nil age magit-log-margin-width nil 18)` - the stand-in's `t`/`20`
+  had produced the wrong expected sequence.  Emacs's answers:
+  `(#f age 11 #f 18) off`, `(#t age 11 #f 18)`, `(#t age-abbreviated
+  4 #f 18)`, `(#t age-abbreviated 23 #t 18)`.
+- **`magit-git-test`** said `magit-rev-author-p`, `magit-rev-fixup-target`
+  and `magit-ref-eq` were "not ported yet" - magit-git.el is ported
+  whole; the comment now says their rows are not in that group yet.
+- **`magit-log-test`** said "magit-files.el is not ported" - it is;
+  what is unset is the *seam* when magit-log is loaded alone, and the
+  message now says to load `(schemacs external magit magit-all)`.
+- **`magit-margin`'s forge mention** is accurate: forge is not ported.
+
+## What is genuinely still unported, and its size
+
+Each of these is an Emacs package Magit talks to, not Magit code:
+
+| | size / blocker |
+|---|---|
+| `diff-mode.el` (4 seams: refine, syntax fonts, hunk text, fixup) | ~2,300 lines, plus faces and commands |
+| `vc.el`/`vc-git.el`/`vc-hooks.el` | the vc family, large |
+| `completion-in-region` + `crm.el` (`completing-read-multiple`) | COMPLETION-PLAN step G; crm is 289 lines on top of it |
+| `parse-time.el` + `iso8601.el` (`date-to-time`, blame dates) | ~630 lines |
+| `which-func.el` | 412 lines, over imenu (ported) |
+| `move-file-to-trash` | ~120 lines; needs `connection-local-value` (or a substitution) and `with-file-modes` |
+| `make-indirect-buffer` | an indirect-buffer primitive; a buffer.c pass |
+| `epa`, `message.el`, `project.el`, `Info`, `gravatar`, `all-the-icons`/`nerd-icons`, `elp`, `forge` | each a package of its own |

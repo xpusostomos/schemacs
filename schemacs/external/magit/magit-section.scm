@@ -42,10 +42,9 @@
   ;;     instance - `slot-boundp' answers nil - which this file relies on
   ;;     for `washer', `painted', `heading-selection-face' and the rest.
   ;;     The EIEIO shim tells an absent initform from `:initform #f'.
-  ;;   * `isearch-range-invisible' is not ported, so
-  ;;     `magit-section-any-region-invisible-p' asks
-  ;;     `*isearch-range-invisible-function*'; a port of isearch's
-  ;;     function installs it there.
+  ;;   * `isearch-range-invisible` and `isearch-clean-overlays` are
+  ;;     `(schemacs isearch)`'s and are called directly, as Emacs calls
+  ;;     them.
   ;;   * `magit-section-mode''s definition is at the *end* of the
   ;;     library (a placement departure): its body refers to commands the
   ;;     file defines later, and a `define' cannot refer to a binding the
@@ -76,9 +75,11 @@
   ;;   * `magit-section-mode''s `symbol-overlay-inhibit-map' slot is set
   ;;     for a package that is not here, so nothing reads it.
   ;;   * `magit-section-monkey-patch'? None - there is no such name; the
-  ;;     two `define-advice' forms (`context-menu-region',
-  ;;     `isearch-clean-overlays') are carried verbatim: their targets
-  ;;     are not ported, so nadvice holds the advice pending.
+  ;;     two `define-advice' forms are carried verbatim.
+  ;;     `isearch-clean-overlays` is `(schemacs isearch)`'s now, so its
+  ;;     advice installs on the shared binding (nadvice follows the
+  ;;     import to the defining module's cell).  `context-menu-region`
+  ;;     is not ported; nadvice holds that one pending.
 
   (import
     (scheme base)
@@ -108,6 +109,8 @@
     (only (schemacs core cl-extra) cl-coerce)
     (only (schemacs core cl-print) cl-prin1-to-string cl-print-object)
     (only (schemacs core seq) seq-some seq-remove seq-keep seq-find)
+    (only (schemacs isearch) isearch-range-invisible
+          isearch-clean-overlays)
     (only (schemacs bookmark)
           bookmark-get-filename bookmark-make-record-default
           bookmark-prop-get bookmark-prop-set)
@@ -321,9 +324,7 @@
     magit--imenu-create-index magit--imenu-index-name
     magit--imenu-goto-function
     ;; Mode
-    magit-section-mode magit-section--remove-text-properties
-    ;; Seams
-    *isearch-range-invisible-function*)
+    magit-section-mode magit-section--remove-text-properties)
 
   (begin
 
@@ -973,7 +974,7 @@ For the meaning of THING and NO-PROPERTIES see that function."
                                 (car no-properties-arg)))
             (fn (*thing-at-point-function*)))
         (unless fn
-          (error "`thing-at-point' is not ported"))
+          (error "`thing-at-point' is not loaded"))
         (if-let ((pos (magit-menu-position)))
             (save-excursion
               (goto-char pos)
@@ -2876,16 +2877,6 @@ When `magit-section-preserve-visibility' is nil, return nil."
     (define-magit-local magit-section--opened-sections '())
     ;; ^ `:2124'.
 
-    (define *isearch-range-invisible-function* (make-parameter #f))
-    ;; ^ A seam for `isearch.el`'s `isearch-range-invisible`
-    ;; (`isearch.el:3877`), which this tree's isearch does not carry:
-    ;; its invisibility filter (`search-invisible',
-    ;; `isearch-filter-predicate', `isearch-range-invisible',
-    ;; `isearch-close-unnecessary-overlays') was never ported, and the
-    ;; renderer's `invisible' handling is the newer, separate one. A
-    ;; port of that filter installs the function here; until then no
-    ;; text is invisible to isearch, which is what the tree's isearch
-    ;; answers anyway.
 
 
     (define (magit-section--open-temporarily beg end)
@@ -2905,8 +2896,7 @@ When `magit-section-preserve-visibility' is nil, return nil."
                      (set! section (oref section parent)))
                     (else (set! section #f)))))))
       (or (eq? (search-invisible) #t)
-          (not (and *isearch-range-invisible-function*
-                    ((*isearch-range-invisible-function*) beg end)))))
+          (not (isearch-range-invisible beg end))))
 
     (define-advice isearch-clean-overlays (:around (fn) magit-mode)
       ;; The C's advice, verbatim; `isearch-clean-overlays` is not

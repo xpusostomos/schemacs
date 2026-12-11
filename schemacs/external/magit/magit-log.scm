@@ -976,7 +976,7 @@ commits before and half after."
       (let ((file  (let ((read-file (*magit-read-file-from-rev-function*)))
                      (if read-file
                          (read-file "HEAD" "File")
-                         (error "magit-read-file-from-rev: (schemacs external magit magit-files) is not ported"))))
+                         (error "magit-read-file-from-rev: load `(schemacs external magit magit-all)' first"))))
             (trace (magit-read-string "Trace")))
         (concat trace ":" file)))
 
@@ -2197,7 +2197,7 @@ nil    Never show counts."
                     (insert (subject
                              (%substring refsub 0
                                          (if (string-search ":" refsub) -2 -1))))
-                    (error "magit-reflog-format-subject: (schemacs external magit magit-reflog) is not ported")))))
+                    (error "magit-reflog-format-subject: load `(schemacs external magit magit-all)' first")))))
           (insert (magit-log--wash-summary msg))
           (when (*magit-log-show-refname-after-summary*)
             (when refs
@@ -2421,7 +2421,7 @@ See also info node `(magit)Section Movement'."
                              (blob-visit (magit-rev-parse rev)
                                          (magit-file-relative-name
                                           (magit-buffer-file-name)))
-                             (error "magit-blob-visit: (schemacs external magit magit-files) is not ported")))))))))))))
+                             (error "magit-blob-visit: load `(schemacs external magit magit-all)' first")))))))))))))
 
     ;;----------------------------------------------------------------
     ;; Select Mode (`magit-log.el:1774-1888').
@@ -2658,11 +2658,11 @@ Type \\[magit-cherry-pick] to apply the commit at point.
         (let ((head-fn (*magit-insert-head-branch-header-function*)))
           (if head-fn
               (head-fn branch)
-              (error "magit-insert-head-branch-header: (schemacs external magit magit-status) is not ported")))
+              (error "magit-insert-head-branch-header: load `(schemacs external magit magit-all)' first")))
         (let ((up-fn (*magit-insert-upstream-branch-header-function*)))
           (if up-fn
               (up-fn branch upstream "Upstream: ")
-              (error "magit-insert-upstream-branch-header: (schemacs external magit magit-status) is not ported")))
+              (error "magit-insert-upstream-branch-header: load `(schemacs external magit magit-all)' first")))
         (insert #\newline)))
 
     (define (magit-insert-cherry-commits)

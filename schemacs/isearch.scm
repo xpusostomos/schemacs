@@ -74,17 +74,19 @@
           split-string error-message-string)
     ;; `mapconcat` joins the quoted words back with the separator regexp
     ;; - `fns.c`'s, and `word-search-regexp`'s own dependency.
-    (only (schemacs fns) mapconcat)
+    (only (schemacs fns) mapconcat mapc)
     ;; `string-prefix?` is SRFI-13's; `(scheme base)` does not export it.
     (only (srfi srfi-13) string-prefix?)
     ;; The search ring's strings carry their case folding as a text
     ;; property - Emacs's `isearch-string-propertize' - so `propertize'
     ;; (editfns.c) and the two readers are isearch.el's own dependencies.
-    (only (schemacs editfns) propertize goto-char save-excursion)
-    (only (schemacs textprop) get-text-property text-properties-at)
+    (only (schemacs editfns) propertize goto-char save-excursion point)
+    (only (schemacs textprop) get-text-property text-properties-at
+          text-property-not-all invisible-p next-single-property-change)
     ;; `search-ring-max' is a defcustom, and `define-custom' is how this
     ;; tree declares one.
     (only (schemacs custom) define-custom)
+    (only (schemacs core syntax-macros) push dolist while-e when-e)
     ;; `isearch-update-ring' binds it, as the C does.
     (only (schemacs minibuf) *history-delete-duplicates*)
     ;; `define-key' and the global map: the keys C-s and C-r are stated
@@ -152,6 +154,8 @@
     ;; the display merges an overlay's face over the text property's.
     (only (schemacs buffer)
           current-buffer delete-overlay make-overlay move-overlay overlay-put
+          overlays-at next-overlay-change overlay-get overlay-start
+          overlay-end overlay-buffer
           ;; the two `isearch-done` reads for its mark block
           transient-mark-mode-value mark-active
           ;; `FETCH_CHAR` (`buffer.h`) - the raw read of a named
@@ -191,6 +195,14 @@
    ;; searches for the last search: a variable a session can read, as
    ;; Emacs's is.
    search-invisible search-ring search-ring-yank-pointer *search-ring-max*
+   ;; The hidden-text filter (`isearch.el:3795-3932'): what `search-invisible'
+   ;; means to a search - the opened overlays, and the range test
+   ;; magit-section and `isearch-filter-visible` ask.
+   isearch-range-invisible isearch-filter-visible
+   isearch-clean-overlays isearch-open-necessary-overlays
+   isearch-open-overlay-temporary isearch-close-unnecessary-overlays
+   isearch-intersects-p isearch-opened-overlays isearch-hidden
+   isearch-hide-immediately
    regexp-search-ring regexp-search-ring-yank-pointer
    *regexp-search-ring-max*
    isearch-error isearch-update-ring isearch-ring-adjust1
@@ -2078,4 +2090,191 @@ With a prefix argument, do a regular string search instead."
               ;; and once for what is already in the minibuffer
               (update!)))))
 
+
+    ;;----------------------------------------------------------------
+    ;; Hidden text (`isearch.el:3795-3932')
+    ;;
+    ;; `search-invisible' makes the search aware of invisible text: a
+    ;; nil value skips it, `open' opens the overlays that allow it
+    ;; (`outline.el`/`hideshow.el` set `isearch-open-invisible'), and a
+    ;; `t' value matches through it. `isearch-range-invisible' is the
+    ;; range test; `isearch-filter-visible' is the predicate wrapped
+    ;; around each match.
+    ;;
+    ;; **The renderer's `invisible' handling is separate**, and newer:
+    ;; it hides text on screen (magit's collapsed sections). This is
+    ;; the search's view of the same text, which is why
+    ;; `magit-section' asks it before opening a section around a
+    ;; match.
+    ;;
+    ;; **Placement**: Emacs's section sits near the end of isearch.el,
+    ;; after the main search functions; it is the same place here.
+    ;;--------------------------------------------------------------
+
+    (define (isearch-intersects-p start0 end0 start1 end1)
+      "Return t if regions START0..END0 and START1..END1 intersect."
+      (or (and (>= start0 start1) (< start0 end1))
+          (and (> end0 start1) (<= end0 end1))
+          (and (>= start1 start0) (< start1 end0))
+          (and (> end1 start0) (<= end1 end0))))
+
+    (define isearch-opened-overlays '())
+    ;; ^ `isearch-opened-overlays' (`isearch.el:3796`): "List of overlays
+    ;; opened during Isearch." A `defvar`; plain here (nothing binds it
+    ;; dynamically, it is `set!` and pushed onto).
+
+    (define isearch-hidden #f)
+    ;; ^ `isearch-hidden' (`isearch.el:3797`): "Non-nil if the current
+    ;; match is not visible."
+
+    (define-custom isearch-hide-immediately #t
+      "If non-nil, hide again the invisible text that the search
+    has made temporarily visible, if it is already gone from the
+    current match.
+
+    If nil, keep the invisible text visible until the search is done,
+    even if the text is not part of the current match.
+
+    This applies only to text hidden with `invisible' text properties.
+    Text hidden with overlays is hidden again as soon as the current
+    match is no longer inside these overlays.
+
+    See also `search-invisible'."
+      :type 'boolean)
+
+    (define (isearch-open-overlay-temporary ov)
+      (if (overlay-get ov 'isearch-open-invisible-temporary)
+          ;; Some modes would want to open the overlays temporary during
+          ;; isearch in their own way, they should set the overlay's
+          ;; `isearch-open-invisible-temporary' property to a function
+          ;; doing this.
+          ((overlay-get ov 'isearch-open-invisible-temporary) ov #f)
+          ;; Store the values for the `invisible' property, and then set
+          ;; it to nil. This way the text hidden by this overlay becomes
+          ;; visible.
+          (begin
+            (overlay-put ov 'isearch-invisible (overlay-get ov 'invisible))
+            (overlay-put ov 'invisible #f))))
+
+    ;; This is called at the end of isearch. It will open the overlays
+    ;; that contain the latest match.
+    (define (isearch-open-necessary-overlays ov)
+      (when (overlay-buffer ov)
+        (let ((inside-overlay (and (> (point) (overlay-start ov))
+                                   (<= (point) (overlay-end ov))))
+              ;; If this exists it means that the overlay was opened
+              ;; using this function, not by us tweaking the overlay
+              ;; properties.
+              (fct-temp (overlay-get ov 'isearch-open-invisible-temporary)))
+          (when (or inside-overlay (not fct-temp))
+            ;; restore the values for the `invisible' properties.
+            (overlay-put ov 'invisible (overlay-get ov 'isearch-invisible))
+            (overlay-put ov 'isearch-invisible #f))
+          (if inside-overlay
+              ((overlay-get ov 'isearch-open-invisible) ov)
+              (if fct-temp
+                  (fct-temp ov #t))))))
+
+    ;; This is called when exiting isearch. It closes the temporary
+    ;; opened overlays, except the ones that contain the latest match.
+    (define (isearch-clean-overlays)
+      (when (pair? isearch-opened-overlays)
+        (mapc isearch-open-necessary-overlays isearch-opened-overlays)
+        (set! isearch-opened-overlays '())
+        #f))
+
+    ;; Verify if the current match is outside of each element of
+    ;; `isearch-opened-overlays', if so close that overlay.
+    (define (isearch-close-unnecessary-overlays beg end)
+      (let ((overlays isearch-opened-overlays))
+        (set! isearch-opened-overlays '())
+        (dolist (ov overlays)
+          (when (overlay-buffer ov)
+            (if (isearch-intersects-p beg end (overlay-start ov)
+                                      (overlay-end ov))
+                (push ov isearch-opened-overlays)
+                (let ((fct-temp
+                       (overlay-get ov 'isearch-open-invisible-temporary)))
+                  (if fct-temp
+                      ;; If this exists it means that the overlay was
+                      ;; opened using this function, not by us tweaking
+                      ;; the overlay properties.
+                      (fct-temp ov #t)
+                      (begin
+                        (overlay-put ov 'invisible
+                                     (overlay-get ov 'isearch-invisible))
+                        (overlay-put ov 'isearch-invisible #f)))))))))
+
+    (define (isearch-range-invisible beg end)
+      "Return t if all the text from BEG to END is invisible."
+      (when-e (not (= beg end))
+        ;; Check that invisibility runs up to END.
+        (save-excursion
+          (goto-char beg)
+          (let (;; can-be-opened keeps track if we can open some overlays.
+                (can-be-opened (memq (search-invisible) '(open can-be-opened)))
+                ;; the list of overlays that could be opened
+                (crt-overlays '()))
+            (when (and can-be-opened (isearch-hide-immediately)
+                       (not (eq? (search-invisible) 'can-be-opened)))
+              (isearch-close-unnecessary-overlays beg end))
+            ;; If the following character is currently invisible,
+            ;; skip all characters with that same `invisible' property value.
+            ;; Do that over and over.
+            (while-e (and (< (point) end) (invisible-p (point)))
+              (if (invisible-p (get-text-property (point) 'invisible))
+                  (begin
+                    (goto-char (next-single-property-change (point) 'invisible
+                                                            #f end))
+                    ;; if text is hidden by an `invisible' text property
+                    ;; we cannot open it at all.
+                    (set! can-be-opened #f))
+                  (begin
+                    (when can-be-opened
+                      (let ((overlays (overlays-at (point)))
+                            (ov-list '())
+                            (o #f)
+                            (invis-prop #f))
+                        (while-e (pair? overlays)
+                          (set! o (car overlays))
+                          (set! invis-prop (overlay-get o 'invisible))
+                          (if (invisible-p invis-prop)
+                              (if (overlay-get o 'isearch-open-invisible)
+                                  (set! ov-list (cons o ov-list))
+                                  ;; We found one overlay that cannot be
+                                  ;; opened, that means the whole chunk
+                                  ;; cannot be opened.
+                                  (set! can-be-opened #f)))
+                          (set! overlays (cdr overlays)))
+                        (if can-be-opened
+                            ;; It makes sense to append to the open
+                            ;; overlays list only if we know that this is
+                            ;; t.
+                            (set! crt-overlays
+                                  (append ov-list crt-overlays)))))
+                    (goto-char (next-overlay-change (point)))))
+              )
+            ;; See if invisibility reaches up thru END.
+            (if (>= (point) end)
+                (if (and can-be-opened (pair? crt-overlays))
+                    (begin
+                      (unless (eq? (search-invisible) 'can-be-opened)
+                        (set! isearch-opened-overlays
+                              (append isearch-opened-overlays crt-overlays))
+                        (mapc isearch-open-overlay-temporary crt-overlays))
+                      #f)
+                    (begin (set! isearch-hidden #t) #t))
+                #f)))))
+
+    (define (isearch-filter-visible beg end)
+      "Return non-nil if text between BEG and END is deemed visible by Isearch.
+    This function is intended to be used as `isearch-filter-predicate'.
+    It returns non-nil if the text between BEG and END is visible to
+    Isearch, at least partially, as determined by `isearch-range-invisible'.
+    If `search-invisible' is t, which allows Isearch matches inside
+    invisible text, this function will always return non-nil, regardless
+    of what `isearch-range-invisible' says."
+      (and (not (text-property-not-all beg end 'inhibit-isearch #f))
+           (or (eq? (search-invisible) #t)
+               (not (isearch-range-invisible beg end)))))
     ))

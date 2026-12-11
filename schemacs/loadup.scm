@@ -253,6 +253,7 @@
         (schemacs fns)
         (schemacs font)
         (schemacs help)
+        (schemacs hl-line)
         (schemacs help-macro)
         (schemacs help-fns)
         (schemacs help-mode)

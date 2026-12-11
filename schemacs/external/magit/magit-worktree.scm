@@ -30,7 +30,7 @@
     (only (guile) make-parameter)
     (only (schemacs custom) define-custom)
     (only (schemacs core syntax-macros) push dolist)
-    (only (schemacs core pcase) pcase pcase-let)
+    (only (schemacs core pcase) pcase pcase-let pcase-dolist)
     (only (schemacs core cl-seq) cl-delete)
     (only (schemacs core byte-run) make-obsolete-variable)
     (only (schemacs fns) concat mapcar %length nconc %substring nth length>)
@@ -347,7 +347,7 @@ If there is only one worktree, then insert nothing."
                                  (else "(bare)"))
                                config)))
                      worktrees))
-                   (align (1+ (apply max (mapcar
+                   (align (+ 1 (apply max (mapcar
                                          (lambda (c)
                                            (string-width (car c)))
                                          cols)))))

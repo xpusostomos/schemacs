@@ -9,8 +9,7 @@
 ;; same fixtures, in this tree's shapes (`#f'/`()' for nil).
 ;;
 ;; Gaps, and why:
-;;  * `hl-line-mode' is not ported, so `magit-repolist-mode-hook' is
-;;    empty rather than `(list #'hl-line-mode)'.
+;;  * `magit-repolist-mode-hook' is `(list hl-line-mode)', as in Emacs.
 ;;  * `C-m' needs magit-status and `<remap> <dired-jump>' needs
 ;;    magit-dired-jump; both are parameters that signal by default.
 ;;--------------------------------------------------------------
@@ -33,6 +32,7 @@
  (only (schemacs external magit magit-git)
        *magit-process-git-function* magit--git-executable
        magit-process-git-arguments)
+ (only (schemacs hl-line) hl-line-mode)
  (only (schemacs core tabulated-list)
        tabulated-list-format tabulated-list-entries
        tabulated-list-padding tabulated-list-sort-key
@@ -100,9 +100,9 @@
 (test-equal "the repository directories start empty"
   '()
   (*magit-repository-directories*))
-(test-equal "the mode hook is empty (hl-line-mode is not ported)"
-  '()
-  (magit-repolist-mode-hook))
+(test-assert "the mode hook turns on hl-line-mode"
+  (and (= 1 (length (magit-repolist-mode-hook)))
+       (eq? (car (magit-repolist-mode-hook)) hl-line-mode)))
 (test-equal "the default columns are Emacs's five"
   5 (length (*magit-repolist-columns*)))
 (test-equal "the first column's title and width"
@@ -233,7 +233,7 @@
        ;; The status command on a repository row reaches the not-ported
        ;; magit-status seam by name.
        (test-equal "status on a row names the unported magit-status"
-         "magit-status is not ported to this editor"
+         "magit-status: load `(schemacs external magit magit-all)' first"
          (guard (e (else (error-message-string e)))
            (magit-repolist-status))))
      ;; And on a blank row it reports there is no repository.

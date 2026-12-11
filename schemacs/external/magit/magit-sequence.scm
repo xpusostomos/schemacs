@@ -235,7 +235,7 @@
       (let ((f (*magit-commit-amend-assert-function*)))
         (if f
             (apply f rest)
-            (error "magit-commit-amend-assert: (schemacs external magit magit-commit) is not ported"))))
+            (error "magit-commit-amend-assert: load `(schemacs external magit magit-all)' first"))))
 
     (define (magit-pull--pushbranch-description)
       (let ((f (*magit-pull--pushbranch-description-function*)))
@@ -245,13 +245,13 @@
       (let ((f (*magit--select-push-remote-function*)))
         (if f
             (f what)
-            (error "magit--select-push-remote: (schemacs external magit magit-pull) is not ported"))))
+            (error "magit--select-push-remote: load `(schemacs external magit magit-all)' first"))))
 
     (define (%magit-branch-read-args prompt default-start)
       (let ((f (*magit-branch-read-args-function*)))
         (if f
             (f prompt default-start)
-            (error "magit-branch-read-args: (schemacs external magit magit-branch) is not ported"))))
+            (error "magit-branch-read-args: load `(schemacs external magit magit-all)' first"))))
 
     ;;----------------------------------------------------------------
     ;; In-progress predicates (`magit-sequence.el:362-369', `:419-426',

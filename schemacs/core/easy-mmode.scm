@@ -239,7 +239,16 @@
                   ;; unsyntax - `'#,x' reads as `(quote (unsyntax x))',
                   ;; which is not what is meant.
                   (quoted-mode (datum->syntax #'mode (list 'quote mode-datum)))
-                  (mode-id #'mode))
+                  (mode-id #'mode)
+                  ;; The generated command's ARG, with the *call
+                  ;; site's* context: Emacs's macro binds `arg` for the
+                  ;; mode's body (`hl-line-mode` reads it to notice a
+                  ;; toggle while the global mode is on), and a body
+                  ;; identifier resolves only against an identifier with
+                  ;; the same context. A literal `arg` in the template
+                  ;; below is this library's, and the body's `arg` was
+                  ;; "possibly unbound".
+                  (arg-id (datum->syntax #'mode 'arg)))
              (call-with-values (lambda () (parse (%syntax->list #'(clause ...))))
                (lambda (opts body)
                  (let* ((doc (opt opts ':docstring))
@@ -402,15 +411,16 @@
                              #`(define-command (#,mode-id . rest)
                                  #,(or doc #'"Toggle the minor mode.")
                                  #,interactive-form
-                                 (let* ((arg (and (pair? rest) (car rest)))
+                                 (let* ((#,arg-id (and (pair? rest) (car rest)))
                                         (last-message (current-message)))
                                    ;; `(cond ((eq arg 'toggle) (not ,getter))
                                    ;;        (t (not (and (numberp arg)
                                    ;;                     (< arg 1)))))'
                                    (#,set
-                                    (if (eq? arg 'toggle)
+                                    (if (eq? #,arg-id 'toggle)
                                         (not (#,get))
-                                        (not (and (number? arg) (< arg 1)))))
+                                        (not (and (number? #,arg-id)
+                                                  (< #,arg-id 1)))))
                                    ;; "Keep minor modes list up to date."
                                    ;; (`easy-mmode.el:371`): the enabled
                                    ;; local modes go in the buffer's

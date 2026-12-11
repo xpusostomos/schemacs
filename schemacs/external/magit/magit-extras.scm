@@ -20,7 +20,7 @@
           magit-revision-stack set!magit-revision-stack
           *vc-git-command-function* *diff-add-log-current-defuns-function*
           *vc-file-clearprops-function*
-          *date-to-time-function* *decode-time-function*
+          *date-to-time-function*
           *magit--insert-modules-overview-function*
           magit-git-mergetool magit-git-mergetool:--tool
           magit-merge.guitool magit-merge.tool magit--read-mergetool
@@ -53,7 +53,7 @@
             (cond-let--when-let when-let))
     (schemacs external llama llama)
     (only (schemacs custom) define-custom)
-    (only (schemacs core syntax-macros) push dolist prog1 while-e)
+    (only (schemacs core syntax-macros) push pop dolist prog1 while-e)
     (only (schemacs core pcase) pcase pcase-let pcase-setq)
     (only (schemacs core eieio) oref)
     (only (schemacs core derived) derived-mode-p)
@@ -88,7 +88,7 @@
           file-executable-p)
     (only (schemacs minibuffer) yes-or-no-p make<history> read-buffer
           read-from-minibuffer)
-    (only (schemacs timefns) float-time format-time-string)
+    (only (schemacs timefns) float-time format-time-string decode-time)
     (only (schemacs env) with-environment-variables)
     (only (schemacs newcomment) comment-start)
     (only (schemacs external magit magit-transient)
@@ -181,9 +181,6 @@
     (define *date-to-time-function*
       (make-parameter
        (lambda (string) (error "date-to-time is not ported (calendar/time-date.el)"))))
-    (define *decode-time-function*
-      (make-parameter
-       (lambda args (error "decode-time is not ported (timefns.c)"))))
     (define *magit--insert-modules-overview-function*
       (make-parameter
        (lambda args (error "magit--insert-modules-overview is not ported (magit-submodule.el)"))))
@@ -527,7 +524,7 @@ Otherwise the author dates are also changed."
                          "%F %T %z"
                          (+ (floor time)
                             (* offset 60)
-                            (- (car ((*decode-time-function*) time)))))))
+                            (- (car (decode-time time)))))))
               (start (concat commit "^"))
               (range (concat start ".." current))
               (time-rev (adjust (float-time

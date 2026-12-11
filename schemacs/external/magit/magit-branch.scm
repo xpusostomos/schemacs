@@ -77,7 +77,7 @@
           defclass cl-defmethod oref oset)
     (only (schemacs fns) concat mapcar mapcan length= length> delete
           nconc copy-sequence mapc)
-    (only (schemacs subr) string-prefix-p apply-partially user-error)
+    (only (schemacs subr) string-prefix-p apply-partially user-error last)
     (only (schemacs editfns) format message propertize)
     (only (schemacs search) string-match string-match-p replace-match
           regexp-quote match-end)

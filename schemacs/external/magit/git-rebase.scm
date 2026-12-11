@@ -278,7 +278,7 @@
       (let ((f (*magit-stash-apply-function*)))
         (if f
             (f rev)
-            (error "magit-stash-apply: (schemacs external magit magit-stash) is not ported"))))
+            (error "magit-stash-apply: load `(schemacs external magit magit-all)' first"))))
 
     (define (%comment-start)
       ;; `comment-start`'s buffer-local value, as `newcomment.el` stores

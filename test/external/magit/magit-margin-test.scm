@@ -26,10 +26,12 @@
        magit-section magit-insert-section--current)
  (only (schemacs external magit magit-base) magit-unpulled-section)
  (only (schemacs external magit magit-mode) *magit-save-repository-buffers*)
+ ;; The option `magit-status-mode' names: magit-status's own now (this
+ ;; suite once defined a stand-in because that library was not ported).
+ (only (schemacs external magit magit-status) magit-status-margin)
  ;; For its load-time seam installs: `magit-refresh' reaches Git
  ;; through them when a matching buffer exists.
  (schemacs external magit magit-process)
- (only (schemacs custom) define-custom)
  (only (schemacs core eieio) make-instance)
  (only (schemacs buffer)
        allocate-buffer *current-buffer* current-buffer set!major-mode
@@ -39,13 +41,6 @@
  (only (schemacs textprop) get-text-property)
  (only (schemacs fns) substring-no-properties)
  (only (schemacs timefns) float-time))
-
-;; A stand-in for the option `magit-status-mode' names; magit-status.el
-;; is not ported. The default is the shape its defcustom has.
-(define-custom magit-status-margin '(t age magit-log-margin-width #f 20)
-  "Information Magit displays in the margin of magit-status-mode buffers."
-  :type 'sexp
-  :group 'magit-margin)
 
 (define (s-ago secs)
   (number->string (exact (round (- (float-time) secs)))))
@@ -160,28 +155,29 @@
                       #f (magit--right-margin-option))))
 
 ;;----------------------------------------------------------------------
-;; The command sequence, as Emacs answers it:
-;; (t age 11 #f 20) t -> (#f age 11 #f 20) #f ->
-;; (#f age-abbreviated 4 #f 20) -> (#f age-abbreviated 25 #t 20)
+;; The command sequence, as Emacs answers it with the real
+;; `magit-status-margin' default `(nil age magit-log-margin-width nil 18)':
+;; (#f age 11 #f 18) off -> (#t age 11 #f 18) on ->
+;; (#t age-abbreviated 4 #f 18) -> (#t age-abbreviated 23 #t 18)
 ;;----------------------------------------------------------------------
 (in-margin-buffer
  'magit-status-mode
  (lambda ()
    (magit-set-buffer-margins #t)
    (test-equal "turning the margin on takes the option's default"
-     '((t age 11 #f 20) t)
+     '((#f age 11 #f 18) #f)
      (list (magit--right-margin-config) (magit--right-margin-active)))
    (magit-toggle-margin)
    (test-equal "toggling hides it"
-     '((#f age 11 #f 20) #f)
+     '((#t age 11 #f 18) #t)
      (list (magit--right-margin-config) (magit--right-margin-active)))
    (magit-cycle-margin-style)
    (test-equal "cycling the style recomputes the width"
-     '(#f age-abbreviated 4 #f 20)
+     '(#t age-abbreviated 4 #f 18)
      (magit--right-margin-config))
    (magit-toggle-margin-details)
    (test-equal "toggling details widens the margin"
-     '(#f age-abbreviated 25 #t 20)
+     '(#t age-abbreviated 23 #t 18)
      (magit--right-margin-config))))
 
 ;;----------------------------------------------------------------------

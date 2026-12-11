@@ -237,7 +237,7 @@ then also remove the respective remote branch."
            (let ((f (*magit-git-push-function*)))
              (if f
                  (f branch target (list "--force-with-lease"))
-                 (error "magit-git-push: (schemacs external magit magit-push) is not ported")))
+                 (error "magit-git-push: load `(schemacs external magit magit-all)' first")))
            (set-process-sentinel
             magit-this-process
             (lambda (process event)
@@ -280,10 +280,10 @@ then also remove the respective remote branch."
                        (f2 (*magit-branch-unset-pushRemote-function*)))
                    (if f1
                        (f1 branch)
-                       (error "magit-branch-maybe-delete-pr-remote: (schemacs external magit magit-branch) is not ported"))
+                       (error "magit-branch-maybe-delete-pr-remote: load `(schemacs external magit magit-all)' first"))
                    (if f2
                        (f2 branch)
-                       (error "magit-branch-unset-pushRemote: (schemacs external magit magit-branch) is not ported")))
+                       (error "magit-branch-unset-pushRemote: load `(schemacs external magit magit-all)' first")))
                  (magit-run-git "branch" "-D" branch)))))))
 
     (define-command (magit-merge-squash rev)

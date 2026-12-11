@@ -123,6 +123,7 @@
     (schemacs help-fns)
     (schemacs help-macro)
     (schemacs help-mode)
+    (schemacs hl-line)
     (schemacs image)
     (schemacs imenu)
     (schemacs indent)
@@ -981,6 +982,8 @@
     *global-auto-revert-ignore-modes*
     *global-auto-revert-mode-text*
     *global-auto-revert-non-file-buffers*
+    *global-hl-line-buffers*
+    *global-hl-line-sticky-flag*
     *global-minor-modes*
     *global-mode-string*
     *goal-column*
@@ -1004,6 +1007,9 @@
     *history-add-new-input*
     *history-delete-duplicates*
     *history-length*
+    *hl-line-face*
+    *hl-line-overlay-priority*
+    *hl-line-sticky-flag*
     *icon-preference*
     *idl-font-lock-extra-types*
     *ignored-local-variable-values*
@@ -6060,6 +6066,16 @@
     global-auto-revert-mode-variable
     global-buffers-menu-map
     global-font-lock-mode
+    global-hl-line-highlight
+    global-hl-line-highlight-all
+    global-hl-line-maybe-unhighlight
+    global-hl-line-mode
+    global-hl-line-mode-variable
+    global-hl-line-overlay
+    global-hl-line-overlays
+    global-hl-line-unhighlight
+    global-hl-line-unhighlight-all
+    global-hl-line-window-redisplay
     global-subword-mode
     global-superword-mode
     global-tab-line-mode
@@ -6235,6 +6251,17 @@
     history-var?
     history-variable
     history?
+    hl-line-highlight
+    hl-line-make-overlay
+    hl-line-maybe-unhighlight
+    hl-line-mode
+    hl-line-mode-variable
+    hl-line-move
+    hl-line-overlay
+    hl-line-overlay-buffer
+    hl-line-range-function
+    hl-line-unhighlight
+    hl-line-unload-function
     hook-value
     hscroll-line-slice
     icon-complete-spec
@@ -6435,23 +6462,33 @@
     isearch-backward
     isearch-backward-regexp
     isearch-case-fold-search
+    isearch-clean-overlays
+    isearch-close-unnecessary-overlays
     isearch-dehighlight
     isearch-describe-mode
     isearch-error
+    isearch-filter-visible
     isearch-forward
     isearch-forward-regexp
     isearch-forward-symbol
     isearch-forward-word
+    isearch-hidden
+    isearch-hide-immediately
     isearch-highlight
+    isearch-intersects-p
     isearch-lazy-highlight-match
     isearch-lazy-highlight-update
     isearch-message
     isearch-no-upper-case-p
     isearch-occur
+    isearch-open-necessary-overlays
+    isearch-open-overlay-temporary
+    isearch-opened-overlays
     isearch-other-end
     isearch-pop-state
     isearch-pop-to-success
     isearch-query-replace
+    isearch-range-invisible
     isearch-regexp
     isearch-regexp-function
     isearch-repeat
@@ -8385,10 +8422,13 @@
     set!fringe-cursor-alist
     set!fringe-indicator-alist
     set!global-auto-revert-ignore-buffer
+    set!global-hl-line-mode-variable!
     set!help-xref-forward-stack
     set!help-xref-stack
     set!help-xref-stack-item
     set!history-entries
+    set!hl-line-mode-variable!
+    set!hl-line-overlay-buffer
     set!imenu--index-alist
     set!imenu--menubar-keymap!
     set!imenu-case-fold-search

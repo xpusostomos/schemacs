@@ -17,8 +17,9 @@
 ;;  * `magit-repolist-columns' is a `define-custom' parameter (the
 ;;    global value) plus the buffer-local accessor pair that Emacs's
 ;;    `setq-local' in `magit-repolist-setup' needs.
-;;  * `hl-line-mode' is not ported, so `magit-repolist-mode-hook'
-;;    defaults to the empty list where Emacs uses `(list #'hl-line-mode)'.
+;;  * `magit-repolist-mode-hook` defaults to `(list hl-line-mode)`, as
+;;    Emacs's does; `hl-line-mode` is `(schemacs hl-line)`. A keymap slot
+;;    holds procedures here, so the hook's default holds the procedure.
 ;;  * `default-directory' is a buffer-local slot here, not a dynamically
 ;;    bound variable, so the column functions are called inside
 ;;    `%with-default-directory', which binds the slot for the call.
@@ -84,7 +85,7 @@
           abbreviate-file-name dir-locals--all-files
           directory-files-no-dot-files-regexp file-relative-name
           locate-dominating-file hack-local-variables
-          read-directory-name read-file-name)
+          read-directory-name read-file-name find-file-other-frame)
     (only (schemacs fileio)
           directory-file-name expand-file-name file-directory-p
           file-exists-p file-name-as-directory file-name-nondirectory
@@ -105,6 +106,7 @@
     (only (schemacs uniquify) uniquify-separator)
     (only (schemacs keymap)
           define-key make-sparse-keymap set-keymap-parent)
+    (only (schemacs hl-line) hl-line-mode)
     (only (schemacs window) switch-to-buffer)
     (only (schemacs minibuffer) read-from-minibuffer))
 
@@ -131,9 +133,7 @@
           magit-read-repository magit-list-repos magit-list-repos-1
           magit-list-repos-uniquify magit-repos-alist
           register-repolist-column-function!
-          *magit-status-setup-buffer-function*
-          *magit-dired-jump-function*
-          *magit-find-file-other-frame-function*)
+          *magit-status-setup-buffer-function*)
 
   (begin
 
@@ -157,7 +157,7 @@ This option controls which repositories are being listed by
       :group 'magit-essentials
       :type '(repeat (cons directory (integer :tag "Depth"))))
 
-    (define-custom magit-repolist-mode-hook '()
+    (define-custom magit-repolist-mode-hook (list hl-line-mode)
       "Hook run after entering Magit-Repolist mode."
       :group 'magit-repolist
       :type 'hook
@@ -256,9 +256,6 @@ non-nil, means to invert the resulting sort."
     ;; List Repositories / List Commands
     ;;----------------------------------------------------------------
 
-    (define *magit-dired-jump-function* (make-parameter #f))
-    (define *magit-find-file-other-frame-function* (make-parameter #f))
-
     (define-command (magit-list-repositories . rest)
       "Display a list of repositories.
 
@@ -303,12 +300,7 @@ With a prefix argument, always display the global list."
       (interactive (list (magit-repolist--get-repos #\*)
                          (read-from-minibuffer
                           "Find file in repositories: ")))
-      (magit-repolist--mapc
-       (lambda ()
-         (if (*magit-find-file-other-frame-function*)
-             ((*magit-find-file-other-frame-function*) file)
-             (user-error "find-file-other-frame is not ported")))
-       repos))
+      (magit-repolist--mapc (lambda () (find-file-other-frame file)) repos))
 
     (define (magit-repolist--ensure-padding)
       "Set `tabulated-list-padding' to 2, unless that is already non-zero."

@@ -713,7 +713,7 @@ See info node `(magit)Debugging Tools' for more information."
       (let ((f (*magit-with-editor-function*)))
         (if f
             (f envvar thunk)
-            (error "magit-with-editor: with-editor is not ported"))))
+            (error "magit-with-editor: the with-editor seam is unset"))))
 
     (define-syntax magit-with-editor
       ;; GNU Emacs's `magit-with-editor' (`magit-git.el:389'): "Like
@@ -831,7 +831,7 @@ to do the following.
       (let ((f (*magit-process-git-function*)))
         (if f
             (apply f destination args)
-            (error "magit-process-git: (schemacs external magit magit-process) is not ported"))))
+            (error "magit-process-git: load `(schemacs external magit magit-all)' first"))))
 
     (define (magit-call-git . args)
       ;; `magit-call-git' (`magit-process.el:768'): "Call Git with
@@ -842,7 +842,7 @@ to do the following.
       (let ((f (*magit-call-git-function*)))
         (if f
             (apply f args)
-            (error "magit-call-git: (schemacs external magit magit-process) is not ported"))))
+            (error "magit-call-git: load `(schemacs external magit magit-all)' first"))))
 
     (define *magit-process-raise-error* (make-parameter #f))
     ;; ^ GNU Emacs's `magit-process-raise-error'
@@ -869,7 +869,7 @@ to do the following.
       (let ((f (*magit-buffer-file-name-function*)))
         (if f
             (f)
-            (error "magit-buffer-file-name: (schemacs external magit magit-mode) is not ported"))))
+            (error "magit-buffer-file-name: load `(schemacs external magit magit-all)' first"))))
 
     (define (magit-process-buffer . rest)
       ;; `magit-process-buffer' (`magit-process.el:369'): "(&optional
@@ -878,7 +878,7 @@ to do the following.
       (let ((f (*magit-process-buffer-function*)))
         (if f
             (f (and (pair? rest) (car rest)))
-            (error "magit-process-buffer: (schemacs external magit magit-process) is not ported"))))
+            (error "magit-process-buffer: load `(schemacs external magit magit-all)' first"))))
 
     (define (magit-process-insert-section pwd program args . rest)
       ;; `magit-process-insert-section' (`magit-process.el:821'):
@@ -887,7 +887,7 @@ to do the following.
       (let ((f (*magit-process-insert-section-function*)))
         (if f
             (apply f pwd program args rest)
-            (error "magit-process-insert-section: (schemacs external magit magit-process) is not ported"))))
+            (error "magit-process-insert-section: load `(schemacs external magit magit-all)' first"))))
 
     (define (magit-process-finish-section section exit-code)
       ;; `magit-process-finish-section' (`magit-process.el:1334'):
@@ -896,7 +896,7 @@ to do the following.
       (let ((f (*magit-process-finish-section-function*)))
         (if f
             (f section exit-code)
-            (error "magit-process-finish-section: (schemacs external magit magit-process) is not ported"))))
+            (error "magit-process-finish-section: load `(schemacs external magit magit-all)' first"))))
 
     (define (magit-process-environment)
       ;; `magit-process-environment' (`magit-process.el:550').
@@ -904,7 +904,7 @@ to do the following.
       (let ((f (*magit-process-environment-function*)))
         (if f
             (f)
-            (error "magit-process-environment: (schemacs external magit magit-process) is not ported"))))
+            (error "magit-process-environment: load `(schemacs external magit magit-all)' first"))))
 
     (define (magit-get-mode-buffer mode . rest)
       ;; `magit-get-mode-buffer' (`magit-mode.el:875'): "(mode &optional
@@ -913,7 +913,7 @@ to do the following.
       (let ((f (*magit-get-mode-buffer-function*)))
         (if f
             (apply f mode rest)
-            (error "magit-get-mode-buffer: (schemacs external magit magit-mode) is not ported"))))
+            (error "magit-get-mode-buffer: load `(schemacs external magit magit-all)' first"))))
 
     (define (magit-maybe-make-margin-overlay)
       ;; `magit-maybe-make-margin-overlay' (`magit-margin.el').
@@ -921,7 +921,7 @@ to do the following.
       (let ((f (*magit-maybe-make-margin-overlay-function*)))
         (if f
             (f)
-            (error "magit-maybe-make-margin-overlay: (schemacs external magit magit-margin) is not ported"))))
+            (error "magit-maybe-make-margin-overlay: load `(schemacs external magit magit-all)' first"))))
 
     (define *magit-process-error-message-regexps*
       (make-parameter
@@ -2721,7 +2721,7 @@ to, or to some other symbolic-ref that points to the same ref."
       (let ((f (*magit-current-blame-chunk-function*)))
         (if f
             (f)
-            (error "magit-current-blame-chunk: (schemacs external magit magit-blame) is not ported"))))
+            (error "magit-current-blame-chunk: load `(schemacs external magit magit-all)' first"))))
 
     (define (magit-branch-at-point)
       ;; GNU Emacs's `magit-branch-at-point' (`magit-git.el:1750').

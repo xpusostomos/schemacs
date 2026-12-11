@@ -479,9 +479,8 @@
 ;;
 ;; Every row is what Emacs 31.1 with Magit 4.7.2 answers for the same
 ;; repository. `magit-rev-author-p', `magit-rev-fixup-target' and
-;; `magit-ref-eq' read `magit-rev-format' and `magit-symbolic-ref-p',
-;; which are later in magit-git.el and not ported yet; their rows join
-;; this group when those definitions land.
+;; `magit-ref-eq' are defined now (magit-git.el is ported whole); their
+;; rows are not in this group yet.
 
 (test-begin "schemacs_external_magit_git_revisions")
 
