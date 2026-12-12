@@ -22,6 +22,7 @@
        resize-frame-windows!)
  (only (schemacs window)
        split-window split-window-below delete-window delete-other-windows
+       quit-window
        get-buffer-window-list
        adjust-window-trailing-edge
        current-window-configuration set-window-configuration
@@ -29,7 +30,8 @@
        run-window-change-functions
        set-window-buffer-start-and-point)
  (only (schemacs frame) window-point window-start
-       set-window-start set-window-force-start?! window-force-start?)
+       set-window-start set-window-force-start?! window-force-start?
+       window-live-p window-old-buffer)
  (only (schemacs editfns) insert)
  (only (schemacs marker) make-marker set-marker)
  (only (schemacs buffer) get-buffer-create buffer-list buffer-name
@@ -502,3 +504,40 @@
       '(2 #t)
       (list (set-window-start w 2) (window-force-start? w)))))
 (test-end "schemacs_window_set_start_noforce")
+
+;; GNU Emacs's `delete_window_internal` disconnects the window from its
+;; buffer: `wset_old_buffer`, `unshow_buffer`, the three markers
+;; unchained, `wset_buffer (w, Qnil)` (`window.c:5776-5785`). That nil is
+;; what `WINDOW_LIVE_P` reads, so a deleted window is *not* live; a port
+;; that left the buffer in place answered live, and Magit's `q`
+;; (`magit-mode-quit-window`) guards a follow-up `delete-window` with
+;; `window-live-p` - the deleted window has no parent, so the command
+;; signalled "Attempt to delete minibuffer or sole ordinary window"
+;; instead of finishing quietly.
+(test-begin "schemacs_window_delete_contents")
+(let* ((b1 (get-buffer-create "*wdel-1*"))
+       (b2 (get-buffer-create "*wdel-2*"))
+       (frame (new-frame b1 24 80))
+       (w1 (frame-selected-window frame))
+       (w2 (split-window w1 -12 #f)))
+  (parameterize ((*current-frame* frame) (*current-buffer* b1))
+    (set-window-buffer! w2 b2)
+    (select-window w2)
+    (delete-window w2)
+    (test-equal "a deleted window has no buffer and keeps its old one"
+      '(#f #f #t)
+      (list (window-live-p w2)
+            (window-buffer w2)
+            (eq? (window-old-buffer w2) b2)))
+    (test-equal "the sibling takes the frame back"
+      (list w1) (window-list))
+    ;; `window--delete`'s `(delete-window window)` is what
+    ;; `quit-restore-window` runs for a window it is done with, and
+    ;; Magit's `q` only calls `delete-window` when the window is still
+    ;; live. A deleted window that kept its buffer made that guard true
+    ;; and `delete-window` signalled, because a deleted window has no
+    ;; parent (Emacs's Lisp `delete-window` checks that too,
+    ;; `window.el:4363`).
+    (test-assert "the window is not live, so a live-guarded delete is skipped"
+      (not (window-live-p w2)))))
+(test-end "schemacs_window_delete_contents")

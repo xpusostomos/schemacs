@@ -38,7 +38,7 @@
     ;; redisplay that reads it is above this library, not below.
     (only (schemacs dispnew) *cursor-in-echo-area*)
     (only (schemacs marker) build-marker copy-marker marker-position
-          set-marker make-marker markerp marker-last-position)
+          set-marker make-marker markerp marker-last-position unchain-marker)
     ;; `catch`/`throw` is the C's `throw 'found`; Guile's escape
     ;; continuation is `let/ec`.
     (only (ice-9 control) let/ec)
@@ -118,6 +118,7 @@
           ;; through.
           %window-prev-buffers set!%window-prev-buffers
           %window-next-buffers set!%window-next-buffers
+          %window-old-point
           *record-window-buffer-function*
           ;; `current-window-configuration`/`set-window-configuration`
           ;; are window.c's and live in this library; these are what they
@@ -206,6 +207,7 @@
           set-buffer-modified-p
           with-current-buffer set-buffer-local-value!
           *inhibit-read-only* buffer-pt bufferp
+          set-point buffer-beg buffer-z
           buffer-list buffer-live-p buffer-name current-buffer
           buffer-local-value get-buffer
           *buffer-list-update-hook*)
@@ -4820,6 +4822,64 @@ minibuffer window or is dedicated to its buffer."
           (set!window-children window '())
           (set!window-parent window #f))))
 
+    (define (unshow-buffer window)
+      ;; GNU Emacs's `unshow_buffer` (`window.c:2501`): "Record info on
+      ;; buffer window W is displaying when it is about to cease to
+      ;; display that buffer."
+      ;;
+      ;; Not carried: the C's `b->last_window_start` write (this tree
+      ;; does not store that buffer slot - see `set-window-buffer!`) and
+      ;; its `last_selected_window` exception (that buffer slot is not
+      ;; carried either). What is left is the point rule: "Point in the
+      ;; selected window's buffer is actually stored in that buffer, and
+      ;; the window's pointm isn't used. So don't clobber point in that
+      ;; buffer."
+      ;;--------------------------------------------------------------
+      (let* ((buffer (window-buffer window))
+             (selected (selected-window))
+             (selected-buffer (and selected (window-buffer selected)))
+             (point (%window-point window)))
+        (when (and buffer point
+                   (not (eq? buffer selected-buffer)))
+          (set-point buffer
+                     (min (max (marker-position point) (buffer-beg buffer))
+                          (buffer-z buffer))))))
+
+    (define (delete-all-child-windows window)
+      ;; GNU Emacs's static `delete_all_child_windows` (`window.c:8155`),
+      ;; which has no Lisp name. Every leaf beneath WINDOW is
+      ;; disconnected from its buffer - the buffer goes to `old-buffer`
+      ;; and, "for the sake of possible resurrection in
+      ;; `Fset_window_configuration`", to the `combination-limit` slot -
+      ;; and the internal windows lose their children.
+      ;;
+      ;; The C walks `w->next` (its children are a threaded list); this
+      ;; tree's children are a list, so the loop is `for-each`.
+      ;;--------------------------------------------------------------
+      (for-each
+       (lambda (child)
+         (if (pair? (window-children child))
+             (begin
+               (delete-all-child-windows child)
+               (set!window-children child '()))
+             (let ((buffer (window-buffer child)))
+               (when buffer
+                 (set!window-old-buffer child buffer)
+                 (unshow-buffer child)
+                 (when (%window-point child)
+                   (unchain-marker (%window-point child)))
+                 ;; `old_pointm` is a marker in the C and the
+                 ;; integer it holds here (the record's own note
+                 ;; says so), so there is a marker to unchain only
+                 ;; once something has stored one.
+                 (when (markerp (%window-old-point child))
+                   (unchain-marker (%window-old-point child)))
+                 (when (%window-start child)
+                   (unchain-marker (%window-start child)))
+                 (set-window-combination-limit child buffer)
+                 (set!window-buffer child #f)))))
+       (window-children window)))
+
     (define (delete-window-internal window)
       ;; GNU Emacs's `delete-window-internal` (`window.c:5691`): "Remove
       ;; WINDOW from its frame. WINDOW defaults to the selected window.
@@ -4863,6 +4923,39 @@ minibuffer window or is dedicated to its buffer."
                 ;; "We can delete WINDOW now": the sizes the engine
                 ;; computed go in, and every window's rectangle follows.
                 (window-resize-apply frame horizontal)
+                ;; `wset_next (w, Qnil);` is the unlink above (the
+                ;; siblings are one list here) and
+                ;; `free_window_matrices (w)` has no counterpart - this
+                ;; tree's matrices are rebuilt by `adjust-frame-glyphs`
+                ;; at the end.
+                ;;
+                ;; **Then WINDOW's *contents* are deleted** - its buffer
+                ;; (`window.c:5776'-`:5785`) or every window beneath it
+                ;; (`delete_all_child_windows`, `:5772`) - and
+                ;; `wset_buffer (w, Qnil)` is the last of it. That nil
+                ;; is what `WINDOW_LIVE_P` reads, so it is what
+                ;; `window-live-p` answers here: a deleted window that
+                ;; kept its buffer answered live, and Magit's `q`
+                ;; (`magit-mode-quit-window`) guards its follow-up
+                ;; `delete-window` with exactly that test - the deleted
+                ;; window has no parent, so the command signalled
+                ;; "Attempt to delete minibuffer or sole ordinary
+                ;; window" instead of finishing quietly.
+                (if (pair? (window-children window))
+                    (begin
+                      (delete-all-child-windows window)
+                      (set!window-children window '()))
+                    (let ((buffer (window-buffer window)))
+                      (when buffer
+                        (set!window-old-buffer window buffer)
+                        (unshow-buffer window)
+                        (when (%window-point window)
+                          (unchain-marker (%window-point window)))
+                        (when (markerp (%window-old-point window))
+                          (unchain-marker (%window-old-point window)))
+                        (when (%window-start window)
+                          (unchain-marker (%window-start window)))
+                        (set!window-buffer window #f))))
                 (when (= (length rest) 1)
                   ;; "A matryoshka where SIBLING has become the only
                   ;; child of PARENT": put SIBLING into PARENT's place.
@@ -4881,23 +4974,26 @@ minibuffer window or is dedicated to its buffer."
                                           (frame-windows frame))))
                     ;; "Try to merge SIBLING into its new parent."
                     (recombine-windows child)))
-                ;; "It's a no-op to delete an already deleted window" is
-                ;; not true of an internal one: its children go with it.
-                (set!window-children window '())
                 (set!window-parent window #f)
-                (when (eq? window selected)
-                  ;; The C's `Fdelete_window_internal` ends
-                  ;; `Fselect_window (window, Qnil)` (`window.c:5866`),
-                  ;; which records the replacement's buffer.
-                  (select-window (car (window-list frame))))
-                ;; `FRAME_WINDOW_CHANGE (f) = true;` (`window.c:5828`), at
-                ;; the end of the C's success branch - a *failed* delete
-                ;; is not a window change.
-                (set!frame-window-change frame #t)
                 ;; `adjust_frame_glyphs (f)` (`window.c:5808`), after the
                 ;; resize applied the sizes: the surviving windows own
                 ;; rows that were not theirs (or were clipped) before.
                 (adjust-frame-glyphs frame)
+                ;; "if (!WINDOW_LIVE_P (FRAME_SELECTED_WINDOW (f)))"
+                ;; (`window.c:5836`): the deleted window may have been
+                ;; the selected one, and then the frame's first window
+                ;; takes its place. `Fselect_window (new, Qt)` is the
+                ;; `norecord` arm when this is the selected frame's
+                ;; window; otherwise only the frame's own slot moves.
+                (when (not (window-live-p (frame-selected-window frame)))
+                  (let ((new (car (window-list frame))))
+                    (if (eq? (frame-selected-window frame) (selected-window))
+                        (select-window new #t)
+                        (set!frame-selected-window frame new))))
+                ;; `FRAME_WINDOW_CHANGE (f) = true;` (`window.c:5852`), at
+                ;; the end of the C's success branch - a *failed* delete
+                ;; is not a window change.
+                (set!frame-window-change frame #t)
                 #f))))))
 
     (define-command (delete-window window)

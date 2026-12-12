@@ -83,6 +83,7 @@
     ;; the warning `dired-insert-subdir' pops for a file name holding a
     ;; literal newline (`dired--display-filename-with-newline-warning')
     (only (schemacs core warnings) display-warning)
+    (only (schemacs button) buttonize)
     (scheme base)
     (scheme char)
     ;; `read' is Guile's, and wants a port where Emacs's takes a
@@ -219,6 +220,7 @@
     (prefix (schemacs keymap) km:)
     (only (schemacs window)
           display-buffer display-buffer-below-selected pop-to-buffer-same-window
+          pop-to-buffer
           quit-restore-window quit-window
           switch-to-buffer-other-window
           window-live-p
@@ -3259,14 +3261,11 @@ Optional arg GLOBAL means to replace all matches."
       ;; (dired.el:4138): "Display a warning if buffer DIR has a file
       ;; name with a newline."
       ;;
-      ;; **The two buttons and the `*Warnings*' tail are not carried.**
-      ;; The buttons are `buttonize'd text in Emacs's `*Warnings*'
-      ;; buffer, and `(schemacs core warnings)` is one `display-warning`
-      ;; that messages the text (its header says so: the buffer,
-      ;; `warning-suppress-types` and the rest are not ported). The
-      ;; message is the C's, with `here` standing where the first
-      ;; button's label would be; the second button's Info target is
-      ;; info.el's and is not ported either.
+      ;; **Both buttons are the C's; the second is a signalling arm.**
+      ;; The `here' button turns on `-b' for this Dired buffer and
+      ;; reverts it, as Emacs's does. The Info button's target is
+      ;; info.el's, which is not ported, so it says so. The
+      ;; `*Warnings*' tail is carried now that the warnings buffer is.
       ;;--------------------------------------------------------------
       (let ((msg "Literal newline in file name.
 This Dired buffer displays a file name containing a literal newline character.
@@ -3274,9 +3273,33 @@ Executing Dired operations on files displayed this way may fail and signal an
 error.  To avoid this you can temporarily change the display for all Dired
 buffers, so that newlines in file names appear as \"\\n\", by typing `M-:' and
 entering `(setopt dired-auto-toggle-b-switch t)' in the minibuffer.  To change
-the display only for this Dired buffer click or press RETURN `here'.
-See `(emacs) Dired Enter' for other alternatives and more information."))
-        (display-warning 'dired (format-message msg))))
+the display only for this Dired buffer click or press RETURN `%s'.
+See `%s' for other alternatives and more information."))
+        (display-warning
+         'dired
+         (format-message
+          msg
+          (buttonize
+           "here"
+           (lambda (button)
+             (pop-to-buffer dir)
+             (when (pair? (dired--filename-with-newline-p))
+               (unless (dired-switches-escape-p (dired-actual-switches))
+                 (set!dired-actual-switches!
+                  (concat (dired-actual-switches) " -b"))
+                 (dired-revert))))
+           #f "mouse-2: Change newline display")
+          (buttonize
+           "(emacs) Dired Enter"
+           (lambda (button)
+             (error "Info is not ported; cannot show `(emacs) Dired Enter'"))
+           #f "mouse-2: Jump to Info node")))
+        ;; "Display *Warnings* buffer with point at start of message
+        ;; instead of at the end" (`dired.el:4159').
+        (let ((warnings-buffer (get-buffer "*Warnings*")))
+          (when warnings-buffer
+            (with-current-buffer warnings-buffer
+              (goto-char (point-min)))))))
 
     (define (dired-goto-next-file)
       ;; GNU Emacs's `dired-goto-next-file' (dired.el:3935): advance to the

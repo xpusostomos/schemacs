@@ -247,6 +247,20 @@ def scheme_symbol(sym):
     return name
 
 
+def checked_string(s):
+    """A Scheme string, refusing a malformed colour.
+
+    A colour is "#rrggbb".  A blend the Modus generator printed as
+    "#33.036.032.0" went through as-is once, and `face-spec-set' rejects
+    it - the face silently keeps its default (66 such values in
+    jade-horse and starship; see DEPARTURES.md, 2026-12-12).  Failing
+    here names the value instead of writing it out.
+    """
+    if s.startswith("#") and not re.fullmatch(r"#[0-9a-fA-F]{6}", s):
+        raise SystemExit("malformed colour %r" % (s,))
+    return scheme_string(s)
+
+
 def data(v, nil_is_empty=True):
     """A value as Scheme *data* (as inside a quote)."""
     if v == []:
@@ -254,7 +268,7 @@ def data(v, nil_is_empty=True):
     if isinstance(v, Sym):
         return scheme_symbol(v)
     if isinstance(v, str):
-        return scheme_string(v)
+        return checked_string(v)
     if isinstance(v, bool):
         return "#t" if v else "#f"
     if isinstance(v, (int, float)):
@@ -283,7 +297,7 @@ def spec(v, display=False):
     if isinstance(v, Sym):
         return scheme_symbol(v)
     if isinstance(v, str):
-        return scheme_string(v)
+        return checked_string(v)
     if isinstance(v, bool):
         return "#t" if v else "#f"
     if isinstance(v, (int, float)):

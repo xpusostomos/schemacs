@@ -36,7 +36,10 @@
     (only (schemacs subr) string-replace)
     (only (schemacs intervals) get put)
     (only (schemacs data) keywordp)
-    (only (schemacs textprop) get-text-property))
+    (only (schemacs textprop) get-text-property)
+    ;; `display-images-p` is what tells an icon whose whole point is its
+    ;; image apart from a terminal: see `%icon-image-stand-ins`.
+    (only (schemacs image) display-images-p))
 
   (export
    define-icon icon-string icon-elements iconp icon-documentation
@@ -250,9 +253,30 @@ type that's available."
       ;;--------------------------------------------------------------
       #t)
 
+    (define %icon-image-stand-ins
+      ;; Icons whose `image' form is the whole of what Emacs draws, and
+      ;; the text this tree draws in its place **on a display that would
+      ;; draw the image**. Images are not carried (`icons--create`'s
+      ;; `image' method answers #f), so without this the icon falls to
+      ;; its `text' form - " x" for a close button - on a graphical frame
+      ;; where Emacs draws a cross. A terminal is unaffected: it has no
+      ;; images either and Emacs draws the same text there.
+      ;;
+      ;; The table is not part of `icon-complete-spec' because Emacs's
+      ;; specifications keep these alternatives commented out; it is the
+      ;; rendering of the missing image, not a new icon form.
+      ;;--------------------------------------------------------------
+      '((tab-bar-close . " ✕")
+        (tab-line-close . " ✕")))
+
     (define (icon-string name)
       ;; GNU Emacs's `icon-string' (`icons.el:133'): "Return a string
       ;; suitable for display in the current buffer for icon NAME."
+      ;;
+      ;; **`%icon-image-stand-ins` is consulted first on an image-capable
+      ;; display**: the icon's image is what Emacs draws there, and this
+      ;; tree has no image drawing - the stand-in is the nearest
+      ;; rendering (see the table's note).
       ;;--------------------------------------------------------------
       (let ((props (iconp name)))
         (unless props
@@ -262,35 +286,46 @@ type that's available."
           ;; "We now have a full spec, so check the intersection of what
           ;; the user wants and what this Emacs is capable of showing."
           (let ((icon-string
-                 (let found ((prefs (*icon-preference*)))
-                   (if (null? prefs)
-                       #f
-                       (let* ((type (car prefs))
-                              (type-spec (assq type spec))
-                              (type-keywords (and type-spec
-                                                  (icon-spec-keywords type-spec))))
-                         ;; `(and type-spec ...)' is nil in Elisp and
-                         ;; #f here, and `(null? #f)' is false - so the
-                         ;; absent-spec case has to be the empty list,
-                         ;; which is what Emacs's nil reads as in the
-                         ;; `null' test below.
-                         (or (let try ((icons (or (and type-spec
-                                                       (icon-spec-values type-spec))
+                 (let ((stand-in (and (display-images-p)
+                                      (memq 'image (*icon-preference*))
+                                      (assq name %icon-image-stand-ins))))
+                   (if stand-in
+                       (cdr stand-in)
+                       (let found ((prefs (*icon-preference*)))
+                         (if (null? prefs)
+                             #f
+                             (let* ((type (car prefs))
+                                    (type-spec (assq type spec))
+                                    (type-keywords
+                                     (and type-spec
+                                          (icon-spec-keywords type-spec))))
+                               ;; `(and type-spec ...)' is nil in Elisp
+                               ;; and #f here, and `(null? #f)' is false -
+                               ;; so the absent-spec case has to be the
+                               ;; empty list, which is what Emacs's nil
+                               ;; reads as in the `null' test below.
+                               (or (let try
+                                       ((icons (or (and type-spec
+                                                        (icon-spec-values
+                                                         type-spec))
                                                    '())))
-                               (if (null? icons)
-                                   #f
-                                   (let ((result (icons--create
-                                                  type (car icons)
-                                                  type-keywords)))
-                                     (if result
-                                         (let ((face (and type-keywords
-                                                          (plist-get-keyword
-                                                           type-keywords ':face))))
-                                           (if face
-                                               (propertize result 'face face)
-                                               result))
-                                         (try (cdr icons))))))
-                             (found (cdr prefs))))))))
+                                     (if (null? icons)
+                                         #f
+                                         (let ((result (icons--create
+                                                        type (car icons)
+                                                        type-keywords)))
+                                           (if result
+                                               (let ((face
+                                                      (and type-keywords
+                                                           (plist-get-keyword
+                                                            type-keywords
+                                                            ':face))))
+                                                 (if face
+                                                     (propertize result
+                                                                 'face face)
+                                                     result))
+                                               (try (cdr icons))))))
+                                   (found (cdr prefs))))))))))
             (unless icon-string
               (error "Couldn't find any way to display the ~a icon" name))
             (let ((help (plist-get-keyword keywords ':help-echo)))

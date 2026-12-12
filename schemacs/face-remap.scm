@@ -80,7 +80,10 @@
     ;; the interactive form it generates reads them, and an interactive
     ;; expression is evaluated in the *defining* library's module.
     (only (schemacs command) define-command *last-command-event*
-          current-prefix-arg uarg->integer)
+          current-prefix-arg uarg->integer prefix-numeric-value
+          called-interactively?)
+    ;; `buffer-face-mode-invoke` reports through the echo area.
+    (only (schemacs editfns) current-message message)
     ;; The key's *basic type* - the character with every modifier
     ;; stripped - which is what Emacs's `pcase' over `last-command-event'
     ;; tests: `C-M-+' and `+' are the same adjustment.
@@ -113,7 +116,14 @@
    text-scale-mode-amount text-scale-mode-lighter
    text-scale-remap-header-line
    text-scale-adjust text-scale-increase text-scale-decrease text-scale-set
-   text-scale-min-amount text-scale-max-amount)
+   text-scale-min-amount text-scale-max-amount
+   ;; buffer-face-mode and variable-pitch-mode (`:546-667')
+   *buffer-face-mode-face* buffer-face-mode-face set!buffer-face-mode-face
+   buffer-face-mode buffer-face-mode-variable set!buffer-face-mode-variable!
+   buffer-face-mode-remapping set!buffer-face-mode-remapping
+   buffer-face-set buffer-face-toggle buffer-face-mode-invoke
+   variable-pitch-mode
+   *read-face-name-function* *face-at-point-function*)
 
   (begin
 
@@ -636,4 +646,128 @@ of 0 will remove any scaling currently active."
     (define-key *default-keymap* (kbd "C-x C-=") text-scale-adjust)
     (define-key *default-keymap* (kbd "C-x C--") text-scale-adjust)
     (define-key *default-keymap* (kbd "C-x C-0") text-scale-adjust)
+
+    ;;----------------------------------------------------------------
+    ;; `buffer-face-mode' and `variable-pitch-mode' - `:546-667'
+    ;;----------------------------------------------------------------
+
+    (define-custom *buffer-face-mode-face* 'variable-pitch
+      "The face specification used by `buffer-face-mode'.
+It may contain any value suitable for a `face' text property,
+including a face name, a list of face names, a face attribute
+plist, etc."
+      :type '(choice (face)
+                     (repeat :tag "List of faces" face)
+                     (plist :tag "Face property list"))
+      :group 'display
+      :version "23.1")
+    ;; Emacs `setq-local's it, so the buffer's slot is read first.
+    (define (buffer-face-mode-face)
+      (buffer-local-value (current-buffer) *buffer-face-mode-face*
+                          (*buffer-face-mode-face*)))
+    (define (set!buffer-face-mode-face value)
+      (set-buffer-local-value! (current-buffer) *buffer-face-mode-face* value))
+
+    (define *buffer-face-mode-remapping* (make-parameter #f))
+    (define (buffer-face-mode-remapping)
+      (buffer-local-value (current-buffer) *buffer-face-mode-remapping*
+                          (*buffer-face-mode-remapping*)))
+    (define (set!buffer-face-mode-remapping value)
+      (set-buffer-local-value! (current-buffer) *buffer-face-mode-remapping*
+                               value))
+
+    (define-minor-mode buffer-face-mode
+      "Minor mode for a buffer-specific default face.
+
+When enabled, the face specified by the variable
+`buffer-face-mode-face' is used to display the buffer text."
+      :lighter " BufFace"
+      (when (buffer-face-mode-remapping)
+        (face-remap-remove-relative (buffer-face-mode-remapping)))
+      (set!buffer-face-mode-remapping
+       (and (buffer-face-mode-variable)
+            (face-remap-add-relative 'default (buffer-face-mode-face))))
+      (force-window-update (current-buffer)))
+
+    ;; `buffer-face-set''s interactive spec reads a face name with
+    ;; `read-face-name' and `face-at-point', both `help-fns.scm''s (they
+    ;; need `completing-read') and above this library; they arrive
+    ;; through seams it installs as it loads.
+    (define *read-face-name-function*
+      (make-parameter
+       (lambda (prompt . rest)
+         (error "buffer-face-set: `read-face-name` is not loaded"))))
+    (define *face-at-point-function*
+      (make-parameter
+       (lambda rest
+         (error "buffer-face-set: `face-at-point` is not loaded"))))
+
+    (define-command (buffer-face-set . specs)
+      "Enable `buffer-face-mode', using face specs SPECS.
+Each argument in SPECS should be a face, i.e. either a face name
+or a property list of face attributes and values.  If more than
+one face is listed, that specifies an aggregate face, like in a
+`face' text property.  If SPECS is nil or omitted, disable
+`buffer-face-mode'."
+      (interactive (list (if (*read-face-name-function*)
+                             ((*read-face-name-function*)
+                              "Set buffer face"
+                              (and (*face-at-point-function*)
+                                   ((*face-at-point-function*) #t)))
+                             (error "buffer-face-set: `read-face-name` is not loaded"))))
+      (let loop ((s specs))
+        (if (and (pair? s) (not (pair? (cdr s))))
+            (loop (car s))
+            (if (or (null? s) (not s))
+                (buffer-face-mode -1)
+                (begin
+                  (set!buffer-face-mode-face s)
+                  (buffer-face-mode 1))))))
+
+    (define-command (buffer-face-toggle . specs)
+      "Toggle `buffer-face-mode', using face specs SPECS.
+Each argument in SPECS should be a face, i.e. either a face name
+or a property list of face attributes and values.  If more than
+one face is listed, that specifies an aggregate face, like in a
+`face' text property."
+      (interactive (list (buffer-face-mode-face)))
+      (let loop ((s specs))
+        (if (and (pair? s) (not (pair? (cdr s))))
+            (loop (car s))
+            (if (or (null? s) (not s)
+                    (and (buffer-face-mode-variable)
+                         (equal? (buffer-face-mode-face) s)))
+                (buffer-face-mode -1)
+                (begin
+                  (set!buffer-face-mode-face s)
+                  (buffer-face-mode 1))))))
+
+    (define (buffer-face-mode-invoke specs arg . rest)
+      "Enable or disable `buffer-face-mode' using face specs SPECS.
+ARG controls whether the mode is enabled or disabled, and is
+interpreted in the usual manner for minor-mode commands.
+If INTERACTIVE is non-nil, display a message describing the result."
+      (let ((interactive (and (pair? rest) (car rest)))
+            (last-message (current-message)))
+        (if (or (eq? arg 'toggle) (not arg))
+            (buffer-face-toggle specs)
+            (buffer-face-set (if (> (prefix-numeric-value arg) 0) specs #f)))
+        (when interactive
+          (unless (and (current-message)
+                       (not (equal? last-message (current-message))))
+            (message "Buffer-Face mode %sabled"
+                     (if (buffer-face-mode-variable) "en" "dis"))))))
+
+    (define-command (variable-pitch-mode . arg)
+      "Variable-pitch default-face mode.
+An interface to `buffer-face-mode' which uses the `variable-pitch' face.
+Besides the choice of face, it is the same as `buffer-face-mode'."
+      (interactive (list (if (current-prefix-arg)
+                             (current-prefix-arg)
+                             'toggle)))
+      (buffer-face-mode-invoke
+       'variable-pitch
+       (let ((a (if (pair? arg) (car arg) #f))) (if a a #t))
+       (called-interactively? variable-pitch-mode)))
+
     ))

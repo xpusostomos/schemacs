@@ -267,4 +267,47 @@
 ;; the growth here would be asserting a display this file does not have.
 ;; `pgtk-tests.scm` has that half, on the display whose `face-metrics`
 ;; does read `:height`.
+;;------------------------------------------------------------------
+;; `buffer-face-mode' and `variable-pitch-mode' (`:546-667')
+;;------------------------------------------------------------------
+
+(test-equal "variable-pitch-mode remaps default to the variable-pitch face"
+  '(#t ((default variable-pitch default)))
+  (in-a-buffer
+   (lambda ()
+     (r:variable-pitch-mode 1)
+     (list (r:buffer-face-mode-variable) (r:face-remapping-alist)))))
+
+(test-equal "and disabling it removes the remapping"
+  '(#f ())
+  (in-a-buffer
+   (lambda ()
+     (r:variable-pitch-mode 1)
+     (r:variable-pitch-mode -1)
+     (list (r:buffer-face-mode-variable) (r:face-remapping-alist)))))
+
+(test-equal "buffer-face-set sets the buffer-local face and enables the mode"
+  '(#t ((default bold default)) bold)
+  (in-a-buffer
+   (lambda ()
+     (r:buffer-face-set 'bold)
+     (list (r:buffer-face-mode-variable) (r:face-remapping-alist)
+           (r:buffer-face-mode-face)))))
+
+(test-equal "buffer-face-set with no specs disables it"
+  '(#f ())
+  (in-a-buffer
+   (lambda ()
+     (r:buffer-face-set 'bold)
+     (r:buffer-face-set)
+     (list (r:buffer-face-mode-variable) (r:face-remapping-alist)))))
+
+(test-equal "buffer-face-toggle with the current face turns it off"
+  #f
+  (in-a-buffer
+   (lambda ()
+     (r:buffer-face-toggle 'bold)
+     (r:buffer-face-toggle 'bold)
+     (r:buffer-face-mode-variable))))
+
 (test-end "schemacs_editor_face_remap")

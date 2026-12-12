@@ -110,7 +110,10 @@
     ;; `make-help-screen` and its option - `help-macro.el`'s, which
     ;; reaches the screen above through `*help--help-screen-function*`.
     (only (schemacs help-macro)
-          *three-step-help* *help--help-screen-function* make-help-screen)
+          *three-step-help* *help--help-screen-function* make-help-screen
+          *help-for-help-use-variable-pitch*)
+    ;; The option's branch: the screen is shown in a variable-pitch face.
+    (only (schemacs face-remap) variable-pitch-mode)
     (only (schemacs character) kbd *tab-width* event-modifiers
           *max-char* *max-5-byte-char*)
     (only (schemacs chartab)
@@ -1535,8 +1538,7 @@ If INSERT (the prefix arg) is non-nil, insert the message in the buffer."
     (define (help--help-screen help-line help-text helped-map buffer-name)
       ;; GNU Emacs's `help--help-screen` (`help-macro.el:105').
       ;;
-      ;; **The departures, each named**: `variable-pitch-mode` is not
-      ;; ported (the option is carried, the branch is skipped);
+      ;; **The departures, each named**:
       ;; `iconify-frame`, `handle-switch-frame` and
       ;; `frame-toggle-on-screen-keyboard` are not ported (neither front
       ;; end has frames that iconify or an on-screen keyboard);
@@ -1602,6 +1604,8 @@ If INSERT (the prefix arg) is non-nil, insert the message in the buffer."
                     (erase-buffer)
                     (insert (substitute-command-keys help-screen)))
                   (when (*help-mode-function*) ((*help-mode-function*)))
+                  (when (*help-for-help-use-variable-pitch*)
+                    (variable-pitch-mode))
                   (goto-char (point-min))
                   (let ((scroll-keys
                          (append

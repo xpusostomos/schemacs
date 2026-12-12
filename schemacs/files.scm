@@ -431,7 +431,7 @@
    directory-entries
    file-name-base
    file-name-split file-name-parent-directory
-   find-file-visit-truename
+   find-file-visit-truename find-file-wildcards
    file-name-extension
    file-name-sans-extension
    file-name-sans-versions
@@ -964,15 +964,14 @@ the message need the numeric APPEND."
     ;;------------------------------------------------------------------
 
     (define (find-file-read-args prompt mustmatch)
-      ;; GNU Emacs's `find-file-read-args` (`files.el:2016`): "Return a
-      ;; list of the filename and whether it did not exist." The second
-      ;; element is the literal `t` - it is what `find-file`'s own
-      ;; interactive spec ignores and what `find-file-existing`'s
-      ;; `nbutlast` drops.
+      ;; GNU Emacs's `find-file-read-args` (`files.el:2016`): the list
+      ;; is the file name and the literal `t`, which `find-file` reads as
+      ;; its WILDCARDS flag; `find-file-existing`'s `nbutlast` drops it,
+      ;; since that command refuses wildcards.
       ;;--------------------------------------------------------------
       (list (read-file-name prompt #f (default-directory) mustmatch) #t))
 
-    (define-command (find-file path)
+    (define-command (find-file path . wildcards-arg)
       ;; GNU Emacs's `find-file' (files.el), the command C-x C-f runs:
       ;; prompt for a file name and visit it, switching to the buffer,
       ;; exactly as Emacs's `(switch-to-buffer (find-file-noselect
@@ -980,7 +979,7 @@ the message need the numeric APPEND."
       ;; `find-file-noselect' and this command `find-file' - the one is
       ;; a plain function, the other a command, as in Emacs.
       "Prompt for a file name and load it into the buffer."
-      (interactive (list (read-file-name "Find file: ")))
+      (interactive (find-file-read-args "Find file: " #f))
       ;; The C is
       ;;
       ;;   (let ((value (find-file-noselect filename nil nil wildcards)))
@@ -990,8 +989,8 @@ the message need the numeric APPEND."
       ;;
       ;; so the answer is what `pop-to-buffer-same-window' answers, which
       ;; is the *buffer* - and it is `pop-to-buffer-same-window', not
-      ;; `switch-to-buffer'. Wildcards are not ported, so the `listp' arm
-      ;; cannot arise.
+      ;; `switch-to-buffer'. The list arm is the wildcard case: each
+      ;; matched file is visited and shown.
       ;;
       ;; There is no error guard, and the C's `find-file' has none: a name
       ;; that cannot be visited signals, and the command loop puts the
@@ -1004,7 +1003,13 @@ the message need the numeric APPEND."
       ;; The read-only note is not here either: the C says it from
       ;; `after-find-file', which is `find-file-noselect''s, and it is
       ;; there now.
-      (pop-to-buffer-same-window (find-file-noselect path)))
+      (let ((value (find-file-noselect
+                    path #f #f
+                    (and (pair? wildcards-arg) (car wildcards-arg)))))
+        (if (list? value)
+            (map (lambda (buffer) (pop-to-buffer-same-window buffer))
+                 (reverse value))
+            (pop-to-buffer-same-window value))))
 
     ;;----------------------------------------------------------------
     ;; The two commands that still need the minibuffer
@@ -2935,6 +2940,16 @@ add a final newline, whenever you save a file that really needs one."
         (when (and file (file-write-protected? file))
           (set!frame-message frame "Note: file is write protected"))))
 
+    (define-custom find-file-wildcards #t
+      "Non-nil means file-visiting commands should handle wildcards.
+For example, if you specify `*.c', that would visit all the files
+whose names match the pattern."
+      :group 'files
+      :version "20.4"
+      :type 'boolean)
+    ;; ^ GNU Emacs's `find-file-wildcards' (`files.el:2452'). A user
+    ;; option, so the bare name, read by calling it.
+
     (define-custom find-file-visit-truename #f
       "Non-nil means visiting a file uses its truename as the visited-file name.
 That is, the buffer visiting the file has the truename as the
@@ -3035,7 +3050,30 @@ and should return either a buffer or nil."
         (uniquify--create-file-buffer-advice buf filename basename)
         buf))
 
-    (define (find-file-noselect path)
+    (define (find-file-noselect path . rest)
+      "Read file FILENAME into a buffer and return the buffer.
+If a buffer exists visiting FILENAME, return that one.
+Optional fourth argument WILDCARDS non-nil means do wildcard processing
+and visit all the matching files.  When wildcards are actually used and
+expanded, return a list of buffers visiting the various files."
+      ;; GNU Emacs's `find-file-noselect' (`files.el:2602'), its wildcard
+      ;; arm. The name is made absolute first, as the C does.
+      (let ((path (expand-file-name path)))
+        (let ((wildcards (and (pair? rest)
+                              (pair? (cdr rest))
+                              (pair? (cddr rest))
+                              (car (cddr rest)))))
+          (if (and wildcards (find-file-wildcards)
+                   (not (file-name-quoted-p path))
+                   (string-match "[[*?]" path))
+              (let ((files (guard (e (#t (list path)))
+                            (file-expand-wildcards path #t))))
+                (if (null? files)
+                    (find-file-noselect path)
+                    (map (lambda (file) (find-file-noselect file)) files)))
+              (%find-file-noselect-1 path)))))
+
+    (define (%find-file-noselect-1 path)
       ;; Open a file into a text editor buffer and answer with it, the way
       ;; GNU Emacs's `find-file-noselect' visits a file: the line-break
       ;; convention is detected (CRLF, CR or LF), every carriage return is

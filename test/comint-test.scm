@@ -28,9 +28,11 @@
        comint-kill-whole-line comint-kill-region comint-proc-query
        comint-read-noecho comint-send-invisible comint-password-function
        set!comint-password-function comint-watch-for-password-prompt
-       comint-postoutput-scroll-to-bottom
+       comint-postoutput-scroll-to-bottom comint-last-output-start
        *comint-output-filter-functions*
        *comint-delimiter-argument-list* *comint-input-autoexpand*)
+ (only (schemacs ansi-color)
+       ansi-color-process-output *comint-last-output-start-function*)
  (only (schemacs core ring) ring-length ring-ref)
  (only (schemacs process) get-buffer-process accept-process-output
        process-status process-mark delete-process)
@@ -405,3 +407,12 @@
       (when proc (delete-process proc)))))
 
 (test-end "schemacs_editor_comint")
+
+(test-begin "schemacs_editor_comint_ansi")
+
+(test-assert "the default filter list carries ansi-color-process-output first"
+  (eq? (car (*comint-output-filter-functions*)) ansi-color-process-output))
+(test-assert "ansi-color's comint seam is installed"
+  (eq? (*comint-last-output-start-function*) comint-last-output-start))
+
+(test-end "schemacs_editor_comint_ansi")

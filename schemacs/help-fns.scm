@@ -122,6 +122,10 @@
     ;; the arrow a menu separator uses when the display can draw it
     (only (schemacs international mule) char-displayable-p)
     (only (schemacs help) substitute-command-keys describe-vector)
+    ;; `buffer-face-set`'s interactive spec reads a face through
+    ;; these; the seams are in `face-remap.scm`.
+    (only (schemacs face-remap)
+          *read-face-name-function* *face-at-point-function*)
     (only (schemacs core lisp) forward-sexp)
     (only (schemacs cmds) self-insert-command beginning-of-line)
     (only (schemacs simple) make-separator-line))
@@ -1135,6 +1139,11 @@ When called from Lisp, COMMAND may also be a function object."
                            (facep (string->symbol name)))
                       (string->symbol name)
                       #f)))))))
+
+    ;; `buffer-face-set`/`buffer-face-toggle` read a face name while
+    ;; interactively; hand the two readers to face-remap as it loads.
+    (*read-face-name-function* read-face-name)
+    (*face-at-point-function* face-at-point)
 
     (define (variable-at-point . args)
       ;; GNU Emacs's `variable-at-point' (`help-fns.el:1304'): "Return

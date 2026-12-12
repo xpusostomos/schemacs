@@ -42,8 +42,6 @@
                 copy-marker marker-position set-marker)
           (only (schemacs process)
                 process-mark get-buffer-process)
-          (only (schemacs comint) comint-last-output-start)
-          (only (schemacs progmodes compile) *compilation-filter-start*)
           (only (schemacs command) define-command)
           (only (schemacs subr) car-safe)
           (only (schemacs fns) delete concat %substring)
@@ -69,6 +67,8 @@
           ansi-color-for-comint-mode-on ansi-color-for-comint-mode-off
           ansi-color-for-comint-mode-filter ansi-color-process-output
           ansi-color-compilation-filter
+          *comint-last-output-start-function*
+          *compilation-filter-start-function*
           ansi-color-context set!ansi-color-context ansi-color-filter-apply
           ansi-color-apply ansi-color-context-region
           set!ansi-color-context-region ansi-color-filter-region
@@ -275,9 +275,25 @@ control sequences into text properties."
       (interactive)
       (*ansi-color-for-comint-mode* 'filter))
 
+    ;; **Two seams, because of the import graph.** Emacs's
+    ;; `ansi-color-process-output` reads comint's
+    ;; `comint-last-output-start`, and its compilation filter reads
+    ;; compile's `compilation-filter-start`. This library is below both
+    ;; - comint requires ansi-color, as Emacs's does, so importing them
+    ;; back would be a cycle - and the two values arrive through
+    ;; parameters the owners install as they load.
+    (define *comint-last-output-start-function*
+      (make-parameter
+       (lambda ()
+         (error "ansi-color: load `(schemacs comint)' first"))))
+    (define *compilation-filter-start-function*
+      (make-parameter
+       (lambda ()
+         (error "ansi-color: load `(schemacs progmodes compile)' first"))))
+
     (define (ansi-color-process-output ignored)
       "Maybe translate SGR control sequences of comint output into text properties."
-      (let* ((start (comint-last-output-start))
+      (let* ((start ((*comint-last-output-start-function*)))
              (process (get-buffer-process (current-buffer)))
              (start-marker (if (and start (marker-position start))
                                start
@@ -293,13 +309,12 @@ control sequences into text properties."
     (define (ansi-color-compilation-filter)
       "Maybe translate SGR control sequences into text properties."
       (parameterize ((*inhibit-read-only* #t))
-        (cond ((not (*ansi-color-for-compilation-mode*)) #f)
-              ((eq? (*ansi-color-for-compilation-mode*) 'filter)
-               (ansi-color-filter-region (*compilation-filter-start*)
-                                         (point)))
-              (else
-               (ansi-color-apply-on-region (*compilation-filter-start*)
-                                           (point))))))
+        (let ((start ((*compilation-filter-start-function*))))
+          (cond ((not (*ansi-color-for-compilation-mode*)) #f)
+                ((eq? (*ansi-color-for-compilation-mode*) 'filter)
+                 (ansi-color-filter-region start (point)))
+                (else
+                 (ansi-color-apply-on-region start (point)))))))
 
     (define *ansi-color-context* (make-parameter #f))
     ;; ^ The global default of the buffer-local `ansi-color-context`.

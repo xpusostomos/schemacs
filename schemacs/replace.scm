@@ -94,7 +94,8 @@
           ;; and the highlighting options `occur--highlight-occurrences`
           ;; reads.
           special-mode fundamental-mode region-bounds count-lines
-          next-error-found
+          next-error-found next-error-no-select previous-error-no-select
+          recenter-current-error
           *next-error-highlight* *next-error-highlight-no-select*
           next-error-highlight-timer next-error-overlay-arrow-position
           next-error-last-buffer)
@@ -1750,11 +1751,8 @@ This is a generic function; see `replace-regexp'."
     ;; `occur-symbol-at-mouse` and `occur-context-menu` (they need
     ;; `thing-at-mouse` and a context-menu engine); and the
     ;; `occur-menu-map` `easy-menu-define`, which needs `easy-menu`.
-    ;; `occur-mode-map`'s `n`/`p` (`next-error-no-select`/
-    ;; `previous-error-no-select`), `l` (`recenter-current-error`) and
-    ;; `C-c C-f` (`next-error-follow-minor-mode`) wait on the
-    ;; `next-error` command itself, which is not ported; `c`
-    ;; (`clone-buffer`) waits on `clone-buffer`.
+    ;; `occur-mode-map`'s `C-c C-f` (`next-error-follow-minor-mode`)
+    ;; is not carried; `c` (`clone-buffer`) waits on indirect buffers.
     ;;----------------------------------------------------------------
 
     (define regexp-history (make<history> '()))
@@ -2916,16 +2914,18 @@ Alternatively, click \\[occur-mode-mouse-goto] on an item to go to it.
 
     ;; The map's bindings, at the end because a binding holds the
     ;; command's value. What Emacs's map also binds and this does not:
-    ;; `e` (`occur-edit-mode`), `n`/`p` (`next-error-no-select`/
-    ;; `previous-error-no-select`), `l` (`recenter-current-error`),
-    ;; `C-c C-f` (`next-error-follow-minor-mode`), `c` (`clone-buffer`),
-    ;; and the `[menu-bar occur]` entry.
+    ;; `e` (`occur-edit-mode`), `C-c C-f`
+    ;; (`next-error-follow-minor-mode`), `c` (`clone-buffer`), and the
+    ;; `[menu-bar occur]` entry.
     (define-key occur-mode-map (vector 'mouse-2) occur-mode-mouse-goto)
     (define-key occur-mode-map (kbd "C-c C-c") occur-mode-goto-occurrence)
     (define-key occur-mode-map (kbd "RET") occur-mode-goto-occurrence)
     (define-key occur-mode-map (kbd "o")
       occur-mode-goto-occurrence-other-window)
     (define-key occur-mode-map (kbd "C-o") occur-mode-display-occurrence)
+    (define-key occur-mode-map (kbd "n") next-error-no-select)
+    (define-key occur-mode-map (kbd "p") previous-error-no-select)
+    (define-key occur-mode-map (kbd "l") recenter-current-error)
     (define-key occur-mode-map (kbd "M-n") occur-next)
     (define-key occur-mode-map (kbd "M-p") occur-prev)
     (define-key occur-mode-map (kbd "r") occur-rename-buffer)

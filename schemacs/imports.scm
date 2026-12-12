@@ -479,6 +479,7 @@
     *bookmark-version-control*
     *bookmark-watch-bookmark-file*
     *buffer-before-last-command-or-undo*
+    *buffer-face-mode-face*
     *buffer-list*
     *buffer-list-update-hook*
     *buffer-stale-function*
@@ -629,6 +630,7 @@
     *comint-input-sender*
     *comint-input-sender-no-newline*
     *comint-insert-previous-argument-from-end*
+    *comint-last-output-start-function*
     *comint-max-line-length*
     *comint-move-point-for-matching-input*
     *comint-move-point-for-output*
@@ -670,6 +672,7 @@
     *compilation-error-screen-columns*
     *compilation-filter-hook*
     *compilation-filter-start*
+    *compilation-filter-start-function*
     *compilation-finish-functions*
     *compilation-hidden-output*
     *compilation-highlight-regexp*
@@ -927,6 +930,7 @@
     *exec-path*
     *exec-suffixes*
     *extended-command-history*
+    *face-at-point-function*
     *face-attribute-name-alist*
     *face-attribute-names*
     *face-attributes*
@@ -1343,6 +1347,7 @@
     *read-char-event-function*
     *read-coding-system-function*
     *read-command-function*
+    *read-face-name-function*
     *read-hide-char*
     *read-key-sequence-function*
     *read-key-sequence-vector-function*
@@ -1462,6 +1467,7 @@
     *tab-always-indent*
     *tab-bar-auto-width*
     *tab-bar-auto-width-max*
+    *tab-bar-button-margin*
     *tab-bar-close-button-show*
     *tab-bar-close-last-tab-choice*
     *tab-bar-close-tab-select*
@@ -2304,6 +2310,13 @@
     buffer-enable-undo
     buffer-end
     buffer-ends-with-newline?
+    buffer-face-mode
+    buffer-face-mode-face
+    buffer-face-mode-invoke
+    buffer-face-mode-remapping
+    buffer-face-mode-variable
+    buffer-face-set
+    buffer-face-toggle
     buffer-file-coding-system
     buffer-file-name
     buffer-fill-column
@@ -5882,6 +5895,7 @@
     find-file-read-args
     find-file-read-only
     find-file-visit-truename
+    find-file-wildcards
     find-generic
     find-image
     find-image--cache
@@ -8268,6 +8282,9 @@
     set!buffer-cursor-in-non-selected-windows
     set!buffer-cursor-type
     set!buffer-default-directory
+    set!buffer-face-mode-face
+    set!buffer-face-mode-remapping
+    set!buffer-face-mode-variable!
     set!buffer-file-coding-system
     set!buffer-file-name
     set!buffer-fill-column
@@ -10030,6 +10047,7 @@
     values--store-value
     variable-alias
     variable-at-point
+    variable-pitch-mode
     vc-backend
     vc-call
     vc-file-getprop

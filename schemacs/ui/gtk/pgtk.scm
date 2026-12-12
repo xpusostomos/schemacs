@@ -3968,8 +3968,21 @@
                      (vwidth (max 1 (abs (cadr spec))))
                      (hwidth (max 1 (abs (caddr spec))))
                      (type (cadddr spec))
-                     (left (cell-x x))
-                     (right (+ (cell-x x) (* *cell-width* cells) -1))
+                     ;; **The vertical lines sit just *outside* the
+                     ;; run's cells.** The C draws them at the glyph
+                     ;; string's own edge columns, which is safe there
+                     ;; because a glyph's ink lies inside its advance
+                     ;; (`s->x + s->width - 1` is the right bearing, and
+                     ;; the box is drawn *before* the text besides). This
+                     ;; renderer lays the mode-line and tab strings out
+                     ;; one *cell* per character, so a glyph's ink can
+                     ;; reach the last pixel of its cell: drawing the
+                     ;; border at that pixel - after the text, as this
+                     ;; does - cut the first character's left edge and
+                     ;; the last one's right edge. Out by the line width
+                     ;; is the same visible box with no ink under it.
+                     (left (- (cell-x x) vwidth))
+                     (right (+ (cell-x x) (* *cell-width* cells)))
                      (top y)
                      (bottom (+ y height -1))
                      (top-left-colour
@@ -3979,12 +3992,14 @@
                 (when (eq? type 'raised)
                   (set! top-left-colour (rgb-lighten colour))
                   (set! bottom-right-colour (rgb-darken colour)))
-                ;; left, right, top, bottom - the C's order
+                ;; left, right, top, bottom - the C's order. `RIGHT` is
+                ;; one past the run's last pixel, so the right line
+                ;; starts there.
                 (when left?
                   (fill-box-rect! cr top-left-colour left top vwidth height))
                 (when right?
                   (fill-box-rect! cr bottom-right-colour
-                                  (+ 1 (- right vwidth)) top vwidth height))
+                                  right top vwidth height))
                 (fill-box-rect! cr top-left-colour left top
                                 (+ 1 (- right left)) hwidth)
                 (fill-box-rect! cr bottom-right-colour left

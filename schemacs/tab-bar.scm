@@ -177,10 +177,14 @@
           seq-take)
     (only (schemacs xdisp) force-mode-line-update format-mode-line
           *tab-bar-keymap-function* *global-mode-string*
+          *tab-bar-button-margin*
           ;; the automatic tab widths' measurement
           string-pixel-width
           *activate-menubar-hook* *menu-bar-update-hook*)
     (only (schemacs faces) *window-system*)
+    ;; The buttons' icons: their image form is what a window-system
+    ;; frame shows, and `icon-string` draws the stand-in for it.
+    (only (schemacs core icons) define-icon icon-string iconp)
     (only (schemacs menu-bar) popup-menu menu-bar-keymap)
     (only (schemacs minibuffer) read-from-minibuffer format-prompt
           minibufferp)
@@ -439,10 +443,62 @@ is the only tab in the frame are supplied as arguments."
       :group 'tab-bar)
 
     ;; The buttons - `defvar`s, read and `setq`-ed but not `let`-bound,
-    ;; so plain names like Emacs's.
+    ;; so plain names like Emacs's. Their values are built by
+    ;; `tab-bar--load-buttons`, which is GNU Emacs's function of that
+    ;; name (`tab-bar.el:215`).
     (define tab-bar-new-button " + ")
     (define tab-bar-close-button
       (propertize " x" 'close-tab #t ':help "Click to close tab"))
+
+    (define %buttons-display #f)
+
+    (define (tab-bar--load-buttons)
+      ;; GNU Emacs's `tab-bar--load-buttons` (`tab-bar.el:215`): "Load
+      ;; the icons for the tab buttons."
+      ;;
+      ;; **Called again when the display is known.** Emacs resolves the
+      ;; icons at load time, when `window-system` already names the
+      ;; frame's display; this tree's front ends import this library
+      ;; before any frame exists (`*window-system*` is #f until
+      ;; `with-gtk-display`/`with-terminal` sets it), so the first bar
+      ;; formatted for a display rebuilds the strings - and an icon's
+      ;; *image* is the form Emacs draws on a window-system frame, which
+      ;; `icon-string` renders as its stand-in there (see
+      ;; `(schemacs core icons)`).
+      ;;--------------------------------------------------------------
+      (unless (iconp 'tab-bar-new)
+        (define-icon tab-bar-new #f
+          `((image "symbols/plus_16.svg" "tabs/new.xpm"
+                   :face shadow
+                   :height (1 . em)
+                   :margin ,(*tab-bar-button-margin*)
+                   :ascent center)
+            (text " + "))
+          "Icon for creating a new tab."
+          :version "29.1"
+          :help-echo "New tab"))
+      (set! tab-bar-new-button (icon-string 'tab-bar-new))
+
+      (unless (iconp 'tab-bar-close)
+        (define-icon tab-bar-close #f
+          `((image "symbols/cross_16.svg" "tabs/close.xpm"
+                   :face shadow
+                   :height (1 . em)
+                   :margin ,(*tab-bar-button-margin*)
+                   :ascent center)
+            (text " x"))
+          "Icon for closing the clicked tab."
+          :version "29.1"
+          :help-echo "Click to close tab"))
+      (set! tab-bar-close-button (propertize (icon-string 'tab-bar-close)
+                                             'close-tab #t)))
+
+    (define (tab-bar--ensure-buttons)
+      (unless (eq? %buttons-display (*window-system*))
+        (set! %buttons-display (*window-system*))
+        (tab-bar--load-buttons)))
+
+    (tab-bar--load-buttons)
     (define tab-bar-back-button " < ")
     (define tab-bar-forward-button " > ")
     ;; GNU Emacs has a *variable* and a *function* both called
@@ -1163,6 +1219,7 @@ Function gets two arguments, the tab and its number."
       ;; items)`: a keymap here is a record whose bindings are alist
       ;; entries too, so the items are defined into a copy instead.
       ;;--------------------------------------------------------------
+      (tab-bar--ensure-buttons)
       (let ((map (make-sparse-keymap))
             (items (tab-bar-format-list (*tab-bar-format*))))
         (map-keymap (lambda (key binding)

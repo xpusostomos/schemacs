@@ -13,7 +13,8 @@
  (schemacs editfns)
  (only (schemacs buffer) *inhibit-read-only*)
  (only (schemacs files) *find-file-run-dired* find-file-noselect
-       revert-buffer insert-directory dir-local-variables-alist)
+       revert-buffer insert-directory dir-local-variables-alist
+       make-temp-file)
  (only (schemacs fileio) file-exists-p file-name-as-directory expand-file-name)
  (only (schemacs font-core) font-lock-mode)
  (only (schemacs font-lock) font-lock-ensure)
@@ -23,6 +24,8 @@
  (only (schemacs simple) *kill-ring* *last-command* beginning-of-line mark)
  (only (schemacs command) call-interactively)
  (only (schemacs subr) error-message-string kbd)
+ (only (schemacs fns) string-search)
+ (only (schemacs dispnew) after-init-time noninteractive)
  ;; the subdirectory machinery's commands, called directly by the tests
  ;; below (dired itself names them as symbols and the autoload table
  ;; resolves them at a keypress).
@@ -1169,3 +1172,38 @@
                 (dir-local-variables-alist))))
 
 (test-end "schemacs_editor_dired_dirlocals")
+
+;;------------------------------------------------------------------
+;; The literal-newline warning (`dired.el:4138')
+;;------------------------------------------------------------------
+
+(test-begin "schemacs_editor_dired_newline_warning")
+
+(define %nl-dir (string-append (make-temp-file "schemacs-nl" #t) "/"))
+(call-with-output-file (string-append %nl-dir "a\nb.txt")
+  (lambda (port) (display "x" port)))
+(define %nl-buf (dired-noselect %nl-dir))
+;; `display-warning` queues a warning before `after-init-time`; a test
+;; process has not been through startup, so set it for this call (the
+;; editor sets it in `startup.scm`).
+(let ((saved-init after-init-time)
+      (saved-noninteractive noninteractive))
+  (set! after-init-time #t)
+  ;; `noninteractive` makes `display-warning` skip the suppress icon,
+  ;; which needs a display this suite does not have; the message and its
+  ;; two buttons are still inserted.
+  (set! noninteractive #t)
+  (dired--display-filename-with-newline-warning %nl-buf)
+  (set! after-init-time saved-init)
+  (set! noninteractive saved-noninteractive))
+
+(test-assert "the warning fills *Warnings* with the buttoned message"
+  (let ((w (get-buffer "*Warnings*")))
+    (and w
+         (with-current-buffer w
+           (let ((text (buffer-string)))
+             (and (string-search "Literal newline in file name" text)
+                  (string-search "here" text)
+                  (string-search "(emacs) Dired Enter" text)))))))
+
+(test-end "schemacs_editor_dired_newline_warning")

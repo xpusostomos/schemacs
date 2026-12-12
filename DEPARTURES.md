@@ -38901,3 +38901,242 @@ Targeted suites: hook-table 27 (new), subr 135, custom 50, easy-mmode
 Full suite battery: **250 suites, exit 0, no failures and no DID NOT
 RUN** (re-run after the follow-up); `imports.scm` up to date. The pty
 battery was not run in this pass.
+
+# Phase 0's remaining live defects: colours, occur keys, variable pitch, wildcards, the dired warning (2026-12-12, later)
+
+Five items from `plans/NOT-PORTED-AUDIT.md`'s verified live-defect list,
+each fixed at the level Emacs has it.
+
+## comint's colours, and the cycle that hid them
+
+`ansi-color-process-output` was missing from
+`comint-output-filter-functions` because `ansi-color.scm` imports both
+`comint` (`comint-last-output-start`) and `compile`
+(`compilation-filter-start`), so comint importing it back was a cycle.
+Emacs's own direction is the other way: `comint.el` requires ansi-color.
+
+* **Two seams in `ansi-color`**: `*comint-last-output-start-function*`
+  and `*compilation-filter-start-function*`, installed by comint and
+  compile as they load. The library now imports neither, and its two
+  filter functions read the values through the seams.
+* **comint imports ansi-color**, installs the seam, and its default
+  filter list is Emacs's exact one: `ansi-color-process-output`,
+  `comint-postoutput-scroll-to-bottom`, `comint-watch-for-password-prompt`.
+* compile installs its seam beside `*compilation-filter-start*`.
+* Tests: `comint-tests`' new `schemacs_editor_comint_ansi` group (the
+  list's first member and the seam); ansi 19, comint 60, compile 1348.
+
+## occur's error keys
+
+`n`/`p`/`l` are bound to `next-error-no-select`,
+`previous-error-no-select` and `recenter-current-error`. `next-error`
+and occur's `next-error-function` were already ported; what was missing
+was the bindings. `C-c C-f` (`next-error-follow-minor-mode`) and `c`
+(`clone-buffer`, indirect buffers) remain out, as do `e`
+(`occur-edit-mode`) and the menu-bar entry. `occur-tests` pins the three
+bindings by their command values.
+
+## `variable-pitch-mode` and `buffer-face-mode`
+
+The whole of `face-remap.el:546-667`:
+
+* `*buffer-face-mode-face*` is a `define-custom` parameter plus a
+  buffer-local accessor pair (`buffer-face-mode-face` /
+  `set!buffer-face-mode-face`), because Emacs `setq-local`s it.
+* `*buffer-face-mode-remapping*` is the buffer-local remapping cookie.
+* `buffer-face-mode` is a `define-minor-mode` (`" BufFace"`) whose body
+  removes the old cookie and adds the face through
+  `face-remap-add-relative`, then `force-window-update`.
+* `buffer-face-set`, `buffer-face-toggle`, `buffer-face-mode-invoke`
+  and `variable-pitch-mode`, with Emacs's argument reading.
+* **Two seams for the interactive specs of `buffer-face-set`/`toggle`**:
+  they read a face with `read-face-name` and `face-at-point`, both
+  `help-fns.scm`'s (they need `completing-read`) and above this library.
+  `help-fns` installs `*read-face-name-function*` and
+  `*face-at-point-function*` as it loads.
+* **`help--help-screen` calls `variable-pitch-mode`** when
+  `help-for-help-use-variable-pitch` is on, as `help-macro.el:155` does;
+  the help-macro note no longer says the branch is skipped.
+* Tests: face-remap 22 (remap/enable/disable, set with and without
+  specs, toggle).
+
+## `find-file` wildcards
+
+* `find-file-wildcards` (`files.el:2452`) as a `define-custom`, bare
+  name like its sibling option.
+* `find-file-noselect` is split into the Emacs-named wrapper and
+  `%find-file-noselect-1` (the old body). The wrapper's WILDCARDS arm is
+  the C's: only with WILDCARDS, `find-file-wildcards` non-nil, the name
+  not quoted, and `[*?]` present; `file-expand-wildcards` with FULL;
+  a no-match visits the literal name; matches become a **list of
+  buffers**. Errors fall back to the literal name, as the C's
+  `condition-case` does.
+* `find-file` takes its WILDCARDS argument and shows every buffer in
+  the list (`pop-to-buffer-same-window` over them), the C's list arm.
+* `find-file-read-args`' second element is the **wildcards flag**; its
+  comment had called it "whether it did not exist", which is wrong.
+* Tests: files 97 (two matches are a list of both buffers, no match is
+  the literal name, `find-file-wildcards` nil is the literal name).
+
+## Dired's literal-newline warning
+
+The real `*Warnings*` buffer and `buttonize`d text now:
+
+* the `here` button pops to the Dired buffer, and when the buffer still
+  has a newline name and is not already escaped, adds `-b` to
+  `dired-actual-switches` and reverts - the C's closure;
+* the `(emacs) Dired Enter` button is a signalling arm (info.el is not
+  ported);
+* point is put at the start of `*Warnings*`, as `dired.el:4159` does.
+
+Tests: `dired-mode-test` 76, a new `schemacs_editor_dired_newline_warning`
+group. Two test-environment facts the test records: `display-warning`
+**queues** a warning before `after-init-time`, so the test sets it; and
+with no display the suppress icon has no surface, so the test sets
+`noninteractive` for the call (the message and both buttons are still
+inserted).
+
+## Verification
+
+Targeted: ansi 19, comint 60, compile 1348, occur 22, files 97,
+face-remap 22, dired-mode 76, dired-aux 43, help 57, loadup 16, faces 44.
+Full suite battery: **250 suites, exit 0**, no failures and no DID NOT
+RUN. The targeted pty checks (`metahelp`, `dired`, `completion-ui`,
+`scratch`, `imports`) are **5/5**; the full pty battery was not run.
+
+## A deleted window has no buffer - Magit's `q`, and the box that cut a glyph
+
+### `delete_window_internal`'s contents deletion
+
+`delete-window-internal` unlinked the window and set its `parent` to
+nil, but left its **buffer** in place. GNU Emacs's
+`delete_window_internal` (`window.c:5766-5785`) deletes the window's
+*contents* after the resize: ``wset_old_buffer``, `unshow_buffer`, the
+three markers unchained, and **`wset_buffer (w, Qnil)`**; an internal
+window's children go the same way through `delete_all_child_windows`
+(`:8155`), which also stores each buffer in its `combination-limit`
+slot "for the sake of possible resurrection in
+`Fset_window_configuration`".
+
+`window-live-p` is the C's `WINDOW_LIVE_P` = "has a buffer", so a
+deleted window kept answering **live**. Magit's `q`
+(`magit-mode-quit-window`, `magit-mode.el:1019`) after a section RET is
+the caller that mattered: when its `seq-find` over the window's
+previous buffers finds nothing, it does
+
+    (let ((window (selected-window)))
+      (quit-window kill-buffer)
+      (when (window-live-p window)
+        (delete-window window)))
+
+`quit-window` had already deleted the window, the stale buffer made
+`window-live-p` true, and `delete-window` on a window whose parent is
+nil signalled **"Attempt to delete minibuffer or sole ordinary
+window"** - the user's report, and reproduced exactly (a root status
+window, RET on "Unmerged into", then `q`). Emacs does not signal
+because the deleted window answers nil there.
+
+Ported in `window.scm`: `unshow-buffer` (`window.c:2501`, less its
+`last_window_start` write - that buffer slot is not carried - and its
+`last_selected_window` exception), `delete-all-child-windows`
+(`:8155`), the leaf arm of the deletion, and the C's tail - the
+frame's first window when the frame's selected window is no longer live
+(`:5836`). A deleted window keeps its buffer in `old-buffer`, and an
+internal window's children are `#f`-buffered too.
+
+**Not carried**: the C's dead-window table (`window_dead_windows_table`)
+- window configurations here keep the window objects themselves - and
+the `last_window_start`/`last_selected_window` buffer slots.
+
+Tests: `window-test.scm`'s `schemacs_window_delete_contents` (3;
+the deleted window is not live, keeps its old buffer, and the sibling
+takes the frame). The live check is the Gtk reproduction above.
+
+### The tab bars' box cut the first and last glyph
+
+GNU Emacs draws a boxed run's **background, then the box, then the
+glyphs** (`pgtkterm.c:2544`+: `pgtk_draw_glyph_string_background`,
+`pgtk_draw_glyph_string_box`, then the text), and its glyphs are laid
+out by font advance, so the box's vertical lines sit in the side
+bearings. This renderer draws mode-line and tab strings **one cell per
+character** and calls `draw-box!` after the text, with the vertical
+lines at the run's first and last pixel columns - so the first
+character's left edge and the last character's right edge were painted
+over by the box line (a white column at x=9 in the screenshot, exactly
+where the caption's 'm' starts).
+
+`draw-box!` (Gtk) now puts the vertical lines one line width *outside*
+the run's cells (left at `cell-x - vwidth`, right one past the last
+cell) and the horizontal lines span that width. Visually that is
+Emacs's box, with no glyph ink under a border. The top/bottom lines
+stay on the row's edge pixels, where the glyph ink does not reach.
+Verified by pixels: the border column moved from 9 to 8 and the
+caption's first column is background again; the live Gtk frame shows
+"*Schemacs* ✕ +" with uncut edges.
+
+**Named departure**: Emacs's box occupies space the glyphs do not use
+(its horizontal lines take row height, its vertical lines side
+bearings). This renderer's cell model has neither, so the border is
+drawn just outside the run instead. On a terminal the box is drawn by
+cells and is unaffected.
+
+### The close button's glyph: Emacs's image, and the stand-in
+
+`tab-bar--load-buttons` (`tab-bar.el:215`) and `tab-line.el`'s button
+definitions draw each close icon from `icon-string`: on a window-system
+frame Emacs draws an *image* (`symbols/cross_16.svg` /
+`tabs/close.xpm`, a cross), and on a terminal its `text` form, `" x"`.
+This tree draws no images, so both bars showed the letter x on Gtk.
+
+* `tab-bar.scm` now has `tab-bar--load-buttons` (the two icons, Emacs's
+  specs) and the buttons come from `icon-string`.
+* `(schemacs core icons)` has `%icon-image-stand-ins`:
+  `tab-bar-close` and `tab-line-close` draw `✕` (U+2715) **on a display
+  that could show the image** (`display-images-p`) - the glyph the image
+  looks like - and keep Emacs's `" x"` on a terminal. Emacs's
+  specifications keep these alternatives commented out, so this is the
+  rendering of the missing image, not a new icon form.
+* **The buttons are built again when the display is known.** Emacs
+  resolves the icons at package load, when `window-system` already names
+  the frame's display; this tree's front ends import the libraries
+  before any frame exists (`*window-system*` is #f until
+  `with-gtk-display`/`with-terminal` sets it), so `tab-bar-make-keymap-1`
+  and `tab-line-format` call an ensure step that rebuilds them once per
+  display. Named departure; the terminal path is untouched.
+* `xdisp.scm` gained `*tab-bar-button-margin*` (`xdisp.c`'s
+  `DEFVAR_INT`, a plain parameter - it is not in `cus-start.el`).
+
+Tests: `tab-bar-test.scm`'s `schemacs_editor_tab_bar_icon_stand_in`
+(a graphical display gets `✕`, a terminal keeps `x`). The tab line's
+button is the same icon machinery and was checked live under broadway.
+
+## The bundled omarchy themes' colours were malformed (2026-12-12)
+
+Sixty-six colour strings in `schemacs/external/omarchy/themes/
+jade-horse-theme.scm` and `starship-theme.scm` were written as
+`"#33.036.032.0"` - a blend value printed with its hex components
+separated by dots and a stray trailing `.0` - where a colour must be a
+`"#rrggbb"` string. `face-spec-set` rejects the entry, and the face
+quietly keeps its default: with the current theme (Jade Horse) the
+visible cost was Magit's diff faces, whose `-` and `+` backgrounds
+stayed Magit's defaults (`#663333`/`#336633`) instead of the theme's
+grey (`#333632`) and green (`#274037`). That is the user's "both - and
++ have dark green background" - the removed background is not green in
+the data, it is Magit's own dark red-brown; what is missing is the
+theme.
+
+The cause is `tools/convert-omarchy-themes.py` transcribing a real
+Emacs's `theme-settings` verbatim: the Modus generator produced these
+values in the batch Emacs it ran, and the converter writes strings
+through unchanged. The values are repaired by converting the dotted
+form back to a colour (each component is hex, zero-padded to three
+digits where needed) - `"#33.036.032.0"` is `#333632` - and the
+converter has not been changed: a re-run must be checked for the same
+artifact. `omarchy-test.scm`'s
+`schemacs_external_omarchy_theme_colours` now scans every bundled theme
+file and fails on any dotted colour.
+
+Verified live on a 256-colour terminal with the user's own init:
+`magit-diff-removed-highlight` is `#333632` and
+`magit-diff-added-highlight` is `#274037`, the theme's values, where
+before the repair both read Magit's defaults.

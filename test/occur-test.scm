@@ -21,10 +21,12 @@
               insert buffer-string char-after point goto-char
               point-min forward-line)
         (only (schemacs simple)
-              *next-error-highlight* *next-error-highlight-no-select*)
+              *next-error-highlight* *next-error-highlight-no-select*
+              next-error-no-select previous-error-no-select
+              recenter-current-error)
         (only (schemacs replace)
               occur occur-1 occur-mode occur-mode-goto-occurrence
-              occur-next occur-prev occur-rename-buffer
+              occur-next occur-prev occur-rename-buffer occur-mode-map
               occur--targets-start occur-mode--find-occurrences
               occur-revert-arguments isearch-occur occur-mode-hook
               *list-matching-lines-default-context-lines*
@@ -36,7 +38,8 @@
               isearch-case-fold-search isearch-regexp)
         (only (schemacs command) current-prefix-arg
               command-procedure command-record-of)
-        (only (schemacs subr) split-string)
+        (only (schemacs subr) split-string kbd)
+        (only (schemacs keymap) lookup-key)
         (only (schemacs frame) window-point)
         (only (schemacs window) get-buffer-window))
 
@@ -307,3 +310,14 @@
   (custom-variable-p 'occur-mode-hook))
 
 (test-end "schemacs_editor_occur_hook")
+
+(test-begin "schemacs_editor_occur_next_error_keys")
+
+(test-assert "n is next-error-no-select"
+  (eq? (lookup-key occur-mode-map (kbd "n")) next-error-no-select))
+(test-assert "p is previous-error-no-select"
+  (eq? (lookup-key occur-mode-map (kbd "p")) previous-error-no-select))
+(test-assert "l is recenter-current-error"
+  (eq? (lookup-key occur-mode-map (kbd "l")) recenter-current-error))
+
+(test-end "schemacs_editor_occur_next_error_keys")

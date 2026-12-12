@@ -29646,3 +29646,124 @@ failures and no DID NOT RUN. The pty battery is owed (runs alone, on
 request); the `magit` check is the end-to-end one for the githook path.
 A running editor keeps its code, and `se` in `~/.local` is a snapshot -
 `make -j8 all && make install-local` and restart before judging.
+
+# Handoff - Phase 0's remaining live defects (2026-12-12, later)
+
+Five items from `plans/NOT-PORTED-AUDIT.md`, all green (full battery
+250 suites, exit 0).
+
+* **comint's colours**: `ansi-color.scm` imported comint and compile,
+  so comint could not import it back. Emacs's direction is
+  `comint.el` requires ansi-color. ansi-color now has two seams
+  (`*comint-last-output-start-function*`,
+  `*compilation-filter-start-function*`) installed by the owners; comint
+  imports ansi-color and has Emacs's exact default filter list;
+  compile installs its seam. **Do not re-add the comint/compile imports
+  to ansi-color** - the cycle returns.
+* **occur's `n`/`p`/`l`** are bound to `next-error-no-select`,
+  `previous-error-no-select`, `recenter-current-error`; `C-c C-f` and
+  `c` remain out (no follow-mode, no indirect buffers).
+* **`variable-pitch-mode` and the whole `buffer-face-mode` block**
+  (`face-remap.el:546-667`) are ported. `buffer-face-set`/`toggle`'s
+  interactive specs read a face through
+  `*read-face-name-function*`/`*face-at-point-function*`, which
+  `help-fns` installs as it loads; `help--help-screen` now calls
+  `variable-pitch-mode` when the option is on.
+* **`find-file` wildcards**: `find-file-wildcards` is a define-custom;
+  `find-file-noselect` is the Emacs-named wrapper (WILDCARDS arm over
+  `file-expand-wildcards`, a list of buffers on a match) around
+  `%find-file-noselect-1`; `find-file` shows the list. The second
+  element of `find-file-read-args` is the wildcards flag, not "did not
+  exist".
+* **Dired's literal-newline warning** uses the real `*Warnings*` buffer
+  and buttons: `here` adds `-b` and reverts, the Info button signals,
+  point goes to the buffer's start.
+
+Test-environment facts worth keeping: `display-warning` queues before
+`after-init-time` (set it in a test), and the suppress icon needs a
+display (set `noninteractive` for the call); a `test-assert` outside a
+`test-begin`/`test-end` group is not counted by the runner, so append
+tests inside a group.
+
+**Next**: the last Phase 0 live defect is Custom's file widget -
+port `completion-file-name-table` into `minibuffer.scm`, use it for the
+widget's `:completions`, and unify `read-file-name`'s table. Then the
+stale notes (`mule-diag`'s printers and subprocess block, `tooltip`,
+`files:1137`, `dired.scm`'s header), then Phase 1's primitives in the
+audit plan's order (`make-keymap`/`define-prefix-command`,
+`locate-library`, `line-move`, `window-line-height`, `set-time-zone-rule`,
+`face-valid-attribute-values`, `font-lock-keywords-alist`,
+`make-indirect-buffer`).
+
+The pty battery is still owed in full; the targeted checks for this
+batch are `metahelp dired completion-ui scratch imports`. A running
+editor keeps its code.
+
+# Handoff - the delete, the box and the theme data (2026-12-12)
+
+Three reports from using the editor, and what each turned out to be.
+DEPARTURES.md's section of this date has the C and the measurements;
+this is what the next session needs.
+
+## Magit's `q` after RET: a deleted window answered live
+
+`delete-window-internal` left the window's **buffer** in place where
+the C deletes its contents (`window.c:5766-5785`: `wset_old_buffer`,
+`unshow_buffer`, the three markers unchained, `wset_buffer (w, Qnil)`;
+an internal window's children through `delete_all_child_windows`,
+`:8155`). `window-live-p` is `WINDOW_LIVE_P` = "has a buffer", so the
+deleted window answered live, and Magit's `q`
+(`magit-mode-quit-window`) guards its follow-up `delete-window` with
+that test - a deleted window has no parent, so it signalled "Attempt
+to delete minibuffer or sole ordinary window". Reproduced exactly on
+Gtk: a status window that is the frame root, RET on "Unmerged into",
+then `q`.
+
+`window.scm` now has `unshow-buffer`, `delete-all-child-windows`, the
+leaf arm, and the C's tail (the frame's first window when the selected
+one is no longer live). Not carried: the dead-window table and the
+`last_window_start`/`last_selected_window` buffer slots.
+Regression: `window-test.scm`'s `schemacs_window_delete_contents`.
+
+## Tab bar / tab line: the box cut the first and last glyph
+
+A boxed run's border was drawn *after* the text at the run's first and
+last pixel columns; with these bars' one-cell-per-character layout a
+glyph's ink can reach the cell's edge, so the first character's left
+edge and the last one's right edge were painted over (a white column
+at x=9 where the caption starts). Emacs draws background, box, then
+glyphs, and lays glyphs out by font advance. Gtk's `draw-box!` now
+puts the vertical lines one line width *outside* the run's cells.
+Terminal unaffected. Named departure in DEPARTURES.
+
+## The close button's glyph
+
+`tab-bar.scm` now has `tab-bar--load-buttons` (as Emacs) and the
+close/new buttons come from `icon-string`; `(schemacs core icons)` has
+`%icon-image-stand-ins`, which draws `✕` for `tab-bar-close` and
+`tab-line-close` **on a display that would draw the image**
+(`display-images-p`) and keeps Emacs's `" x"` on a terminal. The
+buttons are rebuilt when the display is first known
+(`tab-bar-make-keymap-1`/`tab-line-format` call an ensure step): Emacs
+resolves them at load, when its `window-system` already names the
+frame; this tree's front ends import the libraries before any frame
+exists. `xdisp.scm` gained `*tab-bar-button-margin*` (`xdisp.c`).
+
+## The theme data: 66 malformed colours
+
+See DEPARTURES. `jade-horse`/`starship` had colour strings like
+`"#33.036.032.0"`, which the face machinery rejects - the face keeps
+its default. Visible as the Magit diff backgrounds staying Magit's
+defaults instead of the theme's grey/green. Repaired, and
+`omarchy-test.scm` now scans every bundled theme for the dotted form.
+
+## Tab-line-mode in an init file
+
+Not reproduced on this tree: with the user's own `init.scm`
+(`(global-tab-line-mode #t)`), both a terminal and a Gtk editor enable
+the mode and reserve the row (`window-wants-tab-line` #t). **Check the
+config path first**: the file must be
+`$XDG_CONFIG_HOME/schemacs/init.scm`; a copy placed at
+`$XDG_CONFIG_HOME/init.scm` is never read, which is a five-minute
+false alarm. A running editor keeps the code it started with - restart
+after these changes.

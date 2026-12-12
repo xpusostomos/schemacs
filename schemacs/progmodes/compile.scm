@@ -84,6 +84,9 @@
     (only (guile) caddr cdddr cadddr hash-ref hash-set! hash-for-each
           hash-remove! make-hash-table inexact->exact)
     (only (schemacs custom) define-custom)
+    ;; `ansi-color-compilation-filter` reads `compilation-filter-start`
+    ;; through a seam in that lower library; hand it the value.
+    (only (schemacs ansi-color) *compilation-filter-start-function*)
     (only (schemacs faces) defface)
     (only (schemacs command) define-command current-prefix-arg uarg->integer
           command-procedure command-record-named)
@@ -320,6 +323,10 @@ If Emacs lacks asynchronous process support, this hook is run
 after `call-process' inserts the grep output into the buffer."
       :type 'hook :version "31.1")
     (define *compilation-filter-start* (make-parameter #f))
+    ;; `ansi-color` is below this library and reads this value through a
+    ;; seam; install it as this library loads.
+    (*compilation-filter-start-function*
+     (lambda () (*compilation-filter-start*)))
     (define-custom *compilation-hidden-output* #f
       "Regexp to match output from the compilation that should be hidden.
 This can also be a list of regexps."

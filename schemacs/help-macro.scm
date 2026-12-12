@@ -50,9 +50,8 @@ gives the window that lists the options."
       "If non-nil, `help-for-help' should use `variable-pitch-mode'."
       :type 'boolean
       :group 'help)
-    ;; ^ `help-macro.el:81'. **The option is carried and the branch is
-    ;; not**: `variable-pitch-mode` is a face-remap mode this tree has
-    ;; not ported, so `help--help-screen` skips it.
+    ;; ^ `help-macro.el:81'. `help--help-screen` (in `help.scm`) calls
+    ;; `variable-pitch-mode` when it is on, as the C does.
 
     (define *help--help-screen-function* (make-parameter #f))
     ;; ^ How the macro calls `help--help-screen`. It is `help.el`'s in

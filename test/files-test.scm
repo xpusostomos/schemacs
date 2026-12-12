@@ -22,6 +22,7 @@
  (only (srfi 64) test-assert test-equal test-begin test-end)
  
  (only (schemacs buffer) buffer-local-value default-directory current-buffer allocate-buffer
+       buffer-file-name
        get-buffer-create set-buffer set-buffer-local-value! major-mode
        set!buffer-file-name with-current-buffer)
  (only (schemacs editfns) insert point goto-char buffer-string)
@@ -40,6 +41,7 @@
  (only (schemacs search) regexp-quote)
  (only (schemacs files)
        insert-file-contents
+       find-file-noselect find-file-wildcards kill-buffer
        *abbreviated-home-dir* *directory-abbrev-alist*
        file-name-split file-name-parent-directory
        find-file-visit-truename
@@ -833,4 +835,43 @@
           (and (string-contains info "DeletionDate=") #t))))
 
 (test-end "schemacs_editor_files_trash")
+
+;;----------------------------------------------------------------
+;; `find-file-noselect`'s WILDCARDS arm (`files.el:2626')
+;;----------------------------------------------------------------
+
+(define %wild-dir (string-append (make-temp-file "schemacs-wild" #t) "/"))
+(for-each (lambda (name)
+            (call-with-output-file (string-append %wild-dir name)
+              (lambda (port) (display "x" port))))
+          '("a1.txt" "a2.txt" "b.txt"))
+
+(define %wild-buffers
+  (find-file-noselect (string-append %wild-dir "a*.txt") #f #f #t))
+
+(test-assert "a wildcard name visits every match and answers a list"
+  (and (list? %wild-buffers)
+       (= 2 (length %wild-buffers))
+       (member (string-append %wild-dir "a1.txt")
+               (map (lambda (b) (buffer-file-name b)) %wild-buffers))
+       (member (string-append %wild-dir "a2.txt")
+               (map (lambda (b) (buffer-file-name b)) %wild-buffers))))
+(for-each kill-buffer %wild-buffers)
+
+(define %wild-none
+  (find-file-noselect (string-append %wild-dir "z*.txt") #f #f #t))
+(test-assert "a wildcard with no match visits the literal name"
+  (and (not (list? %wild-none))
+       (equal? (buffer-file-name %wild-none)
+               (string-append %wild-dir "z*.txt"))))
+(kill-buffer %wild-none)
+
+(define %wild-off
+  (parameterize ((find-file-wildcards #f))
+    (find-file-noselect (string-append %wild-dir "a*.txt") #f #f #t)))
+(test-assert "find-file-wildcards nil visits the literal name"
+  (and (not (list? %wild-off))
+       (equal? (buffer-file-name %wild-off)
+               (string-append %wild-dir "a*.txt"))))
+(kill-buffer %wild-off)
 

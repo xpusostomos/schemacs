@@ -22,7 +22,14 @@
         (only (schemacs dispnew) noninteractive)
         (only (schemacs external omarchy omarchy)
               *omarchy-font-height* *omarchy-fallback-font-height*
-              omarchy-apply-font))
+              omarchy-apply-font)
+        ;; The theme files' colour data - the scan below.
+        (only (schemacs external omarchy omarchy-themes)
+              omarchy-themes--themes-directory)
+        (only (schemacs diredc) directory-files)
+        (only (schemacs search) string-match-p)
+        (only (schemacs fns) concat)
+        (only (guile) call-with-input-file))
 
 (test-begin "schemacs_external_omarchy")
 
@@ -135,5 +142,38 @@
 (parameterize ((*window-system* #f))
   (repair-default-height)
   (test-equal 1 (face-attribute 'default ':height #f)))
+
+;;------------------------------------------------------------------
+;; The bundled themes' colours are well-formed
+;;
+;; The theme files are transcribed from a real Emacs's expansion of
+;; omarchy.el's Modus-derived themes. Every colour must be a "#rrggbb"
+;; string: a malformed one (`"#33.036.032.0"` - a blend printed with
+;; dotted components, which the converter wrote through unchanged) makes
+;; `face-spec-set' reject the entry, and the face silently keeps its
+;; default. Sixty-six values in `jade-horse` and `starship` were like
+;; that; the visible cost was Magit's diff faces: the removed and added
+;; backgrounds were Magit's defaults (#663333/#336633) instead of the
+;; theme's grey (#333632) and green (#274037).
+;;------------------------------------------------------------------
+(test-begin "schemacs_external_omarchy_theme_colours")
+(let* ((dir (omarchy-themes--themes-directory))
+       (files (and dir (directory-files dir #t "\\.scm\\'"))))
+  (test-assert "the themes directory is found"
+               (and dir (pair? files)))
+  (for-each
+   (lambda (file)
+     (let ((text (call-with-input-file file
+                   (lambda (port)
+                     (let loop ((acc '()))
+                       (let ((line (read-line port)))
+                         (if (eof-object? line)
+                             (apply string-append (reverse acc))
+                             (loop (cons line acc)))))))))
+       (test-equal (concat "no dotted colour in " file)
+                   #f
+                   (string-match-p "#[0-9a-fA-F]+\\.([0-9a-fA-F]+\\.)+" text))))
+   files))
+(test-end "schemacs_external_omarchy_theme_colours")
 
 (test-end "schemacs_external_omarchy")

@@ -24,9 +24,7 @@
   ;; `comint-password-function`, `comint-send-invisible`,
   ;; `send-invisible`, `comint-watch-for-password-prompt`), on
   ;; `(schemacs auth-source)`'s `read-passwd`. The output-filter list's
-  ;; default carries `comint-watch-for-password-prompt`, as Emacs's does;
-  ;; `ansi-color-process-output` is the one member still missing
-  ;; (`ansi-color` is not ported).
+  ;; default is Emacs's, `ansi-color-process-output` first.
   ;;
   ;; **Docstrings are abridged** to the first sentence or two of
   ;; Emacs's, rather than the whole; nothing in the tree reads them.
@@ -47,6 +45,11 @@
     (scheme base)
     (only (guile) while catch throw)
     (only (schemacs custom) define-custom)
+    ;; comint.el requires ansi-color (`ansi-color-process-output` is in
+    ;; its default filter list). The library is below this one; this
+    ;; library installs the seam it reads for `comint-last-output-start`.
+    (only (schemacs ansi-color)
+          ansi-color-process-output *comint-last-output-start-function*)
     (only (schemacs core ring)
           make-ring ring-insert ring-insert-at-beginning ring-extend
           ring-empty-p ring-length ring-ref ring-size ring-p)
@@ -473,8 +476,7 @@ This is used by `comint-watch-for-password-prompt'."
     (define-custom *comint-output-filter-functions*
       ;; Emacs's default is `(ansi-color-process-output
       ;; comint-postoutput-scroll-to-bottom comint-watch-for-password-prompt)';
-      ;; `ansi-color-process-output` is the one still missing
-      ;; (`ansi-color` is not ported).
+      ;; it is installed below, where all three functions exist.
       '()
       "Functions to call after output is inserted into the buffer.
 One possible function is `comint-postoutput-scroll-to-bottom'.
@@ -562,6 +564,9 @@ executed once, when the buffer is created."
       (buffer-local-value (current-buffer) 'comint-last-output-start #f))
     (define (set!comint-last-output-start v)
       (set-buffer-local-value! (current-buffer) 'comint-last-output-start v))
+    ;; `ansi-color` is below this library and reads this value through a
+    ;; seam; hand it the accessor as this library loads.
+    (*comint-last-output-start-function* comint-last-output-start)
     (define (comint-input-ring-index)
       (buffer-local-value (current-buffer) 'comint-input-ring-index #f))
     (define (set!comint-input-ring-index v)
@@ -2678,7 +2683,8 @@ the process mark is at the beginning of the accumulated input."
     (define-key comint-mode-map (vector 'mouse-2) comint-insert-input)
 
     (*comint-output-filter-functions*
-     (list comint-postoutput-scroll-to-bottom
+     (list ansi-color-process-output
+           comint-postoutput-scroll-to-bottom
            comint-watch-for-password-prompt))
     (*comint-get-old-input* comint-get-old-input-default)
     (*comint-input-filter* comint-nonblank-p)

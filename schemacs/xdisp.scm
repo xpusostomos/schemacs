@@ -542,7 +542,7 @@
    ;; recursion guard, and the terminal's bar: `update_menu_bar` builds
    ;; the items and `display_menu_bar` draws the row.
    *menu-bar-items-function* *inhibit-menubar-update* *menu-updating-frame*
-   *tab-bar-items-function* *tab-bar-keymap-function*
+   *tab-bar-items-function* *tab-bar-keymap-function* *tab-bar-button-margin*
    ;; The tool bar's two seams and its item update (`update_tool_bar`).
    *tool-bar-items-function* *tool-bar-keymap-function* update-tool-bar
    tool-bar-style tool-bar-get-system-style
@@ -8858,6 +8858,16 @@ buffer size, the line number and the column number."
     ;; the frame's menu bar contents."
 
     (define *menu-bar-items-function* (make-parameter #f))
+
+    (define *tab-bar-button-margin* (make-parameter 1))
+    ;; ^ GNU Emacs's `tab-bar-button-margin` (`xdisp.c:38972`, `DEFVAR_INT`):
+    ;; "Margin around tab-bar buttons in pixels. If an integer, use that
+    ;; for both horizontal and vertical margins. Otherwise, value should
+    ;; be a pair of integers `(HORZ . VERT)' with HORZ specifying the
+    ;; horizontal margin, and VERT specifying the vertical margin." A C
+    ;; variable, and not in `cus-start.el` - so a plain parameter and not
+    ;; a `define-custom`, as the C rule says. `tab-bar.el`'s two button
+    ;; icons read it.
 
     (define *tab-bar-items-function* (make-parameter #f))
     ;; ^ `tab_bar_items` is `keyboard.c`'s, in the library above this

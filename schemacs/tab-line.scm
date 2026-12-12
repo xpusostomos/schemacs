@@ -825,6 +825,7 @@ When a function, it is called with the tab as its argument."
       ;; scrolling. The moment to enable it is when the window-buffer was
       ;; updated."
       ;;--------------------------------------------------------------
+      (tab-line--ensure-buttons)
       (let* ((window (selected-window))
              (tabs ((*tab-line-tabs-function*)))
              (cache-key (tab-line-cache-key-function tabs))
@@ -1521,13 +1522,7 @@ are defined.  If nil, do not define any key mappings."
       :version "30.1"
       :help-echo "New tab")
 
-    (define tab-line-new-button
-      (propertize (icon-string 'tab-line-new)
-                  'rear-nonsticky #f
-                  'keymap tab-line-add-map
-                  'mouse-face 'tab-line-highlight
-                  'help-echo "Click to add tab"))
-    ;; ^ `(defvar tab-line-new-button (propertize ...))'. The `keymap`
+    (define tab-line-new-button #f)    ;; ^ `(defvar tab-line-new-button (propertize ...))'. The `keymap`
     ;; property holds the map itself, as it does in Emacs; a map is an
     ;; object here, not a symbol.
 
@@ -1542,14 +1537,7 @@ are defined.  If nil, do not define any key mappings."
       :version "30.1"
       :help-echo "Click to close tab")
 
-    (define tab-line-close-button
-      (propertize (icon-string 'tab-line-close)
-                  ;; "important to not break auto-scroll"
-                  'rear-nonsticky #f
-                  'keymap tab-line-tab-close-map
-                  'mouse-face 'tab-line-close-highlight
-                  'help-echo "Click to close tab"))
-
+    (define tab-line-close-button #f)
     (define-icon tab-line-close-modified #f
       `((image "symbols/dot_medium_16.svg" "tabs/close-modified.xpm"
                :face shadow
@@ -1562,13 +1550,7 @@ are defined.  If nil, do not define any key mappings."
       :version "31.1"
       :help-echo "Click to close tab")
 
-    (define tab-line-close-modified-button
-      (propertize (icon-string 'tab-line-close-modified)
-                  'rear-nonsticky #f
-                  'keymap tab-line-tab-close-map
-                  'mouse-face 'tab-line-close-highlight
-                  'help-echo "Click to close tab"))
-
+    (define tab-line-close-modified-button #f)
     (define-icon tab-line-left #f
       `((image "symbols/chevron_left_16.svg" "tabs/left-arrow.xpm"
                :face shadow
@@ -1579,13 +1561,7 @@ are defined.  If nil, do not define any key mappings."
       "Icon for scrolling horizontally to the left."
       :version "30.1")
 
-    (define tab-line-left-button
-      (propertize (icon-string 'tab-line-left)
-                  'rear-nonsticky #f
-                  'keymap tab-line-left-map
-                  'mouse-face 'tab-line-highlight
-                  'help-echo "Click to scroll left"))
-
+    (define tab-line-left-button #f)
     (define-icon tab-line-right #f
       `((image "symbols/chevron_right_16.svg" "tabs/right-arrow.xpm"
                :face shadow
@@ -1596,12 +1572,60 @@ are defined.  If nil, do not define any key mappings."
       "Icon for scrolling horizontally to the right."
       :version "30.1")
 
-    (define tab-line-right-button
-      (propertize (icon-string 'tab-line-right)
-                  'rear-nonsticky #f
-                  'keymap tab-line-right-map
-                  'mouse-face 'tab-line-highlight
-                  'help-echo "Click to scroll right"))
+    (define tab-line-right-button #f)
+    (define %buttons-display #f)
+
+    (define (tab-line--load-buttons)
+      ;; The five buttons are GNU Emacs's `defvar`s
+      ;; (`tab-line.el:264`-`:330`), built from `icon-string` once.
+      ;;
+      ;; **They are rebuilt when the display is known.** Emacs resolves
+      ;; them at load time, when `window-system` already names the
+      ;; frame's display; this tree's front ends import this library
+      ;; before any frame exists (`*window-system*` is #f until
+      ;; `with-gtk-display`/`with-terminal` sets it), so the first line
+      ;; formatted for a display rebuilds them - and an icon's *image*
+      ;; is the form Emacs draws on a window-system frame, which
+      ;; `icon-string` renders as its stand-in there.
+      ;;--------------------------------------------------------------
+      (set! tab-line-new-button
+            (propertize (icon-string 'tab-line-new)
+                        'rear-nonsticky #f
+                        'keymap tab-line-add-map
+                        'mouse-face 'tab-line-highlight
+                        'help-echo "Click to add tab"))
+      ;; "important to not break auto-scroll"
+      (set! tab-line-close-button
+            (propertize (icon-string 'tab-line-close)
+                        'rear-nonsticky #f
+                        'keymap tab-line-tab-close-map
+                        'mouse-face 'tab-line-close-highlight
+                        'help-echo "Click to close tab"))
+      (set! tab-line-close-modified-button
+            (propertize (icon-string 'tab-line-close-modified)
+                        'rear-nonsticky #f
+                        'keymap tab-line-tab-close-map
+                        'mouse-face 'tab-line-close-highlight
+                        'help-echo "Click to close tab"))
+      (set! tab-line-left-button
+            (propertize (icon-string 'tab-line-left)
+                        'rear-nonsticky #f
+                        'keymap tab-line-left-map
+                        'mouse-face 'tab-line-highlight
+                        'help-echo "Click to scroll left"))
+      (set! tab-line-right-button
+            (propertize (icon-string 'tab-line-right)
+                        'rear-nonsticky #f
+                        'keymap tab-line-right-map
+                        'mouse-face 'tab-line-highlight
+                        'help-echo "Click to scroll right")))
+
+    (define (tab-line--ensure-buttons)
+      (unless (eq? %buttons-display (*window-system*))
+        (set! %buttons-display (*window-system*))
+        (tab-line--load-buttons)))
+
+    (tab-line--load-buttons)
 
     (define tab-line-separator #f)
     ;; ^ `(defvar tab-line-separator nil "String that delimits tabs.")'

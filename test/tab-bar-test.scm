@@ -41,7 +41,8 @@
        tab-bar-detach-tab tab-bar--alist-get
        tab-bar-tab-group-default *tab-bar-show-inactive-group-tabs*
        *tab-bar-new-tab-choice* tab-bar-split-tab tab-bar-merge-tabs
-       tab-bar-move-window-to-tab split-tab merge-tabs tab-new tab-list)
+       tab-bar-move-window-to-tab split-tab merge-tabs tab-new tab-list
+       tab-bar-make-keymap-1 tab-bar-close-button)
  (only (schemacs buffer)
        get-buffer-create buffer-name current-buffer with-current-buffer
        buffer-read-only?)
@@ -835,3 +836,32 @@
           #t (< (string-length (tab-caption frame)) wide))))))
 
 (test-end "schemacs_editor_tab_bar_resize")
+
+;;------------------------------------------------------------------
+;; The close button's glyph on a window-system frame
+;;
+;; GNU Emacs's `tab-bar-close` icon has an *image* form (`cross_16.svg`
+;; or `tabs/close.xpm`) that a window-system frame draws and a `text`
+;; form "' x'" that a terminal gets (`tab-bar.el:237`). Images are not
+;; carried here, so `icon-string` draws its stand-in - the `✕` the image
+;; looks like - on a display that could show the image, and keeps
+;; Emacs's text on a terminal. The button is rebuilt when the display is
+;; first known: this tree's front ends load the library before any frame
+;; exists (`tab-bar--load-buttons`).
+;;------------------------------------------------------------------
+(test-begin "schemacs_editor_tab_bar_icon_stand_in")
+(test-equal "a graphical display draws the close icon's image stand-in"
+  #\x2715
+  (let ((frame (fresh-frame)))
+    (parameterize ((*current-frame* frame) (*current-buffer* #f)
+                   (*window-system* 'pgtk))
+      (tab-bar-make-keymap-1)
+      (string-ref tab-bar-close-button 1))))
+(test-equal "and a terminal keeps Emacs's text form"
+  #\x
+  (let ((frame (fresh-frame)))
+    (parameterize ((*current-frame* frame) (*current-buffer* #f)
+                   (*window-system* #f))
+      (tab-bar-make-keymap-1)
+      (string-ref tab-bar-close-button 1))))
+(test-end "schemacs_editor_tab_bar_icon_stand_in")
