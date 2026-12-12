@@ -88,7 +88,7 @@
     ;; keeps on it
     (only (schemacs buffer)
           *case-fold-search*
-          buffer-local-value current-buffer
+          buffer-local-value current-buffer hook-value
           major-mode set-buffer-local-value!)
     ;; `with-silent-modifications` is `subr.el`'s, and font-lock wraps its
     ;; two fontifying entry points in it as `font-lock.el` does - see the
@@ -1140,10 +1140,16 @@ decoration for buffers in C++ mode, and level 1 decoration otherwise."
       ;; that said it was missing was stale.
       ;;--------------------------------------------------------------
       (let ((new (syntax-propertize-wholelines (*font-lock-beg*) (*font-lock-end*))))
-        (when new
-          (*font-lock-beg* (car new))
-          (*font-lock-end* (cdr new))
-          #t)))
+        ;; **`if` with an explicit `#f`**: this function's answer is the
+        ;; hook's value, and a Scheme `when` that does not fire answers
+        ;; the *unspecified* value, which is true - the walk restarted
+        ;; for ever. Emacs's `when` answers nil.
+        (if new
+            (begin
+              (*font-lock-beg* (car new))
+              (*font-lock-end* (cdr new))
+              #t)
+            #f)))
 
     (define (font-lock-extend-region-multiline)
       ;; GNU Emacs's `font-lock-extend-region-multiline'
@@ -1294,7 +1300,16 @@ decoration for buffers in C++ mode, and level 1 decoration otherwise."
               ;; the guard - which stops the restart when a function
               ;; returned true at the *start* of a pass - the loop never
               ;; ends. Measured: the dired suite hung on it.
-              (let ((whole (font-lock-extend-region-functions)))
+              ;; **The hook's value goes through `hook-value`**: a
+              ;; `defvar-local` hook in Emacs that `add-hook ... nil t`
+              ;; touches starts from its global value, but this tree's
+              ;; `add-hook` seats the `#t` "run the global value too"
+              ;; marker in the buffer slot. Emacs's loop applies the
+              ;; members directly and never sees that marker; reading
+              ;; the slot directly applied `#t` itself ("Wrong type to
+              ;; apply: #t", opening a git commit buffer, whose
+              ;; `git-commit-setup` adds its extend function locally).
+              (let ((whole (hook-value *font-lock-extend-region-functions*)))
                 (let loop ((funs whole))
                   (when (pair? funs)
                     (let ((next (if (or (not ((car funs)))

@@ -38,7 +38,7 @@
           current-buffer with-current-buffer buffer-file-name
           set-buffer-modified-p
           buffer-local-value set-buffer-local-value! default-directory
-          erase-buffer get-buffer-create
+          hook-value erase-buffer get-buffer-create
           *inhibit-read-only* call-with-buffer-local)
     (only (schemacs cmds) beginning-of-line end-of-line forward-char)
     (only (schemacs custom) define-custom)
@@ -86,7 +86,7 @@
           ring-member ring-remove)
     (only (schemacs core byte-run) define-obsolete-function-alias)
     (only (schemacs core easymenu) easy-menu-define)
-    (only (schemacs core syntax-macros) incf)
+    (only (schemacs core syntax-macros) incf when-e)
     (only (schemacs core seq) seq-filter)
     (only (schemacs core regexp-opt) regexp-opt)
     (only (schemacs replace) flush-lines)
@@ -448,7 +448,13 @@
       ;; GNU Emacs's `git-commit-cancel-message'.
       (message
        (concat "Commit canceled"
-               (if (memq 'git-commit-save-message with-editor-pre-cancel-hook)
+               ;; Emacs tests the *symbol* against the hook variable's
+               ;; value; this tree's hook holds the procedure and its
+               ;; buffer-local half is merged by `hook-value` (reading
+               ;; the parameter bare hands `memq` a procedure and
+               ;; raises).
+               (if (memq git-commit-save-message
+                         (hook-value with-editor-pre-cancel-hook))
                    ".  Message saved to `log-edit-comment-ring'"
                    ""))))
 
@@ -734,11 +740,18 @@
       (save-excursion
         (save-match-data
           (goto-char (point-min))
-          (when (looking-at (git-commit-summary-regexp))
+          ;; **`when-e`, because this function is a hook's *value*.** It
+          ;; is on `font-lock-extend-region-functions`, whose walk
+          ;; restarts when an answer is non-nil; a Scheme `when` that
+          ;; does not fire answers the *unspecified* value, which is
+          ;; true, so the walk restarted for ever on a commit buffer
+          ;; with no summary line (the editor spun on the first
+          ;; redisplay). Emacs's `when` answers nil.
+          (when-e (looking-at (git-commit-summary-regexp))
             (let ((summary-beg (match-beginning 0))
                   (summary-end (match-end 0)))
-              (when (or (< summary-beg (*font-lock-beg*) summary-end)
-                        (< summary-beg (*font-lock-end*) summary-end))
+              (when-e (or (< summary-beg (*font-lock-beg*) summary-end)
+                          (< summary-beg (*font-lock-end*) summary-end))
                 (*font-lock-beg* (min (*font-lock-beg*) summary-beg))
                 (*font-lock-end* (max (*font-lock-end*) summary-end))))))))
 

@@ -77,6 +77,7 @@ SUITES = [
     'test/core/gv-test.scm',
     'test/core/lisp-mode-test.scm',
     'test/core/lisp-test.scm',
+    'test/core/crm-test.scm',
     'test/core/map-ynp-test.scm',
     'test/paren-test.scm',
     'test/core/pcase-test.scm',

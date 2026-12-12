@@ -3115,18 +3115,44 @@ by `find-word-boundary-function-table'.  It is also not interactive."
                             (set-point buf pt)
                             #t)))))
 
+    (define (%bol-at? p)
+      (or (<= p 1)
+          (char=? (fetch-char (current-buffer) (- p 1)) #\newline)))
+
     (define (syntax-propertize-wholelines start end)
-      ;; `syntax-propertize-wholelines' (`syntax.el:152').
+      ;; `syntax-propertize-wholelines' (`syntax.el:152'). GNU Emacs
+      ;; answers nil when the region is already whole lines
+      ;; (`(unless (and (eql beg new-beg) (eql end new-end)) ...)') -
+      ;; and that nil is load-bearing: `font-lock-default-fontify-region'
+      ;; restarts its walk when a function answers non-nil, so a function
+      ;; that *always* answered a cons made the walk loop for ever as
+      ;; soon as a second function had been added (a git commit buffer's
+      ;; `git-commit-extend-region-summary-line', whose file is what
+      ;; found this: the editor spun at 100% on the first redisplay).
+      ;; The beg side keeps BEG when it is already at a line beginning;
+      ;; the end side moves to the beginning of the *next* line
+      ;; (`syntax--lbp 2'), not to the end of this one.
       ;;--------------------------------------------------------------
       (save-excursion
         (lambda ()
           (goto-char start)
-          (beginning-of-line)
-          (set! start (point))
-          (goto-char end)
-          (end-of-line)
-          (set! end (point))
-          (cons start end))))
+          (let ((new-beg (if (%bol-at? (point))
+                             (point)
+                             (begin (beginning-of-line) (point)))))
+            (goto-char end)
+            (let ((new-end
+                   (if (%bol-at? (point))
+                       (point)
+                       (begin
+                         (end-of-line)
+                         ;; `(syntax--lbp 2)': the start of the line
+                         ;; after this one, or the end of the buffer.
+                         (let ((max (buffer-z (current-buffer)))
+                               (p (point)))
+                           (if (>= p max) p (+ p 1)))))))
+              (if (and (= start new-beg) (= end new-end))
+                  #f
+                  (cons new-beg new-end)))))))
 
     (define (syntax-propertize-multiline start end)
       ;; `syntax-propertize-multiline' (`syntax.el:171').

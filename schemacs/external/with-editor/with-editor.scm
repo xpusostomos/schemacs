@@ -320,7 +320,7 @@ try again."
              with-editor-finish-query-functions force)
         (let ((post-finish-hook (with-editor-post-finish-hook))
               (dir (default-directory)))
-          (run-hooks (with-editor-pre-finish-hook))
+          (run-hooks with-editor-pre-finish-hook)
           (with-editor-return #f)
           (accept-process-output #f 0.1)
           (with-temp-buffer
@@ -328,7 +328,7 @@ try again."
             (set-buffer-local-value! (current-buffer)
                                      'with-editor-post-finish-hook
                                      post-finish-hook)
-            (run-hooks (with-editor-post-finish-hook))))))
+            (run-hooks post-finish-hook)))))
 
     (define-command (with-editor-cancel force)
       "Cancel the current edit session."
@@ -340,7 +340,7 @@ try again."
           (let ((post-cancel-hook with-editor-post-cancel-hook)
                 (with-editor-cancel-alist '())
                 (dir (default-directory)))
-            (run-hooks (with-editor-pre-cancel-hook))
+            (run-hooks with-editor-pre-cancel-hook)
             (with-editor-return #t)
             (accept-process-output #f 0.1)
             (with-temp-buffer
@@ -348,7 +348,12 @@ try again."
               (set-buffer-local-value! (current-buffer)
                                        'with-editor-post-cancel-hook
                                        post-cancel-hook)
-              (run-hooks (with-editor-post-cancel-hook)))
+              ;; The captured list, not `(with-editor-post-cancel-hook)`:
+              ;; the latter is a *plain variable* here, and calling it
+              ;; with no arguments applies the empty list ("Wrong type to
+              ;; apply: ()"). Emacs runs the symbol, whose buffer-local
+              ;; copy is this same captured value.
+              (run-hooks post-cancel-hook))
             (message (or msg "Canceled by user"))))))
 
     (define (with-editor-return cancel)

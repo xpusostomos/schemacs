@@ -2,10 +2,6 @@
   ;; GNU Magit's `lisp/magit-push.el' (Magit 4.7.2), ported whole.
   ;; Upstream: https://github.com/magit/magit
   ;;
-  ;; **Gap**: `magit-push-refspecs' reads several refspecs with
-  ;; `magit-completing-read-multiple', i.e. `crm.el', which is not
-  ;; ported (it needs `completion-in-region'); the suffix signals by
-  ;; name, the same gap magit-base carries.
   (export *magit-push-options* magit-push magit-push-arguments
           magit-push:--push-option magit-git-push
           magit-push-current-to-pushremote magit-push--pushbranch-description

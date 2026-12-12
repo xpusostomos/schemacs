@@ -158,6 +158,7 @@
                 register-history-parameter!
                 read--expression
                 *enable-recursive-minibuffers*)
+          (only (schemacs core crm) completing-read-multiple)
           (only (schemacs mouse) mouse-event-p)
           (only (schemacs textprop) get-text-property text-property-not-all
                 add-face-text-property)
@@ -5653,7 +5654,8 @@ on the previous value.")
                           (cond
                            (reader (funcall reader prompt initial-input history-spec))
                            (multi-value
-                            (error "completing-read-multiple is not ported"))
+                            (completing-read-multiple
+                             prompt choices #f #f initial-input history-spec))
                            (choices
                             (completing-read prompt choices #f #t initial-input history-spec))
                            (else (read-from-minibuffer prompt initial-input #f history-spec)))))

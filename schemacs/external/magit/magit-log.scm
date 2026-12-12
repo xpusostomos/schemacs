@@ -40,8 +40,6 @@
   ;;
   ;; **Named gaps**, each for something this tree does not have:
   ;;
-  ;;   * `crm` - `magit-log-read-revs`' multi-reading arm needs
-  ;;     `completing-read-multiple`, which magit-base signals on.
   ;;   * `which-func` - `magit-which-function` (magit-base) signals;
   ;;     so does the default of `magit-log-trace-definition-function`
   ;;     when it is called.
@@ -175,6 +173,7 @@
             (cond-let--while-let while-let)
             (cond-let--and> cond-let--and>))
     (only (schemacs custom) define-custom defgroup custom--getter)
+    (only (schemacs core crm) *crm-separator* *crm-local-completion-map*)
     (only (schemacs faces) defface)
     (only (schemacs intervals) get put)
     (only (schemacs buffer) current-buffer major-mode buffer-local-value
@@ -1056,9 +1055,7 @@ commits before and half after."
     ;; Commands - Setup Commands (`magit-log.el:674-700').
     ;;----------------------------------------------------------------
 
-    ;; Emacs's map has `:parent crm-local-completion-map'; crm.el is not
-    ;; ported, so the map is made bare (a named gap - the key is what
-    ;; keeps `magit-completing-read-multiple''s separator in a name).
+    ;; Emacs's map has `:parent crm-local-completion-map`.
     (define magit-log-read-revs-map
       (let ((map (make-sparse-keymap)))
         ;; Emacs's key spelling; a literal `" "' is "Empty key" here
@@ -1072,8 +1069,9 @@ commits before and half after."
                  ;; Emacs's `(and$ (magit-get-current-branch) (list $))'.
                  (let ((branch (magit-get-current-branch)))
                    (and branch (list branch))))
-            (let ((crm-separator "\\(\\.\\.\\.?\\|[, ]\\)")
-                  (crm-local-completion-map magit-log-read-revs-map))
+            (parameterize ((*crm-separator* "\\(\\.\\.\\.?\\|[, ]\\)")
+                           (*crm-local-completion-map*
+                            magit-log-read-revs-map))
               (split-string
                (magit-completing-read-multiple
                 "Log rev,s: "

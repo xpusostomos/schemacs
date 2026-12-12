@@ -309,7 +309,13 @@ in this way."
       ;; `server-buffer-clients' (`server.el:229'): the clients waiting
       ;; on this buffer, buffer-local.
       (let ((buffer (if (pair? rest) (car rest) (current-buffer))))
-        (buffer-local-value buffer 'server-buffer-clients #f)))
+        ;; Answer `#f` for "no clients", which is Emacs's nil: the slot
+        ;; is `'()` here when every client has gone, and `'()` is true
+        ;; in Scheme - `(unless (server-buffer-clients) ...)' then never
+        ;; fires. `with-editor-return` also `for-each`es this list, so
+        ;; the *empty* answer must not be a list.
+        (let ((value (buffer-local-value buffer 'server-buffer-clients #f)))
+          (and (pair? value) value))))
     (define (set!server-buffer-clients value . rest)
       (let ((buffer (if (pair? rest) (car rest) (current-buffer))))
         (set-buffer-local-value! buffer 'server-buffer-clients value)))
@@ -1246,7 +1252,8 @@ Server mode runs a process that accepts commands from the
                   (run-hooks *post-command-hook*))
                 (unless nowait
                   (add-hook *kill-buffer-hook* server-kill-buffer #f #t)
-                  (set!server-buffer-clients (cons proc (server-buffer-clients))))
+                  (set!server-buffer-clients
+                   (cons proc (or (server-buffer-clients) '()))))
                 (set! client-record (cons (current-buffer) client-record)))
               files)))
           (unless nowait

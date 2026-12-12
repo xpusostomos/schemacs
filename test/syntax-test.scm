@@ -19,7 +19,7 @@
         copy-syntax-table set-syntax-table with-syntax-table
         forward-word-position backward-word-position scan-sexps scan-lists
         skip-chars-forward skip-chars-backward syntax-propertize
-        *parse-sexp-ignore-comments*)
+        *parse-sexp-ignore-comments* syntax-propertize-wholelines)
   (only (schemacs marker) make-marker marker-position set-marker)
   (only (schemacs font-lock)
         font-lock-set-defaults font-lock-fontify-buffer set!font-lock-defaults!)
@@ -710,3 +710,19 @@
                #t (list-ref (syntax-ppss 3) 4))))
 
 (test-end "schemacs_editor_propertize_sentinel")
+
+;; `syntax-propertize-wholelines' (`syntax.el:152'): nil when the region
+;; is already whole lines, and the end side moves to the *next* line's
+;; beginning. Every row is Emacs 31.1's answer for "abc\ndefg\nhij".
+(test-begin "schemacs_editor_syntax_wholelines")
+(test-equal "whole-line extension answers Emacs's five rows"
+  '((1 . 5) #f (1 . 5) (5 . 10) (10 . 13))
+  (with-buffer
+   (lambda (b)
+     (insert "abc\ndefg\nhij")
+     (list (syntax-propertize-wholelines 1 3)
+           (syntax-propertize-wholelines 1 5)
+           (syntax-propertize-wholelines 2 4)
+           (syntax-propertize-wholelines 5 8)
+           (syntax-propertize-wholelines 13 13)))))
+(test-end "schemacs_editor_syntax_wholelines")

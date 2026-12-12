@@ -61,7 +61,8 @@
           ;; `delete-dups` (`subr.el`), `last` (the attribute-table's
           ;; right-aligned labels) and `add-hook` for the two face
           ;; describe functions Emacs hooks onto the list.
-          ensure-list delete-dups last add-hook car-safe cdr-safe intern-soft)
+          ensure-list delete-dups last add-hook car-safe cdr-safe intern-soft
+          split-string)
     ;; The `describe-minor-mode` family's three dependencies: the
     ;; indicator lookup and its completion table are `mouse.scm`'s (placed
     ;; there because they are what the mode line evaluates), and the seam
@@ -83,6 +84,7 @@
     ;; in *this* library's module, so they must be imported here
     (only (schemacs minibuffer) read-command read-variable
           completing-read make<history> format-prompt)
+    (only (schemacs core crm) completing-read-multiple *crm-separator*)
     (only (schemacs help)
           with-help-window help-buffer help-setup-xref
           help--key-description-fontified help-fns-function-name
@@ -1074,17 +1076,17 @@ When called from Lisp, COMMAND may also be a function object."
       ;; GNU Emacs's `read-face-name' (`faces.el:1100'): "Read and return
       ;; one or more face names, strings, prompting with PROMPT. ..."
       ;;
-      ;; Not carried, and named here: `completing-read-multiple` (crm is
-      ;; not ported), so MULTIPLE answers a one-element list and the
-      ;; prompt reads one face; the completion metadata that shows each
-      ;; candidate in its own font; and a list DEFAULT's "future history"
-      ;; (`M-n` walking the rest), of which only the first face is
-      ;; prompted with. The completion list is `face-list` rather than an
-      ;; obarray walk, and it is sorted for a stable order where Emacs
-      ;; takes obarray order.
+      ;; MULTIPLE reads through `completing-read-multiple` (crm.el), as
+      ;; the C's does. Not carried, and named here: the completion
+      ;; metadata that shows each candidate in its own font, and a list
+      ;; DEFAULT's "future history" (`M-n` walking the rest), of which
+      ;; only the first face is prompted with. The completion list is
+      ;; `face-list` rather than an obarray walk, and it is sorted for a
+      ;; stable order where Emacs takes obarray order.
       ;;--------------------------------------------------------------
       (let ((default (if (pair? args) (car args) #f))
-            (multiple (if (and (pair? args) (pair? (cdr args))) (cadr args) #f)))
+            (multiple (if (and (pair? args) (pair? (cdr args))) (cadr args) #f))
+            (defaults #f))
         (set! default (ensure-list default))
         (when default
           (set! default
@@ -1092,9 +1094,17 @@ When called from Lisp, COMMAND may also be a function object."
                     (mapconcat (lambda (f) (if (symbol? f) (symbol->string f) f))
                                default ", ")
                     (let ((first (car default)))
+                      ;; "If we only want one, and the default is more
+                      ;; than one, discard the unwanted ones and use them
+                      ;; only in the 'future history'."
+                      (set! defaults default)
                       (if (symbol? first) (symbol->string first) first)))))
-        ;; "Older versions of `read-face-name' did not append ': ' to the
-        ;; prompt ... If so, remove it."
+        (when (and default (not multiple))
+          ;; "For compatibility with `completing-read-multiple' use
+          ;; `crm-separator' to define DEFAULT if MULTIPLE is nil."
+          (set! default (car (split-string default (*crm-separator*) #t))))
+        ;; "Older versions of `read-face-name' did not append ': ' to
+        ;; the prompt ... If so, remove it."
         (set! prompt (replace-regexp-in-string ": ?\\'" "" prompt))
         (let* ((prompt (if default
                            (format-prompt prompt default)
@@ -1108,14 +1118,23 @@ When called from Lisp, COMMAND may also be a function object."
                  (set! nonalias (cons (symbol->string face) nonalias))))
            (face-list))
           (let ((table (append (sort nonalias string<?) (sort alias string<?))))
-            (let ((name (completing-read prompt table #f #t #f
-                                         *face-name-history* default)))
-              (if (and name (not (string=? name ""))
-                       (facep (string->symbol name)))
-                  (if multiple
-                      (list (string->symbol name))
-                      (string->symbol name))
-                  (if multiple '() #f)))))))
+            (if multiple
+                (let ((faces '()))
+                  (for-each
+                   (lambda (face)
+                     ;; "Ignore elements that are not faces (for example,
+                     ;; because DEFAULT was 'all faces')."
+                     (when (facep face)
+                       (set! faces (cons (string->symbol face) faces))))
+                   (completing-read-multiple prompt table #f #t #f
+                                            *face-name-history* default))
+                  (nreverse faces))
+                (let ((name (completing-read prompt table #f #t #f
+                                             *face-name-history* defaults)))
+                  (if (and name (not (string=? name ""))
+                           (facep (string->symbol name)))
+                      (string->symbol name)
+                      #f)))))))
 
     (define (variable-at-point . args)
       ;; GNU Emacs's `variable-at-point' (`help-fns.el:1304'): "Return

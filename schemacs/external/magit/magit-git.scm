@@ -128,6 +128,7 @@
     (only (schemacs core syntax-macros) dolist prog1 prog2)
     (only (schemacs core pcase) pcase pcase-lambda pcase-let pcase-let* pcase-dolist)
     (only (schemacs core derived) derived-mode-p)
+    (only (schemacs core crm) *crm-prompt*)
     (only (schemacs core eieio) cl-defgeneric cl-defmethod oref)
     (only (schemacs custom) define-custom)
     (only (schemacs command) define-command current-prefix-arg)
@@ -4633,11 +4634,10 @@ If either revision cannot be dereferenced as a commit, signal an error."
     (define (magit-read-range prompt . rest)
       ;; GNU Emacs's `magit-read-range' (`magit-git.el:2950'). The
       ;; setup hook's `(setq-local crm-separator ...)' writes the
-      ;; buffer slot `crm.el' would read; `crm.el' is not ported (its
-      ;; separator is a defcustom here only as a slot key), and
-      ;; `magit-completing-read-multiple' signals until it is
-      ;; (magit-base.scm's named gap). The C's `let' of `crm-prompt' is
-      ;; a plain local - no crm reader consults it here either.
+      ;; minibuffer buffer's `crm-separator' slot, which `crm.el`'s
+      ;; reader consults (`%crm-separator`). The C's `let' of
+      ;; `crm-prompt' binds the defcustom dynamically; here that is a
+      ;; `parameterize' of the starred parameter.
       ;;--------------------------------------------------------------
       (let ((default (and (pair? rest) (car rest))))
         (minibuffer-with-setup-hook
@@ -4646,7 +4646,7 @@ If either revision cannot be dereferenced as a commit, signal an error."
            (set-buffer-local-value! (current-buffer)
                                     'crm-separator "\\.\\.\\.?"))
          (lambda ()
-           (let ((crm-prompt "%p"))
+           (parameterize ((*crm-prompt* "%p"))
              (magit-completing-read-multiple
               (concat prompt ": ")
               (magit-list-refnames)

@@ -148,6 +148,7 @@
    *process-connection-type* *process-environment* *exec-path*
    *delete-exited-processes* *default-process-coding-system*
    process-wait-descriptors process-service-ready! process-service!
+   process-service-ready-now!
    process-alive-processes? *process-event-function*
    list-system-processes process-attributes
    make-network-process process-contact format-network-address)
@@ -571,11 +572,34 @@
     ;; redisplays when a timer ran, which is what shows a sentinel's
     ;; message.
 
+    (define (process-service-ready-now!)
+      ;; Read whatever is readable *now* and report status changes. This
+      ;; is the half of `process-service-ready!` that needs no `ready`
+      ;; list from a waiting `select`: a descriptor with bytes or a
+      ;; pending connection is found with a zero-timeout `select`.
+      ;;
+      ;; **The Gtk front end has no `select` to wait on descriptors**, so
+      ;; its poll timer runs this; without it an idle windowed editor
+      ;; never read asynchronous process output and **never accepted an
+      ;; Emacs server connection** - which is why `git commit` from Magit
+      ;; opened no COMMIT_EDITMSG there (`emacsclient` connected to the
+      ;; listening socket and nobody accepted it). The terminal's own
+      ;; read still calls `process-service-ready!` for its `ready` set;
+      ;; this call is then a harmless zero-timeout second opinion.
+      ;;--------------------------------------------------------------
+      (let* ((descs (process-wait-descriptors))
+             (ready (and (pair? descs)
+                         (car (select descs '() '() 0)))))
+        (if (pair? ready)
+            (process-service-ready! ready)
+            0)))
+
     (define (ensure-process-poll!)
       (unless %process-poll-timer
         (set! %process-poll-timer
               (run-at-time %process-poll-delay %process-poll-delay
                            (lambda ()
+                             (process-service-ready-now!)
                              (process-service!)
                              (unless (process-alive-processes?)
                                (when %process-poll-timer

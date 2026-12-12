@@ -172,6 +172,7 @@
         (schemacs core cl-print)
         (schemacs core cursor-sensor)
         (schemacs core cl-lib)
+        (schemacs core crm)
         (schemacs core let-alist)
         (schemacs core cl-macs)
         (schemacs core cl-seq)

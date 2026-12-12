@@ -52,7 +52,7 @@
        make-abbrev-table define-abbrev set!local-abbrev-table
        set!abbrev-mode-variable! abbrev-mode-variable)
  (only (schemacs keyboard)
-       key-binding
+       key-binding *minor-mode-overriding-map-alist*
        command-remapping dispatch-key-event dispatch-input-event timer-check!
        *unread-command-events*
        recursive-edit exit-recursive-edit recursion-depth
@@ -205,6 +205,9 @@
        minibuffer--bitset minibuffer-complete minibuffer-complete-and-exit
        minibuffer-complete-word minibuffer-completion-help
        completion--complete-and-exit
+       completion-in-region completion-in-region-mode
+       *completion-in-region--data* *completion-in-region-function*
+       *completion-in-region-mode-predicate*
        *minibuffer-completion-table* *minibuffer-completion-predicate*
        *minibuffer-completion-confirm* minibuffer-confirm-exit-commands
        internal-complete-buffer internal-complete-buffer-except
@@ -218,6 +221,7 @@
        minibuffer-set-contents! minibufferp
        read-from-minibuffer *minibuffer-setup-hook*)
  (only (schemacs buffer) mark-active)
+ (only (schemacs data) default-value)
  (only (schemacs command) *mark-even-if-inactive*)
  (only (schemacs command)
        *read-string-function* *read-number-function*
@@ -1688,10 +1692,13 @@
     (with-current-buffer mb-ed (insert "ap"))
     (parameterize ((*current-frame* frame)
                    (*minibuffer* mb)
+                   (*minibuffer-completion-table*
+                    (table-of '("apple" "apricot")))
+                   (*minibuffer-completion-predicate* #f)
+                   (*current-buffer* mb-ed)
                    (*echo-area-buffer* mb-ed)
                    (*current-keymap* minibuffer-local-completion-map))
-      (let ((bits (completion--do-completion
-                   "ap" (table-of '("apple" "apricot")) #f 2 #f)))
+      (let ((bits (completion--do-completion 1 (point-max) #f #f)))
         (list (minibuffer-contents) bits)))))
 
 ;; ...and when what is typed is already the only candidate, `try-completion'
@@ -1705,11 +1712,41 @@
     (with-current-buffer mb-ed (insert "apple"))
     (parameterize ((*current-frame* frame)
                    (*minibuffer* mb)
+                   (*minibuffer-completion-table* (table-of '("apple")))
+                   (*minibuffer-completion-predicate* #f)
+                   (*current-buffer* mb-ed)
                    (*echo-area-buffer* mb-ed)
                    (*current-keymap* minibuffer-local-completion-map))
-      (let ((bits (completion--do-completion
-                   "apple" (table-of '("apple")) #f 5 #f)))
+      (let ((bits (completion--do-completion 1 (point-max) #f #f)))
         (list (minibuffer-contents) bits)))))
+
+;; `completion-in-region' is the region half of TAB: the same
+;; `completion--do-completion`, driven over BEG..END. `completion--
+;; in-region` turns on the transient `completion-in-region-mode` only
+;; when `completion-in-region-mode-predicate` is bound (Emacs's
+;; `(when completion-in-region-mode-predicate ...)`), which is what
+;; `completion-at-point` does and a direct call does not. Emacs 31.1's
+;; answers: t and the text completed, and the mode back off by the time
+;; the call returns - `completion--in-region-1`'s tail turns it off when
+;; no completions window is displayed (`minibuffer.el:1815`), which is
+;; the state a direct call is in.
+(test-equal '(#t "apple" #f #f)
+  (let* ((ed (allocate-buffer))
+         (frame (test-frame ed)))
+    (with-current-buffer ed (insert "app"))
+    (parameterize ((*current-frame* frame)
+                   (*current-buffer* ed)
+                   (*echo-area-buffer* #f)
+                   (*minor-mode-overriding-map-alist* '()))
+      (let ((result (completion-in-region 1 (point-max)
+                                          (table-of '("apple" "apricot"))
+                                          (lambda (x) #t))))
+        (let ((text (buffer-string))
+              (mode-on (default-value 'completion-in-region-mode))
+              (overriding (and (pair? (*minor-mode-overriding-map-alist*))
+                               (eq? (caar (*minor-mode-overriding-map-alist*))
+                                    'completion-in-region-mode))))
+          (list result text mode-on overriding))))))
 
 ;;--------------------------------------------------------------------
 ;; Reading a buffer name
@@ -1792,8 +1829,11 @@
   ;; "Confirm" case). A frame is needed because the "Confirm" is said in
   ;; the echo area.
   ;;--------------------------------------------------------------
-  (let ((frame (test-frame (allocate-buffer))))
+  (let ((frame (test-frame (allocate-buffer)))
+        (ed (allocate-buffer)))
+    (with-current-buffer ed (insert string))
     (parameterize ((*current-frame* frame)
+                   (*current-buffer* ed)
                    (*minibuffer-completion-table* (table-of '("apple")))
                    (*minibuffer-completion-predicate* #f)
                    (*minibuffer-completion-confirm* confirm)
@@ -1802,7 +1842,7 @@
                    (*echo-area-buffer* #f))
       (let ((calls '()))
         (completion--complete-and-exit
-         string
+         1 (point-max)
          (lambda () (set! calls (cons 'exit calls)))
          (lambda () (set! calls (cons 'complete calls))))
         (if (null? calls) 'nothing (car calls))))))

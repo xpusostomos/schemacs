@@ -312,3 +312,23 @@
               '(bold)
               (list (face-at b 5))))
 (test-end "schemacs_font_lock_no_defaults")
+
+;; `font-lock-extend-region-wholelines` (`font-lock.el:1186') answers
+;; non-nil only when it moved a boundary - nil when the region is already
+;; whole lines. **That nil is load-bearing**: the walk in
+;; `font-lock-default-fontify-region` restarts on a non-nil answer, and a
+;; function that always answered true looped for ever once a second
+;; extend function existed (a git commit buffer's). Emacs's answers for
+;; the same two calls.
+(test-begin "schemacs_editor_font_lock_wholelines")
+(test-equal '(#t (1 . 5) #f)
+  (let ((b (allocate-buffer)))
+    (set-buffer b)
+    (erase-buffer)
+    (insert "abc\ndefg\n")
+    (parameterize ((*font-lock-beg* 1) (*font-lock-end* 3))
+      (let ((first (font-lock-extend-region-wholelines)))
+        (list (and first #t)
+              (cons (*font-lock-beg*) (*font-lock-end*))
+              (and (font-lock-extend-region-wholelines) #t))))))
+(test-end "schemacs_editor_font_lock_wholelines")

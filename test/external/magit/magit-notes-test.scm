@@ -4,14 +4,15 @@
 ;;
 ;; Every expectation was measured on Emacs 31.1 with Magit 4.7.2 first.
 ;; `magit-notes-read-refs' reads with `completing-read-multiple' (crm),
-;; which is not ported, so the suite asserts the named gap instead.
+;; driven here through a scripted `<test-display>'.
 ;;--------------------------------------------------------------
 (import
  (scheme base)
  (only (guile) parameterize)
  (only (srfi 64) test-assert test-equal test-begin test-end)
  (only (oop goops) make)
- (only (schemacs test-display) <test-display>)
+ (only (schemacs test-display) <test-display> test-display-script
+       set!test-display-script)
  (only (schemacs dispnew) current-display)
  (only (schemacs buffer) allocate-buffer *current-buffer*
        set!buffer-default-directory)
@@ -21,6 +22,8 @@
  (only (schemacs callproc) call-process)
  (only (schemacs fns) plist-get)
  (only (schemacs command) command-record-named)
+ (only (schemacs character) kbd)
+ (only (schemacs keyboard) *unread-command-events*)
  (only (schemacs transient) transient--get-children)
  (only (schemacs external magit magit-git) magit-set)
  (only (schemacs external magit magit-base)
@@ -155,11 +158,15 @@
         (magit-notes-read-ref "P" #f 'h)
         seen)))
 
-  (test-equal "the multi-ref reader signals the crm gap"
-    #t
-    (guard (e (#t #t))
-      (magit-notes-read-refs "P")
-      #f))
+  (test-equal '("refs/notes/myref")
+    (parameterize ((current-display %test-display)
+                   (*current-frame* %frame)
+                   (*frame-list* (list %frame))
+                   (*echo-area-buffer* #f)
+                   (*unread-command-events* '()))
+      (set! (test-display-script %test-display)
+            (list #\m #\y #\r #\e #\f (vector-ref (kbd "RET") 0)))
+      (magit-notes-read-refs "P")))
 
   ;;------------------------------------------------------------
   ;; The commands are registered

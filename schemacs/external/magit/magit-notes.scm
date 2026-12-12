@@ -9,10 +9,6 @@
   ;; and resolves it later (the magit-log `:-L` precedent). Everything
   ;; else is in Emacs's order.
   ;;
-  ;; **Gap**: `magit-notes-read-refs' reads several refs, i.e.
-  ;; `completing-read-multiple' (`crm.el'), which needs
-  ;; `completion-in-region' - not ported. It signals by name, the same
-  ;; gap `magit-completing-read-multiple' carries.
   (export magit-notes-merging-p magit-notes-read-ref magit-notes-read-refs
           magit-notes magit-core.notesRef magit-notes.displayRef
           magit-global-core.notesRef magit-global-notes.displayRef
@@ -40,6 +36,7 @@
     (only (schemacs fileio) file-directory-p)
     (only (schemacs diredc) directory-files)
     (only (schemacs command) define-command)
+    (only (schemacs core crm) completing-read-multiple)
     (only (schemacs transient)
           transient-define-prefix transient-define-infix
           transient-define-argument transient-args)
@@ -74,7 +71,20 @@
             (concat "refs/notes/" ref)))))
 
     (define (magit-notes-read-refs prompt . _rest)
-      (error "magit-notes-read-refs needs completing-read-multiple (crm.el), which is not ported"))
+      ;; `magit-notes.el:178'.
+      (mapcar (lambda (ref)
+                (if (string-prefix-p "refs/" ref)
+                    ref
+                    (concat "refs/notes/" ref)))
+              (completing-read-multiple
+               (concat prompt ": ")
+               (magit-list-notes-refnames) #f #f
+               (mapconcat (lambda (ref)
+                            (if (string-prefix-p "refs/notes/" ref)
+                                (%substring ref 11 (string-length ref))
+                                ref))
+                          (magit-get-all "notes.displayRef")
+                          ","))))
 
     ;;----------------------------------------------------------------
     ;; Commands - `:35-163'.

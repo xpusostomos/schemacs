@@ -29481,3 +29481,77 @@ tests. What the next session needs:
 Remaining on the old unported list: diff-mode, the vc family,
 crm/completion-in-region, `make-indirect-buffer`, and the separate
 packages (epa, message, project, Info, gravatar, icons, elp, forge).
+
+# Handoff - `completion-in-region`, `crm.el`, and the Gtk commit editor
+# (2026-12-12)
+
+## What landed
+
+- **`completion-in-region` and `completion-at-point`** in
+  `minibuffer.scm`: the region-based `completion--do-completion`,
+  `completion--in-region(-1)`, the transient
+  `completion-in-region-mode` over `minor-mode-overriding-map-alist`,
+  `completion-at-point-functions`/`completion--capf-wrapper`,
+  `completion-at-point`, `completion-help-at-point`,
+  `completion-table-with-context`, and
+  `minibuffer-visible-completions--maybe-compose-map` (a named no-op:
+  the option and its arrow maps are not carried). RET in the mode's
+  map is omitted (needs the menu `:filter`); M-RET chooses.
+- **`schemacs/core/crm.scm`** (new): `completing-read-multiple` and the
+  whole of `crm.el`. The read is `%crm-read`, answering
+  `(INPUT . ELEMENTS)`; `crm-separator` and the two maps are parameters
+  (`*crm-separator*`, `*crm-local-completion-map*`,
+  `*crm-local-must-match-map*`), and `%crm-separator` reads a
+  `crm-separator` buffer slot first. `magit-completing-read-multiple`,
+  `magit-read-range` and `magit-notes-read-refs` now use it;
+  `read-face-name` reads MULTIPLE through it.
+- **`process-service-ready-now!`** in `process.scm`: a zero-timeout
+  `select` over `process-wait-descriptors` plus `process-service-ready!`.
+  The Gtk poll timer calls it, so a windowed editor reads asynchronous
+  process output and **accepts Emacs server connections while idle**;
+  this is what `c git commit` needed to open COMMIT_EDITMSG at all.
+- **The font-lock extend walk**: reads
+  `(hook-value *font-lock-extend-region-functions*)` (the `#t` LOCAL
+  marker was being applied - "Wrong type to apply: #t");
+  `syntax-propertize-wholelines` answers nil when the region is already
+  whole lines (and takes the end to the next line's beginning);
+  `font-lock-extend-region-wholelines` answers an explicit #f when
+  unchanged; `git-commit-extend-region-summary-line` uses `when-e`.
+  Without those nils the walk restarts for ever once a second function
+  is on the hook - the commit-buffer spin.
+- **`server-buffer-clients`** answers #f for no clients (it answered
+  `'()`, true in Scheme), and `server-visit-files` conses onto
+  `(or ... '())`; `with-editor-cancel`/`finish` pass their post hooks as
+  values and the pre hooks as parameters; `git-commit-cancel-message`
+  reads the hook through `hook-value`.
+- **`widget-complete`**'s list arm is `completion-in-region`.
+
+## Verified
+
+A live Gtk editor under broadway drove `c c` (two enqueued `c` key
+items on the frame's display) and COMMIT_EDITMSG appeared; `C-c C-k`
+(dispatched as the real Gtk integer events,
+`(+ 99 (ash 4 32))` then `(+ 107 (ash 4 32))`) killed the buffer,
+dropped the server client and aborted git, with Emacs's "Commit
+canceled. Message saved to `log-edit-comment-ring'". The earlier
+symptom, "Wrong type to apply: #t", was the font-lock walk above.
+
+## Notes for the next session
+
+- **A Gtk editor is serviced by its poll timer, not by a select.** Any
+  new descriptor kind (a server, process output) needs
+  `process-service-ready-now!` or an equivalent; a `select`-only path
+  in the terminal will not run there.
+- **Tests**: `test/core/crm-test.scm` is new and registered; the other
+  new rows are in `test/process-network-test.scm`,
+  `test/syntax-test.scm`, `test/font-lock-test.scm`,
+  `test/external/magit/git-commit-test.scm`,
+  `test/external/with-editor-test.scm`, `test/wid-edit-test.scm`, and
+  `test/apps/tty-editor-test.scm`. `tools/gen-imports.scm` was run and
+  `imports.scm` compiled.
+- **Still named**: `minibuffer-visible-completions`' arrow-key
+  navigation; `completion-in-region-mode-map`'s RET `:filter`;
+  `crm.el`'s `inherit-input-method`. The remaining unported list is
+  unchanged: diff-mode, the vc family, `make-indirect-buffer`, and the
+  separate packages (epa, message, project, Info, gravatar, icons, elp,
+  forge).

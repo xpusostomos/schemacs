@@ -17,7 +17,7 @@
        with-editor-server-window-alist with-editor-mode
        with-editor-mode-variable with-editor-finish-query-functions
        with-editor-cancel-query-functions *with-editor-mode-lighter*
-       shell-command-with-editor-mode)
+       with-editor-cancel shell-command-with-editor-mode)
  (only (schemacs process)
        start-process start-file-process process-live-p process-status
        accept-process-output delete-process process-filter get-buffer-process)
@@ -28,8 +28,9 @@
        *current-buffer* allocate-buffer current-buffer get-buffer get-buffer-create
        buffer-name with-current-buffer
        with-current-buffer buffer-live-p erase-buffer
-       set!buffer-default-directory buffer-local-value)
- (only (schemacs editfns) message buffer-string)
+       set!buffer-default-directory buffer-local-value
+       set-buffer-local-value! set!buffer-file-name buffer-modified-p)
+ (only (schemacs editfns) message insert buffer-string current-message)
  (only (schemacs frame) new-frame *current-frame* *frame-list*
        *echo-area-buffer*)
  (only (schemacs env) *process-environment* getenv setenv)
@@ -140,5 +141,25 @@
 ;;----------------------------------------------------------------------
 (parameterize ((*server-name* %name))
   (server-stop))
+
+;; `with-editor-cancel' (`with-editor.el:369') with no client: it saves
+;; the buffer, deletes the file, kills the buffer, and says the message
+;; the buffer-local `with-editor-cancel-message' procedure answers. A
+;; regression test for two port slips: the post-cancel hook was *called*
+;; as a function (it is a plain list here - "Wrong type to apply: ()"),
+;; and the hooks now run through their merged values.
+(test-equal '(#t #f "Bye now")
+  (let* ((path (make-temp-file "with-editor-cancel-test"))
+         (b (get-buffer-create "*with-editor-cancel-test*")))
+    (with-current-buffer b
+      (set!buffer-file-name b path)
+      (insert "message text\n")
+      (set-buffer-local-value! b 'with-editor-cancel-message
+                               (lambda () "Bye now"))
+      (with-editor-mode 1)
+      (with-editor-cancel #f))
+    (list (not (buffer-live-p b))
+          (file-exists-p path)
+          (current-message))))
 
 (test-end "schemacs_external_with_editor")

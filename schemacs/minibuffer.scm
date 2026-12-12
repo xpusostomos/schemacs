@@ -165,7 +165,7 @@
           narrow-map
           text-editor-cursor-column text-editor-cursor-line)
     (only (schemacs fns) %count-lines concat string-search compare-strings
-          delete)
+          delete nth nthcdr plist-get hash-table-p)
     ;; `forward-char' is `cmds.c''s and lives in `(schemacs cmds)'.
     (only (schemacs cmds) backward-char forward-char)
     (only (schemacs search) match-beginning search-backward search-forward
@@ -245,7 +245,8 @@
     (only (schemacs dispnew) *cursor-in-echo-area*)
     ;; `minibuffer_unwind` reads the start and point `set_window_buffer`
     ;; recorded as markers.
-    (only (schemacs marker) marker-position set-marker)
+    (only (schemacs marker) marker-position set-marker copy-marker markerp
+          marker-buffer)
     (only (schemacs frame)
           *current-frame* *echo-area-buffer* *minibuffer*
           *max-mini-window-height* *resize-mini-windows*
@@ -258,6 +259,7 @@
           ;; the completions window's display, as
           ;; `completion--in-region-1` reads and moves it
           frame-visible-p set-window-start! %window-start-set!
+          *post-command-hook*
           window-frame window-point
           ;; `completion-setup-function` offers the mouse only where
           ;; there is one (`display-mouse-p`, `simple.el:10789`); this
@@ -279,12 +281,13 @@
     ;; is written with it, as Emacs writes it.
     ;; `completion-list-candidate-at-point` tests `(/= pt (point-max))`
     ;; as Emacs's does; `/=` is `(schemacs data)`'s.
-    (only (schemacs data) /= listp)
+    (only (schemacs data) /= listp default-value set-default)
     ;; `eval-expression--debug` calls the `debugger` variable directly
     ;; (`simple.el:2135`); `(schemacs core debug)` installs `debug` in it.
-    (only (schemacs eval) *debugger*)
+    (only (schemacs eval) *debugger* run-hook-wrapped funcall)
     (only (schemacs subr) apply-partially assq-delete-all
-          error-message-string last user-error
+          error-message-string last user-error add-hook remove-hook
+          car-safe
           ;; `choose-completion`'s EVENT is the posn of the click or key;
           ;; these are `subr.el`'s accessors.
           event-start posn-window posn-point
@@ -294,6 +297,7 @@
     ;; `(schemacs simple)`; the macro is `derived.el`'s and lives in the
     ;; core library.
     (only (schemacs core derived) define-derived-mode)
+    (only (schemacs core easy-mmode) define-minor-mode)
     ;; `caddr' is `(scheme cxr)'s: a style's entry in
     ;; `completion-styles-alist' is a four-element list.
     (only (scheme cxr) caddr)
@@ -302,6 +306,7 @@
     ;; called again.
     (only (schemacs keyboard)
           abort-recursive-edit exit-recursive-edit read-key-event
+          *minor-mode-overriding-map-alist* *unread-command-events*
           *minibuffer-depth-function*
           recursive-edit-1 signal-quit
           ;; `yes-or-no-p`'s pause after an answer that is neither yes
@@ -334,7 +339,8 @@
     ;; The global map `minibuffer-local-map' is built from, and the local
     ;; map it becomes while it is read.
     (only (schemacs keymap)
-          define-key *current-keymap* *default-keymap* key-description)
+          define-key make-sparse-keymap *current-keymap* *default-keymap*
+          key-description)
     ;; `fringe-query-style` prompts through `completing-read`; the
     ;; fringe library is below the minibuffer, so it asks through this
     ;; seam and the installer at the end of the file supplies it.
@@ -373,8 +379,9 @@
    *confirm-nonexistent-file-or-buffer*
    internal-complete-buffer internal-complete-buffer-except
    assoc-string
-   complete-with-action completion-table-with-predicate
-   completion-table-with-metadata
+   complete-with-action completion-table-with-context
+   completion-table-with-predicate completion-table-with-metadata
+   minibuffer-visible-completions--maybe-compose-map
    minibuffer-with-setup-hook
    minibuffer--bitset
    minibuffer-complete-and-exit
@@ -440,6 +447,16 @@ read-number-history
    goto-line-read-args goto-line-relative
    make<minibuffer>
    minibuffer-complete
+   completion-in-region completion--in-region
+   *completion-in-region-functions* *completion-in-region-function*
+   *completion-in-region--data* *completion-in-region-mode-predicate*
+   *completion-in-region-mode--predicate*
+   completion-in-region-mode completion-in-region-mode-map
+   completion-in-region--single-word completion--in-region-1
+   *completion-at-point-functions* completion-at-point
+   completion-help-at-point completion--capf-wrapper
+   *completion--capf-misbehave-funs* *completion--capf-safe-funs*
+   *completion-extra-properties* *completion-auto-select*
    minibuffer-completion-help
    *minibuffer-depth* minibuffer-depth active-minibuffer-window
    *enable-recursive-minibuffers*
@@ -1619,6 +1636,25 @@ previous element of the minibuffer history in the minibuffer."
       ;;--------------------------------------------------------------
       (make-parameter #f))
 
+    (define *completion-extra-properties* (make-parameter '()))
+    ;; ^ GNU Emacs's `completion-extra-properties` (`:2685`), a property
+    ;; list the completion front-end binds around a completion job. A
+    ;; parameter because `completion-at-point` binds it (`let` in the C).
+
+    (define *completion-auto-select* (make-parameter #f))
+    ;; ^ `completion-auto-select` is a defcustom in `simple.el` in
+    ;; Emacs 31; this tree does not carry the file's completion half, so
+    ;; the value lives here for `completion--in-region-1`'s use, with
+    ;; Emacs's default nil.
+
+    (define (completion--flush-all-sorted-completions . args)
+      ;; GNU Emacs's `completion--flush-all-sorted-completions`
+      ;; (`minibuffer.el:1833`): drop the cached all-sorted list. **The
+      ;; cache itself is not carried** - nothing here cycles through
+      ;; `completion-all-sorted-completions` - so this is the call site's
+      ;; name with nothing to flush. A named gap, not an error.
+      #f)
+
     (define (completion-candidates-message candidates)
       ;; How the candidates are shown when there is nothing to complete:
       ;; one long line in the echo area, where Emacs would open a
@@ -1630,7 +1666,7 @@ previous element of the minibuffer history in the minibuffer."
             (loop (cdr rest)
                   (string-append acc (if (string=? acc "") "" "  ") (car rest))))))
 
-    (define-command (minibuffer-completion-help)
+    (define-command (minibuffer-completion-help . args)
       ;; GNU Emacs's `minibuffer-completion-help': show what the text
       ;; could complete to. A command, because `?' is bound to it.
       ;;
@@ -1649,11 +1685,15 @@ previous element of the minibuffer history in the minibuffer."
       ;;--------------------------------------------------------------
       "Show the possible completions of the text in the minibuffer."
       (interactive)
-         (let* ((typed (or (minibuffer-contents) ""))
+         (let* ((start (or (and (pair? args) (car args))
+                           (minibuffer-prompt-end)))
+                (end (or (and (pair? args) (pair? (cdr args)) (cadr args))
+                         (point-max)))
+                (typed (buffer-substring-no-properties start end))
                 (candidates (completion-all-completions
                              typed (*minibuffer-completion-table*)
                              (*minibuffer-completion-predicate*)
-                             (string-length typed))))
+                             (- (point) start))))
            (cond
             ((not candidates)
              (completion--message "No match"))
@@ -1702,8 +1742,7 @@ previous element of the minibuffer history in the minibuffer."
                  ;; front of the text, so the prompt's end is the base.
                  (set-buffer-local-value!
                   filled 'completion-base-position
-                  (list (+ (minibuffer-prompt-end) base-size)
-                        (+ (minibuffer-prompt-end) (string-length typed))))
+                  (list (+ start base-size) end))
                  ;; `temp-buffer-window-show` (`window.el:138`): the
                  ;; window shown becomes `minibuffer-scroll-window`, and
                  ;; its start is the beginning of the list - point in the
@@ -1817,11 +1856,11 @@ previous element of the minibuffer history in the minibuffer."
                  (window-live-p minibuffer-scroll-window)
                  (frame-visible-p (window-frame minibuffer-scroll-window)))
             (begin (completion--scroll-completions) #f)
-            (completion--do-completion typed
-                                       (*minibuffer-completion-table*)
-                                       (*minibuffer-completion-predicate*)
-                                       (string-length typed)
-                                       #f))))
+            ;; Emacs passes the field's boundaries; the prompt is the
+            ;; minibuffer buffer's first characters, so the field starts
+            ;; at its end.
+            (completion--do-completion (minibuffer-prompt-end) (point-max)
+                                       #f #f))))
 
     (define (read-char-from-minibuffer prompt . rest)
       ;; GNU Emacs's `read-char-from-minibuffer': ask a question whose
@@ -2414,7 +2453,20 @@ updated for subsequent attempts to complete."
       (insert newtext)
       (goto-char (+ beg (string-length newtext))))
 
-    (define (completion--do-completion string table predicate point expect-exact)
+    (define (completion--do-completion beg end . rest)
+      ;; GNU Emacs's `(completion--do-completion BEG END &optional
+      ;; TRY-COMPLETION-FUNCTION EXPECT-EXACT)' (`minibuffer.el:1593'):
+      ;; the field is BEG..END *in the current buffer*, and the text,
+      ;; PONT and the table are read here. **A region completion in a
+      ;; normal buffer and a minibuffer completion are the same call**;
+      ;; this used to take (STRING TABLE PREDICATE POINT), which is why
+      ;; `completion-in-region` could not be written.
+      (let* ((try-function (and (pair? rest) (car rest)))
+             (expect-exact (and (pair? rest) (pair? (cdr rest)) (cadr rest)))
+             (table (*minibuffer-completion-table*))
+             (predicate (*minibuffer-completion-predicate*))
+             (string (buffer-substring-no-properties beg end))
+             (point (- (point) beg)))
       ;; GNU Emacs's `completion--do-completion': complete STRING, put the
       ;; result in the minibuffer, and answer the bitset saying what
       ;; happened.
@@ -2434,7 +2486,8 @@ updated for subsequent attempts to complete."
       ;; Not ported: the `completion-cycle-threshold' cycling and the
       ;; metadata (`completion--field-metadata').
       ;;--------------------------------------------------------------
-      (let ((comp (completion-try-completion string table predicate point)))
+      (let ((comp ((or try-function completion-try-completion)
+                   string table predicate point)))
         (cond
          ((not comp)
           (completion--message "No match")
@@ -2451,8 +2504,7 @@ updated for subsequent attempts to complete."
                  (unchanged (string=? completion string))
                  (exact (test-completion completion table predicate)))
             (unless unchanged
-              (completion--replace (minibuffer-prompt-end) (point-max)
-                                   completion))
+              (completion--replace beg end completion))
             ;; Which of the three things happened decides what is said,
             ;; and the order of the three is Emacs's - and it is the
             ;; order that matters most, because the first case covers
@@ -2475,7 +2527,7 @@ updated for subsequent attempts to complete."
              (completed (minibuffer-hide-completions))
              ((not exact)
               (if (*completion-auto-help*)
-                  (minibuffer-completion-help)
+                  (minibuffer-completion-help beg end)
                   (completion--message "Next char not unique")))
              (else
               ;; If the last exact completion and this one were the
@@ -2487,10 +2539,10 @@ updated for subsequent attempts to complete."
               ;; second TAB on a directory with nothing typed after it.
               (when (and (eq? (*this-command*) (*last-command*))
                          (*completion-auto-help*))
-                (minibuffer-completion-help))
+                (minibuffer-completion-help beg end))
               (unless expect-exact
                 (completion--message "Complete, but not unique"))))
-            (minibuffer--bitset completed #t exact))))))
+            (minibuffer--bitset completed #t exact)))))))
 
       ;; GNU Emacs's `minibuffer-complete-and-exit' (RET in a
       ;; `require-match' minibuffer): leave if what is typed is a valid
@@ -2522,19 +2574,20 @@ updated for subsequent attempts to complete."
       ;; `confirm-after-completion', and `completing-read' now binds it
       ;; from REQUIRE-MATCH with Emacs's own line.
       ;;--------------------------------------------------------------
-    (define (completion--complete-and-exit string exit-function completion-function)
+    (define (completion--complete-and-exit beg end exit-function
+                                           completion-function)
       ;; GNU Emacs's `completion--complete-and-exit' (`:2128'): "Exit from
       ;; `require-match' minibuffer. COMPLETION-FUNCTION is called if the
       ;; current buffer's content does not appear to be a match."
       ;;
-      ;; Emacs's BEG and END address the completion *field*, which are
-      ;; buffer positions there because the prompt is the minibuffer's own
-      ;; text; here the field is the whole of what was typed, and they are
-      ;; the empty string and the whole of it.
+      ;; BEG and END address the completion *field*. For the minibuffer
+      ;; they are the prompt's end and `point-max`; a region completion
+      ;; in a normal buffer passes its own.
       ;;--------------------------------------------------------------
+      (let ((string (buffer-substring-no-properties beg end)))
       (cond
        ;; Allow user to specify null string
-       ((= 0 (string-length string)) (exit-function))
+       ((= beg end) (exit-function))
        ;; The CONFIRM argument is a predicate.
        ((procedure? (*minibuffer-completion-confirm*))
         (if ((*minibuffer-completion-confirm*) string)
@@ -2555,7 +2608,7 @@ updated for subsequent attempts to complete."
                        ;; replace the whole thing with a call to
                        ;; do-completion."
                        (= (string-length string) (string-length compl)))
-              (completion--replace (minibuffer-prompt-end) (point-max)
+              (completion--replace beg end
                                    compl))))
         (exit-function))
        ;; The user is permitted to exit with an input that's rejected by
@@ -2574,9 +2627,11 @@ updated for subsequent attempts to complete."
             ;; `cond' falls through on.
             (begin (minibuffer-message "Confirm")
                    #f)))
-       (else (completion-function))))
+       (else (completion-function)))))
 
-    (define (completion-complete-and-exit string exit-function)
+    (define (completion-complete-and-exit beg end exit-function)
+
+
       ;; GNU Emacs's `completion-complete-and-exit' (`:2113'): complete
       ;; the field, and let the bitset of that completion decide. The
       ;; `condition-case'-to-1 is Emacs's, and it is not a formality - an
@@ -2585,14 +2640,10 @@ updated for subsequent attempts to complete."
       ;; than swallowed.
       ;;--------------------------------------------------------------
       (completion--complete-and-exit
-       string exit-function
+       beg end exit-function
        (lambda ()
          (let ((bits (guard (e (else 1))
-                       (completion--do-completion
-                        string (*minibuffer-completion-table*)
-                        (*minibuffer-completion-predicate*)
-                        (string-length string)
-                        #t))))
+                       (completion--do-completion beg end #f #t))))
            (cond
             ((or (= bits 1) (= bits 3)) (exit-function))
             ((= bits 7)
@@ -2614,7 +2665,7 @@ updated for subsequent attempts to complete."
       (when (completion--selected-candidate)
         (minibuffer-choose-completion #t #t))
       (unless no-exit
-        (completion-complete-and-exit (or (minibuffer-contents) "")
+        (completion-complete-and-exit (minibuffer-prompt-end) (point-max)
                                       exit-minibuffer)))
 
     (define (completion--try-word-completion string table predicate point)
@@ -2642,20 +2693,300 @@ updated for subsequent attempts to complete."
       ;; single word.
       ;;--------------------------------------------------------------
     (define-command (minibuffer-complete-word)
-      "Complete the minibuffer contents at most a single word (SPC)."
+      "Complete the minibuffer contents at most a single word.
+After one word is completed as much as possible, a space or hyphen
+is added, provided that matches some possible completion.
+Return nil if there are no valid completions, else t."
       (interactive)
-      (let* ((typed (or (minibuffer-contents) ""))
-             (comp (completion--try-word-completion
-                    typed (*minibuffer-completion-table*)
-                    (*minibuffer-completion-predicate*)
-                    (string-length typed))))
+      ;; `minibuffer.el:2277' - the C's whole body.
+      ;;--------------------------------------------------------------
+      (completion-in-region--single-word (minibuffer-prompt-end)
+                                         (point-max)))
+
+    (define (completion-in-region--single-word beg end)
+      ;; `minibuffer.el:2286'.
+      ;;--------------------------------------------------------------
+      (let ((bits (completion--do-completion beg end
+                                             completion--try-word-completion
+                                             #f)))
+        (if (= bits 0) #f #t)))
+
+    ;;----------------------------------------------------------------
+    ;; `completion-in-region' - `minibuffer.el:3125'-`:3410'
+    ;;
+    ;; The half of completion that acts on a *region* of any buffer,
+    ;; which is what `completion-at-point-functions', crm's element
+    ;; completion and wid-edit's `widget-complete' use. `completion--
+    ;; do-completion` above is region-based now (`minibuffer.el:1593`),
+    ;; so this is the driver around it rather than a second engine.
+    ;;----------------------------------------------------------------
+
+    (define *completion-in-region-functions* (make-parameter '()))
+    ;; ^ Emacs's obsolete wrapper hook `completion-in-region-functions`;
+    ;; carried so the variable exists, and nothing wraps through it (the
+    ;; `with-wrapper-hook' machinery is not ported).
+
+    (define *completion-in-region-function* (make-parameter #f))
+    ;; ^ GNU Emacs's `completion-in-region-function` (`:3131`): "Function
+    ;; to perform the job of `completion-in-region`. The function is
+    ;; called with 4 arguments: START END COLLECTION PREDICATE." A
+    ;; parameter because callers `let`-bind it. Its default,
+    ;; `completion--in-region`, is installed at the end of this block,
+    ;; after its definition.
+
+    (define *completion-in-region--data* (make-parameter #f))
+    ;; ^ Emacs's `completion-in-region--data` (`:3137`): (START-MARKER
+    ;; END-MARKER COLLECTION PREDICATE) while the mode is on.
+
+    (define *completion-in-region-mode-predicate* (make-parameter #f))
+    ;; ^ Emacs's `completion-in-region-mode-predicate`.
+
+    (define *completion-in-region-mode--predicate* (make-parameter #f))
+    ;; ^ Emacs's `completion-in-region-mode--predicate`: the copy the
+    ;; mode keeps for its post-command hook.
+
+    (define (completion-in-region start end collection . rest)
+      "Complete the text between START and END using COLLECTION.
+Point needs to be somewhere between START and END.
+PREDICATE (a function called with no arguments) says when to exit.
+This calls the function that `completion-in-region-function' specifies
+\(passing the same four arguments that it received) to do the work,
+and returns whatever it does.  The return value should be nil
+if there was no valid completion, else t."
+      ;; `minibuffer.el:3150'.
+      ;;--------------------------------------------------------------
+      (let ((predicate (if (pair? rest) (car rest) #f)))
+        (unless (<= start (point) end)
+          (error "Assertion failed: (<= start (point) end)"))
+        (funcall (*completion-in-region-function*)
+                 start end collection predicate)))
+
+    (define (completion--in-region start end collection . rest)
+      "Default function to use for `completion-in-region-function'.
+Its arguments and return value are as specified for `completion-in-region'."
+      ;; `minibuffer.el:3168'. The obsolete wrapper hook has nothing
+      ;; wrapped through it here.
+      ;;--------------------------------------------------------------
+      (let ((predicate (if (pair? rest) (car rest) #f)))
+        (parameterize ((*minibuffer-completion-table* collection)
+                       (*minibuffer-completion-predicate* predicate))
+          (when (*completion-in-region-mode-predicate*)
+            (*completion-in-region--data*
+             (list (if (markerp start) start (copy-marker start))
+                   (copy-marker end #t) collection predicate))
+            (completion-in-region-mode 1))
+          (completion--in-region-1 start end))))
+
+    (*completion-in-region-function* completion--in-region)
+    ;; ^ `minibuffer.el:3131`'s defvar default, installed after both
+    ;; definitions exist (a Scheme library compiles in order).
+
+    (define completion-in-region-mode-map
+      ;; `(defvar-keymap completion-in-region-mode-map ...)`
+      ;; (`minibuffer.el:3197`). **Departure**: Emacs's RET is a
+      ;; `menu-item` whose `:filter` answers the command only when a
+      ;; candidate is selected; this tree's lookup has no filter arm, so
+      ;; RET is left out and M-RET (`minibuffer-choose-completion`) is
+      ;; the way to take the selection. `completion-help-at-point` is
+      ;; carried below.
+      (let ((map (make-sparse-keymap)))
+        (define-key map (kbd "M-?") 'completion-help-at-point)
+        (define-key map (kbd "TAB") 'completion-at-point)
+        (define-key map (kbd "M-<up>") 'minibuffer-previous-completion)
+        (define-key map (kbd "M-<down>") 'minibuffer-next-completion)
+        (define-key map (kbd "M-RET") 'minibuffer-choose-completion)
+        map))
+
+    (define (completion-in-region--postch)
+      ;; `minibuffer.el:3207': leave the completion state when point
+      ;; leaves the completed field or the field's predicate says so.
+      ;; `unread-command-events` is a parameter here.
+      (or (*unread-command-events*)
+          (let ((data (*completion-in-region--data*)))
+            (and data
+                 (eq? (marker-buffer (nth 0 data)) (current-buffer))
+                 (>= (point) (nth 0 data))
+                 (<= (point)
+                     (save-excursion
+                       (goto-char (nth 1 data))
+                       (line-end-position)))
+                 (let ((pred (*completion-in-region-mode--predicate*)))
+                   (and pred (pred)))))
+          (completion-in-region-mode -1)))
+
+    (define-minor-mode completion-in-region-mode
+      "Transient minor mode used during `completion-in-region'."
+      :global #t :group 'minibuffer
+      :variable
+      (lambda () (default-value 'completion-in-region-mode))
+      (lambda (v) (set-default 'completion-in-region-mode v))
+      (begin
+      (remove-hook *post-command-hook* completion-in-region--postch)
+      (*minor-mode-overriding-map-alist*
+       (let loop ((rest (*minor-mode-overriding-map-alist*)) (acc '()))
+         (cond ((null? rest) (reverse acc))
+               ((eq? (caar rest) 'completion-in-region-mode)
+                (loop (cdr rest) acc))
+               (else (loop (cdr rest) (cons (car rest) acc))))))
+      (if (not (default-value 'completion-in-region-mode))
+          (begin
+            (*completion-in-region--data* #f)
+            (unless (equal? "*Completions*"
+                            (buffer-name (window-buffer (selected-window))))
+              (minibuffer-hide-completions)))
+          (begin
+          (unless (*completion-in-region-mode-predicate*)
+            (error "Assertion failed: completion-in-region-mode-predicate"))
+          (*completion-in-region-mode--predicate*
+           (*completion-in-region-mode-predicate*))
+          (set-buffer-local-value! (current-buffer)
+                                   'minibuffer-completion-auto-choose
+                                   #f)
+          (add-hook *post-command-hook* completion-in-region--postch)
+          (*minor-mode-overriding-map-alist*
+           (cons (cons 'completion-in-region-mode
+                       completion-in-region-mode-map)
+                 (*minor-mode-overriding-map-alist*)))))))
+
+    (define *completion-at-point-functions* (make-parameter '()))
+    ;; ^ GNU Emacs's `completion-at-point-functions` (`:3260`), a
+    ;; "special hook". Emacs's default names an autoloaded `tags'
+    ;; function; nothing here provides one, and a default that raises
+    ;; would break every buffer, so the list starts empty.
+
+    (define *completion--capf-misbehave-funs* (make-parameter '()))
+    (define *completion--capf-safe-funs* (make-parameter '()))
+
+    (define (completion--capf-wrapper fun which)
+      ;; `minibuffer.el:3290'. The `autoload`/`elisp-completion-at-point`
+      ;; distinctions are the C's; this tree has no function obarray, so
+      ;; a function *value* is a procedure.
+      ;;--------------------------------------------------------------
+      (if (cond ((eq? which 'all) #t)
+                ((eq? which 'safe) (memq fun (*completion--capf-safe-funs*)))
+                (else (not (memq fun (*completion--capf-misbehave-funs*)))))
+          (let ((res (fun)))
+            (cond
+             ((and (pair? res) (not (procedure? res)))
+              (unless (memq fun (*completion--capf-safe-funs*))
+                (*completion--capf-safe-funs*
+                 (cons fun (*completion--capf-safe-funs*))))
+              (and (eq? 'no
+                        (plist-get (nthcdr 3 res) ':exclusive))
+                   (not (try-completion
+                         (buffer-substring-no-properties (car res) (point))
+                         (nth 2 res)
+                         (plist-get (nthcdr 3 res) ':predicate)))
+                   (set! res #f)))
+             ((not (or (list? res) (procedure? res)))
+              (unless (memq fun (*completion--capf-misbehave-funs*))
+                (message "Completion function ~s uses a deprecated calling convention" fun)
+                (*completion--capf-misbehave-funs*
+                 (cons fun (*completion--capf-misbehave-funs*))))))
+            (if res (cons fun res)))))
+
+    (define-command (completion-at-point)
+      "Perform completion on the text around point.
+The completion method is determined by `completion-at-point-functions'."
+      ;; `minibuffer.el:3344'.
+      ;;--------------------------------------------------------------
+      (interactive)
+      (let ((res (run-hook-wrapped *completion-at-point-functions*
+                                   completion--capf-wrapper 'all)))
         (cond
-         ((and (pair? comp) (not (string=? (car comp) typed)))
-          (completion--replace (minibuffer-prompt-end) (point-max)
-                               (car comp)))
-         ((not comp)
-          (completion--message "No match"))
-         (else (minibuffer-completion-help)))))
+         ((and (pair? res) (pair? (cdr res)) (procedure? (cdr res)))
+          (funcall (cdr res)))
+         ((and (pair? res) (pair? (cdr res)) (pair? (cdr res)))
+          (let* ((hookfun (car res))
+                 (spec (cdr res))
+                 (start (nth 0 spec))
+                 (end (nth 1 spec))
+                 (collection (nth 2 spec))
+                 (plist (nthcdr 3 spec)))
+            (unless (markerp start) (set! start (copy-marker start)))
+            (parameterize ((*completion-extra-properties* plist)
+                           (*completion-in-region-mode-predicate*
+                            (lambda ()
+                              ;; "We're still in the same completion field."
+                              (let ((newstart (car-safe (funcall hookfun))))
+                                (and newstart (= newstart start))))))
+              (completion-in-region start end collection
+                                    (plist-get plist ':predicate)))))
+         (else
+          (when (pair? res)
+            (message "Warning: ~s failed to return valid completion data!"
+                     (car res)))
+          (cdr res)))))
+
+    (define-command (completion-help-at-point . rest)
+      "Display the completions on the text around point.
+The completion method is determined by `completion-at-point-functions'."
+      ;; `minibuffer.el:3369'.
+      ;;--------------------------------------------------------------
+      (let ((only-if-eager (and (pair? rest) (car rest))))
+        (let ((res (run-hook-wrapped *completion-at-point-functions*
+                                     completion--capf-wrapper 'optimist)))
+          (cond
+           ((and (pair? res) (pair? (cdr res)) (procedure? (cdr res)))
+            (message "Don't know how to show completions for ~s" (cdr res)))
+           ((and (pair? res) (pair? (cdr res)) (pair? (cdr res)))
+            (let* ((hookfun (car res))
+                   (spec (cdr res))
+                   (start (nth 0 spec))
+                   (end (nth 1 spec))
+                   (collection (nth 2 spec))
+                   (plist (nthcdr 3 spec)))
+              (unless (markerp start) (set! start (copy-marker start)))
+              (parameterize ((*minibuffer-completion-table* collection)
+                             (*minibuffer-completion-predicate*
+                              (plist-get plist ':predicate))
+                             (*completion-extra-properties* plist)
+                             (*completion-in-region-mode-predicate*
+                              (lambda ()
+                                ;; "We're still in the same completion field."
+                                (let ((newstart (car-safe (funcall hookfun))))
+                                  (and newstart (= newstart start))))))
+                (*completion-in-region--data*
+                 (list start (copy-marker end #t) collection
+                       (plist-get plist ':predicate)))
+                (completion-in-region-mode 1)
+                (when (not only-if-eager)
+                  (minibuffer-completion-help start end)))))
+           ((pair? res)
+            (message "~s already performed completion!" (car res))
+            #f)
+           (else (message "Nothing to complete at point"))))))
+
+    (define (completion--in-region-1 beg end)
+      ;; `minibuffer.el:1748'. The repeat-scroll branch, then the
+      ;; bitset; the cycling branches need `completion-cycling` and the
+      ;; all-sorted cache, which this tree does not carry.
+      ;;--------------------------------------------------------------
+      (*this-command* 'completion-at-point)
+      (unless (eq? 'completion-at-point (*last-command*))
+        (completion--flush-all-sorted-completions)
+        (set! minibuffer-scroll-window #f))
+      (if (and
+           ;; "If this command is repeated, and the buffer hasn't
+           ;; changed since the last time we tried to complete..."
+           (let ((state (cons (buffer-chars-modified-tick) (point))))
+             (let ((prev (buffer-local-value (current-buffer)
+                                             'completion--attempt-state #f)))
+               (set-buffer-local-value! (current-buffer)
+                                        'completion--attempt-state state)
+               (equal? prev state)))
+           (window-live-p minibuffer-scroll-window)
+           (frame-visible-p (window-frame minibuffer-scroll-window)))
+          (begin
+            (completion--scroll-completions)
+            #f)
+          (let ((bits (completion--do-completion beg end #f #f)))
+            (if (= bits 0) #f
+                (begin
+                  (unless (and (window-live-p minibuffer-scroll-window)
+                               (*completion-auto-select*))
+                    (completion-in-region-mode -1))
+                  #t)))))
 
     (define minibuffer-confirm-exit-commands
       ;; GNU Emacs's `minibuffer-confirm-exit-commands' (`:2075'): "List of
@@ -2801,6 +3132,50 @@ updated for subsequent attempts to complete."
         (if (eq? action 'metadata)
             (cons 'metadata metadata)
             (complete-with-action action table string pred))))
+
+    (define (completion-table-with-context prefix table string pred action)
+      ;; GNU Emacs's `completion-table-with-context' (`minibuffer.el:379'):
+      ;; "Construct a completion table like TABLE but with an extra
+      ;; PREFIX for completion. STRING and ACTION are passed through."
+      ;;
+      ;; **One departure**: Emacs's first arm wraps PRED for an *obarray*
+      ;; table. There are no obarrays here (a name is found through a
+      ;; registry, not a vector of symbols), so that arm is not carried;
+      ;; the hash-table, function and list/alist arms are Emacs's.
+      ;;--------------------------------------------------------------
+      (let ((pred
+             (if (not (procedure? pred))
+                 ;; "Notice that `pred' may not be a function in some
+                 ;; abusive cases."
+                 pred
+                 (cond
+                  ((hash-table-p table)
+                   (lambda (s v) (pred (concat prefix s))))
+                  ((procedure? table)
+                   (lambda (s) (pred (concat prefix s))))
+                  (else                  ; lists and alists
+                   (lambda (s)
+                     (pred (concat prefix
+                                   (if (pair? s) (car s) s)))))))))
+        (if (eq? (car-safe action) 'boundaries)
+            (let* ((len (string-length prefix))
+                   (bound (completion-boundaries string table pred
+                                                 (cdr action))))
+              (cons 'boundaries
+                    (cons (+ (car bound) len) (cdr bound))))
+            (let ((comp (complete-with-action action table string pred)))
+              (cond
+               ;; "In case of try-completion, add the prefix."
+               ((string? comp) (concat prefix comp))
+               (else comp))))))
+
+    (define (minibuffer-visible-completions--maybe-compose-map map)
+      ;; `minibuffer.el:3604'. **A named gap**: the
+      ;; `minibuffer-visible-completions` option and the two arrow-key
+      ;; maps it composes are not carried (they need
+      ;; `minibuffer-previous-line-completion` and the column motions),
+      ;; so the map a caller passes is the map it gets.
+      map)
 
     (define (completion-table-with-predicate table pred1 strict
                                              string pred2 action)

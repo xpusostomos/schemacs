@@ -293,7 +293,7 @@
    *menu-bar-final-items* set!*menu-bar-final-items*
    *overriding-local-map-menu-flag*
    menu-bar-items parse-menu-item menu-separator-name?
-   tab-bar-items lookup-keymaps
+   tab-bar-items lookup-keymaps *minor-mode-overriding-map-alist*
    ;; `keyboard.c`'s help echo: the display function the tooltip library
    ;; installs, and the two seams upper libraries fill in.
    *show-help-function* *help-echo-substitute-function*
@@ -1001,6 +1001,12 @@
     ;; that own the commands bind into it, and they cannot import this
     ;; library.
 
+    (define *minor-mode-overriding-map-alist* (make-parameter '()))
+    ;; ^ GNU Emacs's `minor-mode-overriding-map-alist` (`keymap.c`):
+    ;; "Alist of keymaps to use as overrides for minor modes. ... It
+    ;; takes precedence over `minor-mode-map-alist`". A parameter,
+    ;; because it is `add-to-list`ed and `let`-bound around a command.
+
     (define (minor-mode-keymaps)
       ;; The keymaps of the minor modes that are on *in this buffer*, in
       ;; `*minor-mode-map-alist*' order - the order an alist is walked in,
@@ -1011,20 +1017,40 @@
       ;; writes it with `set-buffer-local-value!'), so "is the mode on" is
       ;; the same question and the same answer as Emacs's.
       ;;--------------------------------------------------------------
-      (let loop ((rest (*minor-mode-map-alist*)) (acc '()))
-        (cond ((null? rest) (reverse acc))
-              ((let* ((buffer (current-buffer))
-                      (variable (caar rest)))
-                 ;; `Fbuffer_local_value` answers the variable's *global*
-                 ;; value when the buffer has no local binding for it -
-                 ;; which is how a `:global` minor mode's map is active
-                 ;; (`electric-pair-mode`). Reading only the buffer slot
-                 ;; made every global mode's map dead.
+      ;; **`minor-mode-overriding-map-alist` goes first**, which is
+      ;; `current_minor_maps`' two lists (`keymap.c:1538`): an entry
+      ;; there shadows the same variable's entry in the ordinary alist,
+      ;; and its map comes before every ordinary one. That is what makes
+      ;; `completion-in-region-mode`'s map (which is transient and
+      ;; global) win over a buffer's mode maps without being installed
+      ;; in the buffer's keymap.
+      (let ((active?
+             (lambda (entry)
+               (let* ((buffer (current-buffer))
+                      (variable (car entry)))
+                 ;; `Fbuffer_local_value` answers the variable's
+                 ;; *global* value when the buffer has no local binding
+                 ;; for it - which is how a `:global` minor mode's map is
+                 ;; active (`electric-pair-mode`).
                  (if (local-variable-p variable buffer)
                      (buffer-local-value buffer variable #f)
-                     (default-value variable #f)))
-               (loop (cdr rest) (cons (cdar rest) acc)))
-              (else (loop (cdr rest) acc)))))
+                     (default-value variable #f))))))
+        (let loop ((lists (list (*minor-mode-overriding-map-alist*)
+                                (*minor-mode-map-alist*)))
+                   (overriding #t)
+                   (acc '()))
+          (cond
+           ((null? lists) (reverse acc))
+           ((null? (car lists))
+            (loop (cdr lists) #f acc))
+           ((and (active? (car (car lists)))
+                 (or overriding
+                     (not (assq (caar (car lists))
+                                (*minor-mode-overriding-map-alist*)))))
+            (loop (cons (cdr (car lists)) (cdr lists)) overriding
+                  (cons (cdar (car lists)) acc)))
+           (else (loop (cons (cdr (car lists)) (cdr lists))
+                       overriding acc))))))
 
     (define (command-remapping command)
       ;; GNU Emacs's `command-remapping' (`keymap.c:1216'): "Return the

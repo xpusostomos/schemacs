@@ -1602,10 +1602,8 @@ Valid values are `always', `selected', `current' and `never'."
     ;;----------------------------------------------------------------
 
     (define (magit-read-files prompt initial-input history . list-fn-arg)
-      ;; `magit-diff.el:1162'. `magit-completing-read-multiple' signals
-      ;; until `crm.el' lands (named gap in magit-base.scm), so this
-      ;; path is carried but not usable yet - exactly as Emacs's is not
-      ;; without `crm'.
+      ;; `magit-diff.el:1162'. The read is `crm.el`'s
+      ;; `completing-read-multiple`, through magit-base.
       (let ((list-fn (if (pair? list-fn-arg) (car list-fn-arg) #f)))
         (magit-completing-read-multiple prompt
                                         (funcall (or list-fn magit-list-files))

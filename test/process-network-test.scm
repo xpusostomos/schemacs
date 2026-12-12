@@ -12,13 +12,13 @@
 
 (import
  (scheme base)
- (only (guile) string-prefix?)
+ (only (guile) string-prefix? string-contains)
  (only (srfi 64) test-assert test-equal test-begin test-end)
  (only (schemacs process)
        make-network-process process-status process-contact
        process-name process-list process-send-string process-live-p
        process-get process-put delete-process accept-process-output
-       format-network-address process-service!)
+       format-network-address process-service! process-service-ready-now!)
  (only (schemacs files) make-temp-file)
  (only (schemacs fileio) file-exists-p expand-file-name))
 
@@ -104,6 +104,38 @@
   'open (process-status (accepted-process)))
 (test-equal "an accepted connection inherits the server's bufferless filter"
   #f (process-contact (accepted-process) ':buffer))
+
+;; **The Gtk front end has no `select`**: its poll timer calls
+;; `process-service-ready-now!`, which finds ready descriptors with a
+;; zero-timeout select and reads/accepts them. A pending connection and
+;; pending output are both serviced by that call alone - no
+;; `accept-process-output`.
+(define client2
+  (make-network-process
+   ':name "cli2" ':server #f ':family 'local ':service %path ':noquery #t
+   ':filter (lambda (proc text) #f) ':sentinel (lambda (p m) #f)))
+(define (connections)
+  (length (let loop ((ps (process-list)) (acc '()))
+            (cond ((null? ps) acc)
+                  ((string-prefix? "srv <" (process-name (car ps)))
+                   (loop (cdr ps) (cons (car ps) acc)))
+                  (else (loop (cdr ps) acc))))))
+(define (service-now-until pred)
+  (let loop ((n 0))
+    (cond ((pred) #t)
+          ((>= n 20000) #f)
+          (else (process-service-ready-now!) (loop (+ n 1))))))
+(test-assert "process-service-ready-now! accepts a pending connection"
+  (service-now-until (lambda () (> (connections) 1))))
+(process-send-string client2 "serviced\n")
+(test-assert "and reads its output"
+  (service-now-until
+   (lambda ()
+     (let loop ((r %received))
+       (cond ((null? r) #f)
+             ((string-contains (car r) "serviced") #t)
+             (else (loop (cdr r))))))))
+(delete-process client2)
 
 ;; Data from the client reaches the server's filter.
 (process-send-string client "hello\n")

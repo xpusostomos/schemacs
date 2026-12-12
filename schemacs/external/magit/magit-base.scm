@@ -37,10 +37,12 @@
   ;;     command from `invocation-directory'/`invocation-name' and
   ;;     `locate-library' over the Emacs package directories, none of
   ;;     which this editor has.
-  ;;   * `magit-completing-read-multiple' signals: its read is
-  ;;     `completing-read-multiple` (`crm.el`), which needs
-  ;;     `completion-in-region` - the in-region completion machinery is
-  ;;     not ported (COMPLETION-PLAN step G).
+  ;;   * `magit-completing-read-multiple' does its read through
+  ;;     `crm.el`'s `%crm-read` (the single reader that answers both the
+  ;;     raw input and the split elements; Emacs's version advises
+  ;;     `split-string', and a Scheme procedure has no function cell to
+  ;;     advise). Its helm/ivy/selectrum workarounds are not carried -
+  ;;     those packages do not exist here.
   ;;   * `magit-builtin-completing-read''s third-party framework arms
   ;;     (helm, ivy, selectrum, vertico) are not carried; those packages
   ;;     do not exist here.
@@ -111,6 +113,7 @@
     (only (schemacs cmds) delete-char)
     (only (schemacs textprop)
           next-property-change set-text-properties get-text-property)
+    (only (schemacs core crm) %crm-read)
     (only (schemacs minibuffer)
           completing-read read-from-minibuffer format-prompt
           complete-with-action read-char-choice read-number
@@ -867,24 +870,38 @@ TABLE and take an additional argument NO-SPLIT, which causes
 the user input to be returned as a single unmodified string.
 Also work around various incompatible features of various
 third-party completion frameworks."
-      ;; `:660'. **The read is `completing-read-multiple', which is
-      ;; `crm.el`'s, and that library is not ported**: its completion
-      ;; commands are built on `completion-in-region`, the in-region
-      ;; completion machinery this tree does not have (COMPLETION-PLAN
-      ;; step G). The C's `cl-letf*' half is entirely workarounds for
-      ;; helm/ivy/selectrum, none of which exists here, so nothing of
-      ;; it is carried either. This signals the missing primitive by
-      ;; name rather than improvising a split of `completing-read`'s
-      ;; single answer.
+      ;; `:660'. The C's `cl-letf*' advises `split-string' to capture
+      ;; the raw user input for NO-SPLIT; a Scheme procedure has no
+      ;; function cell, so the read is `crm.el`'s `%crm-read`, which
+      ;; answers the raw input and the split elements both (**a named
+      ;; departure**; observable behaviour is the same). The helm/ivy/
+      ;; selectrum bindings in the C are workarounds for frameworks that
+      ;; do not exist here and are not carried.
       ;;--------------------------------------------------------------
-      (let ((_predicate (%magit-opt rest 0 #f))
-            (_require-match (%magit-opt rest 1 #f))
-            (_initial-input (%magit-opt rest 2 #f))
-            (_hist (%magit-opt rest 3 #f))
-            (_def (%magit-opt rest 4 #f))
-            (_inherit-input-method (%magit-opt rest 5 #f))
-            (_no-split (%magit-opt rest 6 #f)))
-        (error "magit-completing-read-multiple: `completing-read-multiple` (`crm.el`) is not ported; it needs `completion-in-region`")))
+      (let* ((predicate (%magit-opt rest 0 #f))
+             (require-match (%magit-opt rest 1 #f))
+             (initial-input (%magit-opt rest 2 #f))
+             (hist (%magit-opt rest 3 #f))
+             (def (%magit-opt rest 4 #f))
+             (no-split (%magit-opt rest 6 #f))
+             ;; "Add the default to the table if absent."
+             (table (if (and def
+                             (list? table)
+                             (not (list? (car table)))
+                             (not (member def table)))
+                        (cons def table)
+                        table))
+             (table (magit--completion-table table))
+             (read (%crm-read (magit--format-prompt prompt def)
+                              table predicate
+                              (if (eq? require-match 'any)
+                                  #f
+                                  require-match)
+                              initial-input hist def))
+             (values (cdr read)))
+        (when (and (eq? require-match 'any) (null? values))
+          (user-error "Nothing selected"))
+        (if no-split (car read) values)))
 
     (define-obsolete-function-alias
       magit-completing-read-multiple*

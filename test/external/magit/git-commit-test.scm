@@ -17,7 +17,8 @@
        git-commit-filename-regexp git-commit-buffer-message
        git-commit--insert-trailer git-commit-summary-regexp
        git-commit-setup-font-lock git-commit-mode-map git-commit-mode
-       git-commit-elisp-text-mode)
+       git-commit-elisp-text-mode git-commit-extend-region-summary-line)
+ (only (schemacs font-lock) *font-lock-beg* *font-lock-end*)
  (only (schemacs subr) kbd)
  (only (schemacs keyboard) key-binding)
  (only (schemacs keymap) lookup-key))
@@ -101,5 +102,37 @@
   (with-buffer
    (lambda ()
      (procedure? (lookup-key git-commit-mode-map (kbd "M-p"))))))
+
+;; `git-commit-extend-region-summary-line' (`git-commit.el:1108'): the
+;; extension moves the end to the summary line's end once, and answers
+;; nil afterwards. **Nil and not the unspecified value** - it is a
+;; `font-lock-extend-region-functions` member, and a truthy non-change
+;; made that walk restart for ever (the editor spun on the commit
+;; buffer's first redisplay). Emacs's answers for the same text.
+(test-equal '(#t 13 #f)
+  (with-buffer
+   (lambda ()
+     (set!comment-start "#")
+     (insert "Summary line\n\nBody\n")
+     (parameterize ((*font-lock-beg* 1) (*font-lock-end* 5))
+       (let ((first (git-commit-extend-region-summary-line)))
+         (list (if first #t #f)
+               (*font-lock-end*)
+               (if (git-commit-extend-region-summary-line) #t #f)))))))
+
+;; A comment-only buffer still extends once - the leading-comment run is
+;; part of the match, so `font-lock-end' moves to the empty summary at
+;; the end - and answers *nil* the second time. That second nil is what
+;; ends the walk; Emacs's answers for the same text.
+(test-equal '(#t #t #f)
+  (with-buffer
+   (lambda ()
+     (set!comment-start "#")
+     (insert "# Please enter the commit message\n# On branch main\n")
+     (parameterize ((*font-lock-beg* 1) (*font-lock-end* 5))
+       (let ((first (git-commit-extend-region-summary-line)))
+         (list (and first #t)
+               (> (*font-lock-end*) 5)
+               (and (git-commit-extend-region-summary-line) #t)))))))
 
 (test-end "schemacs_external_magit_git_commit")

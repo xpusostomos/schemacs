@@ -149,6 +149,7 @@
       completing-read read-char-choice eval-minibuffer make<history>
       read-from-minibuffer format-prompt
       completion--update-styles-options
+      completion-in-region *completion-extra-properties*
       *widget-put-function* *widget-convert-function*)
     (only (schemacs minibuf) try-completion *completion-ignore-case*)
     (only (schemacs window)
@@ -1859,16 +1860,18 @@ the field."
       "Complete content of editable field from point.
 When not inside a field, signal an error."
       (interactive)
-      ;; GNU Emacs's `widget-complete' calls `completion-in-region' for
-      ;; the list arm - the one a field's `:completions-function`
-      ;; answers with `(BEG END COLLECTION ...)`. That primitive is not
-      ;; ported (COMPLETION-PLAN's step G); a function-valued answer is
-      ;; called, and the list arm names the gap rather than pretending.
+      ;; GNU Emacs's `widget-complete' (`wid-edit.el:1442'). A
+      ;; function-valued answer is called; the list arm - a field's
+      ;; `:completions-function` answering `(BEG END COLLECTION ...)` -
+      ;; is `completion-in-region` with the plist's `:predicate`.
       (let ((data (widget-completions-at-point)))
         (cond
          ((procedure? data) (data))
          ((pair? data)
-          (error "completion-in-region is not ported"))
+          (parameterize ((*completion-extra-properties* (nth 3 data)))
+            (completion-in-region (nth 0 data) (nth 1 data) (nth 2 data)
+                                  (plist-get (*completion-extra-properties*)
+                                             ':predicate))))
          (else
           (error "No completions available for this field")))))
 

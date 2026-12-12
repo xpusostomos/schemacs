@@ -38606,3 +38606,140 @@ means append - now, with a comment saying which argument is which.
 - `which-func-ff-hook`'s `condition-case` on `imenu-unavailable`
   separately from `error`: one error condition here, and both arms
   disable the mode; the branch messages and disables.
+
+# `completion-in-region`, `crm.el`, and the GTK commit editor (2026-12-12)
+
+Three strands in one pass: the region completion engine and `crm.el`;
+the Gtk front end's service of process and server descriptors; and the
+font-lock extend walk that made a git commit buffer spin and apply `#t`.
+Each departure is named here with the Emacs it was taken from.
+
+## `completion-in-region` and `completion-at-point`
+
+`minibuffer.scm` gained the region half of `minibuffer.el`
+(`completion-in-region`, its default `completion--in-region`, the
+transient `completion-in-region-mode`, `completion-at-point-functions`,
+`completion--capf-wrapper`, `completion-at-point`,
+`completion-help-at-point`, `completion--in-region-1` and
+`completion-in-region--single-word`). **`completion--do-completion` is
+region-based now** - Emacs's `(BEG END &optional TRY-COMPLETION-FUNCTION
+EXPECT-EXACT)` - and `completion--complete-and-exit`/
+`completion-complete-and-exit` take BEG END, as the C's do;
+`minibuffer-complete-word` is `completion-in-region--single-word`'s two
+lines. `completion-table-with-context` is ported; **its obarray arm is
+not** (this tree has no obarrays), and
+`minibuffer-visible-completions--maybe-compose-map` returns MAP
+unchanged - the `minibuffer-visible-completions` arrow-key maps are not
+ported. `minor-mode-overriding-map-alist` is in `keyboard.scm` and
+`minor-mode-keymaps` puts it first, as `current_minor_maps` does, so
+`completion-in-region-mode`'s map wins without a buffer local.
+
+RET in `completion-in-region-mode-map` is **omitted**: Emacs makes it a
+`menu-item` with a `:filter` that answers `minibuffer-choose-completion`
+only when a candidate is selected, and this tree's lookup has no filter
+arm. M-RET is the way to take the selected candidate.
+
+## `crm.el`
+
+`schemacs/core/crm.scm` is `lisp/emacs-lisp/crm.el` whole.
+`completing-read-multiple` reads through `%crm-read`, which answers
+`(INPUT . ELEMENTS)`; Emacs's Magit adapter obtains the raw INPUT by
+advising `split-string`, and a Scheme procedure has no function cell to
+advise, so the read and the split are one call. **Placement and
+binding departures**: the two keymaps are made after the commands they
+remap (a Scheme map holds the procedure); `crm-separator` and the two
+maps are parameters (`*crm-separator*`, `*crm-local-completion-map*`,
+`*crm-local-must-match-map*`) because Emacs `let`-binds them - and
+`%crm-separator` reads a `crm-separator` buffer slot first, which is
+Emacs's `setq-local` use in `magit-read-range`. `crm-prompt` is a
+`define-custom` (`*crm-prompt*`). `inherit-input-method` is accepted by
+position and ignored; there are no input methods here.
+
+Magit's `magit-completing-read-multiple` now calls `%crm-read` (raw input
+for NO-SPLIT), `magit-read-range` parameterizes `*crm-prompt*` and sets
+the minibuffer slot for `crm-separator`, and `magit-notes-read-refs` is
+the C's body. `read-face-name` reads MULTIPLE through
+`completing-read-multiple` again, as `faces.el` does, with the C's
+default handling (a list DEFAULT, `crm-separator` for the single arm).
+
+## The Gtk front end had no descriptor service
+
+**`make-network-process` servers and asynchronous process output were
+never read on Gtk while the editor was idle.** The terminal's
+`read-input-event` selects on `process-wait-descriptors` and calls
+`process-service-ready!`; the Gtk read waits in a Gtk loop and its
+0.2 s poll timer called only `process-service!`, which reaps children
+and reports status - it never read a descriptor. So `git commit` from
+Magit started git, `emacsclient` connected to the editor's server
+socket, and **nobody accepted it**: no COMMIT_EDITMSG ever appeared.
+`process-service-ready-now!` finds ready descriptors with a
+zero-timeout `select` and services them; the poll timer calls it, so a
+windowed editor now accepts connections and reads output while idle.
+The terminal keeps its `select`; the timer's call is a harmless second
+opinion there. (Emacs has no such split: its event loop waits on the
+descriptors.)
+
+## The font-lock extend walk: `#t`, and non-nil non-changes
+
+Opening COMMIT_EDITMSG then called `git-commit-setup`, which adds
+`git-commit-extend-region-summary-line` to
+`font-lock-extend-region-functions` with `add-hook ... nil t`. Three
+port slips met in `font-lock-default-fontify-region`'s walk:
+
+1. **The hook was read as a slot, not a hook.** `add-hook` with LOCAL
+   seats the `#t` "run the global value too" marker here, and the walk
+   applied `(car funs)` to every element, including `#t` - **"Wrong type
+   to apply: #t"**, the user's C-c C-k message surfacing from the
+   commit buffer's first redisplay. The walk reads
+   `(hook-value *font-lock-extend-region-functions*)`, which merges the
+   global half and strips the marker - the list Emacs's variable holds.
+2. **`syntax-propertize-wholelines` answered a cons on every call.**
+   Emacs answers nil when the region is already whole lines - the
+   `unless` at `syntax.el:168` - and `font-lock-extend-region-wholelines`
+   answers nil through its `when`. Both were ported without the
+   unchanged case (and the end side uses "beginning of the next line",
+   `syntax--lbp 2`, not end-of-line). With a second extend function
+   present, an always-true answer made the restart walk loop for ever;
+   the ported wrapper also answered the *unspecified* value on no
+   change, which is true. Now nil, and the end side is the C's.
+3. **`git-commit-extend-region-summary-line`'s `when`s answered the
+   unspecified value** when they did not fire - true, so the walk
+   restarted for ever on a commit buffer with no summary change. It is
+   `when-e`.
+
+The loop now terminates, and a commit buffer fontifies.
+
+## `with-editor-cancel`, `server-buffer-clients`, and two small ones
+
+- **`server-buffer-clients` answered the empty list**, and
+  `server-visit-files` consed onto `#f`, giving `(PROC . #f)`:
+  `with-editor-return` `for-each`ed it and raised "Not a list". The
+  accessor now answers `#f` for no clients (the C's nil) and the cons
+  site normalizes with `(or ... '())`.
+- **`with-editor-cancel`/`finish` called their post hooks as
+  functions**: `(run-hooks (with-editor-post-cancel-hook))` applied the
+  plain list ("Wrong type to apply: ()"). They pass the captured values,
+  and the pre hooks are passed as *parameters* so `run-hooks` merges the
+  buffer-local half.
+- **`git-commit-cancel-message`** compared the `git-commit-save-message`
+  *symbol* against a hook that holds procedures here, and read the hook
+  parameter bare; it asks `(memq git-commit-save-message (hook-value
+  with-editor-pre-cancel-hook))`.
+
+## `widget-complete`
+
+Its list arm is `completion-in-region` now, with
+`completion-extra-properties` bound from the result's plist and the
+`:predicate` read back - `wid-edit.el:1442`'s body.
+
+## Tests
+
+`test/core/crm-test.scm` (new; the pure answers Emacs-measured, and a
+scripted `completing-read-multiple`), `test/apps/tty-editor-test.scm`
+(the region completion group), `test/process-network-test.scm`
+(`process-service-ready-now!` accepts and reads), `test/syntax-test.scm`
+(the five whole-line rows), `test/font-lock-test.scm` (nil when
+unchanged), `test/external/magit/git-commit-test.scm` (the extend
+function's nil answer), `test/external/with-editor-test.scm` (a cancel
+with no client: buffer killed, file deleted, message), and
+`test/wid-edit-test.scm` (widget-complete's list arm).

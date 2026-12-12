@@ -2,9 +2,6 @@
   ;; GNU Magit's `lisp/magit-sparse-checkout.el' (Magit 4.7.2),
   ;; ported whole. Upstream: https://github.com/magit/magit
   ;;
-  ;; **Named gap**: `magit-sparse-checkout-set` and `-add` read their
-  ;; directory list with `magit-completing-read-multiple`, which
-  ;; signals until `crm.el` and `completion-in-region` are ported.
   (export magit-sparse-checkout-enabled-p
           magit-sparse-checkout--auto-enable
           magit-sparse-checkout-directories magit-sparse-checkout

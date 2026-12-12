@@ -60,6 +60,7 @@
     (schemacs core cl-print)
     (schemacs core cl-seq)
     (schemacs core cond-star)
+    (schemacs core crm)
     (schemacs core cursor-sensor)
     (schemacs core debug)
     (schemacs core derived)
@@ -269,6 +270,7 @@
     %comstart-first?
     %comstart-second?
     %count-lines
+    %crm-read
     %custom-form-value
     %custom-indirect-variable
     %custom-variable-name
@@ -685,11 +687,21 @@
     *compilation-transform-file-match-alist*
     *compilation-window-height*
     *compile-command*
+    *completion--capf-misbehave-funs*
+    *completion--capf-safe-funs*
     *completion-at-point-function*
+    *completion-at-point-functions*
     *completion-auto-help*
+    *completion-auto-select*
     *completion-auto-wrap*
+    *completion-extra-properties*
     *completion-ignore-case*
     *completion-ignored-extensions*
+    *completion-in-region--data*
+    *completion-in-region-function*
+    *completion-in-region-functions*
+    *completion-in-region-mode--predicate*
+    *completion-in-region-mode-predicate*
     *completion-no-auto-exit*
     *completion-setup-hook*
     *completion-show-help*
@@ -702,6 +714,11 @@
     *confirm-kill-processes*
     *confirm-nonexistent-file-or-buffer*
     *constrain-to-field-function*
+    *crm-completion-table*
+    *crm-local-completion-map*
+    *crm-local-must-match-map*
+    *crm-prompt*
+    *crm-separator*
     *current-buffer*
     *current-editor-function*
     *current-frame*
@@ -1217,6 +1234,7 @@
     *minor-mode-alist*
     *minor-mode-list*
     *minor-mode-map-alist*
+    *minor-mode-overriding-map-alist*
     *mode-line-default-help-echo*
     *mode-line-format*
     *mode-line-misc-info*
@@ -3789,8 +3807,12 @@
     compile-history
     complete-with-action
     completing-read
+    completing-read-multiple
+    completion--capf-wrapper
     completion--complete-and-exit
     completion--do-completion
+    completion--in-region
+    completion--in-region-1
     completion--insert-strings
     completion--map-for
     completion--message
@@ -3798,11 +3820,17 @@
     completion--selected-candidate
     completion--update-styles-options
     completion-all-completions
+    completion-at-point
     completion-basic-all-completions
     completion-basic-try-completion
     completion-boundaries
     completion-candidates-message
     completion-complete-and-exit
+    completion-help-at-point
+    completion-in-region
+    completion-in-region--single-word
+    completion-in-region-mode
+    completion-in-region-mode-map
     completion-list-candidate-at-point
     completion-list-insert-choice-function
     completion-list-mode
@@ -3812,6 +3840,7 @@
     completion-styles-alist
     completion-substring-all-completions
     completion-substring-try-completion
+    completion-table-with-context
     completion-table-with-metadata
     completion-table-with-predicate
     completion-try-completion
@@ -3860,6 +3889,16 @@
     create-file-buffer
     create-image
     create-root-interval
+    crm--collection-fn
+    crm--completion-command
+    crm--current-element
+    crm-complete
+    crm-complete-and-exit
+    crm-complete-word
+    crm-completion-help
+    crm-default-separator
+    crm-local-completion-map
+    crm-local-must-match-map
     ctl-x-4-map
     current-bidi-paragraph-direction
     current-buffer
@@ -7209,6 +7248,7 @@
     minibuffer-selected-window
     minibuffer-set-contents!
     minibuffer-temporary-goal-position
+    minibuffer-visible-completions--maybe-compose-map
     minibuffer-window
     minibuffer-window-active-p
     minibuffer-with-setup-hook
@@ -7686,6 +7726,7 @@
     process-sentinel
     process-service!
     process-service-ready!
+    process-service-ready-now!
     process-status
     process-tty-name
     process-wait-descriptors

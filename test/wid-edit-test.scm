@@ -18,12 +18,18 @@
  (only (guile) setvbuf)
  (only (srfi 64) test-assert test-equal test-begin test-end)
  (schemacs wid-edit)
- (only (schemacs buffer) get-buffer-create set-buffer erase-buffer)
+ (only (schemacs buffer) get-buffer-create set-buffer erase-buffer
+       current-buffer)
  (only (schemacs character) kbd)
  (only (schemacs keymap) lookup-key)
  (only (schemacs command) define-command command-record-named
        command-procedure command-api)
- (schemacs editfns))
+ (schemacs editfns)
+ (rename (only (oop goops) make) (make goops-make))
+ (only (schemacs test-display) <test-display>)
+ (only (schemacs dispnew) current-display)
+ (only (schemacs frame) new-frame *current-frame* *echo-area-buffer*
+       *default-frame-alist*))
 
 (setvbuf (current-output-port) 'none)
 
@@ -284,5 +290,26 @@
                                          ':action 'wid-edit-test-action)
                           #f)))))
 (test-end "schemacs_wid_edit_command_action")
+
+;; `widget-complete' on an editable field whose `:completions' answer
+;; the list arm: `completion-in-region' over the field's text, which
+;; completes "app" to "apple" - Emacs 31.1's answer for the same widget
+;; (with `widget-setup` first; a widget that is not set up has no field
+;; to find).
+(test-equal "apple"
+  (begin
+    (fresh-buffer!)
+    (current-display (goops-make <test-display>))
+    (*default-frame-alist* '())
+    (parameterize ((*current-frame* (new-frame (current-buffer) 24 80))
+                   (*echo-area-buffer* #f))
+    (let ((w (widget-create 'editable-field
+                            ':completions (list "apple" "apricot")
+                            ':format "F: %v"
+                            ':value "app")))
+      (widget-setup)
+      (goto-char (widget-field-end w))
+      (widget-complete)
+      (widget-value w)))))
 
 (test-end "schemacs_wid_edit")
