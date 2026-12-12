@@ -66,7 +66,8 @@
           *magit-process-git-function* *magit-call-git-function*
           *magit-process-buffer-function* *magit-process-insert-section-function*
           *magit-process-finish-section-function*
-          *magit-process-environment-function*)
+          *magit-process-environment-function*
+          *magit-process-popup-time* *magit-process-error-message-regexps*)
 
     (only (schemacs external magit magit-mode)
           magit-mode magit-mode-map magit-refresh
@@ -166,6 +167,7 @@
     ;; Options and faces
     *magit-process-connection-type* *magit-need-cygwin-noglob*
     *magit-process-popup-time* *magit-process-log-max*
+    *magit-process-error-message-regexps*
     *magit-process-error-tooltip-max-lines*
     *magit-credential-cache-daemon-socket*
     *magit-process-yes-or-no-prompt-regexp*
@@ -243,13 +245,6 @@ If t, use ptys: this enables Magit to prompt for passphrases when needed."
       :type '(choice (const :tag "Yes" t) (const :tag "No" nil))
       :group 'magit-process)
     ;; ^ Emacs computes this on w32 only; the standard here is nil.
-
-    (define-custom *magit-process-popup-time* -1
-      "Popup the process buffer if a command takes longer than this many seconds."
-      :type '(choice (const :tag "Never" -1)
-                     (const :tag "Immediately" 0)
-                     (integer :tag "After this many seconds"))
-      :group 'magit-process)
 
     (define-custom *magit-process-log-max* 32
       "Maximum number of sections to keep in a process log buffer."
@@ -1036,11 +1031,9 @@ optional NODISPLAY is non-nil also display it."
     ;; Error summaries - `:1248'
     ;;----------------------------------------------------------------
 
-    (define *magit-process-error-message-regexps*
-      (make-parameter
-       (list "^\\*ERROR\\*: Canceled by user$"
-             "^\\(?:error\\|fatal\\|git\\): \\(.*\\)$"
-             "^\\(Cannot rebase:.*\\)$")))
+    ;; `*magit-process-error-message-regexps*` is declared in
+    ;; magit-git.scm (a placement departure: `magit--locate-error-message`
+    ;; there reads it, and this library is above it); imported above.
 
     (define (magit-process-error-summary process-buf section)
       (and (buffer-live-p process-buf)

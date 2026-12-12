@@ -46,8 +46,6 @@
   ;;   * `magit-builtin-completing-read''s third-party framework arms
   ;;     (helm, ivy, selectrum, vertico) are not carried; those packages
   ;;     do not exist here.
-  ;;   * `magit-which-function' signals: `which-function` is
-  ;;     `which-func.el`'s and that package is not ported.
   ;;   * the `dabbrev-capf' backport (`static-when (version< emacs-version
   ;;     "31.1")`) is not carried: `dabbrev-capf` is `dabbrev.el`'s.
   ;;   * the two autoloaded Info/Org advice forms are carried verbatim;
@@ -142,6 +140,8 @@
     (only (schemacs eval) funcall)
     (only (schemacs dispnew) ding)
     (only (schemacs xdisp) force-mode-line-update *message-log-max*)
+    (only (schemacs imenu) set!imenu--index-alist)
+    (only (schemacs progmodes which-func) which-function)
     (only (schemacs international mule) char-displayable-p))
 
   (export
@@ -1340,11 +1340,12 @@ If PROPS is nil, remove all properties."
 This is a simple wrapper around `which-function', that resets
 Imenu's potentially outdated and therefore unreliable cache by
 setting `imenu--index-alist' to nil before calling that function."
-      ;; `:1026'. `which-function` is `which-func.el`'s and that
-      ;; package is not ported; signal it rather than improvising an
-      ;; imenu walk.
+      ;; `:1026'. `which-function` is `which-func.el`'s; the cache reset
+      ;; is Emacs's `(setq imenu--index-alist nil)`, the buffer-local
+      ;; slot here.
       ;;--------------------------------------------------------------
-      (error "magit-which-function: `which-function` (`which-func.el`) is not ported"))
+      (set!imenu--index-alist #f)
+      (which-function))
 
     ;; The `static-when (version< emacs-version "31.1")` backport of
     ;; `dabbrev-capf` (`:1037`) is not carried: `dabbrev.el` is not

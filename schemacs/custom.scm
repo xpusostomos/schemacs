@@ -102,7 +102,11 @@
     ;; `get' and `put' are `fns.c`'s symbol properties, in their own
     ;; leaf so that this library can sit below `character' and `fns' -
     ;; see that library's header.
-    (only (schemacs symbol-props) get put))
+    (only (schemacs symbol-props) get put)
+    ;; A `:type 'hook' option is registered by name so code that receives a
+    ;; hook's *name* at run time can reach it - the obarray slice GNU
+    ;; Emacs gets for free. See that library's header.
+    (only (schemacs hook-table) register-hook!))
 
   (export
    define-custom
@@ -1092,6 +1096,16 @@
                              (car (car theme-value)))))
             (when (and theme (not (eq? theme 'user)) (get symbol 'saved-value))
               (put symbol 'saved-value #f)))))
+      ;; A `:type 'hook' option is a hook, and a hook is exactly what code
+      ;; that is handed a *name* at run time must resolve (Magit's Git
+      ;; hooks arrive from a shell script through emacsclient as a
+      ;; string). The reader/writer are Emacs's `symbol-value' and `set'
+      ;; for this variable, so they are the index's getter and setter.
+      (let ((type (get symbol 'custom-type)))
+        (when (or (eq? type 'hook)
+                  (and (pair? type) (eq? (car type) 'hook)))
+          (register-hook! symbol reader writer
+                          (get symbol 'custom-parameter))))
       (for-each (lambda (hook) (hook)) (*custom-declare-variable-hook*))
       symbol)
 
@@ -1169,6 +1183,10 @@
            (let ((clauses (parse #'(clause ...))))
              #`(begin
                  (define name (make-parameter standard))
+                 ;; Remember the parameter object so the hook index can
+                 ;; carry it (a symbol-addressed `add-hook` needs the
+                 ;; object to key the buffer-local half and to write).
+                 (put 'name 'custom-parameter name)
                  (custom-declare-variable
                   'name
                   (lambda () standard)

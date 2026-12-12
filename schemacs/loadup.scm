@@ -277,6 +277,7 @@
         (schemacs insdel)
         (schemacs intervals)
         (schemacs symbol-props)
+        (schemacs hook-table)
         (schemacs isearch)
         (schemacs keyboard)
         (schemacs keymap)

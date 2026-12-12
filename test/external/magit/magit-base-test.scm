@@ -26,6 +26,8 @@
  (only (schemacs command) define-command)
  (only (schemacs simple) *this-command*)
  (only (schemacs external magit magit-section) magit--section-type-alist)
+ (only (schemacs imenu) imenu--index-alist set!imenu--index-alist)
+ (only (schemacs progmodes which-func) *which-func-functions*)
  (schemacs external magit magit-base))
 
 (setvbuf (current-output-port) 'none)
@@ -236,3 +238,26 @@
   (magit-base-test-init-hook))
 
 (test-end "schemacs_editor_magit_base_misc")
+
+;;----------------------------------------------------------------
+;; `magit-which-function' - `magit-base.el:1026'
+;;----------------------------------------------------------------
+
+(test-begin "schemacs_editor_magit_base_which_function")
+
+(define %wf-buffer (get-buffer-create " *magit-base-test-which-function*"))
+
+;; `which-function`'s first source is `which-func-functions`; binding it
+;; makes the delegation observable without a major mode, and lets the
+;; Imenu reset be checked separately - a name from the hook means the
+;; Imenu walk is never taken, so the alist stays as magit-which-function
+;; left it (nil).
+(parameterize ((*which-func-functions* (list (lambda () "foo"))))
+  (with-current-buffer %wf-buffer
+    (set!imenu--index-alist (list (cons "stale" 1)))
+    (test-equal "magit-which-function delegates to which-function"
+      "foo" (magit-which-function))
+    (test-equal "and clears Imenu's cache first"
+      #f (imenu--index-alist))))
+
+(test-end "schemacs_editor_magit_base_which_function")

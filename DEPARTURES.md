@@ -38753,3 +38753,151 @@ of a `require-match` crm read raised "Wrong type argument ... marker".
 `completion--complete-and-exit` coerces BEG/END to positions on entry,
 which is what the C's arithmetic does at each use. `test/core/
 crm-test.scm` drives "app TAB RET" through the real must-match map.
+
+# Hooks by name, and the last Magit wiring (2026-12-12)
+
+## The problem, stated precisely
+
+GNU Emacs's hooks are symbol-valued variables: a hook's functions live in
+the symbol's value cell, so code that is handed a hook's *name* at run
+time - `magit-run-git-hook`, called by a Git hook script through
+emacsclient - resolves it with `intern`, `boundp` and `symbol-value`. A
+hook here is a parameter object (or a plain list) held by its library,
+and there was no name-to-binding lookup, so that path signalled.
+
+The earlier note in `magit-git.scm` called this "the obarray". That
+overstated it: of the obarray's many jobs, only the hook slice is needed
+here, and a typed name index is that slice. The tree already uses the
+pattern twice (`*ediff-variable-table*`, `register-mode-line-variable!`).
+
+## What landed
+
+* **`(schemacs hook-table)`** - a new leaf library with no Emacs
+  counterpart (a named placement departure). A strong hash from the
+  Emacs hook symbol to `(GETTER SETTER PARAMETER)`:
+  `register-hook!`, `unregister-hook!`, `hook-name-bound?`,
+  `hook-name-value`, `set-hook-name-value!`, `hook-name-parameter`.
+  GETTER and SETTER take the symbol, as `symbol-value`/`set` do and as
+  `define-custom`'s recorded reader/writer already do.
+  **It is an index, not a second store**: the getter reads the parameter
+  or plain list where it already lives, so `parameterize`, `add-hook`
+  and a buffer-local half are untouched. It is a strong table and not a
+  symbol property deliberately: Guile's object properties hold their
+  values weakly (measured when a `custom-group` vanished after a GC),
+  and the getter is the thing that must survive.
+* **`define-custom` records its parameter** (`(put 'name
+  'custom-parameter name)`), and `custom-declare-variable` registers
+  every `:type 'hook` (or `(hook ...)`) option with its reader, writer
+  and parameter. Every defcustom hook is therefore name-addressable
+  without a per-site registration.
+* **The hook runners accept a registered symbol.** `run-hooks`,
+  `run-hook-with-args`, `run-hook-with-args-until-success` and
+  `-until-failure` resolve it through the table (`%hook-value`); an
+  unregistered name is Emacs's void-variable, and a name whose value is
+  nil runs nothing. **`add-hook`/`remove-hook`** accept a registered
+  name that carries a parameter - it is resolved to the parameter, so
+  the buffer-local half is keyed by the same object - and **refuse a
+  name without one** with a message. *Departure*: Emacs's `add-hook`
+  creates an unbound variable; here there is no storage to create, so
+  the caller registers the hook (or passes the parameter).
+* **`magit-run-git-hook` is Emacs's body**: `string->symbol`, the
+  `boundp`/`symbol-value` test, run the hook with the Git arguments,
+  answer `---`. `magit--client-message` sends to emacsclient clients.
+  *Departure*: Emacs temporarily overrides `message` for the hook's
+  duration so the hook's messages reach the client; this tree has no
+  function-cell override for the plain `message` procedure here, so
+  they go to the echo area.
+* **`magit-common-git-post-commit-functions`** (a plain list; Magit's
+  shipped `githooks/config` names it) registers at its definition with
+  its setter.
+* **`server.scm`'s two symbol spellings**: `(remove-hook
+  'kill-buffer-hook ...)` passed the symbol where `*kill-buffer-hook*`
+  was the parameter - fixed. `(add-hook 'delete-frame-functions ...)`
+  names a hook that is not carried at all (`frame.scm` says so), so the
+  `delete-frame` mode of `server-stop-automatically` is now a named
+  gap, not a call on a symbol.
+
+## Also in this pass
+
+* **`magit-which-function` now calls `which-function`** - which exposed
+  a pre-existing structural bug in `which-func.scm`: the final filter
+  `when` was nested *inside* the `(when (and (not name) ...))` that
+  does the Imenu walk (one `)` too few before it, one too many after),
+  so `which-function` answered the unspecified value whenever the name
+  came from `which-func-functions` or `add-log-current-defun`; only the
+  Imenu path happened to return the name. Fixed by closing the Imenu
+  `when` before the filter; the filter uses `when-e` so a miss answers
+  `#f`, Emacs's nil.
+* **`magit-region-highlight-hook`** was declared twice (magit-section
+  and magit-mode) and both standards were empty although
+  `magit-diff-update-hunk-region` exists. One declaration now, in
+  magit-section (its reader is below magit-mode), with Emacs's
+  metadata; magit-diff installs `(list magit-diff-update-hunk-region)`
+  as it loads, guarded on `saved-value` so a user's saved value wins.
+  magit-mode imports and re-exports it.
+* **Four one-option-two-parameters duplicates unified.**
+  `*magit-refs-show-commit-count*` and
+  `*magit-refs-focus-column-width*` are declared in magit-log (its
+  cherry inserter reads them) and imported by magit-refs;
+  `*magit-process-popup-time*` and
+  `*magit-process-error-message-regexps*` are declared in magit-git and
+  imported by magit-process (which re-exports the latter, as Emacs's
+  variable is public). Two parameters for one Emacs variable meant a
+  Customize change updated one reader and not the other.
+* **`magit-log`'s double declarations**: `*magit-log-header-line-
+  function*` and `magit-cherry-sections-hook` were each declared twice
+  (a placeholder, then the real standard). One declaration each, at
+  the place where the standard's names exist; the compiler's two
+  `shadows previous definition` warnings are gone.
+* **Stale "not ported" notes swept** across magit-git, magit-mode,
+  magit-log, magit-diff, magit-apply, magit-extras, magit-section,
+  magit-core and magit-refs: magit-branch/process/status/files/log/
+  sequence/reflog/blame/smerge/wip/thingatpt/benchmark are ported, and
+  the notes now say where each lives and which seam magit-all installs.
+  A stale note is exactly what hid the `magit-which-function` gap.
+
+## Departures and not carried
+
+* `define-minor-mode` registers the `MODE-hook` it generates, and a
+  major mode's hook is registered when its library declares it with
+  `define-custom` (the tree's convention, unstarred or starred alike).
+  A hook made with a bare `make-parameter` - `kill-buffer-hook`,
+  `post-self-insert-hook` and others - has no declaration to hook into;
+  register it explicitly with `register-hook!` if a name must resolve.
+* `run-hook-wrapped` still takes the value, not a symbol (no ported
+  caller hands it a name).
+* `add-hook`/`remove-hook` by a name that has no parameter; a
+  symbol-addressed LOCAL for such names; `add-hook`'s depth alist
+  (already named).
+* `magit-run-git-hook`'s `message` override, above.
+* The hook table's names are in `imports.scm`, so M-:, the REPL and an
+  init file can call `register-hook!` (regenerating was run; the
+  `--check` gate is clean).
+
+## Follow-up: full name coverage (same day)
+
+* **Starred parameter names resolve both ways.** `%entry` in the table
+  falls back to the starred spelling when handed Emacs's unstarred
+  name and vice versa, so the 28 hook options declared as
+  `*dired-mode-hook*` and the like are reachable as `dired-mode-hook`.
+  The getter/setter are handed the name that was looked up; every
+  registration here ignores it, as `define-custom`'s reader/writer do.
+* **`define-minor-mode` registers its generated `MODE-hook`**, with the
+  parameter object, at the definition. Major-mode hooks were already
+  covered where the mode declares one with `define-custom`.
+* **A plain-list hook is writable by name.** `add-hook`/`remove-hook`
+  on a registered name with a setter but no parameter wrap the
+  getter/setter in a cell and use the ordinary global path; LOCAL is
+  refused for such a name because the buffer slot is keyed by the
+  parameter object. `hook-name-setter` is exported for that.
+* Tests: hook-table 27 (starred alias, setter-backed add/remove, a
+  generated minor-mode hook), easy-mmode 39, subr 135, simple 38,
+  hl-line 8, custom 50, magit-git 282, magit-commit 13.
+
+## Verification
+
+Targeted suites: hook-table 27 (new), subr 135, custom 50, easy-mmode
+39, simple 38, hl-line 8, magit-commit 13, magit-git 282, server 12.
+Full suite battery: **250 suites, exit 0, no failures and no DID NOT
+RUN** (re-run after the follow-up); `imports.scm` up to date. The pty
+battery was not run in this pass.

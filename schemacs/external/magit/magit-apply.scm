@@ -754,9 +754,9 @@ a separate commit.  A typical workflow would be:
     ;;
     ;; Carried ahead of Discard because `magit-discard-hunk' uses
     ;; `magit-smerge-keep-current' (the file's placement pattern).
-    ;; smerge-mode is not ported: its five functions and its
-    ;; `smerge-begin-re' come through a registry this library fills
-    ;; when smerge-mode lands.
+    ;; smerge-mode is above this library: its five functions and its
+    ;; `smerge-begin-re' come through `*smerge-functions*`, which
+    ;; magit-all fills.
     ;;----------------------------------------------------------------
 
     (define *smerge-functions* (make-parameter '()))
@@ -838,7 +838,8 @@ a separate commit.  A typical workflow would be:
     ;;----------------------------------------------------------------
 
     ;; `magit-merge.el''s two stage readers, `declare-function`s in
-    ;; Emacs; that library is not ported.
+    ;; Emacs; that library is above this one and magit-all installs
+    ;; both seams.
     (define *magit-checkout-stage-function* (make-parameter #f))
     (define *magit-checkout-read-stage-function* (make-parameter #f))
 

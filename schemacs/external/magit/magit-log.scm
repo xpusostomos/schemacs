@@ -481,21 +481,10 @@ to the options specified here.  See the git-log(1) manpage."
                             (function :tag "Formatting function")
                             (string   :tag "Options for %%(trailers)"))))
 
-    ;; Emacs's standard is `magit-log-header-line-sentence'
-    ;; (`:1237', the Movement Commands section). A `define-custom'
-    ;; evaluates STANDARD when the declaration runs, so the standard is
-    ;; a signalling placeholder here and the real one is installed in
-    ;; that section - the same pattern magit-diff.scm uses.
-    (define (%magit-log-header-line-placeholder _revs _args _files)
-      (error "magit-log-header-line-function: not yet installed"))
-    (define-custom *magit-log-header-line-function*
-      %magit-log-header-line-placeholder
-      "Function used to generate text shown in header line of log buffers."
-      :package-version '(magit . "2.12.0")
-      :group 'magit-log
-      :type `(radio (function-item magit-log-header-line-arguments)
-                    (function-item magit-log-header-line-sentence)
-                    function))
+    ;; `*magit-log-header-line-function*' is declared in the Movement
+    ;; Commands section (`:1237'), where its standard,
+    ;; `magit-log-header-line-sentence', is defined: a `define-custom'
+    ;; evaluates STANDARD when the declaration runs.
 
     (define-custom *magit-log-trace-definition-function* magit-which-function
       "Function used to determine the function at point.
@@ -619,15 +608,9 @@ AUTHOR-WIDTH has to be an integer.  When the name of the author
 
     ;; Cherry Mode.
 
-    (define-custom magit-cherry-sections-hook '()
-      ;; Emacs's standard is `(magit-insert-cherry-headers
-      ;; magit-insert-cherry-commits)'; both are defined in this file
-      ;; further down and the standard is installed with them (the
-      ;; header-line option's note).
-      "Hook run to insert sections into the cherry buffer."
-      :package-version '(magit . "2.1.0")
-      :group 'magit-log
-      :type 'hook)
+    ;; `magit-cherry-sections-hook' is declared below, with the
+    ;; inserters its standard names (a `define-custom' evaluates
+    ;; STANDARD when the declaration runs).
 
     (define-custom magit-cherry-margin
       (list (nth 0 (*magit-log-margin*))
@@ -905,9 +888,9 @@ commits before and half after."
           ("O" "other"             magit-reflog-other)
           ("H" "HEAD"              magit-reflog-head))
         ;; `[:if-non-nil magit-wip-mode :description "Wiplog" ...]' -
-        ;; magit-wip.el is not ported, so the variable is never bound
-        ;; here and the group stays hidden, which is Emacs's own answer
-        ;; with the mode off.
+        ;; magit-wip-mode is a `:global' minor mode, so the group shows
+        ;; when the user turns the mode on and stays hidden otherwise,
+        ;; which is Emacs's own answer.
         #(:if-non-nil magit-wip-mode
           :description "Wiplog"
           ("i" "index"             magit-wip-log-index)
@@ -1243,6 +1226,10 @@ Type \\[magit-reset] to reset `HEAD' to the commit at point.
                                (concat " " arg)))
                         args)))
 
+    ;; Declared here rather than among the options: its standard,
+    ;; `magit-log-header-line-sentence', is defined just above, and
+    ;; `define-custom' evaluates STANDARD at declaration (Emacs can
+    ;; declare it earlier because Elisp resolves the name later).
     (define-custom *magit-log-header-line-function*
       magit-log-header-line-sentence
       "Function used to generate text shown in header line of log buffers."
@@ -1257,8 +1244,9 @@ Type \\[magit-reset] to reset `HEAD' to the commit at point.
     ;;----------------------------------------------------------------
 
     ;; `magit-sequence.el''s `magit-rebase--get-state-lines' is a
-    ;; `declare-function` in Emacs; the library is not ported, so it
-    ;; arrives through a seam (the magit-diff pattern).
+    ;; `declare-function` in Emacs; this library is below
+    ;; magit-sequence, so it arrives through a seam that magit-all
+    ;; installs (the magit-diff pattern).
     (define *magit-rebase--get-state-lines-function* (make-parameter #f))
 
     (transient-define-suffix magit-log-current (&optional args files)
@@ -2032,28 +2020,48 @@ Do not add this to a hook variable."
                      "\\(?2:.*\\)$"))                         ; msg
 
     ;; `magit-refs.el''s two settings, read by the cherry style's
-    ;; indent. **Placement departure** until magit-refs.scm lands (the
-    ;; `*magit-status-use-buffer-arguments*` precedent); magit-refs
-    ;; imports them from here when it does.
+    ;; indent. **Placement departure**: Emacs declares them in
+    ;; magit-refs.el, but this library reads them and sits below
+    ;; magit-refs, so the single declaration lives here and
+    ;; magit-refs.scm imports them (one binding for the option, so
+    ;; Customize and both readers agree).
     (define-custom *magit-refs-show-commit-count* #f
       "Whether to show commit counts in Magit-Refs mode buffers.
 
 all    Show counts for branches and tags.
 branch Show counts for branches only.
-nil    Never show counts."
+nil    Never show counts.
+
+To change the value in an existing buffer use the command
+`magit-refs-set-show-commit-count'."
+      :package-version '(magit . "2.1.0")
       :group 'magit-refs
-      :type '(choice (const :tag "Never" nil)
-                     (const :tag "Branches and tags" all)
-                     (const :tag "Branches only" branch)))
+      :local 'permanent-only
+      :safe (lambda (x) (memq x '(all branch #f)))
+      :type '(choice (const :tag "For branches and tags" all)
+                     (const :tag "For branches only"     branch)
+                     (const :tag "Never")))
 
     (define-custom *magit-refs-focus-column-width* 5
-      "Width of the focus column in `magit-refs-mode' buffers."
+      "Width of the focus column in `magit-refs-mode' buffers.
+
+The focus column is the first column, which marks one
+branch (usually the current branch) as the focused branch using
+\"*\" or \"@\".  For each other reference, this column optionally
+shows how many commits it is ahead of the focused branch and \"<\",
+or if it isn't ahead then the commits it is behind and \">\", or if it
+isn't behind either, then a \"=\".
+
+This column may also display only \"*\" or \"@\" for the focused
+branch, in which case this option is ignored.  Use \"L v\" to
+change the verbosity of this column."
+      :package-version '(magit . "2.12.0")
       :group 'magit-refs
       :type 'integer)
 
     ;; `magit-reflog.el''s `magit-reflog-format-subject' is a
-    ;; `declare-function` in Emacs; that library is not ported, so the
-    ;; arm that uses it arrives through a seam.
+    ;; `declare-function` in Emacs; that library is above this one and
+    ;; installs the seam as it loads.
     (define *magit-reflog-format-subject-function* (make-parameter #f))
 
     ;; `defvar magit-log-count': `magit-log-wash-log' `let'-binds it,
@@ -2322,7 +2330,8 @@ nil    Never show counts."
     ;;----------------------------------------------------------------
 
     ;; `magit-files.el''s `magit-blob-visit', a `declare-function` in
-    ;; Emacs; that library is not ported.
+    ;; Emacs; that library is above this one and installs the seam as
+    ;; it loads.
     (define *magit-blob-visit-function* (make-parameter #f))
 
     (define (magit-log-maybe-show-more-commits section)
@@ -2575,7 +2584,8 @@ Call `magit-log-select-quit-function' if set."
     ;;----------------------------------------------------------------
 
     ;; `magit-status.el''s two header inserters, `declare-function`s in
-    ;; Emacs; that library is not ported.
+    ;; Emacs; that library is above this one and magit-all installs
+    ;; both seams.
     (define *magit-insert-head-branch-header-function* (make-parameter #f))
     (define *magit-insert-upstream-branch-header-function*
       (make-parameter #f))
@@ -2890,8 +2900,8 @@ all others with \"-\"."
           (magit-git-wash (apply-partially magit-log-wash-log 'cherry)
             "cherry" "-v" (magit-abbrev-arg) "@{upstream}"))))
 
-    ;; `magit-cherry-sections-hook''s real standard, installed with the
-    ;; inserters it names (the header-line option's note, above).
+    ;; Declared here so its standard's inserters exist: `define-custom'
+    ;; evaluates STANDARD at declaration.
     (define-custom magit-cherry-sections-hook
       (list magit-insert-cherry-headers
             magit-insert-cherry-commits)

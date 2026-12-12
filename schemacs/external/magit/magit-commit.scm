@@ -64,6 +64,7 @@
     (only (schemacs external cond-let cond-let) cond-let cond-let*)
     (schemacs external llama llama)
     (only (schemacs custom) defgroup define-custom)
+    (only (schemacs hook-table) register-hook!)
     (only (schemacs core cl-lib) cl-pushnew)
     (only (schemacs core subr-x) string-pad)
     (only (schemacs core syntax-macros) prog1 dolist)
@@ -240,6 +241,12 @@ option because its value doesn't make a difference for them."
       ;; The setter magit-wip's mode needs: a cross-library write to a
       ;; plain list (Emacs's `add-hook' on a defvar).
       (set! magit-common-git-post-commit-functions value))
+    ;; The Git hook script names this hook by *string* (githooks/config),
+    ;; so it is indexed for the name lookup Magit's githook runner needs.
+    (register-hook! 'magit-common-git-post-commit-functions
+                    (lambda (symbol) magit-common-git-post-commit-functions)
+                    (lambda (symbol value)
+                      (set!magit-common-git-post-commit-functions value)))
 
     ;;----------------------------------------------------------------
     ;; Helpers (`magit-commit.el:439-490', `:490-521', `:536-560'),

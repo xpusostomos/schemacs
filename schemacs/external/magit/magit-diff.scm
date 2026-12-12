@@ -132,6 +132,7 @@
           magit-status-setup-buffer *magit-display-buffer-noselect*)
     (only (schemacs core derived) derived-mode-p define-derived-mode)
     (only (schemacs eval) funcall run-hook-wrapped)
+    (only (schemacs symbol-props) get)
     (only (schemacs keymap) defvar-keymap make-sparse-keymap
           set-keymap-parent)
     (only (schemacs simple) scroll-up-command scroll-down-command)
@@ -220,6 +221,7 @@
           magit-region-values
           magit-section-case magit-section-match magit-section-value-if
           magit-section--refine magit-section-paint
+          magit-region-highlight-hook
           magit--add-face-text-property magit--bol-position
           magit--eol-position magit-section--region-overlays
           set!magit-section--region-overlays
@@ -289,7 +291,8 @@
    ;; The prefix commands (`:1076-1148').
    magit-diff-infix-arguments magit-diff magit-diff-refresh
    ;; Setup Commands (`:1304-1569'): the commands, the helpers they
-   ;; share, and the seams whose libraries are not ported.
+   ;; share, and the seams into libraries above this one (the forge arm
+   ;; is the only unported package among them).
    magit-diff-dwim magit-diff--dwim magit-diff--range-to-endpoints
    magit-diff--region-range magit-diff-read-range-or-commit
    magit-diff-range magit-diff-working-tree magit-diff-staged
@@ -1768,12 +1771,12 @@ Valid values are `always', `selected', `current' and `never'."
     ;;----------------------------------------------------------------
     ;; Setup Commands (`magit-diff.el:1304-1569').
     ;;
-    ;; Six of these commands call functions that live in libraries this
-    ;; tree has not ported (magit-stash, magit-merge, magit-commit). As
+    ;; Six of these commands call functions that live in libraries
+    ;; above this one (magit-stash, magit-merge, magit-commit). As
     ;; magit-git does with its own declares, the port carries them as
-    ;; parameters whose defaults signal; the libraries install them
-    ;; when they land. `forge--pullreq-range' (forge) is carried as a
-    ;; signalling arm in the one clause that names it.
+    ;; parameters whose defaults signal; magit-all installs them.
+    ;; `forge--pullreq-range' (forge) is carried as a signalling arm in
+    ;; the one clause that names it.
     ;;----------------------------------------------------------------
 
     (define *magit-stash-show-function* (make-parameter #f))
@@ -3241,9 +3244,9 @@ If `magit-diff-visit-previous-blob' is nil, then always return nil."
     ;;----------------------------------------------------------------
 
     ;; magit-files.el's `magit-find-file-noselect', behind a seam: that
-    ;; library is not ported, and the visit commands are its first
-    ;; callers. `%magit-find-file-noselect' is the call-site stand-in; the
-    ;; port installs the parameter and this wrapper keeps working.
+    ;; library is above this one and the visit commands are its first
+    ;; callers. `%magit-find-file-noselect' is the call-site stand-in;
+    ;; magit-files installs the parameter as it loads.
     (define *magit-find-file-noselect-function* (make-parameter #f))
     (define (%magit-find-file-noselect rev file . rest)
       (let ((f (*magit-find-file-noselect-function*)))
@@ -3659,10 +3662,11 @@ commit or stash at point, then prompt for a commit."
       (magit-diff-show-or-scroll scroll-down-command))
 
     ;; `git-rebase-mode''s clause of the C's first `cond' is not
-    ;; carried: git-rebase.el is not ported, and `git-rebase-current-line'
-    ;; would be unbound. `(bound-and-true-p magit-blame-mode)' is the
-    ;; buffer-local read, and `(fboundp 'magit-current-blame-chunk)' is
-    ;; whether the seam is installed (magit-blame.el is not ported).
+    ;; carried: git-rebase is ported but this library is below it, so
+    ;; reaching `git-rebase-current-line' would need another seam.
+    ;; `(bound-and-true-p magit-blame-mode)' is the buffer-local read,
+    ;; and `(fboundp 'magit-current-blame-chunk)' is whether the seam is
+    ;; installed (magit-blame is ported; magit-all installs it).
     (define (magit-diff-show-or-scroll fn)
       (let ((rev #f) (cmd #f) (buf #f))
         (cond
@@ -4140,8 +4144,8 @@ keymap is the parent of their keymaps."
     (define %magit-log-heading-re
       ;; magit-log.el's `magit-log-heading-re' (`:1340'), which
       ;; `magit-diff-wash-diff' scans for to stop at a log heading.
-      ;; magit-log is not ported, so the constant lives here until it
-      ;; is (a placement departure). The delimiter is a literal form
+      ;; magit-log is above this library, so the constant is declared
+      ;; here (a placement departure). The delimiter is a literal form
       ;; feed, as Magit's is - "Use a form feed instead of a null byte
       ;; as the delimiter because using the latter interferes with the
       ;; graph prefix when ++header is used."
@@ -4511,9 +4515,10 @@ it receives either three or five arguments; the signature has to be
                               (expand-file-name module (magit-toplevel)))))
                     (call-with-buffer-local 'default-directory dir
                       (lambda ()
-                      ;; magit-log's washer is not ported: the module's
-                      ;; log is inserted as plain text until it is (a
-                      ;; named departure).
+                      ;; The module's log is inserted as plain text:
+                      ;; calling magit-log's washer needs a seam, since
+                      ;; magit-log is above this library (a named
+                      ;; departure).
                       (magit-git-wash (lambda (_args)
                                         (insert (magit-git-string "log"
                                                                   "--oneline"
@@ -4761,10 +4766,9 @@ Staging and applying changes is documented in info node
     ;; Merge-Preview Mode (`magit-diff.el:3403')
     ;;
     ;; **Placement**: Emacs's `;;; Revision Message' and
-    ;; `;;; Revision Headers' sections (`:3149-3402') are not ported yet
-    ;; (their inserters wait on the revision body, `git-rebase' and the
-    ;; gravatar package - see the header), so this section sits after
-    ;; the ported Hunk-Paint block rather than after them.
+    ;; `;;; Revision Headers' sections (`:3149-3402') are above; this
+    ;; section keeps its ported placement after the Hunk-Paint block
+    ;; rather than in Emacs's relative order (a placement departure).
     ;;----------------------------------------------------------------
 
     ;; Emacs's `define-derived-mode' invents `magit-merge-preview-mode-hook';
@@ -5251,5 +5255,15 @@ With a prefix argument also expand it."
     ;; registered by the macro. `magit-jump-to-diffstat-or-diff' is a
     ;; plain command in Emacs (`magit-diff.el:2349') - the diff mode's
     ;; `j' - and gets no suffix metadata.
+
+    ;; `magit-region-highlight-hook`'s standard is
+    ;; `(magit-diff-update-hunk-region)` (`magit-mode.el:278'). The
+    ;; option is declared in magit-section, which cannot name this
+    ;; library's function, so the value is installed here - unless a
+    ;; user's saved value already chose one (`saved-value` is the
+    ;; symbol property `custom-set-variables` writes).
+    (unless (get 'magit-region-highlight-hook 'saved-value)
+      (magit-region-highlight-hook
+       (list magit-diff-update-hunk-region)))
 
   ))

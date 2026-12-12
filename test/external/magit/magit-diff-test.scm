@@ -147,10 +147,12 @@
        magit-root-section magit-insert-section magit-menu-common-value
        magit-current-section magit-section-paint
        magit-section-movement-hook magit-section-goto
-       magit-section-get-relative-position magit-section-siblings)
+       magit-section-get-relative-position magit-section-siblings
+       magit-region-highlight-hook)
  (only (schemacs external magit magit-base)
        magit-hunk-section-p magit-file-section-p)
- (only (schemacs external magit magit-diff) magit-diff-wash-diffs))
+ (only (schemacs external magit magit-diff)
+       magit-diff-update-hunk-region magit-diff-wash-diffs))
 
 (define %repo (string-append (make-temp-file "magit-diff-test" #t) "/"))
 
@@ -1440,5 +1442,9 @@
 
 (test-assert "the movement hook carries the hunk window-start function"
   (memv magit-hunk-set-window-start (magit-section-movement-hook)))
+
+(test-equal "the region-highlight hook carries magit-diff's hunk updater"
+  (list magit-diff-update-hunk-region)
+  (magit-region-highlight-hook))
 
 (test-end "schemacs_external_magit_magit_diff")

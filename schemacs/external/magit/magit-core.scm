@@ -78,9 +78,8 @@ Each of these options falls into one or more of these categories:
       :group 'magit)
 
     ;; The groups `git-commit', `git-rebase' and `with-editor' belong to
-    ;; libraries this tree has not ported; Magit files their group
-    ;; entries anyway, as Emacs lets a group member be a symbol that is
-    ;; not (yet) a group.
+    ;; libraries loaded separately; Magit files their group entries as
+    ;; symbols, as Emacs lets a group member be a symbol.
     (custom-add-to-group 'magit-modes 'git-commit 'custom-group)
     (custom-add-to-group 'magit-faces 'git-commit-faces 'custom-group)
     (custom-add-to-group 'magit-modes 'git-rebase 'custom-group)

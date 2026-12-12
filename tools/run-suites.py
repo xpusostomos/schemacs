@@ -99,6 +99,7 @@ SUITES = [
     'test/cus-edit-menu-test.scm',
     'test/cus-theme-test.scm',
     'test/custom-test.scm',
+    'test/hook-table-test.scm',
     'test/button-test.scm',
     'test/callproc-test.scm',
     'test/core/warnings-test.scm',

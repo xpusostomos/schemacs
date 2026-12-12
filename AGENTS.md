@@ -29555,3 +29555,94 @@ symptom, "Wrong type to apply: #t", was the font-lock walk above.
   unchanged: diff-mode, the vc family, `make-indirect-buffer`, and the
   separate packages (epa, message, project, Info, gravatar, icons, elp,
   forge).
+
+# Handoff - hooks by name, and the last Magit wiring (2026-12-12)
+
+## The hook table
+
+`(schemacs hook-table)` (new leaf, `schemacs/hook-table.scm`) is the name
+index that stands in for the hook slice of Emacs's obarray. It maps the
+Emacs hook *symbol* to `(GETTER SETTER PARAMETER)` in a **strong** hash;
+the getter reads the hook where it already lives, so this is an index,
+not a second store. API: `register-hook!`, `unregister-hook!`,
+`hook-name-bound?`, `hook-name-value`, `set-hook-name-value!`,
+`hook-name-parameter` (getters/setters take the symbol, as
+`symbol-value`/`set` and `define-custom`'s reader/writer do).
+
+* **`define-custom` hooks register themselves**:
+  `custom-declare-variable` registers every `:type 'hook` (or
+  `(hook ...)`) option, and the macro records the parameter on the
+  symbol (`'custom-parameter`). No per-site registration is needed.
+* **`run-hooks` and the three `run-hook-with-args*` runners accept a
+  registered symbol** (`%hook-value`); an unregistered name signals as
+  Emacs's void-variable does.
+* **`add-hook`/`remove-hook` accept a registered name that carries a
+  parameter** (resolved to the parameter, so the buffer-local half keys
+  correctly) and **refuse a name without one**, instead of silently
+  acting on the symbol. Emacs would create the variable; here there is
+  no storage to create, so pass the parameter or register the hook.
+* **Auto-registered**: every `define-custom … :type 'hook`, and the
+  `MODE-hook` `define-minor-mode` generates. **Not auto-registered**: a
+  hook made with a bare `make-parameter` (`kill-buffer-hook`,
+  `post-self-insert-hook`, …). Register one explicitly with
+  `register-hook!` if a name must resolve.
+* **Both spellings resolve**: the index falls back between
+  `dired-mode-hook` and `*dired-mode-hook*` for the starred parameters.
+* `add-hook`/`remove-hook` also work on a registered name that has a
+  setter but no parameter (a plain list): the global value is mutated
+  through the setter; LOCAL is refused (the slot is keyed by the
+  parameter object).
+* **`run-hook-wrapped`** still takes the value, not a symbol.
+* `imports.scm` carries the API (M-:, the REPL and init files can call
+  `register-hook!`); `gen-imports --check` is clean.
+
+## Magit's last loose ends
+
+`magit-run-git-hook` is Emacs's body now: the Git hook script
+(`githooks/config`) passes a *string*; the function turns it into a
+symbol, checks bound/non-empty through the table, runs the hook with the
+Git arguments and answers `---`. `magit--client-message` sends to
+emacsclient clients. `magit-common-git-post-commit-functions` registers
+at its definition. **One named departure**: Emacs overrides `message`
+while the hook runs so its output reaches the client; this tree has no
+function-cell override for the plain `message` procedure, so hook
+messages go to the echo area.
+
+Also fixed in the same pass:
+
+* `magit-which-function` calls `which-function`, which exposed a
+  **pre-existing structural bug in `which-func.scm`**: the filter `when`
+  was nested inside the imenu `when` (misplaced closer), so the name
+  was lost whenever it came from `which-func-functions` or
+  `add-log-current-defun`; only the imenu path worked. Fixed, `when-e`
+  used for Emacs's nil.
+* `magit-region-highlight-hook`: one declaration (magit-section), and
+  magit-diff installs `(magit-diff-update-hunk-region)`, guarded on
+  `saved-value`.
+* Four duplicates unified: the two `*magit-refs-*` options (declared in
+  magit-log, imported by magit-refs) and the two process options
+  (declared in magit-git, imported by magit-process).
+* `magit-log`'s double declarations of
+  `*magit-log-header-line-function*` and `magit-cherry-sections-hook`
+  are gone (one declaration each, at the standard's home); the two
+  compiler shadow warnings with them.
+* The stale Magit "not ported" notes were swept (branch/process/status/
+  files/log/sequence/reflog/blame/smerge/wip/thingatpt/benchmark all
+  exist; the notes name where and which seam magit-all installs).
+* `server.scm`: `'kill-buffer-hook` → `*kill-buffer-hook*`; the
+  `delete-frame-functions` arm is a named gap (that hook is not
+  carried).
+
+**What still says "not ported" inside Magit is another package**:
+diff-mode, vc/vc-git, Info, epa, message.el, gravatar,
+all-the-icons/nerd-icons, forge, project.el, elp, string-edit/org, and
+`make-indirect-buffer` for one magit-ediff option.
+
+## Verification
+
+Targeted: hook-table 21, subr 135, custom 50, magit-commit 13,
+magit-git 282, server 12. Full battery: **250 suites, exit 0**, no
+failures and no DID NOT RUN. The pty battery is owed (runs alone, on
+request); the `magit` check is the end-to-end one for the githook path.
+A running editor keeps its code, and `se` in `~/.local` is a snapshot -
+`make -j8 all && make install-local` and restart before judging.

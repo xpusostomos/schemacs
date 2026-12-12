@@ -126,6 +126,7 @@
           magit--imenu-create-index magit--imenu-goto-function
           magit--make-bookmark
           magit--bol-position magit-insert-section
+          magit-region-highlight-hook
           magit-section--open-temporarily magit-section-movement-hook)
     (only (schemacs symbol-props) put)
     (only (schemacs keymap) keymap define-key set-keymap-parent)
@@ -283,7 +284,7 @@
     magit-preserve-section-visibility-cache
     magit-restore-section-visibility-cache
     magit-run-hook-with-benchmark magit-file-region-line-numbers
-    ;; Seams for libraries that are not ported yet
+    ;; Seams for libraries above this one, and for unported packages
     *magit-display-buffer-noselect* *magit-inhibit-save-previous-winconf*
     *magit--disable-save-buffers* *magit-wip-mode*
     *magit-wip-get-ref* *magit-wip-commit-worktree*
@@ -479,17 +480,10 @@ The values are the same as for `magit-prefix-use-buffer-arguments'."
                      (const :tag "Never use args from buffer" never))
       :group 'magit-buffers)
 
-    (define-custom magit-region-highlight-hook '()
-      "Functions used to highlight the region.
-
-Each function is run with the current section as only argument
-until one of them returns non-nil.  If all functions return nil,
-then fall back to regular region highlighting."
-      :type 'hook
-      :options (list 'magit-diff-update-hunk-region)
-      :group 'magit-refresh)
-    ;; ^ `magit-diff-update-hunk-region` is `magit-diff.el`'s and is
-    ;; not ported; the standard is empty until it is.
+    ;; `magit-region-highlight-hook` is magit-section's declaration here
+    ;; (a placement departure - it is Emacs's in this file, but the
+    ;; reader is below this library); imported and re-exported so this
+    ;; library's users see Emacs's name.
 
     (define-custom magit-create-buffer-hook '()
       "Normal hook run while creating a new `magit-mode' buffer.
@@ -551,9 +545,9 @@ recommended value."
     (define magit-mode-map (keymap '*magit-mode-map*))
     ;; ^ `defvar-keymap magit-mode-map` (`:352'): "Parent keymap for all
     ;; keymaps of modes derived from `magit-mode'." The bindings are
-    ;; command *symbols*, as Emacs stores them; a command this tree has
-    ;; not ported stays an undefined key until its library lands, which
-    ;; is what Emacs's autoloads make of it.
+    ;; command *symbols*, as Emacs stores them; a command whose library
+    ;; is not loaded (or not ported) stays an undefined key, which is
+    ;; what Emacs's autoloads hide.
     (set-keymap-parent magit-mode-map magit-section-mode-map)
 
     (for-each
@@ -984,11 +978,10 @@ The buffer's major-mode should derive from `magit-section-mode'."
         buffer))
 
     ;; `magit-status.el''s `magit-status-setup-buffer' and the seam it is
-    ;; wired through. magit-status.scm is not ported, and this library is
-    ;; the lowest place both magit-diff.scm and magit-repos.scm can
-    ;; reach it, so it lives here until that file lands - a placement
-    ;; departure (magit-repos.scm's header said the same while it kept
-    ;; its own copy).
+    ;; wired through. This library is the lowest place both
+    ;; magit-diff.scm and magit-repos.scm can reach it, so the wrapper
+    ;; lives here and magit-status.scm installs the real function on the
+    ;; seam as it loads - a placement departure.
     (define *magit-status-setup-buffer-function* (make-parameter #f))
     (define (magit-status-setup-buffer directory)
       (if (*magit-status-setup-buffer-function*)
@@ -1390,10 +1383,10 @@ window."
     ;; `let`-bind it.
 
     (define magit-unwind-refresh-hook (make-parameter '()))
-    ;; ^ `magit-unwind-refresh-hook` is `magit-process.el`'s defvar. That
-    ;; library is not ported and `magit-refresh` reads the hook, so the
-    ;; parameter lives here beside the refresh machinery (a placement
-    ;; departure, like magit-git.scm's process pieces).
+    ;; ^ `magit-unwind-refresh-hook` is `magit-process.el`'s defvar.
+    ;; `magit-refresh` here reads the hook, so the parameter lives here
+    ;; beside the refresh machinery and magit-process.scm imports it (a
+    ;; placement departure, like magit-git.scm's process pieces).
 
     (define-command (magit-refresh)
       "Refresh some buffers belonging to the current repository.
@@ -2147,7 +2140,7 @@ line.  Avoid including the line after the end of the file."
 
     ;; `magit-unwind-refresh-hook` is `magit-process.el`'s; defined
     ;; beside the other refresh hooks above because this file's
-    ;; `magit-refresh` reads it and magit-process.scm is not ported.
+    ;; `magit-refresh` reads it, and magit-process.scm imports it.
 
     ;; The standard of `magit-setup-buffer-hook` names this function and
     ;; `magit-margin.el`'s `magit-set-buffer-margins`. magit-margin.scm

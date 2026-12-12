@@ -52,22 +52,22 @@
   ;;     `*magit-current-blame-chunk-function*' and called only when a
   ;;     buffer's `magit-blame-mode' is on.
   ;;
-  ;; **Placement departures**, each caused by a library that is not
-  ;; ported: `magit-git' and `*magit-process-raise-error*' are
-  ;; `magit-process.el''s and live here over the same `magit-call-git'
-  ;; seam, because this file's callers need them now;
+  ;; **Placement departures caused by the import graph.** `magit-git'
+  ;; and `*magit-process-raise-error*' are `magit-process.el''s and
+  ;; live here over the same `magit-call-git' seam, because this
+  ;; file's callers need them and cannot import magit-process.
   ;; `magit-branch-prefer-remote-upstream' (`magit-branch.el:60') and
   ;; `magit-published-branches' (`:206') are declared here because
-  ;; `magit-git.el' reads them and magit-branch.scm is not ported; that
-  ;; file imports them from here when it lands.
+  ;; `magit-git.el' reads them; magit-branch.scm imports them from
+  ;; here.
   ;;
   ;; **`magit-process.el` pieces live here too.** `magit-patch-id`
   ;; calls `magit-process-file', and `magit-git`/`*magit-process-
-  ;; raise-error*` are the other two; magit-process.scm is not ported,
-  ;; so those, their recording variables, `magit-toggle-subprocess-
-  ;; record`, `magit-process--format-arguments`, `magit--process-
-  ;; coding-system` and `magit-process-ensure-unix-line-ending` are
-  ;; carried here as placement departures and move there when it is.
+  ;; raise-error*` are the other two; magit-process.scm imports those,
+  ;; their recording variables, `magit-toggle-subprocess-record`,
+  ;; `magit-process--format-arguments`, `magit--process-coding-system`
+  ;; and `magit-process-ensure-unix-line-ending` from here, since this
+  ;; library is below it.
   ;;
   ;; What a reader has to know before comparing it to the C:
   ;;
@@ -150,7 +150,7 @@
           point point-min point-max goto-char insert
           buffer-string buffer-substring buffer-substring-no-properties
           narrow-to-region save-restriction save-excursion
-          bolp bobp message format char-after propertize
+          bolp bobp message format format-message char-after propertize
           *inhibit-message*)
     (only (schemacs files)
           locate-user-emacs-file make-nearby-temp-file
@@ -169,13 +169,16 @@
           file-name-nondirectory
           file-regular-p file-accessible-directory-p file-symlink-p)
     (only (schemacs xdisp) file-remote-p *messages-buffer-name*)
+    (only (schemacs server)
+          server-clients server-quote-arg server-send-string)
     (only (schemacs subr)
           flatten-tree ignore-errors with-temp-buffer split-string
           version< remq string-prefix-p string-suffix-p apply-partially
           car-safe cdr-safe last user-error
           replace-regexp-in-string delete-consecutive-dups
           delq delete-dups ensure-list string-replace shell-quote-argument
-          string-trim-left string-trim-right)
+          string-trim-left string-trim-right run-hook-with-args)
+    (only (schemacs hook-table) hook-name-bound? hook-name-value)
     (only (schemacs core subr-x) string-join thread-first)
     (only (schemacs core tabulated-list) tabulated-list-get-id)
     (only (schemacs textprop) get-text-property)
@@ -698,13 +701,17 @@ See info node `(magit)Debugging Tools' for more information."
     ;; a value here. A test that wants to skip setting an editor up
     ;; overrides the parameter.
 
-    (define *magit-process-popup-time* (make-parameter -1))
-    ;; ^ GNU Emacs's `magit-process-popup-time' (`magit-process.el'):
-    ;; "Popup the process buffer if a command takes longer than this many
-    ;; seconds." It lives in magit-process.el, but `magit-with-editor'
-    ;; binds it to -1 before the process library is loaded, so the
-    ;; parameter is declared here; magit-process.scm imports and
-    ;; re-exports it when it lands.
+    (define-custom *magit-process-popup-time* -1
+      "Popup the process buffer if a command takes longer than this many seconds."
+      :type '(choice (const :tag "Never" -1)
+                     (const :tag "Immediately" 0)
+                     (integer :tag "After this many seconds"))
+      :group 'magit-process)
+    ;; ^ GNU Emacs's `magit-process-popup-time' (`magit-process.el').
+    ;; **Placement departure**: Emacs declares it in magit-process.el,
+    ;; but `magit-with-editor' below binds it before that library is
+    ;; loaded, so the single declaration lives here; magit-process.scm
+    ;; imports and re-exports it.
 
     (define (magit--with-editor envvar thunk)
       ;; The C's `(with-editor* magit-with-editor-envvar BODY...)' goes
@@ -2952,9 +2959,8 @@ with \"^\" it is interpreted as regexp, otherwise it is
 interpreted as a literal string."
       ;; GNU Emacs's `magit-branch-prefer-remote-upstream'
       ;; (`magit-branch.el:60'). A placement departure: magit-git.scm
-      ;; reads it in `magit-get-indirect-upstream-branch', and
-      ;; magit-branch.scm is not ported; that file imports it from here
-      ;; when it lands.
+      ;; reads it in `magit-get-indirect-upstream-branch' and sits
+      ;; below magit-branch, which imports it from here.
       :package-version '(magit . "2.4.0")
       :group 'magit-branches
       :type '(repeat (choice regexp string)))
@@ -3903,9 +3909,9 @@ If `first-parent' is set, traverse only first parents."
     ;;------------------------------------------------------------------
     ;;
     ;; A placement departure: `magit-patch-id' below calls
-    ;; `magit-process-file', and magit-process.scm is not ported, so the
-    ;; function and the little it needs are carried here. That file
-    ;; imports them from here when it lands.
+    ;; `magit-process-file', and magit-process.scm is above this
+    ;; library, so the function and the little it needs are carried
+    ;; here and magit-process.scm imports them.
 
     (define-custom magit-process-ensure-unix-line-ending #t
       "Whether Magit should ensure a unix coding system when talking to Git."
@@ -5011,14 +5017,19 @@ out.  Only existing branches can be selected."
     ;; Git Hooks - `magit-git.el:3218'
     ;;------------------------------------------------------------------
     ;;
-    ;; **Not carried, and signalled by name.** Both functions are for
-    ;; emacsclient: `magit-run-git-hook' interns the hook's name and
-    ;; asks `boundp'/`symbol-value' - Emacs's obarray, which this tree
-    ;; does not have - and `magit--client-message' writes to
-    ;; `server-clients' with `server-quote-arg' and
-    ;; `server-send-string'. `server.el' is not ported. The C bodies
-    ;; are in the comments so the day either primitive lands the port
-    ;; is a transcription, not a rediscovery.
+    ;; Both are for emacsclient: a Git hook script runs
+    ;; `magit-run-git-hook NAME ...' (`githooks/config'), which evaluates
+    ;; `(magit-run-git-hook "NAME" ...)' in the editor and runs the Lisp
+    ;; hook NAME. Emacs interns the string and reads the symbol's value;
+    ;; `(schemacs hook-table)' is that name index here - a hook is
+    ;; registered when it is declared (a `define-custom' with
+    ;; `:type 'hook') or explicitly (`magit-common-git-post-commit-
+    ;; functions', magit-commit.scm).
+    ;;
+    ;; **One departure**: Emacs overrides `message' for the hook's
+    ;; duration so the hook's messages go to the client; this tree has
+    ;; no function-cell override for a plain procedure, so the hook runs
+    ;; with its messages going to the echo area.
     ;;
     ;;   (defun magit-run-git-hook (hook &rest args)
     ;;     (setq hook (intern hook))
@@ -5029,13 +5040,6 @@ out.  Only existing branches can be selected."
     ;;         (advice-remove 'message #'magit--client-message))
     ;;       (magit--client-message "Running %s...done" hook))
     ;;     '---)
-    ;;
-    ;;   (defun magit--client-message (format-string &rest args)
-    ;;     (let ((msg (format "-print %s\n"
-    ;;                        (server-quote-arg
-    ;;                         (apply #'format-message format-string args)))))
-    ;;       (dolist (client server-clients)
-    ;;         (server-send-string client msg))))
     ;;--------------------------------------------------------------
 
     (define (magit-run-git-hook hook . args)
@@ -5044,11 +5048,25 @@ out.  Only existing branches can be selected."
 ARGS are the arguments (a possibly empty list of strings), which
 the Git hook was called with.  HOOK is a string naming a hook."
       ;; GNU Emacs's `magit-run-git-hook' (`magit-git.el:3218').
-      (error "magit-run-git-hook: an obarray (intern/boundp/symbol-value) and `server.el` are not ported"))
+      (let ((symbol (string->symbol hook)))
+        (let ((value (and (hook-name-bound? symbol)
+                          (hook-name-value symbol))))
+          ;; Emacs's `(and (boundp hook) (symbol-value hook))': an
+          ;; unregistered or empty hook is a quiet no-op.
+          (when (and value (not (null? value)))
+            (magit--client-message "Running %s..." hook)
+            (apply run-hook-with-args value args)
+            (magit--client-message "Running %s...done" hook))))
+      '---)
 
     (define (magit--client-message format-string . args)
       ;; GNU Emacs's `magit--client-message' (`magit-git.el:3237').
-      (error "magit--client-message: `server.el` (server-quote-arg, server-clients, server-send-string) is not ported"))
+      ;; See `server-process-filter'.
+      (let ((msg (format "-print %s\n"
+                         (server-quote-arg
+                          (apply format-message format-string args)))))
+        (dolist (client server-clients)
+          (server-send-string client msg))))
 
     ;;----------------------------------------------------------------
     ;; The obsolete aliases - `magit-git.el:3247'

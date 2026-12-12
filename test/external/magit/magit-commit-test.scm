@@ -16,7 +16,10 @@
        magit-commit-ask-to-stage magit-commit-show-diff
        magit-commit-add-log-insert-function
        magit-commit-message-buffer
+       magit-common-git-post-commit-functions
+       set!magit-common-git-post-commit-functions
        magit-post-commit-hook magit-post-commit-hook-commands)
+ (only (schemacs hook-table) hook-name-bound? hook-name-value)
  (only (schemacs external magit git-commit)
        git-commit-mode git-commit-mode-variable)
  (only (schemacs external magit magit-git)
@@ -149,4 +152,15 @@
         (guard (e (else #t))
           (magit-commit-assert #f)
           #f)))))
+
+;; The Git hook script names this hook by string (`githooks/config'), so
+;; it must be in the hook-name index for `magit-run-git-hook` to find it.
+(test-assert "the common githook hook is registered by name"
+  (hook-name-bound? 'magit-common-git-post-commit-functions))
+(define %post-commit-fn (lambda () 'ran))
+(set!magit-common-git-post-commit-functions (list %post-commit-fn))
+(test-assert "and the index reads the variable's current value"
+  (equal? (list %post-commit-fn)
+          (hook-name-value 'magit-common-git-post-commit-functions)))
+
 (test-end)

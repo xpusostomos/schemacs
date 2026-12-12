@@ -22,10 +22,6 @@
   ;; accessor pairs only.
   ;;
   ;; **Placement departures**:
-  ;;   * `magit-insert-error-header' is magit-status.el's function
-  ;;     (`:578'), but it is the first entry of this mode's sections
-  ;;     hook and magit-status is not ported yet; it is a small
-  ;;     function and it lives here until magit-status.scm lands.
   ;;   * `magit-menu-alternative-section-hook' is never `defvar'ed by
   ;;     Magit 4.7.2 - magit-section.el only runs it by name, which
   ;;     treats an unbound variable as empty - and `add-hook' is what
@@ -157,7 +153,8 @@
           magit-insert-error-header)
     (only (schemacs external magit magit-log)
           *magit-log-margin* magit-log--wash-summary magit-log-wash-log
-          magit-log-format-margin)
+          magit-log-format-margin
+          *magit-refs-show-commit-count* *magit-refs-focus-column-width*)
     (only (schemacs external magit magit-transient)
           magit-transient-read-revision)
     (only (schemacs external magit magit-process)
@@ -187,22 +184,10 @@
     ;; where the five inserters its standard names are defined (a
     ;; `define-custom' evaluates STANDARD when it is declared).
 
-    (define-custom *magit-refs-show-commit-count* #f
-      "Whether to show commit counts in Magit-Refs mode buffers.
-
-all    Show counts for branches and tags.
-branch Show counts for branches only.
-nil    Never show counts.
-
-To change the value in an existing buffer use the command
-`magit-refs-set-show-commit-count'."
-      :package-version '(magit . "2.1.0")
-      :group 'magit-refs
-      :local 'permanent-only
-      :safe (lambda (x) (memq x '(all branch #f)))
-      :type '(choice (const :tag "For branches and tags" all)
-                     (const :tag "For branches only"     branch)
-                     (const :tag "Never")))
+    ;; `*magit-refs-show-commit-count*` and
+    ;; `*magit-refs-focus-column-width*` are declared in magit-log.scm
+    ;; (Emacs has them here, but the cherry inserter below that library
+    ;; cannot reach them upward); this library imports them.
 
     ;; The buffer-local accessor pair: Emacs `setq-local's it (both in
     ;; `magit-refs-refresh-buffer' and in the command), and
@@ -324,23 +309,6 @@ taken into account when calculating to optimal width.)"
       (let ((buffer (if (pair? rest) (car rest) (current-buffer))))
         (set-buffer-local-value! buffer 'magit-refs-primary-column-width
                                  value)))
-
-    (define-custom *magit-refs-focus-column-width* 5
-      "Width of the focus column in `magit-refs-mode' buffers.
-
-The focus column is the first column, which marks one
-branch (usually the current branch) as the focused branch using
-\"*\" or \"@\".  For each other reference, this column optionally
-shows how many commits it is ahead of the focused branch and \"<\",
-or if it isn't ahead then the commits it is behind and \">\", or if it
-isn't behind either, then a \"=\".
-
-This column may also display only \"*\" or \"@\" for the focused
-branch, in which case this option is ignored.  Use \"L v\" to
-change the verbosity of this column."
-      :package-version '(magit . "2.12.0")
-      :group 'magit-refs
-      :type 'integer)
 
     (define-custom *magit-refs-filter-alist* '()
       "Alist controlling which refs are omitted from `magit-refs-mode' buffers.

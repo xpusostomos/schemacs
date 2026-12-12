@@ -18,8 +18,13 @@
  (only (guile) last-pair string-prefix?)
  (only (srfi 64) test-assert test-equal test-begin test-end)
  (only (srfi srfi-13) string-contains)
+ (rename (only (schemacs external magit magit-git)
+               *magit-process-popup-time* *magit-process-error-message-regexps*)
+         (*magit-process-popup-time* %git-popup-time)
+         (*magit-process-error-message-regexps* %git-error-regexps))
  (only (schemacs external magit magit-process)
        *magit-process-popup-time* *magit-process-log-max*
+       *magit-process-error-message-regexps*
        *magit-process-apply-ansi-colors* *magit-process-timestamp-format*
        *magit-process-display-mode-line-error*
        *magit-process-error-tooltip-max-lines*
@@ -443,5 +448,13 @@
               (let ((v (env-getenv "GIT_EDITOR")))
                 (and (string? v)
                      (string-prefix? "sh -c" v))))))))
+
+(test-assert "one binding for the popup option (re-exported from magit-git)"
+  (eq? *magit-process-popup-time* %git-popup-time))
+(test-assert "one binding for the error-message regexp hook"
+  (eq? *magit-process-error-message-regexps* %git-error-regexps))
+(parameterize ((*magit-process-popup-time* 2))
+  (test-equal "and a change through one is seen through the other"
+    2 (%git-popup-time)))
 
 (test-end "schemacs_external_magit_process")

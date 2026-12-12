@@ -62,8 +62,9 @@
   ;;   * `magit-section-mode''s line-number block does nothing:
   ;;     `display-line-numbers-mode' is not ported (nor linum/nlinum, by
   ;;     then long obsolete).
-  ;;   * `magit-thing-at-point' calls through `*thing-at-point-function*'
-  ;;     because `thingatpt.el' is not ported.
+  ;;   * `magit-thing-at-point' calls through `*thing-at-point-function*',
+  ;;     which this library installs from `thingatpt.el` as it loads (the
+  ;;     parameter lets the lower libraries reach it).
   ;;   * The bookmark section is whole; `magit--make-bookmark' stores
   ;;     its `magit-bookmark-variables' by *buffer slot* (the symbols
   ;;     are this tree's accessor keys), and `magit-bookmark-name''s
@@ -2711,19 +2712,22 @@ to nil." %long-line-threshold) ':warning)))))
       ;; (`magit-mode.el:278'), read here: the functions run until one
       ;; answers non-nil, and region highlighting falls back to Emacs's
       ;; own when none does. **Placement departure**: Emacs defines this
-      ;; option in magit-mode.el; this library is the only user and
-      ;; magit-mode is not ported, so it lives beside its reader. The
-      ;; C's default is `(magit-diff-update-hunk-region)', a function of
-      ;; magit-diff.el, which is not ported either, so the default is
-      ;; the empty hook until that library installs its entry.
+      ;; option in magit-mode.el; this library is its only reader and
+      ;; cannot see magit-mode, so it is declared beside the reader.
+      ;; Emacs's standard is `(magit-diff-update-hunk-region)'; the
+      ;; function lives in a library above this one, so magit-diff
+      ;; installs the standard as it loads (the
+      ;; `ediff-quit-merge-hook' pattern, guarded against a user's
+      ;; saved value).
       "Functions used to highlight the region.
 
 Each function is run with the current section as only argument
 until one of them returns non-nil.  If all functions return nil,
 then fall back to regular region highlighting."
       :package-version '(magit . "2.1.0")
-      :group 'magit-section
-      :type 'hook)
+      :group 'magit-refresh
+      :type 'hook
+      :options (list 'magit-diff-update-hunk-region))
 
     ;;----------------------------------------------------------------
     ;; Visibility - `:2005'
@@ -3211,8 +3215,9 @@ Configuration'."
                        (*magit--current-section-hook*))))
             (unless (memq entry (magit-disabled-section-inserters))
               ;; Emacs's `(if (bound-and-true-p magit-refresh-verbose)
-              ;; ...benchmark...)` branch needs `benchmark.el`, which is
-              ;; not ported; the plain call is the other arm.
+              ;; ...benchmark...)` branch is not carried:
+              ;; `magit-run-hook-with-benchmark` is magit-mode's, above
+              ;; this library; the plain call is the other arm.
               (apply entry args))))))
 
     (cl-defun magit--overlay-at (pos prop &optional (val #f sval) testfn)

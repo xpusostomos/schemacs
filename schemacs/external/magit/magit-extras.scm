@@ -2,7 +2,8 @@
   ;; GNU Magit's `lisp/magit-extras.el' (Magit 4.7.2), ported whole.
   ;; Upstream: https://github.com/magit/magit
   ;;
-  ;; **Named gaps**, each because its package is not ported here:
+  ;; **Named gaps and seams**, each for a package loaded outside this
+  ;; library:
   ;; * `magit-generate-changelog` needs `vc-git-command` and
   ;;   `diff-add-log-current-defuns` (`vc-git`/`diff-mode`), seams whose
   ;;   defaults signal below;
@@ -11,7 +12,8 @@
   ;; * `magit-reshelve-since` needs `date-to-time`, which is now ported
   ;;   (`calendar/time-date.scm`), and `decode-time`;
   ;; * `magit-insert-nested-repositories` needs
-  ;;   `magit--insert-modules-overview` (`magit-submodule.el`) - a seam;
+  ;;   `magit--insert-modules-overview` (`magit-submodule.el`) - a seam
+  ;;   that magit-all installs;
   ;; * the shift-selection line commands need `shift-select-mode`, which
   ;;   is not ported: the C's test is therefore always false and the
   ;;   commands behave as their plain `previous-line`/`next-line`.
@@ -184,7 +186,8 @@
       (make-parameter date-to-time))
     (define *magit--insert-modules-overview-function*
       (make-parameter
-       (lambda args (error "magit--insert-modules-overview is not ported (magit-submodule.el)"))))
+       (lambda args
+         (error "magit--insert-modules-overview: load `(schemacs external magit magit-all)' first"))))
 
     (define-custom *magit-gitk-executable*
       (or (executable-find "gitk") "gitk")

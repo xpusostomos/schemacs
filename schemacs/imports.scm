@@ -128,6 +128,7 @@
     (schemacs help-macro)
     (schemacs help-mode)
     (schemacs hl-line)
+    (schemacs hook-table)
     (schemacs image)
     (schemacs imenu)
     (schemacs indent)
@@ -6347,6 +6348,10 @@
     hl-line-range-function
     hl-line-unhighlight
     hl-line-unload-function
+    hook-name-bound?
+    hook-name-parameter
+    hook-name-setter
+    hook-name-value
     hook-value
     hscroll-line-slice
     icon-complete-spec
@@ -7937,6 +7942,7 @@
     register-custom-load!
     register-display-buffer-action!
     register-history-parameter!
+    register-hook!
     register-mode-line-variable!
     remember-mouse-glyph
     remhash
@@ -8782,6 +8788,7 @@
     set-glyph-type!
     set-glyph-voffset!
     set-goal-column
+    set-hook-name-value!
     set-interval-object!
     set-justification
     set-justification-center
@@ -9983,6 +9990,7 @@
     unjustify-region
     unless-e
     unrecord-window-buffer
+    unregister-hook!
     untabify
     unuse-menu-items
     unwind-protect

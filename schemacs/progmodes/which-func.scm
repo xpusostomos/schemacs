@@ -30,6 +30,7 @@
     (only (schemacs data) /=)
     (only (schemacs core lisp) beginning-of-defun end-of-defun
           narrow-to-defun)
+    (only (schemacs core syntax-macros) when-e)
     (only (schemacs subr) string-replace last kbd run-hook-with-args-until-success
           add-hook remove-hook *after-change-major-mode-hook*)
     (only (schemacs buffer) current-buffer with-current-buffer buffer-list
@@ -419,12 +420,12 @@ If no function name is found, return nil."
                                                (reverse
                                                 (cons (car pair) namestack)))))))))))))
                     (loop))
-                  #f)))
+                  #f))))
         ;; Filter the name if requested.
-        (when name
+        (when-e name
           (if which-func-cleanup-function
               (funcall which-func-cleanup-function name)
-              name)))))
+              name))))
 
     ;; Integration with ediff - a named gap, see the library header.
     (define (which-func-update-ediff-windows)

@@ -35,6 +35,10 @@
        magit-process-git-arguments magit-get magit-get-mode-buffer)
  (only (schemacs external magit magit-section) magit-root-section)
  (only (schemacs external magit magit-mode) magit-buffer-value)
+ (rename (only (schemacs external magit magit-log)
+               *magit-refs-show-commit-count* *magit-refs-focus-column-width*)
+         (*magit-refs-show-commit-count* %log-show-commit-count)
+         (*magit-refs-focus-column-width* %log-focus-column-width))
  (only (schemacs external magit magit-refs)
        ;; options
        *magit-refs-show-commit-count* magit-refs-show-commit-count
@@ -306,5 +310,15 @@
              "  v2              tag two\n"
              "\n")
             text))))))
+
+(test-assert "one binding for the two refs options (re-exported from magit-log)"
+  (and (eq? *magit-refs-show-commit-count* %log-show-commit-count)
+       (eq? *magit-refs-focus-column-width* %log-focus-column-width)))
+
+(parameterize ((*magit-refs-show-commit-count* 'all)
+               (*magit-refs-focus-column-width* 7))
+  (test-equal "and a change through one is seen through the other"
+    '(all 7)
+    (list (%log-show-commit-count) (%log-focus-column-width))))
 
 (test-end "schemacs_external_magit_magit_refs")

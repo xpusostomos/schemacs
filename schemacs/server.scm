@@ -1496,13 +1496,10 @@ Server mode runs a process that accepts commands from the
               (when server-stop-automatically--timer
                 (cancel-timer server-stop-automatically--timer)
                 (set! server-stop-automatically--timer #f)))
-          (if delete-frame-p
-              (add-hook 'delete-frame-functions
-                        (lambda (frame)
-                          (server-stop-automatically--handle-delete-frame frame)))
-              (remove-hook 'delete-frame-functions
-                           (lambda (frame)
-                             (server-stop-automatically--handle-delete-frame frame))))))
+          ;; `delete-frame-functions' is not carried (frame.scm names
+          ;; it), so the `delete-frame' mode of `server-stop-automatically'
+          ;; has no hook to attach to: a named gap, not a silent no-op.
+          #f))
       *server-stop-automatically*)
 
     (define-custom *server-stop-automatically* #f
@@ -1552,7 +1549,7 @@ This sets the variable `server-stop-automatically' (which see)."
          (for-each
           (lambda (buffer)
             (set-buffer buffer)
-            (remove-hook 'kill-buffer-hook server-kill-buffer #t))
+            (remove-hook *kill-buffer-hook* server-kill-buffer #t))
           (buffer-list))))
       #f)
 

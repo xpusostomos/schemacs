@@ -76,6 +76,9 @@
     ;; mode's command through a property this macro files, because a
     ;; Scheme symbol is not callable.
     (only (schemacs custom) custom-set-minor-mode)
+    ;; The generated MODE-hook is indexed by its Emacs name, so a
+    ;; symbol-addressed `add-hook`/`run-hooks` reaches it.
+    (only (schemacs hook-table) register-hook!)
     (only (schemacs editfns) current-message message point point-min
           point-max goto-char widen buffer-narrowed-p save-excursion)
     (only (schemacs search) looking-at re-search-forward re-search-backward
@@ -522,6 +525,12 @@
                        ;; parameter holding its list, which is what this
                        ;; tree's hooks are.
                        (define #,hook-id (make-parameter '()))
+                       (register-hook! #,(datum->syntax
+                                          #'mode
+                                          (list 'quote (syntax->datum hook-id)))
+                                       (lambda (symbol) (#,hook-id))
+                                       (lambda (symbol value) (#,hook-id value))
+                                       #,hook-id)
                        #,command
                        ;; **A global mode's `defcustom` `:set`**
                        ;; (`easy-mmode.el:305`, `:336`). Emacs's

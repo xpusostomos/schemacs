@@ -20,6 +20,10 @@
  (only (guile) call-with-output-file caddr string-prefix?)
  (only (srfi 64) test-assert test-equal test-begin test-end)
  (only (schemacs external magit magit-git)
+       magit--client-message magit-run-git-hook)
+ (only (schemacs server) server-clients)
+ (only (schemacs hook-table) register-hook!)
+ (only (schemacs external magit magit-git)
        *magit-process-git-function* *magit-call-git-function*
        magit-git-executable magit-remote-git-executable
        magit-git-global-arguments magit-git-environment
@@ -1176,3 +1180,35 @@
     (magit--abbrev-if-hash "HEAD")))
 
 (test-end "schemacs_external_magit_git_completion")
+
+;;----------------------------------------------------------------
+;; Git Hooks - `magit-git.el:3218'
+;;----------------------------------------------------------------
+
+(test-begin "schemacs_external_magit_git_hooks")
+
+;; `magit--client-message` is the emacsclient half. With no client
+;; connected it is Emacs's `dolist` over nil - a no-op - which is the
+;; state of every test and of a session that never started the server.
+(test-equal "the client message with no client is a quiet no-op"
+  #f (magit--client-message "Running %s..." "post-commit"))
+(test-assert "and no client was connected"
+  (null? server-clients))
+
+;; A hook registered by name - the shape a user's `magit-githooks`
+;; mapping reaches - runs with Git's arguments, and the runner answers
+;; the symbol Emacs's version returns for emacsclient to print.
+(define %hook-args '())
+(define %named-hook (make-parameter '()))
+(register-hook! 'magit-git-test-hook
+                (lambda (symbol) (%named-hook))
+                (lambda (symbol value) (%named-hook value))
+                %named-hook)
+(%named-hook (list (lambda args (set! %hook-args args))))
+(test-equal "magit-run-git-hook runs the named hook and answers ---"
+  (list '--- '("a" "b"))
+  (list (magit-run-git-hook "magit-git-test-hook" "a" "b") %hook-args))
+(test-equal "an unknown hook name is a quiet no-op"
+  '--- (magit-run-git-hook "no-such-git-hook"))
+
+(test-end "schemacs_external_magit_git_hooks")

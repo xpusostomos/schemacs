@@ -29,6 +29,9 @@
           parameter?)
     ;; `push` is `subr.el`'s own macro and lives in `syntax-macros` here.
     (only (schemacs core syntax-macros) push)
+    (only (schemacs hook-table)
+          hook-name-bound? hook-name-value hook-name-parameter
+          hook-name-setter set-hook-name-value!)
     ;; a condition that is not an error object is read through these
     (only (ice-9 exceptions) exception-message)
     ;; `char-downcase' is `event-basic-type''s.
@@ -1137,6 +1140,21 @@ Unless optional argument INPLACE is non-nil, return a new string."
         keymap after toggle-fun
         #f))
 
+    (define (%hook-value hook)
+      ;; The value a hook argument stands for. A *symbol* is Emacs's
+      ;; spelling of a hook variable, resolved through
+      ;; `(schemacs hook-table)` - the part of the obarray a hook name
+      ;; needs; an unregistered name is Emacs's void-variable. A
+      ;; *parameter* is dereferenced through `hook-value`, which merges a
+      ;; buffer-local half. Anything else is already the value.
+      (cond ((symbol? hook)
+             (if (hook-name-bound? hook)
+                 (let ((value (hook-name-value hook)))
+                   (if value value '()))
+                 (error "Unregistered hook name: ~s" hook)))
+            ((parameter? hook) (hook-value hook))
+            (else hook)))
+
     (define (run-hooks . hooks)
       ;; GNU Emacs's `run-hooks' (subr.el): run each hook in turn. A hook
       ;; is named by a *variable* in Emacs and read by this; here a hook
@@ -1154,11 +1172,23 @@ Unless optional argument INPLACE is non-nil, return a new string."
       ;; arguments and whose answer was thrown away.
       ;;--------------------------------------------------------------
       (for-each (lambda (hook)
-                  (let ((value (if (parameter? hook) (hook-value hook) hook)))
+                  (let ((value (%hook-value hook)))
                     (cond ((not value) #f)
                           ((procedure? value) (value))
                           (else (for-each (lambda (f) (f)) value)))))
                 hooks))
+
+    (define (%hook-named-cell name)
+      ;; A hook name registered with a setter but no parameter - a plain
+      ;; list like `magit-common-git-post-commit-functions`. A cell over
+      ;; its getter/setter lets the ordinary global body of
+      ;; `add-hook`/`remove-hook` read and write it. LOCAL needs the
+      ;; parameter object (the buffer slot is keyed by it), so the
+      ;; callers refuse LOCAL for such a name.
+      (lambda args
+        (if (pair? args)
+            (set-hook-name-value! name (car args))
+            (hook-name-value name))))
 
     (define (add-hook hook function . rest)
       ;; GNU Emacs's `add-hook' (subr.el:2295): "Add to the value of HOOK
@@ -1188,6 +1218,23 @@ Unless optional argument INPLACE is non-nil, return a new string."
       ;; make-local-variable was used on a hook"); that is the same test
       ;; here, `local-variable-p' on the parameter.
       ;;--------------------------------------------------------------
+      ;; A symbol is Emacs's spelling of the hook variable. A
+      ;; *registered* name whose parameter is known stands for it; a name
+      ;; with no parameter has no storage here to mutate, and silently
+      ;; acting on the symbol is exactly what let `server.scm`'s
+      ;; `(remove-hook 'kill-buffer-hook ...)` do nothing.
+      (when (symbol? hook)
+        (let ((name hook)
+              (parameter (hook-name-parameter hook)))
+          (cond (parameter (set! hook parameter))
+                ((hook-name-setter name)
+                 (when (and (pair? rest) (pair? (cdr rest)) (cadr rest))
+                   (error "add-hook: LOCAL needs a parameter for hook name ~s"
+                          name))
+                 (set! hook (%hook-named-cell name)))
+                ((hook-name-bound? name)
+                 (error "add-hook: hook name ~s has no setter" name))
+                (else (error "Unregistered hook name: ~s" name)))))
       (let* ((depth (if (pair? rest) (car rest) #f))
              (depth (if (number? depth) depth (if depth 90 0)))
              (local-arg (and (pair? rest) (pair? (cdr rest)) (cadr rest)))
@@ -1222,6 +1269,20 @@ Unless optional argument INPLACE is non-nil, return a new string."
       ;; contain FUNCTION." HOOK and LOCAL as in `add-hook' above; the
       ;; `(t)' marker is left where it is, as `remove-hook' leaves it.
       ;;--------------------------------------------------------------
+      ;; As `add-hook`: a parameter stands for the name; a setter-backed
+      ;; plain list gets a cell; LOCAL needs the parameter.
+      (when (symbol? hook)
+        (let ((name hook)
+              (parameter (hook-name-parameter hook)))
+          (cond (parameter (set! hook parameter))
+                ((hook-name-setter name)
+                 (when (and (pair? rest) (car rest))
+                   (error "remove-hook: LOCAL needs a parameter for hook name ~s"
+                          name))
+                 (set! hook (%hook-named-cell name)))
+                ((hook-name-bound? name)
+                 (error "remove-hook: hook name ~s has no setter" name))
+                (else (error "Unregistered hook name: ~s" name)))))
       (let* ((local-arg (and (pair? rest) (car rest)))
              (buffer (current-buffer))
              (local (and buffer
@@ -1263,7 +1324,7 @@ Unless optional argument INPLACE is non-nil, return a new string."
       ;; a symbol naming one, for `run-hooks'' reason. A parameter is
       ;; dereferenced first, as `run-hooks' does.
       ;;--------------------------------------------------------------
-      (let ((hook (if (parameter? hook) (hook-value hook) hook)))
+      (let ((hook (%hook-value hook)))
         (let loop ((rest (cond ((not hook) '())
                                ((procedure? hook) (list hook))
                                (else hook))))
@@ -1281,7 +1342,7 @@ Unless optional argument INPLACE is non-nil, return a new string."
       ;; t." HOOK is the list of procedures, as its two siblings take it;
       ;; a parameter is dereferenced first.
       ;;--------------------------------------------------------------
-      (let ((hook (if (parameter? hook) (hook-value hook) hook)))
+      (let ((hook (%hook-value hook)))
         (let loop ((rest (cond ((not hook) '())
                                ((procedure? hook) (list hook))
                                (else hook))))
@@ -1306,7 +1367,7 @@ Unless optional argument INPLACE is non-nil, return a new string."
       ;; `hook-value', which merges a parameter's buffer-local half. A
       ;; parameter hook is dereferenced through it first.
       ;;--------------------------------------------------------------
-      (let ((hook (if (parameter? hook) (hook-value hook) hook)))
+      (let ((hook (%hook-value hook)))
         (let loop ((rest (cond ((not hook) '())
                                ((procedure? hook) (list hook))
                                (else hook))))
