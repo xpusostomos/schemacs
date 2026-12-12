@@ -135,4 +135,17 @@
      (completing-read-multiple "Pick: "
                                (list "apple" "banana" "apricot")))))
 
+;; RET in a `require-match' crm read is `crm-complete-and-exit' (the
+;; must-match map remaps it), which hands `completion-complete-and-exit`
+;; a *marker* END - Emacs's arithmetic coerces it, Scheme's `=` did not.
+;; "app TAB RET" completes the element and exits with the completed name.
+(test-equal '("apple")
+  (with-crm-frame
+   (list #\a #\p #\p (vector-ref (kbd "TAB") 0)
+         (vector-ref (kbd "RET") 0))
+   (lambda (frame ed)
+     (completing-read-multiple "Pick: "
+                               (list "apple" "banana" "apricot")
+                               #f #t))))
+
 (test-end "schemacs_core_crm")

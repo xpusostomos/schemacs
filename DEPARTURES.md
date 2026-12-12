@@ -38743,3 +38743,13 @@ unchanged), `test/external/magit/git-commit-test.scm` (the extend
 function's nil answer), `test/external/with-editor-test.scm` (a cancel
 with no client: buffer killed, file deleted, message), and
 `test/wid-edit-test.scm` (widget-complete's list arm).
+
+## Addendum: a marker in `completion--complete-and-exit`
+
+`crm-complete-and-exit` hands `completion-complete-and-exit` an END that
+is `(copy-marker end t)`, and Emacs's `=` coerces a marker
+(`CHECK_FIXNUM_COERCE_MARKER`) while Scheme's refuses it - the RET path
+of a `require-match` crm read raised "Wrong type argument ... marker".
+`completion--complete-and-exit` coerces BEG/END to positions on entry,
+which is what the C's arithmetic does at each use. `test/core/
+crm-test.scm` drives "app TAB RET" through the real must-match map.

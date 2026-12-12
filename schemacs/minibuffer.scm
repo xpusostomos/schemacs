@@ -2584,6 +2584,12 @@ updated for subsequent attempts to complete."
       ;; they are the prompt's end and `point-max`; a region completion
       ;; in a normal buffer passes its own.
       ;;--------------------------------------------------------------
+      ;; "a number or a marker": Emacs's arithmetic coerces a marker in
+      ;; every test below (`CHECK_FIXNUM_COERCE_MARKER'), and crm's
+      ;; `crm-complete-and-exit` hands END as a marker (`(copy-marker end
+      ;; t)`). Scheme's `=` refuses it.
+      (let ((beg (if (markerp beg) (marker-position beg) beg))
+            (end (if (markerp end) (marker-position end) end)))
       (let ((string (buffer-substring-no-properties beg end)))
       (cond
        ;; Allow user to specify null string
@@ -2627,7 +2633,7 @@ updated for subsequent attempts to complete."
             ;; `cond' falls through on.
             (begin (minibuffer-message "Confirm")
                    #f)))
-       (else (completion-function)))))
+       (else (completion-function))))))
 
     (define (completion-complete-and-exit beg end exit-function)
 
