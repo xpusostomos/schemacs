@@ -195,6 +195,7 @@
     (schemacs select)
     (schemacs server)
     (except (schemacs simple)  *this-original-command* backward-char beginning-of-line delete-char end-of-line forward-char *page-delimiter* page-delimiter set!page-delimiter back-to-indentation self-insert-command self-insert-tab shell-command-switch mark)
+    (schemacs sort)
     (except (schemacs startup)  *user-init-file* init-file-had-error daemonp)
     (except (schemacs subr)  menu-bar-separator char-alt char-super char-hyper char-shift char-ctl char-meta parse-solitary-modifier make-ctrl-char parse-modifiers-uncached event-symbol-elements event-modifiers event-basic-type apply-modifiers event-convert-list kbd nthcdr nth)
     (except (schemacs symbol-props)  get put)
@@ -1463,6 +1464,8 @@
     *smerge-change-buffer-confirm*
     *smerge-refine-ignore-whitespace*
     *smerge-resolve-function*
+    *sort-fold-case*
+    *sort-numeric-base*
     *special-event-map*
     *split-string-default-separators*
     *standard-display-table*
@@ -3299,6 +3302,7 @@
     capitalize-region
     capitalize-word
     capitalized-words-mode
+    car-less-than-car
     car-safe
     case-canon-table
     case-eqv-table
@@ -4377,6 +4381,7 @@
     delete-dir-local-variable
     delete-directory
     delete-directory-internal
+    delete-duplicate-lines
     delete-dups
     delete-file
     delete-file-internal
@@ -9099,6 +9104,21 @@
     some-window
     sopen
     sort
+    sort-build-lists
+    sort-columns
+    sort-columns-subprocess
+    sort-fields
+    sort-fields-1
+    sort-fields-syntax-table
+    sort-lines
+    sort-numeric-fields
+    sort-pages
+    sort-paragraphs
+    sort-regexp-fields
+    sort-regexp-fields-next-record
+    sort-reorder-buffer
+    sort-skip-fields
+    sort-subr
     special-mode
     special-mode-hook
     special-mode-map

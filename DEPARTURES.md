@@ -40312,3 +40312,55 @@ than 200 bytes. Seen failing with the bar guard reverted: 4 hides,
 1016 bytes; passing with it. The check warms the user cache with one
 throwaway start first, because the editor auto-compiles libraries during
 that first run and a compile note in the key's segment is not the key.
+
+# `sort.el` (2026-12-14)
+
+`lisp/sort.el` is ported whole as `(schemacs sort)`: `sort-subr` and
+`sort-build-lists`, `sort-reorder-buffer`, `sort-lines`,
+`sort-paragraphs`, `sort-pages`, `sort-fields`, `sort-numeric-fields`,
+`sort-fields-1`, `sort-skip-fields`, `sort-regexp-fields` and its next
+record, `sort-columns` and `delete-duplicate-lines`. `reverse-region`,
+which sort.el also defines, was already `editfns.scm`'s (a placement: it
+needs nothing sort.el has), and is not defined twice.
+
+## Departures
+
+1. **`sort-subr`'s REVERSE parameter is `reverse?`.** The body calls the
+   `reverse` procedure (`(reverse sort-lists)`), and a Scheme `let`/lambda
+   binding of a procedure's name shadows it (Lisp-1) - the C has two
+   namespaces and the same spelling. Every other name is Emacs's.
+2. **`sort-reorder-buffer`'s `min`/`max` locals are `min-pos`/`max-pos`**,
+   for the same reason: the body calls `delete-region`, not `min`, and a
+   shadowed `min` would be the binding.
+3. **`sort-fold-case` is the parameter `*sort-fold-case*`**, read by
+   calling; the `let` of it in `sort-subr` is a `parameterize` of
+   `*case-fold-search*`, which is what `compare-buffer-substrings` reads
+   (`editfns.c:1752`). `sort-numeric-base` is `*sort-numeric-base*`.
+   `sort-fields-syntax-table` and `sort-columns-subprocess` are plain
+   variables, as Emacs declares them.
+4. **`sort-regexp-fields-regexp` and `sort-regexp-record-end` are
+   parameters** (`*sort-regexp-fields-regexp*`,
+   `*sort-regexp-record-end*`): `sort-regexp-fields` `let`-binds them,
+   and the next-record function reads them from the dynamic extent.
+5. **`progn` in value position is `begin`**, and a `setq` of several
+   variables is several `set!`s (Scheme's `set!` takes one pair).
+6. `car-less-than-car` is ported in `fileio.c`'s file (`fileio.scm`,
+   `:5888`) rather than in `sort.scm`, because that is its Emacs home.
+7. `enable-multibyte-characters`/`set-buffer-multibyte` are not carried
+   (AGENTS.md: no unibyte strings or buffers), so
+   `sort-reorder-buffer`'s `mb` local is gone.
+8. `sort-columns`' external `sort` path is ported as the C has it
+   (`call-process-region` with `-t\t` and `-k1.N,1.M`), including the
+   "any non-font-lock property" test that falls back to Emacs's own
+   sorting. The command's *programmatic* column argument semantics are
+   Emacs's and were not exercised by a measured test: in
+   `emacs -Q --batch` the same calls left the fixture unchanged, so the
+   test suite covers the sort primitives and the other commands rather
+   than pinning that one behaviour.
+
+Tests: `test/sort-test.scm` (11), every expectation `emacs -Q --batch`'s
+output on the same text: lines ascending/descending, case significant and
+folded, fields by number and negative number, numeric ordering, paragraphs,
+regexp records, duplicate-line deletion, and `sort-subr` with a predicate.
+Registered in `tools/run-suites.py`; `(schemacs sort)` is in
+`loadup.scm`'s library list and `imports.scm` is regenerated.

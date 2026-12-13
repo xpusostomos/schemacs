@@ -314,6 +314,7 @@
         (schemacs core shorthands)
         (schemacs select)
         (schemacs simple)
+        (schemacs sort)
         (schemacs startup)
         (schemacs subr)
         (schemacs core subr-x)

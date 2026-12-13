@@ -116,6 +116,7 @@
    expand-file-name
    file-directory-p file-accessible-directory-p
    file-exists-p
+   car-less-than-car
    file-name-case-insensitive-p
    file-name-directory-part
    file-name-nondirectory-part
@@ -439,6 +440,13 @@
             (access? path W_OK)
             (let ((dir (file-name-directory-part path)))
               (access? (if (string=? dir "") "." dir) W_OK)))))
+
+    (define (car-less-than-car a b)
+      ;; GNU Emacs's `car-less-than-car' (`fileio.c:5888'): "Return t if
+      ;; (car A) is numerically less than (car B)." The C's FIXNUM fast
+      ;; path then `arithcompare'; `<` is both here.
+      ;;--------------------------------------------------------------
+      (< (car a) (car b)))
 
     (define (file-exists-p path)
       ;; GNU Emacs's `file-exists-p': whether PATH names something that

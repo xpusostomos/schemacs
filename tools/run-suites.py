@@ -256,6 +256,7 @@ SUITES = [
     'test/search-test.scm',
     'test/select-test.scm',
     'test/simple-test.scm',
+    'test/sort-test.scm',
     'test/startup-test.scm',
     'test/subr-test.scm',
     'test/data-test.scm',

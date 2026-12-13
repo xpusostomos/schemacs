@@ -30393,3 +30393,28 @@ before any pty run.** After the indirect-buffer pass's change, a warm
 cache with old-layout `.go` gave ten scattered pty failures
 (`<: Wrong type argument: #t` from `buffer-modified-p`) that all
 disappeared after a cache clear and one warm start.
+
+# Handoff - sort.el (2026-12-14)
+
+`lisp/sort.el` is ported whole as `(schemacs sort)` with
+`test/sort-test.scm` (11, every expectation measured in
+`emacs -Q --batch`). DEPARTURES.md's section of this date has the named
+departures; the ones a reader must know:
+
+* **`sort-subr`'s parameter is `reverse?`** and
+  `sort-reorder-buffer`'s locals are `min-pos`/`max-pos`: a Scheme binding
+  of `reverse`/`min`/`max` shadows the procedures of those names (Lisp-1).
+* `*sort-fold-case*` and `*sort-numeric-base*` are define-customs, read
+  by calling; the `sort-subr` case-folding is a `parameterize` of
+  `*case-fold-search*`, which is the variable
+  `compare-buffer-substrings` reads.
+* `*sort-regexp-fields-regexp*`/`*sort-regexp-record-end*` are
+  parameters (Emacs `let`-binds them).
+* `car-less-than-car` is in `fileio.scm` (its `fileio.c` home).
+* `reverse-region` is not defined here - it is `editfns.scm`'s already.
+
+`sort-columns`' column-range behaviour was not pinned by a measured
+test: Emacs in batch left the same fixture unchanged for the calls tried,
+so the suite tests the primitives and the other commands; the external
+`sort` path is ported verbatim and falls back to `sort-subr` when the
+region carries a non-font-lock property, as `sort.el` does.
