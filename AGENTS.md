@@ -30441,3 +30441,36 @@ six named departures; the ones a reader must know:
   Emacs's `reveal-close-old-overlays` records the buffer tick on the
   first call whose tick differs and only closes on the next. The test
   pins that, rather than papering over it.
+
+# Handoff - timezone.el, and format-time-string's ZONE (2026-12-14)
+
+`lisp/timezone.el` is ported whole as `(schemacs timezone)` with
+`test/timezone-test.scm` (37, every expectation measured in
+`emacs -Q --batch`). DEPARTURES.md's section of this date has the
+departure list; the things a reader must know:
+
+* **The primitive it stands on was partly missing.** `current-time-zone`
+  was added to `timefns.scm` (its `timefns.c` home) the pass before;
+  this pass found that **`format-time-string` ignored ZONE entirely**
+  and that **`decode-time` refused the `(OFFSET NAME)` list**. Both are
+  fixed: ZONE now decodes nil/`t`/integer/list, `%z` is written out
+  (SRFI-19 prints "Z" at zero where Emacs prints "+0000"), and `%Z`
+  uses the list's name, the local abbreviation, or Emacs's integer-offset
+  spelling ("GMT", "+01", "+0130" - measured).
+* **`timezone-fix-time`'s zone argument is a proper list** such as
+  `(list 0 "GMT")` - `(current-time-zone)`'s shape - not a dotted
+  pair. Tests must pass `#f` for Emacs nil (this tree's two nils: a
+  zone of `'()` is *true* in Scheme and means "the local zone" nowhere).
+* **Emacs's `(floor A B)` is `%floor-quotient`** (Scheme's `quotient`
+  truncates toward zero); a negative minute difference in `fix-time`
+  needs it.
+* Every date style `timezone-parse-date` documents is pinned
+  (styles 1-8 and 10), including the two-digit year window
+  (89 → 1989, 16 → 2016-era rules), a fractional-second style, and
+  numeric zones applied to the hour.
+* `timezone-make-arpa-date` with no zone prints `nil` - Emacs does
+  too (`%s` of nil); do not "fix" it to the empty string.
+* Wiring: `(schemacs timezone)` is in `loadup.scm`,
+  `test/timezone-test.scm` is in `tools/run-suites.py`, and
+  `imports.scm` is regenerated. `format-time-string`'s ZONE rows are in
+  `test/timefns-test.scm`.

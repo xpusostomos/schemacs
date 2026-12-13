@@ -56,7 +56,7 @@
     (only (guile) ash cadddr caddr getenv gettimeofday gmtime logand localtime
           mktime setenv string-index tzset
           tm:isdst tm:gmtoff tm:hour tm:mday tm:min tm:mon
-          tm:sec tm:wday tm:year)
+          tm:sec tm:wday tm:year tm:zone)
     ;; `encode-time`'s zone argument is a TZ string (or a fixed offset
     ;; turned into one); the process environment is the only zone this
     ;; Guile can hand `mktime`, so the value is swapped around the call.
@@ -66,6 +66,7 @@
     )
 
   (export current-time-string
+          current-time-zone
           decode-time
           current-time
           float-time
@@ -216,12 +217,14 @@
       ;; ZONE nil is local time, `t' is Universal Time, and an integer
       ;; is a UTC offset in seconds applied without daylight saving.
       ;;
-      ;; Not carried, each named here: a ZONE that is a string (a TZ
-      ;; environment-variable value) or a list (as `current-time-zone'
-      ;; answers it) - Guile's `localtime' reads TZ at the call and
-      ;; offers no per-call zone, so a string would mean setting the
-      ;; process's environment for the duration; and FORM `t', whose SEC
-      ;; would be a (TICKS . HZ) timestamp where this answers an integer
+      ;; ZONE accepts nil, `t', an integer offset and the `(OFFSET
+      ;; NAME)' list `current-time-zone' answers (its offset is used;
+      ;; the name is `format-time-string's business). Not carried: a
+      ;; ZONE that is a string (a TZ environment-variable value) -
+      ;; Guile's `localtime' reads TZ at the call and offers no
+      ;; per-call zone, so a string would mean setting the process's
+      ;; environment for the duration - and FORM `t', whose SEC would
+      ;; be a (TICKS . HZ) timestamp where this answers an integer
       ;; (both forms are the same instant, and the one reader in the
       ;; tree calls `time-convert' on it).
       ;;--------------------------------------------------------------
@@ -245,11 +248,13 @@
             (list (tm:sec tm) (tm:min tm) (tm:hour tm)
                   (tm:mday tm) (+ 1 (tm:mon tm)) (+ 1900 (tm:year tm))
                   (tm:wday tm) #f 0)))
-         ((integer? zone)
-          (let ((tm (gmtime (+ secs zone))))
+         ((or (integer? zone)
+              (and (pair? zone) (integer? (car zone)) (pair? (cdr zone))))
+          (let* ((off (if (pair? zone) (car zone) zone))
+                 (tm (gmtime (+ secs off))))
             (list (tm:sec tm) (tm:min tm) (tm:hour tm)
                   (tm:mday tm) (+ 1 (tm:mon tm)) (+ 1900 (tm:year tm))
-                  (tm:wday tm) #f zone)))
+                  (tm:wday tm) #f off)))
          (else
           (error "decode-time: unsupported zone ~s" zone)))))
 
@@ -455,6 +460,21 @@ non-nil answers (HIGH LOW); both forms are the same instant."
       (let ((now (%now-arguments)))
         (make-lisp-time (car now) (cdr now))))
 
+    (define (current-time-zone . rest)
+      ;; GNU Emacs's `current-time-zone' (`timefns.c'): "(OFFSET NAME)",
+      ;; the local time zone's offset in seconds east of UTC and its
+      ;; name, for optional TIME (default now). The C's
+      ;; `emacs_localtime_rz' and `tm_gmtoff'; Guile's `tm:gmtoff' is
+      ;; seconds *west* of UTC, hence the sign, as `decode-time` already
+      ;; notes. The name is Guile's `tm:zone` - "+07" here, where the C
+      ;; may answer "CST" and the like from the tz database's
+      ;; abbreviation.
+      ;;--------------------------------------------------------------
+      (let* ((time (if (pair? rest) (car rest) (current-time)))
+             (seconds (time-convert time 'integer))
+             (tm (localtime seconds)))
+        (list (- (tm:gmtoff tm)) (tm:zone tm))))
+
     (define (time-convert time . form-args)
       ;; GNU Emacs's `time-convert' (`timefns.c:1783'): "Convert TIME
       ;; value to a Lisp timestamp of the given FORM. Truncate the
@@ -602,30 +622,73 @@ non-nil answers (HIGH LOW); both forms are the same instant."
       ;; Read off its own table rather than guessed.
       "12345ABDHIMNSTUVWXYZabcdefhjklmnprstuwxyz")
 
+    (define (%zone-offset-name offset)
+      ;; The zone *name* `format-time-string' prints for an integer
+      ;; offset: Emacs answers "GMT" for zero, "+01" for a whole hour,
+      ;; "+0130" otherwise (measured).
+      ;;--------------------------------------------------------------
+      (if (zero? offset)
+          "GMT"
+          (let* ((sign (if (< offset 0) "-" "+"))
+                 (a (abs offset))
+                 (h (quotient a 3600))
+                 (m (quotient (modulo a 3600) 60))
+                 (two (lambda (n) (if (< n 10)
+                                      (string-append "0" (number->string n))
+                                      (number->string n)))))
+            (if (zero? m)
+                (string-append sign (two h))
+                (string-append sign (two h) (two m))))))
+
+    (define (%zone-hhmm offset)
+      ;; `%z': sign and HHMM, as the C writes `tm_gmtoff' (zero is
+      ;; "+0000"; SRFI-19's `~z' answers the ISO "Z" for zero, which
+      ;; Emacs does not).
+      ;;--------------------------------------------------------------
+      (let* ((sign (if (< offset 0) "-" "+"))
+             (a (abs offset))
+             (h (quotient a 3600))
+             (m (quotient (modulo a 3600) 60))
+             (two (lambda (n) (if (< n 10)
+                                  (string-append "0" (number->string n))
+                                  (number->string n)))))
+        (string-append sign (two h) (two m))))
+
     (define (format-time-string format . rest)
       ;; GNU Emacs's `format-time-string' (timefns.c): "Format a time
       ;; value as a string. ... The first argument is a format control
       ;; string, and the function copies it to the output, replacing `%'
       ;; specifications with fields of TIME as it goes."
       ;;
-      ;; The body is SRFI-19's `date->string', for the reason the
-      ;; library comment gives: the directive letters are the same and
-      ;; its month and day names are the locale's.
+      ;; ZONE is Emacs's: nil is local time, `t' Universal Time, an
+      ;; integer a UTC offset in seconds, and the `(OFFSET NAME)' list
+      ;; `current-time-zone' answers - `decode-time' decodes all four.
+      ;; `%Z' is the *name* (the list's, an offset's own spelling, or
+      ;; the local zone's abbreviation), where SRFI-19 would print the
+      ;; numeric offset.
       ;;--------------------------------------------------------------
       (let* ((time (if (pair? rest) (car rest) #f))
+             (zone (if (and (pair? rest) (pair? (cdr rest))) (cadr rest) #f))
              (args (lisp-time-arguments time))
-             (broken (localtime (car args)))
-             (date (make-date (quotient (cdr args) 1000)
-                              (vector-ref broken 0)          ; second
-                              (vector-ref broken 1)          ; minute
-                              (vector-ref broken 2)          ; hour
-                              (vector-ref broken 3)          ; day of month
-                              (+ 1 (vector-ref broken 4))    ; month, 1-based
-                              (+ 1900 (vector-ref broken 5)) ; year, from 1900
-                              (- (vector-ref broken 9)))))   ; east of UTC
-        (date->string date (%format-time-directives format broken))))
+             (dec (decode-time time zone))
+             (sec (list-ref dec 0))
+             (min (list-ref dec 1))
+             (hour (list-ref dec 2))
+             (mday (list-ref dec 3))
+             (month (list-ref dec 4))
+             (year (list-ref dec 5))
+             (off (list-ref dec 8))
+             (name
+              (cond ((and (pair? zone) (pair? (cdr zone))) (cadr zone))
+                    ((and zone (integer? zone)) (%zone-offset-name zone))
+                    ((pair? zone) (%zone-offset-name (car zone)))
+                    ((eq? zone #t) "GMT")
+                    (else (vector-ref (localtime (car args)) 10)))))
+        (date->string (make-date (quotient (cdr args) 1000)
+                                      sec min hour mday month year off)
+                      (%format-time-directives format year month hour name off))))
 
-    (define (%format-time-directives format broken)
+    (define (%format-time-directives format year month hour zone-name offset)
       ;; FORMAT with its `%' directives spelled as SRFI-19's `~' ones.
       ;;
       ;; Four of the C's directives are not SRFI-19's and are written
@@ -639,9 +702,7 @@ non-nil answers (HIGH LOW); both forms are the same instant."
       ;; "an unknown directive stands for itself" - measured: Emacs
       ;; answers "%Q" for "%Q".
       ;;--------------------------------------------------------------
-      (let ((year (+ 1900 (vector-ref broken 5)))
-            (month (+ 1 (vector-ref broken 4)))
-            (hour (vector-ref broken 2)))
+      (let ()
         (let loop ((i 0) (acc ""))
           (if (>= i (string-length format))
               acc
@@ -666,7 +727,8 @@ non-nil answers (HIGH LOW); both forms are the same instant."
                               ((char=? d #\F) "~Y-~m-~d")
                               ((char=? d #\q)
                                (number->string (+ 1 (quotient (- month 1) 3))))
-                              ((char=? d #\Z) (vector-ref broken 10))
+                              ((char=? d #\Z) zone-name)
+                              ((char=? d #\z) (%zone-hhmm offset))
                               ((string-index %srfi-19-directives d)
                                (string #\~ d))
                               ;; "an unknown directive stands for

@@ -329,6 +329,7 @@
         (schemacs theme)
         (schemacs thingatpt)
         (schemacs timefns)
+        (schemacs timezone)
         (schemacs core timer)
         (schemacs tool-bar)
         (schemacs transient)

@@ -270,6 +270,7 @@ SUITES = [
     'test/textprop-test.scm',
     'test/thingatpt-test.scm',
     'test/timefns-test.scm',
+    'test/timezone-test.scm',
     'test/tool-bar-test.scm',
     'test/tooltip-test.scm',
     'test/view-test.scm',

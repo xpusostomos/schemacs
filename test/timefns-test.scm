@@ -134,6 +134,20 @@ rest into USEC and PSEC" '(1 0 500000 0)
 (test-equal "%Q"
   (format-time-string "%Q" '(0 0 0 0)))
 
+;; ZONE: an integer offset and the `(OFFSET NAME)' list
+;; `current-time-zone' answers. Emacs's answers, measured.
+(test-equal '("+0100|+01" "+0100|ABC" "+0000|GMT" "+0000|GMT"
+              "-0500|-05" "+0130|+0130")
+  (list (format-time-string "%z|%Z" 0 3600)
+        (format-time-string "%z|%Z" 0 (list 3600 "ABC"))
+        (format-time-string "%z|%Z" 0 0)
+        (format-time-string "%z|%Z" 0 #t)
+        (format-time-string "%z|%Z" 0 -18000)
+        (format-time-string "%z|%Z" 0 5400)))
+
+(test-equal "1970-01-01 01:00:00"
+  (format-time-string "%Y-%m-%d %H:%M:%S" 0 (list 3600 "ABC")))
+
 ;; a nil TIME is the current time, which is what the C's nil means
 (test-equal (format-time-string "%Y" (current-time))
   (format-time-string "%Y"))

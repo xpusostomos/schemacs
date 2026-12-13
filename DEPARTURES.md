@@ -40410,3 +40410,54 @@ leaving closes it, `reveal-auto-hide` nil keeps it open,
 as Emacs's own first call only records the tick), and the two modes add
 and remove `reveal-post-command` on the local and global
 `post-command-hook`.
+
+# timezone.el, and format-time-string's ZONE (2026-12-14)
+
+`lisp/timezone.el` is ported whole as `(schemacs timezone)`, on
+`current-time-zone` (`timefns.c`, added to `timefns.scm` the pass
+before) and `time-add`. Porting it exposed that `format-time-string`
+ignored its ZONE argument altogether - it always used `localtime` -
+and that `decode-time` refused the `(OFFSET NAME)` list
+`current-time-zone` answers. Both are fixed at the primitive:
+
+* **`format-time-string`'s ZONE** now decodes nil (local), `t` (UTC),
+  an integer offset and a `(OFFSET NAME)` list through `decode-time`,
+  and **`%z` is written out** rather than left to SRFI-19 (whose `~z`
+  prints the ISO `"Z"` at zero, where Emacs prints `"+0000"`). `%Z`
+  prints the name: the list's, the local zone's abbreviation, or for
+  an integer offset Emacs's own spelling - `"GMT"` at zero, `"+01"`
+  for a whole hour and `"+0130"` otherwise (measured).
+* **`decode-time` accepts `(OFFSET NAME)`** as Emacs does, using the
+  offset; the name is `format-time-string`'s business. A ZONE *string*
+  (a TZ value) is still not carried, as its comment says.
+
+The suite row is machine-independent: `timezone-time-zone-from-absolute`
+is compared with `(current-time-zone 0)`, not with this machine's
+`+07`.
+
+Departures in the port itself:
+
+1. **`timezone-time-from-absolute`'s `condition-case ... (range-error)`**
+   is a `guard` catching every error: this tree has one error condition
+   type, so the C's specific handler cannot be spelled. The answer for
+   every representable date is Emacs's.
+2. **`(listp timezone)` is `(pair? timezone)`** where Emacs accepts
+   nil too (`#f` here); a dotted `(OFFSET . NAME)` pair would pass
+   Emacs's `listp` but is not the documented shape and raises in both
+   (`format-time-string` wants a proper list) - the documented
+   `(OFFSET NAME)` works.
+3. **`timezone-zone-to-minute`'s `(upcase timezone)`**: Emacs's
+   `upcase` of a non-negative character code is the code itself and of
+   a negative one signals `char-or-string-p`. This tree's `upcase` is
+   strings-only, so the function passes a non-negative integer through
+   and signals the same error text for a negative one.
+4. **`(floor A B)`** has no Scheme spelling: `%floor-quotient` rounds
+   toward negative infinity, as the C does.
+5. Small host spellings, named once: `int-to-string` is
+   `number->string`, `char-to-string` of one character is a
+   one-character `substring`, and vector literals are `#(...)`.
+6. **Integer zone offsets past a day** differ in `%z`'s hours: Emacs
+   answers `"+2400"` for 90000 where `%zone-hhmm` computes `"+2500"`.
+   No caller in Emacs or here produces such an offset (timezone
+   offsets are `+-HHMM`); the measured normal forms - including
+   `+0530`, `-0500` and zero - are Emacs's exactly.

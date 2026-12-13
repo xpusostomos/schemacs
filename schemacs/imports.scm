@@ -213,6 +213,7 @@
     (schemacs theme)
     (schemacs thingatpt)
     (schemacs timefns)
+    (schemacs timezone)
     (schemacs tool-bar)
     (schemacs tooltip)
     (schemacs transient)
@@ -3967,6 +3968,7 @@
     current-prefix-arg
     current-time
     current-time-string
+    current-time-zone
     current-window-configuration
     cursor-intangible-mode
     cursor-screen-position
@@ -9617,6 +9619,23 @@
     timer-ripe?
     timer?
     timerp
+    timezone-absolute-from-gregorian
+    timezone-day-number
+    timezone-fix-time
+    timezone-last-day-of-month
+    timezone-leap-year-p
+    timezone-make-arpa-date
+    timezone-make-date-arpa-standard
+    timezone-make-date-sortable
+    timezone-make-sortable-date
+    timezone-make-time-string
+    timezone-months-assoc
+    timezone-parse-date
+    timezone-parse-time
+    timezone-time-from-absolute
+    timezone-time-zone-from-absolute
+    timezone-world-timezones
+    timezone-zone-to-minute
     toggle-case-fold-search
     toggle-debug-on-error
     toggle-debug-on-quit
