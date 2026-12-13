@@ -13,6 +13,8 @@
 ;;--------------------------------------------------------------
 (import
  (scheme base)
+ (only (schemacs font-lock) font-lock-keywords-alist)
+ (only (schemacs external magit magit) magit-font-lock-keywords)
  (only (srfi 64) test-assert test-equal test-begin test-end)
  ;; load the whole of Magit first: the assignments are its load effect
  (schemacs external magit magit-all)
@@ -107,5 +109,13 @@
        (procedure? (cdr (assq 'smerge-keep-current
                               (*smerge-functions*))))
        #t))
+
+;; `magit.el:578''s registration with `emacs-lisp-mode' comes with the
+;; MODE arm of `font-lock-add-keywords'.
+(test-assert "magit-font-lock-keywords is registered for emacs-lisp-mode"
+  (let ((cell (assq 'emacs-lisp-mode font-lock-keywords-alist)))
+    (and cell
+         (member magit-font-lock-keywords (map car (cdr cell)))
+         #t)))
 
 (test-end "schemacs_external_magit_all")

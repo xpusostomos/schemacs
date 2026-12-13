@@ -981,6 +981,7 @@
     *font-lock-major-mode*
     *font-lock-maximum-decoration*
     *font-lock-mode*
+    *font-lock-mode-function*
     *font-lock-multiline*
     *font-lock-set-defaults*
     *font-lock-support-mode*
@@ -5989,14 +5990,17 @@
     font-lock-fontify-syntactically-region
     font-lock-initial-fontify
     font-lock-keywords
+    font-lock-keywords-alist
     font-lock-mode
     font-lock-mode-enable-in-buffer
     font-lock-mode-hook
     font-lock-mode-internal
     font-lock-mode-on?
     font-lock-prepend-text-property
+    font-lock-refresh-defaults
     font-lock-register-keyword-variable!
     font-lock-remove-keywords
+    font-lock-removed-keywords-alist
     font-lock-set-defaults
     font-lock-set-defaults-done?
     font-lock-specified-p
@@ -6005,6 +6009,7 @@
     font-lock-unfontify-buffer
     font-lock-unfontify-region
     font-lock-unfontify-region-function
+    font-lock-update-removed-keyword-alist
     font-lock-value-in-major-mode
     font-slant-table
     font-weight-table

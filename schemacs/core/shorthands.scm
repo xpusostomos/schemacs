@@ -20,14 +20,8 @@
   ;;     records the variable into the buffer slot.
   ;;   * `shorthands-unintern` - it needs `unintern` and an obarray,
   ;;     neither of which this tree has; it signals, naming the gap.
-  ;;   * **The keyword registration at the end of the file** -
-  ;;     `(font-lock-add-keywords 'emacs-lisp-mode ...)` - because this
-  ;;     tree's `font-lock-add-keywords` has no MODE arm
-  ;;     (`font-lock-keywords-alist` is not ported; it signals "for a
-  ;;     mode is not ported"). `shorthands-font-lock-shorthands` and the
-  ;;     face it paints are carried, so the matcher works when a mode
-  ;;     puts it in `font-lock-keywords` by hand, and the registration
-  ;;     is a named gap in DEPARTURES.md.
+  ;;   * the keyword registration at the end of the file is carried,
+  ;;     now that `font-lock-keywords-alist` is ported.
   ;;------------------------------------------------------------
 
   (import
@@ -43,7 +37,8 @@
     ;; `(rx lisp-mode-symbol)' is this constant in `lisp-mode.scm`
     ;; (`lisp-mode.el:114'-`:119'); the `rx` macro's user-defined
     ;; patterns are not in this tree.
-    (only (schemacs core lisp-mode) lisp-mode-symbol-regexp))
+    (only (schemacs core lisp-mode) lisp-mode-symbol-regexp)
+    (only (schemacs font-lock) font-lock-add-keywords))
 
   (export *read-symbol-shorthands* read-symbol-shorthands
           set!read-symbol-shorthands
@@ -182,4 +177,12 @@ Obeys `read-symbol-shorthands'."
                  'elisp-shorthand-font-lock-face))
               (loop #t))
             #f)))
+
+    ;; `(font-lock-add-keywords 'emacs-lisp-mode
+    ;; '((shorthands-font-lock-shorthands)) t)' (`shorthands.el:227'):
+    ;; the matcher is registered for the mode, appended after its own
+    ;; keywords.
+    (font-lock-add-keywords 'emacs-lisp-mode
+                            (list (list shorthands-font-lock-shorthands))
+                            #t)
     ))

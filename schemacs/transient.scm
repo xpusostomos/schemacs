@@ -83,6 +83,7 @@
           (only (schemacs eval) funcall)
           (only (schemacs core subr-x) string-join string-remove-suffix
                 when-let* if-let* and-let* thread-last)
+          (only (schemacs font-lock) font-lock-add-keywords)
           (only (schemacs subr) error-message-string
                 add-hook remove-hook run-hooks
                 split-string ignore-errors string-replace string-trim-left
@@ -7609,12 +7610,7 @@ we stop there."
 
     (define transient-font-lock-keywords
       ;; GNU Emacs's `transient-font-lock-keywords'
-      ;; (`transient.el:5613'). **The
-      ;; `(font-lock-add-keywords 'emacs-lisp-mode ...)' call that
-      ;; follows it in Emacs is not carried**: this tree's
-      ;; `font-lock-add-keywords` refuses a MODE (the mode-indexed
-      ;; `font-lock-keywords-alist` is not ported), so an elisp buffer
-      ;; does not get these four faces - named in DEPARTURES.md.
+      ;; (`transient.el:5613').
       ;;--------------------------------------------------------------
       (list
        (list
@@ -7629,6 +7625,11 @@ we stop there."
                 "\\(\\(?:\\sw\\|\\s_\\)+\\)?")
         (list 1 'font-lock-keyword-face)
         (list 2 'font-lock-function-name-face #f #t))))
+
+    ;; `(font-lock-add-keywords 'emacs-lisp-mode
+    ;; transient-font-lock-keywords)' (`transient.el:5646'): the list is
+    ;; registered for the mode, and applied when an elisp buffer sets up.
+    (font-lock-add-keywords 'emacs-lisp-mode transient-font-lock-keywords)
 
     ;; ---------------------------------------------------------------
     ;;;; Auxiliary Classes - `transient.el:5630'-`:5737'

@@ -22,6 +22,7 @@
           (only (schemacs transient) transient-define-argument
                 transient-define-prefix)
           (only (schemacs fns) concat)
+          (only (schemacs font-lock) font-lock-add-keywords)
           (only (schemacs core regexp-opt) regexp-opt)
           (only (schemacs core syntax-macros) dolist)
           (rename (schemacs external cond-let cond-let)
@@ -421,10 +422,7 @@ own faces for the `header-line', or for parts of the
     ;; Font-Lock Keywords - `magit.el:518-537'
     ;;
     ;; The C's `eval-when-compile' backquote is evaluated at load here,
-    ;; because a Scheme datum cannot hold the `regexp-opt' call. The
-    ;; registration with `emacs-lisp-mode' is not carried:
-    ;; `font-lock-add-keywords' refuses a MODE argument here (a named
-    ;; deletion).
+    ;; because a Scheme datum cannot hold the `regexp-opt' call.
     ;;----------------------------------------------------------------
 
     (define magit-font-lock-keywords
@@ -444,6 +442,10 @@ own faces for the `header-line', or for parts of the
                                      #t)
                      "\\_>")
              1)))
+
+    ;; `(font-lock-add-keywords 'emacs-lisp-mode magit-font-lock-keywords)'
+    ;; (`magit.el:578'): the list is registered for the mode.
+    (font-lock-add-keywords 'emacs-lisp-mode magit-font-lock-keywords)
 
     ;;----------------------------------------------------------------
     ;; Version - `magit.el:539-686'

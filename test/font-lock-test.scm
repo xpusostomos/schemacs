@@ -6,7 +6,7 @@
  
  (only (schemacs frame) *current-frame* new-frame)
  (only (schemacs buffer) current-buffer erase-buffer allocate-buffer
-       set-buffer set-buffer-local-value!)
+       set-buffer set-buffer-local-value! set!major-mode)
  (only (schemacs editfns)
        buffer-string goto-char insert point point-max point-min)
  (only (schemacs textprop)
@@ -332,3 +332,93 @@
               (cons (*font-lock-beg*) (*font-lock-end*))
               (and (font-lock-extend-region-wholelines) #t))))))
 (test-end "schemacs_editor_font_lock_wholelines")
+
+;;------------------------------------------------------------------
+;; Keywords for a major mode (`font-lock.el:540', `:719', `:841')
+
+(test-begin "schemacs_editor_font_lock_mode_keywords")
+
+;; Emacs 31.1's alist shapes, measured in `emacs -Q --batch':
+;;   after `(font-lock-add-keywords 'fka-mode KW)'
+;;     ((fka-mode ((KW))))
+;;   after `(font-lock-add-keywords 'fka-mode KW2 'set)'
+;;     ((fka-mode ((KW2) . set)))
+;;   after `(font-lock-remove-keywords 'fka-mode KW2)'
+;;     ((fka-mode (nil . set))) and ((fka-mode KW2))
+;; This tree's nil is `#f', so the cdr of a spec pair is #f where Emacs
+;; prints a proper list.
+(set! font-lock-keywords-alist '())
+(set! font-lock-removed-keywords-alist '())
+(define kw-a (list (list "aaa" (list 0 'font-lock-keyword-face))))
+(define kw-b (list (list "bbb" (list 0 'font-lock-string-face))))
+
+(font-lock-add-keywords 'fka-mode kw-a)
+(test-equal "a mode's keywords land in the alist, at the beginning"
+  (list (list 'fka-mode (cons kw-a #f)))
+  font-lock-keywords-alist)
+
+(font-lock-add-keywords 'fka-mode kw-b 'set)
+(test-equal "`set' replaces the mode's spec list"
+  (list (list 'fka-mode (cons kw-b 'set)))
+  font-lock-keywords-alist)
+
+(font-lock-remove-keywords 'fka-mode kw-b)
+(test-equal "removing a set spec empties it but keeps the `set' marker"
+  ;; Emacs prints `(nil . set)'; `delete` answers `'()' here, the other
+  ;; of this tree's two nils, and `'()` is what it stores.
+  (list (list 'fka-mode (cons '() 'set)))
+  font-lock-keywords-alist)
+(test-equal "and remembers the keyword for buffers not yet set up"
+  (list (list 'fka-mode (car kw-b)))
+  font-lock-removed-keywords-alist)
+
+(font-lock-add-keywords 'fka-mode kw-b 'set)
+(test-equal "adding it again forgets the removal"
+  '()
+  font-lock-removed-keywords-alist)
+
+;; A buffer of the mode picks the keywords up when its defaults are set.
+;; `font-lock-defaults` must be non-nil for the mode to be "specified"
+;; (Emacs measured: nil does nothing, `(nil)` sets up), which is how a
+;; real mode always arrives.
+(define (fka-buffer text)
+  (let ((b (allocate-buffer)))
+    (set-buffer b)
+    (set!major-mode 'fka-mode)
+    (set!font-lock-defaults! (list #f))
+    (set-buffer-local-value! b *font-lock-set-defaults* #f)
+    (set-buffer-local-value! b *font-lock-major-mode* #f)
+    (insert text)
+    b))
+
+(let ((b (fka-buffer "aaa bbb")))
+  (font-lock-mode #t)
+  (font-lock-ensure)
+  (test-equal "a buffer of the mode gets its keywords - kw-b, which `set' left"
+    '(#f font-lock-string-face)
+    (list (face-at b 1) (face-at b 5))))
+
+;; A keyword removed for the mode is subtracted in every buffer of it,
+;; until it is added again.
+(font-lock-remove-keywords 'fka-mode kw-b)
+(let ((b (fka-buffer "aaa bbb")))
+  (font-lock-mode #t)
+  (font-lock-ensure)
+  (test-equal "a removed keyword does not highlight in a later buffer"
+    '(#f #f)
+    (list (face-at b 1) (face-at b 5))))
+
+;; `font-lock-refresh-defaults` recomputes the buffer after the mode's
+;; variables change.
+(font-lock-add-keywords 'fka-mode kw-a 'set)
+(let ((b (fka-buffer "aaa bbb")))
+  (font-lock-mode #t)
+  (font-lock-refresh-defaults)
+  (font-lock-ensure)
+  (test-equal "refresh recomputes from the mode's keywords"
+    '(font-lock-keyword-face)
+    (list (face-at b 1))))
+
+(set! font-lock-keywords-alist '())
+(set! font-lock-removed-keywords-alist '())
+(test-end "schemacs_editor_font_lock_mode_keywords")

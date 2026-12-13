@@ -30097,3 +30097,106 @@ file-name`, and sharing `text`/`textprops`/`newline-cache` has
 consequences for narrowing, markers and undo), the graphical
 `defined-colors` fidelity if an X client ever exists, and the other
 named gaps in the audit plan.
+
+# Handoff - font-lock's mode keyword alist, and the four registrations
+# (2026-12-13)
+
+`font-lock-keywords-alist`, `font-lock-removed-keywords-alist`, the
+MODE arms of `font-lock-add-keywords`/`-remove-keywords`,
+`font-lock-update-removed-keyword-alist`, the local/removed walk in
+`font-lock-set-defaults`, and `font-lock-refresh-defaults` are ported.
+`transient.scm`, `magit.scm` and `core/shorthands.scm` now carry their
+`emacs-lisp-mode` registrations, which were named gaps held back by the
+missing MODE arm.
+
+Things the next session needs:
+
+- **The spec pair's cdr is `#f` for a false HOW**, and a keyword list
+  deleted to empty is `'()` where Emacs prints nil - the tests say so at
+  the rows. Do not "normalize" either into the other; both are this
+  tree's nil.
+- **The alist walk converts a stored nil HOW to `#f` before calling
+  `font-lock-add-keywords`** (`'()` is true in Scheme and would take the
+  append branch).
+- **`font-lock-refresh-defaults` reaches `font-lock-mode` through the
+  seam `*font-lock-mode-function*`** (installed by font-core, at the end
+  of the file after the mode's `define-minor-mode`). `kill-local-variable`
+  is called with the buffer-local *parameter object*.
+- **`font-lock-mode` does nothing when `font-lock-defaults` is nil**, in
+  Emacs too (measured); a test of the alist must set `(nil)`.
+
+Verified on the settled tree: `make -j8 all` clean, `imports.scm`
+regenerated and compiled, `font-lock-test` 30, `transient-test` green,
+`core/shorthands-test` 14, `magit-all-test` 4, and the full suite and
+pty batteries run in this pass (see the commit message).
+
+## Next in Phase 1
+
+`make-indirect-buffer` is the last Tier-1 item (its own pass; recon in
+the previous handoff), then the audit's Phase 2 packages.
+
+# make-indirect-buffer: recon, and the two shared moves it needs
+# (2026-12-13)
+
+Phase 1's last item is not a function port; it is a pair of shared
+moves, because Emacs's indirect buffers rest on two things this tree
+keeps on the wrong object. Read this before starting it.
+
+## What Emacs shares, and where it keeps it
+
+- **The marker chain is `BUF_MARKERS(buf) == buf->text->markers`**
+  (`buffer.h:142`). Markers of *every* buffer sharing a text are in one
+  chain, each marker naming its own `buffer`; `insdel.c`'s
+  `adjust_markers_for_insert/delete/replace` walk that chain.
+- **The intervals (text properties) are `BUF_INTERVALS(buf) ==
+  buf->text->intervals`** for the same reason.
+- `<buffer>` keeps `pt`, `begv`, `zv` as integers **for the current
+  buffer only**. When a buffer stops being current,
+  `record_buffer_markers` (`buffer.c:766`) writes those three into its
+  `pt_marker`/`begv_marker`/`zv_marker`; `fetch_buffer_markers`
+  (`:784`) reads them back on the way in; `set_buffer_internal_2`
+  (`:2350`) does both, and also swaps the undo list through the base
+  buffer ("it appears that an indirect buffer shares the undo list of
+  its base").
+- `make-indirect-buffer` (`buffer.c:807`) points `b->text` at the base's
+  (of *its* base, not a chain), `base_buffer`, `indirections`,
+  `pt/begv/zv` copied from the base, `newline_cache` false (its own),
+  `undo_list` shared with the base initially, and then either
+  `reset_buffer_local_variables` (CLONE nil) or
+  `clone_per_buffer_values` plus `clone-indirect-buffer-hook` (CLONE t).
+  It also makes narrowing markers for both buffers.
+- Killing: `buffer.c:2019` - killing a base with indirections kills the
+  indirects first; an indirect's `base_buffer` is cleared.
+
+## What this tree has instead
+
+- `<buffer>` has its own `markers` **hash table** and its own
+  `textprops` **interval tree pointer** (`buffer.scm:2604-2643`). Two
+  buffers cannot share them as they are: `buffer-markers` and
+  `buffer-intervals` are per-buffer fields, and interval code can
+  replace the tree pointer (`set!buffer-intervals buffer #f`) - the
+  other buffer would keep the old pointer.
+- So the pass begins with two moves onto `<buffer-text>`: the markers
+  table and the intervals pointer, exactly where Emacs's
+  `struct buffer_text` has them, with `buffer-markers` /
+  `buffer-intervals` becoming accessors over `(text-editor-text b)`.
+  That is what makes one edit adjust every sharing buffer's markers and
+  keeps one property tree authoritative. **This is a record change:
+  clear `~/.cache/guile/ccache` before trusting any test afterwards.**
+- Then `record_buffer_markers`/`fetch_buffer_markers` and the undo swap
+  go into `set-buffer` (`buffer.scm:597`, one function, early return
+  included), and `save-current-buffer`'s restore must go through it
+  rather than assigning `(*current-buffer*)` directly. Tests and front
+  ends that `parameterize` `*current-buffer*` bypass the record/fetch;
+  that is acceptable for test harnesses but must be named in
+  DEPARTURES - the editor's own paths are `set-buffer`,
+  `with-current-buffer` and `select-window`.
+- Then `make-indirect-buffer` itself, `buffer-base-buffer` (today a
+  constant #f), the `clone-indirect-buffer` command, and the kill
+  rules.
+
+Size: three files (`buffer-text`, `buffer`, `marker`/`intervals`), a
+record change, and tests for marker sharing, property sharing,
+per-buffer point/narrowing, undo sharing and the clone arm. It is the
+"own pass" the audit predicted; do not start it at the end of a long
+session.

@@ -9,6 +9,7 @@
 ;; `read` gives back.
 (import
  (scheme base)
+ (only (schemacs font-lock) font-lock-keywords-alist)
  (only (srfi 64) test-assert test-equal test-eq test-begin test-end)
  (only (schemacs transient)
        transient-version
@@ -1140,3 +1141,14 @@
       (list answer 'no-error))))
 
 (test-end "schemacs_editor_transient_setup")
+
+;; The font-lock registration (`transient.el:5646'): with the MODE arm of
+;; `font-lock-add-keywords' ported, the keywords are registered for
+;; `emacs-lisp-mode' as Emacs registers them.
+(test-begin "schemacs_editor_transient_font_lock")
+(test-assert "transient-font-lock-keywords is registered for emacs-lisp-mode"
+  (let ((cell (assq 'emacs-lisp-mode font-lock-keywords-alist)))
+    (and cell
+         (member transient-font-lock-keywords (map car (cdr cell)))
+         #t)))
+(test-end "schemacs_editor_transient_font_lock")

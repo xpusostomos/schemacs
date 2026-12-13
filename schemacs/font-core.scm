@@ -61,6 +61,7 @@
           font-lock-mode-internal
           font-lock-mode-on?
           font-lock-specified-p
+          *font-lock-mode-function*
           set!font-lock-mode!))
 
   (export *font-lock-function* font-lock-change-mode
@@ -233,5 +234,11 @@ Global Font Lock mode is controlled by the command
       :init-value #t
       :group 'font-lock
       :version "22.1")
+
+    ;; `font-lock-refresh-defaults` (`font-lock.el:1900`) restarts
+    ;; fontification through the `font-lock-mode` command, which is this
+    ;; library's; the seam `(schemacs font-lock)` declares is installed
+    ;; here, after the command exists.
+    (*font-lock-mode-function* font-lock-mode)
 
     ))

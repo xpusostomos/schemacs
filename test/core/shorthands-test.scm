@@ -11,12 +11,14 @@
 
 (import
  (scheme base)
+ (only (schemacs font-lock) font-lock-keywords-alist)
  (only (srfi 64) test-assert test-equal test-begin test-end)
  (only (schemacs core shorthands)
        *read-symbol-shorthands* read-symbol-shorthands
        set!read-symbol-shorthands
        shorthands-of-symbol shorthands-to-longhand
        shorthands-intern shorthands-intern-soft
+       shorthands-font-lock-shorthands
        elisp-shorthand-font-lock-face)
  (only (schemacs buffer) allocate-buffer *current-buffer*)
  (only (schemacs faces) facep)
@@ -92,3 +94,15 @@
   (facep 'elisp-shorthand-font-lock-face))
 
 (test-end "schemacs_core_shorthands")
+
+;; The registration at the end of `shorthands.el' - appended to
+;; `emacs-lisp-mode''s keywords - carried now that
+;; `font-lock-keywords-alist' is ported.
+(test-begin "schemacs_core_shorthands_font_lock")
+(test-assert "the shorthand matcher is registered for emacs-lisp-mode"
+  (let ((cell (assq 'emacs-lisp-mode font-lock-keywords-alist)))
+    (and cell
+         (member (list (list shorthands-font-lock-shorthands))
+                 (map car (cdr cell)))
+         #t)))
+(test-end "schemacs_core_shorthands_font_lock")

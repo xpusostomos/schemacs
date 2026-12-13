@@ -66,6 +66,10 @@
     ;; which `font-lock-choose-keywords' takes the last element of a
     ;; keyword list with.
     (only (guile) delq)
+    ;; `delete' - `font-lock-remove-keywords' and
+    ;; `font-lock-update-removed-keyword-alist' subtract one keyword from
+    ;; a list, as `fns.c`'s `delete' does (with `equal`).
+    (only (schemacs fns) delete nconc)
     (only (srfi 1) last)
     ;; the `face' property, and the removals font-lock makes
     (only (schemacs textprop)
@@ -89,7 +93,7 @@
     (only (schemacs buffer)
           *case-fold-search*
           buffer-local-value current-buffer hook-value
-          major-mode set-buffer-local-value!)
+          major-mode set-buffer-local-value! kill-local-variable)
     ;; `with-silent-modifications` is `subr.el`'s, and font-lock wraps its
     ;; two fontifying entry points in it as `font-lock.el` does - see the
     ;; note in this library's header for why it is not optional.
@@ -130,11 +134,16 @@
    *font-lock-mode*
    *font-lock-multiline* *font-lock-beg* *font-lock-end*
    *font-lock-set-defaults*
+   *font-lock-mode-function*
    *font-lock-major-mode*
    *font-lock-support-mode*
    *font-lock-unfontify-region-function* font-lock-unfontify-region-function
    set!font-lock-unfontify-region-function!
    font-lock-add-keywords
+   font-lock-keywords-alist
+   font-lock-removed-keywords-alist
+   font-lock-update-removed-keyword-alist
+   font-lock-refresh-defaults
    font-lock-after-change-function
    font-lock-append-text-property
    font-lock--remove-face-from-text-property
@@ -406,6 +415,21 @@
     ;; keyword list, or the compiled `(t KEYWORDS COMPILED ...)' form
     ;; after `font-lock-compile-keywords' has run over it.
 
+    (define font-lock-keywords-alist '())
+    ;; ^ GNU Emacs's `font-lock-keywords-alist' (`font-lock.el:540'):
+    ;; "Alist of additional `font-lock-keywords' elements for major
+    ;; modes. Each element has the form (MODE KEYWORDS . HOW)." It is a
+    ;; plain variable, as in Emacs: `font-lock-add-keywords' and
+    ;; `font-lock-remove-keywords' write it, and
+    ;; `font-lock-set-defaults' reads it.
+
+    (define font-lock-removed-keywords-alist '())
+    ;; ^ GNU Emacs's `font-lock-removed-keywords-alist'
+    ;; (`font-lock.el:556'): "Alist of `font-lock-keywords' elements to
+    ;; be removed for major modes", each `(MODE . KEYWORDS)'. A keyword
+    ;; removed for a mode before that mode is set up is remembered here
+    ;; so the setup can subtract it.
+
     (define *font-lock-keywords-case-fold-search* (make-parameter #f))
     ;; ^ GNU Emacs's `font-lock-keywords-case-fold-search': "Non-nil
     ;; means the `font-lock-keywords' are case-insensitive."
@@ -648,6 +672,15 @@ decoration for buffers in C++ mode, and level 1 decoration otherwise."
     (define *font-lock-flush-function* (make-parameter #f))
     (define *font-lock-ensure-function* (make-parameter #f))
     (define *font-lock-fontify-buffer-function* (make-parameter #f))
+    (define *font-lock-mode-function*
+      ;; `(font-lock-mode ARG)`, the minor mode command - a
+      ;; `define-minor-mode` in `(schemacs font-core)`, which is above
+      ;; this library and installs this as it loads. `font-lock-refresh-
+      ;; defaults` is the only caller.
+      ;;--------------------------------------------------------------
+      (make-parameter (lambda (arg)
+                        (error "font-lock-mode is not available yet"))))
+
     (define *font-lock-extend-after-change-region-function* (make-parameter #f))
     ;; `font-lock-fontify-region-function' and
     ;; `font-lock-unfontify-region-function' are `defvar's with the
@@ -1418,6 +1451,34 @@ decoration for buffers in C++ mode, and level 1 decoration otherwise."
     ;; The keywords a mode adds
     ;;------------------------------------------------------------------
 
+    (define (font-lock-update-removed-keyword-alist mode keywords how)
+      ;; GNU Emacs's `font-lock-update-removed-keyword-alist'
+      ;; (`font-lock.el:806'): "Update `font-lock-removed-keywords-alist'
+      ;; when adding new KEYWORDS to MODE." "When font-lock is enabled
+      ;; first all keywords in the list `font-lock-keywords-alist' are
+      ;; added, then all keywords in the list
+      ;; `font-lock-removed-keywords-alist' are removed. If a keyword was
+      ;; once added, removed, and then added again it must be removed
+      ;; from the removed-keywords list."
+      ;;--------------------------------------------------------------
+      (let ((cell (assq mode font-lock-removed-keywords-alist)))
+        (when cell
+          (if (eq? how 'set)
+              ;; "A new set of keywords is defined. Forget all about our
+              ;; old keywords that should be removed."
+              (set! font-lock-removed-keywords-alist
+                    (delq cell font-lock-removed-keywords-alist))
+              (begin
+                ;; "Delete all previously removed keywords."
+                (for-each
+                 (lambda (kword)
+                   (set-cdr! cell (delete kword (cdr cell))))
+                 keywords)
+                ;; "Delete the mode cell if empty."
+                (when (null? (cdr cell))
+                  (set! font-lock-removed-keywords-alist
+                        (delq cell font-lock-removed-keywords-alist))))))))
+
     (define (font-lock-add-keywords mode keywords . rest)
       ;; GNU Emacs's `font-lock-add-keywords' (font-lock.el:720): "Add
       ;; highlighting KEYWORDS for MODE. ... If optional argument HOW is
@@ -1431,13 +1492,26 @@ decoration for buffers in C++ mode, and level 1 decoration otherwise."
       ;; again and throw the addition away. This port used to skip that
       ;; step, and a keyword added before `font-lock-mode' was lost.
       ;;
-      ;; MODE is not carried: it indexes `font-lock-keywords-alist', and
-      ;; nothing here needs that yet, so it must be false - "added for
-      ;; the current buffer", which the C also allows.
+      ;; **MODE indexes `font-lock-keywords-alist`** and a false MODE
+      ;; means "the current buffer", which the C also allows.
       ;;--------------------------------------------------------------
       (let ((how (if (pair? rest) (car rest) #f)))
         (if mode
-            (error "font-lock-add-keywords for a mode is not ported")
+            (let ((spec (cons keywords how))
+                  (cell #f))
+              ;; "If MODE is non-nil, add the KEYWORDS and HOW spec to
+              ;; `font-lock-keywords-alist' so `font-lock-set-defaults'
+              ;; uses them."
+              (if (begin (set! cell (assq mode font-lock-keywords-alist))
+                         cell)
+                  (if (eq? how 'set)
+                      (set-cdr! cell (list spec))
+                      (set-cdr! cell (append (cdr cell) (list spec))))
+                  (set! font-lock-keywords-alist
+                        (cons (list mode spec) font-lock-keywords-alist)))
+              ;; "Make sure that `font-lock-removed-keywords-alist' does
+              ;; not contain the new keywords."
+              (font-lock-update-removed-keyword-alist mode keywords how))
             (begin
               ;; "(when (and font-lock-mode
               ;;            (not (or font-lock-keywords font-lock-defaults)))
@@ -1478,11 +1552,52 @@ decoration for buffers in C++ mode, and level 1 decoration otherwise."
       ;; GNU Emacs's `font-lock-remove-keywords' (font-lock.el:841):
       ;; "Remove highlighting KEYWORDS from the current buffer."
       ;;
-      ;; Like `font-lock-add-keywords', it sets the defaults up first and
-      ;; puts the list back in its uncompiled form before editing it.
+      ;; **With a MODE it edits `font-lock-keywords-alist`** and
+      ;; remembers the removal in `font-lock-removed-keywords-alist`, for
+      ;; buffers of the mode that are set up later; with a false MODE it
+      ;; sets the defaults up first and puts the list back in its
+      ;; uncompiled form before editing it.
       ;;--------------------------------------------------------------
       (if mode
-          (error "font-lock-remove-keywords for a mode is not ported")
+          ;; "Remove one keyword at the time."
+          (for-each
+           (lambda (keyword)
+             (let ((top-cell (assq mode font-lock-keywords-alist)))
+               ;; "If MODE is non-nil, remove the KEYWORD from
+               ;; `font-lock-keywords-alist'."
+               (when top-cell
+                 (for-each
+                  (lambda (keyword-list-how-pair)
+                    ;; The car is the keyword list, the cdr the original
+                    ;; HOW argument.
+                    (set-car! keyword-list-how-pair
+                              (delete keyword
+                                      (car keyword-list-how-pair))))
+                  (cdr top-cell))
+                 ;; "Remove keyword list/how pair when the keyword list
+                 ;; is empty and how doesn't specify `set'."
+                 (let loop ((cell top-cell))
+                   (when (pair? (cdr cell))
+                     (let ((next (car (cdr cell))))
+                       (if (and (or (not (car next)) (null? (car next)))
+                                (not (eq? (cdr next) 'set)))
+                           (begin (set-cdr! cell (cdr (cdr cell)))
+                                  (loop cell))
+                           (loop (cdr cell))))))
+                 ;; "Final cleanup, remove major mode cell if last
+                 ;; keyword was deleted."
+                 (when (null? (cdr top-cell))
+                   (set! font-lock-keywords-alist
+                         (delq top-cell font-lock-keywords-alist))))
+               ;; "Remember the keyword in case it is not local."
+               (let ((cell (assq mode font-lock-removed-keywords-alist)))
+                 (if cell
+                     (unless (member keyword (cdr cell))
+                       (nconc cell (list keyword)))
+                     (set! font-lock-removed-keywords-alist
+                           (cons (cons mode (list keyword))
+                                 font-lock-removed-keywords-alist))))))
+           keywords)
           (begin
             (font-lock-set-defaults)
             (let ((was-compiled (eq? (car-safe (font-lock-keywords)) #t)))
@@ -1684,6 +1799,21 @@ decoration for buffers in C++ mode, and level 1 decoration otherwise."
         ;; "Set up `font-lock-keywords' last because its value might
         ;; depend on other settings."
         (set!font-lock-keywords! (font-lock-eval-keywords keywords))
+        ;; "Local fontification?" - the specs `font-lock-add-keywords'
+        ;; recorded for this mode, each `(KEYWORDS . HOW)'.
+        (let loop ((local (let ((cell (assq (major-mode)
+                                            font-lock-keywords-alist)))
+                            (and cell (cdr cell)))))
+          (when (pair? local)
+            (font-lock-add-keywords #f (car (car local)) (cdr (car local)))
+            (loop (cdr local))))
+        ;; `(when removed-keywords
+        ;;    (font-lock-remove-keywords nil removed-keywords))'
+        (let ((removed (let ((cell (assq (major-mode)
+                                         font-lock-removed-keywords-alist)))
+                         (and cell (cdr cell)))))
+          (when (pair? removed)
+            (font-lock-remove-keywords #f removed)))
         (unless (eq? (car-safe (font-lock-keywords)) #t)
           (set!font-lock-keywords!
            (font-lock-compile-keywords (font-lock-keywords))))
@@ -1694,6 +1824,28 @@ decoration for buffers in C++ mode, and level 1 decoration otherwise."
         (set!font-lock-unfontify-region-function!
          font-lock-default-unfontify-region)
         #t)))
+
+    (define (font-lock-refresh-defaults)
+      ;; GNU Emacs's `font-lock-refresh-defaults' (`font-lock.el:1900'):
+      ;; "Restart fontification in current buffer after recomputing from
+      ;; defaults. Recompute fontification variables using
+      ;; `font-lock-defaults' and `font-lock-maximum-decoration'. Then
+      ;; restart fontification.
+      ;;
+      ;; Use this function when you have changed any of the above
+      ;; variables directly.
+      ;;
+      ;; Note: This function will erase modifications done by
+      ;; `font-lock-add-keywords' or `font-lock-remove-keywords', but will
+      ;; preserve `hi-lock-mode' highlighting patterns."
+      ;;
+      ;; The `kill-local-variable' is Emacs's; the variable it clears is
+      ;; this tree's buffer-local entry for `font-lock-set-defaults'
+      ;; (`*font-lock-set-defaults*', keyed by the parameter object).
+      ;;--------------------------------------------------------------
+      ((*font-lock-mode-function*) -1)
+      (kill-local-variable *font-lock-set-defaults*)
+      ((*font-lock-mode-function*) 1))
 
     ;;----------------------------------------------------------------
     ;; The mode

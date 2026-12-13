@@ -39910,3 +39910,69 @@ expression over `face-valid-attribute-values` instead of the
 Tests: `faces-test.scm` 61 (the new group is 17, including the
 window-system branches through the seam parameters and a real bitmap
 directory), `xfaces-test.scm` 19 (the alias and `normal`-fallback rows).
+
+# `font-lock-keywords-alist` and the MODE arm (2026-12-13)
+
+`font-lock-add-keywords`/`-remove-keywords` with a MODE are ported, with
+`font-lock-keywords-alist`, `font-lock-removed-keywords-alist`,
+`font-lock-update-removed-keyword-alist` (`font-lock.el:540`, `:556`,
+`:806`), the local/removed walks of `font-lock-set-defaults`
+(`font-lock.el:1914`), and `font-lock-refresh-defaults`
+(`font-lock.el:1900`). The alist shapes in the test group are Emacs
+31.1's, measured in `emacs -Q --batch`.
+
+## What is a departure, and why
+
+- **The spec pair's cdr is `#f`, not nil.** Emacs stores `(cons
+  keywords how)` with HOW nil; this tree's nil is `#f` as well as
+  `'()`, and `#f` is what a false HOW is here. The one shape that
+  differs visibly is a spec whose keyword list was deleted down to
+  empty by `font-lock-remove-keywords`: Emacs prints `(nil . set)`,
+  this tree `(() . set)` because `(schemacs fns)`'s `delete` answers
+  `'()`. Both are Emacs's nil; the test says so at the row.
+- **`font-lock-refresh-defaults` restarts through a seam.** Its body is
+  Emacs's - `font-lock-mode -1`, `kill-local-variable
+  'font-lock-set-defaults`, `font-lock-mode 1` - but the `font-lock-mode`
+  command is `(schemacs font-core)`'s, which is above this library and
+  imports it, so a parameter `*font-lock-mode-function*` carries it and
+  font-core installs it as it loads. The `kill-local-variable` is called
+  with this tree's buffer-local *parameter object*
+  (`*font-lock-set-defaults*`) rather than the symbol, because that is
+  the key the accessor pair stores under.
+- **A false HOW arrives as `'()` from the alist walk.** Emacs's
+  `(if how ...)` is false for nil; `'()` is true in Scheme, so the walk
+  in `font-lock-set-defaults` converts the spec's stored nil to `#f`
+  before handing it back to `font-lock-add-keywords`. The alist itself
+  keeps whatever HOW the caller gave.
+- Like every other Emacs nil test over a list, the "empty keyword list
+  and HOW is not `set`" test in `font-lock-remove-keywords` treats `'()`
+  and `#f` alike - the spec's car after `delete` is `'()`, Emacs's nil.
+
+## What it unblocks, and the four registrations now carried
+
+The named gaps in `transient.scm`, `magit.scm`, `core/shorthands.scm`
+(and the general package-registration story the audit listed) said
+"`font-lock-add-keywords` refuses a MODE". Each now registers its
+keywords exactly where Emacs does:
+
+- `(font-lock-add-keywords 'emacs-lisp-mode transient-font-lock-keywords)`
+  (`transient.el:5646`),
+- `(font-lock-add-keywords 'emacs-lisp-mode magit-font-lock-keywords)`
+  (`magit.el:578`),
+- `(font-lock-add-keywords 'emacs-lisp-mode
+  '((shorthands-font-lock-shorthands)) t)` (`shorthands.el`: the end of
+  the file, appended after the mode's own keywords).
+
+Each library imports `font-lock-add-keywords` now; the import graph was
+checked for a cycle (none: `font-lock` does not reach any of the three).
+
+Tests: `font-lock-test.scm`'s new group (8 rows: the three alist
+shapes, the removal record, re-adding, the buffer application, the
+removal in a later buffer, and `font-lock-refresh-defaults`),
+`transient-test.scm` +1, `core/shorthands-test.scm` +1,
+`magit-all-test.scm` +1.
+
+**Measured fact worth keeping**: `font-lock-mode` does nothing in a
+buffer whose `font-lock-defaults` is nil even when the mode's keyword
+alist entry exists - Emacs behaves the same (measured: `(nil)` makes it
+set up, nil does not), and the tests use `(nil)` as a real mode does.
