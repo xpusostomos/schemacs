@@ -130,7 +130,7 @@
    *build-marker-function*
    *marker-position-function*
    *set-marker-function*
-   *set-marker-insertion-type-function*
+   *set-marker-insertion-type-function* *unchain-buffer-markers-function*
    ;; `CHECK_FIXNUM_COERCE_MARKER` - a position argument that may be a
    ;; marker, and the wrong-buffer check that goes with it
    *check-fixnum-coerce-marker-function*
@@ -441,6 +441,9 @@
       ;; other's point.
       ;;--------------------------------------------------------------
       (let* ((clone (if (pair? args) (car args) #f))
+             (inhibit-hooks (if (and (pair? args) (pair? (cdr args)))
+                                (cadr args)
+                                #f))
              (base (cond ((bufferp base-buffer) base-buffer)
                          ((string? base-buffer) (get-buffer base-buffer))
                          (else #f))))
@@ -467,7 +470,11 @@
           ;; "An indirect buffer shares undo list of its base."
           (set!text-editor-undo-list new (text-editor-undo-list root))
           (set!text-editor-buffer-name new (string-copy name))
-          (register-buffer! new name)
+          (when inhibit-hooks
+            (set-buffer-local-value! new 'inhibit-buffer-hooks #t))
+          (parameterize ((*buffer-list-update-hook*
+                          (if inhibit-hooks '() (*buffer-list-update-hook*))))
+            (register-buffer! new name))
           ;; "Make sure the base buffer has markers for its narrowing."
           (unless (%buffer-pt-marker root)
             (set!%buffer-pt-marker root
@@ -486,6 +493,13 @@
               (begin
                 (let ((slots (hashq-ref buffer-slots-table root '())))
                   (hashq-set! buffer-slots-table new slots))
+                ;; `clone_per_buffer_values`' "copy_overlays (from, to)"
+                ;; (`buffer.c`, at the end): each overlay is a new object
+                ;; in the clone with the same ends, advance flags and
+                ;; properties. Emacs's `build_overlay`/`Fmake_overlay`
+                ;; is what makes it; the copy is independent, so moving
+                ;; or deleting one in either buffer leaves the other.
+                (%copy-overlays root new)
                 (set!text-editor-file-name new #f)
                 (let ((reader (and (custom-variable-p 'clone-indirect-buffer-hook)
                                    (get 'clone-indirect-buffer-hook 'custom-reader))))
@@ -504,7 +518,8 @@
                                        ((*build-marker-function*) new (%buffer-zv new)))
                 ((*set-marker-insertion-type-function*)
                  (%buffer-zv-marker new) #t)))
-          (run-buffer-list-update-hook!)
+          (unless inhibit-hooks
+            (run-buffer-list-update-hook!))
           new)))
     ;;----------------------------------------------------------------
     ;; The current buffer, and the two seams to the window code
@@ -574,6 +589,10 @@
       ;; which is right for every non-marker.
       (make-parameter (lambda (value buffer) value)))
     (define *set-marker-function*       (make-parameter (lambda args #f)))
+    (define *unchain-buffer-markers-function*
+      ;; GNU Emacs's kill-time marker unchain (`buffer.c:2135`), which
+      ;; lives in marker.c; installed by `marker.scm`.
+      (make-parameter (lambda (buffer) #f)))
     (define *set-marker-insertion-type-function*
       (make-parameter (lambda args #f)))
     (define *get-text-property-function*
@@ -1270,7 +1289,7 @@ Lisp programs may give this variable certain special values:
                            ((bufferp thing) thing)
                            (else (get-buffer thing)))))
         (when buffer
-          (let ((name (buffer-name buffer)))
+          (let* ((name (buffer-name buffer)))
             (*buffer-list*
              (let loop ((rest (*buffer-list*)) (moved '()))
                (cond ((null? rest) (reverse moved))
@@ -1304,14 +1323,22 @@ Lisp programs may give this variable certain special values:
                            (else (get-buffer thing)))))
         (unless (bufferp buffer)
           (error "No such buffer" thing))
-        (let ((name (buffer-name buffer))
-              ;; Emacs's nil is this tree's #f as well as '(): an
+        (let* ((name (buffer-name buffer))
+               ;; Emacs's nil is this tree's #f as well as '(): an
               ;; unbound-everywhere option answers #f, and the C's
               ;; `(while (consp tail) ...)' walks nothing.
-              (refused (let loop ((rest (or (*kill-buffer-query-functions*) '())))
-                         (cond ((null? rest) #f)
-                               ((not ((car rest))) #t)
-                               (else (loop (cdr rest)))))))
+              ;; **`inhibit_buffer_hooks`** (`buffer.c:1992`: "if
+              ;; (!b->inhibit_buffer_hooks) run_hook (...)"): an indirect
+              ;; buffer made with INHIBIT-BUFFER-HOOKS set asks, and
+              ;; hooks, for nothing.
+              (inhibit-hooks (let ((v (buffer-local-value
+                                       buffer 'inhibit-buffer-hooks #f)))
+                               (and v #t)))
+              (refused (and (not inhibit-hooks)
+                            (let loop ((rest (or (*kill-buffer-query-functions*) '())))
+                              (cond ((null? rest) #f)
+                                    ((not ((car rest))) #t)
+                                    (else (loop (cdr rest))))))))
           (if refused
               #f
               (begin
@@ -1322,9 +1349,10 @@ Lisp programs may give this variable certain special values:
               ;; (`buffer.c:1946', `set_buffer_internal') - so the hook
               ;; reads the dying buffer's own buffer-locals, which is
               ;; what `occur--garbage-collect-revert-args` needs.
-              (parameterize ((*current-buffer* buffer))
-                (for-each (lambda (function) (function))
-                          (*kill-buffer-hook*)))
+              (unless inhibit-hooks
+                (parameterize ((*current-buffer* buffer))
+                  (for-each (lambda (function) (function))
+                            (*kill-buffer-hook*))))
               ;; "When we kill an ordinary buffer which shares its buffer
               ;; text with indirect buffer(s), we must kill indirect
               ;; buffer(s) too" (`buffer.c:2019'). A base buffer whose
@@ -1376,6 +1404,10 @@ Lisp programs may give this variable certain special values:
                 ;; the dying buffer back. It is the window code's
                 ;; function, so it arrives through the seam above.
                 ((*replace-buffer-in-windows-function*) buffer)
+                ;; "Unchain all markers of this buffer and its indirect
+                ;; buffers and leave them pointing nowhere"
+                ;; (`buffer.c:2135`); the indirects were killed above.
+                ((*unchain-buffer-markers-function*) buffer)
                 ;; "delete_all_overlays (b); free_buffer_overlays (b);"
                 ;; (`buffer.c:2153'): every overlay the buffer had is
                 ;; taken out of the tree and left in no buffer, so the
@@ -1391,6 +1423,10 @@ Lisp programs may give this variable certain special values:
                 ;; `dired-find-buffer-nocreate' is exactly it. The
                 ;; `last-name' half is `buffer-last-name', not ported.
                 (set!buffer-name buffer #f)
+                ;; A dead indirect buffer has no base any more
+                ;; (`buffer.c:2169`: `b->indirections == -1`, then the
+                ;; base's count drops and the pointer is cleared).
+                (set!%buffer-base-buffer buffer #f)
                 (run-buffer-list-update-hook!)
                 name))))))))
     ;;----------------------------------------------------------------
@@ -1522,6 +1558,27 @@ Lisp programs may give this variable certain special values:
         (itree-node-init node front-advance rear-advance overlay)
         (%set-overlay-interval! overlay node)
         overlay))
+    (define (%copy-overlays source target)
+      ;; `copy_overlays` (`buffer.c`, static): "Set up the overlay
+      ;; structures of TARGET to be copies of the overlays of SOURCE."
+      ;; Used by `clone_per_buffer_values`, which is the CLONE arm of
+      ;; `make-indirect-buffer` (`buffer.c:935`).
+      ;;--------------------------------------------------------------
+      (for-each
+       (lambda (overlay)
+         (let ((copy (make-overlay (overlay-start overlay)
+                                   (overlay-end overlay)
+                                   target
+                                   (overlay-front-advance overlay)
+                                   (overlay-rear-advance overlay))))
+           (let loop ((props (overlay-properties overlay)))
+             (when (pair? props)
+               (when (pair? (cdr props))
+                 (overlay-put copy (car props) (cadr props)))
+               (loop (cddr props))))))
+       (buffer-overlays source))
+      target)
+
     (define (overlay-start overlay)
       ;; GNU Emacs's `overlay-start': "Return the start position of
       ;; OVERLAY." That is `OVERLAY_START' (`buffer.h:1495'), which is

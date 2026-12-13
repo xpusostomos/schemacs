@@ -25,7 +25,9 @@
        get-buffer
        buffer-file-name
        get-buffer-create set-buffer set-buffer-local-value! major-mode
-       set!buffer-file-name with-current-buffer buffer-base-buffer buffer-name)
+       set!buffer-file-name with-current-buffer buffer-base-buffer buffer-name
+       make-overlay overlay-put overlay-get overlay-start overlay-end
+       delete-overlay buffer-overlays)
  (only (schemacs editfns) insert point goto-char buffer-string)
  (only (schemacs intervals) put)
  (only (schemacs subr) *user-emacs-directory* apply-partially)
@@ -991,7 +993,10 @@
   (parameterize ((*current-frame* frame))
     (set-buffer base)
     (set-buffer-local-value! base 'clone-test 42)
-    (with-current-buffer base (insert "hello"))
+    (with-current-buffer base
+      (insert "hello")
+      (let ((o (make-overlay 2 4)))
+        (overlay-put o 'face 'bold)))
     (let ((clone (with-current-buffer base (clone-indirect-buffer #f #f))))
       (test-equal "a clone is indirect, keeps the buffer-locals, and shares the text"
         (list #t 42 "hello" "*clone-base*<2>")
@@ -999,6 +1004,22 @@
               (buffer-local-value clone 'clone-test #f)
               (with-current-buffer clone (buffer-string))
               (buffer-name clone)))
+      ;; `clone_per_buffer_values`' `copy_overlays`: the clone has its
+      ;; own overlay with the base's ends and properties, and deleting it
+      ;; there leaves the base's alone.
+      (let ((clone-overlays (buffer-overlays clone))
+            (base-overlays (buffer-overlays base)))
+        (test-equal "the clone gets a copy of the base's overlays"
+          (list 1 1 2 4 'bold)
+          (list (length clone-overlays) (length base-overlays)
+                (overlay-start (car clone-overlays))
+                (overlay-end (car clone-overlays))
+                (overlay-get (car clone-overlays) 'face)))
+        (delete-overlay (car clone-overlays))
+        (test-equal "deleting the clone's overlay leaves the base's"
+          (list 0 1)
+          (list (length (buffer-overlays clone))
+                (length (buffer-overlays base)))))
       (let ((other (with-current-buffer base
                      (clone-indirect-buffer-other-window "clone-other" #f))))
         (test-equal "the other-window clone is indirect too"

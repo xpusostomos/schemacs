@@ -40245,30 +40245,19 @@ and entering one takes the base's.
    `bin/se` sets `default-optimization-level` to 1 for what a checkout
    compiles into the user cache. Installed trees ship the Makefile's
    objects.
-2. **A killed indirect buffer's markers are not unchained.** Emacs
-   leaves each of its markers pointing nowhere (`marker.c`'s chain
-   removal); the shared weak table keeps them with a `marker-buffer` that
-   names a dead buffer. Nothing reads such a marker yet.
-3. **`clone-indirect-buffer`'s `clone_per_buffer_values` copies the
-   buffer-local slots but not the overlays.** The C makes a copy of the
-   base's overlays for the clone (`copy_overlays`); this tree's overlays
-   use an itree node with per-buffer ownership and no copy is made. A
-   clone shows no overlays until one is made in it.
-4. **`INHIBIT-BUFFER-HOOKS` is accepted and ignored.** The
-   `buffer-list-update-hook` runs on every `make-indirect-buffer`; the
-   kill hooks it also suppresses are not carried here.
-5. **The clone arm creates no PT/BEGV/ZV markers for the clone**, which
+2. **The clone arm creates no PT/BEGV/ZV markers for the clone**, which
    is Emacs's own shape (`buffer.c:922` and `:933` are two branches);
    a clone's point therefore stays its own field and does not move with
    edits made through another buffer on the text. Emacs has the same
    asymmetry.
-6. **`buffer-base-buffer` on a dead buffer** answers what the field
-   holds; Emacs's buffer struct is reused and answers nil after death.
-   Killing clears the base field only for the killed buffer's own
-   lookup, and nothing asks it.
-7. Parameterizing `*current-buffer*` directly (as test harnesses do)
+3. Parameterizing `*current-buffer*` directly (as test harnesses do)
    bypasses `set-buffer`, and so bypasses record/fetch. The editor's own
    paths are `set-buffer`, `with-current-buffer` and `select-window`.
+
+**The kill-time unchaining, `INHIBIT-BUFFER-HOOKS`, the dead buffer's
+base field and the clone's overlays are carried** (the first three by
+`buffer.scm`'s kill, the last by `%copy-overlays` in the CLONE arm), each
+with a row in `buffer-test.scm` / `files-test.scm`.
 
 # The cursor flashed on every keystroke (2026-12-13)
 

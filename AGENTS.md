@@ -30355,10 +30355,12 @@ it, remove both settings together and re-measure.
 
 ## Still not carried
 
-The C's marker-unchaining at kill, `copy_overlays` for a clone,
-`INHIBIT-BUFFER-HOOKS`, and the `indirections` counter (the base finds
-its indirect buffers by scanning `buffer-list`, which is what
-`make-indirect-buffer` registers them in). All are named in DEPARTURES.
+Only the `indirections` counter (the base finds its indirect buffers by
+scanning `buffer-list`, which is what `make-indirect-buffer` registers
+them in) and the CLONE arm's missing PT/BEGV/ZV markers (Emacs's own
+shape, named in DEPARTURES). The kill-time marker unchaining,
+`INHIBIT-BUFFER-HOOKS` and `copy_overlays` for a clone are carried, each
+with a test row.
 
 # Handoff - the flashing cursor on the terminal (2026-12-13)
 

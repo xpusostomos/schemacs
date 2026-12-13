@@ -59,6 +59,7 @@
           buffer-begv buffer-zv
           *make-marker-function* *build-marker-function*
           *marker-position-function* *set-marker-function*
+          *unchain-buffer-markers-function*
           *set-marker-insertion-type-function*
           *check-fixnum-coerce-marker-function*)
     )
@@ -69,7 +70,7 @@
    marker-buffer  %marker-charpos  set!%marker-charpos
    marker-position  marker-last-position
    set-marker  set-marker-restricted  copy-marker
-   detach-marker  unchain-marker
+   detach-marker  unchain-marker  unchain-buffer-markers
    marker-insertion-type  set-marker-insertion-type
    markers-in
    ;; the chain walk, which Emacs spells as the `BUF_MARKERS` loop
@@ -210,6 +211,25 @@
           (hashq-remove! (buffer-markers buffer) marker)
           (set!marker-buffer marker #f)))
       marker)
+
+    (define (unchain-buffer-markers buffer)
+      ;; Unchain every marker in BUFFER's chain: GNU Emacs's kill loop
+      ;; (`buffer.c:2135-2144`), "Unchain all markers of this buffer and
+      ;; its indirect buffers and leave them pointing nowhere" - the C
+      ;; walks `BUF_MARKERS (b)` and sets each `m->buffer = 0`. Here the
+      ;; chain is the text's weak table, so the walk copies the markers
+      ;; out first (removing from a table while iterating it is not
+      ;; allowed) and then unchains the ones that name BUFFER.
+      ;;--------------------------------------------------------------
+      (let ((table (buffer-markers buffer))
+            (doomed '()))
+        (when table
+          (hash-for-each (lambda (marker _)
+                           (when (eq? (marker-buffer marker) buffer)
+                             (set! doomed (cons marker doomed))))
+                         table)
+          (for-each unchain-marker doomed)))
+      buffer)
 
     (define (detach-marker marker)
       ;; GNU Emacs's `detach_marker' (`marker.c:674'): "Detach a marker
@@ -397,6 +417,7 @@
     (*marker-position-function* marker-position)
     (*set-marker-function* set-marker)
     (*set-marker-insertion-type-function* set-marker-insertion-type)
+    (*unchain-buffer-markers-function* unchain-buffer-markers)
     (*check-fixnum-coerce-marker-function*
      (lambda (value buffer)
        ;; `CHECK_FIXNUM_COERCE_MARKER` (`buffer.h`): "If X is a marker

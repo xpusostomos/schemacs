@@ -1593,6 +1593,7 @@
     *tty-select-active-regions*
     *tty-slant-table*
     *tty-weight-table*
+    *unchain-buffer-markers-function*
     *uncomment-region-function*
     *undefined-face-attribute*
     *undo--combining-change-calls*
@@ -10003,6 +10004,7 @@
     type-of
     uarg->integer
     unbuttonize-region
+    unchain-buffer-markers
     unchain-marker
     uncomment-region
     uncomment-region-default

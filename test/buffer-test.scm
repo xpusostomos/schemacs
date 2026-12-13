@@ -3,7 +3,7 @@
  (only (schemacs editfns) insert delete-region narrow-to-region widen goto-char buffer-string)
  ;; `make-overlay`'s ends "may be integers or markers" (`buffer.c:3650`),
  ;; and the wrong-buffer check is `marker.c`'s.
- (only (schemacs marker) make-marker set-marker)
+ (only (schemacs marker) make-marker set-marker marker-buffer marker-position)
  (only (schemacs eval) defvaralias)
  (scheme base)
  (scheme char)
@@ -636,12 +636,24 @@
          #t
          (eq? (text-editor-undo-list base)
               (text-editor-undo-list ind)))
-       ;; Killing the base kills its indirect buffers first
-       ;; (`buffer.c:2019').
-       (%kill-buffer base)
-       (test-equal "killing the base kills the indirect buffer"
-         (list #f #f)
-         (list (buffer-live-p base) (buffer-live-p ind)))
+       ;; **Killing unchains the markers** (`buffer.c:2135'): they stay
+       ;; marker objects with their last position, but point nowhere.
+       (let ((base-marker (make-marker))
+             (an-ind-marker (make-marker)))
+         (set-marker base-marker 2 base)
+         (set-marker an-ind-marker 2 ind)
+         ;; Killing the base kills its indirect buffers first
+         ;; (`buffer.c:2019').
+         (%kill-buffer base)
+         (test-equal "killing the base kills the indirect buffer"
+           (list #f #f)
+           (list (buffer-live-p base) (buffer-live-p ind)))
+         (test-equal "killing the base unchains the markers"
+           (list #f #f)
+           (list (marker-buffer base-marker) (marker-buffer an-ind-marker)))
+         (test-equal "the indirect buffer has no base once dead"
+           #f
+           (buffer-base-buffer ind)))
        ;; And killing the indirect leaves the base.
        (let ((base2 (get-buffer-create "*ind-base-2*")))
          (let ((ind2 (make-indirect-buffer base2 "ind2" #f)))
@@ -650,3 +662,37 @@
              (list #t #f)
              (list (buffer-live-p base2) (buffer-live-p ind2)))))))))
 (test-end "schemacs_editor_buffer_indirect")
+
+
+;; `INHIBIT-BUFFER-HOOKS` (`buffer.c:834`, the fourth argument, and
+;; `:1992`'s guard): "the new buffer does not run the hooks
+;; `kill-buffer-hook', `kill-buffer-query-functions', and
+;; `buffer-list-update-hook'."
+(test-begin "schemacs_editor_buffer_indirect_inhibit")
+(with-buffers
+ (lambda ()
+   (let* ((base (get-buffer-create "*ind-inhibit-base*"))
+          (list-hook-ran 0)
+          (kill-hook-ran 0))
+     (parameterize ((*buffer-list-update-hook*
+                     (list (lambda () (set! list-hook-ran (+ list-hook-ran 1)))))
+                    (*kill-buffer-hook*
+                     (list (lambda () (set! kill-hook-ran (+ kill-hook-ran 1)))))
+                    (*kill-buffer-query-functions* '()))
+       (let ((quiet (make-indirect-buffer base "quiet" #f #t)))
+         (test-equal "an inhibited indirect buffer does not run buffer-list-update-hook"
+           (list #t 0)
+           (list (eq? (buffer-base-buffer quiet) base) list-hook-ran))
+         (%kill-buffer quiet)
+         (test-equal "nor kill-buffer-hook"
+           (list #f 0)
+           (list (buffer-live-p quiet) kill-hook-ran)))
+       (let ((loud (make-indirect-buffer base "loud" #f #f)))
+         (test-equal "an ordinary indirect buffer does run buffer-list-update-hook"
+           #t
+           (> list-hook-ran 0))
+         (%kill-buffer loud)
+         (test-equal "and kill-buffer-hook"
+           #t
+           (> kill-hook-ran 0)))))))
+(test-end "schemacs_editor_buffer_indirect_inhibit")
