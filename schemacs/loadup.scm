@@ -303,6 +303,7 @@
         (schemacs progmodes prog-mode)
         (schemacs itree)
         (schemacs region-cache)
+        (schemacs reveal)
         (schemacs replace)
         (schemacs core rmc)
         (schemacs progmodes scheme)

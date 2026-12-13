@@ -30418,3 +30418,26 @@ test: Emacs in batch left the same fixture unchanged for the calls tried,
 so the suite tests the primitives and the other commands; the external
 `sort` path is ported verbatim and falls back to `sort-subr` when the
 region carries a non-font-lock property, as `sort.el` does.
+
+# Handoff - reveal.el (2026-12-14)
+
+`lisp/reveal.el` is ported whole as `(schemacs reveal)` with
+`test/reveal-test.scm` (9). DEPARTURES.md's section of this date has the
+six named departures; the ones a reader must know:
+
+* **`search-invisible` is a parameter** (isearch.scm's define-custom),
+  so reveal mode sets the global; `kill-local-variable` on it is a
+  no-op. Emacs makes it buffer-local.
+* **`reveal-open-spots` and `reveal-last-tick` are buffer-local slots**
+  (accessor pairs over `buffer-local-value`), not parameters - they are
+  `defvar-local`s in Emacs.
+* A function-valued overlay property is a procedure; a symbol is
+  resolved through `command-record-named`.
+* The mode's lighter is a `:eval` construct reading the global mode's
+  default, because the Emacs construct `(global-reveal-mode nil " Reveal")`
+  names a variable and this tree's minor-mode variable and command cannot
+  share a name.
+* `reveal-hide-revealed` needs **two** calls when the tick cache is cold:
+  Emacs's `reveal-close-old-overlays` records the buffer tick on the
+  first call whose tick differs and only closes on the next. The test
+  pins that, rather than papering over it.

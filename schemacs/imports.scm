@@ -190,6 +190,7 @@
     (schemacs repl)
     (schemacs repl-client)
     (schemacs replace)
+    (schemacs reveal)
     (schemacs scroll-bar)
     (schemacs search)
     (schemacs select)
@@ -1390,6 +1391,8 @@
     *require-final-newline*
     *resize-frame-windows-function*
     *resize-mini-windows*
+    *reveal-around-mark*
+    *reveal-auto-hide*
     *run-hooks-function*
     *safe-local-eval-forms*
     *safe-local-variable-directories*
@@ -6221,6 +6224,7 @@
     global-hl-line-unhighlight
     global-hl-line-unhighlight-all
     global-hl-line-window-redisplay
+    global-reveal-mode
     global-subword-mode
     global-superword-mode
     global-tab-line-mode
@@ -8051,6 +8055,14 @@
     resize-frame-windows!
     restore-buffer-modified-p
     resume-display!
+    reveal-close-old-overlays
+    reveal-hide-revealed
+    reveal-last-tick
+    reveal-mode
+    reveal-mode-map
+    reveal-open-new-overlays
+    reveal-open-spots
+    reveal-post-command
     reverse-region
     revert-buffer
     revert-buffer--default
@@ -8699,6 +8711,8 @@
     set!paragraph-separate
     set!paragraph-start
     set!read-symbol-shorthands
+    set!reveal-last-tick
+    set!reveal-open-spots
     set!show-paren-data-function
     set!smerge-check-cache
     set!smerge-conflict-style

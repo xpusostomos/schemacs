@@ -251,6 +251,7 @@ SUITES = [
     'test/progmodes/subword-test.scm',
     'test/region-cache-test.scm',
     'test/repl-client-test.scm',
+    'test/reveal-test.scm',
     'test/replace-test.scm',
     'test/scroll-bar-test.scm',
     'test/search-test.scm',

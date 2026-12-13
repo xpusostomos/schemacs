@@ -40364,3 +40364,49 @@ folded, fields by number and negative number, numeric ordering, paragraphs,
 regexp records, duplicate-line deletion, and `sort-subr` with a predicate.
 Registered in `tools/run-suites.py`; `(schemacs sort)` is in
 `loadup.scm`'s library list and `imports.scm` is regenerated.
+
+# `reveal.el` (2026-12-14)
+
+`lisp/reveal.el` is ported whole as `(schemacs reveal)`: reveal mode and
+global reveal mode, `reveal-post-command`, `reveal-open-new-overlays`,
+`reveal-close-old-overlays`, `reveal-hide-revealed`, `reveal-mode-map`
+and the overlay protocol (`invisible`, `display`, `reveal-invisible`,
+`reveal-toggle-invisible`, `isearch-open-invisible-temporary`).
+
+## Departures
+
+1. **`search-invisible` is a parameter, not a buffer-local variable.**
+   It is isearch.scm's define-custom and this tree has one global value;
+   `setq-local search-invisible` has no per-buffer slot to write, so
+   reveal mode sets the global, as `global-reveal-mode` does in Emacs.
+   Turning reveal mode off calls `kill-local-variable`, which is a no-op
+   on a symbol with no buffer-local slot.
+2. **`reveal-open-spots` and `reveal-last-tick` are buffer-local slots
+   keyed by their Emacs names** (`buffer-local-value` /
+   `set-buffer-local-value!`), not parameters - Emacs `defvar-local`s
+   them, and a parameter would be thread-global. Their names are
+   accessor pairs.
+3. **`buffer-invisibility-spec` is read through `buffer-local-value`**,
+   the same way textprop.scm's `text_prop_means_invisible` reads it;
+   there is no exported C accessor for the variable here.
+4. **A function-valued overlay property is a procedure here.** A symbol
+   in `reveal-toggle-invisible`/`isearch-open-invisible*` is resolved
+   through `command-record-named`, the tree's obarray stand-in - the
+   Elisp `funcall`-on-a-symbol step.
+5. **`:lighter` for reveal mode is a `:eval` construct reading
+   `(default-value 'global-reveal-mode)`**, because Emacs writes
+   `(global-reveal-mode nil " Reveal")` - a construct whose symbol is
+   the *variable* - and a minor mode's variable and command cannot share
+   a name in a Lisp-1 here.
+6. `with-local-quit` and `with-demoted-errors` are the tree's macros
+   (`command.scm` and `editfns.scm`); their format strings use Guile's
+   `~a`/`~s` in the one message this file formats.
+
+Tests: `test/reveal-test.scm` (9), measured against Emacs's overlay
+behaviour on the same fixtures: an ellipsis-hidden overlay is opened at
+point, a fully hidden one is not (the C's `(or ellipsis disp)` test),
+leaving closes it, `reveal-auto-hide` nil keeps it open,
+`reveal-hide-revealed` hides it (two calls when the tick cache is cold,
+as Emacs's own first call only records the tick), and the two modes add
+and remove `reveal-post-command` on the local and global
+`post-command-hook`.
