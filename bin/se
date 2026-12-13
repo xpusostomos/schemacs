@@ -158,6 +158,22 @@
 ;; normally. `(main)' is not a module that exists in the tree at all - it
 ;; would fail with "no code for module (main)" the first time the editor
 ;; returned from `run-command-line' rather than exiting.
+;; **A checkout auto-compiles at -O1, not the default -O2.**  Guile
+;; 3.0.11's optimizer has three known bugs in this tree's code: it
+;; miscompiles `cc-cmds.scm` and `process.scm` at -O2 (the editor has
+;; lost a commit to the first and a `shell-command` wait to the second)
+;; and it *fails to compile* `intervals.scm` at -O2 (CPS renumbering,
+;; "not found N"), which makes every first start after a cache clear
+;; print a failure and fall back to interpreting the property code.
+;; The build ships -O2 objects where it can and -O1 for those three
+;; (see the Makefile), so an installed editor is unaffected; this only
+;; sets the level of what a *checkout* compiles into the user cache.
+;; -O1 is correct for all three, and measured within a few percent of
+;; -O2 on the editor's own hot paths.
+(let ((level (module-ref (resolve-module '(system base compile))
+                         'default-optimization-level)))
+  (level 1))
+
 (let ((entry (find-on-load-path "schemacs/main.scm")))
   (if entry
       (load entry)

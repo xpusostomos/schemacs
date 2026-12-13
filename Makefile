@@ -153,6 +153,20 @@ build/schemacs/process.go: schemacs/process.scm
 	@mkdir -p $(dir $@)
 	$(GUILE) $(LOADPATH_FLAGS) -c '(compile-file "schemacs/process.scm" #:output-file "$@" #:optimization-level 1)'
 
+# **intervals.scm is compiled at -O1 for a third Guile 3.0.11 bug.**  At
+# the default level, compiling `intervals.scm` against this tree's
+# `buffer.scm` dies in the CPS renumbering pass ("not found N" out of
+# `language/cps/renumber.scm`) once its property accessors read the shared
+# `buffer-text` (the interval tree's home, as in Emacs's `struct
+# buffer_text`).  Levels 0 and 1 compile and run correctly; the crash is
+# the compiler's, not the port's - a file that adds one ordinary
+# procedure call inside `buffer-intervals` reproduces it on HEAD's
+# compiler too.  See DEPARTURES.md's "make-indirect-buffer" section, and
+# `bin/se`'s note on why a checkout auto-compiles at -O1 as well.
+build/schemacs/intervals.go: schemacs/intervals.scm
+	@mkdir -p $(dir $@)
+	$(GUILE) $(LOADPATH_FLAGS) -c '(compile-file "schemacs/intervals.scm" #:output-file "$@" #:optimization-level 1)'
+
 # The per-file prerequisites come from Guile's own dependency tool.  They are
 # conservative -- a .go is rebuilt when any module it uses changes, not only
 # when a macro did -- which is the safe direction to be wrong in.  The prelude

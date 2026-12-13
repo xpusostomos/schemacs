@@ -74,7 +74,6 @@
     ;; `fns.c''s `line-number-at-pos' is its only real user).
     (only (schemacs buffer)
           buffer-beg buffer-z text-editor-text
-          text-editor-text-props set!text-editor-text-props
           ;; `overlay-get`'s `char-property-alias-alist` arm is a seam
           ;; into this library; see the install below.
           *overlay-property-alias-function*)
@@ -82,7 +81,8 @@
     ;; `buffer-text-substring` - `buffer-text` is a leaf, so this is a
     ;; downward edge like the two above.
     (only (schemacs buffer-text) buffer-text-substring
-          buffer-text-length)
+          buffer-text-length
+          buffer-text-intervals set!buffer-text-intervals)
     ;; `get' and `put' are `fns.c''s and live in their own leaf so that
     ;; `custom' can sit below this library - see that library's header.
     ;; Re-exported here for the importers that have always come through
@@ -1343,12 +1343,12 @@
       ;; tree, or #f when it has none. The slot is the engine's, which is
       ;; where the C keeps it too (`BVAR (buf, intervals)').
       ;;--------------------------------------------------------------
-      (text-editor-text-props buffer))
+      (buffer-text-intervals (text-editor-text buffer)))
 
     (define (set!buffer-intervals buffer tree)
       ;; GNU Emacs's `set_buffer_intervals'.
       ;;--------------------------------------------------------------
-      (set!text-editor-text-props buffer tree))
+      (set!buffer-text-intervals (text-editor-text buffer) tree))
 
     (define (create-root-interval parent)
       ;; GNU Emacs's `create_root_interval': a tree of one interval

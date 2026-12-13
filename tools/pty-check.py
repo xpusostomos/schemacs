@@ -264,7 +264,8 @@ DEFAULT_GAP = float(os.environ.get("PTY_GAP", "0.05"))
 
 
 def drive(keys, path, settle=0.3, gap=None, term=None, background="0000/0000/0000",
-          report_exit=False, during=None, config=None, colorterm=None):
+          report_exit=False, during=None, config=None, colorterm=None,
+          segments=None):
     """Run the editor on PATH, send KEYS, and return everything it drew.
 
     PATH of None starts the editor with **no file arguments**, which is
@@ -300,6 +301,11 @@ def drive(keys, path, settle=0.3, gap=None, term=None, background="0000/0000/000
     thing it is about to assert on cannot race the editor, and one that
     waits for a quiet terminal can - which is what `save-y-n` did, and
     what `C-x C-f` then `C-a` did for four other checks.
+
+    SEGMENTS, when a list, is filled with `(key, text)` pairs - the output
+    each ordinary key produced, up to the next key. A check about what a
+    *single* keystroke writes needs it: the whole transcript has the
+    startup and every other key in it.
     """
     if gap is None:
         gap = DEFAULT_GAP
@@ -506,6 +512,7 @@ def drive(keys, path, settle=0.3, gap=None, term=None, background="0000/0000/000
     # below waits for, over the same bytes - so paying both charged every
     # check 0.3 s for nothing. The conditions (WAIT/EXITED) are not keys
     # and are handled in order regardless.
+    marks = []
     last_key = -1
     for i, k in enumerate(keys):
         if not isinstance(k, tuple):
@@ -550,6 +557,8 @@ def drive(keys, path, settle=0.3, gap=None, term=None, background="0000/0000/000
                 PROFILE_T["key_settle"] += time.time() - _t
                 PROFILE_T["keys"] += 1
             continue
+        if segments is not None:
+            marks.append([k, len(out)])
         try:
             os.write(fd, k)
         except OSError:
@@ -613,6 +622,10 @@ def drive(keys, path, settle=0.3, gap=None, term=None, background="0000/0000/000
             pass
         os.waitpid(pid, 0)
     text = out.decode("utf-8", "replace")
+    if segments is not None:
+        for j, (key, start) in enumerate(marks):
+            end = marks[j + 1][1] if j + 1 < len(marks) else len(out)
+            segments.append((key, out[start:end].decode("utf-8", "replace")))
     return (text, exited) if report_exit else text
 
 
@@ -973,6 +986,59 @@ def check_margins():
     if "abcdef" in screen:
         problems.append("the display spec's carrier was still drawn: "
                         "screen %r" % screen)
+    return problems
+
+
+def check_cursor_once():
+    """A keystroke that only moves the cursor hides and shows it once.
+
+    The terminal has one cursor, so every write during a redisplay must
+    hide it first (`tty_update_begin`) and show it after (`tty_update_end`)
+    - but a redisplay that writes *nothing* must do neither, or the cursor
+    blinks on a key that changed nothing. Two things broke that here: the
+    command loop redisplays after the command and `read_char` redisplays
+    again before it waits, and the menu bar's row was rewritten on every
+    pass. The user saw it as the cursor flashing on every arrow key.
+
+    The test is the output of one plain C-f: exactly one hide sequence,
+    and not the menu bar's text (`File Edit ...`), which must only be
+    redrawn when the bar was recomputed.
+    """
+    path = "/tmp/pty-check-cursor.txt"
+    open(path, "w").write("alpha beta gamma delta\nsecond line\n")
+    # **The menu bar is ON for this check**, unlike the rest of the
+    # battery: its row is the one the redisplay used to rewrite on every
+    # pass, and that rewrite is half of what made the cursor flash.
+    import tempfile
+    home = tempfile.mkdtemp(prefix="pty-cursor-")
+    cfg = os.path.join(home, "schemacs")
+    os.makedirs(cfg)
+    open(os.path.join(cfg, "init.scm"), "w").write(
+        '(import (schemacs startup))\n'
+        '(inhibit-startup-screen #t)\n')
+    # A first start warms the user's auto-compile cache: this check reads
+    # one key's bytes, and a compile note arriving in that key's segment
+    # would be measured as the key's output.
+    drive([], path, settle=1.0, config=home)
+    segs = []
+    drive([C_f, C_f], path, settle=2.5, segments=segs, config=home)
+    problems = []
+    if len(segs) < 2:
+        return ["the harness recorded %d key segments, not 2" % len(segs)]
+    text = segs[-1][1]
+    hides = text.count("\x1b[?25l")
+    if hides == 0:
+        problems.append("C-f wrote nothing at all - the cursor did not move "
+                        "(a vacuous pass): %r" % text)
+    elif hides > 1:
+        problems.append("C-f hid the cursor %d times; one redisplay wrote "
+                        "twice (menu bar or a second pass): %r"
+                        % (hides, text))
+    if "File Edit" in text or "File \x1b" in text:
+        problems.append("C-f rewrote the menu bar: %r" % text)
+    if len(text) > 200:
+        problems.append("C-f wrote %d bytes for one cursor move - a whole "
+                        "row is being redrawn: %r" % (len(text), text[:200]))
     return problems
 
 
@@ -7397,6 +7463,7 @@ CHECKS = {
     "save": check_save,
     "truecolor": check_truecolor,
     "margins": check_margins,
+    "cursor-once": check_cursor_once,
     "save-y-n": check_save_y_n,
     "redisplay": check_redisplay,
     "newline": check_newline,

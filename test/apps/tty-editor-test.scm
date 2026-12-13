@@ -135,7 +135,7 @@
        make-overlay overlay-put
        ;; `BVAR (b, mark)` - the slot itself, which is what the mark is
        ;; now that `text-editor-mark`/`set!text-editor-mark` are gone.
-       %mark-marker set-point allocate-buffer set!text-editor-buffer-name buffer-pt text-editor-text-props set-buffer-modified-p set!buffer-read-only text-editor-undo-list buffer-beg buffer-z buffer-read-only? set!text-editor-file-name)
+       %mark-marker set-point allocate-buffer set!text-editor-buffer-name buffer-pt set-buffer-modified-p set!buffer-read-only text-editor-undo-list buffer-beg buffer-z buffer-read-only? set!text-editor-file-name)
  (only (schemacs buff-menu)
        *Buffer-menu-del-char* Buffer-menu-buffer Buffer-menu-beginning
        Buffer-menu-execute Buffer-menu-redraw! list-buffers-noselect)

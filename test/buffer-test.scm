@@ -1,6 +1,6 @@
 (import
  (only (schemacs buffer) allocate-buffer)
- (only (schemacs editfns) insert delete-region)
+ (only (schemacs editfns) insert delete-region narrow-to-region widen goto-char buffer-string)
  ;; `make-overlay`'s ends "may be integers or markers" (`buffer.c:3650`),
  ;; and the wrong-buffer check is `marker.c`'s.
  (only (schemacs marker) make-marker set-marker)
@@ -9,7 +9,7 @@
  (scheme char)
  (only (srfi 64) test-assert test-equal test-begin test-end)
  
- (only (schemacs textprop) get-char-property put-text-property)
+ (only (schemacs textprop) get-char-property get-text-property put-text-property)
  (only (schemacs frame)
        *current-frame* *echo-area-buffer* new-frame selected-window
        set-window-buffer! window-buffer)
@@ -570,3 +570,83 @@
         2 (previous-overlay-change m)))))
 
 (test-end "schemacs_editor_buffer_overlay_markers")
+
+
+;; Indirect buffers - GNU Emacs's `make-indirect-buffer' (`buffer.c:807'):
+;; the text, its marker chain and its interval tree are shared; point,
+;; narrowing, overlays, buffer-locals and the name are each buffer's own.
+;; Point moves with the text in the *other* buffer because both buffers'
+;; PT/BEGV/ZV are markers in the shared chain, and the interval tree is
+;; copied to every buffer on the text when its root changes.
+(test-begin "schemacs_editor_buffer_indirect")
+(with-buffers
+ (lambda ()
+   (let ((base (get-buffer-create "*ind-base*")))
+     (with-current-buffer base (insert "abcdef") (goto-char 3))
+     (let ((ind (make-indirect-buffer base "ind" #f)))
+       (test-equal "an indirect buffer has its base and shares the text"
+         (list #f #t #t #t)
+         (list (buffer-base-buffer base)
+               (eq? (buffer-base-buffer ind) base)
+               (eq? (text-editor-text ind) (text-editor-text base))
+               (string=? (buffer-name ind) "ind")))
+       (test-equal "the indirect buffer starts at the base's point"
+         3
+         (buffer-pt ind))
+       ;; An insert through the base moves the indirect buffer's point:
+       ;; its PT is a marker in the same chain (`BUF_PT' reads it when it
+       ;; is not current). Point 1 -> both at 2 after the insert.
+       (with-current-buffer base (goto-char 1) (insert "Z"))
+       (test-equal "an edit in the base moves the indirect buffer's point"
+         (list "Zabcdef" 2 4)
+         (list (with-current-buffer ind (buffer-string))
+               (buffer-pt base)
+               (buffer-pt ind)))
+       ;; ... and an edit through the indirect buffer moves the base's.
+       (with-current-buffer ind (goto-char 2) (insert "Q"))
+       ;; The insertion is exactly at the base's point, and a marker
+       ;; with insertion type nil stays before text inserted there - so
+       ;; the base is still 2 (measured on Emacs 31.1).
+       (test-equal "an edit in the indirect buffer leaves a base point at the same position"
+         (list "ZQabcdef" 2 3)
+         (list (with-current-buffer base (buffer-string))
+               (buffer-pt base)
+               (buffer-pt ind)))
+       ;; Narrowing is per buffer (`BUF_BEGV'/`BUF_ZV' are fields; the
+       ;; markers keep them right while the buffer is not current).
+       (with-current-buffer ind (narrow-to-region 2 4))
+       (test-equal "narrowing one buffer leaves the other whole"
+         (list 2 4 1 9)
+         (list (buffer-beg ind) (buffer-z ind)
+               (buffer-beg base) (buffer-z base)))
+       (with-current-buffer ind (widen))
+       ;; The interval tree is shared: a property written through either
+       ;; buffer is seen through the other.
+       (with-current-buffer ind (put-text-property 2 4 'face 'bold))
+       (test-equal "text properties are shared both ways"
+         (list 'bold 'bold)
+         (list (with-current-buffer base (get-text-property 2 'face))
+               (with-current-buffer ind (get-text-property 2 'face))))
+       (with-current-buffer base (put-text-property 4 6 'mouse-face 'highlight))
+       (test-equal "a property made in the base is seen in the indirect"
+         'highlight
+         (with-current-buffer ind (get-text-property 4 'mouse-face)))
+       ;; The undo list is the base's (`buffer.c:2381').
+       (test-equal "the undo list is the base's"
+         #t
+         (eq? (text-editor-undo-list base)
+              (text-editor-undo-list ind)))
+       ;; Killing the base kills its indirect buffers first
+       ;; (`buffer.c:2019').
+       (%kill-buffer base)
+       (test-equal "killing the base kills the indirect buffer"
+         (list #f #f)
+         (list (buffer-live-p base) (buffer-live-p ind)))
+       ;; And killing the indirect leaves the base.
+       (let ((base2 (get-buffer-create "*ind-base-2*")))
+         (let ((ind2 (make-indirect-buffer base2 "ind2" #f)))
+           (%kill-buffer ind2)
+           (test-equal "killing the indirect leaves the base live"
+             (list #t #f)
+             (list (buffer-live-p base2) (buffer-live-p ind2)))))))))
+(test-end "schemacs_editor_buffer_indirect")

@@ -40172,3 +40172,154 @@ the old widths, a float signals `integerp`, and a `(margin SIDE
    those forms yet.
 4. The margin string is measured one character at a time with
    `face-text-width`; Emacs measures the substring as a run.
+
+# make-indirect-buffer, and the two `struct buffer_text` fields (2026-12-13)
+
+The last item of `plans/NOT-PORTED-AUDIT.md`'s Phase 1 is in:
+`make-indirect-buffer`, `clone-indirect-buffer` and
+`clone-indirect-buffer-other-window`, with `buffer-base-buffer` now
+answering the real base and a base buffer's death taking its indirect
+buffers with it (GNU Emacs's `buffer.c:807`, `:2019`; the commands are
+`simple.el:11073` and `:11110`).
+
+## The shared text
+
+An indirect buffer is a second `struct buffer` over the same
+`struct buffer_text`, and the two fields that make sharing work are on
+the *text* in Emacs:
+
+```c
+#define BUF_MARKERS(buf)   ((buf)->text->markers)    /* buffer.h:142 */
+#define BUF_INTERVALS(buf) ((buf)->text->intervals)  /* buffer.h:143 */
+```
+
+Both moved there here as well. `(schemacs buffer-text)` now carries
+`markers` (a weak-key hash, as before) and `intervals` (the opaque
+pointer; the class does not import the tree library), and `buffer.scm`'s
+`buffer-markers`/`buffer-intervals`-style accessors read them through
+`text-editor-text`. One edit through any buffer on a text adjusts every
+buffer's markers, and there is one authoritative property tree - which
+is what makes `put-text-property` in the base visible in the indirect
+and `get-text-property` there visible in the base.
+
+## Point, narrowing, and the three markers
+
+`buffer.h`'s `BUF_PT`/`BUF_BEGV`/`BUF_ZV` are
+
+```c
+buf == current_buffer ? PT
+  : pt_marker is nil ? buf->pt
+  : marker_position (pt_marker)
+```
+
+and **the markers exist only once a buffer has an indirect buffer**
+(`buffer.c:910`: the base gets all three, and the new indirect gets its
+own). `buffer-pt`, `buffer-begv` and `buffer-zv` are procedures with
+exactly that rule now; the record's fields are private `%pt`/`%begv`/
+`%zv`. `set-buffer` records the old buffer's three into its markers
+before switching and fetches the new one's after (`record_buffer_markers`,
+`fetch_buffer_markers`) - including on `save-current-buffer`'s restore
+to this tree's `#f` "no buffer" state, which Emacs does not have and
+which therefore has to record explicitly.
+
+A consequence worth knowing, and measured on Emacs 31.1: text inserted
+at exactly another buffer's point does **not** move that point, because
+the PT marker's insertion type is nil (`(insert "Z")` at position 1
+leaves a second buffer's point at 1). `ZV`'s marker is the one created
+with insertion type `t`. The unit test pins both.
+
+`set-buffer_internal_2`'s undo sharing (`buffer.c:2371`, `:2381`) is
+carried too: leaving an indirect writes its undo list back to its base,
+and entering one takes the base's.
+
+## Named departures
+
+1. **`intervals.scm` compiles at `-O1`, and a checkout's auto-compile is
+   set to `-O1` in `bin/se`.** Guile 3.0.11's CPS renumbering pass dies
+   ("not found N") compiling `intervals.scm` at the default level as
+   soon as `buffer-intervals` reads the tree through the shared text; a
+   file with one ordinary procedure call inside that exported accessor
+   reproduces it, so it is the compiler's bug (`-O0` and `-O1` compile
+   and run correctly). The Makefile has an explicit `-O1` rule for the
+   file, as it already does for `cc-cmds.scm` and `process.scm`, and
+   `bin/se` sets `default-optimization-level` to 1 for what a checkout
+   compiles into the user cache. Installed trees ship the Makefile's
+   objects.
+2. **A killed indirect buffer's markers are not unchained.** Emacs
+   leaves each of its markers pointing nowhere (`marker.c`'s chain
+   removal); the shared weak table keeps them with a `marker-buffer` that
+   names a dead buffer. Nothing reads such a marker yet.
+3. **`clone-indirect-buffer`'s `clone_per_buffer_values` copies the
+   buffer-local slots but not the overlays.** The C makes a copy of the
+   base's overlays for the clone (`copy_overlays`); this tree's overlays
+   use an itree node with per-buffer ownership and no copy is made. A
+   clone shows no overlays until one is made in it.
+4. **`INHIBIT-BUFFER-HOOKS` is accepted and ignored.** The
+   `buffer-list-update-hook` runs on every `make-indirect-buffer`; the
+   kill hooks it also suppresses are not carried here.
+5. **The clone arm creates no PT/BEGV/ZV markers for the clone**, which
+   is Emacs's own shape (`buffer.c:922` and `:933` are two branches);
+   a clone's point therefore stays its own field and does not move with
+   edits made through another buffer on the text. Emacs has the same
+   asymmetry.
+6. **`buffer-base-buffer` on a dead buffer** answers what the field
+   holds; Emacs's buffer struct is reused and answers nil after death.
+   Killing clears the base field only for the killed buffer's own
+   lookup, and nothing asks it.
+7. Parameterizing `*current-buffer*` directly (as test harnesses do)
+   bypasses `set-buffer`, and so bypasses record/fetch. The editor's own
+   paths are `set-buffer`, `with-current-buffer` and `select-window`.
+
+# The cursor flashed on every keystroke (2026-12-13)
+
+Chris, in the terminal: *"even just moving the cursor with the arrow
+keys, I can see the cursor flash, as if it is drawing it then redrawing
+it again ... it flashes in schemacs even when it's a plain text file."*
+Two departures, both about writes that did not need to happen.
+
+## The menu bar was rewritten on every redisplay
+
+`render!` called `display-menu-bar` unconditionally whenever the frame
+had a menu bar row. GNU Emacs reaches `display_menu_bar` only from
+`redisplay_window`'s `if (update_mode_line && EQ (selected_window,
+window))` block (`xdisp.c:21522-21551`), and `update_menu_bar` has the
+same guard (`xdisp.c:14449`). The terminal has one cursor, so every write
+during an update hides it (`tty_update_begin`) and shows it after
+(`tty_update_end`): each redundant bar draw was a visible blink. Measured
+on one `C-f` in an 80x24 terminal: **4 hide/show pairs and 1016 bytes,
+four identical `File Edit Options Buffers Tools Help` rows.** With the
+guard, and with the lazy hide below: **one pair, 21 bytes.**
+
+The tab bar's row got the same guard; its `display_tab_bar` call was also
+unconditional.
+
+## A redisplay that writes nothing hid and showed the cursor anyway
+
+The command loop redisplays after a command, then `read_char` redisplays
+again before it waits (`keyboard.c:2718`). The second pass draws nothing
+when nothing changed - but `tty_update_begin` hid the cursor and
+`tty_update_end` showed it unconditionally, which is the blink. Emacs
+escapes this because `update_frame` is only called when something changed;
+here there is no frame-level "changed?" decision.
+
+The terminal backend now **defers the hide to the first byte written**:
+`update-begin!` marks an update pending, `%tty-write-string` and
+`%tty-write-byte` hide on the first write, and `update-end!` shows the
+cursor only if something was written. A no-op pass therefore emits
+nothing at all - not even the cursor's address, because `cmgoto` already
+answers without output when the position is unchanged. This is a
+deliberate structural difference from `tty_update_begin`'s eager hide,
+and it has the same visible result whenever there *is* something to
+write.
+
+## The check
+
+`tools/pty-check.py`'s `cursor-once` starts an editor with the menu bar
+**on** (the rest of the battery turns it off), sends one `C-f`, and reads
+that key's own bytes (`drive` grew a `segments=` list for exactly this:
+the transcript as a whole has the startup in it). It fails if the key
+hides the cursor more than once, writes the bar's text, or writes more
+than 200 bytes. Seen failing with the bar guard reverted: 4 hides,
+1016 bytes; passing with it. The check warms the user cache with one
+throwaway start first, because the editor auto-compiles libraries during
+that first run and a compile note in the key's segment is not the key.

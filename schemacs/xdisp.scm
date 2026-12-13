@@ -374,7 +374,7 @@
           ;; `FETCH_CHAR` (`buffer.h`) - the raw read of a named
           ;; buffer. It has no Lisp name, and it was the engine's
           ;; until 2026-10-13.
-          fetch-char set-point text-editor-buffer-name text-editor-text-props text-editor-file-name buffer-pt buffer-modified-p buffer-read-only?
+          fetch-char set-point text-editor-buffer-name text-editor-file-name buffer-pt buffer-modified-p buffer-read-only?
           ;; `mode-line-toggle-modified`
           set-buffer-modified-p)
     ;; `BEG_UNCHANGED' (`buffer.h:156') is a field of the buffer's *text* -
@@ -7705,14 +7705,27 @@ buffer size, the line number and the column number."
         (update-menu-bar frame)
         (update-tab-bar frame)
         (update-tool-bar frame)
+        ;; **Drawn only when the bar was recomputed** - Emacs reaches
+        ;; `display_menu_bar` from `redisplay_window`'s
+        ;; `if (update_mode_line && selected window)` block
+        ;; (`xdisp.c:21522-21551`), not on every redisplay. Without the
+        ;; guard the bar's row is rewritten on every pass, and since a
+        ;; terminal hides the cursor for any write, that alone made the
+        ;; cursor flash on a keystroke that changed nothing else.
         (unless (window-system-display? (current-display))
-          (when (> (%frame-menu-bar-lines frame) 0)
+          (when (and (> (%frame-menu-bar-lines frame) 0)
+                     (or (windows-or-buffers-changed?)
+                         (update-mode-lines?)
+                         (= 0 (frame-menu-bar-items-used frame))))
             (display-menu-bar frame)))
         ;; The tab bar is drawn *below* the menu bar - the C's
         ;; `display_tab_bar` starts its iterator one row down when the
         ;; menu bar has a row (`xdisp.c:14717`) - and on a toolkit frame
         ;; too, where it is the first row of the text area.
-        (when (> (%frame-tab-bar-lines frame) 0)
+        (when (and (> (%frame-tab-bar-lines frame) 0)
+                   (or (windows-or-buffers-changed?)
+                       (update-mode-lines?)
+                       (= 0 (frame-tab-bar-items-used frame))))
           (display-tab-bar frame))
         ;; Only the selected window is scrolled to show its point here:
         ;; it is the one point moves in, and its buffer is the one

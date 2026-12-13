@@ -3,11 +3,18 @@
  (scheme char)
  (only (srfi 64) test-assert test-equal test-begin test-end)
  
- (only (schemacs buffer) with-current-buffer set-point allocate-buffer buffer-beg buffer-z text-editor-text-props)
+ (only (schemacs buffer) with-current-buffer set-point allocate-buffer buffer-beg buffer-z)
  (only (schemacs editfns)
        buffer-substring-no-properties point-max point-min insert
 )
  (prefix (schemacs intervals) iv:))
+
+;; The interval tree is `struct buffer_text''s field in GNU Emacs
+;; (`BUF_INTERVALS (buf) == buf->text->intervals'), so it is read and
+;; written through the intervals library now that the storage moved to
+;; the shared text; these two keep the tests' older spelling local.
+(define (text-editor-text-props ed) (iv:buffer-intervals ed))
+(define (set!text-editor-text-props ed tree) (iv:set!buffer-intervals ed tree))
 
 ;; Regression tests for `(schemacs intervals)', which mirrors GNU
 ;; Emacs's `intervals.c': the tree that holds text properties.

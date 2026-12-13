@@ -30299,3 +30299,95 @@ area is one face, so a margin string's own `face` property is lost; and
 only a *string* value with `left-margin`/`right-margin` is recognised -
 Emacs's image, `(space ...)` and `(margin nil)` (text-area) forms are
 not.
+
+# Handoff - make-indirect-buffer and the shared text's two fields
+# (2026-12-13)
+
+Phase 1 of `plans/NOT-PORTED-AUDIT.md` is finished: indirect buffers are
+carried (`make-indirect-buffer`, `buffer-base-buffer`, the two
+`clone-indirect-buffer` commands), and the storage that makes sharing
+correct moved onto `<buffer-text>` where Emacs keeps it. DEPARTURES.md's
+section of this date has the C and the seven named departures; this is
+what the next session needs.
+
+## What moved, and why it had to
+
+- `<buffer-text>` now carries the **marker chain** and the **interval
+  tree pointer** (`BUF_MARKERS`/`BUF_INTERVALS`, `buffer.h:142-143`).
+  `buffer-markers` and `buffer-intervals` in `buffer.scm` read them
+  through `(text-editor-text b)`. One edit through any buffer on a text
+  moves every buffer's markers; one tree is authoritative.
+- `<buffer>`'s `text-editor-text-props` accessor is **gone**.
+  `intervals.scm` reads and writes
+  `(buffer-text-intervals (text-editor-text buffer))` directly, and
+  tests that used the old name define it locally or call the intervals
+  library.
+- `<buffer>` gained `base-buffer`, `pt-marker`, `begv-marker` and
+  `zv-marker`; the PT/BEGV/ZV fields are private `%pt`/`%begv`/`%zv`
+  behind the public procedures, which implement `buffer.h`'s three-armed
+  macro (`current buffer ? field : no marker ? field : marker`).
+  `set-buffer` (and `save-current-buffer`'s `#f` restore) record and
+  fetch them, and share the undo list with the base (`buffer.c:2371`,
+  `:2381`).
+
+## The compiler bug, and the two settings it imposes
+
+**`intervals.scm` will not compile at -O2 in Guile 3.0.11** once
+`buffer-intervals` reads the tree through the shared text: the CPS
+renumbering pass raises "not found N". -O0 and -O1 are correct. The
+Makefile has a `build/schemacs/intervals.go` rule at `-O1`, and `bin/se`
+now sets `default-optimization-level` to 1 before it loads `main.scm`,
+so a *checkout* auto-compiles everything at -O1 rather than failing on
+that file and interpreting the property code. If a future Guile fixes
+it, remove both settings together and re-measure.
+
+## Tests
+
+- `test/buffer-test.scm`'s `schemacs_editor_buffer_indirect` (10): base
+  and text sharing, points under cross-buffer edits (including the
+  insertion-type rule: an insert at another buffer's point leaves that
+  point before the text), per-buffer narrowing, properties both ways,
+  undo sharing, and both kill directions.
+- `test/files-test.scm`'s `schemacs_files_clone_indirect` (2): the clone
+  keeps buffer-locals, gets `<2>` in its name, and is indirect.
+- Full suite and pty batteries were run on the settled tree (counts in
+  the commit message). `imports.scm` is regenerated.
+
+## Still not carried
+
+The C's marker-unchaining at kill, `copy_overlays` for a clone,
+`INHIBIT-BUFFER-HOOKS`, and the `indirections` counter (the base finds
+its indirect buffers by scanning `buffer-list`, which is what
+`make-indirect-buffer` registers them in). All are named in DEPARTURES.
+
+# Handoff - the flashing cursor on the terminal (2026-12-13)
+
+Chris's report - the cursor visibly drawn and redrawn on every arrow key
+- was two unconditional writes. DEPARTURES.md's section of this date has
+the measurements; in one line each:
+
+1. **`display-menu-bar` ran on every `render!`.** Emacs draws the bar only
+   when a mode line was redone (`xdisp.c:21522-21551`, `update_menu_bar`'s
+   own guard `:14449`). The row is 247 bytes, written four times per key
+   here - four cursor hide/show pairs. `render!` now guards it (and
+   `display-tab-bar`) on `windows-or-buffers-changed?`/`update-mode-lines?`
+   or an empty item vector.
+2. **`update-begin!` hid the cursor even when the pass wrote nothing.**
+   The terminal backend defers the hide to the first byte
+   (`%update-began-writing!`, called from `%tty-write-string`/
+   `%tty-write-byte`), and `update-end!` shows only if something was
+   written. A no-op second redisplay (the command loop's, then
+   `read_char`'s) now emits nothing.
+
+**`tools/pty-check.py`'s `cursor-once`** is the regression: one `C-f`
+with the menu bar on, reading that key's own bytes via `drive(...,
+segments=segs)`, failing on more than one hide, the bar's text, or more
+than 200 bytes. Verified failing with the bar guard reverted (4 hides,
+1016 bytes). Note the check warms the user cache with a throwaway start;
+without that, a compile note can land in the measured segment.
+
+**A record change (`<buffer>`) needs `rm -rf ~/.cache/guile/ccache`
+before any pty run.** After the indirect-buffer pass's change, a warm
+cache with old-layout `.go` gave ten scattered pty failures
+(`<: Wrong type argument: #t` from `buffer-modified-p`) that all
+disappeared after a cache clear and one warm start.

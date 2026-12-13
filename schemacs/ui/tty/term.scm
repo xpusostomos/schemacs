@@ -253,6 +253,28 @@
     ;; ^ The port the terminal's bytes go to. Emacs starts `fflush`ing in
     ;; `update_end`; this flushes at the same place.
 
+    (define %update-pending-hide? #f)
+    ;; ^ `update-begin!` has been called and nothing has been written yet.
+    ;; See `%update-began-writing!`: the hide is deferred to the first
+    ;; byte, so a redisplay that writes nothing never hides and shows the
+    ;; cursor - which is what a redundant redisplay (the command loop's
+    ;; after a command, then `read_char`'s before it waits) did, and it
+    ;; was visible as the cursor flashing on every keystroke.
+
+    (define %update-wrote? #f)
+    ;; ^ Something was written since `update-begin!`, so `update-end!`
+    ;; shows the cursor it hid.
+
+    (define (%update-began-writing!)
+      ;; First output of an update: hide the cursor now. Emacs hides it
+      ;; in `tty_update_begin` because it knows an update will write;
+      ;; here the write itself is the signal.
+      ;;--------------------------------------------------------------
+      (set! %update-wrote? #t)
+      (when %update-pending-hide?
+        (set! %update-pending-hide? #f)
+        (tty-hide-cursor %terminal)))
+
     (define (%tty-write-string string)
       ;; `OUTPUT` (`term.c`): a whole capability, as bytes.
       ;;
@@ -264,12 +286,14 @@
       ;; as a string, and only `cm`'s own single bytes are masked.
       ;;--------------------------------------------------------------
       (when (and string %output)
+        (%update-began-writing!)
         (display string %output)))
 
     (define (%tty-write-byte b)
       ;; One byte, masked the way `cmputc` masks - "putc (c & 0177)".
       ;;--------------------------------------------------------------
       (when %output
+        (%update-began-writing!)
         (write-u8 (logand b #o177) %output)))
 
     (define (%emit cap)
@@ -1480,9 +1504,16 @@
 
     (define-method (update-begin! (d <tty-display>))
       ;; GNU Emacs's `tty_update_begin` (`term.c`), which is exactly
-      ;; `tty_hide_cursor`.
+      ;; `tty_hide_cursor` - **but deferred to the first byte written**
+      ;; (`%update-began-writing!`). A redisplay that writes nothing - the
+      ;; one `read_char` makes before it waits, right after the command
+      ;; loop's own - then never hides and re-shows the cursor, which the
+      ;; user saw as a flash on every keystroke. Emacs gets the same
+      ;; effect because `update_frame` is only called when something
+      ;; changed; this backend learns it from the output itself.
       ;;--------------------------------------------------------------
-      (tty-hide-cursor %terminal))
+      (set! %update-pending-hide? #t)
+      (set! %update-wrote? #f))
 
     (define-method (set-terminal-cursor! (d <tty-display>) row column)
       ;; GNU Emacs's `tty_set_cursor` (`dispnew.c:5672`): address the
@@ -1509,8 +1540,13 @@
       ;; keeps the writes the redisplay makes from being visible as a
       ;; cursor walking the screen.
       ;;--------------------------------------------------------------
-      (unless (tty-cursor-off %terminal)
-        (tty-show-cursor %terminal))
+      ;; Only show the cursor the hide actually happened for: with no
+      ;; bytes written there is nothing to show, and the cursor was never
+      ;; hidden.
+      (when %update-wrote?
+        (unless (tty-cursor-off %terminal)
+          (tty-show-cursor %terminal)))
+      (set! %update-pending-hide? #f)
       (flush-output-port (current-output-port)))
 
     (define-method (set-terminal-modes! (d <tty-display>))

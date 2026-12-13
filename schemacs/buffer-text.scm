@@ -55,6 +55,7 @@
     ;; replaced `(schemacs vector)', a port of what Guile already has.
     (only (guile)
           make-typed-array
+          make-weak-key-hash-table
           u32vector? u32vector-ref u32vector-set! u32vector-length)
     )
 
@@ -73,6 +74,8 @@
    buffer-text-to-code-points
    buffer-text-clear!
    buffer-text-beg-unchanged  set!buffer-text-beg-unchanged
+   buffer-text-markers set!buffer-text-markers
+   buffer-text-intervals set!buffer-text-intervals
    buffer-text-modiff  buffer-text-chars-modiff buffer-text-overlay-modiff
    set!buffer-text-modiff  set!buffer-text-chars-modiff
    set!buffer-text-overlay-modiff
@@ -86,7 +89,8 @@
 
     (define-record-type <buffer-text-type>
       (make<buffer-text> base store gpt z gap-size beg-unchanged
-                        modiff chars-modiff overlay-modiff)
+                        modiff chars-modiff overlay-modiff
+                        markers intervals)
       buffer-text-type?
       (base     buffer-text-base)
       ;; ^ The coordinate base of every *position* this class answers,
@@ -103,19 +107,21 @@
       ;; ^ The number of unused elements - Emacs's `GAP_SIZE'.
       (beg-unchanged buffer-text-beg-unchanged
                      set!buffer-text-beg-unchanged)
-      ;; ^ How many characters at the beginning of the buffer are known
-      ;; not to have changed since the caches were last told that
-      ;; everything is current - GNU Emacs's `beg_unchanged'
-      ;; (`buffer.h:149'), a field of `struct buffer_text'. It is 0 for
-      ;; a new buffer, which is the conservative answer: nothing is
-      ;; known until something says so.
-      ;;
-      ;; Emacs keeps `end_unchanged' beside it, and `insert_1_both'
-      ;; shrinks both to `GPT - BEG' and `Z - GPT' on every modification
-      ;; (`insdel.c:1608'). Its readers are `window_outdated' and
-      ;; `redisplay_internal''s frame-based redisplay, and neither is
-      ;; ported; the one reader here is the `%l' cache's freshness test,
-      ;; which the C spells `BASE_LINE_NUMBER_VALID_P' (`xdisp.c:19393').
+      (markers buffer-text-markers set!buffer-text-markers)
+      ;; ^ GNU Emacs's `struct buffer_text''s marker chain
+      ;; (`buffer.h:142`: `BUF_MARKERS (buf) == buf->text->markers').
+      ;; It lives on the *text*, not on a buffer, because every buffer
+      ;; sharing the text shares its markers: an edit through an
+      ;; indirect buffer adjusts the base buffer's markers and the other
+      ;; way round, which is the whole point of sharing. A weak-key
+      ;; table, so a marker nothing else refers to is collected and
+      ;; drops out of the chain by itself.
+      (intervals buffer-text-intervals set!buffer-text-intervals)
+      ;; ^ GNU Emacs's `BUF_INTERVALS (buf) == buf->text->intervals'
+      ;; (`buffer.h:143') - the root of the text-property interval tree,
+      ;; shared with every buffer on the same text. The tree's structure
+      ;; belongs to `(schemacs intervals)'; this field is the pointer and
+      ;; nothing more, so the class needs no import of it.
       (modiff buffer-text-modiff set!buffer-text-modiff)
       ;; ^ GNU Emacs's `modiff' (`buffer.h'), a field of
       ;; `struct buffer_text': a counter raised on *every* modification,
@@ -205,7 +211,8 @@
         ;; what Emacs reports for a buffer that has just been made
         ;; (`(buffer-modified-tick)' on a fresh buffer is 1).
         (make<buffer-text> base (make-typed-array 'u32 0 size) base base size 0
-                           1 1 1)
+                           1 1 1
+                           (make-weak-key-hash-table) #f)
         )))
 
     ;;----------------------------------------------------------------

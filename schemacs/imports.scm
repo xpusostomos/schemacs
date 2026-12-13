@@ -2386,7 +2386,9 @@
     buffer-text-gpt
     buffer-text-insert!
     buffer-text-insert-code-points!
+    buffer-text-intervals
     buffer-text-length
+    buffer-text-markers
     buffer-text-modiff
     buffer-text-overlay-modiff
     buffer-text-ref
@@ -3488,6 +3490,8 @@
     clear-string
     clear-to-end!
     clone
+    clone-indirect-buffer
+    clone-indirect-buffer-other-window
     clrhash
     code-point->char
     coding-read-char
@@ -7088,6 +7092,7 @@
     make-glyph-row
     make-hash-table
     make-help-screen
+    make-indirect-buffer
     make-instance
     make-keymap
     make-lisp-time
@@ -8349,6 +8354,8 @@
     set!buffer-tab-width
     set!buffer-text-beg-unchanged
     set!buffer-text-chars-modiff
+    set!buffer-text-intervals
+    set!buffer-text-markers
     set!buffer-text-modiff
     set!buffer-text-overlay-modiff
     set!buffer-truncate-lines
@@ -8719,7 +8726,6 @@
     set!text-editor-read-only-flag
     set!text-editor-save-modiff
     set!text-editor-text
-    set!text-editor-text-props
     set!text-editor-undo-list
     set!text-scale-mode-variable!
     set!thing-at-point-provider-alist
@@ -9494,7 +9500,6 @@
     text-editor-search-backward
     text-editor-search-forward
     text-editor-text
-    text-editor-text-props
     text-editor-undo-boundary!
     text-editor-undo-disable!
     text-editor-undo-enable!

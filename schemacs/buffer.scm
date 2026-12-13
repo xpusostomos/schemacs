@@ -79,6 +79,7 @@
           buffer-text-ref code-point->char
           buffer-text-modiff  buffer-text-chars-modiff
           buffer-text-overlay-modiff
+          buffer-text-markers set!buffer-text-markers
           buffer-text-beg-unchanged set!buffer-text-beg-unchanged
           set!buffer-text-overlay-modiff
           set!buffer-text-modiff  set!buffer-text-chars-modiff)
@@ -101,7 +102,8 @@
     ;; `custom.scm` imports only the symbol-property leaf, so this is not
     ;; a cycle.
     (only (schemacs custom)
-          define-custom custom-initialize-delay custom-set-minor-mode)
+          define-custom custom-initialize-delay custom-set-minor-mode
+          custom-variable-p)
     ;; `kill-all-local-variables` keeps a variable that carries the
     ;; `permanent-local` property, which is why `(put ...)` is needed
     ;; here. The leaf holds symbol properties and imports nothing.
@@ -143,12 +145,11 @@
    ;; accessors are that header's macros: `BUF_PT`, `BUF_BEG`, `BUF_Z`,
    ;; `BUF_MARKERS`, `BVAR (b, ...)`. Everything that reads a buffer goes
    ;; through one of these, and they are exported for that reason.
-   allocate-buffer  bufferp  show-text-editor
+   allocate-buffer  bufferp  show-text-editor make-indirect-buffer
    text-editor-text  set!text-editor-text
    buffer-pt  set!buffer-pt
    buffer-begv set!buffer-begv buffer-zv set!buffer-zv
    %text-editor-newline-cache  set!%text-editor-newline-cache
-   text-editor-text-props  set!text-editor-text-props
    text-editor-undo-list  set!text-editor-undo-list
    text-editor-save-modiff  set!text-editor-save-modiff
    %buffer-modtime  set!%buffer-modtime
@@ -418,19 +419,93 @@
       ;; GNU Emacs's `buffer-base-buffer' (`buffer.c:1342'): "Return the
       ;; base buffer of indirect buffer BUFFER. If BUFFER is not
       ;; indirect, return nil. BUFFER defaults to the current buffer."
-      ;;
-      ;; There are no indirect buffers in this tree: `make-indirect-
-      ;; buffer' is not ported and nothing writes the base half of
-      ;; `BUFFER_BASE_BUFFER'. Every buffer that can exist here is its
-      ;; own base, which is the C's nil branch - so the answer is nil
-      ;; for every one. `magit-git.el''s `magit-file-relative-name'
-      ;; asks it to keep working when called from an indirect buffer;
-      ;; that cannot arise.
       ;;--------------------------------------------------------------
       (let ((buffer (if (pair? args) (car args) (current-buffer))))
         (unless (bufferp buffer)
           (error "Wrong type argument: bufferp, ~s" buffer))
-        #f))
+        (%buffer-base-buffer buffer)))
+
+    (define (make-indirect-buffer base-buffer name . args)
+      ;; GNU Emacs's `make-indirect-buffer' (`buffer.c:807'): "Create and
+      ;; return an indirect buffer for buffer BASE-BUFFER, named NAME."
+      ;; "Optional argument CLONE non-nil means preserve BASE-BUFFER's
+      ;; state, such as major and minor modes, in the indirect buffer."
+      ;;
+      ;; An indirect buffer *shares the text* - the `buffer-text', and
+      ;; with it the marker chain and the interval tree, because both
+      ;; live on `struct buffer_text' - and keeps its own point, its own
+      ;; narrowing, its own overlays, its own buffer-locals and its own
+      ;; name. Point, BEGV and ZV are recorded in markers (made here the
+      ;; first time any indirect buffer exists, for the base as well as
+      ;; the new buffer) so that an edit through either buffer moves the
+      ;; other's point.
+      ;;--------------------------------------------------------------
+      (let* ((clone (if (pair? args) (car args) #f))
+             (base (cond ((bufferp base-buffer) base-buffer)
+                         ((string? base-buffer) (get-buffer base-buffer))
+                         (else #f))))
+        (unless base
+          (error "No such buffer: `~a'" base-buffer))
+        (unless (buffer-live-p base)
+          (error "Base buffer has been killed"))
+        (unless (string? name)
+          (error "Wrong type argument: stringp, ~s" name))
+        (when (string=? name "")
+          (error "Empty string for buffer name is not allowed"))
+        (when (get-buffer name)
+          (error "Buffer name `~a' is in use" name))
+        ;; "No double indirection - if base buffer is indirect, new
+        ;; buffer becomes an indirect to base's base" (`buffer.c:857').
+        (let* ((root (or (%buffer-base-buffer base) base))
+               (new (allocate-buffer)))
+          ;; "Use the base buffer's text object."
+          (set!text-editor-text new (text-editor-text root))
+          (set!%buffer-base-buffer new root)
+          (set!%buffer-pt new (%buffer-pt root))
+          (set!%buffer-begv new (%buffer-begv root))
+          (set!%buffer-zv new (%buffer-zv root))
+          ;; "An indirect buffer shares undo list of its base."
+          (set!text-editor-undo-list new (text-editor-undo-list root))
+          (set!text-editor-buffer-name new (string-copy name))
+          (register-buffer! new name)
+          ;; "Make sure the base buffer has markers for its narrowing."
+          (unless (%buffer-pt-marker root)
+            (set!%buffer-pt-marker root
+                                   ((*build-marker-function*) root (%buffer-pt root)))
+            (set!%buffer-begv-marker root
+                                     ((*build-marker-function*) root (%buffer-begv root)))
+            (set!%buffer-zv-marker root
+                                   ((*build-marker-function*) root (%buffer-zv root)))
+            ((*set-marker-insertion-type-function*)
+             (%buffer-zv-marker root) #t))
+          (if clone
+              ;; `clone-per-buffer-values' copies the buffer-local half;
+              ;; the file name and the minor modes are cleared, as the C
+              ;; clears them, and the mode change hook is what installs
+              ;; the mode for real.
+              (begin
+                (let ((slots (hashq-ref buffer-slots-table root '())))
+                  (hashq-set! buffer-slots-table new slots))
+                (set!text-editor-file-name new #f)
+                (let ((reader (and (custom-variable-p 'clone-indirect-buffer-hook)
+                                   (get 'clone-indirect-buffer-hook 'custom-reader))))
+                  (when reader
+                    (let ((hook (reader)))
+                      (when (pair? hook)
+                        (parameterize ((*current-buffer* new))
+                          (for-each (lambda (f) (f)) hook)))))))
+              ;; "Give the indirect buffer markers for its narrowing."
+              (begin
+                (set!%buffer-pt-marker new
+                                       ((*build-marker-function*) new (%buffer-pt new)))
+                (set!%buffer-begv-marker new
+                                         ((*build-marker-function*) new (%buffer-begv new)))
+                (set!%buffer-zv-marker new
+                                       ((*build-marker-function*) new (%buffer-zv new)))
+                ((*set-marker-insertion-type-function*)
+                 (%buffer-zv-marker new) #t)))
+          (run-buffer-list-update-hook!)
+          new)))
     ;;----------------------------------------------------------------
     ;; The current buffer, and the two seams to the window code
     ;;------------------------------------------------------------------
@@ -633,7 +708,10 @@
         (unless buffer
           (error "No such buffer" buffer))
         (unless (eq? buffer (current-buffer))
-          (*current-buffer* buffer))
+          (let ((old (current-buffer)))
+            (when old (%record-buffer-state old)))
+          (*current-buffer* buffer)
+          (%fetch-buffer-state buffer))
         buffer))
     (define (save-current-buffer thunk)
       ;; Call THUNK with the current buffer as it is, and put the current
@@ -646,7 +724,15 @@
         (dynamic-wind
           (lambda () #f)
           thunk
-          (lambda () (*current-buffer* saved)))))
+          (lambda ()
+            ;; The C's restore is `Fset_buffer', so it records and
+            ;; fetches markers; assigning the parameter would leave a
+            ;; buffer that gained markers unfetched.
+            (if saved
+                (set-buffer saved)
+                (let ((cur (current-buffer)))
+                  (when cur (%record-buffer-state cur))
+                  (*current-buffer* #f)))))))
     (define-syntax with-current-buffer
       ;; Run the body with BUFFER current, and restore the current buffer
       ;; afterwards: GNU Emacs's `with-current-buffer', which is
@@ -1239,6 +1325,20 @@ Lisp programs may give this variable certain special values:
               (parameterize ((*current-buffer* buffer))
                 (for-each (lambda (function) (function))
                           (*kill-buffer-hook*)))
+              ;; "When we kill an ordinary buffer which shares its buffer
+              ;; text with indirect buffer(s), we must kill indirect
+              ;; buffer(s) too" (`buffer.c:2019'). A base buffer whose
+              ;; indirect buffer refuses to die is an error in the C; the
+              ;; same is said here, after the attempt.
+              (unless (%buffer-base-buffer buffer)
+                (for-each
+                 (lambda (other)
+                   (when (eq? (%buffer-base-buffer other) buffer)
+                     (%kill-buffer other)
+                     (when (buffer-live-p other)
+                       (error "Unable to kill buffer whose indirect buffer `~a' cannot be killed"
+                              (buffer-name other)))))
+                 (buffer-list)))
               ;; "Make this buffer not be current. Exit if it is the sole
               ;; visible buffer." - the C's
               ;;
@@ -2600,11 +2700,13 @@ Lisp programs may give this variable certain special values:
 
     (define-record-type <buffer>
       (make<buffer>
-       text  newline-cache  point  begv  zv
-       textprops  undo
-       save-modiff  modtime  modtime-size  cache-long-scans  read-only  mark  markers
+       text  newline-cache  %pt  %begv  %zv
+       undo
+       save-modiff  modtime  modtime-size  cache-long-scans  read-only  mark
        overlays
        name  file-name
+       pt-marker  begv-marker  zv-marker
+       base-buffer
        )
       bufferp
       (newline-cache %text-editor-newline-cache
@@ -2624,15 +2726,15 @@ Lisp programs may give this variable certain special values:
       ;; character count. None of the four has a counterpart in Emacs;
       ;; the text is one sequence of characters there and it is one
       ;; here.
-      (point      buffer-pt         set!buffer-pt)
+      (%pt        %buffer-pt         set!%buffer-pt)
       ;; ^ ... and beside it `BUF_BEGV' and `BUF_ZV', the *accessible*
       ;; portion: GNU Emacs's `b->begv' and `b->zv' (`buffer.h:1054'),
       ;; set by `narrow-to-region' and put back by `widen'. `point-min'
       ;; and `point-max' answer these, `goto-char' clips to them, and
       ;; every insertion and deletion moves ZV with Z (`insdel.c:935`) -
       ;; what is *outside* is invisible and untouchable, not deleted.
-      (begv       buffer-begv        set!buffer-begv)
-      (zv         buffer-zv          set!buffer-zv)
+      (%begv      %buffer-begv        set!%buffer-begv)
+      (%zv        %buffer-zv          set!%buffer-zv)
       ;; ^ The cursor - GNU Emacs's `BUF_PT (buf)`, which is the field
       ;; `PT` on the buffer (`buffer.h:1078`). It is a `buffer-text`
       ;; *position*: one-based, the convention the class speaks, and
@@ -2640,12 +2742,6 @@ Lisp programs may give this variable certain special values:
       ;; it is here - it is not derivable from the gap, which can sit
       ;; anywhere - and `point' (`editfns.c') is `BUF_PT' of the current
       ;; buffer and nothing more.
-      (textprops  text-editor-text-props     set!text-editor-text-props)
-      ;; The root of the buffer's text-property tree. This is GNU Emacs's
-      ;; `BUFFER_INTERVALS' - the root of the interval tree - which
-      ;; `(schemacs intervals)' mirrors and this library only
-      ;; holds; it is what syntax colouring and the `display' property
-      ;; are kept in.
       (undo       text-editor-undo-list     set!text-editor-undo-list)
       ;; ^ The buffer's undo list, GNU Emacs's `buffer-undo-list'. A
       ;; list, newest entry first, of the edits that can be undone; or
@@ -2747,13 +2843,6 @@ Lisp programs may give this variable certain special values:
       ;; nowhere until the mark is set. `TEXT-EDITOR-MARK' is the
       ;; accessor Lisp would see - the position, as Emacs's `(mark)' -
       ;; so this slot is private.
-      (markers    buffer-markers    set!buffer-markers)
-      ;; ^ The buffer's markers: GNU Emacs's marker chain, which the
-      ;; insert and delete procedures adjust so that a marker goes on
-      ;; pointing at the same character as the text around it moves.
-      ;; It holds them weakly, so a marker that nothing else refers to
-      ;; is collected and drops out of the chain by itself - see the
-      ;; "Markers" section below for why.
       (overlays   buffer-overlays-tree set!buffer-overlays-tree)
       ;; ^ GNU Emacs's `struct buffer''s `overlays' field
       ;; (`buffer.h:718') - "the interval tree containing this buffer's
@@ -2791,6 +2880,25 @@ Lisp programs may give this variable certain special values:
       ;; why it is the buffer's and not the window's: two windows can
       ;; show the same buffer, and a window can show a buffer that
       ;; visits no file at all.
+      (pt-marker   %buffer-pt-marker   set!%buffer-pt-marker)
+      (begv-marker %buffer-begv-marker set!%buffer-begv-marker)
+      (zv-marker   %buffer-zv-marker   set!%buffer-zv-marker)
+      (base-buffer %buffer-base-buffer set!%buffer-base-buffer)
+      ;; ^ GNU Emacs's `b->base_buffer' (`buffer.h:506'): the base
+      ;; buffer an indirect buffer is indirect to, or false for a buffer
+      ;; that owns its text. It is the *base's* base for a request to
+      ;; make an indirect of an indirect - Emacs allows no double
+      ;; indirection (`buffer.c:857'). `buffer-base-buffer' is the
+      ;; accessor Lisp sees.
+      ;; ^ GNU Emacs's `b->pt_marker', `b->begv_marker' and
+      ;; `b->zv_marker' (`buffer.h:492` and beside it): the markers that
+      ;; record PT, BEGV and ZV while the buffer is *not* current. They
+      ;; are made only when the buffer gains an indirect buffer
+      ;; (`make-indirect-buffer', `buffer.c:910`), because until then
+      ;; nothing else can move its point, and they are in the shared
+      ;; text's marker chain - so an edit through any buffer on that
+      ;; text moves them and the base buffer's point follows. False
+      ;; means "no markers"; `BUF_PT' and friends read the field then.
       )
 
     (define (allocate-buffer)
@@ -2823,7 +2931,6 @@ Lisp programs may give this variable certain special values:
          ;; BEGV and ZV: a fresh buffer is not narrowed, so they are the
          ;; text's own BEG and Z (`BEG' is 1 and a fresh Z is 1).
          1 1
-         #f
          ;; A newly created buffer records undo information from the
          ;; start, as in GNU Emacs.
          '()
@@ -2840,12 +2947,127 @@ Lisp programs may give this variable certain special values:
          ;; marker chain, and no overlays - `b->overlays' is NULL until
          ;; the first `make-overlay', as `allocate_buffer' leaves it.
          ((*make-marker-function*))
-         (make-weak-key-hash-table)
          #f
          ;; Named as `generate-new-buffer' names a buffer it makes, and
          ;; visiting no file.
          "Untitled" #f
+         ;; no PT/BEGV/ZV markers until an indirect buffer needs them,
+         ;; and no base buffer while it owns its own text
+         #f #f #f #f
          )))
+
+    ;;------------------------------------------------------------
+    ;; The text's own fields, reached through the buffer
+    ;;
+    ;; GNU Emacs keeps the marker chain and the interval tree on
+    ;; `struct buffer_text', not on `struct buffer'
+    ;; (`buffer.h:142-143`: `BUF_MARKERS (buf) == buf->text->markers',
+    ;; `BUF_INTERVALS (buf) == buf->text->intervals'), precisely so that
+    ;; a base buffer and its indirect buffers share them: one edit
+    ;; adjusts every sharing buffer's markers, and one property tree is
+    ;; authoritative. The storage moved there; these four procedures
+    ;; keep the names the rest of the tree uses, so the change is
+    ;; invisible above this library.
+    ;;--------------------------------------------------------------
+    (define (buffer-markers buffer)
+      (buffer-text-markers (text-editor-text buffer)))
+    (define (set!buffer-markers buffer value)
+      (set!buffer-text-markers (text-editor-text buffer) value))
+    ;; These four are ordinary procedures now rather than the record
+    ;; accessors `define-record-type' generates, and Guile 3.0.11's
+    ;; -O2 compiler crashes renumbering `intervals.scm' (`not found
+    ;; 11436') when it compiles against them inlined. Marking the
+    ;; bindings assigned keeps the compiler from treating them as
+    ;; pure/inlinable candidates - the same self-assignment the tree
+    ;; uses for a defvar a user `setq's. -O0 and -O1 are unaffected
+    ;; either way.
+    (set! buffer-markers buffer-markers)
+    (set! set!buffer-markers set!buffer-markers)
+
+    ;;------------------------------------------------------------
+    ;; BUF_PT, BUF_BEGV and BUF_ZV (`buffer.h:930-966')
+    ;;
+    ;; "buf == current_buffer ? PT : pt_marker is nil ? buf->pt :
+    ;; marker_position (pt_marker)" - the point of the current buffer
+    ;; is its field, and the point of any other buffer that has markers
+    ;; is read from them, because an edit elsewhere in the shared text
+    ;; moved the marker. The fields are written only for the current
+    ;; buffer (`SET_BUF_PT_BOTH'), which is why a switch must record
+    ;; before it changes and fetch after.
+    ;;--------------------------------------------------------------
+    (define (buffer-pt buffer)
+      (if (eq? buffer (current-buffer))
+          (%buffer-pt buffer)
+          (let ((m (%buffer-pt-marker buffer)))
+            (if m ((*marker-position-function*) m) (%buffer-pt buffer)))))
+    (define (set!buffer-pt buffer value)
+      (set!%buffer-pt buffer value))
+    (define (buffer-begv buffer)
+      (if (eq? buffer (current-buffer))
+          (%buffer-begv buffer)
+          (let ((m (%buffer-begv-marker buffer)))
+            (if m ((*marker-position-function*) m) (%buffer-begv buffer)))))
+    (define (set!buffer-begv buffer value)
+      (set!%buffer-begv buffer value))
+    (define (buffer-zv buffer)
+      (if (eq? buffer (current-buffer))
+          (%buffer-zv buffer)
+          (let ((m (%buffer-zv-marker buffer)))
+            (if m ((*marker-position-function*) m) (%buffer-zv buffer)))))
+    (define (set!buffer-zv buffer value)
+      (set!%buffer-zv buffer value))
+
+    (define (record-buffer-markers buffer)
+      ;; GNU Emacs's `record_buffer_markers' (`buffer.c:766'): write the
+      ;; buffer's PT, BEGV and ZV into its markers, so that edits made
+      ;; while it is not current move them.
+      ;;--------------------------------------------------------------
+      (let ((pt (%buffer-pt-marker buffer)))
+        (when pt
+          ((*set-marker-function*) pt (%buffer-pt buffer) buffer)
+          ((*set-marker-function*) (%buffer-begv-marker buffer)
+                                  (%buffer-begv buffer) buffer)
+          ((*set-marker-function*) (%buffer-zv-marker buffer)
+                                  (%buffer-zv buffer) buffer))))
+
+    (define (fetch-buffer-markers buffer)
+      ;; GNU Emacs's `fetch_buffer_markers' (`buffer.c:784'): read the
+      ;; markers back into the fields when the buffer becomes current
+      ;; again.
+      ;;--------------------------------------------------------------
+      (let ((pt (%buffer-pt-marker buffer)))
+        (when pt
+          (set!%buffer-pt buffer ((*marker-position-function*) pt))
+          (set!%buffer-begv buffer
+                            ((*marker-position-function*)
+                             (%buffer-begv-marker buffer)))
+          (set!%buffer-zv buffer
+                          ((*marker-position-function*)
+                           (%buffer-zv-marker buffer))))))
+
+    (define (%record-buffer-state buffer)
+      ;; Leaving BUFFER as the current buffer: `record_buffer_markers'
+      ;; plus the undo list, which an indirect buffer shares by being
+      ;; copied at the switch (`buffer.c:2371').
+      ;;--------------------------------------------------------------
+      (record-buffer-markers buffer)
+      (let ((base (%buffer-base-buffer buffer)))
+        (if base
+            (begin
+              ;; "Put the undo list back in the base buffer, so that it
+              ;; appears that an indirect buffer shares the undo list of
+              ;; its base."
+              (set!text-editor-undo-list base (text-editor-undo-list buffer)))
+            #f)))
+
+    (define (%fetch-buffer-state buffer)
+      ;; Entering BUFFER as the current buffer: "Get the undo list from
+      ;; the base buffer" (`buffer.c:2381'), and the markers' positions.
+      ;;--------------------------------------------------------------
+      (let ((base (%buffer-base-buffer buffer)))
+        (when base
+          (set!text-editor-undo-list buffer (text-editor-undo-list base))))
+      (fetch-buffer-markers buffer))
 
     (define show-text-editor
       ;; Write a buffer to a port the way GNU Emacs writes one, which is

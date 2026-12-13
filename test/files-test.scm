@@ -25,12 +25,13 @@
        get-buffer
        buffer-file-name
        get-buffer-create set-buffer set-buffer-local-value! major-mode
-       set!buffer-file-name with-current-buffer)
+       set!buffer-file-name with-current-buffer buffer-base-buffer buffer-name)
  (only (schemacs editfns) insert point goto-char buffer-string)
  (only (schemacs intervals) put)
  (only (schemacs subr) *user-emacs-directory* apply-partially)
  (only (schemacs custom) custom-variable-p)
  (only (schemacs window) window-normalize-buffer-to-switch-to)
+ (only (schemacs files) clone-indirect-buffer clone-indirect-buffer-other-window)
  (only (schemacs frame) *current-frame* new-frame)
  (only (schemacs fileio)
        directory-file-name file-directory-p file-name-case-insensitive-p
@@ -977,3 +978,30 @@
       (get-buffer " files-kill-current-probe"))))
 
 (test-end "schemacs_editor_files_maybe_quote")
+
+
+;; `clone-indirect-buffer' and its other-window twin (simple.el; placed in
+;; files.scm, whose note says why). The clone is an indirect buffer whose
+;; buffer-local values are a copy of the base's (`clone_per_buffer_values',
+;; `buffer.c:935'), whose name gets a `<N>' suffix, and whose text is the
+;; base's.
+(test-begin "schemacs_files_clone_indirect")
+(let* ((base (get-buffer-create "*clone-base*"))
+       (frame (new-frame base 24 80)))
+  (parameterize ((*current-frame* frame))
+    (set-buffer base)
+    (set-buffer-local-value! base 'clone-test 42)
+    (with-current-buffer base (insert "hello"))
+    (let ((clone (with-current-buffer base (clone-indirect-buffer #f #f))))
+      (test-equal "a clone is indirect, keeps the buffer-locals, and shares the text"
+        (list #t 42 "hello" "*clone-base*<2>")
+        (list (eq? (buffer-base-buffer clone) base)
+              (buffer-local-value clone 'clone-test #f)
+              (with-current-buffer clone (buffer-string))
+              (buffer-name clone)))
+      (let ((other (with-current-buffer base
+                     (clone-indirect-buffer-other-window "clone-other" #f))))
+        (test-equal "the other-window clone is indirect too"
+          (list #t "clone-other")
+          (list (eq? (buffer-base-buffer other) base) (buffer-name other)))))))
+(test-end "schemacs_files_clone_indirect")

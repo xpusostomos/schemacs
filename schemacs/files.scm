@@ -152,7 +152,8 @@
           ;; `FETCH_CHAR` (`buffer.h`) - the raw read of a named
           ;; buffer. It has no Lisp name, and it was the engine's
           ;; until 2026-10-13.
-          buffer-name bury-buffer generate-new-buffer %kill-buffer
+          buffer-name bury-buffer generate-new-buffer %kill-buffer mode-name
+          make-indirect-buffer
           fetch-char with-current-buffer
  set-point set!text-editor-file-name text-editor-buffer-name text-editor-file-name buffer-pt buffer-beg buffer-z buffer-modified-p buffer-read-only? set-buffer-modified-p set!buffer-read-only)
     ;; `use-hard-newlines`' prompt: paragraphs defines the seam and this
@@ -425,6 +426,8 @@
    write-region
    files--message
    find-alternate-file
+   clone-indirect-buffer
+   clone-indirect-buffer-other-window
    find-file-other-window
    find-file-other-frame
    find-file-read-only
@@ -7964,5 +7967,72 @@ of them exists, use the `car' of that list."
                        "customize the variable"
                        " `user-emacs-directory-warning'."))))
                  bestname))))))
+
+    ;;----------------------------------------------------------------
+    ;; Indirect buffers (`simple.el' in Emacs, placed here because the
+    ;; commands display their result and `pop-to-buffer' /
+    ;; `switch-to-buffer-other-window' are the window library's, which
+    ;; this one is above - the `locate-file-internal' precedent).
+    ;;------------------------------------------------------------------
+    (define-command (clone-indirect-buffer newname display-flag . rest)
+      "Create an indirect buffer that is a twin copy of the current buffer.
+Give the indirect buffer name NEWNAME.  Interactively, read NEWNAME
+from the minibuffer when invoked with a prefix arg.  If NEWNAME is nil
+or if not called with a prefix arg, NEWNAME defaults to the current
+buffer's name.  The name is modified by adding a `<N>' suffix to it
+or by incrementing the N in an existing suffix.  Trying to clone a
+buffer whose major mode symbol has a non-nil `no-clone-indirect'
+property results in an error.
+
+DISPLAY-FLAG non-nil means show the new buffer with `pop-to-buffer'.
+This is always done when called interactively.
+
+Optional third arg NORECORD non-nil means do not put this buffer at the
+front of the list of recently selected ones.
+
+Returns the newly created indirect buffer."
+      (interactive
+       (progn
+         (if (get (major-mode) 'no-clone-indirect)
+             (error "Cannot indirectly clone a buffer in %s mode" (mode-name)))
+         (list (if (current-prefix-arg)
+                   (read-buffer "Name of indirect buffer: " (current-buffer)))
+               t)))
+      (let ((norecord (if (pair? rest) (car rest) #f)))
+        (let* ((newname* (if (or (not newname) (null? newname))
+                             (buffer-name)
+                             (if (bufferp newname)
+                                 (buffer-name newname)
+                                 newname))))
+          (if (get (major-mode) 'no-clone-indirect)
+              (error "Cannot indirectly clone a buffer in %s mode" (mode-name))
+              (begin
+                ;; `(if (string-match "<[0-9]+>\\'" newname) ...)'
+                (when (string-match "<[0-9]+>\\'" newname*)
+                  (set! newname* (substring newname* 0 (match-beginning 0))))
+                (let* ((name (generate-new-buffer-name newname*))
+                       (buffer (make-indirect-buffer (current-buffer) name #t)))
+                  (when display-flag
+                    (pop-to-buffer buffer #f norecord))
+                  buffer))))))
+
+    (define-command (clone-indirect-buffer-other-window newname display-flag . rest)
+      "Like `clone-indirect-buffer' but display in another window.
+If this command needs to split the current window, it by default obeys
+the user options `split-height-threshold' and `split-width-threshold',
+when it decides whether to split the window horizontally or vertically."
+      (interactive
+       (progn
+         (if (get (major-mode) 'no-clone-indirect)
+             (error "Cannot indirectly clone a buffer in %s mode" (mode-name)))
+         (list (if (current-prefix-arg)
+                   (read-buffer "Name of indirect buffer: " (current-buffer)))
+               t)))
+      (let ((buffer (clone-indirect-buffer newname #f
+                                           (if (pair? rest) (car rest) #f))))
+        (when display-flag
+          (switch-to-buffer-other-window buffer
+                                         (if (pair? rest) (car rest) #f)))
+        buffer))
 
     ))

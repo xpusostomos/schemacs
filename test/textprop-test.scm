@@ -7,11 +7,12 @@
  (only (schemacs intervals)
        find-interval next-interval interval-position interval-last-pos
        interval-total-length
-       interval-plist string-intervals)
+       interval-plist string-intervals
+       buffer-intervals set!buffer-intervals)
  (only (schemacs buffer)
        *inhibit-read-only* erase-buffer get-buffer-create set-buffer
        set!buffer-read-only set-buffer-modified-p text-editor-undo-list with-current-buffer
- set-point allocate-buffer buffer-beg buffer-z text-editor-text-props)
+ set-point allocate-buffer buffer-beg buffer-z )
  ;; the `(t . TOKEN)' entry `record_first_change' pushes is read back with
  ;; `undo.c`'s own predicate for it.
  (only (schemacs undo) undo-modified-entry?)
@@ -23,6 +24,12 @@
  (only (schemacs marker) make-marker set-marker)
  (prefix (schemacs textprop) tp:)
  (only (ice-9 exceptions) exception-message))
+
+;; The interval tree is the shared buffer text's field now (GNU Emacs's
+;; `BUF_INTERVALS (buf) == buf->text->intervals'); these keep the tests'
+;; older spelling local.
+(define (text-editor-text-props ed) (buffer-intervals ed))
+(define (set!text-editor-text-props ed tree) (set!buffer-intervals ed tree))
 
 ;; Unbuffered output, so a run that hangs shows where it got to.
 (setvbuf (current-output-port) 'none)
