@@ -312,6 +312,7 @@
    ;; `paragraphs.scm` and `fill.scm` import and re-export them.
    *inhibit-auto-fill* *page-delimiter* page-delimiter set!page-delimiter
    *use-hard-newlines*
+   *next-line-add-newlines*
    hard-newline set-hard-newline-properties
    rfc822-goto-eoh
    back-to-indentation forward-to-indentation
@@ -755,12 +756,19 @@ This has no effect when the variable `line-move-visual' is non-nil."
              (ed (current-buffer))
              (pt (point))
              (line-start (text-editor-get-start-of-line ed pt))
-             (slices (window-line-slices-at window line-start))
-             (row (%row-of-position window line-start (- pt line-start)))
+             ;; **The buffer is the *current* one, the geometry the
+             ;; window's** - the same split `vertical-motion` documents:
+             ;; a command may run in a buffer no window shows
+             ;; (`with-current-buffer`), and these three reads must not
+             ;; take the window's buffer's text. Without ED they did, and
+             ;; `next-line` in such a buffer raised "vector-ref out of
+             ;; range" before moving point.
+             (slices (window-line-slices-at window line-start ed))
+             (row (%row-of-position window line-start (- pt line-start) ed))
              (row-start (if (< row (length slices))
                             (car (list-ref slices row))
                             0))
-             (texts (buffer-line-texts-at window line-start))
+             (texts (buffer-line-texts-at window line-start ed))
              ;; **The goal survives a run of vertical commands**, which is
              ;; `temporary-goal-column`'s whole purpose (`simple.el:8135`):
              ;; a short line clamps the cursor, and the next move must come
@@ -868,17 +876,85 @@ This has no effect when the variable `line-move-visual' is non-nil."
             (line-move-visual arg noerror)
             (line-move-1 arg noerror))))
 
-    (define-command (next-line count)
-      "Move cursor vertically down ARG lines."
-      (interactive "p")
-      (line-move (or count 1) #f)
-      #f)
+    (define-custom *next-line-add-newlines* #f
+      "If non-nil, `next-line' inserts newline to avoid `end of buffer' error."
+      :type 'boolean
+      :version "21.1"
+      :group 'editing-basics)
 
-    (define-command (previous-line count)
-      "Move cursor vertically up ARG lines."
-      (interactive "p")
-      (line-move (- (or count 1)) #f)
-      #f)
+    (define (next-line-add-newlines-value)
+      ;; `(buffer-local-value (current-buffer) 'next-line-add-newlines
+      ;; (*next-line-add-newlines*))' - the buffer-local half of the
+      ;; defvar, which `comint-mode' sets with `setq-local'
+      ;; (`comint.el:797') through the symbol-keyed slot.
+      ;;--------------------------------------------------------------
+      (buffer-local-value (current-buffer) 'next-line-add-newlines
+                          (*next-line-add-newlines*)))
+
+    (define-command (next-line . rest)
+      "Move cursor vertically down ARG lines.
+Interactively, vscroll tall lines if `auto-window-vscroll' is enabled.
+Non-interactively, use TRY-VSCROLL to control whether to vscroll tall
+lines: if either `auto-window-vscroll' or TRY-VSCROLL is nil, this
+function will not vscroll.
+
+ARG defaults to 1.
+
+If there is no character in the target line exactly under the current column,
+the cursor is positioned after the character in that line that spans this
+column, or at the end of the line if it is not long enough.
+If there is no line in the buffer after this one, behavior depends on the
+value of `next-line-add-newlines'.  If non-nil, it inserts a newline character
+to create a line, and moves the cursor to that line.  Otherwise it moves the
+cursor to the end of the buffer.
+
+If the variable `line-move-visual' is non-nil, this command moves
+by display lines.  Otherwise, it moves by buffer lines, without
+taking variable-width characters or continued lines into account.
+See \\[next-logical-line] for a command that always moves by buffer lines.
+
+The command \\[set-goal-column] can be used to create
+a semipermanent goal column for this command."
+      ;; "`(interactive "^p\np")'": the second `p' is TRY-VSCROLL
+      ;; (GNU Emacs's `auto-window-vscroll' machinery, not carried here;
+      ;; the argument is accepted and ignored, as `line-move' is the
+      ;; only consumer and it does not vscroll).
+      (interactive "^p\np")
+      (let ((arg (or (and (pair? rest) (car rest)) 1))
+            (try-vscroll (and (pair? rest) (pair? (cdr rest)) (cadr rest))))
+        (if (and (next-line-add-newlines-value)
+                 (= arg 1)
+                 (save-excursion (end-of-line) (eobp)))
+            ;; "When adding a newline, don't expand an abbrev." The
+            ;; abbrev machinery is not ported; the `abbrev-mode` binding
+            ;; has nothing to suppress yet.
+            (begin
+              (end-of-line)
+              (insert (if (*use-hard-newlines*) hard-newline "\n")))
+            (line-move arg #f #f try-vscroll))
+        #f))
+
+    (define-command (previous-line . rest)
+      "Move cursor vertically up ARG lines.
+Interactively, vscroll tall lines if `auto-window-vscroll' is enabled.
+Non-interactively, use TRY-VSCROLL to control whether to vscroll tall
+lines: if either `auto-window-vscroll' or TRY-VSCROLL is nil, this
+function will not vscroll.
+
+ARG defaults to 1.
+
+If there is no character in the target line exactly over the current column,
+the cursor is positioned after the character in that line that spans this
+column, or at the end of the line if it is not long enough.
+
+If the variable `line-move-visual' is non-nil, this command moves
+by display lines.  Otherwise, it moves by buffer lines, without
+taking variable-width characters or continued lines into account."
+      (interactive "p\np")
+      (let ((arg (or (and (pair? rest) (car rest)) 1))
+            (try-vscroll (and (pair? rest) (pair? (cdr rest)) (cadr rest))))
+        (line-move (- arg) #f #f try-vscroll)
+        #f))
 
     (define-command (backward-delete-char count)
       ;; GNU Emacs's `delete-backward-char` (`simple.el:1478`), which

@@ -30223,3 +30223,21 @@ regression tests in place:
   `%push-overlay-string!` (overlay strings) and `line-display-texts`
   (buffer text); **display margins themselves are still not carried**,
   so the margin string is not drawn anywhere - a named departure.
+
+# Handoff - next-line-add-newlines and line-move-visual's buffer (2026-12-13)
+
+`next-line`/`previous-line` are the C's shapes now - optional
+ARG/TRY-VSCROLL, interactive `"^p\np"`/`"p\np"` - and
+`next-line-add-newlines` is ported, inserting a newline at the last
+line instead of signalling `end-of-buffer`. It is the defcustom
+parameter `*next-line-add-newlines*`; the buffer-local half is read
+from the *symbol* slot (`next-line-add-newlines-value`), which is what
+keeps `comint-mode`'s existing setq-local working. TRY-VSCROLL and the
+abbrev-mode binding are the two named gaps.
+
+The test uncovered a real bug: **`line-move-visual` read the window's
+buffer** for slices, texts and row-of-position, so a command running in
+a buffer no window shows raised out-of-range before moving point and
+`next-line` silently stayed put. The three calls pass ED now, matching
+`vertical-motion`'s rule ("geometry from the window, characters from
+the current buffer"). DEPARTURES.md has the rows.

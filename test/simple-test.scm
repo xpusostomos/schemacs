@@ -29,6 +29,7 @@
        kill-whole-line forward-visible-line end-of-visible-line
        *last-command* current-kill
        next-error previous-error recenter-top-bottom
+       next-line previous-line *next-line-add-newlines*
        special-mode special-mode-hook)
  (only (schemacs textprop) put-text-property)
  (only (schemacs keyboard) key-binding)
@@ -312,3 +313,45 @@
          (else #f))))))
 
 (test-end "schemacs_simple_shell_command")
+
+
+;; `next-line-add-newlines` (`simple.el:7730'): with it non-nil,
+;; `next-line' with ARG 1 when point's line is the last inserts a newline
+;; instead of signalling `end-of-buffer'. The rows are Emacs 31.1's,
+;; measured in `emacs -Q --batch' on "abc" - (RESULT POINT TEXT) - with
+;; RESULT `ok' or `error'.
+(test-begin "schemacs_simple_next_line_add_newlines")
+(define nl-frame (new-frame (allocate-buffer) 24 80))
+(define (nl-try opt where arg)
+  (let ((b (allocate-buffer)))
+    (set-buffer b)
+    (erase-buffer)
+    (insert "abc")
+    (goto-char where)
+    (parameterize ((*next-line-add-newlines* opt) (*current-frame* nl-frame))
+      (let ((res (guard (e (#t 'error)) (next-line arg) 'ok)))
+        (list res (point) (buffer-substring-no-properties 1 (point-max)))))))
+(test-equal "nil, at the end of the buffer: end-of-buffer"
+  '(error 4 "abc") (nl-try #f 4 1))
+(test-equal "non-nil, at the end of the buffer: a newline is inserted"
+  '(ok 5 "abc
+") (nl-try #t 4 1))
+(test-equal "non-nil, mid-line on the last line: the newline is added"
+  '(ok 5 "abc
+") (nl-try #t 2 1))
+(test-equal "non-nil but ARG 2: still end-of-buffer"
+  '(error 4 "abc") (nl-try #t 4 2))
+(test-equal "nil, mid-line on the last line: end-of-buffer"
+  '(error 4 "abc") (nl-try #f 2 1))
+(test-equal "previous-line at the top signals beginning-of-buffer"
+  ;; Emacs leaves point at `point-min' before signalling (measured).
+  '(error 1 "abc")
+  (let ((b (allocate-buffer)))
+    (set-buffer b)
+    (insert "abc")
+    (goto-char 2)
+    (parameterize ((*current-frame* nl-frame))
+      (list (guard (e (#t 'error)) (previous-line) 'ok)
+            (point)
+            (buffer-substring-no-properties 1 (point-max))))))
+(test-end "schemacs_simple_next_line_add_newlines")

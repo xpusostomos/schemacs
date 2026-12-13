@@ -40054,3 +40054,54 @@ carrier suppression is what keeps the text right.
 Tests: `tty-editor-test.scm`'s `schemacs_ncurses_editor_display_margin`
 covers both paths and each half was seen failing with its check
 reverted.
+
+# `next-line-add-newlines`, and a buffer the window does not show
+# (2026-12-13)
+
+`next-line-add-newlines` (`simple.el:7730`, a defcustom) and the two
+commands' real shapes are carried: `next-line`/`previous-line` take
+`(&optional ARG TRY-VSCROLL)` with the C's interactive specs (`"^p\np"`
+and `"p\np"`, the second `p` being TRY-VSCROLL) and return nil.
+
+* **With the option non-nil, `next-line` with ARG 1 when point's line is
+  the last inserts a newline** - `(end-of-line)` and
+  `(insert (if use-hard-newlines hard-newline "\n"))` - instead of
+  signalling `end-of-buffer`. The condition is the C's: `(and
+  next-line-add-newlines (= arg 1) (save-excursion (end-of-line)
+  (eobp)))`, so it fires from anywhere on the last line, not only at
+  its end. Measured rows: nil at eobp errors with point at the end;
+  non-nil at eobp or mid-last-line inserts `"\n"` and leaves point
+  after it; non-nil with ARG 2 still errors.
+* **The option is `*next-line-add-newlines*`** - a starred parameter,
+  per the tree's convention - but its buffer-local half is *the
+  symbol-keyed slot*, read by `next-line-add-newlines-value` as
+  `(buffer-local-value (current-buffer) 'next-line-add-newlines
+  (*next-line-add-newlines*))`. That is what makes `comint-mode`'s
+  existing `(setq-local next-line-add-newlines nil)` (`comint.el:797`)
+  work unchanged. Emacs has one variable with a buffer-local binding;
+  here the defcustom is the global and the slot is the local.
+* **TRY-VSCROLL is accepted and ignored**, as is `auto-window-vscroll`:
+  the vscroll machinery is not ported, and `line-move`'s own
+  TRY-VSCROLL argument (`simple.el:8059`) has nothing to consume it.
+* **The `abbrev-mode` binding around the insert** is not carried: the
+  abbrev machinery does not exist here, so there is no abbreviation for
+  the insert to expand.
+
+## The bug this exposed: `line-move-visual` read the window's buffer
+
+`line-move-visual` passed the window to three geometry callers without
+the *current* buffer - `(window-line-slices-at window line-start)`,
+`(buffer-line-texts-at window line-start)` and
+`(%row-of-position window line-start column)` - and they fell back to
+the window's buffer. A command that runs in a buffer no window shows
+(`with-current-buffer`, a filename handler, a test) then measured one
+buffer while moving point in another: the first test that did so raised
+`vector-ref: Argument 2 out of range: 0` **before moving point**, so a
+`next-line` that should have gone to the end of the buffer stayed where
+it was. This is the same split `vertical-motion` documents - "the
+window is only its geometry and the characters are `current_buffer`'s"
+- and its three calls pass ED now.
+
+The regression is `test/simple-test.scm`'s
+`schemacs_simple_next_line_add_newlines` group (six Emacs-measured rows,
+one of which is exactly this buffer/window mismatch).

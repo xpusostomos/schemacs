@@ -1279,6 +1279,7 @@
     *next-error-message-highlight*
     *next-error-recenter*
     *next-error-verbose*
+    *next-line-add-newlines*
     *next-screen-context-lines*
     *next-selection-coding-system*
     *objc-font-lock-extra-types*
