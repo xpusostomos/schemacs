@@ -27,6 +27,7 @@
  (only (schemacs buffer) buffer-name major-mode)
  (only (schemacs fns) string-search)
  (only (schemacs intervals) get)
+ (only (schemacs custom) define-custom)
  (only (schemacs cus-edit) customize-option custom-options
        custom-command-buttons
        custom-buffer-verbose-help Custom-set Custom-save
@@ -144,6 +145,14 @@
 ;; appending a second one. The file is this suite's own path (the suite
 ;; runner gives every suite its own process, so nothing else uses it).
 (test-begin "schemacs_cus_edit_writer")
+
+;; A probe option whose printed value is longer than the writer's
+;; 60-character line: Emacs starts such a value on a new line and
+;; re-indents it with `indent-pp-sexp` (`cus-edit.el:5263'-`:5271').
+(define-custom *cus-edit-test-long-option* #f
+  "A probe option with a long value."
+  :type '(repeat string)
+  :group 'editing)
 (define custom-file-path "/tmp/cus-edit-ui-custom.el")
 (parameterize ((*current-frame* frame) (*echo-area-buffer* #f)
                (*frame-list* (list frame))
@@ -208,6 +217,18 @@
                    (> (string-search "Local Variables:" text)
                       (string-search "(custom-set-variables" text))))
     (custom-file custom-file-path))
+  ;; ...and a value of 60 characters or more goes on its own line,
+  ;; indented, instead of running past the end of the line - Emacs's
+  ;; `newline-and-indent' plus `indent-pp-sexp' (`cus-edit.el:5263').
+  (customize-save-variable
+   '*cus-edit-test-long-option*
+   '("aaaaaaaaaa" "bbbbbbbbbb" "cccccccccc" "dddddddddd" "eeeeeeeeee"))
+  (let ((text (file-text custom-file-path)))
+    (test-assert "a long value starts on its own line"
+                 (string-search "'(*cus-edit-test-long-option*\n   (quote"
+                                text))
+    (test-assert "and the value is indented under it instead of the symbol"
+                 (string-search "\n    (\"aaaaaaaaaa\"" text)))
   ;; Emacs refuses to save when there is no init file (a -q session):
   ;; quietly when asked with NO-ERROR, with a user-error otherwise.
   (parameterize ((*user-init-file* #f))

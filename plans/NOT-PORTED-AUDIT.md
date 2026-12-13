@@ -17,6 +17,13 @@ into what can now be ported and what cannot, and for a plan.
 - 69 sites signal at run time (`(error … "not ported")` or a seam default
   that does). The rest are comments/headers.
 
+> **Progress (2026-12-12).** Phase 0's twenty live defects are done
+> (items 1-20): the last batch closed 1, 6, 14, 15 and 18 and made the
+> stale notes of 13, 16, 17, 19 and 20 true - see `DEPARTURES.md`'s
+> same-date section. What remains of Phase 0 is step 2's bulk
+> comment sweep, step 3's `tools/scan-not-ported.scm` and the
+> external-directory clash census, and step 4's wildcards pty check.
+
 ## Headline
 
 The phrase is no longer a reliable map of what is missing. It has three
@@ -403,3 +410,12 @@ concrete needs them.
 
 (Where a site is listed without “genuine”, the named dependency exists
 and the note is stale.)
+
+## Progress, 2026-12-13
+
+Phase 0 is done as far as this pass takes it (the stale-comment sweep
+is ongoing and the two tools report). Phase 1: items 1-3 and the small
+window/zone file-name items done - see AGENTS.md's handoff of this date.
+`locate-library` is in (item 3's primitive); `find-func`/`finder` are
+deferred with a reason. `line-move` was already ported; the dired
+movement-style port is what remained of item 4's first entry.

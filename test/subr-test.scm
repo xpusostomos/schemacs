@@ -9,6 +9,7 @@
        add-hook remove-hook
        assoc-delete-all assq-delete-all alist-get
        string-lines ensure-list
+       dolist-with-progress-reporter
        make-progress-reporter progress-reporter-update
        progress-reporter-force-update progress-reporter-done
        progress-reporter-text
@@ -591,3 +592,43 @@
   (delete-consecutive-dups '()))
 
 (test-end "schemacs_editor_subr_consecutive_dups")
+
+;;------------------------------------------------------------------
+;; `dolist-with-progress-reporter' (`subr.el:7353')
+;;------------------------------------------------------------------
+;; Emacs's macro: the reporter is evaluated once, a string makes one at
+;; run time over the list's length, the body runs per element, and the
+;; reporter is finished with "done" after it. RESULT, when given, is the
+;; value (Emacs's `(or ,@(cdr (cdr spec)) nil)').
+
+(test-begin "schemacs_editor_subr_dolist_progress")
+
+(test-equal "the body runs once per element and the reporter finishes"
+  (list '(a b c) #t)
+  (let ((seen '()) (done #f))
+    (parameterize ((*progress-reporter-update-functions*
+                    (list (lambda (reporter value text)
+                            (if (eq? value 'done)
+                                (set! done #t))))))
+      (dolist-with-progress-reporter (x '(a b c)) "Working"
+        (set! seen (cons x seen)))
+      (list (reverse seen) done))))
+
+(test-equal "RESULT is the macro's value"
+  'done-3
+  (parameterize ((*progress-reporter-update-functions* '()))
+    (dolist-with-progress-reporter (x '(a b c) 'done-3) "Working"
+      #f)))
+
+(test-equal "a reporter object is used as it stands"
+  '(#t 2)
+  (let ((reporter (make-progress-reporter "R")))
+    (let ((done #f) (n 0))
+      (parameterize ((*progress-reporter-update-functions*
+                      (list (lambda (r value text)
+                              (if (eq? value 'done) (set! done #t))))))
+        (dolist-with-progress-reporter (x '(a b)) reporter
+          (set! n (+ n 1)))
+        (list done n)))))
+
+(test-end "schemacs_editor_subr_dolist_progress")

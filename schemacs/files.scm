@@ -49,7 +49,8 @@
     
     (only (schemacs frame)
           *current-frame* delete-frame
-          frame-editor frame-list frame-quit-cont
+          frame-editor frame-list frame-live-p frame-quit-cont
+          frame-selected-window window-minibuffer-p
           window-body-height selected-window
           ;; `next-read-file-uses-dialog-p` asks the selected frame's
           ;; display whether it is a window system, which is the C's
@@ -61,13 +62,14 @@
     ;; tool bar's command from a typed key. `last-input-event` (the
     ;; raw event of the read) is this tree's `*last-read-event*`.
     (only (schemacs keyboard)
-          *last-nonmenu-event* *last-read-event*)
+          *last-nonmenu-event* *last-read-event*
+          abort-recursive-edit exit-recursive-edit recursion-depth)
     ;; `use-dialog-box` and `use-file-dialog` are `fns.c`'s switches;
     ;; `use-dialog-box-override` is `subr.el`'s. `mapconcat` and
     ;; `identity` are `fns.c`'s too, and `save-some-buffers` reads both.
     (only (schemacs data) string-to-number listp)
     (only (schemacs fns) *use-dialog-box* use-file-dialog line-number-at-pos nthcdr
-          mapconcat identity mapcar nconc concat)
+          mapconcat identity mapcar nconc concat delete)
     ;; `funcall` is `eval.c`'s; `save-some-buffers` calls it over
     ;; `save-some-buffers-functions`. `run-hook-wrapped` runs
     ;; `hack-dir-local-get-variables-functions` (`files.el:5116`).
@@ -124,11 +126,12 @@
           ;; `set-buffer-major-mode`'s one caller in this tree, installed
           ;; at the bottom of this file.
           *set-buffer-major-mode-function*
+          one-window-p delete-other-windows
           switch-to-buffer switch-to-buffer-other-window
           switch-to-buffer-other-frame)
     ;; The file-name table is a *function* table, so it answers
     ;; `try-completion' and `all-completions' itself - `minibuf.c''s.
-    (only (schemacs minibuf) all-completions try-completion)
+    (only (schemacs minibuf) all-completions try-completion test-completion)
     ;; `insert-file', `revert-buffer' and the rest edit the buffer: the
     ;; position primitives are editfns.c's, and the read-only check is
     ;; `buffer.c`'s - it lives in `buffer.scm', because `insdel.c`'s
@@ -149,10 +152,11 @@
           ;; `FETCH_CHAR` (`buffer.h`) - the raw read of a named
           ;; buffer. It has no Lisp name, and it was the engine's
           ;; until 2026-10-13.
-          buffer-name generate-new-buffer %kill-buffer
+          buffer-name bury-buffer generate-new-buffer %kill-buffer
           fetch-char with-current-buffer
  set-point set!text-editor-file-name text-editor-buffer-name text-editor-file-name buffer-pt buffer-beg buffer-z buffer-modified-p buffer-read-only? set-buffer-modified-p set!buffer-read-only)
-    (only (schemacs simple) push-mark read-only-mode)
+    (only (schemacs simple) *buffer-quit-function* *last-command*
+          deactivate-mark push-mark read-only-mode region-active-p)
     ;; `string-prefix-p' is `subr.el''s and now lives in
     ;; `(schemacs subr)', which is below this library.
     (only (schemacs callproc)
@@ -161,10 +165,10 @@
           kbd user-error assq-delete-all assoc-delete-all add-to-list delq
           ;; `make-backup-file-name-1`'s absolute-backup-directory arm is
           ;; `subst-char-in-string` and `string-replace` (`subr.el`).
-          subst-char-in-string string-replace
+          subst-char-in-string string-replace replace-regexp-in-string
           run-hook-with-args-until-success run-hook-with-args-until-failure
           run-hooks string-suffix-p assoc-default *delay-mode-hooks*
-          *user-emacs-directory* ignore-errors
+          *user-emacs-directory* ignore-errors apply-partially
           *change-major-mode-after-body-hook* *after-change-major-mode-hook*
           ;; `with-temp-file` below is built on the temp-buffer macro.
           with-temp-buffer
@@ -261,7 +265,7 @@
     ;; the truename walk, the home directory, and the last-dot search
     ;; `file-name-sans-extension' does
     (only (guile) canonicalize-path getenv resolve-module string-rindex list-head
-          catch EEXIST list->u32vector)
+          catch EEXIST list->u32vector %load-path)
     ;; `file-name-sans-versions' matches a regexp, as the C's does
     ;; `regexp-quote' and the match-data accessors are what
     ;; `abbreviate-file-name`'s regexp and its `match-beginning 1' need.
@@ -318,12 +322,22 @@
           *default-keymap*
           *special-event-map*)
     ;; Every command here prompts.
+    ;; `save-buffers-kill-emacs` asks about the active processes
+    ;; (`process.c`'s list and the exit flag).
+    (only (schemacs process)
+          process-list process-status process-query-on-exit-flag)
     (only (schemacs minibuffer)
           read-char-choice
           *insert-default-directory*
           read-buffer
           *minibuffer-completing-file-name*
           completing-read
+          ;; The file-name completion table is `minibuffer.el`'s - it
+          ;; used to be a local `file-name-completion-table` here, which
+          ;; is not an Emacs name; this is the same table the Custom file
+          ;; widget uses.
+          completion-file-name-table completion-table-with-context
+          format-prompt make<history>
           confirm-nonexistent-file-or-buffer
           file-name-history
           ;; The history record the dialog branch adds to with
@@ -331,7 +345,7 @@
           ;; the minibuffer branch.
           history-entries set!history-entries
           list-ref-or
-          read-char-from-minibuffer
+          read-char-from-minibuffer minibuffer-depth
           yes-or-no-p)
     ;; **`read-multiple-choice'** is `rmc.el''s, and it is what
     ;; `kill-buffer--possibly-save' asks with - Emacs 31's modified-
@@ -339,6 +353,9 @@
     ;; `(schemacs rmc)', beside `(schemacs core map-ynp)' at the top of the
     ;; tree, both mirroring a file under `lisp/emacs-lisp/'.
     (only (schemacs core rmc) read-multiple-choice)
+    ;; `locate-file-completion-table` builds its suffix regexp with
+    ;; `regexp-opt`.
+    (only (schemacs core regexp-opt) regexp-opt)
     ;; `use-short-answers' is `map-ynp.el''s, and it is one of the two
     ;; variables `kill-buffer--possibly-save' reads to decide whether the
     ;; answer to its question is a word or a key. `use-dialog-box-p' is
@@ -428,7 +445,6 @@
    *abbreviated-home-dir*
    directory-abbrev-apply directory-abbrev-make-regexp
    directory-listing-before-filename-regexp
-   directory-entries
    file-name-base
    file-name-split file-name-parent-directory
    find-file-visit-truename find-file-wildcards
@@ -457,6 +473,7 @@
    *ls-lisp-use-insert-directory-program*
    wildcard-to-regexp file-local-name file-local-copy file-expand-wildcards
    file-name-quote file-name-quoted-p file-name-unquote
+   minibuffer--double-dollars minibuffer-maybe-quote-filename
    file-name-version-regexp
    file-relative-name revert-without-query
    file-truename
@@ -519,7 +536,6 @@
 directory-name-p
    file-exists-p
    file-writable-p
-   file-name-completion-table
    file-name-directory-part
    file-name-nondirectory-part
    file-write-protected?
@@ -530,7 +546,7 @@ directory-name-p
    *find-file-run-dired*
    files--name-absolute-system-p
    find-file-noselect
-   kill-buffer
+   kill-buffer kill-current-buffer
    note-file-read-only!
    read-directory-name
    read-file-name
@@ -542,6 +558,11 @@ directory-name-p
    ;; `parse-colon-path' that fills it, and the `locate-file' the
    ;; command resolves through
    cd  cd-absolute  cd-path  set!cd-path  parse-colon-path  locate-file
+   locate-library locate-file-completion-table read-library-name
+   get-load-suffixes find-library-suffixes
+   *load-path* *load-suffixes* *load-file-rep-suffixes*
+   *find-library-source-path* find-function--read-history-library
+   *thing-at-point-function*
    ;; files.el's executable search, which reads `exec-path`
    executable-find exec-path *exec-suffixes*
    ;; files.el's directory creation and subr.el's temp-file macro
@@ -555,6 +576,7 @@ save-buffer
    rename-uniquely
    save-buffers-kill-terminal
    save-buffers-kill-emacs
+   keyboard-escape-quit
    handle-delete-frame
    save-some-buffers file-name-history--add
    find-alternate-file-dont-kill-client
@@ -1136,10 +1158,11 @@ prompt the user before killing them."
       ;; is the C's and has no counterpart here (its `kill-emacs-hook`
       ;; is not carried either; named in DEPARTURES.md).
       ;;
-      ;; Not carried from the C, each named where it would be: the
-      ;; dialog-box arm (`x-popup-dialog` for "Unsaved Buffers"), and
-      ;; the whole active-processes question (`process-list`,
-      ;; `process-query-on-exit-flag` - there are no subprocesses).
+      ;; Not carried from the C, named where it would be: the
+      ;; dialog-box arm (`x-popup-dialog` for "Unsaved Buffers"), and the
+      ;; `*Process List*` window Emacs shows before it asks about active
+      ;; processes - `list-processes` and `process-menu-mode` are not
+      ;; ported, so the question is asked without the list on screen.
       ;;--------------------------------------------------------------
       "Offer to save each buffer, then kill this Emacs process.
 With prefix ARG, silently save all file-visiting buffers without asking."
@@ -1164,6 +1187,25 @@ With prefix ARG, silently save all file-visiting buffers without asking."
                        (begin
                          (set! confirm #f)
                          (yes-or-no-p "Modified buffers exist; exit anyway? ")))
+                   ;; "If there are active processes where
+                   ;; `process-query-on-exit-flag' returns non-nil and
+                   ;; `confirm-kill-processes' is non-nil, asks whether
+                   ;; processes should be killed" (`files.el:8702`-`:8729').
+                   (or (not (*confirm-kill-processes*))
+                       (let ((processes (process-list))
+                             (active #f))
+                         (for-each
+                          (lambda (process)
+                            (if (and (memq (process-status process)
+                                           '(run stop open listen))
+                                     (process-query-on-exit-flag process))
+                                (set! active #t)))
+                          processes)
+                         (or (not active)
+                             (begin
+                               (set! confirm #f)
+                               (yes-or-no-p
+                                "Active processes exist; kill them and exit anyway? ")))))
                    (run-hook-with-args-until-failure
                     (*kill-emacs-query-functions*))
                    (or (not confirm)
@@ -1333,6 +1375,52 @@ With prefix ARG, silently save all file-visiting buffers, then kill."
                 (and (parameterize ((*kill-buffer-query-functions* '()))
                        (%kill-buffer buffer))
                      #t)))))
+    ;;----------------------------------------------------------------
+    ;; `kill-current-buffer' and `keyboard-escape-quit'
+    ;;----------------------------------------------------------------
+    ;; **A placement departure**: both are `simple.el`'s
+    ;; (`:6958`, `:9814`), and both need commands that sit above
+    ;; `(schemacs simple)` - `kill-buffer` is this library's, and the
+    ;; window and recursive-edit commands are window.scm's and
+    ;; keyboard.scm's. Emacs's own file order cannot be kept across that
+    ;; boundary, so they live here beside `kill-buffer`, which is what the
+    ;; first one is about.
+
+    (define-command (kill-current-buffer)
+      "Kill the current buffer.
+When called in the minibuffer, get out of the minibuffer
+using `abort-recursive-edit'.
+
+This is like `kill-this-buffer', but it doesn't have to be invoked
+via the menu bar, and pays no attention to the menu-bar's frame."
+      (interactive)
+      (let ((frame (selected-frame)))
+        (if (and (frame-live-p frame)
+                 (not (window-minibuffer-p (frame-selected-window frame))))
+            (kill-buffer (current-buffer))
+            (abort-recursive-edit))))
+
+    (define-command (keyboard-escape-quit)
+      "Exit the current \"mode\" (in a generalized sense of the word).
+This command can exit an interactive command such as `query-replace',
+can clear out a prefix argument or a region,
+can get out of the minibuffer or other recursive edit,
+cancel the use of the current buffer (for special-purpose buffers),
+or go back to just one window (by deleting all but the selected window)."
+      (interactive)
+      (cond ((eq? (*last-command*) 'mode-exited) #f)
+            ((region-active-p) (deactivate-mark))
+            ((> (minibuffer-depth) 0) (abort-recursive-edit))
+            ((current-prefix-arg) #f)
+            ((> (recursion-depth) 0) (exit-recursive-edit))
+            ((*buffer-quit-function*) ((*buffer-quit-function*)))
+            ((not (one-window-p #t)) (delete-other-windows))
+            ((string-match "^ \\*" (buffer-name (current-buffer)))
+             (bury-buffer))
+            (else #f)))
+
+    (define-key *default-keymap* (kbd "ESC ESC ESC") 'keyboard-escape-quit)
+
     ;;----------------------------------------------------------------
     ;; The two commands that still need the minibuffer, and the last
     ;; of files.el that does
@@ -2067,6 +2155,32 @@ a regexp matching the name it is linked to."
                 (substring localname 2))))
     (concat (file-remote-p name) localname)))
 
+(define (minibuffer--double-dollars str)
+  ;; GNU Emacs's `minibuffer--double-dollars' (`minibuffer.el:3615'):
+  ;; "Reuse the actual \"$\" from the string to preserve any
+  ;; text-property it might have, such as `face'."
+  ;;--------------------------------------------------------------
+  (replace-regexp-in-string "\\$" (lambda (dollar) (concat dollar dollar))
+                            str))
+
+(define (minibuffer-maybe-quote-filename filename)
+  ;; GNU Emacs's `minibuffer-maybe-quote-filename' (`minibuffer.el:3621'):
+  ;; "Protect FILENAME from `substitute-in-file-name', as needed. Useful
+  ;; to give the user default values that won't be substituted."
+  ;;
+  ;; **A placement departure**: it is minibuffer.el's, but
+  ;; `(schemacs minibuffer)` is below this library (which imports it) and
+  ;; the function is built on `file-name-quote' and `file-local-name' -
+  ;; both this file's. Its callers are here too: `read-file-name''s
+  ;; prefill and its dialog history. The w32 arm of the C's regexp is
+  ;; dropped; this tree has one system type and it is not Windows.
+  ;;--------------------------------------------------------------
+  (if (and (not (file-name-quoted-p filename))
+           (file-name-absolute-p filename)
+           (string-match-p "/~" (file-local-name filename)))
+      (file-name-quote filename)
+      (minibuffer--double-dollars filename)))
+
 (define (file-local-copy file)
   ;; GNU Emacs's `file-local-copy' (`files.el:1568'): "Copy the file
   ;; FILE into a temporary file on this machine. Returns the name of the
@@ -2284,27 +2398,6 @@ if the file has changed on disk and you have not edited the buffer."
                   ;; after adds a level on
                   (if (string=? ancestor ".") ".." (string-append "../" ancestor))))))))
 
-    (define (directory-entries dir prefix)
-      ;; The names in DIR that begin with PREFIX, without the `.` and
-      ;; `..` entries (which GNU Emacs hides too, unless the prefix asks
-      ;; for dot files).
-      ;;--------------------------------------------------------------
-      (let ((port (opendir dir)))
-        (if (not port)
-            '()
-            (let loop ((acc '()))
-              (let ((entry (readdir port)))
-                (cond
-                 ((eof-object? entry)
-                  (closedir port)
-                  (reverse acc))
-                 ((or (string=? entry ".") (string=? entry ".."))
-                  (loop acc))
-                 ((string-prefix? prefix entry) (loop (cons entry acc)))
-                 (else (loop acc))))))))
-
-
-
     (define (directory-path? path)
       ;; Whether PATH names a directory. `guard' for the same reason
       ;; `file-exists-p' uses it: a non-continuable exception cannot be
@@ -2312,139 +2405,6 @@ if the file has changed on disk and you have not edited the buffer."
       ;;--------------------------------------------------------------
       (guard (e (else #f))
         (eq? 'directory (stat:type (stat path)))))
-
-    (define (file-name-completion-table string predicate action)
-      ;; The file names STRING could complete to: GNU Emacs's
-      ;; `read-file-name-internal'.
-      ;;
-      ;; It is a *function* table - called with `(STRING PREDICATE
-      ;; ACTION)' - because which names are candidates depends on STRING,
-      ;; and the caller says which of the three questions it is asking:
-      ;; ACTION is #f for what STRING can be completed to, `#t' for the
-      ;; candidates themselves, and anything else - Emacs sends the symbol
-      ;; `lambda' - for whether STRING is *already* one of them. That is
-      ;; Emacs's signature, and a table that took only STRING would be the
-      ;; old one-argument form this project used before
-      ;; `(schemacs minibuf)' existed.
-      ;;
-      ;; The third question is the one this table used to get wrong, and
-      ;; the wrong answer read as a completion that had gone as far as it
-      ;; could: `all-completions' answered it with a *list* of names, which
-      ;; is true whatever the name was, so `completion--do-completion'
-      ;; thought every name typed was a valid completion and TAB on an
-      ;; ambiguous one said "Complete, but not unique" instead of showing
-      ;; the candidates. GNU Emacs's `completion-file-name-table' answers
-      ;; it with `file-exists-p'.
-      ;;
-      ;; The fourth question is `(boundaries . SUFFIX)': where in STRING
-      ;; the text being completed *begins*, which for a file name is
-      ;; after the last slash - the directory part is not completed, the
-      ;; name after it is. That is what makes the candidates come back
-      ;; as names without their directory (`file-name-all-completions
-      ;; name realdir'), and the `*Completions*' buffer show `alpha.txt'
-      ;; where the minibuffer holds `/tmp/mbtest/alpha.txt': the styles
-      ;; hand the boundary on as the *base size*, and `choose-completion'
-      ;; replaces only what is after it.
-      ;;
-      ;; Directories are offered with a trailing slash so that completing
-      ;; one descends into it.
-      ;;
-      ;; Not ported: Emacs's **user-name** completion - the
-      ;; `(string-match-p "\\`~[^/\\]*\\'" string)' branch of
-      ;; `completion-file-name-table' (`minibuffer.el:3695'), which
-      ;; completes `~ro' to `~root/' - because it needs `system-users',
-      ;; which this tree has no port of. A `~user/x' still *works*:
-      ;; `expand-file-name''s `~USER' rule is the C's (`fileio.c:1393')
-      ;; and is ported, so the name resolves; only the completion of the
-      ;; user name itself is absent.
-      ;;--------------------------------------------------------------
-      (cond
-       ((and (pair? action) (eq? (car action) 'boundaries))
-        ;; `(boundaries START . END)': START is the length of the
-        ;; directory part - "clipping it back" to STRING's length is
-        ;; Emacs's guard for the w32 "C:" case - and END is where the next
-        ;; slash is in SUFFIX, or #f for its end.
-        (let ((start (string-length (file-name-directory-part string)))
-              (suffix (cdr action)))
-          (cons 'boundaries
-                (cons (min start (string-length string))
-                      (string-index suffix #\/)))))
-
-       ((eq? action 'lambda)
-        ;; is STRING itself a file? The empty string is not, whatever
-        ;; `file-exists-p' would say about it - Emacs's comment on that
-        ;; is "Not sure why it's here, but it probably doesn't harm".
-        (and (< 0 (string-length string))
-             (if predicate (predicate string) (file-exists-p string))))
-
-       (else
-        (let* ((name (file-name-nondirectory-part string))
-               (specdir (file-name-directory-part string))
-               ;; **Emacs's own line** (`minibuffer.el:3721'):
-               ;; `(realdir (or specdir default-directory))'. The
-               ;; expansion and the trailing slash are the *C's*, from the
-               ;; two functions this stands for - `file-name-completion'
-               ;; and `file-name-all-completions' both open with
-               ;; `directory = Fexpand_file_name (directory, Qnil);'
-               ;; (`fileio.c'), and then "Make sure the last byte is a
-               ;; slash". That is why a `specdir' of `~/...' is legal
-               ;; here: a relative `sub/' is resolved by the expansion,
-               ;; and a `~' is expanded out of it. This used to hand-roll
-               ;; the relative case as `(string-append (default-directory)
-               ;; specdir)' and never expand, so the abbreviated directory
-               ;; `read-file-name' now puts in the prompt
-               ;; (`~/GITE/schemacs/') came out as
-               ;; `/home/chris/GITE/schemacs/~/GITE/schemacs/' and every
-               ;; TAB in it raised "No such file or directory".
-               (realdir (file-name-as-directory
-                         (expand-file-name (or specdir (default-directory)))))
-               ;; `file-name-all-completions name realdir': the entries
-               ;; NAME is a prefix of, as names, a slash on the directories
-               ;; **PREDICATE filters the candidates, and Emacs's
-               ;; `completion-file-name-table` filters them itself**
-               ;; (`minibuffer.el:3730-3760`) - the C's
-               ;; `file_name_completion` applies it to each candidate
-               ;; expanded against the directory, and the Lisp side does
-               ;; the same for `all-completions` with
-               ;; `default-directory` bound to the directory. Each
-               ;; candidate is therefore tested as an *absolute* name;
-               ;; testing the bare entry would resolve it against the
-               ;; wrong directory. The `file-directory-p` case takes
-               ;; Emacs's fast path - only a directory's candidate ends
-               ;; in a slash - and `file-exists-p`/nil need no test at
-               ;; all.
-               (names
-                (let loop ((entries (directory-entries realdir name)) (acc '()))
-                  (if (null? entries)
-                      (reverse acc)
-                      (let* ((entry (car entries))
-                             (tem (string-append
-                                   entry
-                                   (if (directory-path? (string-append realdir entry))
-                                       "/" "")))
-                             (keep
-                              (or (not predicate)
-                                  (eq? predicate file-exists-p)
-                                  (if (eq? predicate file-directory-p)
-                                      (eqv? #\/ (string-ref tem (- (string-length tem) 1)))
-                                      (predicate (expand-file-name tem realdir))))))
-                        (loop (cdr entries)
-                              (if keep (cons tem acc) acc)))))))
-          (cond
-           ((eq? action #f)
-            ;; `file-name-completion name realdir pred', and the directory
-            ;; put back in front of what it found. The predicate has
-            ;; already been applied above, which is where the C applies
-            ;; it too.
-            (let ((comp (try-completion name names #f)))
-              (if (string? comp)
-                  (string-append specdir comp)
-                  comp)))
-           (else
-            ;; ACTION is #t for the list of candidates - already
-            ;; filtered by PREDICATE above - and `all-completions`
-            ;; answers it, with the names as Emacs answers them.
-            (all-completions name names #f)))))))
 
     (define (next-read-file-uses-dialog-p)
       ;; GNU Emacs's `next-read-file-uses-dialog-p' (`fileio.c:6574'):
@@ -2587,12 +2547,21 @@ if the file has changed on disk and you have not edited the buffer."
              ;; directory, then INITIAL, with point at the directory's
              ;; own length - Emacs's `insdef', whose cdr is that length
              ;; (minibuffer.el:4096).
+             ;; `minibuffer-maybe-quote-filename` protects a name that
+             ;; `substitute-in-file-name` would otherwise re-root - a
+             ;; `$` becomes `$$`, and a `/~` gets the `/:` quote - and
+             ;; the point position is the *quoted* directory's length,
+             ;; as Emacs computes it.
              (insdef
               (cond ((and (*insert-default-directory*) (string? dir))
                      (if initial
-                         (cons (string-append dir initial) (string-length dir))
-                         dir))
-                    (initial (cons initial 0))
+                         (cons (minibuffer-maybe-quote-filename
+                                (string-append dir initial))
+                               (string-length
+                                (minibuffer-maybe-quote-filename dir)))
+                         (minibuffer-maybe-quote-filename dir)))
+                    (initial (cons (minibuffer-maybe-quote-filename initial)
+                                   0))
                     (else #f))))
         (let ((val
                (if (or (not (next-read-file-uses-dialog-p))
@@ -2600,9 +2569,16 @@ if the file has changed on disk and you have not edited the buffer."
                        ;; files (Bug#99)."
                        (file-remote-p dir))
                    (parameterize ((*minibuffer-completing-file-name* #t))
-                     (completing-read prompt file-name-completion-table
+                     (completing-read prompt completion-file-name-table
                                       (or predicate file-exists-p)
-                                      mustmatch
+                                      ;; "User-supplied MUSTMATCH expects
+                                      ;; an unquoted filename"
+                                      ;; (`minibuffer.el:4106`).
+                                      (if (procedure? mustmatch)
+                                          (lambda (input)
+                                            (mustmatch
+                                             (substitute-in-file-name input)))
+                                          mustmatch)
                                       insdef
                                       file-name-history
                                       default-filename))
@@ -2640,16 +2616,16 @@ if the file has changed on disk and you have not edited the buffer."
                              (eq? predicate file-directory-p))))
                        ;; `(setq add-to-history t)` in Emacs is the
                        ;; history write `completing-read` does for the
-                       ;; other branch. `minibuffer-maybe-quote-filename`
-                       ;; is not ported, so the name is filed as the
-                       ;; chooser answered it (a departure noted in
-                       ;; DEPARTURES.md).
+                       ;; other branch, and the entry is the *quoted*
+                       ;; name (`minibuffer.el:4199`), which is what
+                       ;; keeps a path holding `$` from being substituted
+                       ;; the next time it is offered.
                        (when picked
                          (set!history-entries
                           file-name-history
                           (add-to-history
                            (history-entries file-name-history)
-                           picked)))
+                           (minibuffer-maybe-quote-filename picked))))
                        picked)))))
           ;; "(unless val (error "No file name specified"))" - which
           ;; cannot happen in the dialog branch, because a cancelled
@@ -4539,6 +4515,176 @@ constraints do not force a specific format."
                             acc)))
                (else (loop (+ i 1) start acc)))))))
 
+    ;;----------------------------------------------------------------
+    ;; `load-path`, `locate-library` and `read-library-name'
+    ;;----------------------------------------------------------------
+    ;; GNU Emacs's `locate-library` (`subr.el:3423`) searches `load-path`
+    ;; with `locate-file` (`files.el:1113`) and the load suffixes. They
+    ;; live here, beside `locate-file`, because `subr.scm` is below this
+    ;; library and cannot hold them.
+    ;;
+    ;; **The variables are this tree's own values**: a library here is a
+    ;; Guile module, found through Guile's `%load-path` and named with
+    ;; `.scm`, where Emacs builds `load-path` from EMACSLOADPATH and looks
+    ;; for `.so`/`.elc`/`.el`. The shape of every function is Emacs's; the
+    ;; data is the runtime's.
+    (define *load-path* (make-parameter %load-path))
+    ;; ^ `load-path` (`lread.c`): "List of directories to search for files
+    ;; to load." A parameter because Emacs programs `let`-bind it.
+
+    (define *load-suffixes* (make-parameter '(".scm")))
+    ;; ^ `load-suffixes` (`lread.c`): Emacs's default lists the dynamic
+    ;; module suffix, `.elc` and `.el`; this tree's libraries are `.scm`.
+
+    (define *load-file-rep-suffixes* (make-parameter '("")))
+    ;; ^ `load-file-rep-suffixes` (`lread.c:5623`): "suffixes that
+    ;; indicate representations of the same file. This list should
+    ;; normally start with the empty string." No compression is ported
+    ;; (jka-compr is not here), so the empty string is the whole list.
+
+    (define (get-load-suffixes)
+      ;; GNU Emacs's `get-load-suffixes` (`lread.c:961'): "Return the
+      ;; suffixes that `load' should try if a suffix is required. This
+      ;; uses the variables `load-suffixes' and `load-file-rep-suffixes'."
+      ;; The C concatenates each suffix with each representation suffix;
+      ;; the module-suffix exemption has no counterpart (there is no
+      ;; module suffix here).
+      ;;--------------------------------------------------------------
+      (let loop ((suffixes (*load-suffixes*)))
+        (if (null? suffixes)
+            '()
+            (append (map (lambda (extension)
+                           (string-append (car suffixes) extension))
+                         (*load-file-rep-suffixes*))
+                    (loop (cdr suffixes))))))
+
+    (define-custom *find-library-source-path* #f
+      "Directory to search for Emacs Lisp source files.
+If non-nil, `read-library-name' searches this directory instead of
+`load-path'."
+      :type '(choice (const :tag "Search `load-path'" nil) directory)
+      :group 'find-function)
+
+    (define-command (locate-library library . rest)
+      ;; GNU Emacs's `locate-library` (`subr.el:3423`): "Show the precise
+      ;; file name of Emacs library LIBRARY. ... Optional second arg
+      ;; NOSUFFIX non-nil means don't add suffixes ... If the optional
+      ;; third arg PATH is specified, that list of directories is used
+      ;; instead of `load-path'. When run interactively ... the file name
+      ;; is displayed in the echo area."
+      ;;--------------------------------------------------------------
+      (interactive (list (read-library-name) #f #f #t))
+      (let ((nosuffix (and (pair? rest) (car rest)))
+            (path (and (pair? rest) (pair? (cdr rest)) (cadr rest)))
+            (interactive-call (and (pair? rest) (pair? (cdr rest))
+                                   (pair? (cddr rest)) (caddr rest))))
+        (let ((file (locate-file library
+                                 (or path (*load-path*))
+                                 (append (if nosuffix
+                                             '()
+                                             (get-load-suffixes))
+                                         (*load-file-rep-suffixes*)))))
+          (when interactive-call
+            (if file
+                (message "Library is file %s" (abbreviate-file-name file))
+                (message "No library %s in search path" library)))
+          file)))
+
+    (define (find-library-suffixes)
+      ;; GNU Emacs's `find-library-suffixes` (`find-func.el:206'): the
+      ;; load suffixes without the compiled ones ("elc").
+      ;;--------------------------------------------------------------
+      (let loop ((suffixes (get-load-suffixes)) (acc '()))
+        (cond ((null? suffixes) (reverse acc))
+              ((string-match "elc" (car suffixes)) (loop (cdr suffixes) acc))
+              (else (loop (cdr suffixes) (cons (car suffixes) acc))))))
+
+    (define (locate-file-completion-table dirs suffixes string predicate action)
+      ;; GNU Emacs's `locate-file-completion-table` (`files.el:1197'):
+      ;; "Do completion for file names passed to `locate-file'."
+      ;;
+      ;; The comment on the deduplication is the C's: "if we have files
+      ;; like \"foo.el\" and \"foo.elc\" ... we try to diffuse this
+      ;; tension by stripping the suffix, except when the result is a
+      ;; single element".
+      ;;--------------------------------------------------------------
+      (cond
+       ((file-name-absolute-p string)
+        (completion-file-name-table string predicate action))
+       ((and (pair? action) (eq? (car action) 'boundaries))
+        (let* ((suffix (cdr action))
+               (dir (file-name-directory-part suffix))
+               (end (if dir (- (string-length dir) 1) (string-length suffix))))
+          (cons 'boundaries
+                (cons (string-length (file-name-directory-part string)) end))))
+       (else
+        (let* ((names '())
+               (fullnames '())
+               (suffix (string-append (regexp-opt suffixes #t) "\\'"))
+               (string-dir (file-name-directory-part string))
+               (string-file (file-name-nondirectory-part string)))
+          (for-each
+           (lambda (dir)
+             (let ((dir (or dir (default-directory))))
+               (if string-dir (set! dir (expand-file-name string-dir dir)))
+               (when (file-directory-p dir)
+                 (for-each
+                  (lambda (file)
+                    (if (not (string-match suffix file))
+                        (set! names (cons file names))
+                        (begin
+                          (set! fullnames (cons file fullnames))
+                          (set! names (cons (substring file 0 (match-beginning 0))
+                                            names)))))
+                  (file-name-all-completions string-file dir)))))
+           dirs)
+          ;; "filter out completion-regexp-list, so that M-x load-library
+          ;; RET t/x.e TAB finds some files. Also remove elements from
+          ;; `names' that matched `string' only when they still had their
+          ;; suffix."
+          (set! names (all-completions string-file names))
+          ;; "Remove duplicates of the first element, so that we can
+          ;; easily check if `names' really contains only a single
+          ;; element."
+          (when (pair? (cdr names))
+            (set-cdr! names (delete (car names) (cdr names))))
+          (unless (pair? (cdr names))
+            (set! names (append names fullnames)))
+          (completion-table-with-context
+           string-dir names string-file predicate action)))))
+
+    (define *thing-at-point-function* (make-parameter #f))
+    ;; ^ The seam to `thing-at-point` (`thingatpt.el`), which
+    ;; `read-library-name`'s default guess asks. **`(schemacs thingatpt)`
+    ;; cannot be imported here**: it imports `(schemacs core
+    ;; shorthands)`, which imports `lisp-mode`, which imports
+    ;; `prog-mode`, which imports *this* library - so the compiler sees a
+    ;; cycle. thingatpt.scm installs the real function as it loads, as
+    ;; every seam with an upward name is installed.
+
+    (define find-function--read-history-library (make<history> '()))
+    ;; ^ `find-func.el`'s history for `read-library-name`; the command is
+    ;; the only reader, so it is declared beside it (a placement note -
+    ;; find-func.el is not ported).
+
+    (define (read-library-name)
+      ;; GNU Emacs's `read-library-name` (`find-func.el:338`): "Read and
+      ;; return a library name, defaulting to the one near point."
+      ;;
+      ;; The `function-called-at-point` arm of the default is not
+      ;; carried (there is no function obarray to ask); the symbol at
+      ;; point is the guess.
+      ;;--------------------------------------------------------------
+      (let* ((dirs (or (*find-library-source-path*) (*load-path*)))
+             (suffixes (find-library-suffixes))
+             (guess (*thing-at-point-function*))
+             (def (and guess (guess 'symbol)))
+             (table (apply-partially locate-file-completion-table dirs suffixes)))
+        (when (and def (not (test-completion def table)))
+          (set! def #f))
+        (completing-read (format-prompt "Library name" def)
+                         table #f #f #f
+                         find-function--read-history-library def)))
     (define (locate-file filename path . rest)
       ;; GNU Emacs's `locate-file' (`files.el:1113'): "Search for
       ;; FILENAME through PATH. If found, return the absolute file name

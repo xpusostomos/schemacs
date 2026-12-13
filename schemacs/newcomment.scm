@@ -18,10 +18,11 @@
   ;; Emacs home would be a cycle; see the note where they are.
   ;;
   ;; Not carried, named rather than faked: `comment-combine-change-calls`
-  ;; (the variable exists; `combine-change-calls` is `replace.el`'s and is
-  ;; not ported, so the region functions do their work directly), and
-  ;; `comment-setup-function` (it is `ignore` by default, and nothing here
-  ;; sets one).
+  ;; (the variable exists; `combine-change-calls` is `subr.el`'s, and what
+  ;; it stands on - `combine-after-change-calls` and the C's deferral of
+  ;; the change hooks (`insdel.c`) - is not ported, so the region
+  ;; functions do their work directly), and `comment-setup-function` (it
+  ;; is `ignore` by default, and nothing here sets one).
   ;;
   ;; **Departures, all named where they occur:**
   ;;
@@ -837,9 +838,11 @@ terminated by the end of line (i.e., `comment-end' is empty)."
     (define *comment-combine-change-calls* (make-parameter #t))
     ;; ^ `comment-combine-change-calls' (`:206'): "If non-nil, the
     ;; commenting functions will call `combine-change-calls'." **Not
-    ;; carried**: `combine-change-calls` is `replace.el`'s and is not
-    ;; ported, so the region functions below run without it; the variable
-    ;; exists so a user setting it sees no error.
+    ;; carried**: `combine-change-calls` is `subr.el`'s, over
+    ;; `combine-after-change-calls` and the change-hook deferral in
+    ;; `insdel.c`, neither of which is ported - so the region functions
+    ;; below run without it. The variable exists so a user setting it
+    ;; sees no error.
 
     ;;----------------------------------------------------------------
     ;; `comment-string-reverse' (`newcomment.el:356')
@@ -1466,9 +1469,10 @@ comment delimiters."
       ;; is the default value of `uncomment-region-function'."
       ;;
       ;; The C wraps the work in `combine-change-calls' when
-      ;; `comment-combine-change-calls' says so; that function is
-      ;; `replace.el`'s and is not ported, so the call is direct. The
-      ;; variable is carried and read nowhere.
+      ;; `comment-combine-change-calls' says so; that macro is
+      ;; `subr.el`'s and its primitives (`combine-after-change-calls`,
+      ;; the change-hook deferral) are not ported, so the call is
+      ;; direct. The variable is carried and read nowhere.
       ;;--------------------------------------------------------------
       (uncomment-region-default-1 beg end arg))
 

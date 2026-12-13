@@ -59,6 +59,8 @@
           text-quoting-style)
     ;; the movement and deletion the walk spells the Elisp way
     (only (schemacs cmds) forward-char self-insert-command)
+    ;; An unbound help option rings the bell (`help-macro.el:236`).
+    (only (schemacs dispnew) ding)
     (only (schemacs editfns) delete-region get-local-map eolp
           insert-char)
     ;; `search-forward` is the tree's, from `search.c`.
@@ -1548,8 +1550,8 @@ If INSERT (the prefix arg) is non-nil, insert the message in the buffer."
       ;; `lookup-key` answers #f and the else branch reports it; the
       ;; scroll keys call `scroll-up-command`/`scroll-down-command` where
       ;; the C calls the `scroll-up`/`scroll-down` primitives
-      ;; (`scroll_command`, `window.c:6975`, is not ported); and `ding`
-      ;; is not ported, so an unbound option reports without a bell.
+      ;; (`scroll_command`, `window.c:6975`, is not ported). An unbound
+      ;; option messages and then rings, as `help-macro.el:234` does.
       ;;--------------------------------------------------------------
       (let ((line-prompt (substitute-command-keys help-line)))
         (when (*three-step-help*)
@@ -1674,7 +1676,8 @@ If INSERT (the prefix arg) is non-nil, insert the message in the buffer."
                             (message
                              (substitute-command-keys
                               (format "No help command is bound to `%s'"
-                                      (key-description key))))))))))
+                                      (key-description key))))
+                            (ding)))))))
               (lambda () (when config (set-window-configuration config)))))))
 
     (*help--help-screen-function* help--help-screen)

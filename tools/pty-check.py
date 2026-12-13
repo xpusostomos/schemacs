@@ -958,6 +958,29 @@ def check_region_highlight():
     return problems
 
 
+def check_escape_quit():
+    """ESC ESC ESC runs `keyboard-escape-quit' (`bindings.el:1222').
+
+    The region is drawn first - the same white-on-blue run the region
+    check asserts - and then the three escapes clear it.  A terminal's
+    ESC is folded into the meta bit at read time, so this is the
+    end-to-end proof of the literal escape chain: without it the second
+    ESC is an M-ESC and the region stays.
+    """
+    path = "/tmp/pty-check-escape-quit.txt"
+    with open(path, "w") as port:
+        port.write("visible-region-text\n")
+    keys = [C_a, b"\x00", C_f, C_f, C_f, C_f, C_f, b"\x1b\x1b\x1b"]
+    out = drive(keys, path, term="xterm")
+    problems = []
+    if "\x1b[37m\x1b[44mvisib" not in out:
+        problems.append("the region was not drawn before ESC ESC ESC")
+    final = screen_of(out)
+    if "\x1b[37m\x1b[44m" in final:
+        problems.append("ESC ESC ESC did not clear the region")
+    return problems
+
+
 def check_show_paren():
     """`show-paren-mode' highlights the matching paren after the idle delay.
 
@@ -2747,7 +2770,10 @@ def check_completion_width():
     on every fill (`completion--insert-strings' measures it) - not a
     fixed result, and not a hard-coded three columns.  The same twelve
     twenty-character names make three columns in an 80-column frame and
-    six in one 160 columns wide.
+    seven in one 160 columns wide - measured on Emacs 31.1, whose
+    candidate list is the twelve files **plus `../` and `./`**
+    (`file-name-all-completions` with an empty name includes them; the
+    old six-column expectation was this tree's own table hiding them).
     """
     directory = "/tmp/pty-check-completion-width"
     os.makedirs(directory, exist_ok=True)
@@ -2773,10 +2799,12 @@ def check_completion_width():
     if w80 != 3:
         problems.append("an 80-column terminal shows %d of the twelve "
                         "candidates per row, expected 3" % w80)
-    if w160 != 6:
-        problems.append("a 160-column terminal shows %d of the twelve "
-                        "candidates per row, expected 6 - the column count "
-                        "did not grow with the terminal" % w160)
+    if w160 != 7:
+        problems.append("a 160-column terminal shows %d of the candidates "
+                        "per row, expected 7 (Emacs 31.1's answer for the "
+                        "same directory: 14 candidates, ../ and ./ among "
+                        "them) - the column count did not track the "
+                        "terminal" % w160)
     return problems
 
 
@@ -4345,8 +4373,9 @@ def check_completion_scroll():
         and left the window where it was, so the highlight walked off
         the bottom of the list.
 
-    A small terminal is used on purpose: 30 candidates in a 10x40 window
-    are two screens, so both behaviours fit in a handful of keys.
+    A small terminal is used on purpose: 32 candidates (fifteen pairs of
+    files plus `../` and `./`) in a 10x40 window are two screens, so both
+    behaviours fit in a handful of keys.
     """
     problems = []
     directory = "/tmp/pty-check-completion-scroll"
@@ -4400,13 +4429,15 @@ def check_completion_scroll():
     try:
         states = {k: observe([b"\t"] * k, "pty-check-scroll-%d" % k)
                   for k in range(1, 13)}
-        # 30 candidates: 30 M-<down>s reach the last one, the 31st wraps
-        # to the first - `completion-auto-wrap` (`simple.el:10169') is t
-        # by default, which is why Emacs' own `M-<down>` comes back to
-        # the top of the list.
-        mdown = observe([b"\t", b"\t"] + [M_DOWN] * 30,
+        # **32 candidates, not 30**: the fifteen pairs of files plus
+        # `../` and `./`, which `file-name-all-completions` includes for
+        # an empty name - Emacs 31.1 shows them too (measured). So 32
+        # M-<down>s reach the last one and the 33rd wraps to the first -
+        # `completion-auto-wrap` (`simple.el:10169') is t by default,
+        # which is why Emacs' own `M-<down>` comes back to the top.
+        mdown = observe([b"\t", b"\t"] + [M_DOWN] * 32,
                         "pty-check-scroll-down", gap=0.12)
-        wrapped = observe([b"\t", b"\t"] + [M_DOWN] * 31,
+        wrapped = observe([b"\t", b"\t"] + [M_DOWN] * 33,
                           "pty-check-scroll-wrap", gap=0.12)
     finally:
         for k, v in saved.items():
@@ -7229,6 +7260,46 @@ def check_magit():
     return problems
 
 
+def check_wildcards():
+    """`C-x C-f` on a wildcard visits every match - `find-file`'s list arm.
+
+    `find-file` expands the pattern (`files.el:2055`) and calls
+    `pop-to-buffer-same-window` over the buffers *reversed*, so the first
+    match alphabetically is left selected.  A flag that is not expanded
+    visits a literal buffer named `wl-*.txt`, which the mode line would
+    show - so the check reads the mode line *and* the file's text, then
+    asks the Buffer Menu for both names.
+    """
+    d = tempfile.mkdtemp(prefix="pty-check-wildcards-")
+    for name in ("wl-a.txt", "wl-b.txt"):
+        with open(os.path.join(d, name), "w") as f:
+            f.write("wild %s\n" % name)
+    path = os.path.join(d, "wl-a.txt")
+    out = drive([C_x + C_f, WAIT(b"Find file: "), C_a, C_k,
+                 os.path.join(d, "wl-*.txt").encode(), RET],
+                path)
+    problems = []
+    if "[[harness: gave up waiting" in out:
+        problems.append("the Find file: prompt never appeared")
+    screen = screen_of(out)
+    if "wild wl-a.txt" not in screen:
+        problems.append("the first match's text is not on screen: %r" % screen)
+    if "wl-a.txt" not in screen:
+        problems.append("the first match is not the selected buffer: %r" % screen)
+    # Both files were visited: the Buffer Menu lists them both. (A
+    # second editor, because one `drive`'s `screen_of` is its last
+    # screen, and the first assertion above needs the file's own text.)
+    out2 = drive([C_x + C_f, WAIT(b"Find file: "), C_a, C_k,
+                  os.path.join(d, "wl-*.txt").encode(), RET,
+                  C_x + b"\x02"],
+                 path, settle=0.6)
+    screen2 = screen_of(out2)
+    for name in ("wl-a.txt", "wl-b.txt"):
+        if name not in screen2:
+            problems.append("the buffer list does not hold %s: %r" % (name, screen2))
+    return problems
+
+
 CHECKS = {
     "magit": check_magit,
     "smerge": check_smerge,
@@ -7256,6 +7327,7 @@ CHECKS = {
     "revert-buffer": check_revert_buffer,
     "not-modified": check_not_modified,
     "compile": check_compile,
+    "wildcards": check_wildcards,
     "pwd": check_pwd,
     "find-file-substitution": check_find_file_substitution,
     "set-fill-column": check_set_fill_column,
@@ -7320,6 +7392,7 @@ CHECKS = {
     "quit-after-prefix": check_quit_after_prefix,
     "isearch-quit": check_isearch_quit,
     "region-highlight": check_region_highlight,
+    "escape-quit": check_escape_quit,
     "show-paren": check_show_paren,
     "blink-paren": check_blink_paren,
     "show-paren-context": check_show_paren_context,

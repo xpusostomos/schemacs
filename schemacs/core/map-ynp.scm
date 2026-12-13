@@ -45,6 +45,8 @@
     ;; a message goes to the echo area, and the `message' that puts it
     ;; there is editfns.c's in Emacs 31
     (only (schemacs editfns) format message current-message)
+    ;; "Random char." rings the bell (`map-ynp.el:360`'s `beep`).
+    (only (schemacs dispnew) ding)
     ;; `message-log-max' is a DEFVAR in xdisp.c and lives in `xdisp.scm'
     ;; here; the final "restore the previous message" binds it nil so it
     ;; is not logged.
@@ -284,11 +286,13 @@
                   (set! delayed-switch-frame chars)
                   (loop actions #t))
                  (else
-                  ;; "Random char." `ding` is not ported: the message
-                  ;; and the pause are here, the bell is not.
+                  ;; "Random char.": the message, the bell
+                  ;; (`map-ynp.el:360`'s `beep`, which is `ding`) and
+                  ;; the pause, in the C's order.
                   (message "%s"
                            (substitute-command-keys
                             (format "Type \\`%s' for help" (help-key))))
+                  (ding)
                   (sit-for 1)
                   (loop actions #t)))))
              ;; A non-string prompt: act without asking - the docstring's

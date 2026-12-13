@@ -90,11 +90,17 @@
     (only (schemacs subr)
       ensure-list run-hooks run-hook-with-args add-hook remove-hook delq
       error-message-string car-safe cdr-safe ignore replace-regexp-in-string butlast
+      apply-partially
       eventp event-basic-type event-modifiers event-end event-start
       posn-point posn-window mouse-movement-p kbd intern intern-soft)
     (only (schemacs core cl-seq) cl-remove-if cl-every)
     (only (schemacs core seq) seq-subseq)
-    (only (schemacs print) princ prin1-to-string)
+    (only (schemacs print) princ princ-to-string prin1-to-string)
+ ;; The sexp widget's printer is `pp-to-string` (`wid-edit.el:3758`).
+ (only (schemacs core pp) pp-to-string)
+ ;; The `url-link` widget opens a web page with `browse-url`
+ ;; (`wid-edit.el:2161`), from `(schemacs net browse-url)`.
+ (only (schemacs net browse-url) browse-url)
     (only (schemacs character) characterp char-to-string kbd)
     (only (schemacs indentc) indent-to)
     (only (schemacs casefiddle) capitalize)
@@ -105,9 +111,9 @@
     (only (schemacs help-fns) describe-function describe-variable
           describe-face)
     (only (schemacs files) find-file read-file-name abbreviate-file-name
-          y-or-n-p)
+          y-or-n-p locate-library)
     (only (schemacs fileio) file-exists-p file-name-directory
-          file-name-nondirectory)
+          file-name-nondirectory directory-name-p)
     (only (guile) make-hash-table hashq-set! hashq-ref make-list catch
           module-ref current-module)
     (only (schemacs buffer)
@@ -150,6 +156,8 @@
       read-from-minibuffer format-prompt
       completion--update-styles-options
       completion-in-region *completion-extra-properties*
+      completion-file-name-table completion-table-case-fold
+      completion-table-with-predicate *read-file-name-completion-ignore-case*
       *widget-put-function* *widget-convert-function*)
     (only (schemacs minibuf) try-completion *completion-ignore-case*)
     (only (schemacs window)
@@ -421,12 +429,11 @@
       ;; characters are used; no delimiters are printed around the
       ;; contents of strings."
       ;;
-      ;; `princ' is Emacs's display-oriented printer and is not ported
-      ;; as a separate primitive; `format #f "~a"' is the same C entry
-      ;; point (`print_object' with print-escape nil) for every type
-      ;; this tree can print.
+      ;; Emacs's body is `(with-output-to-string (princ object))`;
+      ;; `princ-to-string' is `print.c`'s string form of the same
+      ;; printer (`print_object' with print-escape nil).
       ;;--------------------------------------------------------------
-      (format #f "~a" object))
+      (princ-to-string object))
 
     (define (widget-clear-undo)
       ;; GNU Emacs's `widget-clear-undo': "Clear all undo information."
@@ -2782,9 +2789,9 @@ When not inside a field, signal an error."
 
     (define (widget-url-link-action widget . args)
       ;; GNU Emacs's `widget-url-link-action`: "Open the URL specified by
-      ;; WIDGET." `browse-url` is not ported.
+      ;; WIDGET."
       ;;--------------------------------------------------------------
-      (error "browse-url is not ported"))
+      (browse-url (widget-value widget)))
 
     (define-widget 'function-link 'link
       "A link to an Emacs function."
@@ -2833,12 +2840,8 @@ When not inside a field, signal an error."
     (define (widget-emacs-library-link-action widget . args)
       ;; GNU Emacs's `widget-emacs-library-link-action`: "Find the Emacs
       ;; library file specified by WIDGET."
-      ;;
-      ;; `locate-library` is `subr.el`'s and is not ported; it needs
-      ;; `locate-file`, which is above `subr` here. The action names the
-      ;; gap rather than opening the wrong file.
       ;;--------------------------------------------------------------
-      (error "locate-library is not ported"))
+      (find-file (locate-library (widget-value widget))))
 
     (define-widget 'emacs-commentary-link 'link
       "A link to Commentary in an Emacs Lisp library file."
@@ -4335,10 +4338,14 @@ as the value."
     (define-widget 'file 'string
       "A file widget.
 It reads a file name from an editable text field."
-      ;; `completion-file-name-table` and `completion-table-case-fold`
-      ;; are not ported, so there is no :completions table here; the
-      ;; prompt itself is Emacs's, through `read-file-name`.
-      ':completions #f
+      ;; `(completion-table-case-fold #'completion-file-name-table (not
+      ;; read-file-name-completion-ignore-case))' - the completion
+      ;; table `minibuffer.el' defines, with this tree's spelling of
+      ;; the option (a `define-custom` parameter, read by calling it).
+      ':completions
+      (completion-table-case-fold
+       completion-file-name-table
+       (not (*read-file-name-completion-ignore-case*)))
       ':match (lambda (widget value)
                 (and (string? value)
                      (or (not (widget-get widget ':must-match))
@@ -4371,7 +4378,15 @@ It reads a file name from an editable text field."
     (define-widget 'directory 'file
       "A directory widget.
 It reads a directory name from an editable text field."
-      ':completions #f
+      ;; Emacs's `(apply-partially #'completion-table-with-predicate
+      ;; (completion-table-case-fold ...) #'directory-name-p 'strict)'.
+      ':completions
+      (apply-partially
+       completion-table-with-predicate
+       (completion-table-case-fold
+        completion-file-name-table
+        (not (*read-file-name-completion-ignore-case*)))
+       directory-name-p 'strict)
       ':tag "Directory")
 
     (define widget-symbol-prompt-value-history (make<history> '()))
@@ -4679,11 +4694,10 @@ It reads a directory name from an editable text field."
     (define (widget-sexp-value-to-internal widget value)
       ;; GNU Emacs's `widget-sexp-value-to-internal`: "Use pp for
       ;; printer representation."
-      ;;
-      ;; `pp` is not ported, so `prin1-to-string` is the printer. That
-      ;; changes only how a long value is laid out, not what it says.
       ;;--------------------------------------------------------------
-      (let ((pp (prin1-to-string value)))
+      (let ((pp (if (symbol? value)
+                    (prin1-to-string value)
+                    (pp-to-string value))))
         (let loop ()
           (let ((m (string-match "\n\\'" pp)))
             (when m

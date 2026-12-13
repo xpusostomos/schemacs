@@ -29767,3 +29767,232 @@ config path first**: the file must be
 `$XDG_CONFIG_HOME/init.scm` is never read, which is a five-minute
 false alarm. A running editor keeps the code it started with - restart
 after these changes.
+
+# Handoff - the NOT PORTED audit, Phase 0 finished as far as it goes (2026-12-12)
+
+This pass took Phase 0's remaining live defects from
+`plans/NOT-PORTED-AUDIT.md` and made the stale notes behind them true.
+`DEPARTURES.md`'s section of this date has every rule and departure;
+this is what the next session needs.
+
+## What landed, in one line each
+
+- **`completion-file-name-table` is `minibuffer.scm`'s** (its Emacs
+  home), over a new **`file-name-completion`** in `diredc.scm`
+  (`dired.c`'s DEFUN, the whole `includeall`/ignored-extension/predicate
+  walk). `files.scm`'s invented `file-name-completion-table` and its
+  `directory-entries` helper are deleted, `read-file-name` passes the
+  Emacs-named table, and the Custom **file** and **directory** widgets
+  have Emacs's `:completions` (`completion-table-case-fold` +
+  `completion-table-with-predicate`). `~USER` completion works (the old
+  table's named gap).
+- **`completion-at-point` is installed** on `indent.scm`'s
+  `*completion-at-point-function*` seam by `minibuffer.scm` as it
+  loads, so `tab-always-indent` = `complete` completes. The install
+  exposed a real bug: **completion positions may be markers**
+  (`completion-at-point` passes START as one) and Scheme's `<` does not
+  coerce - `completion-in-region`/`completion--in-region` coerce on
+  entry now.
+- **`imenu--completion-buffer`'s default guess** is Emacs's
+  (thing-at-point + `imenu-find-default` + `format-prompt`);
+  **`mule-diag`** prints with `princ` and has its process-I/O and
+  subprocess-default blocks; **`tooltip`** has
+  `tooltip-process-prompt-regexp`/`tooltip-strip-prompt`;
+  **`save-buffers-kill-emacs`** asks about active processes.
+- Stale notes corrected with no code change: `fill` (`\c|` arms still
+  simplified - `kinsoku.el`/`charset-after` are the real gap),
+  `paragraphs` (`:extra-args` is what `use-hard-newlines`' mode waits
+  on), `newcomment` (`combine-change-calls` is `subr.el`'s),
+  `cc-engine` (Emacs itself comments out the sws debug faces; cc-mode
+  and cc-fonts are ported), `diredc`/`dired` headers.
+
+## The two Phase 0 tools, also in this pass
+
+- **`tools/scan-not-ported.scm`** is the plan's step 3: for every line
+  saying "not ported" it extracts the backticked names and classifies
+  each as `stale` (a top-level definition is in the tree), `library` (a
+  schemacs library named after the file/package exists) or `genuine`.
+  `tools/run-suites.py` prints its one-line summary after a full run -
+  a *report*, never a failure. Current: **4 stale, 4 library, 110
+  genuine** (the genuine list is the real gaps plus names inside
+  deliberate-omission notes; `--files` prints file:line).
+- **`test/external-clash-test.scm`** extends the clash census to
+  `schemacs/external/**`: every external library is loaded and its
+  exports compared, and two libraries answering a *different* binding
+  under one name fails it (the check that would have caught the
+  duplicate `magit-region-highlight-hook`). It is a suite of its own
+  because loading Magit takes seconds. 3 passes; registered in the
+  runner.
+
+## What is left of Phase 0
+
+- The bulk stale-comment sweep the plan's step 2 lists (the `ding`
+  notes, the Magit/cc headers dated before their ports, `files.scm:2639`
+  `minibuffer-maybe-quote-filename`, `menu-bar.scm:2168`, etc.). Each
+  is a note correction; none is behaviour.
+- Phase 0 step 4's verification: one pty check for `C-x C-f` wildcards
+  (the full pty battery was green - 130/130 - before this pass and is
+  owed again on the settled tree).
+
+## Verification
+
+Full suite battery on the settled tree: **250 suites, exit 0**, no
+failures and no DID NOT RUN. The pty battery is owed on this tree (it
+was **130/130** on the tree before the pass, and is re-running); the
+affected suites were run by
+hand (files 98, tty-editor 414, wid-edit 40, cus-edit-ui 99,
+minibuffer 35, mule-diag 5, mule-cmds 9, imenu 27, loadup 16).
+`imports.scm` regenerated and compiled.
+A running editor keeps the code it started with; `se` in `~/.local` is
+a snapshot - `make -j8 all && make install-local` before judging.
+
+## Next
+
+Phase 1's Tier-1 primitives, in the plan's order: `make-keymap`/
+`define-prefix-command`; `locate-library`; `line-move`;
+`window-line-height`; `set-time-zone-rule`; `face-valid-attribute-values`;
+`font-lock-keywords-alist`; `make-indirect-buffer`.
+
+## The bell, and two pty expectations that pinned a departure (2026-12-12, later)
+
+- **`ding` is restored at every site the audit's list named** (the
+  table is in DEPARTURES.md's second section of this date): cmds'
+  `bitch_at_user`, `undefined` and the command loop's undefined-key
+  report, rmc, map-ynp, help-macro, transient, log-edit, `c-benign-error`
+  and `c-read-offset`. `compile.scm`'s claim was the reverse - Emacs 31
+  has no ding there - and the note is gone.
+- **`completion-width` and `completion-scroll`** failed deterministically
+  after the file-name table landed, and the *checks* were wrong: Emacs's
+  candidates include `../` and `./` (14 for a 12-file directory; measured
+  in a pty), so 160 columns is 7 per row, not 6, and the scroll fixture
+  has 32 candidates. Both updated and passing.
+- **New pty check `wildcards`**: `C-x C-f DIR/wl-*.txt` visits both
+  files and the Buffer Menu holds both.
+- The full suite battery was re-run after the ding sweep (the numbers
+  are in the commit message); the pty battery is owed again on this
+  tree because the sweep touched `keyboard`, `cmds`, `help`, `rmc` and
+  `map-ynp` - every check that presses an undefined key now sees a BEL
+  in its byte stream, which none of them asserts on.
+
+## Phase 1, item 1 done: `make-keymap` and `define-prefix-command` (2026-12-12)
+
+`define-keymap`'s `:full` and `:prefix` work now, and a symbol naming a
+prefix command behaves as Emacs's function cell makes it behave. The
+representation is `*prefix-command-table*` - the tree's stand-in for
+the symbol's function definition, with the name registry as the value
+half - and `%get-keymap` (`get_keymap`, `keymap.c:197`) is called at
+every seam the C calls it: `keymapp`, `lookup-key`, `%keymap-lookup`,
+`access-keymap`, `define-key`, `set-keymap-parent` (which stores the
+*keymap*, measured), `keymap-prompt`, and the command loop's modal
+step.
+
+**The trap**: resolving with a bare `(set! keymap (%get-keymap keymap))`
+clobbers a plain *list of keymaps* - `%get-keymap` answers #f for it,
+only the `(keymap ...)` spelling is a keymap object - so the command
+loop's precedence list stopped looking up entirely. Every entry uses
+`or` now, and the precedence-list modal tests are the regression row.
+
+DEPARTURES.md's third section of this date has the measured Emacs
+table. Suites: keymap 153 (15 new), tty-editor 414, transient 159,
+help 57, subr 135, loadup 16; pty `c-menu metahelp options-menu magit`
+4/4. Full batteries owed on the settled tree.
+
+Next Phase 1 items, in the plan's order: `locate-library`,
+`find-func`, `finder`; then `line-move`, `kill-current-buffer`,
+`keyboard-escape-quit`, `dolist-with-progress-reporter`,
+`combine-change-calls` (its `insdel` deferral is the missing half),
+`minibuffer-maybe-quote-filename`; then `window-line-height`,
+`set-time-zone-rule`, `face-valid-attribute-values`,
+`make-indirect-buffer`.
+
+# Phase 1's next tranche: `locate-library`, dired's movement style, the
+# escape chain, and six primitives (2026-12-13)
+
+Continues `plans/NOT-PORTED-AUDIT.md`. Every item below has its
+DEPARTURES.md section; this is what the next session needs.
+
+## What landed
+
+- **`locate-library`** (`subr.el:3423`), `get-load-suffixes`
+  (`lread.c:961`), `find-library-suffixes`,
+  `locate-file-completion-table` (`files.el:1197`), `read-library-name`
+  (`find-func.el:338`), `*load-path*`/`*load-suffixes*`/
+  `*load-file-rep-suffixes*` (this tree's data: `(".scm")`, `("")`) in
+  `files.scm`; the Custom library widget's action calls it. `find-func`
+  and `finder` are deliberately deferred (UI over the primitive; no
+  caller).
+- **`dired-movement-style`** with `dired--trivial-next-line`,
+  `dired--move-to-next-line` and the dispatching commands, and **a real
+  bug fixed under them**: `dired-get-subdir` read the global parameter
+  instead of the buffer-local accessor, so every "is this a subdir
+  header" test was #f on the header. The measured table is in
+  DEPARTURES and pinned in `dired-mode-test`.
+- **`kill-current-buffer`** and **`keyboard-escape-quit`** (files.scm,
+  placement note) with `*buffer-quit-function*` in `simple.scm`, and
+  **ESC ESC ESC now reaches it** through a literal escape chain in
+  `dispatch-key` (see DEPARTURES - this is the one read-path change).
+- **`dolist-with-progress-reporter`** (`subr.el:7353`).
+- **`minibuffer-maybe-quote-filename`** with `minibuffer--double-dollars`,
+  used by `read-file-name`'s prefill, dialog history and
+  require-match wrapper.
+- **`set-time-zone-rule`** (`timefns.c:1967`).
+
+## Tests and checks
+
+`files-test` 114 (locate-library 8, maybe-quote 5, plus the wildcard
+group - which had been *outside* any `test-begin`, where Guile 3.0.11's
+`srfi 64` cannot run it; the runner said `ABORTED` and the whole file
+was not running), `dired-mode-test` 83 (movement 6, all
+Emacs-measured), `subr-test` 138, `timefns-test` 29, `tty-editor-test`
+416, `dired-aux-test` 43, `wid-edit-test` 40, `loadup-test` 16,
+`simple-test` 38. `tools/pty-check.py` gained **`escape-quit`**: draw
+the region, send ESC ESC ESC, the highlight must be gone - the
+end-to-end proof of the chain.
+
+`make -j8 all` is clean (only the documented xdisp format warnings) and
+`imports.scm` is regenerated (217 libraries, 10,565 names) and checked.
+
+**Final batteries on the settled tree:** `python3 tools/run-suites.py
+-j 8` - **251 suites, exit 0**, no failures and no DID NOT RUN; and
+`python3 tools/pty-check.py` alone - **132/132**, the new `escape-quit`
+check among them.
+
+**Second wave, same day:** `view-buffer-other-frame`'s `pop-up-frames`
+binding and `describe-variable-custom-version-info`'s package arm ported
+(through a cus-edit-installed seam), and the two remaining
+false-positive stale notes reworded. `tools/scan-not-ported.scm` now
+reports **0 stale, 0 library, 0 genuine**. Re-verified on the settled
+tree: **251 suites, exit 0**, **pty 132/132**. One full-suite run died
+in the runner's 900 s timeout on `comint-test`; the suite passes alone
+in seconds and the retry was green - a runner/load flake worth a
+per-suite kill rather than the whole run, if it recurs.
+
+## Deferred, with reasons (DEPARTURES.md has the long form)
+
+`window-line-height` (a renderer-pixel pass), `face-valid-attribute-values`
+(the font tables are not ported), `combine-change-calls` (its undo
+combining needs the engine's undo list), `make-indirect-buffer` (its
+own pass), `find-func`/`finder` (UI over locate-library).
+
+## Method notes
+
+- **"`passed, then ABORTED`" in the runner means a `test-begin` without
+  its `test-end` pair** (or tests outside any group at all): Guile's
+  `srfi 64` errors on the mismatched end name and the runner sees no
+  summary. Adding a group name means renaming both ends.
+- **A `define-custom` option is read by calling**, but a
+  `defvar-local`-style variable is read through its accessor pair - the
+  starred parameter is only the default. `dired-get-subdir` was the
+  latest victim; grep for `(*name*)` inside a function whose C uses the
+  variable's buffer-local value.
+- A test that exercises the display path (`dispatch-input-event`) is
+  the one that sees ESC folding; `dispatch-key-event` takes events and
+  does not fold.
+- **The first pty checks after the user Guile cache is cleared fail on
+  compile notes, not the editor.** This battery's first run gave
+  128/132: `magit`, `smerge` and `buffer-menu` failed with `;;; compiling
+  ...` on their screens, and all three pass once the cache is warm. The
+  fourth, `escape-quit`, was the check's own bug - three `C-f`s give
+  three region characters, not the five `visib` the assertion needs.
+  Recompile the two `-O1` files into the user cache after any run that
+  let `bin/se` auto-compile them (`process.scm`, `cc-cmds.scm`).

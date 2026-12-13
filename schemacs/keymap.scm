@@ -77,7 +77,8 @@
    ;; `access-keymap' (`:491') are its two choke points - the only
    ;; functions in Emacs that touch a keymap - and both are keyed by ONE
    ;; *event*.
-   keymap make-sparse-keymap copy-keymap keymap-type? %keymap-lookup
+   keymap make-sparse-keymap make-keymap copy-keymap keymap-type?
+   %keymap-lookup %get-keymap define-prefix-command
    keymapp make-composed-keymap lookup-key keymap-by-name current-global-map
    define-key %keymap-remove-binding!
    ;; `keymap.el`'s: the string-key spelling and its parser, the
@@ -283,6 +284,52 @@
       ;;--------------------------------------------------------------
       (and (symbol? name) (hashq-ref *keymap-name-table* name #f)))
 
+    ;;----------------------------------------------------------------
+    ;; Full keymaps and the prefix-command registry - `keymap.c:93' and
+    ;; `subr.el:1398'
+    ;;----------------------------------------------------------------
+    ;; GNU Emacs's `define-prefix-command' makes a symbol a prefix by
+    ;; giving it a keymap as its *function definition* (`fset') and as
+    ;; its *value* (`set'). This tree has no symbol function cell; the
+    ;; stand-in is this table, keyed by the symbol, which the lookup
+    ;; resolves wherever `get_keymap' would follow the symbol: `keymapp',
+    ;; `lookup-key', `%keymap-lookup', `define-key' and the command
+    ;; loop's prefix test.
+    (define *prefix-command-table* (make-hash-table))
+
+    (define (%get-keymap object)
+      ;; GNU Emacs's `get_keymap' (`keymap.c:197'): "Extract and return a
+      ;; keymap from OBJECT if it is one.  Otherwise return nil." The
+      ;; symbol arm is Emacs's function-definition lookup, which is
+      ;; *prefix-command-table* here; a keymap list is answered as it
+      ;; stands, as the C answers it.
+      ;;--------------------------------------------------------------
+      (cond
+       ((keymap-type? object) object)
+       ((symbol? object) (hashq-ref *prefix-command-table* object #f))
+       ((and (pair? object) (eq? (car object) 'keymap)) object)
+       (else #f)))
+
+    (define (%empty-keymap-char-table event)
+      ;; A full keymap's char-table, all entries nil (`keymap.c:106''s
+      ;; `(make-char-table 'keymap nil)'): this tree's char-table slot is
+      ;; a procedure of one event, and a fresh one binds nothing.
+      ;;--------------------------------------------------------------
+      #f)
+
+    (define (make-keymap . rest)
+      ;; GNU Emacs's `make-keymap' (`keymap.c:93'): "Construct and return
+      ;; a new keymap, of the form (keymap CHARTABLE . ALIST). CHARTABLE
+      ;; is a char-table that holds the bindings for all characters
+      ;; without modifiers.  All entries in it are initially nil,
+      ;; meaning \"command undefined\". ... The optional arg STRING supplies
+      ;; a menu name for the keymap."
+      ;;--------------------------------------------------------------
+      (let ((label (and (pair? rest) (car rest))))
+        (register-keymap-name!
+         label
+         (make<keymap> (make-hash-table) '() %empty-keymap-char-table #f label))))
+
     (define (make-sparse-keymap . rest)
       ;; GNU Emacs's `make-sparse-keymap' (`keymap.c:1122'): "Return a
       ;; newly created, empty, sparse keymap. ... The argument PROMPT is a
@@ -322,6 +369,34 @@
         (car rest))
        (else
         (error "make-sparse-keymap takes one prompt" rest))))
+
+    (define (define-prefix-command command . rest)
+      ;; GNU Emacs's `define-prefix-command' (`subr.el:1398'): "Define
+      ;; COMMAND as a prefix command.  COMMAND should be a symbol. A new
+      ;; sparse keymap is stored as COMMAND's function definition and its
+      ;; value. ... If a second optional argument MAPVAR is given ... the
+      ;; map is stored as MAPVAR's value instead of as COMMAND's value;
+      ;; but COMMAND is still defined as a function. ... This function
+      ;; returns COMMAND."
+      ;;
+      ;; **A placement departure**: `subr.el`'s in Emacs, but a
+      ;; `define-prefix-command` is `make-sparse-keymap` over the
+      ;; registry `%get-keymap` reads, and `subr.scm` is below this
+      ;; library.
+      ;;
+      ;; One table stands in for both halves: the function definition for
+      ;; the lookup and the value for `\{NAME}`'s registry - which is
+      ;; `(or mapvar command)`, the C's `set` target. With MAPVAR
+      ;; COMMAND's variable is void in Emacs and only MAPVAR's names the
+      ;; map, so only that one is registered.
+      ;;--------------------------------------------------------------
+      (let ((mapvar (and (pair? rest) (car rest)))
+            (name (and (pair? rest) (pair? (cdr rest)) (cadr rest))))
+        (let ((map (make-sparse-keymap name)))
+          (hashq-set! *prefix-command-table* command map)
+          (register-keymap-name! (if (symbol? mapvar) mapvar command) map)
+          command)))
+
 
     (define (copy-keymap keymap)
       ;; GNU Emacs's `copy-keymap` (`keymap.c:1018`): "Return a copy of
@@ -419,8 +494,10 @@
       ;; record's label - `define-as-prefix' puts "Prefix Command" there
       ;; in Emacs, and `make-sparse-keymap' takes it as PROMPT - and for
       ;; a *list* keymap the C's own scan: the first string element, or
-      ;; the prompt of the first keymap element.
+      ;; the prompt of the first keymap element. The argument goes through
+      ;; `get_keymap` first, as the C's does.
       ;;--------------------------------------------------------------
+      (set! keymap (or (%get-keymap keymap) keymap))
       (cond
        ((keymap-type? keymap) (keymap-label keymap))
        ((and (pair? keymap) (eq? (car keymap) 'keymap))
@@ -764,6 +841,12 @@
       ;; one when there is none), which is what makes
       ;; `(keymap "Title" (a . b) . PARENT)' a keymap that inherits.
       ;;--------------------------------------------------------------
+      ;; Emacs's `set_keymap_parent` follows a symbol to its function
+      ;; definition and *stores the keymap*: measured,
+      ;; `(keymap-parent m)` after `(set-keymap-parent m 'prefix-sym)` is
+      ;; the keymap, not the symbol.
+      (set! keymap (or (%get-keymap keymap) keymap))
+      (set! parent (if parent (or (%get-keymap parent) parent) #f))
       (unless (or (not parent) (keymapp parent))
         (error "not a keymap" parent))
       (unless (or (keymap-type? keymap)
@@ -1074,10 +1157,11 @@
 
     (define (%keymap-and-own value)
       ;; `get_keymap (VALUE, 0, true)`: VALUE itself when it is a keymap,
-      ;; and nil otherwise. This tree's keymaps are values, so it is the
-      ;; `keymapp` test.
+      ;; and nil otherwise - which is `%get-keymap`, symbols included.
+      ;; The `keymapp` arm keeps the `(keymap ...)` list spelling, which
+      ;; `%get-keymap` also answers; the `or` is shape symmetry.
       ;;--------------------------------------------------------------
-      (and (keymapp value) value))
+      (or (%get-keymap value) (and (keymapp value) value)))
 
     (define (access-keymap keymap event . rest)
       ;; GNU Emacs's `access_keymap' (`keymap.c:491'): the binding of one
@@ -1112,6 +1196,13 @@
             (event (if (char? event) (char->integer event) event)))
         (unless (or (integer? event) (symbol? event))
           (error "access-keymap: not an event" event))
+        ;; `access_keymap_1` opens with `get_keymap (keymap, 0, true)': a
+        ;; symbol naming a prefix command (or holding a list keymap) is
+        ;; the keymap it names. **`or` and not a bare reassignment**: a
+        ;; plain *list of keymaps* - not the `(keymap ...)` spelling -
+        ;; is not a keymap object, and `%get-keymap` answers #f for it;
+        ;; the walk below is what searches it.
+        (set! keymap (or (%get-keymap keymap) keymap))
         (cond
          ((not keymap) #f)
          ((pair? keymap)
@@ -1168,6 +1259,9 @@
       ;; function here, so that arm is not carried.
       ;;--------------------------------------------------------------
       (or (keymap-type? object)
+          ;; "or a symbol whose function definition is itself a keymap"
+          ;; - the registry is that function cell here.
+          (and (symbol? object) (and (%get-keymap object) #t))
           (and (pair? object) (eq? (car object) 'keymap))))
 
     (define (%keymap-t-default keymap)
@@ -1253,6 +1347,7 @@
       ;;--------------------------------------------------------------
       (let ((accept-default (and (pair? rest) (car rest))))
         (let ((events (keymap-index key)))
+          (set! keymap (or (%get-keymap keymap) keymap))
           (cond
            ;; `if (length == 0) return keymap;'
            ((not events) keymap)
@@ -1271,8 +1366,8 @@
                  ;; return make_fixnum (idx);' - and `get_keymap' takes a
                  ;; keymap *list* too, which is what `access-keymap' can
                  ;; answer when the key is a prefix in two maps.
-                 ((not (keymapp cmd)) (+ n 1))
-                 (else (loop (cdr rest) cmd (+ n 1)))))))))))
+                 ((not (%get-keymap cmd)) (+ n 1))
+                 (else (loop (cdr rest) (%get-keymap cmd) (+ n 1)))))))))))
 
     (define (%keymap-lookup keymap key)
       ;; GNU Emacs's `Flookup_key' (`keymap.c:1264'): "Look up the
@@ -1287,6 +1382,10 @@
       ;; event is looked up.
       ;;--------------------------------------------------------------
       (let ((events (keymap-index key)))
+        ;; `or`: a plain list of keymaps is not a keymap *object* and
+        ;; `%get-keymap` answers #f for it; `%maps-event-binding` below
+        ;; is what searches it.
+        (set! keymap (or (%get-keymap keymap) keymap))
         (cond
          ((not keymap) #f)
          ((not events) keymap)
@@ -1298,7 +1397,7 @@
              (else
               (let ((cmd (access-keymap map (car rest))))
                 (cond
-                 ((keymapp cmd) (loop (cdr rest) cmd))
+                 ((%get-keymap cmd) (loop (cdr rest) (%get-keymap cmd)))
                  ;; **A command before the end of the sequence.** The C
                  ;; answers `idx' - "key is too long" (`Flookup_key',
                  ;; `keymap.c:1289') - and this answers the command
@@ -1364,7 +1463,7 @@
       (let ((events (keymap-index keys)))
         (unless events
           (error "Empty key is invalid"))
-        (let loop ((rest events) (map keymap) (seen '()))
+        (let loop ((rest events) (map (or (%get-keymap keymap) keymap)) (seen '()))
           (cond
            ((null? (cdr rest))
             (store-in-keymap map (car rest) command))
@@ -1373,8 +1472,8 @@
               (cond
                ((not cmd) (loop (cdr rest) (define-as-prefix map (car rest))
                                 (cons (car rest) seen)))
-               ((keymap-type? cmd)
-                (loop (cdr rest) cmd (cons (car rest) seen)))
+               ((%get-keymap cmd)
+                (loop (cdr rest) (%get-keymap cmd) (cons (car rest) seen)))
                (else
                 (error (string-append
                         "Key sequence " (key-description events)
@@ -1452,14 +1551,15 @@
       ;; quoted argument values here, as every keyword argument in this
       ;; tree is (`(define-keymap ':parent m "C-u" c)`).
       ;;
-      ;; **`:full`, `:prefix` and `:menu` are not carried**: the first
-      ;; needs `make-keymap` (a char-table keymap) and the second
-      ;; `define-prefix-command`, neither of which this tree has, and
-      ;; `:menu` needs `easy-menu-define` - a *macro* in
-      ;; `(schemacs core easymenu)`, which a procedure cannot call at
-      ;; run time at all. Each raises naming what it waits for.
-      ;; `:suppress` and the duplicate-key message go through the two
-      ;; seams above because `suppress-keymap` and `message` are
+      ;; **`:menu` is not carried**: it needs `easy-menu-define` - a
+      ;; *macro* in `(schemacs core easymenu)`, which a procedure cannot
+      ;; call at run time at all - and it raises naming what it waits
+      ;; for. `:full` is `make-keymap` and `:prefix` is
+      ;; `define-prefix-command` (`subr.el:1398`), which answers the
+      ;; *symbol*; the bindings that follow resolve it through
+      ;; `%get-keymap`, and the function answers the symbol, as Emacs
+      ;; does. `:suppress` and the duplicate-key message go through the
+      ;; two seams above because `suppress-keymap` and `message` are
       ;; `subr.el`'s and `editfns.c`'s, above this library. transient's
       ;; keymaps use only `:parent` and bare pairs.
       ;;--------------------------------------------------------------
@@ -1499,10 +1599,8 @@
               (let ((keymap
                      (cond
                       (keymap keymap)
-                      (prefix
-                       (error "define-keymap: :prefix needs `define-prefix-command`, which is not ported"))
-                      (full
-                       (error "define-keymap: :full needs `make-keymap`, which is not ported"))
+                      (prefix (define-prefix-command prefix #f name))
+                      (full (make-keymap name))
                       (name (make-sparse-keymap name))
                       (else (make-sparse-keymap)))))
                 (when suppress

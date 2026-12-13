@@ -92,7 +92,7 @@
                 butlast listify-key-sequence string-trim copy-tree
                 *minor-mode-list* alist-get posn-point event-start
                 string-prefix-p)
-          (only (schemacs dispnew) noninteractive)
+          (only (schemacs dispnew) noninteractive ding)
           (only (schemacs core byte-run) define-obsolete-variable-alias)
           (only (schemacs lread) read-from-string)
           (only (schemacs fns) sort string< copy-sequence take drop
@@ -5030,10 +5030,12 @@ prefix argument and pivot to `transient-update'."
       (transient--invalid "Inapt command"))
 
     (define (transient--invalid msg)
-      ;; Emacs's `ding` is not ported; the message is all. `view-lossage`
-      ;; and `display-warning`'s inconsistent-state arm are carried
-      ;; below only where their primitives exist - `display-warning` is
-      ;; `(schemacs core warnings)`'s, `other-window` is window.scm's.
+      ;; `(ding)` first, then the message - `transient.el:3460`'s body.
+      ;; `view-lossage` and `display-warning`'s inconsistent-state arm are
+      ;; carried below only where their primitives exist -
+      ;; `display-warning` is `(schemacs core warnings)`'s,
+      ;; `other-window` is window.scm's.
+      (ding)
       (message "%s: `%s' (Use `%s' to abort, `%s' for help)%s"
                msg
                (propertize (key-description (this-single-command-keys))

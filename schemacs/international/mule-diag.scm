@@ -4,13 +4,9 @@
   ;; methods. What is here is the coding-system half: the ones the mode
   ;; line's coding-system item and `M-x describe-coding-system' use.
   ;;
-  ;; **`princ` and `standard-output` are not ported**, so the printers
-  ;; below `insert` into the help buffer where the C `princ`s to
-  ;; `standard-output` captured by `with-output-to-temp-buffer`. Every
-  ;; string they produce is Emacs 31.1's, measured with
-  ;; `emacs -Q --batch` and a look at `*Help*`. The shape of each
-  ;; function is Emacs's; only the printing primitive differs, and
-  ;; `%princ` is the one place it does.
+  ;; Every string the printers produce is Emacs 31.1's, measured with
+  ;; `emacs -Q --batch` and a look at `*Help*`. `with-help-window` binds
+  ;; `standard-output` to the help buffer, so `%princ` is `princ`.
   ;;
   ;; **Not carried, each with what it waits for:**
   ;;
@@ -22,17 +18,21 @@
   ;;     and flags): no ISO-2022 coding system is carried.
   ;;   - `:post-read-conversion` and `:pre-write-conversion`, which no
   ;;     coding system here has.
-  ;;   - `describe-current-coding-system`'s process and
-  ;;     `selection-coding-system` blocks: there are no subprocesses, and
-  ;;     `selection-coding-system` is read but the C's `boundp` test has
-  ;;     no counterpart - the variable is a parameter that is always
-  ;;     bound here, so its block is printed.
+  ;;   - `describe-current-coding-system`'s priority-order block:
+  ;;     `coding-system-priority-list` is not ported. Its process and
+  ;;     `selection-coding-system` blocks are printed (subprocesses
+  ;;     exist; the variable is a parameter that is always bound here,
+  ;;     where Emacs's `boundp` test can fail in principle).
   ;;   - `help-xref-button` in the charset list, and `print-coding-system`
   ;;     (the detailed printer) - nothing calls them yet.
 
   (import
     (scheme base)
     (only (guile) format string-prefix?)
+    (only (schemacs print) princ)
+    (only (schemacs process)
+          get-buffer-process process-coding-system
+          *default-process-coding-system*)
     (only (schemacs coding)
           coding-system-p coding-system-aliases coding-system-eol-type
           coding-system-mnemonic coding-system-doc-string coding-system-base
@@ -57,14 +57,11 @@
 
     (define (%princ object)
       ;; The C's `(princ OBJECT)`: the printed form of OBJECT into the
-      ;; help buffer. A string prints as itself, a symbol as its name -
-      ;; which is `princ`'s whole difference from `prin1` - and a
-      ;; character as the character.
+      ;; help buffer. `with-help-window` binds `standard-output` to it,
+      ;; so this is `princ`'s own call - a string prints as itself, a
+      ;; symbol as its name, and a character as the character.
       ;;--------------------------------------------------------------
-      (insert (cond ((string? object) object)
-                    ((symbol? object) (symbol->string object))
-                    ((char? object) (string object))
-                    (else (format #f "~a" object)))))
+      (princ object))
 
     (define (coding-system-type coding-system)
       ;; GNU Emacs's `coding-system-type` (`coding.c:10615`): "Return a
@@ -196,7 +193,9 @@
       "Display coding systems currently used, in detail."
       (interactive)
       (with-help-window (help-buffer)
-        (let ((buffer (current-buffer)))
+        (let* ((buffer (current-buffer))
+               (proc (get-buffer-process buffer))
+               (process-coding-systems (and proc (process-coding-system proc))))
           (%princ "Coding system for saving this buffer:\n  ")
           (if (local-variable-p 'buffer-file-coding-system buffer)
               (print-coding-system-briefly
@@ -209,7 +208,27 @@
           (%princ "Coding system for terminal output:\n  ")
           (print-coding-system-briefly (terminal-coding-system) #f)
           (%princ "Coding system for inter-client cut and paste:\n  ")
-          (print-coding-system-briefly (*selection-coding-system*) #f))))
+          (print-coding-system-briefly (*selection-coding-system*) #f)
+          ;; "Coding systems for process I/O" (`mule-diag.el:598`-`:603'):
+          ;; only when the buffer has a process.
+          (when (get-buffer-process buffer)
+            (%princ "Coding systems for process I/O:\n")
+            (%princ "  encoding input to the process: ")
+            (print-coding-system-briefly (cdr process-coding-systems) #f)
+            (%princ "  decoding output from the process: ")
+            (print-coding-system-briefly (car process-coding-systems) #f))
+          (%princ "Defaults for subprocess I/O:\n")
+          (%princ "  decoding: ")
+          (print-coding-system-briefly
+           (car (*default-process-coding-system*)) #f)
+          (%princ "  encoding: ")
+          (print-coding-system-briefly
+           (cdr (*default-process-coding-system*)) #f))))
+
+      ;; **Not carried**: the "Priority order for recognizing coding
+      ;; systems when reading files" block (`mule-diag.el:610`-`:627'),
+      ;; which prints `coding-system-priority-list` - that function is
+      ;; not ported (the detector has its own priority table).
 
     ;; The seam `mouse.scm`'s coding-system item reaches this command
     ;; through - `bindings.el`'s map calls `describe-coding-system`

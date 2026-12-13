@@ -149,7 +149,7 @@
           widget-group-value-create widget-field-activate
           *widget-forward-hook*)
     (only (schemacs help-fns) variable-at-point read-face-name face-at-point
-          ensure-empty-lines)
+          ensure-empty-lines *customize-package-emacs-version-alist-function*)
     (only (schemacs core icons)
           icon-complete-spec icon-documentation icon-spec-keywords
           icon-spec-values iconp)
@@ -185,7 +185,10 @@
     (only (schemacs apropos) apropos-parse-pattern apropos-read-pattern
           apropos-regexp)
     (only (schemacs simple) capitalize-region buffer-disable-undo buffer-enable-undo
-          count-lines atomic-change-group)
+          count-lines atomic-change-group newline-and-indent)
+    ;; The custom-file writer lays a long value out the way Emacs does,
+    ;; with `indent-pp-sexp` (`cus-edit.el:5270`).
+    (only (schemacs core pp) pp-to-string indent-pp-sexp)
     (only (schemacs doc) documentation-property)
     (only (schemacs fns) copy-sequence nreverse string-lessp
           symbol-name nth concat plist-get string-search mapcar mapcan %length)
@@ -1570,11 +1573,7 @@ item in another window.\n\n")))
     (widget-put (get 'item 'widget-type) ':custom-show #t)
     (widget-put (get 'editable-field 'widget-type)
                 ':custom-show (lambda (widget value)
-                                ;; Emacs uses `pp-to-string' here; this
-                                ;; tree's printer is the object printer,
-                                ;; which answers the same questions - is
-                                ;; there a newline in it, is it long?
-                                (let ((printed (prin1-to-string value)))
+                                (let ((printed (pp-to-string value)))
                                   (cond ((string-search "\n" printed) #f)
                                         ((> (%length printed) 40) #f)
                                         (else #t)))))
@@ -5920,9 +5919,7 @@ Optional EVENT is the location for the menu."
     ;;     latter; both land on the same file).
     ;;   * The variable sweep is `custom-variable-names' and the face
     ;;     sweep is `face-list', where Emacs uses `mapatoms'.
-    ;;   * `pp'/`indent-pp-sexp' are not ported, so a long value is
-    ;;     written on one line instead of being re-indented; and
-    ;;     `print-escape-control-characters' is not carried, so the
+    ;;   * `print-escape-control-characters' is not carried, so the
     ;;     binding it has in `custom-save-all' is absent.
     ;;   * `custom-save-icons' is not carried - this tree has no icons
     ;;     customization - and `file-precious-flag', which `save-buffer'
@@ -6199,7 +6196,21 @@ This function does not save the buffer."
                  (insert " '(")
                  (insert (prin1-to-string symbol))
                  (insert " ")
-                 (insert (prin1-to-string (car value)))
+                 ;; "Output an element for this variable. ... VALUE-FORM
+                 ;; is an expression to return the customized value"
+                 ;; (`cus-edit.el:5245'-`:5271'): a value whose printed
+                 ;; form is 60 characters or more starts on a new line
+                 ;; and is re-indented by `indent-pp-sexp'.
+                 (let ((val (prin1-to-string (car value))))
+                   (if (< (%length val) 60)
+                       (insert val)
+                       (begin
+                         (newline-and-indent)
+                         (let ((beginning-of-val (point)))
+                           (insert val)
+                           (save-excursion
+                             (goto-char beginning-of-val)
+                             (indent-pp-sexp 1))))))
                  (when (or now (%custom-nonnil requests) (%custom-nonnil comment))
                    (insert " ")
                    (insert (prin1-to-string now))
@@ -7171,5 +7182,11 @@ name."
                                custom-icon-mark-to-reset-standard)
     (widget-register-function! 'custom-toggle-hide-icon
                                custom-toggle-hide-icon)
+
+    ;; `describe-variable-custom-version-info` reads the package alist
+    ;; through this seam, because that library is below this one - see
+    ;; the parameter's note there.
+    (*customize-package-emacs-version-alist-function*
+     (lambda () customize-package-emacs-version-alist))
 
     ))

@@ -36,6 +36,8 @@
           set-buffer-local-value! kill-local-variable local-variable-p
           major-mode buffer-fill-column set!buffer-fill-column)
     (only (schemacs editfns) message)
+    ;; `c-read-offset` dings on an invalid input (`cc-styles.el:465`).
+    (only (schemacs dispnew) ding)
     (only (schemacs minibuffer)
           make<history>
           completing-read read-from-minibuffer eval-minibuffer)
@@ -335,9 +337,11 @@ STYLE using `c-set-style' if the optional SET-P flag is non-nil."
           (if (c-valid-offset input)
               (set! offset input)
               ;; "error, but don't signal one, keep trying to read an
-              ;; input value" - `ding' is not ported, so the message is
-              ;; the whole report and the prompt becomes the error text.
-              (set! prompt errmsg)))
+              ;; input value" - `(ding)` and the prompt becomes the
+              ;; error text (`cc-styles.el:465`).
+              (begin
+                (ding)
+                (set! prompt errmsg))))
         (loop)))
     offset))
 

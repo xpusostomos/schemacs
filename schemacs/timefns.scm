@@ -73,6 +73,7 @@
           make-lisp-time
           lisp-time-arguments
           encode-time
+          set-time-zone-rule
           time-equal-p
           time-less-p
           time-add
@@ -315,6 +316,66 @@
                     (setenv "TZ" old)
                     (unsetenv "TZ"))
                 (tzset))))))
+
+    (define (%tz-rule-string zone)
+      ;; `tzlookup`'s `settz` string (`timefns.c:240`), which is *not*
+      ;; the one `%tz-string' builds: `set-time-zone-rule` hands the C
+      ;; library a TZ rule, so a fixed offset is spelled
+      ;; `<+HHMM>-HH:MM:SS` (POSIX's sign is the reverse of the
+      ;; offset's), where `encode-time` keeps "UTC0" and applies the
+      ;; offset itself.
+      ;;--------------------------------------------------------------
+      (define (hms seconds)
+        (list (quotient seconds 3600)
+              (quotient (remainder seconds 3600) 60)
+              (remainder seconds 60)))
+      (let ((offset (if (pair? zone) (car zone) zone)))
+        (if (and (pair? zone) (car zone) (pair? (cdr zone)))
+            (let* ((abbr (cadr zone))
+                   (parts (hms (abs offset)))
+                   (h (car parts)) (m (cadr parts)) (s (caddr parts)))
+              (string-append "<" (if (string? abbr) abbr "") ">"
+                             (if (< offset 0) "+" "-")
+                             (number->string h) ":"
+                             (if (< m 10) "0" "") (number->string m) ":"
+                             (if (< s 10) "0" "") (number->string s)))
+            (let* ((parts (hms (abs offset)))
+                   (h (car parts)) (m (cadr parts)) (s (caddr parts))
+                   (pad2 (lambda (n) (if (< n 10)
+                                         (string-append "0" (number->string n))
+                                         (number->string n))))
+                   (digits (string-append (pad2 h)
+                                          (if (or (not (= m 0)) (not (= s 0)))
+                                              (string-append
+                                               (pad2 m)
+                                               (if (not (= s 0)) (pad2 s) ""))
+                                              ""))))
+              (string-append "<" (if (< offset 0) "-" "+") digits ">"
+                             (if (< offset 0) "+" "-")
+                             (number->string h) ":"
+                             (if (< m 10) "0" "") (number->string m) ":"
+                             (if (< s 10) "0" "") (number->string s))))))
+
+    (define (set-time-zone-rule tz)
+      ;; GNU Emacs's `set-time-zone-rule` (`timefns.c:1967`): "Set the
+      ;; Emacs local time zone using TZ, a string specifying a time zone
+      ;; rule. If TZ is nil or `wall', use system wall clock time ...
+      ;; If TZ is t, use Universal Time." It changes only the C
+      ;; library's environment, not `process-environment` - the C says
+      ;; so in its own docstring - which is why this `setenv`s and does
+      ;; not touch `(schemacs env)`'s list; `tzset` is what makes the
+      ;; new rule take effect for the next `localtime`.
+      ;;--------------------------------------------------------------
+      (cond ((or (not tz) (eq? tz 'wall)) (unsetenv "TZ"))
+            ((eq? tz #t) (setenv "TZ" "UTC0"))
+            ((and (integer? tz) (= tz 0)) (setenv "TZ" "UTC0"))
+            ((or (integer? tz) (and (pair? tz) (integer? (car tz))))
+             (setenv "TZ" (%tz-rule-string tz)))
+            ((string? tz) (setenv "TZ" tz))
+            (else
+             (error "Invalid time zone specification: ~s" tz)))
+      (tzset)
+      #f)
 
     (define (encode-time time . rest)
       "Convert TIME to a timestamp.

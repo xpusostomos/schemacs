@@ -148,6 +148,7 @@
           face-list-p *face-name-history*
           *help-fns-describe-face-functions*
           describe-variable-custom-version-info
+   *customize-package-emacs-version-alist-function*
           help-fns--run-describe-functions
           help-fns--face-custom-version-info help-fns--face-attributes)
 
@@ -1188,15 +1189,24 @@ When called from Lisp, COMMAND may also be a function object."
                            obj))))))
             0)))
 
+    (define *customize-package-emacs-version-alist-function*
+      (make-parameter (lambda () '())))
+    ;; ^ `customize-package-emacs-version-alist' (`cus-edit.el`), the
+    ;; seam described on `describe-variable-custom-version-info` below.
+    ;; The default is an empty alist - the C's answer when no entry
+    ;; matches - and cus-edit installs the real reader as it loads.
+
     (define (describe-variable-custom-version-info variable . args)
       ;; GNU Emacs's `describe-variable-custom-version-info'
       ;; (`help-fns.el:1330'): the "introduced, or its default value was
       ;; changed, in version N of Emacs" paragraph, or nil.
       ;;
-      ;; The package arm is carried without
-      ;; `customize-package-emacs-version-alist` (not ported): a package
-      ;; version prints without the "that is part of Emacs %s" clause,
-      ;; which is what Emacs prints when the alist has no entry.
+      ;; **The package alist is a seam**: `customize-package-emacs-
+      ;; version-alist` is `cus-edit.el`'s, and that library is above
+      ;; this one (it imports `help-fns`), so the value arrives through
+      ;; `*customize-package-emacs-version-alist-function*`, installed by
+      ;; cus-edit as it loads. An alist with no entry answers nil, which
+      ;; is the C's `(assq package ...)` miss.
       ;;--------------------------------------------------------------
       (let ((custom-version (get variable 'custom-version))
             (cpv (get variable 'custom-package-version))
@@ -1216,9 +1226,19 @@ When called from Lisp, COMMAND may also be a function object."
                                   (car-safe rest)
                                   rest)))
                 (if (and package version)
-                    (set! output
-                          (format (concat "  This %s was introduced, or its default value was changed, in\n  version %s of the %s package.\n")
-                                  type version package))))))
+                    (let* ((alist ((*customize-package-emacs-version-alist-function*)))
+                           (pkg-versions (assq package alist))
+                           (emacsv (and pkg-versions
+                                        (assoc version (cdr pkg-versions)))))
+                      (set! output
+                            (format (concat
+                                     "  This %s was introduced, or its default value was changed, in\n  version %s of the %s package"
+                                     (if emacsv
+                                         (format " that is part of Emacs %s"
+                                                 (cdr emacsv))
+                                         "")
+                                     ".\n")
+                                    type version package)))))))
         output))
 
     (define *help-fns-describe-face-functions* (make-parameter '()))

@@ -112,6 +112,7 @@ SUITES = [
     'test/electric-test.scm',
     'test/engine-test.scm',
     'test/env-test.scm',
+    'test/external-clash-test.scm',
     'test/external/omarchy/omarchy-test.scm',
     'test/face-remap-test.scm',
     'test/faces-test.scm',
@@ -400,6 +401,25 @@ def report(p, result):
         return 0
 
 
+def not_ported_report():
+    """Print `tools/scan-not-ported.scm`'s summary.
+
+    A *report*, never a failure: a stale "not ported" note is a comment
+    to fix, and the plan that asks for this (`plans/NOT-PORTED-AUDIT.md`)
+    wants it re-run after every batch without gating anything on it.
+    """
+    try:
+        out = subprocess.run(
+            ['guile', '-s', os.path.join(REPO, 'tools/scan-not-ported.scm')],
+            capture_output=True, text=True, timeout=300).stdout
+    except Exception as exc:            # missing guile, a hung walk
+        print('scan-not-ported: could not run (%s)' % exc)
+        return
+    lines = [l for l in out.splitlines() if l.startswith('scan-not-ported:')]
+    print('')
+    print(lines[-1] if lines else 'scan-not-ported: no output')
+
+
 def parse_jobs(argv):
     """`-j N`, `--jobs N`, `--jobs=N`, `-jN`; the rest are suite paths."""
     jobs = int(os.environ.get('SUITES_JOBS', '4'))
@@ -425,11 +445,14 @@ def parse_jobs(argv):
 
 def main():
     jobs, paths = parse_jobs(sys.argv[1:])
+    full_run = not paths
     paths = paths or SUITES
     bad = 0
     if jobs == 1:
         for p in paths:
             bad += report(p, run(p))
+        if full_run:
+            not_ported_report()
         return 1 if bad else 0
     # Output stays in the list's order: every suite is submitted at
     # once, and the answers are collected in `paths` order - so a slow
@@ -439,6 +462,8 @@ def main():
         futures = [pool.submit(run, p) for p in paths]
         for p, future in zip(paths, futures):
             bad += report(p, future.result())
+    if full_run:
+        not_ported_report()
     return 1 if bad else 0
 
 

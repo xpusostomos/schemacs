@@ -90,6 +90,9 @@
           forward-sexp forward-list up-list beginning-of-defun end-of-defun)
     (only (schemacs cmds) forward-char beginning-of-line)
     (only (schemacs core shorthands) shorthands-intern)
+    ;; `read-library-name`'s default guess is asked through files.scm's
+    ;; seam; see the install at the end of this library.
+    (only (schemacs files) *thing-at-point-function*)
     (only (schemacs lread) read-from-string)
     (only (schemacs core rx) rx)
     (only (schemacs core seq) seq-some seq-reduce)
@@ -1045,5 +1048,10 @@ overlay) set."
                 (cons 'symbol forward-symbol)
                 (cons 'sexp forward-sexp)
                 (cons 'list forward-list)))
+
+    ;; `read-library-name`'s default guess (`find-func.el:358`) - the seam
+    ;; `files.scm` declares, installed here because `files` cannot import
+    ;; this library (shorthands -> lisp-mode -> prog-mode -> files).
+    (*thing-at-point-function* thing-at-point)
 
     ))

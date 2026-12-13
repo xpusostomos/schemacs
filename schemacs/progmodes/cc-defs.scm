@@ -68,6 +68,8 @@
           skip-syntax-forward skip-syntax-backward)
     ;; `c-skip-ws-chars-*' and the scan-lists wrappers move point and
     ;; narrow.
+    ;; `c-benign-error` dings (`cc-defs.el:247`).
+    (only (schemacs dispnew) ding)
     (only (schemacs editfns) point goto-char point-min point-max
           save-restriction narrow-to-region char-after char-before eolp
           save-excursion delete-and-extract-region message)
@@ -226,11 +228,10 @@
   ;; `cc-defs.el:241': "Formats an error message for the echo area and
   ;; dings, i.e. like `error' but doesn't abort." Emacs's macro signals
   ;; a `c-benign-error' condition, which is caught by `c-safe' and the
-  ;; like; this tree's `c-safe' catches every error, so the message is
-  ;; all the behavior there is. `ding' is not ported anywhere in the
-  ;; tree (the same named departure `novice.scm' carries), so the
-  ;; echo-area half is the whole of it.
-  (apply message format-string args))
+  ;; like; this tree's `c-safe' catches every error, so what the C does
+  ;; is the message and the ding (`cc-defs.el:246`).
+  (apply message format-string args)
+  (ding))
 
 (define (c-keep-region-active)
   ;; `cc-defs.el:2092': "Do whatever is necessary to keep the region

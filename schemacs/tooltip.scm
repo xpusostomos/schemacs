@@ -29,8 +29,6 @@
   ;; at the bottom of this file.
   ;;
   ;; **Not carried**, each because what it needs is not ported:
-  ;; `tooltip-process-prompt-regexp` and `tooltip-strip-prompt` (they read
-  ;; a process's buffer, and there are no subprocesses here);
   ;; `x-pre-popup-menu-hook` (the hook does not exist in this tree, so a
   ;; tooltip is not hidden when a menu pops up); `menu-or-popup-active-p`
   ;; (the NS-only guard in `tooltip-show-help`, and there is no NS here);
@@ -60,12 +58,19 @@
           posn-window posn-point event-end)
     (only (schemacs faces) face-attribute)
     (only (schemacs textprop) add-face-text-property)
-    (only (schemacs fns) copy-sequence equal-including-properties)
+    (only (schemacs fns) copy-sequence equal-including-properties concat)
     (only (schemacs timefns) current-time float-time time-less-p)
     (only (schemacs calendar time-date) time-since)
     (only (schemacs buffer) with-current-buffer)
     (only (schemacs simple) use-region-p)
-    (only (schemacs search) looking-at)
+    ;; `tooltip-process-prompt-regexp`/`tooltip-strip-prompt` match and
+    ;; strip a process prompt.
+    (only (schemacs search) looking-at string-match match-beginning
+          save-match-data)
+    ;; The process a tooltip prompt belongs to: `process-buffer` is
+    ;; `process.c`'s, `comint-prompt-regexp` is the comint buffer's.
+    (only (schemacs process) process-buffer)
+    (only (schemacs comint) comint-prompt-regexp)
     (only (schemacs syntax) skip-syntax-backward skip-syntax-forward
           syntax-ppss))
 
@@ -426,9 +431,35 @@ This variable has effect only on GUI frames."
                 (buffer-substring (region-beginning) (region-end)))
               (tooltip-identifier-from-point point)))))
 
-    ;; `tooltip-process-prompt-regexp` and `tooltip-strip-prompt` are
-    ;; not carried: they read `comint-prompt-regexp` out of a *process*
-    ;; buffer, and there are no subprocesses in this tree.
+    (define (tooltip-process-prompt-regexp process)
+      ;; GNU Emacs's `tooltip-process-prompt-regexp` (`tooltip.el:327`):
+      ;; "Return regexp matching the prompt of PROCESS at the end of a
+      ;; string. The prompt is taken from the value of
+      ;; `comint-prompt-regexp' in the buffer of PROCESS."
+      ;;
+      ;; The `comint-prompt-regexp` reader answers the buffer's value
+      ;; with the global `"^"` as its default, which is what Emacs's
+      ;; `with-current-buffer` read of the variable answers.
+      ;;--------------------------------------------------------------
+      (let ((prompt-regexp (with-current-buffer (process-buffer process)
+                             (comint-prompt-regexp))))
+        (concat "\n*"
+                ;; "Most start with `^' but the one for `sdb' cannot be
+                ;; easily stripped. Code the prompt for `sdb' fixed
+                ;; here."
+                (if (char=? (string-ref prompt-regexp 0) #\^)
+                    (substring prompt-regexp 1)
+                    "\\*")
+                "$")))
+
+    (define (tooltip-strip-prompt process output)
+      ;; GNU Emacs's `tooltip-strip-prompt`: "Return OUTPUT with any
+      ;; prompt of PROCESS stripped from its end."
+      ;;--------------------------------------------------------------
+      (save-match-data
+        (if (string-match (tooltip-process-prompt-regexp process) output)
+            (substring output 0 (match-beginning 0))
+            output)))
 
     ;;----------------------------------------------------------------
     ;; Tooltip help - `tooltip.el:351`

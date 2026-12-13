@@ -28,7 +28,7 @@
           caddr cdddr cadddr cddddr make-hash-table hash-ref hash-set!
           parameter?)
     ;; `push` is `subr.el`'s own macro and lives in `syntax-macros` here.
-    (only (schemacs core syntax-macros) push)
+    (only (schemacs core syntax-macros) dolist push)
     (only (schemacs hook-table)
           hook-name-bound? hook-name-value hook-name-parameter
           hook-name-setter set-hook-name-value!)
@@ -175,6 +175,7 @@
    string-to-list drop-while all member-if any number-sequence
    minusp plusp zerop forward-whitespace forward-symbol
    make-progress-reporter progress-reporter-make progress-reporter-update
+   dolist-with-progress-reporter
    progress-reporter-force-update progress-reporter-done
    progress-reporter-text progress-reporter-context
    progress-reporter-do-update progress-reporter-echo-area
@@ -2763,6 +2764,40 @@ backwards ARG times if negative."
       "Print reporter's message followed by word \"done\" in echo area."
       (run-hook-with-args *progress-reporter-update-functions*
                           reporter 'done #f))
+
+    (define-syntax dolist-with-progress-reporter
+      (syntax-rules ()
+        ((_ (var lst) reporter body ...)
+         (let ((prep reporter)
+               (count 0)
+               (items lst))
+           (if (string? prep)
+               (set! prep (make-progress-reporter prep 0 (length items))))
+           (dolist (var items)
+             body ...
+             (set! count (+ count 1))
+             (progress-reporter-update prep count))
+           (progress-reporter-done prep)
+           #f))
+        ((_ (var lst result) reporter body ...)
+         (let ((prep reporter)
+               (count 0)
+               (items lst))
+           (if (string? prep)
+               (set! prep (make-progress-reporter prep 0 (length items))))
+           (dolist (var items)
+             body ...
+             (set! count (+ count 1))
+             (progress-reporter-update prep count))
+           (progress-reporter-done prep)
+           result))))
+    ;; ^ GNU Emacs's `dolist-with-progress-reporter' (`subr.el:7353'):
+    ;; "Loop over a list and report progress in the echo area." The two
+    ;; rules are the optional RESULT: Emacs's `(or ,@(cdr (cdr spec))
+    ;; nil)' answers RESULT (or nil), so the result form is evaluated
+    ;; *after* the loop, as it is there. The reporter is evaluated once
+    ;; and a string makes a reporter at run time, which is Emacs's own
+    ;; `(when (stringp ,prep) (setq ...))' - not an expansion-time test.
 
     ;;----------------------------------------------------------------
     ;; Version strings - `subr.el:7384-7612'

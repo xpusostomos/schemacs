@@ -1041,9 +1041,12 @@
     ;;
     ;; Emacs's macros put the properties under `with-silent-modifications'
     ;; at the call sites - the sws functions do that themselves - and
-    ;; their optional debug faces are not carried (`facep' is not ported,
-    ;; and no debug face is defined). `c-debug-sws-msg' is Emacs's
-    ;; no-op-by-default message macro.
+    ;; their optional debug faces are Emacs's, and Emacs itself has them
+    ;; commented out (`cc-engine.el:1862`), so `(facep
+    ;; 'c-debug-is-sws-face)` is nil there and the macros are the plain
+    ;; `put-text-property`/`remove-text-properties` calls this port
+    ;; writes. `c-debug-sws-msg' is Emacs's no-op-by-default message
+    ;; macro.
     (define (c-debug-sws-msg . args) #f)
 
     (define (c-put-is-sws beg end)
@@ -5960,8 +5963,9 @@
     ;;
     ;; Between this region and `c-forward-keyword-clause' (`:8667')
     ;; Emacs has `c-neutralize-*', `c-depropertize-ml-string' and
-    ;; `c-before-after-change-check-c++-modules', which are not ported
-    ;; (they need cc-mode's `syntax-table' property machinery);
+    ;; `c-before-after-change-check-c++-modules'; they are ported, but
+    ;; lower in this file (with the ml-string and C++20 module change
+    ;; machinery) and in `cc-mode.scm', where their callers are.
     ;; `c-forward-keyword-clause' and its two macros need
     ;; `c-forward-type' and `c-forward-name', the declaration engine.
     ;;------------------------------------------------------------------
@@ -6645,12 +6649,12 @@
       (set!c-found-types (make-hash-table)))
 
     ;; `c-fontify-new-found-type' is `cc-fonts.el''s (`:2643'), and
-    ;; cc-fonts is not ported. It is called whenever a new type that
+    ;; `cc-fonts.scm` defines it. It is called whenever a new type that
     ;; looks like a plain symbol is added, and its job is to put a
     ;; `c-found-type' property on the occurrences so later font-lock
     ;; passes colour them. Nothing in the parser depends on the answer,
-    ;; so this is a seam with a do-nothing default that cc-fonts
-    ;; replaces when it lands - not a guess at the fontification.
+    ;; so this is a seam with a do-nothing default, which `cc-fonts.scm`
+    ;; installs as it loads.
     (define *c-fontify-new-found-type-function* (make-parameter (lambda (type) #f)))
 
     (define (c-add-type-1 from to)
@@ -13492,9 +13496,8 @@
             string<?))
 
     ;; `cc-engine.el:6957': "Shut up the byte compiler." `cc-mode.el:569'
-    ;; defines it (buffer-local), and cc-mode is not ported yet; the slot
-    ;; and its accessors are here, and the setter is what cc-mode's
-    ;; before-change function will call.
+    ;; defines it (buffer-local); the slot and its accessors are here,
+    ;; and `cc-mode.scm`'s before-change function is what sets it.
     (define (c-maybe-stale-found-type)
       (buffer-local-value (current-buffer) 'c-maybe-stale-found-type #f))
     (define (set!c-maybe-stale-found-type value)
@@ -13666,9 +13669,9 @@
               (point))))))
 
     ;; "Set by c-common-init in cc-mode.el." Emacs makes them
-    ;; buffer-local; the slot and its accessors stand in (cc-mode.el's
-    ;; change hooks are not ported yet - `c-restore-<>-properties' and
-    ;; its siblings are what read them until they are).
+    ;; buffer-local, as the slot and its accessors here are; `cc-mode.scm`
+    ;; sets them from its change hooks, and `c-restore-<>-properties' and
+    ;; its siblings read them.
     (define (c-new-BEG)
       (buffer-local-value (current-buffer) 'c-new-BEG 0))
     (define (set!c-new-BEG value)
@@ -14086,7 +14089,7 @@
     ;; `c-before-change-check-ml-strings' and
     ;; `c-after-change-unmark-ml-strings' - is beside
     ;; `c-ml-string-in-end-delim' below; what calls it is cc-mode's
-    ;; `c-before-change' / `c-after-change', not ported yet.
+    ;; `c-before-change' / `c-after-change', in `cc-mode.scm`.
     (define (c-maybe-re-mark-ml-string)
       ;; "When this function is called, point is immediately after a \"
       ;; which opens a string. If this \" is the characteristic \" of a
@@ -14199,8 +14202,8 @@
     ;; above, in the C's own order. This section keeps the two ml-string
     ;; helpers `cc-fonts.el''s `c-font-lock-ml-strings' calls; the rest of
     ;; the multi-line string section (the delim walks, `c-before-change-
-    ;; check-ml-strings' and `c-after-change-unmark-ml-strings') waits on
-    ;; `cc-mode.el''s change hooks, which are not ported.
+    ;; check-ml-strings' and `c-after-change-unmark-ml-strings') is lower
+    ;; in this file, and `cc-mode.scm`'s change hooks call it.
 
     (define (c-depropertize-ml-string-delims string-delims)
       ;; "Remove any syntax-table text properties from the multi-line

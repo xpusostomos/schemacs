@@ -4,10 +4,19 @@
  (only (srfi 64) test-assert test-equal test-eq test-begin test-end)
  (only (guile) setvbuf)
  (prefix (schemacs minibuffer) mi:)
- (only (schemacs frame) *minibuffer*)
+ (only (oop goops) make)
+ (only (schemacs test-display) <test-display>)
+ (only (schemacs dispnew) current-display)
+ (only (schemacs frame) *minibuffer* new-frame *current-frame*
+       *echo-area-buffer* *default-frame-alist* frame-selected-window
+       set-window-buffer!)
  (only (schemacs buffer) allocate-buffer *current-buffer*
-       set-buffer-local-value!)
- (only (schemacs editfns) insert goto-char point-max)
+       set-buffer-local-value! with-current-buffer)
+ ;; The seam `indent-for-tab-command` calls `completion-at-point`
+ ;; through; `(schemacs minibuffer)` installs it from this library.
+ (only (schemacs indent) *completion-at-point-function*)
+ (only (schemacs editfns) insert goto-char point-max point point-min
+       buffer-substring-no-properties)
  (only (schemacs subr) user-error error-message-string))
 
 ;; Unbuffered output, so a run that hangs shows where it got to.
@@ -232,3 +241,40 @@
                 (parameter))))
 
 (test-end "schemacs_editor_minibuffer_history_variables")
+
+;;--------------------------------------------------------------------
+;; `completion-at-point` and the seam `indent-for-tab-command` reaches it
+;; through
+;;
+;; "TAB ... completes the text at point" when `tab-always-indent' is
+;; `complete` (`indent.el:195`): the arm calls `completion-at-point`,
+;; which is this library's command, through a seam `(schemacs indent)`
+;; declares. Until 2026-12-12 nothing installed it, so the seam raised
+;; "completion-at-point is not ported" although the command existed.
+
+(test-begin "schemacs_editor_minibuffer_completion_at_point")
+
+(test-assert "the completion-at-point seam is installed"
+             (eq? (*completion-at-point-function*) mi:completion-at-point))
+
+;; `completion-at-point` passes START as a *marker*
+;; (`minibuffer.el:3340`), and Emacs's `<=` coerces it; Scheme's does not.
+;; Calling the seam is what TAB's arm does.
+(test-equal '("apple" #t)
+  (let ((ed (allocate-buffer)))
+    (current-display (make <test-display>))
+    (*default-frame-alist* '())
+    (let ((frame (new-frame ed 24 80)))
+      (parameterize ((*current-frame* frame) (*echo-area-buffer* #f)
+                     (*current-buffer* ed))
+        (set-window-buffer! (frame-selected-window frame) ed)
+        (with-current-buffer ed (insert "app"))
+        (parameterize ((mi:*completion-at-point-functions*
+                        (list (lambda ()
+                                (list (point-min) (point) (list "apple"))))))
+          (let ((result (mi:completion-at-point)))
+            (list (with-current-buffer ed
+                    (buffer-substring-no-properties (point-min) (point-max)))
+                  result)))))))
+
+(test-end "schemacs_editor_minibuffer_completion_at_point")

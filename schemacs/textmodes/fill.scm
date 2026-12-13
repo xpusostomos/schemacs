@@ -21,16 +21,20 @@
   ;;     parameter and the ordinary read is the buffer's own value.
   ;;   * `default-justification` is `:local t` in Emacs and a plain
   ;;     parameter here: nothing can set it per buffer yet.
-  ;;   * `\c|` is Emacs's "break here" **character category**, and
-  ;;     `char-category-set` is not ported - there is no category table
-  ;;     (`charset.c`). The three places `fill.el` searches for it are
-  ;;     therefore the plain `[ \t]` searches, and a CJK line is broken
-  ;;     where a space is and nowhere else. `fill-find-break-point`'s
-  ;;     table is empty for the same reason (`char-script-table`).
-  ;;   * `invisible-p` (`xdisp.c`) is not ported, so
-  ;;     `fill-nobreak-invisible` cannot see an `invisible` property and
-  ;;     answers "visible" for everything. The variable is read; the
-  ;;     question it asks has no reader here.
+  ;;   * `\c|` is Emacs's "break here" **character category**, and both
+  ;;     `char-category-set` and the regexp engine's `\c` work here
+  ;;     (`(schemacs category)`, `regex-emacs.scm`). What is still
+  ;;     missing is the other half of `fill-move-to-break-point`: the
+  ;;     `\c|` regexp arms are the plain `[ \t]` searches in this port
+  ;;     (a CJK line is broken where a space is and nowhere else), and
+  ;;     `fill-find-break-point` is a no-op because `kinsoku.el` (its
+  ;;     `kinsoku' function) and `charset-after` are not ported. Porting
+  ;;     those three and the two char-table registrations
+  ;;     (`fill.el:417`-`:440`) is what closes it.
+  ;;   * `fill-nobreak-invisible`'s `(invisible-p (point))` is still not
+  ;;     read by `fill-nobreak-p` - `invisible-p` *is* ported
+  ;;     (`textprop.scm`), and the predicate's body is the one place the
+  ;;     port does not call it.
   ;;   * `with-buffer-unmodified-if-unchanged` is `subr-x.el`'s and is
   ;;     defined here: `fill-paragraph` is its only caller in the tree
   ;;     and the state it needs - `buffer-hash` (`fns.scm`) and the
@@ -964,10 +968,9 @@ the parameter and the buffer's own value is the slot."
       ;; "Give newline the properties of the space(s) it replaces"
       (set-text-properties (- (point) 1) (point)
                            (fill-text-properties-at (point)))
-      ;; The C's second conjunct is `(match-end 2)' on the `\c|' half of
-      ;; its regexp and `(aref (char-category-set ...) ?|)' - neither is
-      ;; available, and both ask "is this a no-space script". See the
-      ;; header.
+      ;; The C's `(match-end 2)' is on the optional `\c|' half of its
+      ;; regexp; the port's regexp has no such half, so only the
+      ;; `char-category-set` half is asked. See the header.
       (if (and (looking-at "\\( [ \t]*\\)")
                (aref-category-break-p (or (char-before (- (point) 1))
                                           #\nul)))
@@ -977,9 +980,7 @@ the parameter and the buffer's own value is the slot."
           (put-text-property (- (point) 1) (point) 'fill-space
                              (match-string 1)))
       ;; "If we don't want breaks in invisible text, don't insert an
-      ;; invisible newline." - `invisible-p` is not ported; the
-      ;; `remove-text-properties` below is the C's line and is harmless
-      ;; without it.
+      ;; invisible newline." - Emacs's line, verbatim.
       (if *fill-nobreak-invisible*
           (remove-text-properties (- (point) 1) (point) '(invisible #t)))
       (if (or (*fill-prefix*)
@@ -2757,10 +2758,10 @@ unless optional argument SOFT is non-nil."
                   (cond
                    ;; "If there's an adaptive prefix, use it unless we're
                    ;; inside a comment and the prefix is not a comment
-                   ;; starter." (The comment test is
-                   ;; `comment-valid-prefix-p`, which is not ported; the
-                   ;; prefix is used as it stands - see the variable's
-                   ;; note above.)
+                   ;; starter." - Emacs's own comment on this arm
+                   ;; (`simple.el:9238`), whose body is the plain
+                   ;; fill-prefix use below; `comment-valid-prefix-p` is
+                   ;; ported and is used by `comment-indent-new-line`.
                    ((*fill-prefix*)
                     (indent-to-left-margin)
                     (insert-and-inherit (*fill-prefix*)))

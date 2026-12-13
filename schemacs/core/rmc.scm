@@ -89,7 +89,9 @@
     (only (schemacs buffer)
           get-buffer-create with-current-buffer erase-buffer)
     (only (schemacs editfns) insert goto-char point-min)
-    (only (schemacs window) display-buffer))
+    (only (schemacs window) display-buffer)
+    ;; `(ding)` on an invalid choice (`rmc.el:361`).
+    (only (schemacs dispnew) ding))
 
   (export read-multiple-choice read-multiple-choice--long-answers
           read-multiple-choice--from-minibuffer
@@ -266,7 +268,9 @@
           (set! buf (rmc--show-help prompt help-string show-help
                                     choices altered)))
         (define (cmd-wrong)
-          ;; `(ding)` is not ported: the message is the report.
+          ;; `rmc.el:361`: `(ding)` first, then the help and the
+          ;; message - "The user has entered an invalid choice".
+          (ding)
           (set! buf (rmc--show-help prompt help-string show-help
                                     choices altered))
           (minibuffer-message "Invalid choice"))

@@ -22,7 +22,8 @@
   ;; slot; and the Lisp-2 pairs Emacs has here are split -
   ;; `log-edit-font-lock-keywords` is the *function* (font-lock's
   ;; default names it) and the data is `*log-edit-font-lock-keywords*`.
-  ;; `ding` is not ported, so "Empty comment ring" is a message only.
+  ;; `log-edit-previous-comment`'s "Empty comment ring" messages and
+  ;; rings (`log-edit.el:290`).
   ;;
   ;; The file's tool-bar map is built as Emacs builds it, from
   ;; `tool-bar-local-item-from-menu` - minus the items whose images
@@ -38,6 +39,7 @@
           set-buffer-local-value! local-variable-p buffer-local-value
           call-with-buffer-local find-buffer-visiting)
     (only (schemacs cmds) delete-char beginning-of-line end-of-line forward-char)
+    (only (schemacs dispnew) ding)
     (only (schemacs syntax) skip-chars-forward skip-chars-backward
           skip-syntax-forward skip-syntax-backward)
     (only (schemacs custom) define-custom)
@@ -321,7 +323,7 @@ This applies when its SETUP argument is non-nil."
       (interactive "*p")
       (let ((len (ring-length (log-edit-comment-ring))))
         (if (<= len 0)
-            (begin (message "Empty comment ring"))
+            (begin (message "Empty comment ring") (ding))
             ;; Don't use `erase-buffer' because we don't want to `widen'.
             (begin
               (delete-region (point-min) (point-max))

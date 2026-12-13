@@ -291,7 +291,8 @@
    backward-kill-word backward-word backward-word-position
    beginning-of-buffer beginning-of-line clear-prefix! delete-char
    end-of-buffer end-of-line exchange-point-and-mark forward-char
-   forward-word forward-word-position keyboard-quit kill-line
+   *buffer-quit-function* forward-word forward-word-position
+   keyboard-quit kill-line
    kill-whole-line forward-visible-line end-of-visible-line
    copy-region-as-kill current-kill kill-append
    kill-new kill-range kill-region kill-ring-save kill-word next-line
@@ -1189,9 +1190,11 @@ to paragraphs.  The fill functions insert and delete only soft newlines."
       :group 'paragraphs)
     ;; ^ `paragraphs.el`'s, here for the same reason `*page-delimiter*`
     ;; is: `newline` reads it (`set-hard-newline-properties` below) and
-    ;; this is the lowest reader. **The `use-hard-newlines` *mode*** -
-    ;; the `define-minor-mode` that sets this - is still not ported;
-    ;; `paragraphs.scm`'s header says so.
+    ;; this is the lowest reader. **The use-hard-newlines minor mode** is
+    ;; still not ported: Emacs builds it with `define-minor-mode`'s
+    ;; `:extra-args` keyword (its INSERT argument), and this tree's macro
+    ;; accepts that keyword and reads nothing from it. `paragraphs.scm`'s
+    ;; header says so.
 
     (define hard-newline
       ;; GNU Emacs's `hard-newline` (`simple.el:618'): "The newline
@@ -1349,6 +1352,15 @@ just inserts a newline without doing any indentation."
               (insert-newline 1)
               (indent-according-to-mode)
               (loop (- n 1)))))))
+
+    ;; GNU Emacs's `buffer-quit-function' (`simple.el:9809'):
+    ;; "Function to call to \"quit\" the current buffer, or nil if none.
+    ;; \\[keyboard-escape-quit] calls this function when its more local
+    ;; actions ... do not apply." A parameter because Emacs code
+    ;; `let`-binds it (cperl-mode's own is the only one in Emacs), and
+    ;; the command that reads it is in `(schemacs files)' - see the note
+    ;; there.
+    (define *buffer-quit-function* (make-parameter #f))
 
     (define-command (keyboard-quit)
       ;; GNU Emacs's `keyboard-quit` (`simple.el:9785`): "Signal a `quit'

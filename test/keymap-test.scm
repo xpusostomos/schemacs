@@ -760,8 +760,69 @@
          'undefined
          (lookup-key (define-keymap ':suppress #t "a" 'self-insert-command)
                      (vector 'remap 'self-insert-command)))
-(test-assert ":full is not carried and says so"
-             (guard (e (#t #t))
-               (define-keymap ':full #t)
-               #f))
 (test-end "schemacs_keymap_define_keymap")
+
+;; -------------------------------------------------------------------------------------------------
+;; Full keymaps and prefix commands - `make-keymap` (`keymap.c:93`) and
+;; `define-prefix-command` (`subr.el:1398`).
+;;
+;; A prefix command's keymap is stored as the symbol's function definition
+;; and its value in Emacs; here *prefix-command-table* is the function
+;; cell and the name registry the value. Every expectation below was
+;; measured on Emacs 31.1 with `emacs -Q --batch` first - the command
+;; there was `forward-char`, and a fresh procedure is the same fact here.
+;; -------------------------------------------------------------------------------------------------
+
+(test-begin "schemacs_keymap_prefix_commands")
+
+(define test-prefix-cmd (lambda () 'ran))
+
+(test-eq "define-prefix-command answers the symbol"
+         'km-test-prefix
+         (define-prefix-command 'km-test-prefix "Km Test"))
+(test-assert "and the symbol is a keymap" (keymapp 'km-test-prefix))
+(test-eq "a symbol that names no prefix command is not a keymap"
+         #f (keymapp 'km-no-such-prefix))
+
+(let ((outer (make-sparse-keymap)))
+  (define-key outer (kbd "C-c") 'km-test-prefix)
+  (define-key 'km-test-prefix (kbd "a") test-prefix-cmd)
+  (test-assert "the prefix key looks up to the keymap"
+               (keymapp (lookup-key outer (kbd "C-c"))))
+  (test-assert "and the whole chord looks up through it"
+               (eq? (lookup-key outer (kbd "C-c a")) test-prefix-cmd)))
+
+(define km-full (make-keymap "Km Full"))
+(test-assert "make-keymap makes a keymap" (keymapp km-full))
+(test-equal "with its prompt" "Km Full" (keymap-prompt km-full))
+
+(let ((m (define-keymap ':full #t "C-c" test-prefix-cmd)))
+  (test-assert "define-keymap :full is a full keymap" (keymapp m))
+  (test-assert "and binds the pair"
+               (eq? (lookup-key m (kbd "C-c")) test-prefix-cmd)))
+
+(let ((sym (define-keymap ':prefix 'km-dk-prefix ':name "Km DK"
+                          "a" test-prefix-cmd)))
+  (test-eq ":prefix answers the symbol, as Emacs does" 'km-dk-prefix sym)
+  (test-assert "the symbol is a keymap" (keymapp 'km-dk-prefix))
+  (test-assert "the pair is bound in it"
+               (eq? (lookup-key 'km-dk-prefix (kbd "a")) test-prefix-cmd))
+  (test-equal "and :name is its prompt" "Km DK" (keymap-prompt 'km-dk-prefix)))
+
+;; Emacs's `set-keymap-parent` follows a symbol and stores the *keymap*:
+;; measured, `(keymap-parent m)` is a keymap after a symbol argument.
+(let ((child (make-sparse-keymap)))
+  (set-keymap-parent child 'km-test-prefix)
+  (test-assert "set-keymap-parent resolves a symbol to the keymap"
+               (keymapp (keymap-parent child)))
+  (test-assert "so the child inherits the prefix's bindings"
+               (eq? (lookup-key child (kbd "a")) test-prefix-cmd)))
+
+;; `make-composed-keymap` stores its MAPS as given (Emacs keeps the
+;; symbol), and the walk resolves it - `access_keymap_1`'s
+;; `get_keymap`.
+(let ((composed (make-composed-keymap 'km-test-prefix)))
+  (test-assert "a composed map resolves a symbol member"
+               (eq? (lookup-key composed (kbd "a")) test-prefix-cmd)))
+
+(test-end "schemacs_keymap_prefix_commands")

@@ -162,8 +162,11 @@ non-nil."
     ;; imports `indent` for `indent-region`), so the three readings
     ;; arrive through parameters that `simple.scm` installs. The same is
     ;; so for Emacs's completion arm: `completion-at-point` is
-    ;; `minibuffer.el`'s and is not ported, so the seam says so by name
-    ;; rather than leaving an unbound variable behind a TAB.
+    ;; `minibuffer.el`'s and that library is above this one, so the call
+    ;; arrives through a seam that it installs as it loads. Only a
+    ;; session that loaded `indent` without `minibuffer` reaches the
+    ;; default, which says which library is missing rather than leaving
+    ;; an unbound variable behind a TAB.
     ;;----------------------------------------------------------------
 
     ;; `*use-region-p-function*` is `command.scm`'s, imported above.
@@ -174,7 +177,7 @@ non-nil."
     (define *completion-at-point-function*
       (make-parameter
        (lambda ()
-         (error "completion-at-point is not ported"))))
+         (error "completion-at-point is not loaded (schemacs minibuffer)"))))
 
     (define-custom *tab-always-indent* #t
       "Controls the operation of the TAB key.

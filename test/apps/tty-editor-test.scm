@@ -17,7 +17,7 @@
  (only (schemacs search) string-search-forward)
  (only (schemacs frame)
        *current-frame* *echo-area-buffer* *minibuffer*
-       frame-height frame-editor frame-message
+       frame-height frame-editor frame-message frame-keymap-state
        frame-message-timer set!frame-message
        frame-selected-window new-frame set!frame-selected-window
        *frame-list* *frame-creation-function* frame? frame-list frame-live-p
@@ -178,19 +178,21 @@
        expand-file-name file-name-directory-part file-name-nondirectory-part)
  (only (schemacs files)
        *require-final-newline* ensure-final-newline-on-visit
-       file-name-completion-table files--buffers-needing-to-be-saved
+       files--buffers-needing-to-be-saved
        find-file-noselect note-file-read-only!
        save-buffer buffer-file-coding-system
        kill-buffer
        handle-delete-frame
        ;; `read-file-name`'s dialog branch and the predicate that chooses
        ;; it - the dialog group below.
-       read-file-name read-directory-name next-read-file-uses-dialog-p)
+       read-file-name read-directory-name next-read-file-uses-dialog-p
+       keyboard-escape-quit)
  ;; `try-completion' and `all-completions' are `minibuf.c''s.
  (only (schemacs coding) coding-system-name)
  (only (schemacs minibuf) all-completions test-completion try-completion)
  (only (schemacs minibuffer)
        completion-all-completions completion-boundaries
+       completion-file-name-table
        *completion-show-inline-help* *completions-header-format*
        *completions-format*
        completion-setup-function completions-header-string
@@ -260,8 +262,8 @@
        *last-command* *pending-undo-list* undo--last-change-was-undo-p
        read-only-mode
        current-kill kill-append kill-new kill-region kill-ring-save
-       *use-empty-active-region* mark mark-ring push-mark region-active-p
-       set-mark use-region-p
+       *use-empty-active-region* activate-mark mark mark-ring push-mark
+       region-active-p set-mark use-region-p
        ;; the region-overlay group: a plain variable, as Emacs has it
        highlight-nonselected-windows
        *this-command* *this-original-command*
@@ -300,6 +302,7 @@
        split-window
        switch-to-buffer)
  (only (schemacs indentc) window-full-width? window-line-rows-at)
+ ;; `indent-for-tab-command`'s completion arm (`test below`).
  (only (schemacs xdisp)
        *mode-line-format* cursor-screen-position format-mode-line
        line-display-width
@@ -1477,7 +1480,7 @@
 ;; #f when nothing matches.
 ;; A completion table is a *list* of candidates in the simplest form Emacs
 ;; allows. (The other forms are a hash table and a *function* - which is
-;; what `file-name-completion-table' is, since which names are candidates
+;; what `completion-file-name-table' is, since which names are candidates
 ;; depends on what has been typed - see `(schemacs minibuf)'.)
 (define (table-of names) names)
 (define fruit (table-of '("apple" "apricot" "banana")))
@@ -1548,7 +1551,7 @@
     (if (not (file-exists? "/tmp/mbtest/another")) (mkdir "/tmp/mbtest/another"))
     (call-with-output-file "/tmp/mbtest/alpha.txt" (lambda (p) (display "a" p)))
     (call-with-output-file "/tmp/mbtest/beta.txt" (lambda (p) (display "b" p)))
-    (sort (file-name-completion-table "/tmp/mbtest/a" #f #t)
+    (sort (completion-file-name-table "/tmp/mbtest/a" #f #t)
           (lambda (a b) (string<? a b)))))
 
 ;; The directory is not lost: `try-completion' (ACTION #f) puts it back in
@@ -1558,9 +1561,9 @@
 ;; after the directory.
 (test-equal '("/tmp/mbtest/alpha.txt" (12 . 0) 12)
   (let ((all (completion-all-completions "/tmp/mbtest/al"
-                                         file-name-completion-table #f 14)))
-    (list (file-name-completion-table "/tmp/mbtest/al" #f #f)
-          (completion-boundaries "/tmp/mbtest/al" file-name-completion-table #f "")
+                                         completion-file-name-table #f 14)))
+    (list (completion-file-name-table "/tmp/mbtest/al" #f #f)
+          (completion-boundaries "/tmp/mbtest/al" completion-file-name-table #f "")
           (let loop ((rest all)) (if (pair? rest) (loop (cdr rest)) rest)))))
 
 ;; With no minibuffer active there are no contents, and `minibufferp' is
@@ -6384,6 +6387,7 @@
                   (buffer-substring-no-properties (point-min) (point-max))))
     (test-equal "leaving point at the indentation's end" 13
                 (with-current-buffer ed (point)))))
+
 (test-end "schemacs_tty_editor_abbrev_and_tab")
 
 ;;--------------------------------------------------------------------
@@ -6870,3 +6874,50 @@
           (> (window-start w) start))))))
 
 (test-end "schemacs_ncurses_editor_mouse_wheel")
+
+;;------------------------------------------------------------------
+;; ESC ESC ESC - the literal escape chain (`bindings.el:1222')
+;;------------------------------------------------------------------
+;; The tree folds a terminal's ESC into the meta bit at read time, which
+;; would make the second ESC an M-ESC. When the raw pair is a prefix in
+;; the active maps the pair is dispatched literally instead, so the third
+;; ESC completes `keyboard-escape-quit'. These drive the display path
+;; (`dispatch-input-event'), which is the one both front ends use.
+
+(test-begin "schemacs_ncurses_editor_escape_chain")
+
+(define (escape-chain-run count thunk)
+  ;; A fresh buffer, region active, COUNT ESCs through the display path.
+  (let* ((ed (allocate-buffer))
+         (frame (test-frame ed)))
+    (parameterize ((*current-frame* frame) (*echo-area-buffer* #f)
+                   (*buffer-list* '()) (*current-buffer* #f)
+                   (*last-command* #f) (*this-command* #f))
+      (with-current-buffer ed (insert "abc"))
+      (set-point ed (buffer-beg ed))
+      (set-mark (buffer-beg ed))
+      (activate-mark)
+      (let ((before (region-active-p)))
+        (let loop ((i 0))
+          (if (< i count)
+              (begin (dispatch-input-event frame 27) (loop (+ i 1)))
+              #f))
+        (thunk frame before)))))
+
+;; `last-command` is the *symbol* the keymap holds, as Emacs's is; the
+;; command's procedure is not what it records for a symbol binding.
+(test-equal "ESC ESC ESC runs keyboard-escape-quit and clears the region"
+  (list #t #f 'keyboard-escape-quit)
+  (escape-chain-run
+   3
+   (lambda (frame before)
+     (list before (region-active-p) (*last-command*)))))
+
+(test-assert "two ESCs leave the literal prefix waiting, not M-ESC"
+  (escape-chain-run
+   2
+   (lambda (frame before)
+     (and (frame-keymap-state frame)
+          (not (*last-command*))))))
+
+(test-end "schemacs_ncurses_editor_escape_chain")

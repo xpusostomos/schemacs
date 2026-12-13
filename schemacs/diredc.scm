@@ -26,10 +26,9 @@
   ;;
   ;;   * file name handlers - `find-file-name-handler', which every
   ;;     `DEFUN' in the C asks before it does anything.
-  ;;   * `file-name-completion' and `file-name-all-completions', which
-  ;;     are dired.c's too but which this tree already does its own way
-  ;;     in `(schemacs files)''s `file-name-completion-table'.
-  ;;     Adding a second path would be a duplicate, not a port.
+  ;;   * `completion-regexp-list', a `minibuf.c' variable this tree does
+  ;;     not port (see `(schemacs minibuf)`'s header), so the two
+  ;;     completion DEFUNs ignore that half of their contract.
   ;;   * `file-attributes-lessp', the comparison `directory-files''s
   ;;     sorting uses for the newer callers.
   ;;
@@ -72,13 +71,27 @@
     ;; `(nth N ATTRIBUTES)`, and Emacs's `nth` answers nil past the end
     ;; and for nil ATTRIBUTES (which `file-attributes` answers for a file
     ;; that does not exist). `list-ref` raises on both.
-    (only (schemacs fns) nth)
+    ;; `compare-strings` is what `file-name-completion` compares with, as
+    ;; the C's `Fcompare_strings` does.
+    (only (schemacs fns) nth compare-strings)
+    ;; `file-name-completion` reads `completion-ignore-case` - the C's
+    ;; `completion_ignore_case` is that Lisp variable's storage, so a
+    ;; Lisp `let` of it reaches the C. It is `minibuf.c`'s variable.
+    (only (schemacs minibuf) *completion-ignore-case*)
+    ;; `call-with-buffer-local` is how the C's `specbind
+    ;; (Qdefault_directory, dirname)` is spelled here: the predicate
+    ;; `file-name-completion` calls receives a name *relative* to the
+    ;; directory, and the directory is the `default-directory` it
+    ;; resolves against. `(schemacs buffer)` imports nothing that could
+    ;; come back here.
+    (only (schemacs buffer) call-with-buffer-local)
     )
 
   (export
    *completion-ignored-extensions*
    directory-files
    directory-files-and-attributes
+   file-name-completion
    file-name-all-completions
    file-attribute-access-time
    file-attribute-device-number
@@ -273,6 +286,188 @@
                 (cond ((eof-object? entry) (closedir port) (reverse acc))
                       (else (loop (cons entry acc)))))))))
 
+    (define (%completion-prefix? file name)
+      ;; The prefix test `file_name_completion`'s loop opens with
+      ;; (`dired.c:599`, and the case-insensitive arm just above it):
+      ;; NAME begins with FILE. A name shorter than FILE is not a match -
+      ;; a directory entry cannot complete to more than itself - and
+      ;; `completion-ignore-case` folds the comparison, the C reading the
+      ;; same variable that is `completion-ignore-case`'s storage.
+      ;;--------------------------------------------------------------
+      (let ((len (string-length file)))
+        (and (>= (string-length name) len)
+             (eq? #t (compare-strings name 0 len file 0 len
+                                      (*completion-ignore-case*))))))
+
+    (define (%ignored-extension? name directoryp file-len)
+      ;; Whether NAME is excluded by `completion-ignored-extensions` -
+      ;; the C's two walks (`dired.c:643` for a directory, `:689` for
+      ;; anything else). Only the name's tail is compared; a name no
+      ;; longer than FILE is an exact match and is never excluded; and
+      ;; for a directory only an extension ending in a slash applies,
+      ;; the slash itself being not part of the comparison.
+      ;;--------------------------------------------------------------
+      (and (> (string-length name) file-len)
+           (let loop ((rest (*completion-ignored-extensions*)))
+             (cond
+              ((null? rest) #f)
+              ((not (string? (car rest))) (loop (cdr rest)))
+              (else
+               (let* ((elt (car rest))
+                      (n (string-length elt))
+                      (ext (if directoryp
+                               (and (> n 1)
+                                    (char=? (string-ref elt (- n 1)) #\/)
+                                    (substring elt 0 (- n 1)))
+                               elt)))
+                 (if (not ext)
+                     (loop (cdr rest))
+                     (let ((skip (- (string-length name) (string-length ext))))
+                       (if (and (>= skip 0)
+                                (eq? #t (compare-strings
+                                         name skip (string-length name)
+                                         ext 0 (string-length ext)
+                                         (*completion-ignore-case*))))
+                           #t
+                           (loop (cdr rest)))))))))))
+
+    (define (file-name-completion file directory . rest)
+      "Complete file name FILE in directory DIRECTORY.
+Returns the longest string
+common to all file names in DIRECTORY that start with FILE.
+If there is only one and FILE matches it exactly, returns t.
+Returns nil if DIRECTORY contains no name starting with FILE.
+
+If PREDICATE is non-nil, call PREDICATE with each possible
+completion and ignore it if PREDICATE returns nil.
+
+This function ignores some of the possible completions as determined
+by the variable `completion-ignored-extensions`, which see."
+      ;; GNU Emacs's `file-name-completion` (`dired.c:453`), which is
+      ;; `file_name_completion` (`:517`) with ALL-FLAG cleared. The
+      ;; `includeall` dance (`:659`, `:726`) is how a directory whose
+      ;; every match is an ignored extension still offers them: the
+      ;; first match that is *not* excludable throws the excludable ones
+      ;; away, and from then on excludable names are skipped.
+      ;;
+      ;; The predicate is called with the *relative* name, while the
+      ;; directory is bound as `default-directory` - the C's
+      ;; `specbind (Qdefault_directory, dirname)` at `:539` - which is
+      ;; what makes a predicate like `file-exists-p` resolve it.
+      ;;
+      ;; **Not carried**: `completion-regexp-list` (`:735`), which the
+      ;; tree does not port (see `(schemacs minibuf)`'s header), and the
+      ;; encoding/decoding comparison (`check_decoded`, `:613`), which
+      ;; has no counterpart in a tree whose strings are characters. The
+      ;; file-name-handler arms (`:461`-`:480`) are absent for the same
+      ;; reason as `file-name-all-completions`'s (none is registered).
+      ;;--------------------------------------------------------------
+      (let ((predicate (and (pair? rest) (car rest))))
+        (call-with-buffer-local
+         'default-directory (expand-file-name directory)
+         (lambda ()
+           (let* ((dir (file-name-as-directory (expand-file-name directory)))
+                  (file-len (string-length file))
+                  (fold (*completion-ignore-case*))
+                  (names (directory-names dir))
+                  (answer
+                   (lambda (bestmatch bestmatchsize matchcount)
+                     ;; "Return t if the supplied string is an exact
+                     ;; match (counting case); it does not require any
+                     ;; change to be made" (`:856`).
+                     (cond ((not bestmatch) #f)
+                           ((and (= matchcount 1) (string=? bestmatch file)) #t)
+                           (else (substring bestmatch 0 bestmatchsize))))))
+             (let loop ((rest names) (bestmatch #f) (bestmatchsize 0)
+                        (matchcount 0) (includeall #t))
+               (cond
+                ((null? rest) (answer bestmatch bestmatchsize matchcount))
+                ((not (%completion-prefix? file (car rest)))
+                 (loop (cdr rest) bestmatch bestmatchsize matchcount includeall))
+                (else
+                 (let* ((name (car rest))
+                        (directoryp (file-directory-p (string-append dir name)))
+                        (canexclude
+                         (or (and directoryp
+                                  (or (string=? name ".") (string=? name "..")))
+                             (%ignored-extension? name directoryp file-len))))
+                   (cond
+                    ((and (not includeall) canexclude)
+                     ;; "We're not including all files and this file can
+                     ;; be excluded."
+                     (loop (cdr rest) bestmatch bestmatchsize matchcount
+                           includeall))
+                    (else
+                     (let* ((flip (and includeall (not canexclude)))
+                            ;; "Throw away any previous excludable match
+                            ;; found."
+                            (bestmatch (if flip #f bestmatch))
+                            (bestmatchsize (if flip 0 bestmatchsize))
+                            (matchcount (if flip 0 matchcount))
+                            (includeall (if flip #f includeall))
+                            (candidate (if directoryp
+                                           (string-append name "/")
+                                           name)))
+                       (if (and predicate (not (predicate candidate)))
+                           (loop (cdr rest) bestmatch bestmatchsize
+                                 matchcount includeall)
+                           (let ((matchcount (+ matchcount
+                                                (if (<= matchcount 1) 1 0))))
+                             (cond
+                              ((not bestmatch)
+                               (loop (cdr rest) candidate
+                                     (string-length candidate) matchcount
+                                     includeall))
+                              (else
+                               (let* ((compare (min bestmatchsize
+                                                    (string-length candidate)))
+                                      (cmp (compare-strings
+                                            bestmatch 0 compare
+                                            candidate 0 compare fold))
+                                      (matchsize (if (eq? cmp #t)
+                                                     compare
+                                                     (- (abs cmp) 1)))
+                                      ;; The case-insensitive tie-break
+                                      ;; (`:815`-`:856`): prefer a
+                                      ;; candidate that matches the text
+                                      ;; as typed. `directoryp` is the
+                                      ;; slash the candidate may carry.
+                                      (bestmatch
+                                       (if (and fold
+                                                (or (and (= matchsize
+                                                           (string-length candidate))
+                                                         (< (+ matchsize
+                                                               (if directoryp 1 0))
+                                                            (string-length bestmatch)))
+                                                    (and (eq? (= matchsize
+                                                                 (string-length candidate))
+                                                              (= (+ matchsize
+                                                                    (if directoryp 1 0))
+                                                                 (string-length bestmatch)))
+                                                         (eq? #t (compare-strings
+                                                                  candidate 0 file-len
+                                                                  file 0 file-len #f))
+                                                         (not (eq? #t (compare-strings
+                                                                       bestmatch 0 file-len
+                                                                       file 0 file-len #f))))))
+                                           candidate
+                                           bestmatch)))
+                                 (if (and (<= matchsize file-len)
+                                          (not includeall)
+                                          ;; "If `completion-ignore-case'
+                                          ;; is non-nil, don't
+                                          ;; short-circuit because we want
+                                          ;; to find the best possible
+                                          ;; match *including* case
+                                          ;; differences."
+                                          (or (not fold) (= matchsize 0))
+                                          ;; "The return value depends on
+                                          ;; whether it's the sole match."
+                                          (> matchcount 1))
+                                     (answer bestmatch matchsize matchcount)
+                                     (loop (cdr rest) bestmatch matchsize
+                                           matchcount includeall)))))))))))))))))))
+
     (define (file-name-all-completions file directory)
       ;; GNU Emacs's `file-name-all-completions` (`dired.c:486`), which
       ;; is `file_name_completion` (`:517`) with ALL-FLAG set: "Return a
@@ -290,14 +485,15 @@
       ;; as `readdir` yields it (`:800`), so the answer is the *reverse*
       ;; of the readdir order and is not sorted.
       ;;
-      ;; `completion-ignore-case` is `minibuf.c`'s and lives above this
-      ;; library; matching is case-sensitive here, which is its default.
+      ;; The prefix test is `%completion-prefix?`'s, so
+      ;; `completion-ignore-case` folds it as it folds
+      ;; `file-name-completion`'s - the C reads the same variable in both.
       ;;--------------------------------------------------------------
       (let* ((dir (file-name-as-directory (expand-file-name directory)))
              (names (directory-names dir)))
         (let loop ((rest names) (acc '()))
           (cond ((null? rest) acc)
-                ((not (string-prefix? file (car rest)))
+                ((not (%completion-prefix? file (car rest)))
                  (loop (cdr rest) acc))
                 (else
                  (let* ((name (car rest))

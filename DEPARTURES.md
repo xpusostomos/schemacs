@@ -39140,3 +39140,506 @@ Verified live on a 256-colour terminal with the user's own init:
 `magit-diff-removed-highlight` is `#333632` and
 `magit-diff-added-highlight` is `#274037`, the theme's values, where
 before the repair both read Magit's defaults.
+
+# The file-name completion table, and the live defects behind it (2026-12-12)
+
+Phase 0 items 1, 6, 14, 15, 18 and the stale-note half of 13, 16,
+17, 19 and 20 of `plans/NOT-PORTED-AUDIT.md`.
+
+## `completion-file-name-table`, and one table instead of two
+
+`files.scm` had `file-name-completion-table`, a name Emacs does not
+have, and the Custom file widget had no `:completions` at all
+(`wid-edit.scm:4339`). The table is now `minibuffer.el`'s, in its Emacs
+home:
+
+* **`diredc.scm`** gained `file-name-completion` (`dired.c:453`, the
+  DEFUN; `file_name_completion` with ALL-FLAG cleared at `:517`). Its
+  candidate walk is the C's: the `includeall` dance (`:659`), the
+  `completion-ignored-extensions` tests (dirs only match an extension
+  ending in a slash, `:643`; other names only when longer than FILE,
+  `:689`), the predicate applied to the *relative* name with the
+  directory bound as `default-directory` (the C's `specbind`,
+  `:539`), the try-completion common-prefix loop and its
+  case-insensitive tie-break (`:815`-`:856`), and the "sole exact
+  match answers t" rule (`:856`). `%completion-prefix?` is shared with
+  `file-name-all-completions`, which now folds
+  `completion-ignore-case` too (the C reads the same variable in both).
+  The handler arms and `completion-regexp-list` are not carried, as in
+  `file-name-all-completions`; no handler is registered and the
+  `minibuf.c` variable is not ported.
+* **`minibuffer.scm`** has `completion-file-name-table`
+  (`minibuffer.el:3690`) - the metadata arm
+  (`(category . file)`), the `~USER` arm over `system-users` (which
+  was the gap the old table's comment named), the boundaries arm with
+  the C's w32 clip, the `lambda` arm, and the main arm over
+  `file-name-completion`/`file-name-all-completions` with the
+  predicate filtering Emacs does (`file-directory-p`'s slash fast
+  path included, `:3730`-`:3760`). It also has
+  `completion-table-case-fold` (`:327`) and the
+  `read-file-name-completion-ignore-case` defcustom (`:3161`,
+  `*read-file-name-completion-ignore-case*`; nil on this platform).
+* **`files.scm`'s `file-name-completion-table` and its
+  `directory-entries` helper are deleted**; `read-file-name` passes
+  `completion-file-name-table`, so the tree has one table and it has
+  Emacs's name. The Custom buffer now completes:
+  `wid-edit.scm`'s `file` widget carries Emacs's
+  `(completion-table-case-fold #'completion-file-name-table (not
+  read-file-name-completion-ignore-case))` and the `directory` widget
+  wraps that in `completion-table-with-predicate ... #'directory-name-p
+  'strict` (`:3486`, `:3532`).
+
+**Departure**: Emacs's `condition-case nil ... (file-error nil)` is a
+`catch 'system-error`. Opening a directory that is not there raises
+Guile's system error, which is a `throw` here and which `guard` does
+not catch (see the note in `fileio.scm`'s `file-exists-p`); only those
+are swallowed, as the C swallows only `file-error`.
+
+Tests: `files-test`'s `~` group now uses the new name and adds the
+`~USER` completion (`("root/")` for `~ro`, measured on Emacs 31.1);
+`wid-edit-test` has a group for the two widgets' tables (candidates,
+case folding, the directory predicate); `diredc`'s two DEFUNs were
+measured against `emacs -Q --batch` on the same directories,
+including the ignored-extension exclusion.
+
+## `completion-at-point` was behind a seam nobody installed
+
+`indent.scm`'s `*completion-at-point-function*` defaulted to an error
+saying the command was not ported, although `completion-at-point` has
+existed since the region-completion pass. `minibuffer.scm` installs it
+at load now, and the default's text names the library that is missing
+rather than claiming the command does not exist. TAB with
+`tab-always-indent` = `complete` completes.
+
+Installing it exposed a real bug underneath: **`completion-at-point`
+passes START as a *marker*** (`minibuffer.el:3340`) and Emacs's `<=`
+coerces it, while Scheme's `<` does not - `completion-in-region`'s
+assertion raised "Wrong type argument in position 2: #<marker ...>".
+`completion-in-region` and `completion--in-region` coerce both
+positions on entry (`%completion-position`).
+
+`test/minibuffer-test.scm` pins the install and the completion (it
+needs a display and a frame, as `completion-in-region` shows a
+completions window for anything less than a sole completion).
+
+## The other Phase 0 live defects
+
+* **`imenu--completion-buffer`'s default guess** (`imenu.el:771`) is
+  ported: the symbol at point through `thing-at-point`, refined by
+  `imenu-find-default`, the prompt's default only when it names an
+  entry (`format-prompt`), and the guess as `completing-read`'s
+  DEFAULT with REQUIRE-MATCH - which is what the C passes. The
+  `imenu-flatten` completion metadata is still not carried (this
+  tree's `completing-read` takes none).
+* **`mule-diag`**: `%princ` is `princ` (with-help-window binds
+  `standard-output` to the help buffer), and the process I/O and
+  "Defaults for subprocess I/O" blocks are real now that
+  `process.scm` exists (`get-buffer-process`, `process-coding-system`,
+  `*default-process-coding-system*`). The "Priority order for
+  recognizing coding systems" block is **not carried**:
+  `coding-system-priority-list` is not ported.
+* **`tooltip-process-prompt-regexp` and `tooltip-strip-prompt`**
+  (`tooltip.el:327`, `:341`) are ported over
+  `process-buffer`/`comint-prompt-regexp`.
+* **`save-buffers-kill-emacs` asks about active processes**
+  (`files.el:8702`-`:8729`) through `process-list`,
+  `process-status` and `process-query-on-exit-flag`. **Not carried**:
+  the `*Process List*` window Emacs shows before asking
+  (`list-processes` and `process-menu-mode` are not ported), so the
+  question is asked without the list on screen.
+
+## Stale notes made true (no behaviour change)
+
+* **`fill.scm`**: `char-category-set` (category.scm) and `invisible-p`
+  (textprop.scm) exist, and `comment-valid-prefix-p` is ported and used
+  by `comment-indent-new-line`. What is still simplified: the `\c|`
+  arms of `fill-move-to-break-point`/`fill-newline` are the plain
+  `[ \t]` searches, and `fill-find-break-point` is a no-op - the
+  missing pieces are `kinsoku.el` and `charset-after`, not a category
+  table. The notes now say that.
+* **`paragraphs.scm`**: `set-hard-newline-properties` is ported; the
+  missing half of `use-hard-newlines` is its `define-minor-mode`,
+  whose `:extra-args (insert)` this tree's `define-minor-mode` accepts
+  and drops.
+* **`newcomment.scm`**: `combine-change-calls` is **`subr.el`'s**, not
+  `replace.el`'s (the note was wrong about the file), and what it
+  stands on - `combine-after-change-calls` and `insdel.c`'s
+  deferral - is what is not ported.
+* **`cc-engine.scm`**: the sws debug faces are **commented out in
+  Emacs itself** (`cc-engine.el:1862`), so the port's plain
+  `put-text-property` macros are Emacs's whole body; the
+  "not ported" notes about cc-mode's change hooks, `cc-fonts`,
+  `c-neutralize-*` and the ml-string change machinery were stale -
+  all are ported (in `cc-mode.scm`, `cc-fonts.scm` and lower in the
+  same file).
+* **`diredc.scm`'s header** no longer says the two completion DEFUNs
+  are done elsewhere; **`dired.scm`'s header** now lists what
+  `dired-aux.el` actually carries here (shell, chmod, copy/rename/
+  links, relist, subdirs, print, compress, `dired-show-file-type`,
+  `dired-do-open`) and names the real remaining gaps (byte
+  compile/load, the search/replace cluster, the diff family,
+  `dired-save-positions`).
+
+## Verification
+
+The pty battery, run alone on the tree before this pass: **130/130,
+exit 0**. The full suite battery on the settled tree: **250 suites,
+exit 0**, no failures and no DID NOT RUN; the affected suites were also
+run by hand: files 98, tty-editor 414,
+wid-edit 40, cus-edit-ui 99, minibuffer 35, mule-diag 5, mule-cmds 9,
+imenu 27, loadup 16. `imports.scm` is regenerated (217 libraries) and
+compiled; `tools/gen-imports.scm --check` is clean.
+
+## The bell Emacs rings, and the pty checks that pinned a departure (2026-12-12, second pass)
+
+### `ding` is issued where Emacs issues it
+
+`ding` has been `dispnew.scm`'s since the display work, but a dozen
+sites still said "not ported" in the same sentence as a suppressed
+ring - the audit's `ding` class. Each was checked against its Emacs
+counterpart and the call restored:
+
+| here | Emacs |
+|---|---|
+| `cmds.scm` `self-insert-command`'s non-character event | `bitch_at_user ()` (`cmds.c:292`) |
+| `keyboard.scm` `undefined` | `(ding)` then the message (`subr.el:1301`) |
+| `keyboard.scm` the command loop's `report-undefined` | the same command's first line |
+| `core/rmc.scm` `cmd-wrong` | `(ding)` then the help (`rmc.el:361`) |
+| `core/map-ynp.scm` "Random char." | `(beep)` (= ding) between the message and the pause (`map-ynp.el:360`) |
+| `help.scm` an unbound help option | `(ding)` after the message (`help-macro.el:236`) |
+| `transient.scm` `transient--invalid` | `(ding)` first (`transient.el:3461`) |
+| `vc/log-edit.scm` "Empty comment ring" | `(message ...) (ding)` (`log-edit.el:290`) |
+| `progmodes/cc-defs.scm` `c-benign-error` | message then `(ding)` (`cc-defs.el:247`) |
+| `progmodes/cc-styles.scm` `c-read-offset`'s invalid input | `(ding)` before the prompt becomes the error (`cc-styles.el:465`) |
+
+**One note was wrong the other way**: `compile.scm`'s
+`compilation-find-file` said "`ding` is not ported (the message is the
+report)". Emacs 31's body has no ding at all - the user is asked again,
+and the refusal is the prompt's. The note is gone.
+
+### The completion pty checks were pinning the old table
+
+`completion-width` and `completion-scroll` failed on the settled tree
+after the file-name table landed, deterministically. They were not
+regressions: the old `file-name-completion-table` hid `.` and `..`,
+while Emacs's `file-name-all-completions` includes them - measured on
+Emacs 31.1 in a pty on the same fixture, the `?` list for
+`C-x C-f DIR/` is **14 candidates** (`../ ./` plus the twelve files)
+and the layout at 160 columns is **7 per row**, not 6. The checks'
+numbers were the old table's, so they were corrected: 7 per row and
+14 candidates, and the scroll fixture counts 32 candidates (fifteen
+file pairs plus `../ ./`), so 32 `M-<down>`s reach the last and the
+33rd wraps.
+
+### The wildcards pty check the plan asks for
+
+`tools/pty-check.py`'s `wildcards`: `C-x C-f DIR/wl-*.txt` visits both
+files (the first match's text is on screen, its mode line is the
+selected buffer) and the Buffer Menu holds both names. Seen failing
+before it passed only in the sense that the check itself is new - the
+wildcard port it exercises is `files-test`'s, which has the headless
+cases.
+
+# `make-keymap` and `define-prefix-command`, and the symbol that stands for a keymap (2026-12-12, third pass)
+
+Phase 1's first item. `define-keymap`'s `:full` and `:prefix` keywords
+were refused by name ("needs `make-keymap`/`define-prefix-command`,
+which is not ported"); both primitives are in, and with them the
+resolution that makes a *symbol* naming a prefix command behave as
+Emacs's function cell makes it behave.
+
+## The representation
+
+**`*prefix-command-table*`** (keymap.scm) is the tree's stand-in for the
+symbol's *function definition*. GNU Emacs's `define-prefix-command`
+(`subr.el:1398`) `fset`s the new keymap and `set`s it - the function
+half is for key lookup (`get_keymap` follows the symbol), the value half
+for `\{NAME}` (`symbol-value`). One table carries both here: the lookup
+side reads it, and the name registry (`register-keymap-name!`) is the
+value side. This is the same kind of stand-in as `*command-table*` for
+the obarray.
+
+**`%get-keymap`** is `get_keymap` (`keymap.c:197`): a keymap record
+answers itself, a symbol answers its registered keymap, a `(keymap ...)`
+list answers itself, everything else #f. Its name is `%`-spelled
+because the C function has no Lisp name.
+
+**`make-keymap`** (`keymap.c:93`) is a *full* keymap: the record's
+char-table slot holds `%empty-keymap-char-table`, a procedure that
+answers #f for every event - all-nil, which is what the C's
+`(make-char-table 'keymap nil)` starts as. The STRING is the label, as
+`make-sparse-keymap`'s prompt is.
+
+**`define-prefix-command`** lives in keymap.scm, not `subr.scm` - a
+named placement departure: `subr.scm` is below this library and the
+function is `make-sparse-keymap` over the registry `%get-keymap` reads.
+
+With MAPVAR the C's `set` target is MAPVAR, not COMMAND - measured on
+Emacs 31.1, `(symbol-value COMMAND)` is void in that case - so only
+`(or mapvar command)` is registered in the name registry.
+
+## Where the symbol is resolved
+
+`get_keymap` is called at every seam the C calls it, and each is now
+`(or (%get-keymap x) x)` rather than a bare reassignment:
+
+* `keymapp` - "or a symbol whose function definition is itself a
+  keymap" is no longer an uncarried arm;
+* `lookup-key` and `%keymap-lookup` (their argument and every step);
+* `access-keymap` (`access_keymap_1` opens with `get_keymap`) -
+  including a symbol inside a keymap list, which is how
+  `make-composed-keymap` of a prefix symbol works (Emacs keeps the
+  symbol in the list and resolves at lookup; measured);
+* `define-key` (its argument and every intermediate prefix);
+* `set-keymap-parent` - measured: `(keymap-parent m)` after
+  `(set-keymap-parent m 'prefix-sym)` is the *keymap*, not the symbol,
+  so the parent is resolved before it is stored;
+* `keymap-prompt` (`keymap.c:146` answers a symbol's prompt);
+* the command loop's modal step (`keyboard.scm`), which resolves the
+  found binding before its `keymapp` test, and `new-modal-lookup-state`
+  for a single symbol keymap.
+
+**`define-keymap`** now carries `:full` (`make-keymap`) and `:prefix`
+(`define-prefix-command`), and `:prefix` returns the *symbol* as Emacs
+does - `(define-keymap :prefix 'my-prefix :name "Zname" "a" cmd)`
+answers `my-prefix` and binds under it. `:menu` stays out (a macro).
+
+## The bug the tests caught
+
+The first version wrote `(set! keymap (%get-keymap keymap))` at
+`access-keymap`'s and `%keymap-lookup`'s entries. **A plain *list of
+keymaps* is not a keymap object** - only the `(keymap ...)` spelling is
+- so `%get-keymap` answered #f for the command loop's precedence list
+and the lookup found nothing. Four keymap-test rows and the two
+precedence-list modal tests failed with `(#f fail (1))`. Every entry
+resolution is an `or` now, and those rows are the regression.
+
+## Measured (Emacs 31.1)
+
+| call | answer |
+|---|---|
+| `(define-prefix-command 'p)` | `p` |
+| `(keymapp 'p)` | `t` |
+| `(lookup-key m (kbd "C-c"))` with `C-c` bound to `'p` | the keymap |
+| `(lookup-key m (kbd "C-c a"))` | the command in `p` |
+| `(keymapp (make-keymap))`, `(char-table-p (nth 1 ...))` | `t`, `t` |
+| `(keymap-prompt (make-keymap "Nm"))` | `"Nm"` |
+| `(define-keymap :full t "C-c" cmd)` | a full keymap |
+| `(define-keymap :prefix 'p :name "Zname" "a" cmd)` | `p`, prompt `"Zname"` |
+| `(set-keymap-parent m 'p)` then `(keymap-parent m)` | the keymap |
+
+## Verification
+
+`keymap-test` 153 (15 new in `schemacs_keymap_prefix_commands`, every
+expectation measured on Emacs 31.1 first); tty-editor 414, transient
+159, menu-bar-menus 44, help 57, subr 135, loadup 16. `imports.scm`
+regenerated (10547 names) and compiled. The pty checks that walk
+prefixes and maps (`c-menu`, `metahelp`, `options-menu`, `magit`) are
+4/4. The full suite and pty batteries are the gates on this tree, since
+`keymap.scm` and `keyboard.scm` are shared.
+
+# `locate-library`, and the completion table it prompts with (2026-12-13)
+
+Phase 1's third item. `files.scm` has `locate-library` (`subr.el:3423`),
+`get-load-suffixes` (`lread.c:961`), `find-library-suffixes`,
+`locate-file-completion-table` (`files.el:1197`), `read-library-name`
+(`find-func.el:338`) and the history it records, and the Custom library
+widget's action calls `locate-library` (`wid-edit.el`).
+
+## The data, and why it is not Emacs's
+
+A library here is a Guile module: `%load-path`'s directories, a `.scm`
+suffix, no byte-compiled form. So `*load-suffixes*` is `(".scm")`,
+`*load-file-rep-suffixes*` is `("")` and `get-load-suffixes` - Emacs's
+`(append (mapcar ... load-suffixes) load-file-rep-suffixes)` cross
+product - answers `(".scm")`. Emacs 31.1's own answer for comparison is
+`(".so" ".elc" ".elc.gz" ".el" ".el.gz")`; the *shape* of the function
+is the C's, the data is this tree's.
+
+`locate-library` is Emacs's body: `locate-file` over `load-path` (or
+PATH), the suffixes unless NOSUFFIX, and the two messages. It is a
+`define-command` with Emacs's interactive spec (`"i"` is not carried;
+the spec reads `read-library-name`, which is the same prompt), and its
+default answer for a library already named with its suffix is Emacs's.
+
+## The completion table
+
+`locate-file-completion-table` follows `files.el:1197`: an absolute
+name is completed by `completion-file-name-table`; otherwise each
+`load-path` entry contributes its wildcard match, the suffixes are
+stripped from what is shown, and the duplicate names are removed. The
+action arm answers `boundaries` over the directory part, as the C does.
+`read-library-name` then asks `test-completion` and `completing-read`
+with `format-prompt "Library name"`.
+
+**The placement departure**: `*thing-at-point-function*` is
+`files.scm`'s seam (a parameter), installed by `thingatpt.scm` as it
+loads. `read-library-name`'s default guess is `(thing-at-point
+'symbol)`, and importing `(schemacs thingatpt)` directly from
+`files.scm` closes the cycle
+files -> thingatpt -> core/shorthands -> lisp-mode -> prog-mode ->
+files. The seam is the tree's usual answer and the one documented on
+the parameter.
+
+## Carried but not yet exercised
+
+`find-function--read-history-library` (`*find-function-library-history*`
+as a `<history>` record) is here because `read-library-name` takes the
+history; `find-func.el`'s commands themselves, and `finder.el`, are
+**not ported**. They are UI over this table - a key, a buffer and a
+`finder-known-keywords` database - and neither is needed by any caller
+in the tree (Magit's `locate-library` sighting was the reference). This
+is a deliberate deferral, recorded here so the audit's `find-func`
+name does not read as "blocked": the primitive it wanted is `locate-library`,
+and that is in.
+
+## Verification
+
+`files-test.scm`'s `schemacs_editor_files_locate_library` (8 rows): the
+suffixes, a found library, an unknown one, NOSUFFIX, an explicit PATH
+(found and not), and the completion table's suffix-less answer. Every
+row is this tree's data with Emacs's rule; the shapes were measured on
+Emacs 31.1 first. Also new: `schemacs_editor_files_find_file_wildcards`
+- the wildcard tests that had been outside any `test-begin`, which
+Guile 3.0.11's `srfi 64` cannot run (the runner reported `ABORTED`),
+and which needed a frame for the visit that answers "(New file)".
+
+`make -j8 all` is clean (only the documented warnings), `imports.scm`
+is up to date, and `files-test` is 114 passes.
+
+# Phase 1 continues: dired's movement style, the escape chain and six
+# primitives (2026-12-13)
+
+## The real bug first: `dired-get-subdir` read the wrong alist
+
+`dired-get-subdir` (`dired.el:3773`) asked the global parameter
+`(*dired-subdir-alist*)` where the tree keeps the per-buffer value
+behind the accessor pair `(dired-subdir-alist)` / `set!dired-subdir-alist!`.
+On a Dired header line it therefore answered `#f` where Emacs answers
+the directory, and `dired-next-dirline`'s and `dired--move-to-next-line`'s
+`(not (dired-get-subdir))` decisions came out inverted. It is the
+`defvar-local` rule this file already states: a buffer-local variable is
+read through its accessor, never through the starred parameter, which is
+only the *global default*.
+
+Found by porting `dired-movement-style` and comparing `cycle` from the
+top of a 6-line listing: Emacs wraps to line 1, ours walked on to line
+3. With both the accessor fix and the movement port, `dired-mode-test`'s
+movement group matches Emacs's measured table:
+
+| style | top+10 | from b.txt +1 |
+|---|---|---|
+| nil | line 6 (the blank last line) | line 6 |
+| bounded | line 5 (b.txt) | stays on line 5 |
+| cycle | line 1 (the header) | line 1 |
+
+## `dired-movement-style` (`dired.el:2997-3080')
+
+`dired--trivial-next-line` moves with `line-move ARG t` under a
+`call-with-buffer-local` binding of `line-move-visual` and `goal-column`
+(the C's `let` of two buffer-locals), then steps out of an invisible
+line, then goes to the filename. `dired--move-to-next-line` is the
+C's walk whole - `cycle`, `cycle-files`, `bounded`, `bounded-files`, the
+`wrapped`/`old-position` no-progress guards - and `dired-next-line` /
+`dired-previous-line` dispatch on the option. `decf`'s value is written
+out because a `set!` does not answer what the C's `setq` does.
+
+## `kill-current-buffer` and `keyboard-escape-quit`
+
+Both are `simple.el`'s (`:6958`, `:9814`) and live in `files.scm` - a
+named placement departure, because `kill-buffer` is that library's and
+the window and recursive-edit commands are `window.scm`'s and
+`keyboard.scm`'s, all above `(schemacs simple)`. `buffer-quit-function`
+is `simple.scm`'s parameter `*buffer-quit-function*` (Emacs `defvar`s
+it but cperl `let`-binds it), and the command is bound to
+`ESC ESC ESC` as `bindings.el:1222` binds it.
+
+## The literal escape chain - the one host-shaped change
+
+GNU Emacs reads ESC as an ordinary key event whose *keymap* is the meta
+map, so `\e\e\e` is simply a three-event key. This tree folds ESC into
+the meta bit at read time, which makes the second ESC an M-ESC and the
+binding unreachable. `dispatch-key` now arbitrates: when a second ESC
+arrives and the raw `[27 27]` pair **is a prefix in the active maps**,
+the pair is dispatched literally and `*esc-literal*` carries the chain
+to the third ESC; otherwise the pair folds to M-ESC exactly as before.
+A single ESC still prefixes meta, and with no such binding nothing
+changes. `read-key-sequence`'s own ESC folding (the `C-h k` path) is
+not changed - named here, not silently.
+
+## `dolist-with-progress-reporter` (`subr.el:7353')
+
+The macro, as Emacs has it: the reporter is evaluated once, a string
+makes one at run time over the list (the C's `(when (stringp ...))`,
+not an expansion-time test), the body runs per element with
+`progress-reporter-update`, `progress-reporter-done` ends it, and the
+optional RESULT is the value. Two syntax-rules clauses carry the
+optional result.
+
+## `minibuffer-maybe-quote-filename` (`minibuffer.el:3621')
+
+Ported beside the quote functions in `files.scm` (placement: the
+minibuffer library is below `files`, and both `file-name-quote` and
+`file-local-name` are that file's), with `minibuffer--double-dollars`.
+Used where Emacs uses it: `read-file-name`'s `insdef` (the prefill and
+its point position), the dialog branch's history entry, and the
+`require-match` procedure wrapper (the user predicate gets the
+*substituted* name, `minibuffer.el:4106`). Every row is Emacs-measured.
+
+## `set-time-zone-rule` (`timefns.c:1967')
+
+Changes the C library's `TZ` only - `setenv` + `tzset`, never
+`process-environment`, which is the C's own docstring - so a fixed
+offset is spelled as the `tzlookup (settz)` rule
+`<+HHMM>-HH:MM:SS`, not `encode-time`'s `UTC0`-plus-offset. `nil` and
+`wall` unset `TZ`; `t` and the integer 0 are `UTC0`.
+
+## Deliberately not taken this pass, with the reason
+
+- **`window-line-height`** (`window.c:2048`): needs the matrix's
+  per-row `y`/`height`/`enabled` geometry *and* `window_text_bottom_y`
+  in the renderer's own pixel model; the tree's matrices hold text rows
+  only, with tab/header lines drawn outside them. It is a renderer
+  pass, not a lookup, and nothing in the tree calls it yet.
+- **`face-valid-attribute-values`** (`faces.el:1183`): its tables
+  (`font-weight-table`, `font-slant-table`, `font-width-table`),
+  `internal-lisp-face-attribute-values` and `defined-colors` come from
+  `font.c`/`xfaces.c` and are not ported; Customize's face editor
+  builds its values from its own list today.
+- **`combine-change-calls`** (`subr.el:5631`): the hook-combining half
+  is easy, but the C also folds the body's edits into a single
+  `(apply undo--wrap-and-run-primitive-undo ...)` undo entry, and this
+  tree's undo list is the engine's, not a Lisp list. Half-porting it
+  would change undo granularity; it wants its own pass.
+- **`make-indirect-buffer`** (`buffer.c`): the plan already scopes it
+  as its own pass - an indirect buffer shares a `buffer-text` with its
+  own point and narrowing. `ediff-make-cloned-buffer` still signals it
+  by name.
+- **`find-func.el`/`finder.el`**: `locate-library` is the primitive
+  they stand on and it is in; the commands are UI over it and no caller
+  in the tree needs them.
+
+## The two stale notes Phase 0 was still carrying (2026-12-13)
+
+- **`view-buffer-other-frame` bound nothing where Emacs binds
+  `pop-up-frames`** (`view.el:326`). The variable has been ported since
+  the frame work (`window.scm`'s `define-custom`), and the note saying
+  it was not was stale. It is `(parameterize ((pop-up-frames #t))
+  (pop-to-buffer buffer t))` now.
+- **`describe-variable-custom-version-info`'s package arm is whole.**
+  It was written without the "that is part of Emacs %s" clause because
+  `customize-package-emacs-version-alist` was said not to be ported -
+  it is `cus-edit.scm`'s, and that library is above `help-fns`, so the
+  value now arrives through the seam
+  `*customize-package-emacs-version-alist-function*` (installed by
+  cus-edit as it loads), which is this tree's usual answer to an
+  upward edge. The expected strings follow **GITE's source** (Emacs
+  32): the installed 31.1 binary predates the clause (measured), and
+  AGENTS' rule is to follow the source and record the difference.
+
+Re-verified on the settled tree after these two fixes: `imports.scm`
+regenerated and compiled, `make -j8 all` clean, **251 suites, exit 0**,
+and `tools/pty-check.py` **132/132**. The stale-note scanner reports
+0/0/0; the two names it had still listed were false positives (the
+notes were about the *use-hard-newlines minor mode* and about vc, and
+mentioned `define-minor-mode`/`ignore-errors` only in passing).

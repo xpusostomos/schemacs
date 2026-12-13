@@ -5,7 +5,7 @@
  (only (schemacs timefns) decode-time current-time format-time-string
        time-convert make-lisp-time lisp-time-arguments
        time-less-p time-equal-p float-time current-time-string
-       time-add time-subtract encode-time)
+       time-add time-subtract encode-time set-time-zone-rule)
  (only (schemacs simple) decoded-time-second decoded-time-minute
        decoded-time-hour decoded-time-day decoded-time-month
        decoded-time-year decoded-time-weekday decoded-time-dst
@@ -202,3 +202,31 @@ rest into USEC and PSEC" '(1 0 500000 0)
   (time-add (time-convert 0 #t) (time-convert 2 #t)))
 
 (test-end "schemacs_editor_timefns_encode")
+
+;;------------------------------------------------------------------
+;; `set-time-zone-rule' (`timefns.c:1967')
+;;------------------------------------------------------------------
+;; Emacs's function changes the C library's TZ (not `process-environment')
+;; and returns nil. Measured in `emacs -Q --batch': after `(set-time-zone-rule t)'
+;; `(decode-time 0)' is 1970-01-01 00:00 UTC, and after the integer 7200 it
+;; is 02:00.
+
+(test-begin "schemacs_editor_timefns_zone")
+
+(dynamic-wind
+ (lambda () #t)
+ (lambda ()
+   (test-equal "t is Universal Time" #f (set-time-zone-rule #t))
+   (test-equal "zero seconds decode to midnight UTC"
+     '(0 0 1 1 1970)
+     (let ((d (decode-time 0)))
+       (list (decoded-time-hour d) (decoded-time-minute d)
+             (decoded-time-day d) (decoded-time-month d)
+             (decoded-time-year d))))
+   (test-equal "an integer offset is applied without daylight saving" 2
+     (begin (set-time-zone-rule 7200)
+            (decoded-time-hour (decode-time 0))))
+   (test-equal "and returns nil" #f (set-time-zone-rule 7200)))
+ (lambda () (set-time-zone-rule #f)))
+
+(test-end "schemacs_editor_timefns_zone")

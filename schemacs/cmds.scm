@@ -44,6 +44,9 @@
     (only (schemacs syntax) char-syntax)
     (only (schemacs abbrev) abbrev-mode-variable expand-abbrev)
     (only (schemacs indentc) current-column move-to-column)
+    ;; "Barf if the key that invoked this was not a character": Emacs's
+    ;; `bitch_at_user` is `(ding)`.
+    (only (schemacs dispnew) ding)
     (only (schemacs command)
           define-command uarg->integer current-prefix-arg
           *last-command-event*)
@@ -289,9 +292,8 @@
       ;; `translation-table-for-input' to consult); and
       ;; `call0 (Qundo_auto_amalgamate)', the undo amalgamation for a
       ;; repeated self-insert (`internal-self-insert' does the undo work
-      ;; it can). `bitch_at_user' is `ding', which is not ported - see
-      ;; `minibuffer.sld''s note about there being no bell - so the branch
-      ;; below is silent where Emacs rings.
+      ;; it can). `bitch_at_user' is `(ding)` (`cmds.c:292`), and the
+      ;; branch below rings as Emacs rings.
       "Insert the character you type.
 Whichever character C you type to run this command is inserted.
 The numeric prefix argument N says how many times to repeat the insertion.
@@ -340,7 +342,11 @@ a non-nil value for the inserted character.  At the end, it runs
       ;; nothing in Emacs 31.1 either, by a route that is `translate_char'
       ;; and `CHAR_STRING''s rather than this one.
       (if (or (not (characterp char)) (> char #x10FFFF))
-          #f
+          ;; "Barf if the key that invoked this was not a character" -
+          ;; `bitch_at_user ()` is `(ding)`, and the insertion is
+          ;; skipped; the command answers nil, as the C's `return Qnil`
+          ;; after the branch does.
+          (begin (ding) #f)
           (internal-self-insert (integer->char char) count))))
 
     ;; Not an Emacs command: Emacs binds C-i to

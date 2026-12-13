@@ -1188,9 +1188,9 @@ Return the result of `process-file' - zero for success."
 
     (define *vc-responsible-backend-function* (make-parameter #f))
     ;; ^ `vc-responsible-backend` (`vc.el`), consulted by the `.patch'
-    ;; guess inside `ignore-errors`. vc is not ported, so the default is
-    ;; nil - which is the C's answer when the call errors, and yields
-    ;; the non-Git command.
+    ;; guess inside an ignore-errors form. vc is not ported, so the
+    ;; default is nil - which is the C's answer when the call errors, and
+    ;; yields the non-Git command.
 
     (define *dired-guess-shell-alist-default* (make-parameter '()))
     (define *dired-guess-shell-alist-optional* (make-parameter '()))

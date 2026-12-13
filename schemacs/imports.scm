@@ -290,6 +290,7 @@
     %frame-tool-bar-lines
     %frame-total-scroll-bar-cols
     %frame-vertical-scroll-bar-type
+    %get-keymap
     %gv-assq
     %gv-get
     %gv-get-value
@@ -482,6 +483,7 @@
     *buffer-face-mode-face*
     *buffer-list*
     *buffer-list-update-hook*
+    *buffer-quit-function*
     *buffer-stale-function*
     *buffer-visited-file-modtime-function*
     *buffers-menu-buffer-name-length*
@@ -750,6 +752,7 @@
     *custom-theme-allow-multiple-selections*
     *custom-theme-directory*
     *custom-theme-load-path*
+    *customize-package-emacs-version-alist-function*
     *customize-save-variable-function*
     *deactivate-mark-hook*
     *debugger*
@@ -953,6 +956,7 @@
     *find-directory-functions*
     *find-file-hook*
     *find-file-run-dired*
+    *find-library-source-path*
     *find-program*
     *find-word-boundary-function-table*
     *fit-frame-to-buffer*
@@ -1155,6 +1159,9 @@
     *list-matching-lines-face*
     *list-matching-lines-jump-to-current-line*
     *list-matching-lines-prefix-face*
+    *load-file-rep-suffixes*
+    *load-path*
+    *load-suffixes*
     *local-enable-local-variables*
     *log-edit-author*
     *log-edit-changelog-full-paragraphs*
@@ -1348,6 +1355,7 @@
     *read-coding-system-function*
     *read-command-function*
     *read-face-name-function*
+    *read-file-name-completion-ignore-case*
     *read-hide-char*
     *read-key-sequence-function*
     *read-key-sequence-vector-function*
@@ -1536,6 +1544,7 @@
     *text-property-prepend*
     *text-property-replace*
     *text-quoting-style*
+    *thing-at-point-function*
     *this-command*
     *this-command-function*
     *this-command-keys*
@@ -3840,6 +3849,7 @@
     completion-boundaries
     completion-candidates-message
     completion-complete-and-exit
+    completion-file-name-table
     completion-help-at-point
     completion-in-region
     completion-in-region--single-word
@@ -3854,6 +3864,7 @@
     completion-styles-alist
     completion-substring-all-completions
     completion-substring-try-completion
+    completion-table-case-fold
     completion-table-with-context
     completion-table-with-metadata
     completion-table-with-predicate
@@ -4325,6 +4336,7 @@
     define-minor-mode
     define-obsolete-function-alias
     define-obsolete-variable-alias
+    define-prefix-command
     define-theme
     define-thing-chars
     define-widget
@@ -4457,7 +4469,6 @@
     directory-abbrev-apply
     directory-abbrev-make-regexp
     directory-empty-p
-    directory-entries
     directory-file-name
     directory-files
     directory-files-and-attributes
@@ -4821,6 +4832,7 @@
     documentation
     documentation-property
     dolist
+    dolist-with-progress-reporter
     dotimes
     double-click-fuzz
     down-list
@@ -5774,7 +5786,7 @@
     file-name-as-directory
     file-name-base
     file-name-case-insensitive-p
-    file-name-completion-table
+    file-name-completion
     file-name-concat
     file-name-directory
     file-name-directory-part
@@ -5896,10 +5908,12 @@
     find-file-read-only
     find-file-visit-truename
     find-file-wildcards
+    find-function--read-history-library
     find-generic
     find-image
     find-image--cache
     find-interval
+    find-library-suffixes
     find-newline
     find-not
     find-operation-coding-system
@@ -6141,6 +6155,7 @@
     get-fringe-bitmap-name
     get-keyelt
     get-largest-window
+    get-load-suffixes
     get-local-map
     get-logical-cursor-bitmap
     get-logical-fringe-bitmap
@@ -6738,6 +6753,7 @@
     key-translation-translate
     key-valid-p
     keyboard-coding-system
+    keyboard-escape-quit
     keyboard-quit
     keymap
     keymap-bindings
@@ -6764,6 +6780,7 @@
     kill-buffer-if-not-modified
     kill-buffer-quit-windows
     kill-compilation
+    kill-current-buffer
     kill-line
     kill-local-variable
     kill-new
@@ -6893,7 +6910,9 @@
     locate-dominating-file
     locate-dominating-stop-dir-regexp
     locate-file
+    locate-file-completion-table
     locate-file-internal
+    locate-library
     locate-user-emacs-file
     log-edit
     log-edit--insert-filled-defuns
@@ -7047,6 +7066,7 @@
     make-hash-table
     make-help-screen
     make-instance
+    make-keymap
     make-lisp-time
     make-local-variable
     make-marker
@@ -7227,6 +7247,7 @@
     messages-buffer-mode
     minibuffer--bitset
     minibuffer--delete-message-overlay
+    minibuffer--double-dollars
     minibuffer--message-overlay-pos
     minibuffer-choose-completion
     minibuffer-complete
@@ -7256,6 +7277,7 @@
     minibuffer-local-map
     minibuffer-local-must-match-map
     minibuffer-map-from-bindings
+    minibuffer-maybe-quote-filename
     minibuffer-message
     minibuffer-next-completion
     minibuffer-position
@@ -7885,6 +7907,7 @@
     read-key-event
     read-key-sequence
     read-key-sequence-vector
+    read-library-name
     read-menu-command
     read-minibuffer
     read-multiple-choice
@@ -8850,6 +8873,7 @@
     set-terminal-cursor!
     set-terminal-modes!
     set-text-properties
+    set-time-zone-rule
     set-transient-map
     set-update-mode-lines!
     set-variable-alias!

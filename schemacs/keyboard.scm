@@ -87,7 +87,7 @@
     ;; interface.
     (only (schemacs dispnew)
           *mouse-event-keys* current-display key-event->key
-          read-input-event
+          read-input-event ding
           ;; `Frecursive_edit`'s `update_mode_lines = 17` (`keyboard.c:822`)
           set-update-mode-lines!)
     ;; `display-buffer-override-next-command` reads `last-input-event`
@@ -375,6 +375,17 @@
     ;; `*esc-pending*' is keyboard.c's own state (its meta-prefix
     ;; resolution), which is why it lives here and not on the frame.
     (define *esc-pending* (make-parameter #f))
+
+    ;; **The literal escape chain**, for a binding that spells ESC ESC
+    ;; (ESC ESC ESC is `keyboard-escape-quit', `bindings.el:1222').
+    ;; GNU Emacs's ESC is a real prefix key whose keymap is the meta map,
+    ;; so `\e\e\e` is a three-event key; this tree folds ESC into the
+    ;; meta bit at read time, which would make the second ESC an M-ESC
+    ;; and never reach the binding. When the second ESC arrives and the
+    ;; raw pair *is* a prefix in the active maps, the pair is dispatched
+    ;; as two events instead, and this flag carries the chain on to the
+    ;; third. Any other key ends it.
+    (define *esc-literal* (make-parameter 0))
 
     (define *this-command-keys* (make-parameter #()))
     ;; ^ GNU Emacs's `this-command-keys' - "the key sequence that invoked
@@ -1270,6 +1281,7 @@
       ;; `lookup-keymaps' builds, and what GNU Emacs's `read_key_sequence'
       ;; does with the buffer's local map and then `global-map'.
       ;;--------------------------------------------------------------
+      (set! km (or (km:%get-keymap km) km))
       (cond
        ((km:keymap-type? km)
         (make<modal-lookup-state-type> (list km) '()))
@@ -1389,7 +1401,10 @@
       ;;--------------------------------------------------------------
       (let* ((stack (cons event (modal-lookup-state-index-stack state)))
              (full-key (delay (reverse stack)))
-             (action-or-map (modal-lookup-state-lookup state event)))
+             ;; `get_keymap`: a symbol naming a prefix command stands for
+             ;; its keymap (`subr.el:1398''s function definition).
+             (found (modal-lookup-state-lookup state event))
+             (action-or-map (or (km:%get-keymap found) found)))
         (set!modal-lookup-state-index-stack state stack)
         (cond
          ((and action-or-map (not (km:keymapp action-or-map)))
@@ -1677,10 +1692,8 @@
                         ;; tree's old `; undefined key: ...', which printed
                         ;; the keymap's *private* spelling at the user.
                         ;; `key-description` is Emacs's, over the events the
-                        ;; chord actually was. The `ding` that command does
-                        ;; first is not ported - there is no bell here (the
-                        ;; same gap `minibuffer.sld` notes for the
-                        ;; completion messages).
+                        ;; chord actually was, and the command's `(ding)`
+                        ;; comes first (`subr.el:1301`).
                         (clear-prefix!)
                         (set!frame-message
                          frame
@@ -1767,6 +1780,15 @@
       ;; characters they mean before anything looks them up.
       (set! key (function-key-translate key))
       (cond
+       ;; A literal ESC chain is in progress: the key is looked up as
+       ;; itself. The chain ends when the lookup completes (the event
+       ;; ran a command) or when the key is not an ESC.
+       ((positive? (*esc-literal*))
+        (dispatch-key-event frame key)
+        (if (and (eqv? key (event-convert-list '(control #\[)))
+                 (frame-keymap-state frame))
+            #f
+            (*esc-literal* 0)))
        ;; ESC prefixes the next key with the meta modifier. Its event is
        ;; 27, `(kbd "ESC")', and it is the same event from either display:
        ;; a terminal sends byte 27, and Gtk sends the keysym 0xff1b, which
@@ -1776,7 +1798,21 @@
        ;; was a terminal-shaped one, and on Gtk a lone ESC came out an
        ;; unhandled event instead of prefixing the next key.
        ((eqv? key (event-convert-list '(control #\[)))
-        (*esc-pending* #t))
+        (if (*esc-pending*)
+            ;; The second ESC. A raw `ESC ESC' that opens a prefix
+            ;; keymap is a literal chain (see `*esc-literal*'); with no
+            ;; such binding the pair is M-ESC, as before.
+            (if (km:keymapp (key-binding (vector key key)))
+                (begin
+                  (*esc-pending* #f)
+                  (dispatch-key-event frame key)
+                  (dispatch-key-event frame key)
+                  (*esc-literal* 1))
+                (begin
+                  (*esc-pending* #f)
+                  (dispatch-key-event
+                   frame (event-convert-list (list 'meta key)))))
+            (*esc-pending* #t)))
        ;; and the next key takes the meta modifier, which is how a
        ;; terminal's `ESC x' becomes `M-x'. A *character* event takes
        ;; the C's `CHAR_META' bit - `(logior key char-meta)' is
@@ -1973,10 +2009,10 @@
       ;; why the `*Backtrace*` pty check expects "undefined" rather than
       ;; the read-only error - a letter never reaches the buffer.
       ;;
-      ;; Not carried: the `ding` (no bell here) and the `prefix-arg`
-      ;; reset for a non-mouse event.
+      ;; Not carried: the `prefix-arg` reset for a non-mouse event.
       "Beep once and tell user that nothing is bound to this key sequence."
       (interactive)
+      (ding)
       (message "%s is undefined"
                (km:key-description (*this-command-keys*))))
 

@@ -19,11 +19,12 @@
   ;;
   ;;   * `use-hard-newlines`' *mode* (the `define-minor-mode`). The
   ;;     variable is here and is read by every branch that Emacs reads
-  ;;     it in; the mode cannot be turned on because `:extra-args` is not
-  ;;     a keyword this tree's `define-minor-mode` carries and
-  ;;     `set-hard-newline-properties` is not ported. A buffer therefore
-  ;;     never has a `hard` newline, so the branches are dead until that
-  ;;     changes.
+  ;;     it in, and `set-hard-newline-properties` is ported
+  ;;     (`simple.scm`), which is what marks a newline hard. What is
+  ;;     missing is the mode itself: its `:extra-args (insert)` keyword
+  ;;     is accepted and dropped by this tree's `define-minor-mode`, so
+  ;;     the command cannot take the INSERT argument the body reads. Until
+  ;;     then no buffer has a `hard` newline and the branches are dead.
   ;;   * `paragraph-indent-minor-mode` and its abbrev table, which need
   ;;     `indent-relative` to be the default `indent-line-function`.
   ;;   * `transpose-paragraphs`, `transpose-sentences` (need

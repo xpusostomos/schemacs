@@ -15,7 +15,8 @@
 
 (import
  (scheme base)
- (only (guile) setvbuf)
+ (only (guile) setvbuf mkdir)
+ (only (schemacs fileio) file-exists-p)
  (only (srfi 64) test-assert test-equal test-begin test-end)
  (schemacs wid-edit)
  (only (schemacs buffer) get-buffer-create set-buffer erase-buffer
@@ -311,5 +312,49 @@
       (goto-char (widget-field-end w))
       (widget-complete)
       (widget-value w)))))
+
+;; ------------------------------------------------------------------
+;; The file widget's :completions - `wid-edit.el:3486' hands the field
+;; `(completion-table-case-fold #'completion-file-name-table (not
+;; read-file-name-completion-ignore-case))', and the directory widget
+;; wraps that in `completion-table-with-predicate ... #'directory-name-p
+;; 'strict' (`:3532'). The table is what `widget-complete' calls through
+;; `completion-in-region'.
+
+(test-begin "schemacs_wid_edit_file_completions")
+
+(define (make-completion-dir)
+  (let ((dir "/tmp/wid-edit-completions/"))
+    (if (not (file-exists? dir)) (mkdir dir))
+    (let ((aa (string-append dir "aa.txt"))
+          (ab (string-append dir "ab")))
+      (if (not (file-exists? aa))
+          (call-with-output-file aa (lambda (port) (display "a" port))))
+      (if (not (file-exists? ab)) (mkdir ab))
+      dir)))
+
+(test-assert "the file widget has a completion table"
+  (procedure? (widget-get (widget-convert 'file) ':completions)))
+
+(test-equal '(#t #t)
+  (let* ((dir (make-completion-dir))
+         (table (widget-get (widget-convert 'file) ':completions))
+         (names (table (string-append dir "a") #f #t)))
+    (list (and (member "aa.txt" names) #t)
+          (and (member "ab/" names) #t))))
+
+;; The table's case folding is `read-file-name-completion-ignore-case`'s,
+;; which is nil on a POSIX system; a case-changed prefix matches nothing.
+(test-equal '()
+  (let ((table (widget-get (widget-convert 'file) ':completions)))
+    (table (string-append (make-completion-dir) "A") #f #t)))
+
+;; ...and the directory widget keeps only the names ending in a slash,
+;; by its `directory-name-p` predicate.
+(test-equal '("ab/")
+  (let ((table (widget-get (widget-convert 'directory) ':completions)))
+    (table (string-append (make-completion-dir) "a") #f #t)))
+
+(test-end "schemacs_wid_edit_file_completions")
 
 (test-end "schemacs_wid_edit")

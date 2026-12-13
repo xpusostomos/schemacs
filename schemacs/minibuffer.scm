@@ -42,7 +42,8 @@
     ;; `string-prefix?' is Guile's, not R7RS's: completion is written with
     ;; it, and leaving it out reports as an unbound variable the first time
     ;; a completion is tried.
-    (only (guile) string-contains make-hash-table hashq-ref hashq-set!)
+    (only (guile) string-contains string-index make-hash-table hashq-ref hashq-set!
+          catch)
     ;; `format' fills in a message's arguments, as GNU Emacs's
     ;; `format-message' does for `minibuffer-message'.
     (only (guile) format)
@@ -169,12 +170,13 @@
     ;; `forward-char' is `cmds.c''s and lives in `(schemacs cmds)'.
     (only (schemacs cmds) backward-char forward-char)
     (only (schemacs search) match-beginning search-backward search-forward
-          string-match)
+          string-match string-match-p)
     ;; `current-column' is indent.c's, which this library is the first
     ;; user of - `set-fill-column''s bare-C-u case reads it.
     ;; `line-next-start' and `window-line-rows-at' are what
     ;; `completion-fitted-height' measures the buffer's display rows
     ;; with - `window-text-pixel-size''s answer, in rows.
+    (only (schemacs indent) *completion-at-point-function*)
     (only (schemacs indentc)
           current-column current-line-display-column
           line-next-start move-to-column window-line-rows-at
@@ -229,15 +231,27 @@
     ;; helpers.  **`files.el` is not importable here** (it is above this
     ;; library), so its `make-temp-file`, `abbreviate-file-name` and
     ;; `file-relative-name` cannot be reached - the two uses are named
-    ;; gaps in the command below.
-    (only (schemacs fileio) directory-file-name find-file-name-handler)
+    ;; gaps in the command below. The completion predicates and name
+    ;; splitters are the same C file's, and are what
+    ;; `completion-file-name-table` below is written with (it needs
+    ;; nothing from files.el - Emacs's table does not either).
+    (only (schemacs fileio)
+          directory-file-name find-file-name-handler
+          file-exists-p file-directory-p expand-file-name
+          file-name-directory-part file-name-nondirectory-part)
+    ;; `file-name-completion` and `file-name-all-completions` are
+    ;; `dired.c`'s, and `system-users` is what the `~USER` arm completes
+    ;; against. `(schemacs diredc)` imports `(schemacs minibuf)`, not
+    ;; this library, so the edge has no cycle.
+    (only (schemacs diredc)
+          file-name-completion file-name-all-completions system-users)
     ;; `minibuffer-message` is an *overlay* with an `after-string`
     ;; (`minibuffer.el:836`), which is what draws it after the input
     ;; instead of over it - and the two message hooks in
     ;; `(schemacs frame)` are this library's, installed below.
     (only (schemacs buffer)
           make-overlay overlay-put delete-overlay overlays-at
-          barf-if-buffer-read-only default-directory)
+          barf-if-buffer-read-only default-directory call-with-buffer-local)
     (only (schemacs core timer) cancel-timer run-at-time)
     ;; `cursor-in-echo-area` is `dispnew.c`'s; `read-key`'s prompt puts the
     ;; cursor in the echo area, which is what `read-char-from-minibuffer`
@@ -381,6 +395,9 @@
    assoc-string
    complete-with-action completion-table-with-context
    completion-table-with-predicate completion-table-with-metadata
+   completion-table-case-fold
+   completion-file-name-table
+   *read-file-name-completion-ignore-case*
    minibuffer-visible-completions--maybe-compose-map
    minibuffer-with-setup-hook
    minibuffer--bitset
@@ -2751,6 +2768,15 @@ Return nil if there are no valid completions, else t."
     ;; ^ Emacs's `completion-in-region-mode--predicate`: the copy the
     ;; mode keeps for its post-command hook.
 
+    (define (%completion-position position)
+      ;; A completion position may be a *marker*: `completion-at-point`
+      ;; passes START as one (`minibuffer.el:3340`), and Emacs's `<=`,
+      ;; `substring` and the region functions coerce it
+      ;; (`CHECK_FIXNUM_COERCE_MARKER`). Scheme's `<` does not, so the
+      ;; two public entries below coerce first.
+      ;;--------------------------------------------------------------
+      (if (markerp position) (marker-position position) position))
+
     (define (completion-in-region start end collection . rest)
       "Complete the text between START and END using COLLECTION.
 Point needs to be somewhere between START and END.
@@ -2761,7 +2787,9 @@ and returns whatever it does.  The return value should be nil
 if there was no valid completion, else t."
       ;; `minibuffer.el:3150'.
       ;;--------------------------------------------------------------
-      (let ((predicate (if (pair? rest) (car rest) #f)))
+      (let* ((predicate (if (pair? rest) (car rest) #f))
+             (start (%completion-position start))
+             (end (%completion-position end)))
         (unless (<= start (point) end)
           (error "Assertion failed: (<= start (point) end)"))
         (funcall (*completion-in-region-function*)
@@ -2773,7 +2801,9 @@ Its arguments and return value are as specified for `completion-in-region'."
       ;; `minibuffer.el:3168'. The obsolete wrapper hook has nothing
       ;; wrapped through it here.
       ;;--------------------------------------------------------------
-      (let ((predicate (if (pair? rest) (car rest) #f)))
+      (let* ((predicate (if (pair? rest) (car rest) #f))
+             (start (%completion-position start))
+             (end (%completion-position end)))
         (parameterize ((*minibuffer-completion-table* collection)
                        (*minibuffer-completion-predicate* predicate))
           (when (*completion-in-region-mode-predicate*)
@@ -3132,6 +3162,21 @@ The completion method is determined by `completion-at-point-functions'."
                   elt
                   (loop (cdr tail)))))))))
 
+    (define (completion-table-case-fold table . rest)
+      ;; GNU Emacs's `completion-table-case-fold` (`minibuffer.el:327`):
+      ;; "Return new completion TABLE that is case insensitive. If
+      ;; DONT-FOLD is non-nil, return a completion table that is case
+      ;; sensitive instead."
+      ;;
+      ;; The C `let`-binds `completion-ignore-case`; here that variable
+      ;; is `(schemacs minibuf)`'s parameter, and `parameterize` is the
+      ;; binding.
+      ;;--------------------------------------------------------------
+      (let ((dont-fold (and (pair? rest) (car rest))))
+        (lambda (string pred action)
+          (parameterize ((*completion-ignore-case* (not dont-fold)))
+            (complete-with-action action table string pred)))))
+
     (define (completion-table-with-metadata table metadata)
       ;; GNU Emacs's `completion-table-with-metadata' (`minibuffer.el:335').
       (lambda (string pred action)
@@ -3174,6 +3219,126 @@ The completion method is determined by `completion-at-point-functions'."
                ;; "In case of try-completion, add the prefix."
                ((string? comp) (concat prefix comp))
                (else comp))))))
+
+    (define-custom *read-file-name-completion-ignore-case* #f
+      "Non-nil means when reading a file name completion ignores case."
+      :type 'boolean
+      :version "22.1")
+
+    (define (completion-file-name-table string predicate action)
+      ;; GNU Emacs's `completion-file-name-table` (`minibuffer.el:3690`):
+      ;; "Completion table for file names."
+      ;;
+      ;; **A placement note**: Emacs has this at `:3690`, just after the
+      ;; environment-variable tables. Those are not ported, so it sits
+      ;; with the other table constructors instead.
+      ;;
+      ;; The `~USER` arm completes the *name* after the tilde against
+      ;; `system-users`, each candidate ending in a slash; a `~user/x'
+      ;; resolves through `expand-file-name` either way, so this was the
+      ;; only half missing (`files.scm`'s old table named the gap).
+      ;;
+      ;; The C wraps the whole body in `(condition-case nil ... (file-error
+      ;; nil))` because "PCM often calls with invalid directories". Here
+      ;; the failure to open a directory is Guile's *system error*, which
+      ;; is a `throw` - `guard` does not catch it (see the note in
+      ;; `(schemacs fileio)`'s `file-exists-p`) - so the wrapper is a
+      ;; `catch 'system-error`. Only those are swallowed, as the C
+      ;; swallows only `file-error`; it is reached for an empty typed name
+      ;; in a directory the process cannot open, and for TAB in a prompt
+      ;; holding a name whose directory has gone.
+      ;;--------------------------------------------------------------
+      (catch 'system-error
+        (lambda ()
+          (cond
+           ((eq? action 'metadata)
+            '(metadata (category . file)))
+
+           ((string-match-p "\\`~[^/\\\\]*\\'" string)
+            ;; "\\`~[^/\\]*\\'": a tilde and a bare user name, nothing
+            ;; else. The tilde is the context, so the candidates come
+            ;; back as `root/`, `chris/`, ... and the prefix completes
+            ;; them the way Emacs shows them.
+            (completion-table-with-context
+             "~"
+             (map (lambda (user) (concat user "/")) (system-users))
+             (substring string 1)
+             predicate action))
+
+           ((and (pair? action) (eq? (car action) 'boundaries))
+            ;; "if `string' is \"C:\" in w32, (file-name-directory
+            ;; string) returns \"C:/\", so `start' is 3 rather than 2.
+            ;; ... clipping it back to 2 will work" - the `min' is
+            ;; Emacs's own. END is where the next slash is in the
+            ;; suffix, or #f for its end.
+            (let ((start (string-length (file-name-directory-part string)))
+                  (end (string-index (cdr action) #\/)))
+              (cons 'boundaries
+                    (cons (min start (string-length string)) end))))
+
+           ((eq? action 'lambda)
+            ;; "Not sure why it's here, but it probably doesn't harm":
+            ;; the empty string is not a file, whatever `file-exists-p`
+            ;; would answer about it.
+            (and (< 0 (string-length string))
+                 (if predicate
+                     (predicate string)
+                     (file-exists-p string))))
+
+           (else
+            (let* ((name (file-name-nondirectory-part string))
+                   (specdir (file-name-directory-part string))
+                   ;; Emacs's own line: `(realdir (or specdir
+                   ;; default-directory))'.
+                   (realdir (or specdir (default-directory))))
+              (cond
+               ((not action)
+                ;; ACTION is nil for `try-completion`; Emacs's nil
+                ;; arrives here as #f, and `(null? #f)` is false.
+                (let ((comp (file-name-completion name realdir predicate)))
+                  (if (string? comp)
+                      (concat specdir comp)
+                      comp)))
+
+               ((eq? action #t)
+                (let ((all (file-name-all-completions name realdir)))
+                  (if (memq predicate (list #f file-exists-p))
+                      all
+                      ;; "Check the predicate, if necessary."
+                      (let ((pred
+                             (if (and (eq? predicate file-directory-p)
+                                      ;; "File-name-handlers don't
+                                      ;; necessarily follow that
+                                      ;; convention"; none is registered
+                                      ;; here, so the fast path is
+                                      ;; always the one taken.
+                                      (not (find-file-name-handler
+                                            realdir 'file-name-all-completions)))
+                                 ;; "Brute-force speed up for directory
+                                 ;; checking: Discard strings which
+                                 ;; don't end in a slash."
+                                 (lambda (s)
+                                   (let ((len (string-length s)))
+                                     (and (> len 0)
+                                          (char=? (string-ref s (- len 1))
+                                                  #\/))))
+                                 predicate))
+                            (comp '()))
+                        ;; "Must do it the hard (and slow) way": each
+                        ;; candidate is tested with the directory as
+                        ;; `default-directory`, which is what makes
+                        ;; `file-exists-p` resolve the relative name.
+                        (call-with-buffer-local
+                         'default-directory (expand-file-name realdir)
+                         (lambda ()
+                           (for-each (lambda (tem)
+                                       (if (pred tem)
+                                           (set! comp (cons tem comp))))
+                                     all)))
+                        (reverse comp)))))
+
+               (else #f))))))
+        (lambda args #f)))
 
     (define (minibuffer-visible-completions--maybe-compose-map map)
       ;; `minibuffer.el:3604'. **A named gap**: the
@@ -6406,5 +6571,13 @@ REGION-NONCONTIGUOUS-P is ignored and meant for internal use only."
     ;; `(minibuf_level)`, so it is installed after the definition, as
     ;; every seam naming a same-library procedure is.
     (*minibuffer-depth-function* minibuffer-depth)
+
+    ;; `indent-for-tab-command`'s completion arm (`indent.el:195`) calls
+    ;; `completion-at-point`, which is this library's. `(schemacs indent)`
+    ;; is below this one, so the call arrives through its seam - and the
+    ;; seam had no installer until this line, so TAB with
+    ;; `tab-always-indent` = `complete` raised "not ported" even though
+    ;; the command exists.
+    (*completion-at-point-function* completion-at-point)
 
     ))

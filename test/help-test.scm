@@ -43,6 +43,8 @@
         help-for-help help-quit
         help--for-help-make-commands help--for-help-make-sections)
   (only (schemacs help-fns) describe-function describe-variable
+        describe-variable-custom-version-info
+        *customize-package-emacs-version-alist-function*
         describe-mode *describe-mode-outline* describe-syntax
         internal-describe-syntax-value describe-symbol
         ;; The Help menu's Describe Command and Describe Face
@@ -53,6 +55,7 @@
   (schemacs textmodes text-mode)
   (only (schemacs textmodes fill) auto-fill-mode)
   (only (schemacs custom) define-custom)
+  (only (schemacs symbol-props) put)
   (only (schemacs keymap) keymap define-key *default-keymap*
         lookup-key keymapp keymap-by-name)
   (only (schemacs buffer) get-buffer-create buffer-local-keymap
@@ -637,3 +640,34 @@
         (face-list-p '(:weight bold))))
 
 (test-end "schemacs_editor_help_describe")
+
+;;------------------------------------------------------------------
+;; `describe-variable-custom-version-info`'s package arm
+;; (`help-fns.el:1330')
+;;------------------------------------------------------------------
+;; Measured from GITE's source (which is Emacs 32; the installed 31.1
+;; binary predates the "that is part of Emacs" clause, and the port
+;; follows the source): a package version whose alist has an entry gets
+;; the clause, and one whose alist is empty does not.
+
+(test-begin "schemacs_editor_help_version_info")
+
+(put 'help-version-probe 'custom-package-version '(magit . "4.2"))
+
+(test-equal "a package version with an Emacs mapping says so"
+  "  This variable was introduced, or its default value was changed, in
+  version 4.2 of the magit package that is part of Emacs 30.1.
+"
+  (parameterize ((*customize-package-emacs-version-alist-function*
+                  (lambda () '((magit ("4.2" . "30.1"))))))
+    (describe-variable-custom-version-info 'help-version-probe)))
+
+(test-equal "and without one, the clause is absent"
+  "  This variable was introduced, or its default value was changed, in
+  version 4.2 of the magit package.
+"
+  (parameterize ((*customize-package-emacs-version-alist-function*
+                  (lambda () '())))
+    (describe-variable-custom-version-info 'help-version-probe)))
+
+(test-end "schemacs_editor_help_version_info")

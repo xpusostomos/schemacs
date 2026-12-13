@@ -72,7 +72,7 @@
           *this-command* *view-mode-active-function*
           *view-mode-enter-function* *view-exit-and-edit-function*)
     (only (schemacs window)
-          get-buffer-window-list pop-to-buffer quit-window
+          get-buffer-window-list pop-to-buffer pop-up-frames quit-window
           scroll-error-top-bottom switch-to-buffer)
     (only (schemacs frame)
           recenter selected-window set-window-parameter window-parameter
@@ -389,12 +389,13 @@ This function does not enable View mode if the buffer's major mode
 has a `special' mode-class, because such modes usually have their
 own View-like bindings."
       (interactive "bView buffer in other frame: \nP")
-      ;; GNU Emacs's `view-buffer-other-frame` (`view.el:326`). The C
-      ;; binds `pop-up-frames`; that variable is not ported, and
-      ;; `pop-to-buffer` here has one frame to choose from.
+      ;; GNU Emacs's `view-buffer-other-frame` (`view.el:326`): the C
+      ;; `let`-binds `pop-up-frames` around `pop-to-buffer`, which is a
+      ;; parameter here and so is bound with `parameterize`.
       ;;--------------------------------------------------------------
       (let ((exit-action (and (pair? rest) (pair? (cdr rest)) (cadr rest))))
-        (pop-to-buffer buffer #t)
+        (parameterize ((pop-up-frames #t))
+          (pop-to-buffer buffer #t))
         (if (eq? (get (major-mode) 'mode-class) 'special)
             (message "Not using View mode because the major mode is special")
             (view-mode-enter #f exit-action))))

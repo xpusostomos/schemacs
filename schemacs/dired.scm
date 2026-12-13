@@ -32,24 +32,30 @@
   ;; installs as it loads. `dired-mark`'s subdir-headerline branch is
   ;; therefore reachable now.
   ;;
+  ;; **What `dired-aux.el` carries here**, so the menus' accounts can
+  ;; be read against it: the shell commands and their guess tables, the
+  ;; chmod/chgrp/chown/touch family, the relist/add-entry machinery,
+  ;; copy/rename/symlink/hardlink and their regexp variants,
+  ;; create-directory/create-empty-file, upcase/downcase, the whole
+  ;; subdirectory machinery, print, compress, `dired-show-file-type`,
+  ;; `dired-clean-directory` (Mark Old Backups) and `dired-do-open`.
+  ;; `dired-copy-filename-as-kill` (`w`) and the dir-locals call
+  ;; (`hack-dir-local-variables-non-file-buffer`) are `dired.el`'s.
+  ;;
   ;; Not ported yet, and named rather than faked:
   ;;
-  ;;   * **the rest of `dired-aux.el`**: print, compress,
-  ;;     byte-compile/load, the search/replace cluster (isearch,
-  ;;     `dired-do-search`) and the diff family. Of `dired.el` proper,
-  ;;     the cursor/window position saving across a revert
-  ;;     (`dired-save-positions`), `dired-tree-lessp`'s callers outside
-  ;;     insertion, and `hack-dir-local-variables-non-file-buffer` (dir
-  ;;     locals is not ported).
-  ;;   * **copy, rename, chmod, the shell-command guesses** and the two
-  ;;     dired-aux moves `dired-clean-directory` (Mark Old Backups) and
-  ;;     `dired-do-open` (Display Externally) are in; the menus carry
-  ;;     what is still missing item by item, in the comments beside each
-  ;;     `easy-menu-define`.
-  ;;   * **wdired**, **`dired-x'**, **`desktop`**, the font-lock
+  ;;   * **the rest of `dired-aux.el`**: byte-compile/load (there is no
+  ;;     byte compiler here), the search/replace cluster (it waits on
+  ;;     multi-isearch and xref) and the diff family (`dired-diff`,
+  ;;     `dired-backup-diff`, `dired-compare-directories`, which wait on
+  ;;     diff.el and a diff-mode). The menus carry what is still missing
+  ;;     item by item, in the comments beside each `easy-menu-define`.
+  ;;   * **`dired-save-positions`** (the cursor/window position saving
+  ;;     across a revert) and `dired-tree-lessp`'s callers outside
+  ;;     insertion.
+  ;;   * **wdired**, **`dired-x`**, **`desktop`**, the font-lock
   ;;     keywords and `dired-click-to-select-mode' - each of which is a
   ;;     feature with its own file in Emacs.
-  ;;
   ;; **Ported with the menus (2026-11-30)**: `dired-mark`'s region
   ;; branch (`dired-mark-region`, `region-active-p'), the mark family
   ;; (`dired-toggle-marks`, the regexp and characteristic mark/flag
@@ -149,6 +155,7 @@
     ;; `revert-buffer-function', which `dired-mode' sets to `dired-revert'.
     (only (schemacs buffer)
           *case-fold-search* buffer-list buffer-local-value buffer-modified-p
+          call-with-buffer-local
           buffer-name current-buffer default-directory erase-buffer
           get-buffer get-buffer-create kill-all-local-variables major-mode
           restore-buffer-modified-p set!buffer-default-directory
@@ -176,13 +183,13 @@
     (only (schemacs symbol-props) put)
     (only (schemacs textprop)
           add-text-properties get-char-property get-text-property
-          next-single-property-change put-text-property
+          invisible-p next-single-property-change put-text-property
           remove-list-of-text-properties remove-text-properties
           set-text-properties text-property-any)
     (only (schemacs simple)
           *last-command* add-to-invisibility-spec beginning-of-line delete-char
           end-of-line forward-char keyboard-quit kill-append kill-new
-          kill-region region-active-p
+          kill-region line-move region-active-p
           remove-from-invisibility-spec special-mode-map string-empty-p)
     ;; `char-to-string' is what `dired-build-subdir-alist' rebuilds an
     ;; escaped subdirectory name with (`dired.el:3896').
@@ -1645,29 +1652,108 @@ line, following the directory name."
     ;; Moving
     ;;------------------------------------------------------------------
 
+    (define (dired--trivial-next-line arg)
+      ;; GNU Emacs's `dired--trivial-next-line' (`dired.el:2997'):
+      ;; "Move down ARG lines, then position at filename." The two
+      ;; variables the C `let`-binds are buffer-locals here, so the
+      ;; dynamic binding is `call-with-buffer-local' - a `parameterize'
+      ;; would bind the global default and leave a buffer-local value in
+      ;; place.
+      ;;--------------------------------------------------------------
+      (call-with-buffer-local 'line-move-visual #f
+        (lambda ()
+          (call-with-buffer-local 'goal-column #f
+            (lambda () (line-move arg #t)))))
+      ;; "We never want to move point into an invisible line."
+      (let loop ()
+        (if (and (invisible-p (point))
+                 (not (if (and arg (< arg 0)) (bobp) (eobp))))
+            (begin (forward-char (if (and arg (< arg 0)) -1 1))
+                   (loop))
+            #f))
+      (dired-move-to-filename))
+
     (define-command (dired-next-line arg)
       "Move down ARG lines, then position at filename.
 The argument ARG (interactively, prefix argument) says how many lines
-to move; the default is one line."
+to move; the default is one line.
+
+Whether to skip empty lines and how to move from last line
+is controlled by `dired-movement-style'."
       ;; the C's `(interactive "^p" dired-mode)' - `^' is the
       ;; `handle-shift-selection' marker and `p' the numeric prefix
       (interactive (list (uarg->integer 1 (current-prefix-arg))))
-      ;; The C is `(if dired-movement-style (dired--move-to-next-line arg
-      ;; #'dired--trivial-next-line) (dired--trivial-next-line arg))', and
-      ;; `dired--trivial-next-line' moves with `(line-move arg t)' - which
-      ;; keeps the goal column and moves *visual* lines. `line-move' is
-      ;; simple.el's and is not ported, and `dired-movement-style' is nil
-      ;; by default, so the walk here is `forward-line'; dired's lines are
-      ;; one visual line each unless the listing wraps, and
-      ;; `dired-move-to-filename' then puts point on the name, which is
-      ;; what the C's own last step does.
-      (forward-line arg)
-      (dired-move-to-filename))
+      (if (*dired-movement-style*)
+          (dired--move-to-next-line arg dired--trivial-next-line)
+          (dired--trivial-next-line arg)))
+
+    (define (dired--move-to-next-line arg jumpfun)
+      ;; GNU Emacs's `dired--move-to-next-line' (`dired.el:3020'): the
+      ;; walk that `dired-movement-style''s `cycle', `cycle-files',
+      ;; `bounded' and `bounded-files' values drive. `(decf arg moving-down)'
+      ;; is the C's, on one slot: the subtraction is written out because
+      ;; the value of a `set!' is not the value the C reads back.
+      ;;--------------------------------------------------------------
+      (let ((wrapped #f)
+            (old-arg arg)
+            (old-position (begin (dired-move-to-filename) (point)))
+            (moving-down (if (> arg 0) 1 -1)))
+        (let loop ()
+          (if (not (= arg 0))
+              (begin
+                (jumpfun moving-down)
+                (if (= old-position (point))
+                    (cond
+                     ((memq (*dired-movement-style*) '(cycle cycle-files))
+                      ;; "Argument not changing on the second wrap means
+                      ;; infinite loop with no files found."
+                      (if (and wrapped (eqv? old-arg arg))
+                          (set! arg 0)
+                          (goto-char (if (> moving-down 0)
+                                         (point-min)
+                                         (point-max))))
+                      (set! wrapped #t))
+                     ((*dired-movement-style*)
+                      ;; Either `bounded' or anything else non-nil.
+                      (let inner ()
+                        (if (and (dired-between-files)
+                                 (or (eq? (*dired-movement-style*) 'bounded-files)
+                                     (not (dired-get-subdir)))
+                                 (not (= arg 0)))
+                            (begin
+                              (jumpfun (- moving-down))
+                              ;; "Point not moving means infinite loop."
+                              (if (= old-position (point))
+                                  (set! arg 0)
+                                  (set! old-position (point)))
+                              (inner))
+                            #f))
+                      ;; Encountered a boundary, so let's stop movement.
+                      (set! arg (if (and (dired-between-files)
+                                         (or (eq? (*dired-movement-style*)
+                                                  'bounded-files)
+                                             (not (dired-get-subdir))))
+                                    0
+                                    moving-down)))
+                     (else #f)))
+                (if (not (and (dired-between-files)
+                              (or (memq (*dired-movement-style*)
+                                        '(cycle-files bounded-files))
+                                  (not (dired-get-subdir)))))
+                    ;; Has moved to a non-empty line; this movement does
+                    ;; make sense.
+                    (set! arg (- arg moving-down)))
+                (set! old-position (point))
+                (loop))
+              #f))))
 
     (define-command (dired-previous-line arg)
       "Move up ARG lines, then position at filename.
 The argument ARG (interactively, prefix argument) says how many lines
-to move; the default is one line."
+to move; the default is one line.
+
+Whether to skip empty lines and how to move from first line
+is controlled by `dired-movement-style'."
       (interactive (list (uarg->integer 1 (current-prefix-arg))))
       ;; the C's `(dired-next-line (- (or arg 1)))'
       (dired-next-line (- (if arg arg 1))))
@@ -2377,14 +2463,6 @@ Any other non-nil value is treated as `bounded'."
       "Goto ARGth previous directory file line."
       (interactive (list (uarg->integer 1 (current-prefix-arg))))
       (dired-next-dirline (- arg) #f))
-
-    (define (dired--move-to-next-line arg fun)
-      ;; GNU Emacs's `dired--move-to-next-line'. Its walk is over
-      ;; `dired-movement-style''s `cycle' and `bounded' values, which
-      ;; `line-move' drives and which is not ported; the `fun' arm is the
-      ;; one every default reaches, the style being nil.
-      ;;--------------------------------------------------------------
-      (fun arg #f))
 
     (define (dired-get-file-for-visit)
       ;; GNU Emacs's `dired-get-file-for-visit': "Get the current line's
@@ -3100,7 +3178,7 @@ Optional arg GLOBAL means to replace all matches."
       (save-excursion
         (let ((cur-dir (dired-current-directory)))
           (beginning-of-line)           ; alist stores b-o-l positions
-          (let ((elt (assoc cur-dir (*dired-subdir-alist*))))
+          (let ((elt (assoc cur-dir (dired-subdir-alist))))
             (and elt
                  (let ((marker (cdr elt)))
                    (and (markerp marker)

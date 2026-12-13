@@ -24,7 +24,7 @@
  (only (schemacs simple) *kill-ring* *last-command* beginning-of-line mark)
  (only (schemacs command) call-interactively)
  (only (schemacs subr) error-message-string kbd)
- (only (schemacs fns) string-search)
+ (only (schemacs fns) line-number-at-pos string-search)
  (only (schemacs dispnew) after-init-time noninteractive)
  ;; the subdirectory machinery's commands, called directly by the tests
  ;; below (dired itself names them as symbols and the autoload table
@@ -1207,3 +1207,79 @@
                   (string-search "(emacs) Dired Enter" text)))))))
 
 (test-end "schemacs_editor_dired_newline_warning")
+
+;;------------------------------------------------------------------
+;; `dired-movement-style' and the `line-move' movers
+;; (`dired.el:2997'-`:3080')
+;;------------------------------------------------------------------
+;; Every expectation was measured in `emacs -Q --batch' on the same
+;; listing first: the 6-line listing of a two-file directory (header,
+;; `.', `..', a.txt, b.txt, a blank last line) gives
+;;
+;;   nil      top+10 -> line 6 (the blank)   b+1 -> line 6
+;;   bounded  top+10 -> line 5 (b.txt)       b+1 -> line 5
+;;   cycle    top+10 -> line 1 (the header)  b+1 -> line 1
+;;
+;; (`top' is the header, `b' b.txt's own line.)
+
+(test-begin "schemacs_editor_dired_movement")
+
+(define %mv-dir (string-append (make-temp-file "schemacs-dired-move" #t) "/"))
+(for-each (lambda (name)
+            (call-with-output-file (string-append %mv-dir name)
+              (lambda (port) (display "x" port))))
+          '("a.txt" "b.txt"))
+
+(define (mv-buffer style)
+  (for-each %kill-buffer (dired-buffers-for-dir %mv-dir))
+  (parameterize ((*dired-movement-style* style))
+    (let ((b (dired-noselect %mv-dir "-al")))
+      (set-buffer b)
+      (goto-char (point-min))
+      (values b (line-number-at-pos)))))
+
+(define (mv-goto name)
+  (goto-char (point-min))
+  (re-search-forward (string-append " " (regexp-quote name)) #f #t)
+  (beginning-of-line))
+
+(let-values (((b top) (mv-buffer #f)))
+  (parameterize ((*dired-movement-style* #f))
+    ;; nil: ten lines down walks through the files into the blank line
+    ;; that ends the listing.
+    (dired-next-line 10)
+    (test-equal "dired-movement-style nil walks into the blank last line"
+      6 (line-number-at-pos))
+    ;; and from the last file line, one more is that blank line.
+    (mv-goto "b.txt")
+    (let ((last (line-number-at-pos)))
+      (dired-next-line 1)
+      (test-equal "nil from the last file line moves one line down"
+        (+ last 1) (line-number-at-pos)))))
+
+(let-values (((b top) (mv-buffer 'bounded)))
+  (parameterize ((*dired-movement-style* 'bounded))
+    (dired-next-line 10)
+    (test-equal "bounded stops on the last file line"
+      5 (line-number-at-pos))
+    (test-assert "and that line is b.txt's"
+      (string-search "b.txt"
+                     (buffer-substring-no-properties
+                      (line-beginning-position) (line-end-position))))
+    (mv-goto "b.txt")
+    (let ((last (line-number-at-pos)))
+      (dired-next-line 1)
+      (test-equal "bounded does not leave the last file line"
+        last (line-number-at-pos)))))
+
+(let-values (((b top) (mv-buffer 'cycle)))
+  (parameterize ((*dired-movement-style* 'cycle))
+    (dired-next-line 10)
+    (test-equal "cycle wraps round to the newline at the top"
+      1 (line-number-at-pos))
+    (mv-goto "b.txt")
+    (dired-next-line 1)
+    (test-equal "cycle from the last file line wraps to the header"
+      1 (line-number-at-pos))))
+
+(test-end "schemacs_editor_dired_movement")

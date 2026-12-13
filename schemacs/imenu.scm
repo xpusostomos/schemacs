@@ -14,9 +14,10 @@
   ;; keymaps are records and a menu rebuilt by `setcdr' has no record
   ;; shape; the `imenu-flatten' annotation/group values, which want
   ;; completion metadata the tree's `completing-read' does not carry;
-  ;; `thing-at-point' for the default candidate guess; and the
-  ;; Invisible-text skip (the renderer does not honour `invisible', so
-  ;; treating text as visible is the consistent answer).
+  ;; the Invisible-text skip (the renderer does not honour
+  ;; `invisible', so treating text as visible is the consistent answer).
+  ;; The default candidate guess is `thing-at-point`'s, from
+  ;; `(schemacs thingatpt)`.
   ;;
   ;; `imenu-default-goto-function' is both a variable and a function in
   ;; Emacs - a Lisp-2 name. The variable's accessor is
@@ -59,6 +60,8 @@
     (only (schemacs xdisp) format-mode-line *menu-bar-update-hook*)
     (only (schemacs command) define-command)
     (only (schemacs minibuffer) completing-read format-prompt make<history>)
+    ;; `imenu--completion-buffer`'s default guess is the symbol at point.
+    (only (schemacs thingatpt) thing-at-point)
     (only (schemacs core lisp) beginning-of-defun)
     (only (schemacs custom) define-custom)
     (only (schemacs font-lock) font-lock-defaults *font-lock-defaults*))
@@ -602,20 +605,29 @@
       ;; `imenu.el:771`: "Let the user select from INDEX-ALIST in a
       ;; completion buffer with PROMPT."
       ;;
-      ;; The default guess is `thing-at-point`'s; that is not ported, so
-      ;; the prompt has no default. The completion metadata Emacs passes
-      ;; (`imenu-flatten`'s annotation/group functions) is not carried by
-      ;; this tree's `completing-read`.
+      ;; The default guess is the symbol at point, refined by
+      ;; `imenu-find-default` (`:776`-`:794`), and it is the prompt's
+      ;; default only when it names an entry. The completion metadata
+      ;; Emacs passes (`imenu-flatten`'s annotation/group functions) is
+      ;; not carried by this tree's `completing-read`.
       ;;--------------------------------------------------------------
-      (let* ((prompt (or (and (pair? rest) (car rest)) "Index item: "))
-             (prepared
+      (let* ((prepared
               (if (not (*imenu-space-replacement*))
                   index-alist
                   (map (lambda (item)
                          (cons (substitute-space (car item)) (cdr item)))
                        index-alist)))
+             (name (thing-at-point 'symbol))
+             (name (if (string? name)
+                       (or (imenu-find-default name prepared) name)
+                       #f))
+             (prompt (or (and (pair? rest) (car rest))
+                         (format-prompt "Index item"
+                                        (and name
+                                             (imenu--in-alist name prepared)
+                                             name))))
              (name (completing-read prompt (map car prepared)
-                                    #f #f #f imenu--history-list #f)))
+                                    #f #t #f imenu--history-list name)))
         (let ((choice (imenu--assoc name prepared)))
           (if (imenu--subalist-p choice)
               (imenu--completion-buffer (cdr choice) prompt)

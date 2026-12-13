@@ -2675,9 +2675,9 @@ This is the value of `next-error-function' in Compilation buffers."
 
     (define (compilation-find-file marker filename directory . formats)
       "Find a buffer for file FILENAME."
-      ;; `compile.el:3413'.  `ding' is not ported (the message is the
-      ;; report); `overlays-in' walks the found buffer for the intangible
-      ;; overlays hideshow marks.
+      ;; `compile.el:3413'.  There is no `ding' in Emacs 31's body (the
+      ;; prompt's refusal is the report); `overlays-in' walks the found
+      ;; buffer for the intangible overlays hideshow marks.
       ;;--------------------------------------------------------------
       (let* ((res (apply compilation-find-file-1 marker filename directory
                          formats))

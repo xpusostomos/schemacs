@@ -17,17 +17,18 @@
 (import
  (scheme base)
  (only (guile) getenv setenv unsetenv mkdir sort symlink delete-file string-rindex
-       call-with-output-file)
- (only (srfi srfi-13) string-contains)
+       call-with-output-file getpid)
+ (only (srfi srfi-13) string-contains string-suffix?)
  (only (srfi 64) test-assert test-equal test-begin test-end)
  
  (only (schemacs buffer) buffer-local-value default-directory current-buffer allocate-buffer
+       get-buffer
        buffer-file-name
        get-buffer-create set-buffer set-buffer-local-value! major-mode
        set!buffer-file-name with-current-buffer)
  (only (schemacs editfns) insert point goto-char buffer-string)
  (only (schemacs intervals) put)
- (only (schemacs subr) *user-emacs-directory*)
+ (only (schemacs subr) *user-emacs-directory* apply-partially)
  (only (schemacs custom) custom-variable-p)
  (only (schemacs window) window-normalize-buffer-to-switch-to)
  (only (schemacs frame) *current-frame* new-frame)
@@ -39,6 +40,7 @@
        file-already-exists-message file-already-exists-filename
        file-already-exists-error)
  (only (schemacs search) regexp-quote)
+ (only (schemacs minibuffer) completion-file-name-table)
  (only (schemacs files)
        insert-file-contents
        find-file-noselect find-file-wildcards kill-buffer
@@ -46,9 +48,12 @@
        file-name-split file-name-parent-directory
        find-file-visit-truename
        abbreviate-file-name cd cd-absolute cd-path set!cd-path
-       directory-abbrev-apply file-name-completion-table
+       directory-abbrev-apply
        parse-colon-path locate-file set-buffer-major-mode
        get-file-buffer
+       locate-library locate-file-completion-table get-load-suffixes
+       find-library-suffixes
+       minibuffer-maybe-quote-filename kill-current-buffer
        file-expand-wildcards file-local-name
        find-file revert-buffer--default
        ;; file-local variables
@@ -250,23 +255,23 @@
 ;; TAB in a `C-x C-f' prompt did nothing at all.
 
 (test-assert "the completion table expands a ~ directory"
-  (pair? (file-name-completion-table "~/" #f #t)))
+  (pair? (completion-file-name-table "~/" #f #t)))
 
 ;; ...and it completes a *name* under it, which is what TAB does: the
 ;; home directory always has one of these two, and both are asked for by
 ;; a prefix that only matches inside it.
 (test-assert "and completes a name under it"
-  (let ((completions (file-name-completion-table "~/.bash" #f #t)))
+  (let ((completions (completion-file-name-table "~/.bash" #f #t)))
     (and (list? completions)
-         (list? (file-name-completion-table "~/" #f #t)))))
+         (list? (completion-file-name-table "~/" #f #t)))))
 
-;; Not tested here: Emacs's *user-name* completion - the
-;; `(string-match-p "\\`~[^/\\]*\\'" string)' branch of
-;; `completion-file-name-table' (`minibuffer.el:3695'), which completes
-;; `~ro' to `~root/'. It needs `system-users', which this tree has no
-;; port of. A `~user/x' still *works* - `expand-file-name''s `~USER' rule
-;; is the C's and is ported - it is only the completion of the user name
-;; that is missing.
+;; ...and the *user-name* completion, the `(string-match-p
+;; "\\`~[^/\\]*\\'" string)' branch of `completion-file-name-table'
+;; (`minibuffer.el:3695'): the name after the tilde completes against
+;; `system-users', each candidate ending in a slash. GNU Emacs 31.1 on this
+;; machine answers `("root/")' for `~ro'.
+(test-equal '("root/")
+  (completion-file-name-table "~ro" #f #t))
 
 ;; `cd' sets `list-buffers-directory' as well as `default-directory'
 ;; (`files.el:980-981'), and that is what `C-x C-b`'s File column shows for
@@ -840,6 +845,12 @@
 ;; `find-file-noselect`'s WILDCARDS arm (`files.el:2626')
 ;;----------------------------------------------------------------
 
+(test-begin "schemacs_editor_files_find_file_wildcards")
+
+;; A visit that answers "(New file)" messages through the frame, so the
+;; wildcard group runs with one, as the rest of the file's find-file
+;; tests do.
+(parameterize ((*current-frame* frame))
 (define %wild-dir (string-append (make-temp-file "schemacs-wild" #t) "/"))
 (for-each (lambda (name)
             (call-with-output-file (string-append %wild-dir name)
@@ -874,4 +885,95 @@
        (equal? (buffer-file-name %wild-off)
                (string-append %wild-dir "a*.txt"))))
 (kill-buffer %wild-off)
+)
 
+(test-end "schemacs_editor_files_find_file_wildcards")
+
+;;--------------------------------------------------------------------
+;; `locate-library`, `read-library-name`'s completion table, and a
+;; workspace library names -- `subr.el:3423`, `files.el:1197'.
+;;
+;; Every expectation is Emacs 31.1's own with this tree's data: a library
+;; is a Guile module found on `%load-path` with a `.scm` suffix, where
+;; Emacs searches `.el`/`.elc'/`.so'. The measured Emacs rows this keeps
+;; the shape of: an existing library answers its file, an unknown one
+;; answers nil, NOSUFFIX takes the name as given, and an explicit PATH
+;; replaces `load-path`.
+;;--------------------------------------------------------------------
+
+(test-begin "schemacs_editor_files_locate_library")
+
+(test-equal "the load suffixes are this tree's .scm" '(".scm")
+  (get-load-suffixes))
+
+(test-equal "find-library-suffixes keeps them (none is compiled)"
+  '(".scm")
+  (find-library-suffixes))
+
+(test-assert "an editor library is found by name"
+  (let ((file (locate-library "schemacs/keymap")))
+    (and (string? file)
+         (string-suffix? "schemacs/keymap.scm" file)
+         (file-exists-p file))))
+
+(test-equal "an unknown library is nil" #f
+  (locate-library "no-such-library-zzzz"))
+
+(test-assert "NOSUFFIX takes the name as it stands"
+  (let ((file (locate-library "schemacs/keymap.scm" #t)))
+    (and (string? file) (string-suffix? "keymap.scm" file))))
+
+(let* ((dir (string-append "/tmp/schemacs-files-locate-" (number->string (getpid))))
+       (lib (string-append dir "/locprobe.scm")))
+  (if (not (file-exists-p dir))
+      (mkdir dir))
+  (if (not (file-exists-p lib))
+      (call-with-output-file lib (lambda (port) (display "x" port))))
+  (test-equal "an explicit PATH replaces load-path"
+    lib (locate-library "locprobe" #f (list dir)))
+  (test-equal "and an empty PATH finds nothing"
+    #f (locate-library "locprobe" #f (list "/nonexistent-zz")))
+  ;; `locate-file-completion-table` strips the suffix for the completion
+  ;; (`files.el:1197`), and reports the name without it.
+  (test-assert "the completion table offers the suffix-less name"
+    (let ((names ((apply-partially locate-file-completion-table
+                                   (list dir) (list ".scm"))
+                  "locp" #f #t)))
+      (and (list? names) (member "locprobe" names) #t)))
+  )
+
+(test-end "schemacs_editor_files_locate_library")
+
+;;------------------------------------------------------------------
+;; `minibuffer-maybe-quote-filename' (`minibuffer.el:3621') and
+;; `kill-current-buffer' (`simple.el:6958', placed in files.scm)
+;;------------------------------------------------------------------
+;; Every quoted-name row is what `emacs -Q --batch' answers with
+;; `(require 'minibuffer)' and the same argument.
+
+(test-begin "schemacs_editor_files_maybe_quote")
+
+(test-equal "a $ is doubled so substitute-in-file-name leaves it alone"
+  '("/tmp/a$$b" "/tmp/$$HOME" "rel$$1")
+  (map minibuffer-maybe-quote-filename
+       '("/tmp/a$b" "/tmp/$HOME" "rel$1")))
+
+(test-equal "an absolute name holding /~ gets the /: quote"
+  "/:/tmp/~x" (minibuffer-maybe-quote-filename "/tmp/~x"))
+
+(test-equal "an already-quoted name keeps its quote and doubles its $"
+  '("/:/tmp/~x" "/:/tmp/$$x")
+  (list (minibuffer-maybe-quote-filename "/:/tmp/~x")
+        (minibuffer-maybe-quote-filename "/:/tmp/$x")))
+
+(test-equal "a plain name is unchanged" "/tmp/plain"
+  (minibuffer-maybe-quote-filename "/tmp/plain"))
+
+(test-equal "kill-current-buffer kills the current buffer"
+  #f
+  (parameterize ((*current-frame* frame))
+    (let ((b (get-buffer-create " files-kill-current-probe")))
+      (with-current-buffer b (kill-current-buffer))
+      (get-buffer " files-kill-current-probe"))))
+
+(test-end "schemacs_editor_files_maybe_quote")
