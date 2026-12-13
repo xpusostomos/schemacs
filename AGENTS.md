@@ -30036,3 +30036,12 @@ and `:variable` is two forms (`:variable GET SET`), not a list.
 `tools/run-suites.py -j 4` is the safe battery width here: two `-j 8`
 runs aborted in the runner's 900 s timeout on `comint-test`, which
 passes alone and in eight concurrent copies.
+
+## `window-line-height` (2026-12-13)
+
+In `xdisp.scm` (the matrix is that library's). Glyph-row Y is a frame
+coordinate here, so `window-box-top` is subtracted; the mode line's row
+is `frame-char-height` pixels; `header-line` is nil because no header
+line is carried. Tests in `tty-editor-test.scm` must redisplay with
+`redisplay-frames!` - `render!` leaves `windows-or-buffers-changed` set,
+which makes every answer nil.

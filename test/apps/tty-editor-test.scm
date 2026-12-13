@@ -90,7 +90,8 @@
  (only (schemacs core debug) debugger-mode-map)
  (only (schemacs xdisp)
        *truncate-partial-width-windows* get-window-cursor-type face->attribute
-       line-display-rows render! window-truncates-lines? scroll-to-cursor!
+       line-display-rows render! redisplay-frames! window-line-height
+       window-truncates-lines? scroll-to-cursor!
        window-start window-end pos-visible-in-window-p posn-at-x-y
        ;; the recentring group below: the cursor's screen position and the
        ;; row-accurate mover a scroll uses
@@ -6921,3 +6922,56 @@
           (not (*last-command*))))))
 
 (test-end "schemacs_ncurses_editor_escape_chain")
+
+;;------------------------------------------------------------------
+;; `window-line-height` (`window.c:2048')
+;;------------------------------------------------------------------
+;; The C returns (HEIGHT VPOS YPOS OFFBOT) in pixels for a text line,
+;; the cursor's line (LINE nil), `mode-line`/`tab-line`, or a negative
+;; line counted from the window's bottom. A one-cell-high test display
+;; makes the expected rows literal; Emacs on a terminal answers the
+;; same shape (its body is one row shorter because its echo area is a
+;; window).
+
+(test-begin "schemacs_ncurses_editor_window_line_height")
+
+(define (wlh-frame!)
+  ;; A frame over "aaa\nbbb\nccc\n" with point at the start, rendered; the
+  ;; window is the answer. Call inside the frame parameters below.
+  (let* ((ed (allocate-buffer))
+         (frame (test-frame ed)))
+    (parameterize ((*current-frame* frame) (*echo-area-buffer* #f)
+                   (*frame-list* (list frame)))
+      (set-window-buffer! (frame-selected-window frame) ed)
+      (*current-buffer* ed)
+      (with-current-buffer ed
+        (insert "aaa\nbbb\nccc\n")
+        (goto-char 1))
+      (redisplay-frames!)
+      (cons frame (frame-selected-window frame)))))
+
+(define (wlh-query thunk)
+  (let ((pair (wlh-frame!)))
+    (parameterize ((*current-frame* (car pair)))
+      (thunk (cdr pair)))))
+
+(test-equal "line 0" '(1 0 0 0)
+  (wlh-query (lambda (w) (window-line-height 0))))
+(test-equal "line 1" '(1 1 1 0)
+  (wlh-query (lambda (w) (window-line-height 1))))
+(test-equal "line 2" '(1 2 2 0)
+  (wlh-query (lambda (w) (window-line-height 2))))
+(test-equal "line 3 (the empty line a final newline starts)" '(1 3 3 0)
+  (wlh-query (lambda (w) (window-line-height 3))))
+(test-equal "the cursor's own line (LINE nil)" '(1 0 0 0)
+  (wlh-query (lambda (w) (window-line-height #f))))
+(test-equal "a negative line is counted from the bottom"
+  '(1 20 20 0)
+  (wlh-query (lambda (w) (window-line-height -1))))
+(test-equal "the mode line sits at the text bottom"
+  '(1 0 21 0)
+  (wlh-query (lambda (w) (window-line-height 'mode-line))))
+(test-equal "no tab line asks about nothing" #f
+  (wlh-query (lambda (w) (window-line-height 'tab-line))))
+
+(test-end "schemacs_ncurses_editor_window_line_height")

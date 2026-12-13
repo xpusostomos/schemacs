@@ -45,6 +45,7 @@
     ;; and never touches a terminal itself. `dispnew.sld' defines them,
     ;; and `term.sld' answers them for the curses terminal.
     (only (schemacs dispnew)
+         noninteractive
          ;; `get_window_cursor_type`'s `cursor_in_echo_area`
          ;; (`dispnew.c:7538`, read at `xdisp.c:34825`).
          *cursor-in-echo-area*
@@ -560,6 +561,7 @@
    ;; `render!' and the mode line are what the rest calls. The search
    ;; highlight used to be here as a parameter; it is isearch's overlays
    ;; now, and the display only reads faces.
+   window-line-height
    cursor-screen-position
    ;; the run computation, which is what a caller can test without a
    ;; terminal: `draw-line!' itself needs one
@@ -4246,6 +4248,96 @@ buffer size, the line number and the column number."
       ;; half painted at y 0, on top of the upper half's first rows.
       ;;--------------------------------------------------------------
       (+ y (window-box-top window)))
+
+    (define (window-line-height . rest)
+      ;; GNU Emacs's `window-line-height` (`window.c:2048`): "Return
+      ;; height in pixels of text line LINE in window WINDOW." The
+      ;; matrix is this library's, so the function is here; `window.c`
+      ;; is `frame.scm`'s otherwise (a named placement departure).
+      ;;
+      ;; LINE nil means the cursor's line; `mode-line` and `tab-line`
+      ;; answer their own row; a negative number counts from the end of
+      ;; the window. The answer is (HEIGHT VPOS YPOS OFFBOT), and nil
+      ;; when the display is not up to date.
+      ;;--------------------------------------------------------------
+      (let* ((line (if (pair? rest) (car rest) #f))
+             (window (or (and (pair? rest) (pair? (cdr rest)) (cadr rest))
+                         (selected-window))))
+        (if (or noninteractive (not (window-live-p window)))
+            #f
+            (let* ((matrix (window-current-matrix window))
+                   (nrows (and matrix (glyph-matrix-height matrix))))
+              (if (or (not matrix) (not (window-matrix-valid? window)))
+                  #f
+                  (let* ((rows (glyph-matrix-rows matrix))
+                         (max-y (window-box-height window))
+                         (cell-h (frame-char-height (window-frame window)))
+                         ;; Row Y's are frame coordinates; the C's are
+                         ;; relative to the first text row, so the box's
+                         ;; top is subtracted here.
+                         (box-top (window-box-top window))
+                         (row-y (lambda (row)
+                                  (- (glyph-row-y row) box-top)))
+                         (row-at (lambda (i)
+                                   (and (>= i 0) (< i nrows)
+                                        (glyph-matrix-row-ref matrix i))))
+                         (found (lambda (i)
+                                  (let* ((row (row-at i))
+                                         (y (row-y row))
+                                         (h (glyph-row-height row))
+                                         (crop (max 0 (- (+ y h) max-y))))
+                                    (list (- (+ h (min 0 y)) crop) i y crop)))))
+                    (cond
+                     ((not line)
+                      (let ((pos (cursor-screen-position window)))
+                        (if (not pos)
+                            #f
+                            (let* ((i (- (car pos) (window-body-top window)))
+                                   (row (row-at i)))
+                              (if (and row (glyph-row-enabled? row))
+                                  (found i)
+                                  #f)))))
+                     ((eq? line 'tab-line)
+                      (if (positive? (window-tab-line-height window))
+                          (list cell-h 0 0 0)
+                          #f))
+                     ;; No header line is carried; `window_wants_header_line`
+                     ;; is false everywhere here.
+                     ((eq? line 'header-line) #f)
+                     ((eq? line 'mode-line)
+                      (if (window-wants-mode-line window)
+                          (list cell-h 0
+                                (+ (* (window-tab-line-height window) cell-h)
+                                   max-y)
+                                0)
+                          #f))
+                     ((integer? line)
+                      ;; Walk the text rows whose bottoms are on screen,
+                      ;; then count back from the bottom for a negative
+                      ;; LINE, as the C does.
+                      (let loop ((i 0) (n line))
+                        (let ((row (row-at i)))
+                          (if (and (or (< n 0) (< i n))
+                                   row
+                                   (glyph-row-enabled? row)
+                                   (< (+ (row-y row)
+                                         (glyph-row-height row))
+                                      max-y))
+                              (loop (+ i 1) n)
+                              (let ((n (+ n 1)))
+                                (cond
+                                 ((or (not row) (not (glyph-row-enabled? row)))
+                                  #f)
+                                 ((< n 0)
+                                  (let ((j (+ i n)))
+                                    (if (< j 0)
+                                        #f
+                                        (let ((r (row-at j)))
+                                          (if (and r (glyph-row-enabled? r))
+                                              (found j)
+                                              #f)))))
+                                 (else (found i))))))))
+                     (else #f))))))))
 
     (define (rows-above-in-window window line-start)
       ;; How many rows of WINDOW are above the line beginning at

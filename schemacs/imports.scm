@@ -10606,6 +10606,7 @@
     window-left-scroll-bar-cols
     window-left-sibling
     window-leftmost?
+    window-line-height
     window-line-rows
     window-line-rows-at
     window-line-slices

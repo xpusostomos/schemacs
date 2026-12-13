@@ -39790,3 +39790,38 @@ Tests: `test/textmodes/paragraphs-test.scm` (3, in the runner) pins the
 three rows and the toggle; `easy-mmode-test` gained the `:extra_args`
 group (40 passes) for the macro itself - two extras, one absent, the
 command's own variable read back.
+
+# `window-line-height` (2026-12-13)
+
+`window.c:2048`'s DEFUN is ported into `xdisp.scm` - a named placement
+departure: the matrix it reads is that library's, where `window.c` is
+`frame.scm`'s.
+
+The answer is (HEIGHT VPOS YPOS OFFBOT) in pixels for line N, the
+cursor's line (LINE nil), `mode-line`, `tab-line`, or a negative line
+counted back from the window's bottom; nil when the display is not up
+to date. Two geometry details are this tree's:
+
+- **A glyph row's Y is a frame coordinate; the C's is relative to the
+  first text row.** `window-box-top` is subtracted (the same rule
+  `display-window!` lays rows out with).
+- The mode line's row is `frame-char-height` pixels here (it is drawn
+  with the frame's metrics, not a face's).
+
+Header lines are not carried anywhere in this tree, so `header-line`
+answers nil, as `window_wants_header_line` being false makes the C
+answer nil.
+
+Measured: Emacs 31.1 in an `emacs -nw` 24x80 frame on "aaa\nbbb\nccc\n"
+with point at 1 answers `(1 0 0 0)` for line 0, `(1 1 1 0)` for line 1,
+`(1 2 2 0)` for line 2, `(1 3 3 0)` for the empty line a final newline
+starts, `(1 20 20 0)` for line -1, `(1 0 21 0)` for the mode line, and
+`(1 0 0 0)` for the cursor's line. (Its mode line is at 21 because a
+terminal frame's echo area takes the last row.) The tree's test display
+answers the same table with its own box height; the tests assert it
+against that geometry so they do not depend on the frame's size.
+
+`tty-editor-test.scm`'s `schemacs_ncurses_editor_window_line_height`
+(7 rows) pins it. **A test must use `redisplay-frames!`, not `render!`**:
+`render!` does not clear `windows-or-buffers-changed`, so the matrix
+reads as out of date and every answer is nil.
