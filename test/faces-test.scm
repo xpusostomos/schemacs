@@ -3,7 +3,8 @@
  (scheme base)
  (scheme char)
  (only (srfi 64) test-assert test-equal test-begin test-end)
- (only (guile) setvbuf iota)
+ (only (guile) setvbuf iota mkdir rmdir delete-file)
+ (only (scheme file) call-with-output-file)
  (prefix (schemacs faces) f:)
  ;; for the run walk at the end: a buffer, a property on it, and the
  ;; computation that turns the two into runs
@@ -610,3 +611,128 @@
     4 (dn:face-text-width d #f "MM")))
 
 (test-end "schemacs_editor_faces_text_width")
+
+;;------------------------------------------------------------------
+;; The valid values of a face attribute (`faces.el:1183')
+;;
+;; Every answer was measured on Emacs 31.1 in `emacs -Q --batch' (a
+;; terminal frame) first, and is written in this tree's two spellings of
+;; Emacs's nil: `#f' where Emacs prints `nil', and the symbol
+;; `unspecified' where Emacs prints `unspecified'.
+
+(test-begin "schemacs_editor_faces_valid_values")
+
+(test-equal "the weight table's canonical names, not its aliases"
+  '(12 ("unspecified" . unspecified) ("thin" . thin)
+       ("ultra-light" . ultra-light))
+  (let ((v (f:face-valid-attribute-values ':weight)))
+    (list (length v) (car v) (cadr v) (caddr v))))
+
+(test-equal "the slant table: five slants and the unspecified row"
+  (cons 6 '(("unspecified" . unspecified) ("reverse-oblique" . reverse-oblique)
+            ("reverse-italic" . reverse-italic) ("normal" . normal)
+            ("italic" . italic) ("oblique" . oblique)))
+  (let ((v (f:face-valid-attribute-values ':slant)))
+    (cons (length v) v)))
+
+(test-equal "the width table: nine widths and the unspecified row"
+  '(10 ("unspecified" . unspecified) ("ultra-condensed" . ultra-condensed)
+       ("ultra-expanded" . ultra-expanded))
+  (let ((v (f:face-valid-attribute-values ':width)))
+    (list (length v) (car v) (cadr v) (car (reverse v)))))
+
+(test-equal "a boolean attribute offers t and nil on a terminal"
+  '(("unspecified" . unspecified) ("t" . #t) ("nil" . #f))
+  (f:face-valid-attribute-values ':underline))
+
+(test-equal "a box has no values of its own on a terminal"
+  '(("unspecified" . unspecified))
+  (f:face-valid-attribute-values ':box))
+
+(test-equal ":extend is one of the boolean attributes"
+  '(("unspecified" . unspecified) ("t" . #t) ("nil" . #f))
+  (f:face-valid-attribute-values ':extend))
+
+(test-equal "a terminal has one font, `default'"
+  '(("unspecified" . unspecified) ("default" . "default"))
+  (f:face-valid-attribute-values ':family))
+
+(test-equal "a window-system frame lists the display's font families"
+  '(("unspecified" . unspecified) ("Monospace" . "Monospace"))
+  (parameterize ((f:*window-system* 'pgtk)
+                 (f:*font-family-list-function*
+                  (lambda () '("Monospace"))))
+    (f:face-valid-attribute-values ':family)))
+
+(test-equal "no stipple on a terminal"
+  '(("unspecified" . unspecified))
+  (f:face-valid-attribute-values ':stipple))
+
+(test-equal ":height is a number, and the answer is the predicate"
+  'integerp
+  (f:face-valid-attribute-values ':height))
+
+(test-equal "a foundry's only value is nil"
+  '(("unspecified" . unspecified) #f)
+  (f:face-valid-attribute-values ':foundry))
+
+(test-equal "colours are every colour the terminal knows"
+  '(9 ("unspecified" . unspecified) ("black" . "black"))
+  (let ((v (f:face-valid-attribute-values ':foreground)))
+    (list (length v) (car v) (cadr v))))
+
+(test-equal "a window-system frame's colours come from the display"
+  '(3 ("unspecified" . unspecified) ("white" . "white"))
+  (parameterize ((f:*window-system* 'pgtk)
+                 (f:*defined-colors-function*
+                  (lambda (frame) (list "white" "black"))))
+    (let ((v (f:face-valid-attribute-values ':foreground)))
+      (list (length v) (car v) (cadr v)))))
+
+(test-equal "an underlined window-system attribute may also be a colour"
+  '(("unspecified" . unspecified) ("t" . #t) ("nil" . #f) ("red" . "red"))
+  (parameterize ((f:*window-system* 'pgtk)
+                 (f:*defined-colors-function*
+                  (lambda (frame) (list "red"))))
+    (f:face-valid-attribute-values ':underline)))
+
+(test-assert "every face is offered for :inherit, and `none' first"
+  (let ((v (f:face-valid-attribute-values ':inherit)))
+    (and (equal? (car v) (cons "none" #f))
+         (symbol? (cdr (cadr v)))
+         (memq 'default (map cdr (cdr v)))
+         ;; `:inherit' never gets the "unspecified" row.
+         (not (equal? (cdr (car v)) 'unspecified)))))
+
+;; The bitmap files come from walking `x-bitmap-file-path', and only a
+;; window-system frame offers them.
+(let ((dir "/tmp/schemacs-fva-bitmaps"))
+  (catch (quote system-error) (lambda () (mkdir dir)) (lambda args #f))
+  (for-each (lambda (name)
+              (call-with-output-file (string-append dir "/" name)
+                (lambda (port) (display "x" port))))
+            '("b.xbm" "a.xbm"))
+  ;; `directory-files' includes `.' and `..' - Emacs 31.1 measured - so
+  ;; the walk offers them too.
+  (test-equal "the stipple values are the readable bitmap files"
+    (list (cons "unspecified" 'unspecified)
+          (list (string-append dir "/.")
+                (string-append dir "/..")
+                (string-append dir "/a.xbm")
+                (string-append dir "/b.xbm")))
+    (parameterize ((f:*window-system* 'pgtk)
+                   (f:x-bitmap-file-path (list dir)))
+      (let ((v (f:face-valid-attribute-values ':stipple)))
+        (list (car v) (map cdr (cdr v))))))
+  (test-equal "a terminal offers no stipple even with bitmaps present"
+    (list (cons "unspecified" 'unspecified))
+    (parameterize ((f:x-bitmap-file-path (list dir)))
+      (f:face-valid-attribute-values ':stipple)))
+  (for-each (lambda (name)
+              (catch 'system-error
+                (lambda () (delete-file (string-append dir "/" name)))
+                (lambda args #f)))
+            '("a.xbm" "b.xbm"))
+  (catch 'system-error (lambda () (rmdir dir)) (lambda args #f)))
+
+(test-end "schemacs_editor_faces_valid_values")

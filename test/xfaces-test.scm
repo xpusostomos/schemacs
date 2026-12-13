@@ -95,12 +95,17 @@
           (value tt ':underline) (value tt ':reverse)
           (value tt ':strike-through))))
 
-;; The numbers are Emacs's own tables, and the fold-down is what turns a
-;; number into a switch: `bold' is 200 and anything above `normal's 100 is
-;; bold, while `light' at 50 is not.
-(test-equal '(200 110 50 100)
+;; The numbers are font.c's tables (`font-weight-table`,
+;; `font-slant-table') as Emacs 31.1 prints them, and the fold-down is
+;; what turns a number into a switch: `bold' is 200 and anything above
+;; `normal's 100 is bold, while `light' at 50 is not. An alias resolves
+;; to its canonical element's number - `FONT_WEIGHT_NAME_NUMERIC' walks
+;; the whole name list - and a name in neither table is `normal'.
+(test-equal '(200 200 50 100 180 200 100)
   (list (x:tty-weight-number 'bold) (x:tty-slant-number 'italic)
-        (x:tty-weight-number 'light) (x:tty-slant-number 'normal)))
+        (x:tty-weight-number 'light) (x:tty-slant-number 'normal)
+        (x:tty-weight-number 'demibold) (x:tty-slant-number 'ot)
+        (x:tty-weight-number 'no-such-weight)))
 
 (test-equal '(#t #f #t)
   (list (value (x:realize-tty-face '(:weight bold)) ':bold)

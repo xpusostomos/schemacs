@@ -219,7 +219,7 @@
     (only (schemacs core syntax-macros) prog1)
     (only (schemacs core derived) define-derived-mode derived-mode-add-parents)
     (only (schemacs textprop) put-text-property get-char-property)
-    (only (schemacs faces) defface display-supports-face-attributes-p
+    (only (schemacs faces) defface face-valid-attribute-values
           face-list facep face-defface-spec face-attr-construct
           face-spec-match-p face-spec-set face-documentation
           face-spec-choose face-spec-set-match-display)
@@ -1282,13 +1282,13 @@ This button will have a menu with all three reset operations."
       :group 'custom-buffer)
 
     (define-custom custom-raised-buttons
-      ;; Emacs's default is
-      ;; `(not (equal (face-valid-attribute-values :box)
-      ;;              '(("unspecified" . unspecified))))';
-      ;; `face-valid-attribute-values' is not ported, and the question it
-      ;; asks - can this display box a face? - is what
-      ;; `display-supports-face-attributes-p' answers directly.
-      (display-supports-face-attributes-p '(:box #t))
+      ;; GNU Emacs's default: "If non-nil, indicate active buttons in a
+      ;; raised-button style. Otherwise use brackets." The expression is
+      ;; Emacs's - `(not (equal (face-valid-attribute-values :box)
+      ;; '(("unspecified" . unspecified))))` - and it asks whether the
+      ;; display has a box to raise a button with.
+      (not (equal? (face-valid-attribute-values ':box)
+                   (list (cons "unspecified" 'unspecified))))
       "If non-nil, indicate active buttons in a raised-button style.
 Otherwise use brackets."
       :type 'boolean

@@ -763,6 +763,7 @@
     *default-process-coding-system*
     *default-text-properties*
     *define-keymap-warn-function*
+    *defined-colors-function*
     *defun-prompt-regexp*
     *del-range-function*
     *delay-mode-hooks*
@@ -960,6 +961,7 @@
     *find-program*
     *find-word-boundary-function-table*
     *fit-frame-to-buffer*
+    *font-family-list-function*
     *font-lock-beg*
     *font-lock-comment-end-skip*
     *font-lock-comment-start-skip*
@@ -1672,6 +1674,7 @@
     *words-include-escapes*
     *write-file-functions*
     *write-region-inhibit-fsync*
+    *x-bitmap-file-path-files-function*
     *x-pre-popup-menu-hook*
     *x-select-request-type*
     *x-show-tooltip-timeout*
@@ -4345,6 +4348,7 @@
     define-thing-chars
     define-widget
     define-widget-keywords
+    defined-colors
     defsubst
     defvar-keymap
     defvaralias
@@ -5744,6 +5748,7 @@
     face-spec-set-match-display
     face-text-width
     face-user-default-spec
+    face-valid-attribute-values
     facep
     fetch-char
     field-at-pos
@@ -6001,6 +6006,9 @@
     font-lock-unfontify-region
     font-lock-unfontify-region-function
     font-lock-value-in-major-mode
+    font-slant-table
+    font-weight-table
+    font-width-table
     fontification-functions
     force-mode-line-update
     force-window-update
@@ -6536,6 +6544,7 @@
     internal-default-process-sentinel
     internal-describe-syntax-value
     internal-get-lisp-face-attribute
+    internal-lisp-face-attribute-values
     internal-lisp-face-attributes
     internal-pop-keymap
     internal-push-keymap
@@ -10792,6 +10801,7 @@
     write-file-code-points
     write-glyphs!
     write-region
+    x-bitmap-file-path
     x-file-dialog
     x-get-clipboard
     x-hide-tip

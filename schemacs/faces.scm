@@ -109,6 +109,16 @@
    face-spec-set-2
    face-user-default-spec
    face-spec-set-match-display
+   ;; the valid values of an attribute, and the data they come from
+   face-valid-attribute-values
+   internal-lisp-face-attribute-values
+   font-weight-table
+   font-slant-table
+   font-width-table
+   x-bitmap-file-path
+   *defined-colors-function*
+   *font-family-list-function*
+   *x-bitmap-file-path-files-function*
    ;; what the display can do, which the specs are chosen against
    display-supports-face-attributes-p
    display-color-p
@@ -169,6 +179,207 @@
     (define *undefined-face-attribute* 'unspecified)
     ;; ^ GNU Emacs's `unspecified': the value an attribute has when
     ;; nothing has set it, and not the same as nil (which says "off").
+
+
+    ;;----------------------------------------------------------------
+    ;; The valid values of a face attribute
+    ;;
+    ;; `face-valid-attribute-values' (`faces.el:1183') answers what an
+    ;; attribute may be set to, which is what the Customize face editor
+    ;; and `face-read-string' complete over. Three of its inputs live
+    ;; above this library, and each arrives the way this tree spells an
+    ;; upward call - a seam whose default answers "nothing", installed by
+    ;; the library that owns the real thing:
+    ;;
+    ;;   * `defined-colors' is `faces.el''s but answers with the
+    ;;     display's colours; implemented in `(schemacs xfaces)', which
+    ;;     can see the terminal's colour list and the window system's;
+    ;;   * `font-family-list' is `font.c''s (`font.c:4442') and
+    ;;     `(schemacs font)' is above this library through
+    ;;     `(schemacs frame)';
+    ;;   * the bitmaps on `x-bitmap-file-path' are found with
+    ;;     `directory-files' and the file predicates, likewise above.
+    ;;
+    ;; The font tables themselves are here rather than in `font.scm' for
+    ;; the same import-graph reason: they are `font.c''s data
+    ;; (`font.c:6003'), and both this file and `(schemacs xfaces)'
+    ;; read them.
+
+    (define font-weight-table
+      ;; GNU Emacs's `font-weight-table' (`font.c:6003'): "Vector of
+      ;; valid font weight values. Each element has the form:
+      ;;     [NUMERIC-VALUE SYMBOLIC-NAME ALIAS-NAME ...]"
+      ;;--------------------------------------------------------------
+      (vector (vector 0 'thin)
+              (vector 40 'ultra-light 'ultralight 'extra-light 'extralight)
+              (vector 50 'light)
+              (vector 55 'semi-light 'semilight 'demilight)
+              (vector 80 'regular 'normal 'unspecified 'book)
+              (vector 100 'medium)
+              (vector 180 'semi-bold 'semibold 'demibold 'demi-bold 'demi)
+              (vector 200 'bold)
+              (vector 205 'extra-bold 'extrabold 'ultra-bold 'ultrabold)
+              (vector 210 'black 'heavy)
+              (vector 250 'ultra-heavy 'ultraheavy)))
+
+    (define font-slant-table
+      ;; GNU Emacs's `font-slant-table' (`font.c:6014').
+      ;;--------------------------------------------------------------
+      (vector (vector 0 'reverse-oblique 'ro)
+              (vector 10 'reverse-italic 'ri)
+              (vector 100 'normal 'r 'unspecified)
+              (vector 200 'italic 'i 'ot)
+              (vector 210 'oblique 'o)))
+
+    (define font-width-table
+      ;; GNU Emacs's `font-width-table' (`font.c:6021').
+      ;;--------------------------------------------------------------
+      (vector (vector 50 'ultra-condensed 'ultracondensed)
+              (vector 63 'extra-condensed 'extracondensed)
+              (vector 75 'condensed 'compressed 'narrow)
+              (vector 87 'semi-condensed 'semicondensed 'demicondensed)
+              (vector 100 'normal 'medium 'regular 'unspecified)
+              (vector 113 'semi-expanded 'semiexpanded 'demiexpanded)
+              (vector 125 'expanded)
+              (vector 150 'extra-expanded 'extraexpanded)
+              (vector 200 'ultra-expanded 'ultraexpanded 'wide)))
+
+    (define (internal-lisp-face-attribute-values attribute)
+      ;; GNU Emacs's `internal-lisp-face-attribute-values'
+      ;; (`xfaces.c:4295'): the two boolean values for the attributes
+      ;; that take one, and nil for the rest. Placed here, under its one
+      ;; caller, because `xfaces.c` is above this library.
+      ;;--------------------------------------------------------------
+      (if (memq attribute '(:underline :overline :strike-through
+                            :inverse-video :extend))
+          (list #t #f)
+          '()))
+
+    (define (font-style-valid-values table)
+      ;; The `mapcar' inside `face-valid-attribute-values'
+      ;; (`faces.el:1196'): `(cons (symbol-name (aref x 1)) (aref x 1))'
+      ;; for every element of TABLE - the canonical name, not the
+      ;; aliases, so `ultra-light' is offered and `ultralight' is not.
+      ;;--------------------------------------------------------------
+      (map (lambda (x)
+             (cons (symbol->string (vector-ref x 1)) (vector-ref x 1)))
+           (vector->list table)))
+
+    (define (face-valid-symbol-name x)
+      ;; Emacs's `(symbol-name x)' as the boolean rows of
+      ;; `internal-lisp-face-attribute-values' need it: `t' is `#t' here
+      ;; and nil is `#f'. `(symbol-name nil)' is "nil" in Emacs and nil
+      ;; is not a symbol here, so the answer is written out.
+      ;;--------------------------------------------------------------
+      (cond ((eq? x #t) "t")
+            ((not x) "nil")
+            (else (symbol->string x))))
+
+    (define *defined-colors-function*
+      ;; `(defined-colors FRAME)': installed by `(schemacs xfaces)'.
+      ;;--------------------------------------------------------------
+      (make-parameter (lambda (frame) '())))
+
+    (define *font-family-list-function*
+      ;; `(font-family-list FRAME)': installed by `(schemacs xfaces)'.
+      ;;--------------------------------------------------------------
+      (make-parameter (lambda () '())))
+
+    (define *x-bitmap-file-path-files-function*
+      ;; `(apply #'nconc (mapcar (lambda (dir) (and (file-readable-p
+      ;; dir) (file-directory-p dir) (directory-files dir 'full)))
+      ;; x-bitmap-file-path)': installed by `(schemacs xfaces)'.
+      ;;--------------------------------------------------------------
+      (make-parameter (lambda () '())))
+
+    (define-custom x-bitmap-file-path
+      ;; GNU Emacs's `x-bitmap-file-path' (`image.c:13765'), which
+      ;; `cus-start.el' makes customizable. Placed here rather than
+      ;; `image.scm' because `image.scm' imports this library and
+      ;; `face-valid-attribute-values' reads the option.
+      ;;--------------------------------------------------------------
+      '("/usr/include/X11/bitmaps")
+      "List of directories to search for bitmap files for X.
+The `xbm' image type is recognized by its content, not its extension."
+      :type '(repeat directory) :group 'installation)
+
+    (define (face-valid-attribute-values attribute . args)
+      ;; GNU Emacs's `face-valid-attribute-values' (`faces.el:1183'):
+      ;; "Return valid values for face attribute ATTRIBUTE. The optional
+      ;; argument FRAME is used to determine available fonts and colors.
+      ;; If it is nil or not specified, the selected frame is used.
+      ;; Value is an alist of (NAME . VALUE) if ATTRIBUTE expects a value
+      ;; out of a set of discrete values. Value is `integerp' if
+      ;; ATTRIBUTE expects an integer value."
+      ;;
+      ;; **FRAME is not consulted**, as everywhere in this library: the
+      ;; frame system is the `*window-system*' binding (`(window-system
+      ;; frame)' in Emacs, which the front ends set as they open). The
+      ;; one place it would matter is a frame on a display of a different
+      ;; kind, and there is one display here.
+      ;;--------------------------------------------------------------
+      (let* ((frame (if (and (pair? args) (car args)) (car args) #f))
+             (valid
+              (cond
+               ((eq? attribute ':family)
+                (if (*window-system*)
+                    (map (lambda (x) (cons x x))
+                         ((*font-family-list-function*)))
+                    ;; "Only one font on TTYs."
+                    (list (cons "default" "default"))))
+               ((eq? attribute ':foundry)
+                ;; "-1" in Emacs's `internal-lisp-face-attribute-values'
+                ;; sense: the list holding nil.
+                (list #f))
+               ((eq? attribute ':width)
+                (font-style-valid-values font-width-table))
+               ((eq? attribute ':weight)
+                (font-style-valid-values font-weight-table))
+               ((eq? attribute ':slant)
+                (font-style-valid-values font-slant-table))
+               ((or (eq? attribute ':inverse-video) (eq? attribute ':extend))
+                (map (lambda (x) (cons (face-valid-symbol-name x) x))
+                     (internal-lisp-face-attribute-values attribute)))
+               ((or (eq? attribute ':underline) (eq? attribute ':overline)
+                    (eq? attribute ':strike-through)
+                    (eq? attribute ':box))
+                (if (*window-system*)
+                    ;; A window system can colour an underline, an
+                    ;; overline, a strike-through or a box, so every
+                    ;; colour is a valid value for them.
+                    (append (map (lambda (x) (cons (face-valid-symbol-name x) x))
+                                 (internal-lisp-face-attribute-values
+                                  attribute))
+                            (map (lambda (c) (cons c c))
+                                 ((*defined-colors-function*) frame)))
+                    (map (lambda (x) (cons (face-valid-symbol-name x) x))
+                         (internal-lisp-face-attribute-values attribute))))
+               ((or (eq? attribute ':foreground)
+                    (eq? attribute ':background))
+                (map (lambda (c) (cons c c))
+                     ((*defined-colors-function*) frame)))
+               ((eq? attribute ':height) 'integerp)
+               ((eq? attribute ':stipple)
+                ;; "No stipple on w32" - and none on a terminal.
+                (and (memq (*window-system*) '(x ns pgtk haiku))
+                     (map (lambda (item) (cons item item))
+                          ((*x-bitmap-file-path-files-function*)))))
+               ((eq? attribute ':inherit)
+                (cons (cons "none" #f)
+                      (map (lambda (c) (cons (symbol->string c) c))
+                           (face-list))))
+               (else (error "Internal error")))))
+        ;; `(if (and (listp valid) (not (memq attribute '(:inherit))))
+        ;;      (nconc (list (cons "unspecified" 'unspecified)) valid)
+        ;;    valid)'. `listp' is true of Emacs's nil, which is both `#f'
+        ;; and `'()' here, so an attribute whose answer is nil (`:stipple'
+        ;; on a terminal) still gets the "unspecified" row - and
+        ;; `integerp' passes through untouched.
+        (if (and (not (eq? valid 'integerp))
+                 (not (memq attribute '(:inherit))))
+            (cons (cons "unspecified" 'unspecified)
+                  (if valid valid '()))
+            valid)))
 
     (define (facep face)
       ;; GNU Emacs's `facep': whether FACE names a face. "A face name can

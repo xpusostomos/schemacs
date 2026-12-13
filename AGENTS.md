@@ -30045,3 +30045,55 @@ is `frame-char-height` pixels; `header-line` is nil because no header
 line is carried. Tests in `tty-editor-test.scm` must redisplay with
 `redisplay-frames!` - `render!` leaves `windows-or-buffers-changed` set,
 which makes every answer nil.
+
+# Handoff - valid face-attribute values, and the tables behind them
+# (2026-12-13)
+
+Phase 1 of `plans/NOT-PORTED-AUDIT.md` continues. This pass ports
+`face-valid-attribute-values` (`faces.el:1183`) with everything under it:
+the three font tables (`font.c:6003`), `internal-lisp-face-attribute-values`
+(`xfaces.c:4295`), `defined-colors` (`faces.el:1846`), and the
+`x-bitmap-file-path` option. `DEPARTURES.md`'s section of this date has
+the placement departures and the measurements; what the next session
+needs:
+
+- **The import graph puts three pieces in `(schemacs faces)`**:
+  `font-weight-table`/`font-slant-table`/`font-width-table` (because
+  `(schemacs font)` imports `(schemacs frame)`, which imports faces),
+  `internal-lisp-face-attribute-values` (its only caller is in faces),
+  and the `x-bitmap-file-path` define-custom (image.scm imports faces).
+  **Do not "fix" these into their Emacs files** without breaking the
+  graph - the reasons are in the source and in DEPARTURES.
+- **Three seams, all installed by `(schemacs xfaces)` at load**:
+  `*defined-colors-function*`, `*font-family-list-function*`,
+  `*x-bitmap-file-path-files-function*`. Their defaults answer "nothing",
+  which is what a display-less session sees; a test that wants the
+  graphical branches binds the parameter (that is how the `:family`,
+  `:foreground` and `:underline` window-system rows are tested without a
+  Gtk frame).
+- **`defined-colors` lives in `xfaces.scm`, not faces.scm**: the terminal
+  colour alist and the window-system names both sit above faces. Its
+  window-system answer is `color-name-rgb-alist` - the X11 names, a
+  named substitution for `xw-defined-colors`' server query.
+- **The old `*tty-weight-table*`/`*tty-slant-table*` in xfaces were
+  invented** (`italic` 110, no aliases, `ultra-light` 20). They now alias
+  font.c's tables and `font-style-to-number` matches aliases too
+  (`demibold` 180, `ot` 200). `xfaces-test.scm` pins it.
+- `custom-raised-buttons` (`cus-edit.scm`) is back on Emacs's own
+  standard expression; `display-supports-face-attributes-p` is no longer
+  imported there.
+
+Verified on the settled tree: `make -j8 all` clean, `imports.scm`
+regenerated (217 libraries, 10,587 names) and compiled, `faces-test` 61,
+`xfaces-test` 19, `cus-edit-ui`/`cus-edit` green, full suite battery and
+pty battery run in this pass (see the commit message).
+
+## Next in Phase 1
+
+`make-indirect-buffer` (its own pass; recon: `<buffer>`'s fields are
+`text newline-cache point begv zv textprops undo save-modiff modtime
+modtime-size cache-long-scans read-only mark markers overlays name
+file-name`, and sharing `text`/`textprops`/`newline-cache` has
+consequences for narrowing, markers and undo), the graphical
+`defined-colors` fidelity if an X client ever exists, and the other
+named gaps in the audit plan.

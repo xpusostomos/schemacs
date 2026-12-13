@@ -36,14 +36,38 @@
     (scheme base)
     (scheme char)
     (only (schemacs faces)
-          *face-attributes* *undefined-face-attribute*)
+          *face-attributes* *undefined-face-attribute*
+          font-weight-table font-slant-table
+          ;; The seams this library installs: `defined-colors`,
+          ;; `font-family-list` and the bitmap walk are functions
+          ;; `faces.el` calls that need the display or the file system.
+          *defined-colors-function*
+          *font-family-list-function*
+          *x-bitmap-file-path-files-function*
+          x-bitmap-file-path)
     ;; The buffer's own `face-remapping-alist' - a buffer-local variable,
     ;; so its reader is the buffer's slot table (`buffer.c'). It is a
     ;; leaf below this library, which is what lets it be read here.
     (only (schemacs buffer) current-buffer buffer-local-value)
     ;; What a colour *name* means on this terminal - which is not its own
     ;; business, and lives where Emacs has it, in `tty-colors.el'.
-    (only (schemacs term tty-colors) tty-color-translate)
+    ;; `tty-color-alist` and `color-name-rgb-alist` are what
+    ;; `defined-colors` answers with.
+    (only (schemacs term tty-colors)
+          tty-color-translate tty-color-alist *color-name-rgb-alist*)
+    ;; `(display-graphic-p FRAME)` and the default frame, for
+    ;; `defined-colors` - `frame.scm` is above this library.
+    (only (schemacs frame) display-graphic-p selected-frame)
+    ;; The file-system half of `face-valid-attribute-values`'
+    ;; `:stipple` walk over `x-bitmap-file-path`: Emacs's `(and
+    ;; (file-readable-p dir) (file-directory-p dir) (directory-files dir
+    ;; 'full))` per directory, flattened by `nconc`.
+    (only (schemacs fileio) file-readable-p file-directory-p)
+    (only (schemacs diredc) directory-files)
+    (only (schemacs fns) nconc)
+    ;; `font-family-list` (`font.c:4442`), for the `:family` values of a
+    ;; window-system frame.
+    (only (schemacs font) font-family-list)
     ;; `(inexact->exact (truncate ...))' for a resolved relative height.
     (only (guile) inexact->exact))
 
@@ -62,6 +86,7 @@
    *face-attribute-names*
    *tty-slant-table*
    *tty-weight-table*
+   defined-colors
    )
 
   (begin
@@ -260,39 +285,64 @@
     ;;----------------------------------------------------------------
     ;; Folding a face down onto what a terminal can show
 
-    (define *tty-weight-table*
-      ;; GNU Emacs's `font-weight-table': a weight name and its numeric
-      ;; value. `realize_tty_face' asks whether the weight is *greater
-      ;; than 100* - normal - and bold is 200, so a face that inherits
-      ;; `bold' or asks for a heavier weight is drawn bold and one that
-      ;; asks for `light' is not.
-      ;;--------------------------------------------------------------
-      '((thin . 0) (ultra-light . 20) (extra-light . 40) (light . 50)
-        (semi-light . 55) (regular . 80) (normal . 80) (medium . 100)
-        (semi-bold . 180) (bold . 200) (extra-bold . 205) (ultra-bold . 210)
-        (black . 210) (heavy . 210)))
+    ;; `realize_tty_face' folds a weight and a slant to a switch, and the
+    ;; numbers it compares come from `font.c`'s tables - which live in
+    ;; `(schemacs faces)`, beside `face-valid-attribute-values`, because
+    ;; `(schemacs font)` is above both libraries. These two names are
+    ;; kept (and exported) as the tables a terminal's fold-down uses.
+    (define *tty-weight-table* font-weight-table)
+    (define *tty-slant-table* font-slant-table)
 
-    (define *tty-slant-table*
-      ;; GNU Emacs's `font-slant-table'. `realize_tty_face' asks whether
-      ;; the slant is anything but 100 - `normal' - so both `italic' and
-      ;; `oblique' come out italic on a terminal.
+    (define (font-style-to-number table style default)
+      ;; GNU Emacs's `font_style_to_value' (`font.c:953'), the half this
+      ;; tree needs: the numeric value of the element of TABLE whose name
+      ;; list holds STYLE, matched exactly first and then
+      ;; case-insensitively - `FONT_WEIGHT_NAME_NUMERIC' and
+      ;; `FONT_SLANT_NAME_NUMERIC' (`font.h:224`) read that answer as
+      ;; well as its index. A STYLE naming nothing answers DEFAULT, which
+      ;; is the C's "not found" (-1) for the two comparisons made here.
       ;;--------------------------------------------------------------
-      '((reverse-oblique . 80) (reverse-italic . 90) (normal . 100)
-        (italic . 110) (oblique . 110)))
+      (if (not (symbol? style))
+          default
+          (let ((name (symbol->string style))
+                (n (vector-length table)))
+            (let loop ((i 0))
+              (if (= i n)
+                  ;; The case-folding pass.
+                  (let again ((i 0))
+                    (if (= i n)
+                        default
+                        (let* ((elt (vector-ref table i))
+                               (len (vector-length elt)))
+                          (let scan ((j 1))
+                            (if (= j len)
+                                (again (+ i 1))
+                                (if (string-ci=? name
+                                                 (symbol->string
+                                                  (vector-ref elt j)))
+                                    (vector-ref elt 0)
+                                    (scan (+ j 1))))))))
+                  (let* ((elt (vector-ref table i))
+                         (len (vector-length elt)))
+                    (let scan ((j 1))
+                      (if (= j len)
+                          (loop (+ i 1))
+                          (if (eq? style (vector-ref elt j))
+                              (vector-ref elt 0)
+                              (scan (+ j 1)))))))))))
 
     (define (tty-weight-number weight)
-      ;; The numeric weight of a weight name, or 100 for one that is not
-      ;; in the table - the same default the C's
-      ;; `FONT_WEIGHT_NAME_NUMERIC' macro has.
+      ;; The numeric weight of a weight name - `FONT_WEIGHT_NAME_NUMERIC'
+      ;; (`font.h:224') - with 100 - `normal' - for one that names
+      ;; nothing, as before.
       ;;--------------------------------------------------------------
-      (let ((entry (assq weight *tty-weight-table*)))
-        (if entry (cdr entry) 100)))
+      (font-style-to-number font-weight-table weight 100))
 
     (define (tty-slant-number slant)
-      ;; The numeric slant of a slant name, or 100.
+      ;; The numeric slant of a slant name - `FONT_SLANT_NAME_NUMERIC' -
+      ;; with 100 for one that names nothing.
       ;;--------------------------------------------------------------
-      (let ((entry (assq slant *tty-slant-table*)))
-        (if entry (cdr entry) 100)))
+      (font-style-to-number font-slant-table slant 100))
 
     (define (map-tty-color name)
       ;; GNU Emacs's `map_tty_color': the index of the terminal colour to
@@ -364,5 +414,49 @@
                                     (not (eq? background *undefined-face-attribute*)))
                                (map-tty-color background)
                                *undefined-face-attribute*))))
+
+
+    ;;----------------------------------------------------------------
+    ;; The colours a frame knows
+
+    (define (defined-colors . args)
+      ;; GNU Emacs's `defined-colors' (`faces.el:1846'): "Return a list
+      ;; of colors supported for a particular frame. The argument FRAME
+      ;; specifies which frame to try. The value may be different for
+      ;; frames on different display types. If FRAME doesn't support
+      ;; colors, the value is nil. If FRAME is nil, that stands for the
+      ;; selected frame."
+      ;;
+      ;; The window-system half is `xw-defined-colors', which asks the X
+      ;; server for the colour names it knows; there is no X client in
+      ;; this tree, so the answer is `tty-colors.el`'s
+      ;; `color-name-rgb-alist` - the X11 names Emacs itself keeps for a
+      ;; terminal's nearest-colour fallback. A named substitution for the
+      ;; server's own list, not a second colour model.
+      ;;--------------------------------------------------------------
+      (let ((frame (if (and (pair? args) (car args))
+                       (car args)
+                       (selected-frame))))
+        (if (display-graphic-p frame)
+            (map car *color-name-rgb-alist*)
+            (map car (tty-color-alist frame)))))
+
+
+    ;;----------------------------------------------------------------
+    ;; Installing the seams `(schemacs faces)` declared
+
+    (*defined-colors-function* defined-colors)
+    (*font-family-list-function* font-family-list)
+    (*x-bitmap-file-path-files-function*
+     (lambda ()
+       ;; Emacs's `(apply #'nconc (mapcar (lambda (dir) (and
+       ;; (file-readable-p dir) (file-directory-p dir) (directory-files
+       ;; dir 'full))) x-bitmap-file-path)'.
+       (apply nconc
+              (map (lambda (dir)
+                     (and (file-readable-p dir)
+                          (file-directory-p dir)
+                          (directory-files dir #t)))
+                   (x-bitmap-file-path)))))
 
     ))

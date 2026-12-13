@@ -39825,3 +39825,88 @@ against that geometry so they do not depend on the frame's size.
 (7 rows) pins it. **A test must use `redisplay-frames!`, not `render!`**:
 `render!` does not clear `windows-or-buffers-changed`, so the matrix
 reads as out of date and every answer is nil.
+
+# The valid values of a face attribute, and the tables behind them
+# (2026-12-13)
+
+`face-valid-attribute-values` (`faces.el:1183`) is ported, with
+`internal-lisp-face-attribute-values` (`xfaces.c:4295`), `defined-colors`
+(`faces.el:1846`), the three font tables `font.c:6003` defines, and the
+`x-bitmap-file-path` option behind `:stipple`. Every row of
+`test/faces-test.scm`'s `schemacs_editor_faces_valid_values` group is
+Emacs 31.1's own answer for the same attribute in `emacs -Q --batch` (a
+terminal frame), written in this tree's two spellings of nil.
+
+## Where each piece lives, and why not where Emacs has it
+
+The import graph decides three of them, and each is named in the source:
+
+- **`font-weight-table`, `font-slant-table`, `font-width-table` are in
+  `(schemacs faces)`**, not `font.scm`. `(schemacs font)` imports
+  `(schemacs frame)`, which imports `(schemacs faces)`, so faces cannot
+  import the tables from their Emacs home. Both this library and
+  `(schemacs xfaces)` read them (`xfaces` imports faces), which is the
+  other reason they are here rather than behind a seam.
+- **`internal-lisp-face-attribute-values` is in `(schemacs faces)`**,
+  though `xfaces.c` defines it: its one caller is
+  `face-valid-attribute-values`, and `xfaces.c` sits above this library.
+  It answers `(t nil)` - `(#t #f)` here - for `:underline`, `:overline`,
+  `:strike-through`, `:inverse-video` and `:extend`, and nil otherwise
+  (so `:box` has no values of its own on a terminal).
+- **`x-bitmap-file-path` is a `define-custom` in `(schemacs faces)`,
+  not `image.scm`**: `image.scm` imports faces, and `:stipple` reads the
+  option. It is a C `DEFVAR` (`image.c:13765`) that `cus-start.el`
+  makes customizable, so the cus-start rule applies; its default is this
+  platform's installation directory, `("/usr/include/X11/bitmaps")`.
+- **`defined-colors` is implemented in `(schemacs xfaces)`** though it
+  is `faces.el`'s: its two answers are the terminal's colour alist
+  (`tty-colors.el`, above faces) and the window system's colour names,
+  and `xfaces` is the first library that can see both. `faces` reaches
+  it through the seam `*defined-colors-function*`.
+
+The other seams `face-valid-attribute-values` needs are
+`*font-family-list-function*` (`font.c:4442`, above faces through
+`frame.scm`) and `*x-bitmap-file-path-files-function*` (the
+`(apply #'nconc (mapcar (lambda (dir) (and (file-readable-p dir)
+(file-directory-p dir) (directory-files dir 'full)))
+x-bitmap-file-path))` walk, whose primitives are above faces too).
+`(schemacs xfaces)` installs all three as it loads; the defaults answer
+"nothing", which is what a display-less session can see.
+
+## The substitution, and the measured facts
+
+- **A window-system `defined-colors` is `color-name-rgb-alist`'s
+  names.** `xw-defined-colors` asks the X server; there is no X client
+  here, so the answer is `tty-colors.el`'s 657-name list - the X11 names
+  Emacs itself keeps for the terminal nearest-colour fallback. On a
+  terminal the answer is exactly Emacs's: `(map car (tty-color-alist
+  frame))`, 8 standard colours in batch and 665 in a real `emacs -nw`.
+- **`directory-files` includes `.` and `..`** - measured in Emacs 31.1
+  (`("/tmp/d" "." ".." "a" "b")` with FULL, `("." ".." "a" "b")`
+  without), and ours matches, so the `:stipple` walk can offer `dir/.`
+  and `dir/..` just as Emacs's does. The exclusion in the docstrings
+  belongs to completion, not to this function.
+- **The old `*tty-weight-table*`/`*tty-slant-table*` in `xfaces.scm`
+  were invented, and are gone.** They had `ultra-light` at 20 (font.c
+  says 40), no aliases at all, and `italic` at 110 (font.c: 200). They
+  now alias `font-weight-table`/`font-slant-table`, and
+  `font-style-to-number` walks a table element's whole name list, so
+  `demibold` is 180 and `ot` is 200 - which is what
+  `FONT_WEIGHT_NAME_NUMERIC` (`font.h:224`, `font_style_to_value`,
+  `font.c:953`, exact match then case-folding) answers. The fold-down's
+  answers for canonical names are unchanged (`> 100` and `/= 100`).
+- **FRAME is not consulted** by `face-valid-attribute-values`, as
+  everywhere in `(schemacs faces)`: `(window-system frame)` is the
+  `*window-system*` binding, and there is one display.
+- **Emacs's nil in `(symbol-name x)`**: the boolean rows of
+  `internal-lisp-face-attribute-values` are `t` and nil, and
+  `(symbol-name nil)` is "nil" in Emacs while nil is `#f` here, so
+  `face-valid-symbol-name` writes the two names out.
+
+`custom-raised-buttons` in `cus-edit.scm` now uses Emacs's own standard
+expression over `face-valid-attribute-values` instead of the
+`display-supports-face-attributes-p` stand-in its comment explained.
+
+Tests: `faces-test.scm` 61 (the new group is 17, including the
+window-system branches through the seam parameters and a real bitmap
+directory), `xfaces-test.scm` 19 (the alias and `normal`-fallback rows).
