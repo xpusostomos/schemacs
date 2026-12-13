@@ -4576,7 +4576,7 @@ it receives either three or five arguments; the signature has to be
             (put-text-property beg (point) 'font-lock-face
                                'magit-diff-hunk-heading)
             (magit-insert-heading)
-            (while-e (not (or (eobp) (looking-at "^[^-+ ]")))
+            (while-e (not (or (eobp) (looking-at "^[^-+ \\]")))
               (forward-line)))
           ;; Emacs's `t' is the last form of the `when's body, so the
           ;; function answers nil when the hunk regexp does not match;

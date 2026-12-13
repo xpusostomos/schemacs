@@ -5148,6 +5148,24 @@ buffer size, the line number and the column number."
             (let ((f (%fringe-display-at text i)))
               (if (and f (> (cadr f) 0)) f (loop (+ i 1)))))))
 
+    (define (%margin-display-at text i)
+      ;; Whether character I of TEXT carries a `(margin SIDE [STRING])'
+      ;; display specification. `handle_single_display_spec'
+      ;; (`xdisp.c:6465') draws the margin string in the window's left or
+      ;; right margin on a window-system frame and *nothing* on a text
+      ;; terminal - and either way the text it covers produces no
+      ;; character glyph. This tree carries no display margins, so the
+      ;; carrier is suppressed on every frame; DEPARTURES.md names the
+      ;; missing margin.
+      ;;--------------------------------------------------------------
+      (let ((spec (get-text-property i 'display text)))
+        ;; The value is `((margin SIDE) STRING)': the *first element is
+        ;; a list*, which is `display_prop_string_p`'s test
+        ;; (`xdisp.c:6728`) and `handle_display_prop`'s (`:6026`).
+        (and (pair? spec)
+             (pair? (car spec))
+             (eq? (car (car spec)) 'margin))))
+
     (define (%push-overlay-string! push! display ov+str)
       ;; Push one overlay string's characters through PUSH!, each run in
       ;; its own face: the overlay's face merged with the string's own
@@ -5167,7 +5185,8 @@ buffer size, the line number and the column number."
                  ;; A fringe display property makes its text produce no
                  ;; character glyph (`handle_single_display_spec'); the
                  ;; bitmap itself is put on the row separately.
-                 (if (%fringe-display-at text i)
+                 (if (or (%fringe-display-at text i)
+                         (%margin-display-at text i))
                      #f
                      (let ((ch (string (string-ref text i))))
                        (push! ch token

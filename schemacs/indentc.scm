@@ -525,6 +525,15 @@
                        ((and (pair? prop)
                              (memq (car prop) '(left-fringe right-fringe)))
                         "")
+                       ;; `(margin SIDE [STRING])' draws in a window's
+                       ;; display margin on a window-system frame and
+                       ;; nothing on a terminal; the text it covers
+                       ;; produces no character glyph either way. This
+                       ;; tree has no display margins, so the carrier is
+                       ;; suppressed everywhere (see DEPARTURES.md).
+                       ((and (pair? prop) (pair? (car prop))
+                             (eq? (car (car prop)) 'margin))
+                        "")
                        ((= invisible 1) "")
                        ((= invisible 2) (if ellipsis "..." ""))
                        (else (fetch-char ed pos)))))
@@ -545,6 +554,10 @@
                                               (memq (car prop)
                                                     '(left-fringe
                                                       right-fringe)))
+                                         "")
+                                        ((and (pair? prop)
+                                              (pair? (car prop))
+                                              (eq? (car (car prop)) 'margin))
                                          "")
                                         ((= invisible 1) "")
                                         ((= invisible 2) "")

@@ -39976,3 +39976,81 @@ removal in a later buffer, and `font-lock-refresh-defaults`),
 buffer whose `font-lock-defaults` is nil even when the mode's keyword
 alist entry exists - Emacs behaves the same (measured: `(nil)` makes it
 set up, nil does not), and the tests use `(nil)` as a real mode does.
+
+# The Magit status tail: a backslash in the hunk loop, and the margin
+# carrier (2026-12-13)
+
+Two reports from the Magit status buffer, both departures below the Lisp.
+
+## 1. The rest of `git diff` was left raw in the status buffer
+
+`magit-diff-wash-hunk`'s body loop is
+
+```elisp
+(while (not (or (eobp) (looking-at "^[^-+\s\\]")))
+  (forward-line))
+```
+
+and **`\s` in an Elisp string is a SPACE character**, so the class is
+`-`, `+`, space and **backslash**. Measured in Emacs 31.1:
+`(string-to-list "^[^-+\s\\]")` is `(94 91 94 45 43 32 92 93)`, and
+`(looking-at "^[^-+\s\\]")` on `\ No newline at end of file` answers nil
+while it answers t on `diff --git`. So a `\ No newline at end of file`
+line is *hunk content* and the hunk section extends over it.
+
+The port had `"^[^-+ ]"`, missing the backslash. At that line the loop
+stopped, `magit-diff-wash-diff` matched none of its arms, the outer
+`magit-wash-sequence` ended, and **every remaining byte of `git diff` was
+left in the status buffer as raw text** - `diff --git` headers, index
+lines and hunks with no `modified` sections at all (and each later
+section of the status buffer inserted after it). Reproduced against this
+repository by changing two tracked test files, one of whose HEAD
+versions ends without a newline.
+
+Fixed to Emacs's class; `magit-status-test.scm`'s
+`schemacs_external_magit_status_no_newline` group builds a two-file
+repo whose files both lack a final newline and asserts the two
+`modified` headings, no `diff --git` text, and the no-newline line kept
+as hunk content. Seen failing with the old regexp.
+
+## 2. The margin overlay's "o" was drawn in every hash
+
+Magit's margin overlay (`magit-margin.el:181`) is a **one-character
+carrier string `"o"`** whose `display` property is
+
+```elisp
+(list (list 'margin 'right-margin) (or string " "))
+```
+
+`handle_display_prop` recognises that shape - the property's first
+element is the *list* `(margin SIDE)` (`xdisp.c:6026`,
+`display_prop_string_p` `:6728`) - and draws the margin string in the
+window's left or right margin on a window-system frame. On a text
+terminal there is no margin area, the string is not drawn, and **the
+carrier text it covers is still replaced**: measured in Emacs 31.1 in a
+tmux/pty `emacs -nw`, a line `abc-def` with that overlay before-string
+renders as `abc-def` with no `o`.
+
+The port knew two display specs - a string and `(left-fringe ...)` -
+and drew anything else as its carrier, so every Magit commit hash
+rendered as `ao3ef1c4` with the `o` in the default face between the
+first and second characters of the hash. Reproduced in a pty from the
+status buffer and at the glyph level: the row's run text was
+`"ao3ef1c4 "`.
+
+Both entry points now recognise the spec:
+
+* `%margin-display-at` (`xdisp.scm`) for *overlay strings*
+  (`%push-overlay-string!`), and
+* the `display`-property branch of `line-display-texts`
+  (`indentc.scm`) for buffer text.
+
+**The named departure**: this tree carries no display margins at all
+(`window-margins` reports zero, the redisplay has no margin area), so
+the margin string itself - the log age or a space - is not drawn on any
+frame. That is the same class as the unported fringe variants: the
+carrier suppression is what keeps the text right.
+
+Tests: `tty-editor-test.scm`'s `schemacs_ncurses_editor_display_margin`
+covers both paths and each half was seen failing with its check
+reverted.

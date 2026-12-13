@@ -131,6 +131,7 @@
        ;; the region-overlay group below reads what
        ;; `redisplay--update-region-highlight` put in the window
        overlayp overlay-buffer overlay-start overlay-end
+       make-overlay overlay-put
        ;; `BVAR (b, mark)` - the slot itself, which is what the mark is
        ;; now that `text-editor-mark`/`set!text-editor-mark` are gone.
        %mark-marker set-point allocate-buffer set!text-editor-buffer-name buffer-pt text-editor-text-props set-buffer-modified-p set!buffer-read-only text-editor-undo-list buffer-beg buffer-z buffer-read-only? set!text-editor-file-name)
@@ -139,7 +140,7 @@
        Buffer-menu-execute Buffer-menu-redraw! list-buffers-noselect)
  ;; the test's own mark helper walks the lines, so it needs the two line
  ;; primitives
- (only (schemacs editfns) eobp forward-line buffer-string)
+ (only (schemacs editfns) eobp forward-line buffer-string propertize)
  ;; the marks are text now, so the tests read and write them the way a
  ;; command does
  (only (schemacs core tabulated-list)
@@ -253,7 +254,7 @@
  (only (schemacs matrix)
        window-current-matrix glyph-matrix-row-ref glyph-matrix-rows)
  (only (schemacs textprop)
-       get-text-property put-text-property)
+       get-text-property put-text-property add-text-properties)
  (only (schemacs textmodes paragraphs) mark-paragraph)
  (only (schemacs simple)
        special-mode-map
@@ -6975,3 +6976,50 @@
   (wlh-query (lambda (w) (window-line-height 'tab-line))))
 
 (test-end "schemacs_ncurses_editor_window_line_height")
+
+
+;; GNU Emacs's `(margin SIDE [STRING])' display specification
+;; (`handle_single_display_spec', `xdisp.c:6465') draws its string in a
+;; window's display margin on a window-system frame and nothing at all on
+;; a text terminal - and either way the text it covers produces no
+;; character glyph. **Magit's log/status margin overlay is a one-character
+;; `"o"' with this very spec** (`magit-margin.el:181'), so a renderer that
+;; draws the carrier puts an "o" inside every commit hash
+;; ("ao3ef1c4"). This tree carries no display margins; the carrier must
+;; still be suppressed.
+(test-begin "schemacs_ncurses_editor_display_margin")
+(test-assert "the carrier of a margin display spec is not drawn"
+  (let* ((frame (test-frame (allocate-buffer)))
+         (ed (frame-editor frame)))
+    (with-current-buffer ed
+      (insert "a3ef1c4 master\n")
+      (let ((o (make-overlay 2 8 #f #t)))
+        (overlay-put o 'before-string
+                     (propertize "o" 'display
+                                 (list (list 'margin 'right-margin) " ")))))
+    (parameterize ((*current-frame* frame))
+      (render! frame)
+      (let ((row-text (apply string-append
+                             (map car (test-display-glyphs *test-display*)))))
+        (and (not (string-contains row-text "ao3ef1c4"))
+             (string-contains row-text "a3ef1c4 master")
+             #t)))))
+
+(test-assert "the same spec in buffer text is not drawn either"
+  (let* ((frame (test-frame (allocate-buffer)))
+         (ed (frame-editor frame)))
+    (with-current-buffer ed
+      (insert "ab")
+      (add-text-properties 2 3 (list 'display
+                                     (list (list 'margin 'right-margin)
+                                           " "))
+                           ed))
+    (parameterize ((*current-frame* frame))
+      (render! frame)
+      (let ((row-text (apply string-append
+                             (map car (test-display-glyphs *test-display*)))))
+        ;; The spec's character is replaced, and on a terminal the margin
+        ;; area has no width - so "ab" is drawn as "a" plus the padding.
+        (and (not (string-contains row-text "ab"))
+             #t)))))
+(test-end "schemacs_ncurses_editor_display_margin")

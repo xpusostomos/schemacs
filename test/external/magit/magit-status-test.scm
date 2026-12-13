@@ -9,7 +9,7 @@
 ;;--------------------------------------------------------------
 (import
  (scheme base)
- (only (guile) parameterize)
+ (only (guile) parameterize string-contains)
  (only (srfi 64) test-assert test-equal test-begin test-end)
  (only (oop goops) make)
  (only (schemacs test-display) <test-display>)
@@ -230,3 +230,54 @@ Recent commits
         (not (not (magit-get-mode-buffer 'magit-status-mode)))))))
 
 (test-end "schemacs_external_magit_magit_status")
+
+
+
+;; Regression: a diff hunk whose last line is "\ No newline at end of
+;; file" must be consumed as hunk content, as Emacs's
+;; `magit-diff-wash-hunk` does - its loop test is `"^[^-+\s\\]"`, whose
+;; character class excludes the backslash.  The port had
+;; `"^[^-+ ]"`, which stopped the hunk at that line, so the washer
+;; returned nil and the *rest of `git diff`* stayed in the buffer as raw
+;; text: the remaining files had no `modified` headings and their diffs
+;; were never washed (`diff --git` lines and all).
+(test-begin "schemacs_external_magit_status_no_newline")
+(let ((repo (string-append (make-temp-file "magit-status-nonl" #t) "/")))
+  (define (nonl-sh . args)
+    ;; `-C' the new repo: the current buffer's `default-directory' is
+    ;; not it yet (only the status setup below sets it).
+    (apply call-process "git" #f #f #f (cons "-C" (cons repo args))))
+  (setenv "GIT_AUTHOR_DATE" "2026-01-02 03:04:05 +0000")
+  (setenv "GIT_COMMITTER_DATE" "2026-01-02 03:04:05 +0000")
+  (nonl-sh "init" "-q" "-b" "main")
+  (nonl-sh "config" "user.email" "t@e")
+  (nonl-sh "config" "user.name" "T")
+  ;; Two committed files, neither with a final newline.
+  (call-with-output-file (string-append repo "a.txt")
+    (lambda (p) (display "one" p)))
+  (call-with-output-file (string-append repo "b.txt")
+    (lambda (p) (display "two" p)))
+  (nonl-sh "add" "a.txt" "b.txt")
+  (nonl-sh "commit" "-qm" "commit one")
+  (call-with-output-file (string-append repo "a.txt")
+    (lambda (p) (display "ONE" p)))
+  (call-with-output-file (string-append repo "b.txt")
+    (lambda (p) (display "TWO" p)))
+  (parameterize ((current-display (make <test-display>))
+                 (*echo-area-buffer* #f)
+                 (*current-buffer* %buffer))
+    (parameterize ((*current-frame* %frame) (*frame-list* (list %frame)))
+      (set!buffer-default-directory %buffer repo)
+      (magit-status-setup-buffer repo)
+      (let ((sb (magit-get-mode-buffer 'magit-status-mode)))
+        (with-current-buffer sb
+          (let ((text (buffer-string)))
+            (test-assert "both modified files are washed sections"
+              (and (string-contains text "modified   a.txt")
+                   (string-contains text "modified   b.txt")
+                   #t))
+            (test-assert "no raw `git diff' text is left in the buffer"
+              (not (string-contains text "diff --git")))
+            (test-assert "the no-newline line stays hunk content"
+              (string-contains text "No newline at end of file"))))))))
+(test-end "schemacs_external_magit_status_no_newline")

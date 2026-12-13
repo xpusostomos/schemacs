@@ -30200,3 +30200,26 @@ record change, and tests for marker sharing, property sharing,
 per-buffer point/narrowing, undo sharing and the clone arm. It is the
 "own pass" the audit predicted; do not start it at the end of a long
 session.
+
+# Handoff - Magit's status tail and the margin carrier (2026-12-13)
+
+Two Magit display bugs, both fixed below the Lisp and both with
+regression tests in place:
+
+* **`magit-diff-wash-hunk`'s loop regexp is `"^[^-+ \\]"`** - Elisp's
+  `\s` is a space and the class also excludes **backslash**, so a
+  `\ No newline at end of file` line is hunk content. The port's
+  `"^[^-+ ]"` stopped the hunk there and left the whole rest of
+  `git diff` raw in the status buffer (no `modified` sections for the
+  later files). Verified against Emacs 31.1's `looking-at` answers, and
+  the test builds a repo whose files have no final newline.
+* **A `(margin SIDE [STRING])` display property replaces its carrier
+  text** and draws the string in the window margin - on a terminal,
+  nothing at all. Its shape is `((margin SIDE) STRING)`; the property's
+  first element is a *list*, which is Emacs's own test
+  (`xdisp.c:6026`, `display_prop_string_p` `:6728`). Magit's margin
+  overlay is a one-character `"o"` with this spec, so drawing the
+  carrier put an "o" in every commit hash. Suppressed in
+  `%push-overlay-string!` (overlay strings) and `line-display-texts`
+  (buffer text); **display margins themselves are still not carried**,
+  so the margin string is not drawn anywhere - a named departure.
