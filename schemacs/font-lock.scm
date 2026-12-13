@@ -111,7 +111,11 @@
           syntax-propertize-wholelines
           with-syntax-table copy-syntax-table modify-syntax-entry)
     ;; the faces above are `defface''d here, as font-lock.el deffaces them
-    (only (schemacs faces) defface))
+    (only (schemacs faces) defface)
+    ;; `derived-mode-p` is `subr.el`'s: `font-lock-set-defaults` asks it
+    ;; whether the buffer's mode is derived from the one the defaults
+    ;; were set up for (`font-lock.el:1917`).
+    (only (schemacs core derived) derived-mode-p))
 
   (export
    *font-lock-defaults*
@@ -1718,11 +1722,13 @@ decoration for buffers in C++ mode, and level 1 decoration otherwise."
       ;;
       ;; **The guard is what keeps a keyword list added before the mode
       ;; came on**: `font-lock-add-keywords' runs this setup, marks it
-      ;; done, and a later turn-on then leaves the list alone. A derived
-      ;; mode is not told from its parent here - a mode's parent is not
-      ;; recorded in this tree - so the test is the mode being the same.
-      (unless (and (font-lock-set-defaults-done?)
-                   (eq? (font-lock-major-mode) (major-mode)))
+      ;; done, and a later turn-on then leaves the list alone. A mode
+      ;; derived from the one that was set up counts as set up - Emacs's
+      ;; `(not (derived-mode-p font-lock-major-mode))' - so a child mode
+      ;; does not recompute what its parent's setup already decided.
+      (when (or (not (font-lock-set-defaults-done?))
+                (not (font-lock-major-mode))
+                (not (derived-mode-p (font-lock-major-mode))))
       (set!font-lock-major-mode! (major-mode))
       (set!font-lock-set-defaults-done! #t)
       (let* ((defaults (font-lock-defaults))

@@ -15,7 +15,8 @@
  (only (schemacs intervals) *char-property-alias-alist*)
  (only (schemacs search) match-beginning match-end re-search-forward)
  (schemacs font-lock)
- (schemacs font-core))
+ (schemacs font-core)
+ (only (schemacs core derived) derived-mode-set-parent))
 
 ;; font-lock.el's tests: the keyword engine, driven the way a mode drives
 ;; it - `font-lock-defaults' (or `font-lock-add-keywords'), then
@@ -422,3 +423,38 @@
 (set! font-lock-keywords-alist '())
 (set! font-lock-removed-keywords-alist '())
 (test-end "schemacs_editor_font_lock_mode_keywords")
+
+
+;; `font-lock-set-defaults`' guard (`font-lock.el:1914`): if the setup
+;; was done for a mode the buffer's mode is *derived from*, it is left
+;; alone - Emacs tests `(derived-mode-p font-lock-major-mode)`.
+(test-begin "schemacs_editor_font_lock_derived_mode")
+(derived-mode-set-parent 'fl-derived-child 'fl-derived-parent)
+(let ((b (allocate-buffer)))
+  (set-buffer b)
+  (set!major-mode 'fl-derived-parent)
+  (set!font-lock-defaults! (list #f))
+  (set-buffer-local-value! b *font-lock-set-defaults* #f)
+  (set-buffer-local-value! b *font-lock-major-mode* #f)
+  (insert "aaa bbb")
+  (font-lock-set-defaults)
+  (test-equal "the parent's setup compiles the empty keyword list"
+    (list #t #f) (font-lock-keywords))
+  ;; A derived mode does not recompute, even with different defaults: the
+  ;; keywords stay what the parent's setup left.
+  (set!major-mode 'fl-derived-child)
+  (set!font-lock-defaults!
+   (list (list (list "bbb" (list 0 'font-lock-string-face)))))
+  (font-lock-set-defaults)
+  (test-equal "a derived mode is not set up again"
+    (list #t #f) (font-lock-keywords))
+  ;; An unrelated mode does.
+  (set!major-mode 'fl-unrelated-mode)
+  (font-lock-set-defaults)
+  (test-equal "an unrelated mode is set up again"
+    (list #t (list (list "bbb" (list 0 'font-lock-string-face)))
+          (list "bbb" (list 0 'font-lock-string-face)))
+    (list (car (font-lock-keywords))
+          (cadr (font-lock-keywords))
+          (caddr (font-lock-keywords)))))
+(test-end "schemacs_editor_font_lock_derived_mode")
