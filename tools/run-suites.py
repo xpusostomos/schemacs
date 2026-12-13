@@ -264,6 +264,7 @@ SUITES = [
     'test/tab-line-test.scm',
     'test/tabify-test.scm',
     'test/textmodes/fill-test.scm',
+    'test/textmodes/paragraphs-test.scm',
     'test/textprop-test.scm',
     'test/thingatpt-test.scm',
     'test/timefns-test.scm',

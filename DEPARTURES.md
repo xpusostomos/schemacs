@@ -39737,3 +39737,56 @@ command's REST to it - all generated bindings then have the caller's
 context, which is the only hygiene that has to hold. Do not repeat the
 "compute a wrapper syntax object with nested quasisyntax inside
 `(list ...)`" shape; that is what lost the body.
+
+# `:extra-args` landed, and `use-hard-newlines` with it (2026-12-13)
+
+The earlier "attempted, reverted" section above is superseded: the mode
+is ported and `define-minor-mode` reads `:extra-args`.
+
+## The shape that worked
+
+The failing construction was a *macro* around BODY: the body did not
+splice into a macro call built inside the template. The working one
+never puts BODY in a nested macro call:
+
+- the command is `(MODE . REST)`, with the parameter list built by
+  `datum->syntax` at the call site's context;
+- its `let*` bindings are spliced as **syntax objects built at the call
+  site's context**: ARG is `(and (pair? rest) (car rest))` and extra K
+  is `(and (pair? tail) (car tail))` where TAIL is K guarded `cdr`s
+  from REST. `and`, `pair?`, `car`, `cdr`, `if` and `quote` are
+  `(scheme base)`, so the caller resolves them; the binder and the
+  body's identifiers are the caller's own syntax, so hygiene holds;
+- BODY stays a plain `#,@body` in the outer template, exactly where it
+  always was.
+
+The load-bearing detail: **`:variable` is two forms, `:variable GET
+SET`,** not one list. `use-hard-newlines` was first written as
+`:variable ((lambda ...) (lambda ...))`, the parser consumed the body's
+`when` as the SETTER, and the generated command lost its body. If a mode
+with `:variable` behaves as if its body vanished, check that first.
+
+## `use-hard-newlines` (`paragraphs.el:36`)
+
+The mode, with `:extra-args (insert)` and its PLACE bridged to
+`simple.scm`'s `*use-hard-newlines*` (`newline` reads it there). The
+measured table, Emacs and this tree:
+
+| call | hard positions in "a\n\nb\n" |
+|---|---|
+| `(use-hard-newlines 1 'always)` | 2, 3, 5 |
+| `(use-hard-newlines 1 'guess)` | 2, 3, 5 |
+| `(use-hard-newlines 1 'never)` | none |
+
+`put 'permanent-local` is carried as the symbol property; the variable
+is one process-global parameter here, where Emacs makes it
+permanent-local per buffer - a named departure.
+
+`y-or-n-p` is `files.scm`'s and files imports paragraphs through
+`coding`, so the mode asks through the seam `*y-or-n-p-function*`,
+installed by files as it loads.
+
+Tests: `test/textmodes/paragraphs-test.scm` (3, in the runner) pins the
+three rows and the toggle; `easy-mmode-test` gained the `:extra_args`
+group (40 passes) for the macro itself - two extras, one absent, the
+command's own variable read back.

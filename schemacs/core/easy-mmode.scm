@@ -316,6 +316,49 @@
                                          (cadr interactive-entry)
                                          #t))
                         (after (opt opts ':after-hook))
+                        ;; `:extra-args` names arguments after ARG; the
+                        ;; generated command is `(MODE . REST)` and the
+                        ;; let* below binds ARG and each extra from
+                        ;; REST, which is Emacs's `(&optional arg
+                        ;; ,@extra-args)'.
+                        (extra-ids
+                         (let ((e (assq ':extra-args opts)))
+                           (or (and e (%syntax->list (cadr e))) '())))
+                        ;; REST is bound with the *call site's* context
+                        ;; so that the accessor data below - which is
+                        ;; plain symbols resolved in the caller - names
+                        ;; this same variable. Everything in these
+                        ;; accessors is `(scheme base)`: `and', `pair?',
+                        ;; `car', `cdr', `if' and `quote'.
+                        (caller (lambda (datum) (datum->syntax #'mode datum)))
+                        (tail-of
+                         (lambda (k)
+                           ;; K guarded `cdr's from REST.
+                           (let loop ((n k) (expr 'rest))
+                             (if (= n 0)
+                                 expr
+                                 (loop (- n 1)
+                                       (list 'if (list 'pair? expr)
+                                             (list 'cdr expr)
+                                             (list 'quote '())))))))
+                        (arg-binding
+                         (caller (list (syntax->datum arg-id)
+                                       (list 'and (list 'pair? 'rest)
+                                             (list 'car 'rest)))))
+                        (extra-bindings
+                         (let loop ((ids extra-ids) (k 1) (acc '()))
+                           (if (null? ids)
+                               (reverse acc)
+                               (let ((tail (tail-of k)))
+                                 (loop (cdr ids) (+ k 1)
+                                       (cons (caller
+                                              (list (syntax->datum (car ids))
+                                                    (list 'and
+                                                          (list 'pair? tail)
+                                                          (list 'car tail))))
+                                             acc))))))
+                        (command-params
+                         (caller (cons mode-datum 'rest)))
                         ;; GET and SET are both *expressions for a
                         ;; procedure*: a thunk and a one-argument
                         ;; procedure. That is Emacs's `(GET . SET)' PLACE
@@ -411,10 +454,11 @@
                              ;; enabled branch (only `'toggle', which
                              ;; the interactive form supplies when no
                              ;; prefix is given, toggles).
-                             #`(define-command (#,mode-id . rest)
+                             #`(define-command #,command-params
                                  #,(or doc #'"Toggle the minor mode.")
                                  #,interactive-form
-                                 (let* ((#,arg-id (and (pair? rest) (car rest)))
+                                 (let* (#,arg-binding
+                                        #,@extra-bindings
                                         (last-message (current-message)))
                                    ;; `(cond ((eq arg 'toggle) (not ,getter))
                                    ;;        (t (not (and (numberp arg)

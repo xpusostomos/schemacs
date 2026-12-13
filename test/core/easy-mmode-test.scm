@@ -48,6 +48,16 @@
 ;; `default-value`, `set-default` and `default-boundp`
 ;;----------------------------------------------------------------
 
+(define *em-extra-seen* (make-parameter #f))
+
+;; `:extra-args`: the arguments after ARG in the generated command, the
+;; shape `use-hard-newlines`' INSERT takes (`easy-mmode.el`'s
+;; `(defun MODE (&optional arg ,@extra-args))`).
+(define-minor-mode em-test-extra-mode
+  "A probe for :extra-args."
+  :extra-args (insert)
+  (*em-extra-seen* (list insert (em-test-extra-mode-variable))))
+
 (test-begin "schemacs_editor_easy_mmode_data")
 
 (test-equal "an unbound variable answers the caller's default"
@@ -348,3 +358,22 @@
               (default-value 'easy-mmode-custom-set-unregistered)))
 
 (test-end "schemacs_editor_easy_mmode_custom_set")
+
+;;------------------------------------------------------------------
+;; `:extra-args`
+;;------------------------------------------------------------------
+
+(test-begin "schemacs_editor_easy_mmode_extra_args")
+
+(test-equal "the extra argument is the next element of REST"
+  '((x #t) (#f #t) (#f #f))
+  (let ((ed (allocate-buffer)))
+    (with-current-buffer ed
+      (em-test-extra-mode 1 'x)
+      (let ((a (*em-extra-seen*)))
+        (em-test-extra-mode 1)
+        (let ((b (*em-extra-seen*)))
+          (em-test-extra-mode -1)
+          (list a b (*em-extra-seen*)))))))
+
+(test-end "schemacs_editor_easy_mmode_extra_args")

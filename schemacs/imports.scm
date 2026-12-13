@@ -1675,6 +1675,7 @@
     *x-pre-popup-menu-hook*
     *x-select-request-type*
     *x-show-tooltip-timeout*
+    *y-or-n-p-function*
     *yank-pop-change-selection*
     /=
     <display>
@@ -8831,6 +8832,7 @@
     set-glyph-type!
     set-glyph-voffset!
     set-goal-column
+    set-hard-newline-properties
     set-hook-name-value!
     set-interval-object!
     set-justification
@@ -10061,6 +10063,7 @@
     update-window-begin!
     update-window-end!
     use-file-dialog
+    use-hard-newlines
     use-local-map
     use-region-beginning
     use-region-end

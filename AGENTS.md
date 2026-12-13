@@ -30023,3 +30023,16 @@ An attempt to add `define-minor-mode`'s `:extra-args` (for the
 use-hard-newlines mode) was reverted - DEPARTURES.md has the shape that
 failed and the shape to try next; do not repeat the nested-quasisyntax
 wrapper construction.
+
+## `:extra-args` and `use-hard-newlines` (2026-12-13, after the combine pass)
+
+`define-minor-mode` reads `:extra-args` now, with the caller-context
+`let*` bindings described in DEPARTURES; `use-hard-newlines` is ported
+in `paragraphs.scm` with its prompt through a `*y-or-n-p-function*`
+seam installed by `files.scm`. **Read that section before touching the
+macro**: BODY must not sit inside a macro call built by the template,
+and `:variable` is two forms (`:variable GET SET`), not a list.
+
+`tools/run-suites.py -j 4` is the safe battery width here: two `-j 8`
+runs aborted in the runner's 900 s timeout on `comint-test`, which
+passes alone and in eight concurrent copies.

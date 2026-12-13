@@ -155,6 +155,9 @@
           buffer-name bury-buffer generate-new-buffer %kill-buffer
           fetch-char with-current-buffer
  set-point set!text-editor-file-name text-editor-buffer-name text-editor-file-name buffer-pt buffer-beg buffer-z buffer-modified-p buffer-read-only? set-buffer-modified-p set!buffer-read-only)
+    ;; `use-hard-newlines`' prompt: paragraphs defines the seam and this
+    ;; library installs it (this library is above the text modes).
+    (only (schemacs textmodes paragraphs) *y-or-n-p-function*)
     (only (schemacs simple) *buffer-quit-function* *last-command*
           deactivate-mark push-mark read-only-mode region-active-p)
     ;; `string-prefix-p' is `subr.el''s and now lives in
@@ -7043,6 +7046,7 @@ or multiple mail buffers, etc."
           (force-mode-line-update))))
 
     (*set-buffer-major-mode-function* set-buffer-major-mode)
+    (*y-or-n-p-function* y-or-n-p)
     (*rename-uniquely-function* rename-uniquely)
     ;; ^ See the seam's comment in `replace.scm`: `occur-rename-buffer`
     ;; is Emacs's call and this is where the command it names is defined.

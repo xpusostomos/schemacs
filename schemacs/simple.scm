@@ -1198,11 +1198,8 @@ to paragraphs.  The fill functions insert and delete only soft newlines."
       :group 'paragraphs)
     ;; ^ `paragraphs.el`'s, here for the same reason `*page-delimiter*`
     ;; is: `newline` reads it (`set-hard-newline-properties` below) and
-    ;; this is the lowest reader. **The use-hard-newlines minor mode** is
-    ;; still not ported: Emacs builds it with the minor-mode definition
-    ;; macro's `:extra-args` keyword (its INSERT argument), and this
-    ;; tree's macro accepts that keyword and reads nothing from it.
-    ;; `paragraphs.scm`'s header says so.
+    ;; this is the lowest reader. The use-hard-newlines minor mode itself
+    ;; is `paragraphs.scm`'s, where Emacs has it.
 
     (define hard-newline
       ;; GNU Emacs's `hard-newline` (`simple.el:618'): "The newline

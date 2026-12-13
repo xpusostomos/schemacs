@@ -17,14 +17,6 @@
   ;;
   ;; Not carried, each named with what it waits for:
   ;;
-  ;;   * `use-hard-newlines`' *mode* (the `define-minor-mode`). The
-  ;;     variable is here and is read by every branch that Emacs reads
-  ;;     it in, and `set-hard-newline-properties` is ported
-  ;;     (`simple.scm`), which is what marks a newline hard. What is
-  ;;     missing is the mode itself: its `:extra-args (insert)` keyword
-  ;;     is accepted and dropped by this tree's `define-minor-mode`, so
-  ;;     the command cannot take the INSERT argument the body reads. Until
-  ;;     then no buffer has a `hard` newline and the branches are dead.
   ;;   * `paragraph-indent-minor-mode` and its abbrev table, which need
   ;;     `indent-relative` to be the default `indent-line-function`.
   ;;   * `transpose-paragraphs`, `transpose-sentences` (need
@@ -54,16 +46,16 @@
     (only (schemacs indentc) current-column)
     (only (schemacs search)
           looking-at match-beginning match-end re-search-backward
-          re-search-forward regexp-quote)
+          re-search-forward regexp-quote search-forward)
     (only (schemacs syntax) skip-chars-forward skip-chars-backward)
-    (only (schemacs textprop) get-text-property)
+    (only (schemacs textprop) get-text-property text-property-any)
     ;; the line ends and the blank-line question are simple.sld's -
     ;; `paragraph-separate''s default is a blank line. The two page
     ;; options are Emacs's own here (`paragraphs.el`) but live in
     ;; `simple.scm` because `newline` reads them; they are imported and
     ;; re-exported.
     (only (schemacs simple)
-          kill-region mark set-mark push-mark
+          kill-region mark set-mark push-mark set-hard-newline-properties
           *page-delimiter* page-delimiter set!page-delimiter
           *use-hard-newlines*)
     ;; the mark-active and transient-mark-mode-value of the extend branch are
@@ -77,6 +69,11 @@
     (only (schemacs command) current-prefix-arg define-command
           uarg->integer)
     (only (schemacs keymap) define-key *default-keymap*)
+    (only (schemacs core easy-mmode) define-minor-mode)
+    (only (schemacs symbol-props) put)
+    ;; `y-or-n-p` is `files.scm`'s (a prompt) and that library imports
+    ;; this one through `coding', so it arrives as a seam: files.scm
+    ;; installs it as it loads.
     )
 
   (export
@@ -98,9 +95,82 @@
    ;; the commands
    kill-paragraph backward-kill-paragraph mark-paragraph
    kill-sentence backward-kill-sentence
+   use-hard-newlines *y-or-n-p-function*
    )
 
   (begin
+
+    (define *y-or-n-p-function*
+      (make-parameter
+       (lambda (prompt)
+         (error "y-or-n-p is not installed (load (schemacs files))"))))
+    ;; ^ `y-or-n-p` (`subr.el`'s question, ported in `files.scm` because
+    ;; it prompts): an upward edge, so a seam. `use-hard-newlines`'
+    ;; body is the one caller here.
+
+    ;; GNU Emacs's `(put 'use-hard-newlines 'permanent-local t)' and its
+    ;; `define-minor-mode` (`paragraphs.el:36'-`:90', at the top of the
+    ;; file). The variable itself is `simple.scm`'s `*use-hard-newlines*`
+    ;; - `newline` reads it there - so the mode's PLACE bridges it; it is
+    ;; one process-global value here, where Emacs makes it permanent-local
+    ;; per buffer (a named departure, and the property is still put for
+    ;; introspection).
+    (put 'use-hard-newlines 'permanent-local #t)
+
+    (define-minor-mode use-hard-newlines
+      "Toggle between hard and soft newlines in the current buffer.
+
+When enabled, the functions `newline' and `open-line' add the
+text-property `hard' to newlines that they insert, and a line is
+only considered as a candidate to match `paragraph-start' or
+`paragraph-separate' if it follows a hard newline.
+
+When enabling, if there are newlines in the buffer but no hard
+newlines, ask the user whether to mark as hard any newlines
+preceding a `paragraph-start' line.  From a program, second arg
+INSERT specifies whether to do this; it can be `never' to change
+nothing, t or `always' to force marking, `guess' to try to do the
+right thing with no questions, nil or anything else to ask the
+user.
+
+Newlines not marked hard are called \"soft\", and are always internal
+to paragraphs.  The fill functions insert and delete only soft newlines."
+      :group 'paragraphs
+      :extra-args (insert)
+      :variable (lambda () (*use-hard-newlines*))
+      (lambda (value) (*use-hard-newlines* value))
+      (when (*use-hard-newlines*)
+        ;; Turn mode on
+        ;; Intuit hard newlines --
+        ;;   mark as hard any newlines preceding a paragraph-start line.
+        (if (or (eq? insert #t) (eq? insert 'always)
+                (and (not (eq? 'never insert))
+                     (not (text-property-any (point-min) (point-max)
+                                             'hard #t))
+                     (save-excursion
+                       (goto-char (point-min))
+                       (search-forward "\n" #f #t))
+                     (or (eq? insert 'guess)
+                         ((*y-or-n-p-function*)
+                          "Make newlines between paragraphs hard? "))))
+            (save-excursion
+              (goto-char (point-min))
+              (let loop ()
+                (if (search-forward "\n" #f #t)
+                    (let ((pos (point)))
+                      (move-to-left-margin)
+                      (when (looking-at (paragraph-start))
+                        (set-hard-newline-properties (- pos 1) pos))
+                      ;; If paragraph-separate, newline after it is hard
+                      ;; too.
+                      (when (looking-at (paragraph-separate))
+                        (set-hard-newline-properties (- pos 1) pos)
+                        (end-of-line)
+                        (unless (eobp)
+                          (set-hard-newline-properties
+                           (point) (+ (point) 1))))
+                      (loop))
+                    #f))))))
 
     (define-custom *paragraph-start* "\f\\|[ \t]*$"
       "Regexp for beginning of a line that starts OR separates paragraphs.
