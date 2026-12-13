@@ -1769,6 +1769,14 @@ Note: Other faces cannot inherit from the cursor face.")
     (defface 'mouse '((#t #f))
           "Basic face for the mouse color under X.")
 
+    (defface 'margin
+          '((#t :inherit default))
+          "Basic face for window margins (both left and right).
+This face is used to customize the appearance of the margin areas."
+          ;; GNU Emacs's `margin' (`faces.el:2934'), a standard basic face
+          ;; new in 31.1.
+          )
+
     (defface 'fringe
           '((((class color) (background light)) :background "grey95") (((class color) (background dark)) :background "grey10") (#t :background "gray"))
           "Basic face for the fringes to the left and right of windows under X.")

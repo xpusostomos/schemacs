@@ -225,6 +225,7 @@
          ;; height, after the scroll bar, the fringes and the mode/tab
          ;; lines. The redisplay lays every row out in these.
          window-box-left window-box-width window-box-top window-box-height
+         %window-left-margin-cols %window-right-margin-cols
          ;; The text area's first column and the bar's share of the
          ;; window: `WINDOW_BOX_LEFT_EDGE_X` and the scroll bar macros.
          window-body-left window-scroll-bar-cols window-left-scroll-bar-cols
@@ -401,6 +402,8 @@
           glyph-row-glyphs set-glyph-row-glyphs!
           glyph-row-used set-glyph-row-used!
           glyph-row-hash set-glyph-row-hash!
+          glyph-row-left-margin-text set-glyph-row-left-margin-text!
+          glyph-row-right-margin-text set-glyph-row-right-margin-text!
           glyph-row-enabled? set-glyph-row-enabled!
           glyph-row-mode-line? set-glyph-row-mode-line!
           glyph-row-truncated-on-right?
@@ -5148,23 +5151,74 @@ buffer size, the line number and the column number."
             (let ((f (%fringe-display-at text i)))
               (if (and f (> (cadr f) 0)) f (loop (+ i 1)))))))
 
-    (define (%margin-display-at text i)
-      ;; Whether character I of TEXT carries a `(margin SIDE [STRING])'
-      ;; display specification. `handle_single_display_spec'
-      ;; (`xdisp.c:6465') draws the margin string in the window's left or
-      ;; right margin on a window-system frame and *nothing* on a text
-      ;; terminal - and either way the text it covers produces no
-      ;; character glyph. This tree carries no display margins, so the
-      ;; carrier is suppressed on every frame; DEPARTURES.md names the
-      ;; missing margin.
+    (define (%margin-spec spec)
+      ;; The `(margin SIDE STRING)' display specification SPEC, as
+      ;; `(SIDE . STRING)', or #f. `handle_single_display_spec'
+      ;; (`xdisp.c:6465') reads the value `((margin SIDE) STRING)': the
+      ;; *first element is a list*, which is `display_prop_string_p`'s
+      ;; test (`:6728`) and `handle_display_prop`'s (`:6026'). A margin
+      ;; spec whose value is not a string is not a valid display spec,
+      ;; and the text it covers is drawn as usual.
       ;;--------------------------------------------------------------
-      (let ((spec (get-text-property i 'display text)))
-        ;; The value is `((margin SIDE) STRING)': the *first element is
-        ;; a list*, which is `display_prop_string_p`'s test
-        ;; (`xdisp.c:6728`) and `handle_display_prop`'s (`:6026`).
-        (and (pair? spec)
-             (pair? (car spec))
-             (eq? (car (car spec)) 'margin))))
+      (and (pair? spec)
+           (pair? (car spec))
+           (eq? (car (car spec)) 'margin)
+           (pair? (cdr spec))
+           (string? (cadr spec))
+           (let ((side (and (pair? (cdr (car spec)))
+                            (cadr (car spec)))))
+             (and (memq side '(left-margin right-margin))
+                  (cons side (cadr spec))))))
+
+    (define (%margin-display-at text i)
+      ;; Whether character I of TEXT carries a valid `(margin SIDE
+      ;; STRING)' display specification - the text it covers produces no
+      ;; character glyph, and the string is drawn in the margin area.
+      ;;--------------------------------------------------------------
+      (and (%margin-spec (get-text-property i 'display text)) #t))
+
+    (define (%string-margin-display text)
+      ;; The first margin display specification in STRING, as
+      ;; `(SIDE . STRING)' - the overlay-string counterpart of
+      ;; `%margin-spec'.
+      ;;--------------------------------------------------------------
+      (let loop ((i 0))
+        (if (>= i (string-length text))
+            #f
+            (or (%margin-spec (get-text-property i 'display text))
+                (loop (+ i 1))))))
+
+    (define (row-margin-texts ed from to ovs any-strings?)
+      ;; The margin strings for one row: `(LEFT . RIGHT)', each #f when
+      ;; that margin has none. The C loads them from the text between the
+      ;; row's positions and from the overlay strings the row carries
+      ;; (`load_overlay_strings`), and a `(margin SIDE STRING)' property
+      ;; anywhere in the row contributes to that side.
+      ;;--------------------------------------------------------------
+      (let ((left #f) (right #f))
+        (let loop ((pos from))
+          (when (< pos to)
+            (let ((m (%margin-spec (get-text-property pos 'display ed))))
+              (when m
+                (if (eq? (car m) 'left-margin)
+                    (set! left (cdr m))
+                    (set! right (cdr m)))))
+            (loop (or (next-single-property-change pos 'display ed to) to))))
+        (when any-strings?
+          (let loop ((i 0))
+            (when (< i (vector-length ovs))
+              (let ((entry (vector-ref ovs i)))
+                (when (pair? entry)
+                  (for-each
+                   (lambda (ov+str)
+                     (let ((m (%string-margin-display (cdr ov+str))))
+                       (when m
+                         (if (eq? (car m) 'left-margin)
+                             (set! left (cdr m))
+                             (set! right (cdr m))))))
+                   (append (car entry) (cdr entry)))))
+              (loop (+ i 1)))))
+        (cons left right)))
 
     (define (%push-overlay-string! push! display ov+str)
       ;; Push one overlay string's characters through PUSH!, each run in
@@ -5604,9 +5658,13 @@ buffer size, the line number and the column number."
                                               (car (display-cell-size
                                                     (current-display))))))))
              (vec (car made))
-             (n (cdr made)))
+             (n (cdr made))
+             (margins (row-margin-texts ed (+ line-start from)
+                                        (+ line-start to) ovs any-strings?)))
         (set-glyph-row-glyphs! row vec)
         (set-glyph-row-used! row n)
+        (set-glyph-row-left-margin-text! row (car margins))
+        (set-glyph-row-right-margin-text! row (cdr margins))
         ;; **A fringe display property's bitmap belongs to the row's
         ;; fringe**, not to the text: `handle_single_display_spec` makes
         ;; a FRINGE_BITMAP glyph for the row (`xdisp.c:6378`), which
@@ -6168,11 +6226,15 @@ buffer size, the line number and the column number."
             ;; previous fringe background or arrow. The synthetic row is
             ;; the band's geometry with no flags, so `draw-row-fringes!`
             ;; fills both fringes and draws no bitmap.
-            (draw-row-fringes!
-             window
-             (make-glyph-row (vector) 0 (window-box-left window) y
-                             (window-box-width window) 0
-                             (min cell (- bottom y)) 0 0 #f))
+            (let ((band (make-glyph-row (vector) 0 (window-box-left window) y
+                                        (window-box-width window) 0
+                                        (min cell (- bottom y)) 0 0 #f)))
+              (draw-row-fringes! window band)
+              ;; The margins of a band no row covers: Emacs's empty rows
+              ;; still carry their margin areas, painted in the `margin`
+              ;; face (`display_row`). The clear above used the default
+              ;; face; these two runs put the margin face back.
+              (draw-row-margins! window band))
             (loop (+ y cell))))))
 
     (define (mark-invisible-current-rows! window current desired)
@@ -6293,6 +6355,71 @@ buffer size, the line number and the column number."
                                 (face->attribute 'default)
                                 metrics)))
 
+    (define (%margin-glyph-vector display attrs token width text)
+      ;; WIDTH cells for one margin area: TEXT's characters as glyphs,
+      ;; starting at the area's left edge and clipped to its width, and
+      ;; spaces for the rest. GNU Emacs's margin area is a row-sized
+      ;; glyph array whose blanks are space glyphs and whose string is
+      ;; `display_string`'s; this builds the same cells at draw time.
+      ;;--------------------------------------------------------------
+      (let* ((vec (make-vector width))
+             (i 0)
+             (col 0))
+        (when text
+          (let loop ((k 0))
+            (when (< k (string-length text))
+              (let* ((ch (string (string-ref text k)))
+                     (w (max 1 (face-text-width display attrs ch))))
+                (if (> (+ col w) width)
+                    #f
+                    (begin
+                      (vector-set! vec i
+                                   (make-glyph ch token w 'char #f 0))
+                      (set! i (+ i 1))
+                      (set! col (+ col w))
+                      (loop (+ k 1))))))))
+        (let fill ((j i))
+          (when (< j width)
+            (vector-set! vec j
+                         (make-glyph " " token
+                                     (max 1 (face-text-width display attrs " "))
+                                     'char #f 0))
+            (fill (+ j 1))))
+        vec))
+
+    (define (draw-row-margins! window row)
+      ;; Draw the window's left and right margin areas for ROW - the
+      ;; blanks and the `(margin SIDE STRING)' text. Emacs draws them as
+      ;; glyphs in the row's margin areas (`display_row`); here they are
+      ;; built into a small vector and handed to the backend as a run
+      ;; `write-glyphs!` already knows how to write, with the area name
+      ;; so the backend clips to the margin rather than to the text box.
+      ;;--------------------------------------------------------------
+      ;; **WINDOW may be #f**: `update-window!` writes a frame matrix
+      ;; row (the mode line's, the continuation marker's) with no window,
+      ;; and that row has no margins.
+      (when window
+       (let* ((display (current-display))
+              (lc (%window-left-margin-cols window))
+              (rc (%window-right-margin-cols window)))
+        (when (or (> lc 0) (> rc 0))
+          (let* ((unit (car (display-cell-size display)))
+                 (attrs (merge-face-ref 'margin (face-attributes-empty)))
+                 (token (lookup-face display attrs))
+                 (left (glyph-row-left-margin-text row))
+                 (right (glyph-row-right-margin-text row)))
+            (when (> lc 0)
+              (write-glyphs! display window row 'left-margin
+                             (- (window-box-left window) (* lc unit))
+                             (%margin-glyph-vector display attrs token lc left)
+                             lc))
+            (when (> rc 0)
+              (write-glyphs! display window row 'right-margin
+                             (+ (window-box-left window)
+                                (window-box-width window))
+                             (%margin-glyph-vector display attrs token rc right)
+                             rc)))))))
+
     (define (draw-glyph-row! window row)
       ;; Draw a built row: one `write-glyphs!` per run of glyphs that share
       ;; a face - the C's `fill_glyph_string` run rule, which is exactly
@@ -6345,6 +6472,7 @@ buffer size, the line number and the column number."
         ;; for a window system, `tty_write_glyphs_1`'s own loop for a
         ;; terminal), and a redisplay that split for both back ends had an
         ;; opinion it should not have had.
+        (draw-row-margins! window row)
         (when (> n 0)
           (write-glyphs! (current-display) window row 'text x0 glyphs n))
         ;; the cells past the text, blanked in the default face

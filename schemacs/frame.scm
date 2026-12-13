@@ -439,6 +439,7 @@
    ;; Where the text area begins and what the scroll bar takes from it -
    ;; `WINDOW_BOX_LEFT_EDGE_X` and the `WINDOW_*_SCROLL_BAR_*` macros.
    window-body-left
+   %window-left-margin-cols %window-right-margin-cols
    window-text-width window-text-height window-inside-edges
    window-font-width window-font-height posn-col-row
    make-frame-on-current-monitor
@@ -1641,17 +1642,32 @@
           (window-config-scroll-bar-cols window)
           0))
 
+    (define (%window-left-margin-cols window)
+      ;; The left display margin's width in columns (`w->left_margin_cols',
+      ;; `window.c:8467`), 0 when the slot holds nil or no margin was set.
+      ;;--------------------------------------------------------------
+      (let ((m (vector-ref (%window-slots window) 5)))
+        (if (and (pair? m) (integer? (car m)) (> (car m) 0)) (car m) 0)))
+
+    (define (%window-right-margin-cols window)
+      ;; The right display margin's width in columns.
+      ;;--------------------------------------------------------------
+      (let ((m (vector-ref (%window-slots window) 5)))
+        (if (and (pair? m) (integer? (cdr m)) (> (cdr m) 0)) (cdr m) 0)))
+
     (define (window-body-left window)
       ;; The frame column of the window's text box: the window's left
-      ;; edge plus a left scroll bar. **This is a column, and a column
-      ;; is not where the text starts** once a fringe is narrower than a
-      ;; cell; `window-box-left' is the pixel answer and is what the
-      ;; redisplay uses. GNU Emacs has no `window-body-left' at all -
-      ;; its `window_box_left' is pixels - so this remains only for the
-      ;; column arithmetic the scroll bars and the tests do.
+      ;; edge plus a left scroll bar and the left display margin. **This
+      ;; is a column, and a column is not where the text starts** once a
+      ;; fringe is narrower than a cell; `window-box-left' is the pixel
+      ;; answer and is what the redisplay uses. GNU Emacs has no
+      ;; `window-body-left' at all - its `window_box_left' is pixels - so
+      ;; this remains only for the column arithmetic the scroll bars and
+      ;; the tests do.
       ;;--------------------------------------------------------------
       (+ (window-left window)
-         (window-left-scroll-bar-cols window)))
+         (window-left-scroll-bar-cols window)
+         (%window-left-margin-cols window)))
 
     ;;----------------------------------------------------------------
     ;; `window.c`'s text-area DEFUNs and `subr.el`'s `posn-col-row'
@@ -1758,30 +1774,35 @@
 
     (define (window-box-left window)
       ;; GNU Emacs's `window_box_left' (`xdisp.c:1410`) for TEXT_AREA:
-      ;; the window's pixel left, plus its left scroll bar, plus its
-      ;; left fringe (this tree has no margins).
+      ;; the window's pixel left, plus its left scroll bar, its left
+      ;; fringe and its left display margin.
       ;;--------------------------------------------------------------
       (+ (window-pixel-left-of window)
          (if (eq? (window-vertical-scroll-bar-type window) 'left)
              (window-config-scroll-bar-width window)
              0)
-         (window-left-fringe-width window)))
+         (window-left-fringe-width window)
+         (* (%window-left-margin-cols window) (window-cell-width window))))
 
     (define (window-box-width window)
       ;; GNU Emacs's `window_box_width' (`xdisp.c:1279`) for TEXT_AREA:
       ;; the window's pixel width less its scroll bar area, its right
-      ;; divider and its fringes. **Pixels, not columns** - the reason a
-      ;; text-scaled buffer's 8-pixel fringe stays 8 pixels instead of
-      ;; growing to a whole character cell.
+      ;; divider, its fringes and its two display margins. **Pixels, not
+      ;; columns** - the reason a text-scaled buffer's 8-pixel fringe
+      ;; stays 8 pixels instead of growing to a whole character cell.
       ;;--------------------------------------------------------------
-      (max 0
-           (- (window-pixel-width-of window)
-              (if (window-vertical-scroll-bar-type window)
-                  (window-config-scroll-bar-width window)
-                  0)
-              (window-right-divider-pixels window)
-              (window-left-fringe-width window)
-              (window-right-fringe-width window))))
+      (let ((unit (window-cell-width window)))
+        (max 0
+             (- (window-pixel-width-of window)
+                (if (window-vertical-scroll-bar-type window)
+                    (window-config-scroll-bar-width window)
+                    0)
+                (window-right-divider-pixels window)
+                (window-left-fringe-width window)
+                (window-right-fringe-width window)
+                (* (+ (%window-left-margin-cols window)
+                      (%window-right-margin-cols window))
+                   unit)))))
 
     (define (window-box-top window)
       ;; GNU Emacs's `window_box' (`xdisp.c:1214') for TEXT_AREA: the
@@ -2113,7 +2134,7 @@
       ;;--------------------------------------------------------------
       (make-parameter (lambda (window) #f)))
 
-    (define (set-window-buffer! window buffer)
+    (define (set-window-buffer! window buffer . rest)
       ;; Show BUFFER in WINDOW - GNU Emacs's `set_window_buffer'
       ;; (`window.c:4337'). For a window that is actually changing
       ;; buffer the C does:
@@ -2165,6 +2186,20 @@
         (set!%window-hscroll window 0)
         (set!%window-min-hscroll window 0)
         (set!%window-suspend-auto-hscroll? window #f)
+        ;; **The buffer's own margin widths, unless KEEP-MARGINS.** The
+        ;; C's `set_window_buffer` ends `(set_window_margins (w,
+        ;; BVAR (b, left_margin_cols), BVAR (b, right_margin_cols)))`
+        ;; unless `keep_margins_p` (`window.c:4412`), so a buffer's
+        ;; `left-margin-width`/`right-margin-width` decide the margins
+        ;; of the window that starts showing it - and a same-buffer
+        ;; call also resets them unless KEEP-MARGINS is t.
+        (unless (and (pair? rest) (car rest))
+          (%set-window-margins-1
+           window
+           (let ((lm (buffer-local-value buffer 'left-margin-width #f)))
+             (if (or (not lm) (null? lm)) 0 lm))
+           (let ((rm (buffer-local-value buffer 'right-margin-width #f)))
+             (if (or (not rm) (null? rm)) 0 rm))))
         ;; **The point marker is made when the window first gets a
         ;; buffer.** `make_window` leaves `w->pointm` nil and
         ;; `set_window_buffer` makes it here (`set_marker_both (w->pointm,
@@ -5955,18 +5990,69 @@ first (leftmost) menu-bar item; you can select other items by typing
     (define (window-margins . args)
       ;; GNU Emacs's `window-margins` (`window.c:8520`): "(LEFT-WIDTH .
       ;; RIGHT-WIDTH)", nil where a margin does not exist. A terminal
-      ;; does keep margins.
+      ;; keeps margins too - it draws them as blank columns and the
+      ;; margin strings in their cells (measured in `emacs -nw`:
+      ;; `(set-window-margins nil 3 3)` gives `   acdef ...   ` for
+      ;; "abcdef").
       ;;--------------------------------------------------------------
-      (vector-ref (%window-slots (%decode-live-window (%opt args 0))) 5))
+      (let ((w (%decode-live-window (%opt args 0))))
+        (cons (let ((n (%window-left-margin-cols w)))
+                (and (> n 0) n))
+              (let ((n (%window-right-margin-cols w)))
+                (and (> n 0) n)))))
+
+    (define (%set-window-margins-1 w left right)
+      ;; The C's *static* `set_window_margins` (`window.c:8467`): both
+      ;; widths are already integers (0 for no margin), and the answer
+      ;; is t when they were stored and #f when the window is too small
+      ;; or nothing changed. `set-window-buffer!` calls it directly with
+      ;; the buffer's own `left-margin-width`/`right-margin-width`
+      ;; (`window.c:4411`), so the fit test and the frame garbageing
+      ;; (`apply_window_adjustment`, `window.c:77`) happen there too.
+      ;;--------------------------------------------------------------
+      (let ((unit (window-cell-width w)))
+        (cond
+         ((or (not (and (integer? left) (exact? left) (>= left 0)))
+              (not (and (integer? right) (exact? right) (>= right 0))))
+          (error "Wrong type argument: integerp"
+                 (if (and (integer? left) (exact? left) (>= left 0))
+                     right left)))
+         ((and (= left (%window-left-margin-cols w))
+               (= right (%window-right-margin-cols w)))
+          #f)
+         (else
+          (let ((room (- (window-pixel-width-of w)
+                         (+ (window-left-fringe-width w)
+                            (window-right-fringe-width w))
+                         (window-config-scroll-bar-width w)
+                         (* (+ left right) unit))))
+            (if (>= room (* 2 unit))   ; `MIN_SAFE_WINDOW_PIXEL_WIDTH'
+                (begin
+                  (vector-set! (%window-slots w) 5 (cons left right))
+                  ;; `apply_window_adjustment' (`window.c:77'): the
+                  ;; text area changed, so the frame is garbaged.
+                  (set-frame-garbaged! (window-frame w) #t)
+                  #t)
+                #f))))))
 
     (define (set-window-margins window left-width . args)
-      ;; GNU Emacs's `set-window-margins` (`window.c`): "Set width of
-      ;; marginal areas of window WINDOW." A nil width removes the
-      ;; margin.
+      ;; GNU Emacs's `set-window-margins` (`window.c:8467`): "Set width
+      ;; of marginal areas of window WINDOW. ... LEAVE margins unchanged
+      ;; if WINDOW is not large enough to accommodate margins of the
+      ;; desired width. Return t if any margin was actually changed and
+      ;; nil otherwise." A nil width means no margin, and a width must be
+      ;; a non-negative integer (`extract_dimension').
       ;;--------------------------------------------------------------
-      (let ((widths (cons left-width (%opt args 1))))
-        (vector-set! (%window-slots (%decode-live-window window)) 5 widths)
-        widths))
+      (let* ((w (%decode-live-window (or window (selected-window))))
+             (left (let ((v left-width))
+                    (cond ((or (not v) (null? v)) 0)
+                          ((and (integer? v) (exact? v) (>= v 0)) v)
+                          (else (error "Wrong type argument: integerp" v)))))
+            (rv (%opt args 0))
+            (right (cond ((or (not rv) (null? rv)) 0)
+                         ((and (integer? rv) (exact? rv) (>= rv 0)) rv)
+                         (else (error "Wrong type argument: integerp" rv)))))
+        (%set-window-margins-1 w left right)))
 
     (define (window-scroll-bars . args)
       ;; GNU Emacs's `window-scroll-bars` (`window.c:8898`): "(WIDTH

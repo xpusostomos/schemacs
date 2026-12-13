@@ -30214,15 +30214,16 @@ regression tests in place:
   later files). Verified against Emacs 31.1's `looking-at` answers, and
   the test builds a repo whose files have no final newline.
 * **A `(margin SIDE [STRING])` display property replaces its carrier
-  text** and draws the string in the window margin - on a terminal,
-  nothing at all. Its shape is `((margin SIDE) STRING)`; the property's
-  first element is a *list*, which is Emacs's own test
-  (`xdisp.c:6026`, `display_prop_string_p` `:6728`). Magit's margin
-  overlay is a one-character `"o"` with this spec, so drawing the
-  carrier put an "o" in every commit hash. Suppressed in
-  `%push-overlay-string!` (overlay strings) and `line-display-texts`
-  (buffer text); **display margins themselves are still not carried**,
-  so the margin string is not drawn anywhere - a named departure.
+  text** and draws the string in the window margin. Its shape is
+  `((margin SIDE) STRING)`; the property's first element is a *list*,
+  which is Emacs's own test (`xdisp.c:6026`, `display_prop_string_p`
+  `:6728`). Magit's margin overlay is a one-character `"o"` with this
+  spec, so drawing the carrier put an "o" in every commit hash.
+  Suppressed in `%push-overlay-string!` (overlay strings) and
+  `line-display-texts` (buffer text). **Display margins themselves
+  landed the same day** - see the handoff below. (This bullet used to
+  say the margins do not exist on a terminal; measured, Emacs draws
+  them there too.)
 
 # Handoff - next-line-add-newlines and line-move-visual's buffer (2026-12-13)
 
@@ -30241,3 +30242,60 @@ a buffer no window shows raised out-of-range before moving point and
 `next-line` silently stayed put. The three calls pass ED now, matching
 `vertical-motion`'s rule ("geometry from the window, characters from
 the current buffer"). DEPARTURES.md has the rows.
+
+# Handoff - display margins (2026-12-13)
+
+`set-window-margins`, `window-margins`, the buffer-local
+`left-margin-width`/`right-margin-width`, the `margin` face and the
+redisplay's margin areas are carried. DEPARTURES.md's "Display margins"
+section has the Emacs measurements and the four named departures; this
+is what the next session needs.
+
+## What landed
+
+* `frame.scm`: the margin widths are slot 5 of the window's slot
+  vector, read by `%window-left-margin-cols`/`%window-right-margin-cols`.
+  `window-body-left`, `window-box-left` and `window-box-width` include
+  the margins, so every reader below (rows, cursor, posn, clip) works in
+  the text box without knowing margins exist.
+* `set-window-margins` is the DEFUN and `%set-window-margins-1` is the
+  C's *static* `set_window_margins` (the fit rule and
+  `apply_window_adjustment`). **`set-window-buffer!` takes
+  `(window buffer &optional keep-margins)`** and, without KEEP-MARGINS,
+  takes the margins from the buffer's own widths (`window.c:4411`) -
+  that is why a `find-file-hook` that wants a margin must set the
+  *buffer-local* widths, not call `set-window-margins` (the
+  `switch-to-buffer` after the hook resets them).
+* Each `<glyph-row>` carries `left-margin-text`/`right-margin-text`;
+  `row-equal?` compares them and `assign-row` copies them, so a margin
+  change redraws its row. `draw-row-margins!` builds the area - blanks
+  plus the string - as glyphs in the `margin` face.
+* `write-glyphs!` in `term.scm`/`pgtk.scm` clips a `'text` run to the
+  text box and a margin run to the window's edge (the margins are
+  outside the box).
+
+## Tests
+
+* `test/window-test.scm`'s `schemacs_window_margins` (8): the initial
+  `(#f . #f)`, 3/3 narrowing an 80-column body to 74, a repeat answering
+  `#f`, nil clearing, 39/39 fitting and 40/40 refused with the old
+  widths kept, a float signalling, the buffer's widths taken by
+  `set-window-buffer!`, and KEEP-MARGINS leaving them alone.
+* `test/apps/tty-editor-test.scm`'s
+  `schemacs_ncurses_editor_display_margins` (4): the right margin's
+  string at column 77, the text starting at column 3, the left margin's
+  own blank run at 0, and the string gone (and the carrier's character
+  back in the text) once the property is removed.
+* `tools/pty-check.py`'s `margins` is the end-to-end one on a real
+  terminal: an init file sets the buffer-local widths and a display
+  property in `find-file-hook`, and the screen must read `   acdef` and
+  `XYZ` with no `abcdef`.
+
+## Named departures
+
+The margin area is built at draw time rather than stored as Emacs's
+per-row glyph arrays (so its glyphs do not enter `row-hash`); the whole
+area is one face, so a margin string's own `face` property is lost; and
+only a *string* value with `left-margin`/`right-margin` is recognised -
+Emacs's image, `(space ...)` and `(margin nil)` (text-area) forms are
+not.

@@ -17,6 +17,7 @@
        selected-frame selected-window
        window-buffer window-parent window-combination-axis window-combined-p
        window-width window-left window-height window-list
+       window-body-width set-window-margins window-margins
        window-normal-size frame-minibuffer-window grow-mini-window
        delete-frame
        resize-frame-windows!)
@@ -35,7 +36,7 @@
  (only (schemacs editfns) insert)
  (only (schemacs marker) make-marker set-marker)
  (only (schemacs buffer) get-buffer-create buffer-list buffer-name
-       record-buffer!))
+       record-buffer! set-buffer-local-value!))
 
 ;; Regression tests for `run_window_change_functions` (`window.c:4111`) -
 ;; the mechanism that decides when `window-configuration-change-hook`
@@ -541,3 +542,55 @@
     (test-assert "the window is not live, so a live-guarded delete is skipped"
       (not (window-live-p w2)))))
 (test-end "schemacs_window_delete_contents")
+
+;; GNU Emacs's `set-window-margins` (`window.c:8467`) and the
+;; `set_window_margins` it wraps: a margin width is a non-negative
+;; integer or nil for none, the request is refused when the text area
+;; would fall below `MIN_SAFE_WINDOW_PIXEL_WIDTH` (2 columns), and the
+;; answer says whether anything changed. `set-window-buffer!` fills the
+;; margins from the buffer's own `left-margin-width`/`right-margin-width`
+;; unless KEEP-MARGINS is non-nil (`window.c:4411`, `:4400`).
+;;
+;; Every expectation below was measured on GNU Emacs 31.1 in a
+;; `emacs -nw` frame of 80 columns: 3+3 leaves a 74-column body, 39+39
+;; still fits (2 columns remain) and 40+40 does not.
+(test-begin "schemacs_window_margins")
+(let* ((buffer (get-buffer-create "*window-margins*"))
+       (frame (new-frame buffer 24 80))
+       (w (frame-selected-window frame)))
+  (parameterize ((*current-frame* frame) (*current-buffer* buffer))
+    (test-equal "a new window has no margins"
+      (list (cons #f #f) 80)
+      (list (window-margins w) (window-body-width w)))
+    (test-equal "setting 3 and 3 takes six columns from the body"
+      (list #t '(3 . 3) 74)
+      (list (set-window-margins w 3 3) (window-margins w) (window-body-width w)))
+    (test-equal "setting the same margins again changes nothing"
+      #f
+      (set-window-margins w 3 3))
+    (test-equal "a nil width clears both margins"
+      (list #t (cons #f #f) 80)
+      (list (set-window-margins w #f #f) (window-margins w) (window-body-width w)))
+    (test-equal "39 and 39 fit: two columns remain"
+      (list #t '(39 . 39))
+      (list (set-window-margins w 39 39) (window-margins w)))
+    (test-equal "40 and 40 are refused and leave the margins alone"
+      (list #f '(39 . 39))
+      (list (set-window-margins w 40 40) (window-margins w)))
+    (test-equal "a non-integer width signals"
+      'error
+      (guard (e (else 'error)) (set-window-margins w 1.5 0)))
+    ;; The buffer's own widths decide the margins of a window that
+    ;; starts showing it ...
+    (set-buffer-local-value! buffer 'left-margin-width 5)
+    (set-window-buffer! w buffer)
+    (test-equal "set-window-buffer! takes the buffer's margin widths"
+      '(5 . #f)
+      (window-margins w))
+    ;; ... unless the caller asks for the window's to be kept.
+    (set-window-margins w 3 0)
+    (set-window-buffer! w buffer #t)
+    (test-equal "KEEP-MARGINS leaves the window's margins alone"
+      '(3 . #f)
+      (window-margins w))))
+(test-end "schemacs_window_margins")

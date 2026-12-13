@@ -45,7 +45,7 @@
        ;; the region's overlay lives in a window parameter
        window-parameter
        *post-command-hook* *pre-command-hook*
-       window-width)
+       window-width set-window-margins window-margins)
  (only (schemacs subr) add-hook remove-hook)
  (only (schemacs mwheel) mouse-wheel-mode-variable mwheel-scroll)
  (only (schemacs abbrev)
@@ -111,6 +111,7 @@
        x-file-dialog window-system-display?)
  (only (schemacs test-display) <test-display> test-display-script
        set!test-display-script test-display-glyphs
+       set!test-display-glyphs
        test-display-frames-deleted test-display-cursor
        test-display-terminal-cursor)
  (only (schemacs keymap) *current-keymap* *default-keymap*)
@@ -254,7 +255,8 @@
  (only (schemacs matrix)
        window-current-matrix glyph-matrix-row-ref glyph-matrix-rows)
  (only (schemacs textprop)
-       get-text-property put-text-property add-text-properties)
+       get-text-property put-text-property add-text-properties
+       remove-list-of-text-properties)
  (only (schemacs textmodes paragraphs) mark-paragraph)
  (only (schemacs simple)
        special-mode-map
@@ -7023,3 +7025,58 @@
         (and (not (string-contains row-text "ab"))
              #t)))))
 (test-end "schemacs_ncurses_editor_display_margin")
+
+
+;; With margins actually carried, a `(margin SIDE "STRING")' display
+;; spec's string is drawn in the margin area and the text area starts
+;; after the left margin. Emacs 31.1 in a pty with margins 3 and
+;; "abcdef" carrying `(margin right-margin "XYZ")` on the 'b' draws
+;; `   acdef ... XYZ` - text from column 3, the string in the right
+;; margin's first columns.
+(test-begin "schemacs_ncurses_editor_display_margins")
+(let* ((frame (test-frame (allocate-buffer)))
+       (ed (frame-editor frame)))
+  (with-current-buffer ed
+    (insert "abcdef\n")
+    (add-text-properties 2 3
+                         (list 'display (list (list 'margin 'right-margin)
+                                              "XYZ"))))
+  (parameterize ((*current-frame* frame))
+    (set-window-margins (frame-selected-window frame) 3 3)
+    (render! frame)
+    (let* ((runs (test-display-glyphs *test-display*))
+           (find (lambda (pred)
+                   (let loop ((rs runs))
+                     (cond ((null? rs) #f)
+                           ((pred (car rs)) (car rs))
+                           (else (loop (cdr rs))))))))
+      (test-equal "the right margin string is drawn in the right margin area"
+        (list "XYZ" 77)
+        (let ((r (find (lambda (run) (string-contains (car run) "XYZ")))))
+          (and r (list (car r) (caddr r)))))
+      (test-equal "the text area starts after the left margin"
+        (list 3 #t)
+        (let ((r (find (lambda (run) (string-contains (car run) "acdef")))))
+          (and r (list (caddr r) #t))))
+      (test-equal "the left margin's own run starts at column 0"
+        0
+        (let ((r (find (lambda (run) (and (= (cadr run) 1)
+                                           (string=? (car run) "   "))))))
+          (and r (caddr r)))))
+    ;; Removing the display spec clears the margin string: the row's
+    ;; margin text is part of what the row diff compares.
+    (with-current-buffer ed
+      (remove-list-of-text-properties 2 3 '(display))
+      ;; The display's record accumulates; start the second render from an
+      ;; empty record so the assertion reads what this render drew.
+    (set!test-display-glyphs *test-display* '())
+    (parameterize ((*current-frame* frame))
+      (render! frame)
+      (test-assert "a removed margin string is not left on the row"
+        (let loop ((rs (test-display-glyphs *test-display*)) (row? #f) (bad #f))
+          (cond ((null? rs) (and row? (not bad)))
+                ((string-contains (car (car rs)) "XYZ") (loop (cdr rs) row? #t))
+                ((string-contains (car (car rs)) "abcdef")
+                 (loop (cdr rs) #t bad))
+                (else (loop (cdr rs) row? bad)))))))))
+(test-end "schemacs_ncurses_editor_display_margins")

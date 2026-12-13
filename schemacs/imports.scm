@@ -344,6 +344,7 @@
     %window-end-valid?
     %window-end-vpos
     %window-hscroll
+    %window-left-margin-cols
     %window-line-rows
     %window-line-slices
     %window-min-hscroll
@@ -353,6 +354,7 @@
     %window-prev-buffers
     %window-resize-apply-1
     %window-resize-check
+    %window-right-margin-cols
     %window-start
     %window-start-at-line-beg
     %window-start-set!
@@ -6252,6 +6254,7 @@
     glyph-row-left-fringe-bitmap
     glyph-row-left-fringe-face
     glyph-row-left-fringe-offset
+    glyph-row-left-margin-text
     glyph-row-left-user-fringe-bitmap
     glyph-row-left-user-fringe-face
     glyph-row-mode-line?
@@ -6261,6 +6264,7 @@
     glyph-row-right-fringe-bitmap
     glyph-row-right-fringe-face
     glyph-row-right-fringe-offset
+    glyph-row-right-margin-text
     glyph-row-right-user-fringe-bitmap
     glyph-row-right-user-fringe-face
     glyph-row-start
@@ -8826,6 +8830,7 @@
     set-glyph-row-left-fringe-bitmap!
     set-glyph-row-left-fringe-face!
     set-glyph-row-left-fringe-offset!
+    set-glyph-row-left-margin-text!
     set-glyph-row-left-user-fringe-bitmap!
     set-glyph-row-left-user-fringe-face!
     set-glyph-row-mode-line!
@@ -8835,6 +8840,7 @@
     set-glyph-row-right-fringe-bitmap!
     set-glyph-row-right-fringe-face!
     set-glyph-row-right-fringe-offset!
+    set-glyph-row-right-margin-text!
     set-glyph-row-right-user-fringe-bitmap!
     set-glyph-row-right-user-fringe-face!
     set-glyph-row-start!

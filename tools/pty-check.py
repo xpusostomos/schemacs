@@ -929,6 +929,53 @@ def check_crlf():
         "convention was not kept" % got]
 
 
+def check_margins():
+    """Display margins are drawn: the text area narrows to the sides.
+
+    GNU Emacs's `(margin SIDE STRING)' display spec replaces its carrier
+    character and draws STRING in that margin area (`xdisp.c:6378',
+    `display_prop_string_p' `:6728'), and `set-window-margins' takes the
+    two widths out of the text area.  On an 80-column terminal with 3 and
+    3, `abcdef' with `b' carrying a right-margin "XYZ" draws
+    `   acdef ... XYZ' - measured in `emacs -nw' on 31.1.
+
+    The setup is an init file, because a terminal has no way to typeset a
+    text property: `find-file-hook' runs with the file's buffer current
+    and its window selected.
+    """
+    path = "/tmp/pty-check-margins.txt"
+    open(path, "w").write("abcdef\n")
+    import tempfile
+    home = tempfile.mkdtemp(prefix="pty-margins-")
+    cfg = os.path.join(home, "schemacs")
+    os.makedirs(cfg)
+    open(os.path.join(cfg, "init.scm"), "w").write(
+        '(inhibit-startup-screen #t)\n'
+        '(add-hook *find-file-hook*\n'
+        '  (lambda ()\n'
+        '    ;; The buffer\'s own widths: `switch-to-buffer\' runs\n'
+        '    ;; `set-window-buffer!\' after this hook, and that takes the\n'
+        '    ;; margins from them (`window.c:4411`).\n'
+        '    (set-buffer-local-value! (current-buffer) \'left-margin-width 3)\n'
+        '    (set-buffer-local-value! (current-buffer) \'right-margin-width 3)\n'
+        '    (add-text-properties 2 3\n'
+        '      (list \'display\n'
+        '            (list (list \'margin \'right-margin) "XYZ")))))\n')
+    out = drive([], path, config=home, settle=2.5)
+    screen = screen_of(out)
+    problems = []
+    if "   acdef" not in screen:
+        problems.append("the text did not start after a 3-column left "
+                        "margin: screen %r" % screen)
+    if "XYZ" not in screen:
+        problems.append("the (margin right-margin \"XYZ\") string was not "
+                        "drawn: screen %r" % screen)
+    if "abcdef" in screen:
+        problems.append("the display spec's carrier was still drawn: "
+                        "screen %r" % screen)
+    return problems
+
+
 def check_region_highlight():
     """The active region is drawn with Emacs's `region' face - visibly.
 
@@ -7349,6 +7396,7 @@ CHECKS = {
     "scroll": check_scroll,
     "save": check_save,
     "truecolor": check_truecolor,
+    "margins": check_margins,
     "save-y-n": check_save_y_n,
     "redisplay": check_redisplay,
     "newline": check_newline,

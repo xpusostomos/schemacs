@@ -49,6 +49,8 @@
    glyph-row-x glyph-row-y glyph-row-ascent glyph-row-height
    glyph-row-pixel-width
    glyph-row-hash set-glyph-row-hash!
+   glyph-row-left-margin-text set-glyph-row-left-margin-text!
+   glyph-row-right-margin-text set-glyph-row-right-margin-text!
    glyph-row-enabled? set-glyph-row-enabled!
    glyph-row-mode-line? set-glyph-row-mode-line!
    glyph-row-truncated-on-right? set-glyph-row-truncated-on-right!
@@ -258,7 +260,8 @@
                        left-fringe-face right-fringe-face
                        left-fringe-offset right-fringe-offset
                        fringe-bitmap-periodic overlay-arrow-bitmap
-                       redraw-fringe-bitmaps cursor-in-fringe)
+                       redraw-fringe-bitmaps cursor-in-fringe
+                       left-margin-text right-margin-text)
       glyph-row?
       (glyphs        glyph-row-glyphs        set-glyph-row-glyphs!)
       (used          glyph-row-used          set-glyph-row-used!)
@@ -328,7 +331,16 @@
       (redraw-fringe-bitmaps glyph-row-redraw-fringe-bitmaps?
                              set-glyph-row-redraw-fringe-bitmaps!)
       (cursor-in-fringe glyph-row-cursor-in-fringe?
-                        set-glyph-row-cursor-in-fringe!))
+                        set-glyph-row-cursor-in-fringe!)
+      ;; The margin strings a `((margin SIDE) STRING)' display property
+      ;; puts in this row's margin areas, or #f. GNU Emacs keeps them as
+      ;; glyphs in `row->glyphs[LEFT_MARGIN_AREA]'/`RIGHT_MARGIN_AREA`;
+      ;; this tree keeps the text and builds the cells at draw time,
+      ;; because a margin is a whole area of blanks plus the string.
+      (left-margin-text  glyph-row-left-margin-text
+                         set-glyph-row-left-margin-text!)
+      (right-margin-text glyph-row-right-margin-text
+                         set-glyph-row-right-margin-text!))
 
     (define (make-glyph-row glyphs used x y pixel-width ascent height
                             start end continuation-line)
@@ -343,7 +355,7 @@
                        0 0 #f #f
                        0 0 #f #f
                        0 0 #f 0
-                       #f #f))
+                       #f #f #f #f))
 
     (define (row-hash row)
       ;; GNU Emacs's `hash_row` (`dispnew.c`): a checksum of the row's
@@ -468,6 +480,10 @@
                      (glyph-row-overlay-arrow-bitmap b))
                (eq? (glyph-row-redraw-fringe-bitmaps? a)
                     (glyph-row-redraw-fringe-bitmaps? b))
+               (equal? (glyph-row-left-margin-text a)
+                       (glyph-row-left-margin-text b))
+               (equal? (glyph-row-right-margin-text a)
+                       (glyph-row-right-margin-text b))
                (eq? (glyph-row-indicate-bob? a)
                     (glyph-row-indicate-bob? b))
                (eq? (glyph-row-indicate-top-line? a)

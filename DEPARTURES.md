@@ -40025,11 +40025,12 @@ carrier string `"o"`** whose `display` property is
 `handle_display_prop` recognises that shape - the property's first
 element is the *list* `(margin SIDE)` (`xdisp.c:6026`,
 `display_prop_string_p` `:6728`) - and draws the margin string in the
-window's left or right margin on a window-system frame. On a text
-terminal there is no margin area, the string is not drawn, and **the
-carrier text it covers is still replaced**: measured in Emacs 31.1 in a
-tmux/pty `emacs -nw`, a line `abc-def` with that overlay before-string
-renders as `abc-def` with no `o`.
+window's left or right margin. **The margins exist on a terminal too:
+measured in Emacs 31.1 in a tmux/pty `emacs -nw` with
+`(set-window-margins nil 3 3)`, `abcdef` with `b` carrying a
+right-margin `"XYZ"` draws `   acdef ... XYZ`.** (An earlier note here
+said a text terminal has no margin area and drew nothing; that was
+wrong.) Either way **the carrier text it covers is replaced**.
 
 The port knew two display specs - a string and `(left-fringe ...)` -
 and drew anything else as its carrier, so every Magit commit hash
@@ -40045,11 +40046,10 @@ Both entry points now recognise the spec:
 * the `display`-property branch of `line-display-texts`
   (`indentc.scm`) for buffer text.
 
-**The named departure**: this tree carries no display margins at all
-(`window-margins` reports zero, the redisplay has no margin area), so
-the margin string itself - the log age or a space - is not drawn on any
-frame. That is the same class as the unported fringe variants: the
-carrier suppression is what keeps the text right.
+Display margins themselves were a named departure when this note was
+written; they are carried now (`set-window-margins`, the row's margin
+areas and the `margin` face - see "Display margins" below), so the
+margin string is drawn rather than suppressed only.
 
 Tests: `tty-editor-test.scm`'s `schemacs_ncurses_editor_display_margin`
 covers both paths and each half was seen failing with its check
@@ -40105,3 +40105,70 @@ window is only its geometry and the characters are `current_buffer`'s"
 The regression is `test/simple-test.scm`'s
 `schemacs_simple_next_line_add_newlines` group (six Emacs-measured rows,
 one of which is exactly this buffer/window mismatch).
+
+# Display margins (2026-12-13)
+
+`window-margins`, `set-window-margins`, the buffer's
+`left-margin-width`/`right-margin-width`, the `margin` face and the
+redisplay's margin areas are carried. What was measured first, in
+`emacs -nw` on 31.1, is the rule the port follows: an 80-column window
+with margins 3 and 3 has a 74-column text area, `(set-window-margins
+nil 39 39)` fits (two columns remain) and `40 40` is refused and leaves
+the old widths, a float signals `integerp`, and a `(margin SIDE
+"STRING")` display spec on `abcdef`'s `b` draws `   acdef ... XYZ`.
+
+## What landed
+
+- `frame.scm`: `%window-left-margin-cols`/`%window-right-margin-cols`
+  (slot 5 of the window's slot vector); `window-body-left` adds the
+  left margin, `window-box-left` adds its pixels and `window-box-width`
+  subtracts both margins, so every row, cursor, posn and clip below
+  uses the text box rather than the old full box. `set-window-margins`
+  is the C's DEFUN over `%set-window-margins-1`, which is the *static*
+  `set_window_margins` (`window.c:8467`): the fit test is
+  `WINDOW_PIXEL_WIDTH - fringes - scroll bar - (left+right)*unit >=
+  2*unit`, and a successful change garbages the frame
+  (`apply_window_adjustment`). `set-window-buffer!` now takes its real
+  arity `(window buffer &optional keep-margins)` and, unless
+  KEEP-MARGINS, fills the margins from the buffer's own
+  `left-margin-width`/`right-margin-width` (`window.c:4411`) - the rule
+  that makes a buffer's margins follow it into a window.
+- `faces.scm`: the `margin` face (`faces.el:2934`).
+- `glyph.scm`/`matrix.scm`: each row carries its left and right margin
+  *text*; `row-equal?` compares both and `assign-row` copies both, so a
+  row whose only change is its margin is redrawn.
+- `xdisp.scm`: `%margin-spec` reads the spec exactly as
+  `handle_single_display_spec` does (`((margin SIDE) STRING)`, the first
+  element a list); `row-margin-texts` collects the row's strings from
+  text properties and overlay strings; `build-row!` stores them;
+  `draw-row-margins!` builds the area as space glyphs plus the string
+  at draw time and hands it to the backend with the area name.
+  `blank-uncovered-window-area!` paints the margin face on a band no
+  row covers.
+- `term.scm`/`pgtk.scm`: `write-glyphs!` clips a `'text` run to the text
+  box but a margin run to the *window's* right edge, since the margins
+  lie outside that box.
+
+## Departures
+
+1. **The margin area is built at draw time, not stored as Emacs's
+   per-row `LEFT_MARGIN_AREA`/`RIGHT_MARGIN_AREA` glyph arrays.** The
+   row keeps the string; the blanks and the string become glyphs in
+   `draw-row-margins!`. The observable difference is that a margin's
+   glyphs take no part in `row-hash` (the field comparisons in
+   `row-equal?` decide instead), which is a redraw-cost difference, not
+   a wrong picture.
+2. **One face for the whole margin area.** Emacs sets `it.face_id` to
+   `MARGIN_FACE_ID` (through face remapping) and then still merges the
+   string's own `face` properties; here every margin glyph is the
+   `margin` face merged with `default`. A margin string propertized with
+   a face of its own loses it.
+3. **Only a string value is carried.** Emacs also accepts
+   `((margin SIDE) IMAGE)`, `((margin SIDE) (space ...))` and a `nil`
+   side - the last draws the value in the *text* area. `%margin-spec`
+   accepts a string with `left-margin`/`right-margin` and nothing else;
+   any other spec is treated as "no margin spec", so its carrier is
+   drawn where Emacs would replace it. Nothing in the tree produces
+   those forms yet.
+4. The margin string is measured one character at a time with
+   `face-text-width`; Emacs measures the substring as a run.

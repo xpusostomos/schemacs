@@ -123,7 +123,7 @@
           ;; `write-glyphs!` and `clear-end-of-line!` clip to the window's
           ;; body rectangle, not just the frame's last column: a row that
           ;; overflows its window must not paint over its neighbour.
-          window-body-left window-body-width)
+          window-body-left window-body-width window-left window-width)
     ;; `init_signals` and the quit flag (`keyboard.c`): C-g and C-\ are the
     ;; terminal's interrupt characters, so they arrive as signals.
     (only (schemacs keyboard)
@@ -1286,8 +1286,16 @@
             ;; frame.
             (right (if window
                        (min (cm-cols cm)
-                            (+ (window-body-left window)
-                               (window-body-width window)))
+                            ;; **The margin areas are outside the text
+                            ;; box's body columns** now that margins are
+                            ;; carried (`window-body-left` is the text
+                            ;; box's left). A margin run must reach the
+                            ;; window's own right edge.
+                            (if (eq? area 'text)
+                                (+ (window-body-left window)
+                                   (window-body-width window))
+                                (+ (window-left window)
+                                   (window-width window))))
                        (cm-cols cm))))
         (let loop ((i 0) (col x))
           (when (and (< i len) (< col right))

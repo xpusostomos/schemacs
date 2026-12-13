@@ -81,6 +81,8 @@
                 set-glyph-row-overlay-arrow-bitmap!
                 glyph-row-redraw-fringe-bitmaps?
                 set-glyph-row-redraw-fringe-bitmaps!
+                glyph-row-left-margin-text set-glyph-row-left-margin-text!
+                glyph-row-right-margin-text set-glyph-row-right-margin-text!
                 glyph-row-cursor-in-fringe?
                 set-glyph-row-cursor-in-fringe!
                 glyph-row-displays-text? set-glyph-row-displays-text!
@@ -298,6 +300,10 @@
        current (glyph-row-overlay-arrow-bitmap desired))
       (set-glyph-row-redraw-fringe-bitmaps!
        current (glyph-row-redraw-fringe-bitmaps? desired))
+      (set-glyph-row-left-margin-text!
+       current (glyph-row-left-margin-text desired))
+      (set-glyph-row-right-margin-text!
+       current (glyph-row-right-margin-text desired))
       (set-glyph-row-cursor-in-fringe!
        current (glyph-row-cursor-in-fringe? desired))
       (set-glyph-row-enabled! current #t))

@@ -312,7 +312,7 @@
           ;; body rectangle - the C's guarantee that a row never paints
           ;; outside its window (`build_frame_matrix` and
           ;; `fill_glyph_string` both work from the window's own box).
-          window-body-left window-body-width
+          window-body-left window-body-width window-left window-width
           window-box-left window-box-width window-box-top window-box-height
           ;; ...and vertically to the text area: a row taller than the
           ;; frame's cell (the per-face fonts this backend does not draw
@@ -3767,8 +3767,12 @@
             ;; the frame's last *pixel*, as `write-glyphs!` explains -
             ;; the remainder of its last cell belongs to the row
             (right (if window
-                       (+ (window-box-left window)
-                          (window-box-width window))
+                       (if (eq? area 'text)
+                           (+ (window-box-left window)
+                              (window-box-width window))
+                           ;; a margin area runs to the window's edge
+                           (* unit (+ (window-left window)
+                                      (window-width window))))
                        (car (pgtk-allocated-pixels d))))
             (clip (and (eq? area 'text) (pgtk-text-area-clip d window))))
         (with-pgtk-clip
