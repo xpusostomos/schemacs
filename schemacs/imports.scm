@@ -1589,6 +1589,7 @@
     *tty-weight-table*
     *uncomment-region-function*
     *undefined-face-attribute*
+    *undo--combining-change-calls*
     *undo-limit*
     *uniquify--rename-buffer-advice-function*
     *unread-command-events*
@@ -3509,6 +3510,8 @@
     column-number-mode
     column-number-mode-variable
     column-width
+    combine-change-calls
+    combine-change-calls-1
     combine-windows
     comint-accum-marker
     comint-accumulate
@@ -9980,6 +9983,10 @@
     underline-line-scaling-flag
     undo
     undo--last-change-was-undo-p
+    undo--wrap-and-run-primitive-undo
+    undo-adjust-beg-end
+    undo-adjust-elt
+    undo-adjust-pos
     undo-boundary
     undo-deletion-entry?
     undo-equiv-table

@@ -39643,3 +39643,97 @@ and `tools/pty-check.py` **132/132**. The stale-note scanner reports
 0/0/0; the two names it had still listed were false positives (the
 notes were about the *use-hard-newlines minor mode* and about vc, and
 mentioned `define-minor-mode`/`ignore-errors` only in passing).
+
+# `combine-change-calls`, and the undo entry that names a function
+# (2026-12-13)
+
+`subr.el:5629`-`:5760`'s `combine-change-calls`, `combine-change-calls-1`,
+`undo--combining-change-calls`, `undo-adjust-pos`, `undo-adjust-beg-end`,
+`undo-adjust-elt` and `undo--wrap-and-run-primitive-undo` are ported.
+They are in **`simple.scm`**, not `subr.scm`: a named placement
+departure - the macro's work is `primitive-undo` and the buffer's undo
+list, both this library's, and `subr.scm` sits below the buffer.
+`primitive-undo` grew the `(apply ...)` arm (`simple.el:3706`) that the
+group's single entry is applied through. `comment-region-default`,
+`uncomment-region-default` and `dired-readin` now use it, as their
+Emacs sources do.
+
+## The representation, and where it follows GITE rather than 31.1
+
+An entry is the flat GITE form
+`(apply DELTA BEG END FUN BEG END BODY-LIST)`; Emacs stores FUN as a
+symbol and `apply`s it through its obarray, and the entry here holds the
+**procedure** - the tree's function representation, so the call is the
+same call. `primitive-undo`'s arm holds a procedure and signals by name
+if it finds anything else.
+
+**The installed Emacs 31.1 is not the reference here**: its
+`undo--wrap-and-run-primitive-undo` takes three arguments `(beg end
+list)` (`/usr/share/emacs/31.1/lisp/subr.el.gz:5761`), while GITE's
+Emacs 32 source takes five - the port follows GITE, per the standing
+rule, and the tree's entries and wrapper are self-consistent. A
+consequence worth knowing: the C's in-place `setcdr` composition of
+`buffer-undo-list` is written as `(cons apply-entry old-bul)`; the body's
+entries are collected explicitly, so the mutation has nothing to buy.
+
+`undo-adjust-elt`'s `(nil PROP VAL BEG . END)` arm is carried for the
+C's shape but dead: this tree has no `record_property_change`, so the
+recorders never produce one. `(setf (nth N LIST) V)` is the local
+`%undo-set-nth!`.
+
+## The three bugs the port paid for
+
+1. **`list` is `primitive-undo`'s parameter**, so `(list start end)` in
+   the new arm applied the *undo list* as a procedure - the wrong-type
+   error named the entry list, several frames from the `list` that
+   shadowed the constructor. The tuple is built with `cons`.
+2. **`(- (point-max) end-marker)`** is arithmetic on a marker, which
+   Emacs coerces and Scheme does not. Both region checks use
+   `marker-position`.
+3. **`(and old-bul ...)` with `old-bul` the empty list** fired the
+   "buffer-undo-list has been truncated" message for every fresh undo
+   list, because `'()` is true. It is `(pair? old-bul)`, the C's
+   `!NILP`. The message itself inserted into ` *Echo Area 0*`, which
+   the test's change-hook counters saw as a second before/after pair -
+   the symptom was `(2 2)` where the rule says one each.
+
+## Verification
+
+`newcomment-test` 15: `combine-change-calls` runs each change hook once,
+leaves one `(apply ...)` entry with the body's own records, and undoing
+that entry restores the text; and `comment-region` over the whole buffer
+leaves an apply entry whose undo restores the original. Emacs's 31.1
+`combine-change-calls` could not be used as the live oracle for the
+five-argument wrapper (its wrapper is the three-argument one), so the
+expectations follow GITE's source and this tree's measured behaviour;
+the earlier `comment-region` outputs remain Emacs-measured as before.
+
+## `define-minor-mode`'s `:extra-args`: attempted, reverted, and what it
+## taught (2026-12-13)
+
+To port `use-hard-newlines`' mode honestly the macro needs Emacs's
+`:extra-args (insert)` - the generated command is `(&optional arg
+INSERT)` and the body reads INSERT. An attempt was made and **reverted**;
+`define-minor-mode`, `paragraphs.scm` and the y-or-n-p seam it added are
+back at their committed state, and the mode remains a named gap.
+
+What worked: a helper macro binds each extra identifier from the
+command's REST list, and it is correct when exercised on its own
+(`(%minor-mode-bind-extra-args (a b) '(1 2) body)` binds a and b).
+What did not: invoking it from inside `define-minor-mode`'s quasisyntax
+template. The generated command came out well-formed, with the helper
+call carrying `(#,extra-ids)`, the tail expression and `#,@body` - but
+at compile time the body forms had moved outside the helper call (a
+`when` became the operator of a list containing the setter forms), so
+the helper saw an empty body and expanded to `(begin)`. The nested
+`#,@body` inside a template-invoked macro does not splice where it is
+written here; splicing `body` (a Scheme list of syntax) at that depth is
+the part to solve.
+
+The next attempt should avoid a macro form around BODY: build the
+command as a `lambda` whose parameter list is `(arg extra ...)` made
+with `datum->syntax` at the call site's context, and `apply` the
+command's REST to it - all generated bindings then have the caller's
+context, which is the only hygiene that has to hold. Do not repeat the
+"compute a wrapper syntax object with nested quasisyntax inside
+`(list ...)`" shape; that is what lost the body.

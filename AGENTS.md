@@ -29996,3 +29996,30 @@ own pass), `find-func`/`finder` (UI over locate-library).
   three region characters, not the five `visib` the assertion needs.
   Recompile the two `-O1` files into the user cache after any run that
   let `bin/se` auto-compile them (`process.scm`, `cc-cmds.scm`).
+
+# Handoff - `combine-change-calls`, and the undo entry that applies a
+# function (2026-12-13)
+
+`combine-change-calls` and its undo machinery are in, in `simple.scm`
+(a named placement: `subr.el` sits below the buffer). `newcomment`'s
+two region defaults and `dired-readin` use it, so comment edits are one
+undo group and the change hooks run once. **Read DEPARTURES.md's
+section of this date before touching `primitive-undo`'s `(apply ...)`
+arm**: the entry holds a *procedure*, the wrapper takes GITE's five
+arguments (installed 31.1's takes three), and the three bugs found were
+the `list` parameter shadowing the constructor, marker arithmetic, and
+`(and old-bul ...)` where `'()` is true.
+
+Verified: `newcomment-test` 15, dired suites unchanged, `make -j8 all`
+clean, `imports.scm` up to date; **251 suites pass at `-j 4`**, and the
+stale-note scan is 0/0/0. Two `-j 8` runs died in the runner's 900 s
+timeout on `comint-test` (the runner aborts the whole run on one
+timeout); the suite passes alone in seconds and eight concurrent copies
+all pass, so it is a parallel-load flake, worth a per-suite kill rather
+than a whole-run abort if it recurs. The pty battery is run on the
+settled tree separately.
+
+An attempt to add `define-minor-mode`'s `:extra-args` (for the
+use-hard-newlines mode) was reverted - DEPARTURES.md has the shape that
+failed and the shape to try next; do not repeat the nested-quasisyntax
+wrapper construction.

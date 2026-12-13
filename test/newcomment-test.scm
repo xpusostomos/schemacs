@@ -31,7 +31,14 @@
        comment-or-uncomment-region
        comment-padleft comment-padright comment-region comment-set-column
        comment-string-reverse comment-normalize-vars uncomment-region)
- (only (schemacs command) prefix-numeric-value))
+ (only (schemacs command) prefix-numeric-value)
+ ;; `combine-change-calls` and what these tests read the effect through.
+ (only (schemacs simple) combine-change-calls primitive-undo
+       strip-undo-boundaries)
+ (only (schemacs insdel)
+       *before-change-functions* *after-change-functions*)
+ (only (schemacs buffer) text-editor-undo-list set!text-editor-undo-list)
+ (only (schemacs cmds) delete-char))
 
 (setvbuf (current-output-port) 'none)
 
@@ -188,3 +195,65 @@
         (list commented (buffer-substring (point-min) (point-max)))))))
 
 (test-end "schemacs_editor_newcomment")
+
+;;------------------------------------------------------------------
+;; `combine-change-calls' and the comment commands that use it
+;;------------------------------------------------------------------
+;; `comment-combine-change-calls` is on by default (`:206'), so both
+;; `comment-region' and `uncomment-region' wrap their work: one call to
+;; each change hook for the region, and one undo group - the
+;; `(apply ...)' entry whose BODY-LIST is the body's own records. Undo
+;; of that entry runs `undo--wrap-and-run-primitive-undo', which is the
+;; mechanism `subr.el:5758' describes; the source (GITE, Emacs 32) is
+;; what this follows.
+
+(test-begin "schemacs_editor_newcomment_combine")
+
+(test-equal "combine-change-calls: one hook call each, one undo group"
+  '(#t #t ("aXYcdef" 1 1 apply 8) ("abcdef"))
+  (let ((ed (allocate-buffer)))
+    (parameterize ((*current-frame* (new-frame ed 24 80))
+                   (*current-buffer* ed))
+      (insert "abcdef")
+      (set!text-editor-undo-list ed '())
+      (let ((before 0) (after 0))
+        (parameterize ((*before-change-functions*
+                        (list (lambda (b e) (set! before (+ before 1)))))
+                       (*after-change-functions*
+                        (list (lambda (b e l) (set! after (+ after 1))))))
+          (combine-change-calls
+           1 4
+           (goto-char 2) (insert "XY")
+           (goto-char 4) (delete-char 1)))
+        ;; The counts are captured before the undo runs: a list's
+        ;; arguments may be evaluated in any order, and undoing is an
+        ;; edit too.
+        (let ((front (car (text-editor-undo-list ed)))
+              (counts (list before after))
+              (text (buffer-substring (point-min) (point-max))))
+          (list (= before 1)
+                (= after 1)
+                (list text (car counts) (cadr counts) (car front) (length front))
+                (begin
+                  (primitive-undo
+                   1 (strip-undo-boundaries (text-editor-undo-list ed)))
+                  (list (buffer-substring (point-min) (point-max))))))))))
+
+(test-equal "comment-region leaves one undo group that restores the region"
+  '(#t "aaa
+bbb
+ccc
+")
+  (with-cmt
+   "aaa\nbbb\nccc\n"
+   (lambda (ed)
+     (set!text-editor-undo-list ed '())
+     (comment-region (point-min) (point-max) #f)
+     (let ((front (car (text-editor-undo-list ed))))
+       (list (eq? (car front) 'apply)
+             (begin
+               (primitive-undo
+                1 (strip-undo-boundaries (text-editor-undo-list ed)))
+               (buffer-substring (point-min) (point-max))))))))
+
+(test-end "schemacs_editor_newcomment_combine")

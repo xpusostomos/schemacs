@@ -163,7 +163,7 @@
           *inhibit-read-only*
           set!mode-name set-buffer-local-value! set-buffer-modified-p
           use-local-map with-current-buffer set!buffer-read-only bufferp
-          buffer-file-name)
+          buffer-file-name text-editor-undo-list set!text-editor-undo-list)
     (only (schemacs editfns)
           bobp bolp buffer-substring buffer-substring-no-properties char-after
           char-before delete-region eobp eolp forward-line format
@@ -187,7 +187,8 @@
           remove-list-of-text-properties remove-text-properties
           set-text-properties text-property-any)
     (only (schemacs simple)
-          *last-command* add-to-invisibility-spec beginning-of-line delete-char
+          *last-command* add-to-invisibility-spec beginning-of-line
+          combine-change-calls delete-char
           end-of-line forward-char keyboard-quit kill-append kill-new
           kill-region line-move region-active-p
           remove-from-invisibility-spec special-mode-map string-empty-p)
@@ -3040,14 +3041,31 @@ You can then feed the file name(s) to other commands with \\[yank]."
         ;; "This hook which may want to modify `dired-actual-switches'
         ;; based on `dired-directory'"
         (run-hooks *dired-before-readin-hook*)
-        (parameterize ((*inhibit-read-only* #t))
-          (erase-buffer)
-          (dired-readin-insert))
-        (goto-char (point-min))
-        ;; "Must first make alist buffer local and set it to nil because
-        ;; dired-build-subdir-alist will call dired-clear-alist first"
-        (set!dired-subdir-alist! '())
-        (dired-build-subdir-alist)
+        ;; `(if (consp buffer-undo-list) (setq buffer-undo-list nil))' -
+        ;; the old listing's undo records go before the new read.
+        (when (pair? (text-editor-undo-list (current-buffer)))
+          (set!text-editor-undo-list (current-buffer) '()))
+        ;; "We used to bind `inhibit-modification-hooks' ... I used
+        ;; `combine-change-calls' instead", so the whole read is one
+        ;; change for the hooks and one undo group - and the C disables
+        ;; undo *inside* the group, so the listing itself is not
+        ;; undoable.
+        (combine-change-calls
+         (point-min) (point-max)
+         (let ((ed (current-buffer))
+               (saved (text-editor-undo-list (current-buffer))))
+           (dynamic-wind
+            (lambda () (set!text-editor-undo-list ed #t))
+            (lambda ()
+              (parameterize ((*inhibit-read-only* #t))
+                (erase-buffer)
+                (dired-readin-insert)))
+            (lambda () (set!text-editor-undo-list ed saved))))
+         (goto-char (point-min))
+         ;; "Must first make alist buffer local and set it to nil because
+         ;; dired-build-subdir-alist will call dired-clear-alist first"
+         (set!dired-subdir-alist! '())
+         (dired-build-subdir-alist))
         ;; "readin is simple and it is not affected by the user, so don't
         ;; treat it as a modification"
         (set-buffer-modified-p #f)
