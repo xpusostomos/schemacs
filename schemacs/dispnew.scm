@@ -20,7 +20,7 @@
   ;;
   ;; See LAYOUT-PLAN.txt for the rule this library is a step of.
   (import (oop goops) (scheme base)
-          (only (guile) make-hash-table hash-ref hash-set! delq))
+          (only (guile) make-hash-table hash-ref hash-set! delq usleep))
 
   (export
    <display>
@@ -112,7 +112,7 @@
    display-font-families
    ;; `dispnew.c`'s `ding`/`beep`, the terminal's `ring_bell_hook`, and
    ;; the three variables the C's `ring_bell` reads.
-   ding beep ring-bell-function visible-bell noninteractive
+   ding beep sleep-for ring-bell-function visible-bell noninteractive
    executing-kbd-macro display-ring-bell
    ;; `emacs.c`'s two process facts `warnings.el` reads, beside
    ;; `noninteractive` (also emacs.c's) and for the same reason: a
@@ -379,6 +379,14 @@
        (executing-kbd-macro
         (error "Keyboard macro terminated by a command ringing the bell"))
        (else (ring-bell))))
+
+    (define (sleep-for seconds . rest)
+      ;; GNU Emacs's `sleep-for' (`dispnew.c:6894'): "Pause for SECONDS.
+      ;; ... If MILLISEC is non-nil, also accept floating point."
+      (usleep (exact
+               (round (* (if (integer? seconds) seconds (inexact seconds))
+                         1000000))))
+      #f)
 
     (define (ding . rest)
       ;; GNU Emacs's `ding` (`dispnew.c:6854'): "Beep, or flash the

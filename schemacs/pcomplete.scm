@@ -50,7 +50,8 @@
           string-lessp string-equal copy-sequence)
     (only (schemacs core subr-x) string-clean-whitespace)
     (only (schemacs simple) string-empty-p)
-    (only (schemacs diredc) file-attributes file-attribute-modification-time)
+    (only (schemacs diredc) file-attributes file-attribute-modification-time
+          *completion-ignored-extensions*)
     (only (schemacs data)
           string-to-number stringp)
     (only (schemacs files)
@@ -96,6 +97,7 @@
 
   (export
    pcomplete-file-ignore pcomplete-dir-ignore pcomplete-remote-file-ignore
+   set!pcomplete-remote-file-ignore
    pcomplete-autolist pcomplete-suffix-list pcomplete-recexact
    pcomplete-man-function pcomplete-compare-entry-function pcomplete-help
    pcomplete-expand-before-complete pcomplete-allow-modifications
@@ -136,6 +138,11 @@
     (define-custom *pcomplete-dir-ignore* #f
       "A regexp of names to be disregarded during directory completion."
       :type '(choice regexp (const :tag "None" nil)) :group 'pcomplete)
+    (define (pcomplete-remote-file-ignore)
+      (buffer-local-value (current-buffer) 'pcomplete-remote-file-ignore
+                          (*pcomplete-remote-file-ignore*)))
+    (define (set!pcomplete-remote-file-ignore v)
+      (set-buffer-local-value! (current-buffer) 'pcomplete-remote-file-ignore v))
     (define-custom *pcomplete-remote-file-ignore* #f
       "Whether to ignore remote file names."
       :type 'boolean :group 'pcomplete :version "30.1")
@@ -747,8 +754,8 @@ This will modify the current buffer."
                                   (lambda (comps)
                                     (sort comps (*pcomplete-compare-entry-function*)))))
                       (cdr (completion-file-name-table s p a)))
-              (let ((*completion-ignored-extensions* #f)
-                    (*completion-ignore-case* (*completion-ignore-case*)))
+              (parameterize ((*completion-ignored-extensions* #f)
+                             (*completion-ignore-case* (*completion-ignore-case*)))
                 (completion-table-with-predicate
                  comint-completion-file-name-table pred 'strict s p a))))))
 

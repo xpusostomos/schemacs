@@ -196,6 +196,7 @@
     (schemacs search)
     (schemacs select)
     (schemacs server)
+    (schemacs shell)
     (except (schemacs simple)  *this-original-command* backward-char beginning-of-line delete-char end-of-line forward-char *page-delimiter* page-delimiter set!page-delimiter back-to-indentation self-insert-command self-insert-tab shell-command-switch mark)
     (schemacs sort)
     (except (schemacs startup)  *user-init-file* init-file-had-error daemonp)
@@ -3550,6 +3551,7 @@
     comint-backward-matching-input
     comint-bol
     comint-bol-or-process-mark
+    comint-c-a-p-replace-by-expanded-history
     comint-carriage-motion
     comint-check-proc
     comint-check-source
@@ -3565,6 +3567,7 @@
     comint-delete-output
     comint-delim-arg
     comint-delimiter-argument-list
+    comint-directory
     comint-dynamic-complete-filename
     comint-dynamic-complete-functions
     comint-eol-on-send
@@ -3583,9 +3586,14 @@
     comint-get-source
     comint-goto-process-mark
     comint-how-many-region
+    comint-input-autoexpand
     comint-input-filter
+    comint-input-filter-functions
     comint-input-ring
+    comint-input-ring-file-name
+    comint-input-ring-file-prefix
     comint-input-ring-index
+    comint-input-ring-size
     comint-insert-input
     comint-insert-previous-argument
     comint-insert-previous-argument-last-index
@@ -3615,6 +3623,7 @@
     comint-password-function
     comint-postoutput-scroll-to-bottom
     comint-preinput-scroll-to-bottom
+    comint-preoutput-filter-functions
     comint-previous-input
     comint-previous-matching-input
     comint-previous-matching-input-from-input
@@ -3661,6 +3670,7 @@
     comint-watch-for-password-prompt
     comint-within-quotes
     comint-word
+    comint-write-input-ring
     command-advice-add!
     command-advice-remove!
     command-api
@@ -4826,6 +4836,7 @@
     display-buffer--maybe-pop-up-frame-or-window
     display-buffer--maybe-pop-up-window
     display-buffer--maybe-same-window
+    display-buffer--same-window-action
     display-buffer-below-selected
     display-buffer-in-previous-window
     display-buffer-in-side-window
@@ -5746,6 +5757,9 @@
     expand-file-name
     expand-line-display
     expand-line-glyphs
+    explicit-bash-args
+    explicit-csh-args
+    explicit-shell-file-name
     extend-fill-token
     face->attribute
     face-all-attributes
@@ -8567,11 +8581,21 @@
     set!change-log-default-name
     set!comint-completion-addsuffix
     set!comint-completion-fignore
+    set!comint-delimiter-argument-list
     set!comint-dynamic-complete-functions
     set!comint-eol-on-send
+    set!comint-file-name-chars
+    set!comint-file-name-prefix
+    set!comint-file-name-quote-list
     set!comint-get-old-input
+    set!comint-input-autoexpand
     set!comint-input-filter
+    set!comint-input-filter-functions
+    set!comint-input-ring-file-name
+    set!comint-input-ring-file-prefix
+    set!comint-input-ring-size
     set!comint-password-function
+    set!comint-preoutput-filter-functions
     set!comint-process-echoes
     set!comint-prompt-regexp
     set!comint-requote-function
@@ -8821,6 +8845,7 @@
     set!pcomplete-command-completion-function
     set!pcomplete-default-completion-function
     set!pcomplete-parse-arguments-function
+    set!pcomplete-remote-file-ignore
     set!pcomplete-termination-string
     set!read-symbol-shorthands
     set!reveal-last-tick
@@ -9083,9 +9108,33 @@
     setopt-local-type-mismatch
     setq
     sexp-at-point
+    shell
+    shell--command-completion-data
+    shell--parse-pcomplete-arguments
+    shell--prompt-begin-position
+    shell--prompt-end-position
+    shell--requote-argument
+    shell--start-prog
+    shell--unquote-argument
+    shell-apply-ansi-color
+    shell-backward-command
+    shell-bookmark-defaults
+    shell-bookmark-defaults-function
+    shell-bookmark-jump
+    shell-bookmark-jump-non-essential
+    shell-bookmark-make-record
+    shell-bookmark-name-from-buffer-name
+    shell-bookmark-name-from-default-directory
+    shell-bookmark-name-function
+    shell-c-a-p-replace-by-expanded-directory
+    shell-cd
+    shell-cd-regexp
+    shell-chdrive-regexp
     shell-command
     shell-command-buffer-name
     shell-command-buffer-name-async
+    shell-command-completion
+    shell-command-completion-function
     shell-command-do-open
     shell-command-guess
     shell-command-guess-dired-default
@@ -9094,13 +9143,84 @@
     shell-command-guess-mailcap
     shell-command-guess-open
     shell-command-guess-xdg
+    shell-command-mode
     shell-command-on-region
+    shell-command-regexp
     shell-command-sentinel
+    shell-command-separator-regexp
     shell-command-set-point-after-cmd
     shell-command-switch
     shell-command-to-string
+    shell-completion-execonly
+    shell-completion-fignore
+    shell-completion-vars
+    shell-copy-environment-variable
+    shell-delimiter-argument-list
+    shell-directory-tracker
+    shell-dirstack
+    shell-dirstack-message
+    shell-dirstack-query
+    shell-dirtrack-mode
+    shell-dirtrack-mode-variable
+    shell-dirtrack-verbose
+    shell-dumb-shell-regexp
+    shell-dynamic-complete-command
+    shell-dynamic-complete-environment-variable
+    shell-dynamic-complete-filename
+    shell-dynamic-complete-functions
+    shell-environment-variable-completion
+    shell-eval-command
+    shell-extract-num
     shell-file-name
+    shell-file-name-chars
+    shell-file-name-quote-list
+    shell-filename-completion
+    shell-filter-ctrl-a-ctrl-b
+    shell-filter-ring-bell
+    shell-font-lock-keywords
+    shell-fontify-input-enable
+    shell-forward-command
+    shell-get-old-input
+    shell-get-old-input-include-continuation-lines
+    shell-has-auto-cd
+    shell-highlight-undef-alias-face
+    shell-highlight-undef-aliases
+    shell-highlight-undef-defined-face
+    shell-highlight-undef-enable
+    shell-highlight-undef-keywords
+    shell-highlight-undef-matcher
+    shell-highlight-undef-mode
+    shell-highlight-undef-mode-restart
+    shell-highlight-undef-mode-variable
+    shell-highlight-undef-remote-file-name-inhibit-cache
+    shell-highlight-undef-undefined-face
+    shell-history-file-name
+    shell-indirect-setup-hook
+    shell-input-autoexpand
+    shell-kill-buffer-on-exit
+    shell-last-dir
+    shell-match-partial-variable
+    shell-mode
+    shell-mode-hook
+    shell-mode-map
+    shell-narrow-to-prompt
+    shell-popd-regexp
+    shell-prefixed-directory-name
+    shell-process-cd
+    shell-process-popd
+    shell-process-pushd
+    shell-prompt-pattern
+    shell-pushd-dextract
+    shell-pushd-dunique
+    shell-pushd-regexp
+    shell-pushd-tohome
     shell-quote-argument
+    shell-reapply-ansi-color
+    shell-replace-by-expanded-directory
+    shell-resync-dirs
+    shell-snarf-envar
+    shell-unquote-argument
+    shell-write-history-on-exit
     shorthands-font-lock-shorthands
     shorthands-intern
     shorthands-intern-soft
@@ -9155,6 +9275,7 @@
     skip-line-prefix
     skip-syntax-backward
     skip-syntax-forward
+    sleep-for
     slot-boundp
     slot-exists-p
     slot-makeunbound
@@ -9255,6 +9376,7 @@
     split-interval-right
     split-main-window-below
     split-string
+    split-string-shell-command
     split-tab
     split-width-threshold
     split-window
@@ -9288,6 +9410,7 @@
     store-in-keymap
     string->re-text
     string->texts
+    string-chop-newline
     string-clean-whitespace
     string-collate-lessp
     string-empty-p

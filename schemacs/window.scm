@@ -260,6 +260,7 @@
    delete-other-windows
    delete-window
    display-buffer *display-buffer-overriding-action*
+   display-buffer--same-window-action
    display-buffer-record-window *display-buffer-mark-dedicated*
    ;; The `display-buffer' action protocol - the functions, the options
    ;; they read, and the registry that stands in for the obarray.

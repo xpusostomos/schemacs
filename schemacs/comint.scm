@@ -60,7 +60,8 @@
           set-buffer buffer-local-value set-buffer-local-value!
           default-directory call-with-buffer-local buffer-live-p
           *inhibit-read-only* with-current-buffer buffer-modified-tick
-          buffer-file-name buffer-modified-p major-mode *case-fold-search*)
+          buffer-file-name buffer-modified-p major-mode *case-fold-search*
+          hook-value)
     (only (schemacs editfns)
           point point-min point-max goto-char insert buffer-substring
           buffer-substring-no-properties delete-region forward-line
@@ -107,7 +108,7 @@
           kill-whole-line just-one-space *last-command* *this-command*
           fundamental-mode string-empty-p)
     (only (schemacs files) insert-file-contents expand-file-name
-          read-file-name get-file-buffer save-buffer y-or-n-p)
+          read-file-name get-file-buffer save-buffer y-or-n-p write-region)
     ;; Emacs's `file-name-directory` is spelled `file-name-directory-part`
     ;; in this tree (fileio.scm's name for `Ffile_name_directory`); the
     ;; call sites use that spelling.
@@ -169,7 +170,22 @@
           *password-word-equivalents* *password-colon-equivalents*))
 
   (export comint-mode comint-mode-map
-          comint-bol comint-completion-at-point comint-filename-completion
+          comint-bol comint-completion-at-point
+          comint-c-a-p-replace-by-expanded-history comint-filename-completion
+          comint-write-input-ring comint-input-autoexpand
+          comint-input-ring-file-name set!comint-input-ring-file-name
+          comint-input-ring-file-prefix set!comint-input-ring-file-prefix
+          comint-prompt-regexp set!comint-prompt-regexp
+          comint-get-old-input set!comint-get-old-input
+          comint-completion-fignore set!comint-completion-fignore
+          comint-delimiter-argument-list set!comint-delimiter-argument-list
+          comint-file-name-chars set!comint-file-name-chars
+          comint-file-name-quote-list set!comint-file-name-quote-list
+          comint-file-name-prefix set!comint-file-name-prefix
+          comint-preoutput-filter-functions set!comint-preoutput-filter-functions
+          comint-input-filter-functions set!comint-input-filter-functions
+          set!comint-input-autoexpand comint-input-ring-size
+          set!comint-input-ring-size
           comint-dynamic-complete-filename comint-completion-file-name-table
           comint--complete-file-name-data comint-completion-addsuffix
           set!comint-completion-addsuffix comint-completion-fignore
@@ -177,7 +193,7 @@
           set!comint-dynamic-complete-functions comint-unquote-function
           set!comint-unquote-function comint-requote-function
           set!comint-requote-function
-          comint-word comint-substitute-in-file-name
+          comint-word comint-directory comint-substitute-in-file-name
           comint--match-partial-filename comint--unquote&requote-argument
           comint--unquote-argument comint-match-partial-filename
           comint-quote-filename comint--requote-argument
@@ -352,6 +368,11 @@ beginning (variable is nil), while in zsh, it counts from the end."
       :version "27.1")
 
     (define *comint-input-ring-file-prefix* (make-parameter #f))
+    (define (comint-input-ring-file-prefix)
+      (buffer-local-value (current-buffer) 'comint-input-ring-file-prefix
+                          (*comint-input-ring-file-prefix*)))
+    (define (set!comint-input-ring-file-prefix v)
+      (set-buffer-local-value! (current-buffer) 'comint-input-ring-file-prefix v))
     ;; ^ `:291': "The prefix to skip when parsing the input ring file."
 
     (define-custom *comint-scroll-to-bottom-on-input* #f
@@ -487,11 +508,13 @@ This is used by `comint-watch-for-password-prompt'."
 
     (define *comint-input-filter-functions* (make-parameter '()))
     (define (comint-input-filter-functions)
-      (buffer-local-value (current-buffer) 'comint-input-filter-functions
-                          (*comint-input-filter-functions*)))
+      ;; The buffer-local half is the hook's own slot, keyed by the
+      ;; parameter object (`add-hook`'s LOCAL arm, `hook-value` merging
+      ;; the global list through the `t` marker).
+      (hook-value *comint-input-filter-functions*))
     (define (set!comint-input-filter-functions v)
       (set-buffer-local-value! (current-buffer)
-                               'comint-input-filter-functions v))
+                               *comint-input-filter-functions* v))
 
     (define-custom *comint-output-filter-functions*
       ;; Emacs's default is `(ansi-color-process-output
@@ -723,6 +746,12 @@ inside of a \"[...]\" (see `skip-chars-forward'), plus all non-ASCII characters.
               (match-string 0))
             #f)))
 
+    (define (comint-directory directory)
+      "Return expanded DIRECTORY, with `comint-file-name-prefix' if absolute."
+      (expand-file-name (if (file-name-absolute-p directory)
+                            (concat (comint-file-name-prefix) directory)
+                            directory)))
+
     (define (comint-substitute-in-file-name filename)
       "Return FILENAME with environment variables substituted.
 Supports additional environment variable syntax of the command
@@ -809,11 +838,12 @@ Magic characters are those in `comint-file-name-quote-list'."
 
     (define *comint-preoutput-filter-functions* (make-parameter '()))
     (define (comint-preoutput-filter-functions)
-      (buffer-local-value (current-buffer) 'comint-preoutput-filter-functions
-                          (*comint-preoutput-filter-functions*)))
+      ;; As `comint-input-filter-functions`: the hook's own local slot,
+      ;; merged with the global list.
+      (hook-value *comint-preoutput-filter-functions*))
     (define (set!comint-preoutput-filter-functions v)
       (set-buffer-local-value! (current-buffer)
-                               'comint-preoutput-filter-functions v))
+                               *comint-preoutput-filter-functions* v))
 
     (define-custom *comint-completion-addsuffix* #t
       "If non-nil, add ` ' to file names.
@@ -834,8 +864,6 @@ or exact completion."
 
     (define *comint-unquote-function* (make-parameter comint--unquote-argument))
     (define *comint-requote-function* (make-parameter comint--requote-argument))
-
-    (define *comint-dynamic-complete-functions* (make-parameter '()))
 
     (define-custom *comint-inhibit-carriage-motion* #f
       "If nil, Comint will interpret `carriage control' characters in output.
@@ -1059,7 +1087,7 @@ The mode maintains an input history of size `comint-input-ring-size'."
                       (ring (make-ring ring-size))
                       (ring-max-size (comint-input-ring-size))
                       (ring-separator (*comint-input-ring-separator*))
-                      (ring-file-prefix (*comint-input-ring-file-prefix*))
+                      (ring-file-prefix (comint-input-ring-file-prefix))
                       (history-ignore (*comint-input-history-ignore*))
                       (ignoredups (comint-input-ignoredups)))
                  (with-temp-buffer
@@ -1091,6 +1119,25 @@ The mode maintains an input history of size `comint-input-ring-size'."
                  (set!comint-input-ring ring)
                  (set!comint-input-ring-index #f)))))))
 
+    (define (comint-write-input-ring)
+      ;; GNU Emacs's `comint-write-input-ring' (`comint.el:1110').
+      ;;--------------------------------------------------------------
+      (let ((file (comint-input-ring-file-name))
+            (ring (comint-input-ring)))
+        (cond ((or (not file) (string-equal file "") (not ring)
+                   (ring-empty-p ring))
+               #f)
+              ((not (file-writable-p file))
+               (message "Cannot write history file %s" file))
+              (else
+               (let ((separator (*comint-input-ring-separator*))
+                     (index (ring-length ring)))
+                 (with-temp-buffer
+                   (while (> index 0)
+                     (set! index (- index 1))
+                     (insert (ring-ref ring index) separator))
+                   (write-region #f #f file #f 'no-message)))))))
+
     ;;----------------------------------------------------------------
     ;; History expansion (`comint.el:1396'-`:1552').
     ;;----------------------------------------------------------------
@@ -1115,7 +1162,7 @@ The mode maintains an input history of size `comint-input-ring-size'."
       (let ((silent (if (pair? args) (car args) #f))
             (start (if (and (pair? args) (pair? (cdr args))) (cadr args) #f)))
         (let ((f (comint-c-a-p-replace-by-expanded-history silent start)))
-          (if f (f)))))
+          (if f (f) #f))))
 
     (define (comint-c-a-p-replace-by-expanded-history . args)
       ;; GNU Emacs's `comint-c-a-p-replace-by-expanded-history`
@@ -1127,7 +1174,7 @@ The mode maintains an input history of size `comint-input-ring-size'."
       ;; reference instead of changing the buffer, and its non-nil
       ;; answer is the signal that there is something to expand. The
       ;; thrown value is never used as a function - the `if` then
-      ;; answers the thunk below.
+      ;; answers the thunk below, or nil when nothing is to expand.
       ;;--------------------------------------------------------------
       (let ((silent (if (pair? args) (car args) #f))
             (start (if (and (pair? args) (pair? (cdr args))) (cadr args) #f)))
@@ -1140,8 +1187,9 @@ The mode maintains an input history of size `comint-input-ring-size'."
                      ;; Use input fields. User input that hasn't been
                      ;; entered yet, at the end of the buffer, has a nil
                      ;; `field' property.
-                     (and (not (get-char-property (point) 'field))
-                          (string-match "!\\|^\\^" (field-string))))
+                     (let ((field (get-char-property (point) 'field)))
+                       (and (or (not field) (null? field))
+                            (string-match "!\\|^\\^" (field-string)))))
                  (catch 'dry-run
                    (lambda ()
                      (comint-replace-by-expanded-history-before-point
@@ -1152,7 +1200,8 @@ The mode maintains an input history of size `comint-input-ring-size'."
               ;; command.
               (let ((previous-modified-tick (buffer-modified-tick)))
                 (comint-replace-by-expanded-history-before-point silent start)
-                (/= previous-modified-tick (buffer-modified-tick)))))))
+                (/= previous-modified-tick (buffer-modified-tick))))
+            #f)))
 
     (define (comint-replace-by-expanded-history-before-point silent . rest)
       ;; GNU Emacs's `comint-replace-by-expanded-history-before-point`

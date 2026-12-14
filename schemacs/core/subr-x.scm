@@ -53,7 +53,7 @@
     (only (schemacs fns) %substring mapconcat))
 
   (export string-limit string-pad string-join string-remove-suffix
-          string-clean-whitespace string-truncate-left
+          string-clean-whitespace string-chop-newline string-truncate-left
           when-let* if-let* and-let* thread-first thread-last)
 
   (begin
@@ -184,6 +184,10 @@
     ;;----------------------------------------------------------------
     ;; `string-limit` (`subr-x.el:178')
     ;;----------------------------------------------------------------
+
+    (define (string-chop-newline string)
+      "Remove the final newline (if any) from STRING."
+      (string-remove-suffix "\n" string))
 
     (define (string-clean-whitespace string)
       "Clean up whitespace in STRING."

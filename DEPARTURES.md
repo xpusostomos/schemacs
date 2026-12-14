@@ -40461,3 +40461,197 @@ Departures in the port itself:
    No caller in Emacs or here produces such an offset (timezone
    offsets are `+-HHMM`); the measured normal forms - including
    `+0530`, `-0500` and zero - are Emacs's exactly.
+
+
+# pcomplete.el, and shell.el (2026-12-14)
+
+The user asked for `lisp/shell.el`; the scope agreed was pcomplete.el
+first, then shell.el whole, with sh-script's two modes left as named
+gaps. Both are ported:
+
+* `schemacs/pcomplete.scm` is `lisp/pcomplete.el` whole: the options,
+  the internal dynamic variables (parameters), `pcomplete-parse-arguments`,
+  `pcomplete-parse-buffer-arguments`, `pcomplete-parse-comint-arguments`,
+  the completion-table constructors (`pcomplete-opt`, `pcomplete-from-help`,
+  `pcomplete-from-help-entries`, `pcomplete-long-option-completion-table`),
+  the `pcomplete-read-eval` machinery, the file/directory and command
+  completers, the obsolete native-UI commands, and `pcomplete`.
+* `schemacs/shell.scm` is `lisp/shell.el` whole: the options, the mode
+  maps, the completion functions (`shell-command-completion`,
+  `shell--command-completion-data`, `shell-dynamic-complete-*`,
+  `shell-filename-completion`, `shell-environment-variable-completion`,
+  `shell-c-a-p-replace-by-expanded-directory`,
+  `shell-replace-by-expanded-directory`), the prompt positions and
+  narrowing (`shell--prompt-begin-position`, `shell--prompt-end-position`,
+  `shell-narrow-to-prompt`), `shell-eval-command`, the directory tracker
+  (`shell-dirtrack-mode`, `shell-directory-tracker`, the cd/pushd/popd
+  processors and `shell-resync-dirs`), `shell-copy-environment-variable`,
+  `shell-forward-command`/`-backward-command`, the shell-mode and
+  shell-command-mode modes, the `shell` command, and the bookmark
+  functions.  Every option is a `define-custom` parameter; the ones
+  Emacs `setq-local`s (`shell-dirstack`, `shell-last-dir`,
+  `shell-dirstack-query`, `shell-has-auto-cd`, `shell-history-file-name`,
+  `shell--start-prog`, `shell-bookmark-jump-non-essential`) are
+  parameter + buffer-local accessor pairs.
+
+## pcomplete's departures and the completion primitives it needed
+
+1. **The internal dynamic variables are parameters** (`*pcomplete-args*`,
+   `*pcomplete-begins*`, `*pcomplete-last*`, `*pcomplete-index*`,
+   `*pcomplete-stub*`, `*pcomplete-seen*`, `*pcomplete-norm-func*`, ...)
+   and `pcomplete-completions-at-point` binds them with `parameterize`
+   around a `let*` - not a `let*` over the parameters, which would only
+   shadow the parameter objects.
+2. **There is no function obarray.**  Emacs finds `pcomplete/...`
+   functions with `intern-soft`/`fboundp`; here they are registered in
+   `*pcomplete-functions*` through `register-pcomplete-function!` and
+   found by `pcomplete--find-function-by-name`.
+3. **`pcomplete--common-suffix` uses U+10FFFD as its sentinel**,
+   not Emacs's `#x3FFF7F` - that code point is above Guile's
+   `#x10FFFF` ceiling and `integer->char` refuses it.  Internal only:
+   the sentinel never reaches a string it answers about.
+4. **`pcomplete-from-help`** is written with `gethash`/`puthash` in
+   place of `with-memoization`; its regexps carry real newline
+   characters (a Scheme `"\\n"` is backslash-n, which would match the
+   letter n); the metavar group is shy so `match-string 1` falling
+   back to `match-string 0` gives Emacs's leading-space annotation
+   (" FILE"); and entries/metavars/annotations/help match the measured
+   Emacs 31.1 answers.
+5. **`pcomplete-long-option-completion-table` follows GITE's Emacs
+   32.0.50 source**; the installed 31.1 binary does not have it.  As
+   with the other source-vs-binary differences recorded in this tree,
+   the port follows the source.
+6. **The obsolete native cycling UI has no key loop**: `pcomplete`,
+   `pcomplete-expand`, `pcomplete-continue`, `pcomplete-help`,
+   `pcomplete-list`, `pcomplete-reverse` are carried, and
+   `pcomplete-show-completions` displays the list, but the
+   `*Completions*` read loop (`completion-list-mode`'s cycling keys)
+   is not carried.
+7. `pcomplete-remote-file-ignore` is a starred parameter plus a
+   buffer-local accessor pair (shell-mode `setq-local`s it).
+
+The completion primitives it forced (all in their Emacs homes):
+`completion-metadata`, `completion-table-subvert`,
+`completion-table-with-quoting` and its `--twq-try`/`--twq-all` helpers
+(`minibuffer.scm`); `fill-common-string-prefix` moved down from
+`fill.scm` into `minibuffer.scm` (fill imports and re-exports it);
+`string-clean-whitespace` was already in `core/subr-x.scm`.  The dotted
+`(COMPLETIONS . BASE-SIZE)` completion-table answer is made proper at
+the tree's `all-completions` boundaries (`minibuf.scm` and
+`minibuffer.scm`), because the completion-style machinery that consumes
+base sizes is not carried.  `completion-table-with-predicate` is a
+6-argument function, not a constructor; pcomplete wraps it with
+`apply-partially`.
+
+## shell.el's departures
+
+Named gaps (all matches in the file header):
+
+1. **Input fontification** (`comint-fontify-input-mode` and the
+   indirect-buffer setup): `shell-fontify-input-enable` is carried, but
+   the mode is not started.
+2. **`shell-highlight-undef-mode`** and `shell-highlight-undef-enable`:
+   the option, faces, cache and matcher are ported; enabling the mode
+   signals naming sh-script, because the sh-script keyword tables and
+   `comint-indirect-buffer` are not ported.
+3. **The completion menu-bar items** (Emacs's copy-keymap of the comint
+   Completion submenu) are not carried.
+4. **`M-?`** (`comint-dynamic-list-filename-completions`) is not bound;
+   the completion command is not ported.
+5. **Remote shells**: `file-remote-p` answers `#f` here (no file-name
+   handlers), so the remote prompt in `shell` and the remote branches
+   of `shell-command-completion` / `shell--command-completion-data` are
+   dead, not carried, and named at their sites.
+6. **`scroll-conservatively` 101**: Emacs sets it buffer-locally in
+   shell-mode; this renderer has no such variable and keeps its own
+   scroll policy.
+
+Representation and port notes:
+
+* `shell-mode-map` and `shell-repeat-map` keep Emacs's unstarred map
+  names (the tree's keymap-by-name registry), and `shell-mode` is a
+  `define-derived-mode` over `comint-mode`.
+* `shell--parse-pcomplete-arguments` binds the buffer-local
+  `comint-file-name-quote-list` with `call-with-buffer-local`, not a
+  `parameterize` (it is an accessor pair).
+* The body-form macros (`save-excursion`, `save-match-data`,
+  `ignore-errors`, `with-demoted-errors`) take forms, not thunks; the
+  first draft wrapped thunks and was unwrapped - a wrong wrapper makes
+  them return the procedure and break every path that reads its value.
+* `shell-get-old-input`'s nested `(setq field-prop (get-char-property
+  (setq bof (field-beginning)) 'field))` is spelled with `begin`/`set!`
+  returning the new value (Scheme's `set!` returns the unspecified
+  value, which is truthy - the tree's recurring trap).
+* `shell-dirtrack-mode` is read through the generated
+  `(shell-dirtrack-mode-variable)`, not by calling
+  `(shell-dirtrack-mode)` (which would run the command recursively).
+* `shell-mode`'s `comint`/`pcomplete` settings go through the
+  buffer-local accessor pairs; `comint-input-ring-file-prefix` gained
+  one (see below).
+
+## The shared primitives the two needed
+
+* **`comint.scm`**: the completion cluster shell.el builds on -
+  `comint-word`, `comint-match-partial-filename`, `comint-quote-filename`,
+  `comint--unquote&requote-argument`, `comint--unquote-argument`,
+  `comint--requote-argument`, `comint-completion-file-name-table`,
+  `comint--complete-file-name-data`, `comint-filename-completion`,
+  `comint-completion-at-point`, `comint-bol`, `comint-directory`,
+  `comint-write-input-ring` (the real Emacs body; the tree had none),
+  `comint-c-a-p-replace-by-expanded-history`, and accessor/setter pairs
+  for the buffer-locals `comint-prompt-regexp`, `comint-get-old-input`,
+  `comint-completion-fignore`, `comint-delimiter-argument-list`,
+  `comint-file-name-chars`, `comint-file-name-quote-list`,
+  `comint-file-name-prefix`, `comint-preoutput-filter-functions`,
+  `comint-dynamic-complete-functions`, `comint-input-autoexpand`,
+  `comint-input-ring-size`, `comint-input-ring-file-name`,
+  `comint-input-ring-file-prefix`, `comint-unquote-function`,
+  `comint-requote-function`, `comint-completion-addsuffix`,
+  `comint-dynamic-complete-functions` and `comint-input-ring-file-prefix`.
+  The duplicate `*comint-dynamic-complete-functions*` definition was
+  removed, and `write-region` imported for the history writer.
+* **`exec-path` was a Lisp-2 collision.**  `process.scm` carries the
+  variable as the parameter `*exec-path*` (`callproc.c`'s DEFVAR);
+  `files.scm` had a second plain variable of the same name.  The plain
+  variable is deleted, `files.scm` now defines Emacs's `(defun exec-path)`
+  reading `*exec-path*` (the file-name-handler arm is a named absence -
+  no handlers here), `executable-find` reads `(*exec-path*)`, and
+  `process.scm` no longer exports a function of that name.  `shell.scm`
+  imports `exec-path` from `(schemacs files)`, as Emacs's shell.el does.
+* `dispnew.scm`: `sleep-for` (over `usleep`), needed by `shell`'s
+  start-up wait.
+* `window.scm`: `display-buffer--same-window-action` exported for
+  shell's `pop-to-buffer` action.
+* `core/subr-x.scm`: `string-chop-newline` (with
+  `string-clean-whitespace` already present).
+* `environment` `getenv` and `syntax` `skip-chars-forward`/
+  `skip-chars-backward` imported in shell.scm (their Emacs homes).
+
+The shell pass also found and fixed three host-language defects in its
+own wiring: `shell-file-name` is the plain callproc variable (calling
+`(shell-file-name)` tried to apply the string), the two
+`explicit-*-args` names are parameters and must be called,
+`add-hook` was handed two functions where `shell-completion-vars` has
+one (`comint-c-a-p-replace-by-expanded-history` is in the completion
+list already), and comint's two buffer-local hook accessors
+(`comint-input-filter-functions`, `comint-preoutput-filter-functions`)
+read the buffer slot by the hook parameter object through `hook-value`,
+so a shell-mode `add-hook ... LOCAL` is seen.  `pcomplete-default-completion-function`
+uses `ignore`, as Emacs's `shell-completion-vars` does.  In pcomplete,
+`pcomplete--entries`' Emacs `let` over `completion-ignored-extensions`
+and `completion-ignore-case` is a `parameterize` (both are parameters
+here) and imports `*completion-ignored-extensions*` from `(schemacs
+diredc)`.
+
+`test/pcomplete-test.scm` (12) and `test/shell-test.scm` (10, the last
+row pinning the directory tracker on the input filter hook), both
+registered in `tools/run-suites.py`; `imports.scm` regenerated
+(219 libraries) and compiled, and `tools/pty-check.py` gained `shell`
+(starts the shell through the init, checks the Shell mode line and a
+shell-computed answer).  The pcomplete rows are Emacs 31.1's
+measured answers except the GITE-32-only long-option table; the shell
+rows cover split-string-shell-command, shell-extract-num,
+shell-prefixed-directory-name, shell-match-partial-variable, the
+forward/backward command motions, environment-variable completion, the
+cd/pushd/popd directory tracker, shell-mode's buffer-local state and
+its map's bindings.

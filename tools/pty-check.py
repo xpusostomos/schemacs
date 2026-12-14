@@ -3657,6 +3657,38 @@ open(os.path.join(SCRATCH_CONFIG_HOME, 'schemacs', 'init.scm'), 'w').write(
     % SCRATCH_HOOK_LOG)
 
 
+def check_shell():
+    """`shell' starts an inferior shell in Shell mode.
+
+    The init imports `(schemacs shell)` and calls `(shell)'; the keys
+    type a command whose answer only the shell can compute, so "PTS-42"
+    proves the process, the mode and the comint filter all work. The mode
+    line must say "Shell".
+    """
+    d = tempfile.mkdtemp(prefix="pty-shell-")
+    cfg = os.path.join(d, "xdg")
+    os.makedirs(os.path.join(cfg, "schemacs"))
+    open(os.path.join(cfg, "schemacs", "init.scm"), "w").write(
+        NO_SPLASH_INIT
+        + "(import (schemacs shell))\n"
+        + "(shell)\n")
+    screen = screen_of(drive([WAIT(b"Shell"),
+                              b"echo PTS-$((6*7))", b"\r",
+                              WAIT(b"PTS-42")],
+                             None, config=cfg))
+    problems = []
+    if "gave up waiting" in screen:
+        problems.append("the shell buffer never came up: %r" % screen)
+    else:
+        if "Shell" not in screen:
+            problems.append("the mode line does not say Shell: %r"
+                            % screen[-200:])
+        if "PTS-42" not in screen:
+            problems.append("the shell's answer is not on screen: %r"
+                            % screen[-200:])
+    return problems
+
+
 def check_comint():
     """A `comint-mode` buffer: RET sends the input, the shell answers.
 
@@ -7528,6 +7560,7 @@ CHECKS = {
     "splash": check_splash,
     "scratch": check_scratch,
     "comint": check_comint,
+    "shell": check_shell,
     "inf-groovy": check_inf_groovy,
     "switch-buffer": check_switch_buffer,
     "help-bindings": check_help_bindings,

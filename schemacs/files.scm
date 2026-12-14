@@ -329,7 +329,7 @@
     ;; `save-buffers-kill-emacs` asks about the active processes
     ;; (`process.c`'s list and the exit flag).
     (only (schemacs process)
-          process-list process-status process-query-on-exit-flag)
+          process-list process-status process-query-on-exit-flag *exec-path*)
     (only (schemacs minibuffer)
           read-char-choice
           *insert-default-directory*
@@ -4707,17 +4707,18 @@ If non-nil, `read-library-name' searches this directory instead of
                            #f)))
         (locate-file-internal filename path suffixes predicate)))
 
-    (define exec-path
-      ;; GNU Emacs's `exec-path` (`emacs.c`): "List of directories to
-      ;; search for programs when they are run." Set from PATH as the
-      ;; editor starts - Emacs's `init_callproc` splits it on the path
-      ;; separator and drops empty entries. A plain variable, because
-      ;; Emacs only `setq`s it; placing it here is a departure from
-      ;; `emacs.c`'s file, for the same reason `locate-file-internal`
-      ;; sits in `fileio`: this is the library that reads it.
+    (define (exec-path)
+      ;; GNU Emacs's `exec-path` (`files.el:1363`): "Return list of
+      ;; directories to search programs to run in remote subprocesses.
+      ;; ... If `default-directory' is a local directory, this function
+      ;; returns the value of the variable `exec-path'."
+      ;;
+      ;; The variable is `*exec-path*`, `(schemacs process)`'s
+      ;; parameter (`callproc.c`'s DEFVAR, the same place Emacs keeps
+      ;; it); there are no file-name handlers in this tree, so the
+      ;; handler arm answers the value itself.
       ;;--------------------------------------------------------------
-      (let ((path (getenv "PATH")))
-        (if path (split-string path ":" #t) '())))
+      (*exec-path*))
 
     (define *exec-suffixes*
       ;; GNU Emacs's `exec-suffixes` (`files.el`): "List of suffixes to
@@ -4739,7 +4740,7 @@ If non-nil, `read-library-name' searches this directory instead of
       ;; `locate-file`'s predicate is not carried, so
       ;; `file-executable-p` asks the same question of a regular file.
       ;;--------------------------------------------------------------
-      (locate-file command exec-path (*exec-suffixes*) file-executable-p))
+      (locate-file command (*exec-path*) (*exec-suffixes*) file-executable-p))
 
     (define (cd-absolute dir)
       ;; GNU Emacs's `cd-absolute' (`files.el:962'): "Change current
