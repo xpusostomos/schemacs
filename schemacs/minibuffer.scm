@@ -32,7 +32,7 @@
   (import
  (only (schemacs undo) text-editor-undo-disable!)
     ;; `kbd' - see `character.sld''s export note for why it is there
-    (only (schemacs character) kbd)
+    (only (schemacs character) kbd characterp)
     (scheme base)
     (scheme char)
     ;; `read-from-minibuffer' takes an optional keymap, history and default,
@@ -55,6 +55,7 @@
           define-custom)
     (only (schemacs command)
           current-prefix-arg define-command run-command uarg->integer
+          call-interactively *last-command-event*
           *command-table* command-value-of command-interactive-spec
           command-record-named command-autoload-names
           *read-string-function* *read-number-function*
@@ -171,7 +172,7 @@
     (only (schemacs fns) %count-lines concat string-search compare-strings
           delete nth nthcdr plist-get hash-table-p nconc)
     ;; `forward-char' is `cmds.c''s and lives in `(schemacs cmds)'.
-    (only (schemacs cmds) backward-char forward-char)
+    (only (schemacs cmds) backward-char forward-char self-insert-command)
     (only (schemacs search) match-beginning match-end regexp-quote
           search-backward search-forward string-match string-match-p)
     ;; `current-column' is indent.c's, which this library is the first
@@ -259,7 +260,7 @@
     ;; `cursor-in-echo-area` is `dispnew.c`'s; `read-key`'s prompt puts the
     ;; cursor in the echo area, which is what `read-char-from-minibuffer`
     ;; reproduces.
-    (only (schemacs dispnew) *cursor-in-echo-area*)
+    (only (schemacs dispnew) *cursor-in-echo-area* ding)
     ;; `minibuffer_unwind` reads the start and point `set_window_buffer`
     ;; recorded as markers.
     (only (schemacs marker) marker-position set-marker copy-marker markerp
@@ -390,7 +391,7 @@
    completion-substring-all-completions
    completion-substring-try-completion
    completion-try-completion
-   completing-read
+   completing-read completing-read-default self-insert-and-exit
    read-buffer
    read-buffer-to-switch
    confirm-nonexistent-file-or-buffer
@@ -1215,6 +1216,15 @@ read-number-history
       "Accept what has been typed and leave the minibuffer."
       (interactive)
       (exit-recursive-edit #f))
+
+    (define-command (self-insert-and-exit)
+      "Terminate minibuffer input."
+      (interactive)
+      ;; GNU Emacs's `self-insert-and-exit` (`minibuffer.el:3117`).
+      (if (characterp (*last-command-event*))
+          (call-interactively self-insert-command)
+          (ding))
+      (exit-minibuffer))
 
     ;;----------------------------------------------------------------
     ;; Defaults, and "future history"
@@ -3832,7 +3842,7 @@ This affects commands like `switch-to-buffer' and `find-file'."
             (default (list-ref-or args 2 #f)))
         (read-from-minibuffer prompt initial #f #f history default)))
 
-    (define (completing-read prompt collection . args)
+    (define (completing-read-default prompt collection . args)
       ;; GNU Emacs's `completing-read': read a string in the minibuffer,
       ;; completing against COLLECTION.
       ;;
@@ -3892,6 +3902,16 @@ This affects commands like `switch-to-buffer' and `find-file'."
                 (if (pair? default) (car default) default)
                 result)))))
 	
+
+    (define (completing-read prompt collection . args)
+      ;; GNU Emacs's `completing-read` (`minibuf.c`'s DEFUN) calls
+      ;; `completing-read-function`, whose default is
+      ;; `completing-read-default` (`minibuffer.el:5208`). This tree has
+      ;; no function variable to indirect through, so the default is
+      ;; the implementation and this is its entry.
+      ;;--------------------------------------------------------------
+      (apply completing-read-default prompt collection args))
+
     (define *minibuffer-completing-file-name* (make-parameter #f))
     ;; ^ GNU Emacs's `minibuffer-completing-file-name': whether the
     ;; minibuffer being read is reading a file name, which decides

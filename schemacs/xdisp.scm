@@ -647,6 +647,7 @@
    status-string
    window-end
    pos-visible-in-window-p
+   get-display-property
    ;; `keyboard.c`'s `posn-at-point` and `subr.el`'s
    ;; `event--posn-at-point`, which is what `event-start` answers for a
    ;; keyboard key.
@@ -10616,6 +10617,58 @@ included."
       (interactive '())
       (fit-frame-to-buffer-1 (and (pair? rest) (list-ref rest 0))
                              #f #f #f #f #f #f #f))
+
+    ;;----------------------------------------------------------------
+    ;; `get-display-property` (`xdisp.c:5877') and its `find_display_property`
+    ;;----------------------------------------------------------------
+    ;;
+    ;; The DEFUN reads the `display' text property at POSITION and pulls
+    ;; SPEC out of a display specification. `find_display_property` is
+    ;; `xdisp.c:5696`.
+    (define (%find-display-property disp spec)
+      (define (element-matches? elem)
+        (and (pair? elem) (pair? (cdr elem)) (eq? (car elem) spec)))
+      (define (found elem)
+        (let ((val (cdr elem)))
+          (if (and (pair? val) (null? (cdr val)))
+              (car val)
+              val)))
+      (let ((result #f))
+        (cond
+         ((not disp) #f)
+         ((vector? disp)
+          (let loop ((i 0))
+            (cond ((>= i (vector-length disp)) #f)
+                  ((element-matches? (vector-ref disp i))
+                   (found (vector-ref disp i)))
+                  (else (loop (+ i 1))))))
+         ((and (pair? disp) (pair? (car disp)))
+          ;; A list of display specs.
+          (let loop ((rest disp))
+            (cond ((not (pair? rest)) #f)
+                  ((element-matches? (car rest)) (found (car rest)))
+                  (else (loop (if (pair? (cdr rest)) (cdr rest) '()))))))
+         ((and (pair? disp) (pair? (cdr disp)) (eq? (car disp) spec))
+          (found disp))
+         (else #f))))
+
+    (define (get-display-property position spec . rest)
+      "Get the value of the display specification SPEC at POSITION.
+SPEC is the car of the display specification to fetch, e.g. `height'.
+
+OBJECT is either a string or a buffer to fetch the specification from.
+If omitted, OBJECT defaults to the current buffer.
+
+If PROPERTIES is non-nil, look for value of SPEC in PROPERTIES instead
+of the properties at POSITION."
+      (let* ((object (if (pair? rest) (car rest) #f))
+             (properties (if (and (pair? rest) (pair? (cdr rest)))
+                             (cadr rest)
+                             #f))
+             (properties (if (or (not properties) (null? properties))
+                             (get-text-property position 'display object)
+                             properties)))
+        (%find-display-property properties spec)))
 
     ;;----------------------------------------------------------------
     ;; `easy-mmode-define-navigation`'s re-centring

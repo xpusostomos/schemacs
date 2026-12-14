@@ -119,7 +119,11 @@
     ;; `disable-theme` register with the command table as this library
     ;; loads. Imported for that alone, as the binding-carrying libraries
     ;; above are.
-    (only (schemacs theme)))
+    (only (schemacs theme))
+    ;; `shell.el`'s `shell` command and `tmm.el`'s `M-` bound menu, loaded
+    ;; so the editor has them without depending on the user's imports.scm.
+    (only (schemacs shell))
+    (only (schemacs tmm)))
 
   (export
    main-tty

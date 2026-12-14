@@ -60,6 +60,8 @@
     ;; customizable (see the declaration below).
     (only (schemacs custom) define-custom)
     (scheme base)
+    (scheme eval)
+    (only (guile) current-module catch throw)
     ;; The key sequence a binding is written with, and the map it is
     ;; written into.
     (only (schemacs keymap)
@@ -290,7 +292,7 @@
    *tty-menu-open-use-tmm* *tty-menu--initial-menu-x*
    tty-menu-navigation-map *tty-menu-navigation-map*
    menu-bar-menu-at-x-y popup-menu popup-menu-normalize-position
-   menu-bar-keymap
+   menu-bar-keymap menu-bar-item-at-x *tmm-menubar-function*
    menu-bar-open menu-bar-define-mouse-key)
 
   (begin
@@ -2287,6 +2289,66 @@ created in the future."
                     menu-bar)
           map)))
 
+    (define *tmm-menubar-function* (make-parameter #f))
+    ;; ^ `tmm-menubar` is `tmm.el`'s; this library cannot import tmm
+    ;; because tmm imports this one for `menu-bar-keymap`. The seam is
+    ;; installed by tmm.scm as it loads, the pattern `menu-bar-open`'s
+    ;; other dispatch uses.
+    (define (menu-bar-item-at-x x-position)
+      "Return a cons of the form (KEY . X) for a menu item.
+The returned X is the left X coordinate for that menu item.
+
+X-POSITION is the X coordinate being queried.  If nothing is clicked on,
+returns nil."
+      ;; GNU Emacs's `menu-bar-item-at-x` (`menu-bar.el:2932`).
+      ;;--------------------------------------------------------------
+      (let ((column 0)
+            (menu-bar (menu-bar-keymap))
+            (prev-key #f)
+            (prev-column 0)
+            (keys-seen '())
+            (found #f))
+        (catch 'done
+          (lambda ()
+            (map-keymap
+             (lambda (key binding)
+               (unless (memq key keys-seen)
+                 (set! keys-seen (cons key keys-seen))
+                 (when (> column x-position)
+                   (set! found #t)
+                   (throw 'done #f))
+                 (set! prev-key key)
+                 (let ((name #f))
+                   (cond
+                    ((and (pair? binding) (string? (car binding)))
+                     (set! name (car binding)))
+                    ((and (pair? binding) (eq? (car binding) 'menu-item))
+                     (let* ((rest (cddr binding))
+                            (props (if (pair? rest) (cdr rest) '()))
+                            (vis-cell
+                             (let loop ((p props))
+                               (cond ((not (pair? p)) #f)
+                                     ((eq? (car p) ':visible)
+                                      (and (pair? (cdr p)) (list (cadr p))))
+                                     (else (loop (cddr p)))))))
+                       (when (if vis-cell
+                                 (let ((visible (car vis-cell)))
+                                   (or (not visible) (null? visible)
+                                       (eval visible (current-module))))
+                                 #t)
+                         (set! name (car (cdr binding)))))))
+                   (when name
+                     (set! prev-column column)
+                     (set! column (+ column (string-length name) 1))))))
+             menu-bar)
+            ;; Check the last menu item.
+            (when (> column x-position)
+              (set! found #t)))
+          (lambda (key value) value))
+        (if found
+            (cons prev-key prev-column)
+            #f)))
+
     (define (posnp obj)
       ;; GNU Emacs's `posnp` (`subr.el:1981`): "Return non-nil if OBJ
       ;; appears to be a valid `posn' object specifying a window. ...
@@ -2490,8 +2552,8 @@ menu-bar menu to be dropped down."
       ;; toolkit, so its own library opens it. `*menu-bar-open-function*`
       ;; is what it installs.
       ;;
-      ;; **`tmm-menubar` is the branch not carried**: it is the
-      ;; text-mode menu, a command of its own in tmm.el.
+      ;; **`tmm-menubar` is `tmm.el`'s command**, its own library;
+      ;; tmm.scm installs `*tmm-menubar-function*` as it loads.
       ;;--------------------------------------------------------------
       (let* ((frame (if (pair? rest) (car rest) #f))
              (initial-x (if (and (pair? rest) (pair? (cdr rest)))
@@ -2505,7 +2567,11 @@ menu-bar menu to be dropped down."
           ((*menu-bar-open-function*) frame))
          ((or (*tty-menu-open-use-tmm*)
               (not (> (%frame-menu-bar-lines frame) 0)))
-          (error "tmm-menubar is not ported"))
+          ;; `tmm-menubar` is `tmm.el`'s command; tmm.scm installs the
+          ;; seam at load (it imports this library for `menu-bar-keymap`,
+          ;; so the import cannot go the other way).
+          (let ((f (*tmm-menubar-function*)))
+            (if f (f) (error "tmm-menubar is not loaded"))))
          (else
           (redisplay-frames!)
           (let* ((x (max initial-x *tty-menu--initial-menu-x*))

@@ -21,7 +21,9 @@
           advice--add-function advice--remove-function
           advice--p advice--car advice--cdr)
     ;; the `disabled' property `command-execute` reads (`simple.el:2811`)
-    (only (schemacs intervals) get put))
+    (only (schemacs intervals) get put)
+    ;; the functionp symbol seam (`data.scm`'s own note)
+    (only (schemacs data) *functionp-symbol-function*))
 
   (export
    command-type? make<command> new-command new-count-command
@@ -1729,6 +1731,17 @@
           (else
            (error "not a command-type value" cmd)
            )))))
+
+    ;; `functionp` and `indirect-function` on a symbol: command names
+    ;; resolve to the command's API, autoloaded names count as
+    ;; functions. (A keymap name is added by `keyboard.scm`, which also
+    ;; sees `(schemacs keymap)`.)
+    (*functionp-symbol-function*
+     (lambda (symbol)
+       (let ((name (symbol->string symbol)))
+         (or (let ((record (command-record-filed name)))
+               (and record (command-api record)))
+             (and (member name (command-autoload-names)) #t)))))
 
     ;;----------------------------------------------------------------
     ))

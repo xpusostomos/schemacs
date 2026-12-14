@@ -40655,3 +40655,87 @@ shell-prefixed-directory-name, shell-match-partial-variable, the
 forward/backward command motions, environment-variable completion, the
 cd/pushd/popd directory tracker, shell-mode's buffer-local state and
 its map's bindings.
+
+
+# tmm.el, the text-mode menu bar (2026-12-14)
+
+`lisp/tmm.el` is ported whole as `(schemacs tmm)`, in Emacs's file
+order.  M-` is bound to `tmm-menubar` as its `;;;###autoload` line
+does, `menu-bar-open`'s terminal branch calls it through the seam
+`*tmm-menubar-function*`, and both front ends import `(schemacs tmm)`
+and `(schemacs shell)` at startup so the binding and commands do not
+depend on the user's `imports.scm`.
+
+Named gap:
+
+* **The `isearch-mode` arm** (`(if isearch-mode (isearch-tmm-menubar)
+  ...)`) is not carried: this tree's isearch is a command-level loop
+  with no `isearch-mode` variable or `with-isearch-suspended`.
+  `tmm-menubar` always takes the ordinary branch.
+
+Representation notes:
+
+* The `defcustom`s are starred `define-custom` parameters read by
+  calling; the internal variables `tmm-prompt` and its helpers share
+  dynamically (`tmm-short-cuts`, `tmm-old-mb-map`, `tmm-c-prompt`,
+  `tmm-km-list`, `tmm-next-shortcut-digit`, `tmm-table-undef`) are
+  parameters bound with `parameterize`.
+* `tmm--history` is a `<history>` record here, as every history in this
+  tree is, with its entries set for each prompt; Emacs's history
+  argument is a symbol naming a list variable.
+* `tmm-get-keymap`'s `eval` of a menu item's title, `:visible` and
+  `:enable` forms evaluates in `(current-module)`, as
+  `menu-item-eval-property` does.  A Scheme `(eval "title")` would read
+  the title string as code, so `%tmm-eval` returns self-evaluating
+  strings/numbers/chars/booleans as themselves first (Emacs's `eval` of
+  a string returns the string).
+* `tmm-define-keys` builds the local map with `make-composed-keymap`
+  over the old local map instead of Emacs's `(append map
+  (current-local-map))`, because keymaps are records here, not lists.
+* `tmm--completion-setup-hook` takes an optional buffer argument (this
+  tree's `completion-setup-hook` runners pass the completions buffer
+  as an argument rather than through `standard-output`); `tmm-prompt`
+  appends it to `*completion-setup-hook*` with `parameterize` around
+  the `completing-read-default` call rather than adding a buffer-local
+  hook.
+* Shortcut characters are integer code points (Emacs's `aref` on a
+  string is an integer; the tree's `aref` is too), cased with
+  `(schemacs casefiddle)`'s `upcase`/`downcase` through
+  `integer->char`.
+* A `:filter` value that is a symbol is resolved through
+  `indirect-function`.
+
+## The primitives it forced (all in their Emacs homes)
+
+* **`data.scm`**: `symbolp`, `functionp` and `indirect-function`.
+  There is no function obarray, so `*functionp-symbol-function*` is a
+  seam: `command.scm` installs a resolver over the command table and
+  the autoload names as it loads, and `keyboard.scm` extends it with
+  the keymap-name registry for prefix commands.  `indirect-function`
+  answers a non-symbol as itself and a void symbol as `#f`, which is
+  what the C returns (measured).
+* **`menu-bar.scm`**: `menu-bar-item-at-x` (`menu-bar.el:2932`,
+  matching Emacs 31.1's `(file . 0)` / `(options . 10)` answers), and
+  the `*tmm-menubar-function*` seam installed by `tmm.scm` as it loads;
+  `menu-bar-open`'s tmm branch calls it.
+* **`xdisp.scm`**: `get-display-property` (`xdisp.c:5877`) and
+  `find-display-property` (`:5696`), including the vector/list/simple
+  display-spec arms and the one-element cdr unwrap.
+* **`minibuffer.scm`**: `completing-read-default` (the
+  `completing-read` body factored out under Emacs's default name;
+  `completing-read` delegates to it) and `self-insert-and-exit`
+  (`minibuffer.el:3117`).
+* **The front ends**: `tty-main.scm` and `gtk-main.scm` import
+  `(schemacs shell)` and `(schemacs tmm)` so their commands and M-`
+  binding exist at startup regardless of `imports.scm`.
+
+Tests: `test/tmm-test.scm` (15), registered in
+`tools/run-suites.py`, every expectation measured on Emacs 31.1
+(`menu-bar-item-at-x`, `tmm-add-shortcuts` across the style/words/
+inside-entry/duplicate cases, `get-display-property`,
+`tmm-get-keymap`'s menu-item/plain/invisible/disabled rows,
+`tmm-prompt`'s default-item and minibuffer-shortcut paths,
+`tmm-define-keys`, `tmm--shorten-space-width` and the completion setup
+hook's two prompt arms).  `tools/pty-check.py` gained `tmm`: M-`
+opens the menu, the shortcut keys walk a test menu's submenu and run
+its command.

@@ -216,6 +216,7 @@
     (schemacs thingatpt)
     (schemacs timefns)
     (schemacs timezone)
+    (schemacs tmm)
     (schemacs tool-bar)
     (schemacs tooltip)
     (schemacs transient)
@@ -1014,6 +1015,7 @@
     *fringe-faces*
     *fringe-indicator-alist*
     *fringe-mode*
+    *functionp-symbol-function*
     *gap-bytes-dfl*
     *gap-bytes-min*
     *get-local-map-function*
@@ -1568,6 +1570,18 @@
     *timer-idle-list*
     *timer-list*
     *timer-wake*
+    *tmm-c-prompt*
+    *tmm-completion-prompt*
+    *tmm-km-list*
+    *tmm-menubar-function*
+    *tmm-mid-prompt*
+    *tmm-next-shortcut-digit*
+    *tmm-old-mb-map*
+    *tmm-short-cuts*
+    *tmm-shortcut-inside-entry*
+    *tmm-shortcut-style*
+    *tmm-shortcut-words*
+    *tmm-table-undef*
     *tool-bar-always-show-default*
     *tool-bar-items-function*
     *tool-bar-keymap-function*
@@ -3883,6 +3897,7 @@
     compile-history
     complete-with-action
     completing-read
+    completing-read-default
     completing-read-multiple
     completion--capf-wrapper
     completion--complete-and-exit
@@ -6207,6 +6222,7 @@
     function-key-name
     function-key-offset
     function-key-translate
+    functionp
     fundamental-mode
     fundamental-mode-abbrev-table
     gc-elapsed
@@ -6220,6 +6236,7 @@
     get-buffer-window
     get-buffer-window-list
     get-char-property
+    get-display-property
     get-file-buffer
     get-free-disk-space
     get-fringe-bitmap-data
@@ -6553,6 +6570,7 @@
     indent-to-left-margin
     indicate-buffer-boundaries
     indicate-empty-lines
+    indirect-function
     inhibit-auto-revert
     inhibit-auto-revert-buffers
     inhibit-local-variables-p
@@ -7245,6 +7263,7 @@
     menu-bar-goto-menu
     menu-bar-help-menu
     menu-bar-i-search-menu
+    menu-bar-item-at-x
     menu-bar-items
     menu-bar-keymap
     menu-bar-last-search-type
@@ -8328,6 +8347,7 @@
     selected-window
     selection-exists?
     selection-owner?
+    self-insert-and-exit
     self-insert-char-table
     self-insert-command
     self-insert-layer
@@ -9499,6 +9519,7 @@
     symbol-at-point
     symbol-name
     symbol-plist
+    symbolp
     sync-frame-size!
     syntax-after
     syntax-class
@@ -9870,6 +9891,20 @@
     timezone-time-zone-from-absolute
     timezone-world-timezones
     timezone-zone-to-minute
+    tmm--completion-setup-hook
+    tmm--shorten-space-width
+    tmm-add-one-shortcut
+    tmm-add-shortcuts
+    tmm-clear-self-insert-and-exit
+    tmm-completion-delete-prompt
+    tmm-define-keys
+    tmm-get-keymap
+    tmm-goto-completions
+    tmm-menubar
+    tmm-menubar-mouse
+    tmm-prompt
+    tmm-remove-inactive-mouse-face
+    tmm-shortcut
     toggle-case-fold-search
     toggle-debug-on-error
     toggle-debug-on-quit

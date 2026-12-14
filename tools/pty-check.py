@@ -3657,6 +3657,38 @@ open(os.path.join(SCRATCH_CONFIG_HOME, 'schemacs', 'init.scm'), 'w').write(
     % SCRATCH_HOOK_LOG)
 
 
+def check_tmm():
+    """The text-mode menu bar (`tmm-menubar`) through M-`.
+
+    The init adds a Zebra > Young Item menu entry whose command says
+    TMM-OK, then M-` opens tmm's minibuffer menu, the shortcut keys walk
+    into the submenu and run the command.
+    """
+    d = tempfile.mkdtemp(prefix="pty-tmm-")
+    cfg = os.path.join(d, "xdg")
+    os.makedirs(os.path.join(cfg, "schemacs"))
+    open(os.path.join(cfg, "schemacs", "init.scm"), "w").write(
+        NO_SPLASH_INIT
+        + "(import (schemacs keymap) (schemacs command))\n"
+        + "(define-command (tmm-check-ping) \"Test.\" (interactive) (message \"TMM-OK\"))\n"
+        + "(let ((m (make-sparse-keymap)))\n"
+        + "  (define-key m (vector 'young) (cons \"Young Item\" tmm-check-ping))\n"
+        + "  (let ((bar (lookup-key *default-keymap* (vector 'menu-bar))))\n"
+        + "    (define-key bar (vector 'zebra) (cons \"Zebra\" m))))\n")
+    screen = screen_of(drive([b"\x1b`",
+                              WAIT(b"up/down to change"),
+                              b"z",
+                              b"y",
+                              WAIT(b"TMM-OK")],
+                             None, config=cfg))
+    problems = []
+    if "gave up waiting" in screen:
+        problems.append("the tmm menu never ran the item: %r" % screen)
+    elif "TMM-OK" not in screen:
+        problems.append("TMM-OK is not on screen: %r" % screen[-200:])
+    return problems
+
+
 def check_shell():
     """`shell' starts an inferior shell in Shell mode.
 
@@ -7561,6 +7593,7 @@ CHECKS = {
     "scratch": check_scratch,
     "comint": check_comint,
     "shell": check_shell,
+    "tmm": check_tmm,
     "inf-groovy": check_inf_groovy,
     "switch-buffer": check_switch_buffer,
     "help-bindings": check_help_bindings,

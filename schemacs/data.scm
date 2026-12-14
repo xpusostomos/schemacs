@@ -35,7 +35,8 @@
     )
 
   (export
-   natnump listp atom stringp sequencep number-to-string floatp
+   natnump listp atom stringp sequencep number-to-string floatp symbolp
+   functionp indirect-function *functionp-symbol-function*
    make-local-variable
    default-value set-default default-boundp
    keywordp type-of
@@ -87,12 +88,45 @@
       (or (not object) (null? object) (pair? object)))
 
     (define (stringp object)
-      ;; GNU Emacs's `stringp' (`data.c:414'): "Return t if OBJECT is a
+      ;; GNU Emacs's `stringp' (`data.c:414`): "Return t if OBJECT is a
       ;; string." The tree's strings are Scheme strings, so this is
       ;; `string?' under Emacs's name - the function Magit and many
       ;; other `.el` ports write.
       ;;--------------------------------------------------------------
       (string? object))
+
+    (define (symbolp object)
+      ;; GNU Emacs's `symbolp' (`data.c:379`): "Return t if OBJECT is a
+      ;; symbol." A Scheme symbol is the same thing here.
+      ;;--------------------------------------------------------------
+      (symbol? object))
+
+    (define *functionp-symbol-function* (make-parameter #f))
+    ;; ^ A symbol's function definition is an obarray lookup in Emacs;
+    ;; this tree has no function obarray, so the resolver that knows the
+    ;; command and keymap registries is installed here by `keyboard.scm`
+    ;; as it loads.
+    (define (functionp object)
+      ;; GNU Emacs's `functionp' (`data.c:2719`): "Return t if OBJECT is
+      ;; a function." A Scheme procedure is a function here; a symbol is
+      ;; one when the resolver installed by `keyboard.scm` finds it.
+      ;;--------------------------------------------------------------
+      (or (procedure? object)
+          (and (symbol? object)
+               (let ((resolve (*functionp-symbol-function*)))
+                 (and resolve (resolve object) #t)))))
+
+    (define (indirect-function object . rest)
+      ;; GNU Emacs's `indirect-function' (`data.c:2557`): "Return the
+      ;; function at the end of OBJECT's function chain. If OBJECT is
+      ;; not a symbol, just return it." C's implementation answers nil
+      ;; for a void symbol (measured: `(indirect-function 'nonexistent)'
+      ;; is nil).
+      ;;--------------------------------------------------------------
+      (if (symbol? object)
+          (let ((resolve (*functionp-symbol-function*)))
+            (and resolve (resolve object)))
+          object))
 
     (define (sequencep object)
       ;; GNU Emacs's `sequencep' (`data.c:472'): "Return t if OBJECT is

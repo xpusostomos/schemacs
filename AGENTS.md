@@ -30557,3 +30557,46 @@ Verification: full suite battery and pty battery on the settled tree
 (see the commit message for counts).  A running editor keeps the code
 it started with; `make -j8 all && make install-local` refreshes the
 installed `se`.
+
+
+# Handoff - `tmm.el`, the text-mode menu bar (2026-12-14)
+
+`(schemacs tmm)` is `lisp/tmm.el` whole, with `test/tmm-test.scm` (15,
+all Emacs 31.1-measured) and the pty check `tmm`.  `imports.scm` is
+regenerated and compiled; DEPARTURES.md's "tmm.el" section has every
+departure and named gap.
+
+Things the next session needs:
+
+* **`tmm-menubar`'s `isearch-mode` arm is the named gap**: this tree's
+  isearch is a command-level loop with no `isearch-mode` variable or
+  `with-isearch-suspended`, so `isearch-tmm-menubar` is not carried.
+* `tmm-get-keymap` evaluates menu-item title/`:visible`/`:enable` forms
+  in `(current-module)` through `%tmm-eval`, which returns
+  self-evaluating strings/numbers/chars/booleans unchanged (Guile's
+  `eval` of a string would read it as code).  A test that uses a form
+  naming a function must import that name into the test module, or use
+  portably shared forms like `(not 't)`.
+* `tmm-define-keys` uses `make-composed-keymap` (keymaps are records,
+  not lists); `tmm--completion-setup-hook` accepts this tree's hook
+  buffer argument, and `tmm-prompt` `parameterize`s
+  `*completion-setup-hook*` rather than adding a local hook.
+* **The new primitives**: `data.scm` `symbolp`, `functionp`,
+  `indirect-function` with the `*functionp-symbol-function*` seam
+  (installed by `command.scm` for commands/autoloads, extended by
+  `keyboard.scm` for keymap names); `menu-bar.scm` `menu-bar-item-at-x`
+  and `*tmm-menubar-function*` (installed by tmm.scm, called by
+  `menu-bar-open`); `xdisp.scm` `get-display-property`;
+  `minibuffer.scm` `completing-read-default` (factored out of
+  `completing-read`) and `self-insert-and-exit`.
+* **The front ends now import `(schemacs shell)` and `(schemacs tmm)`**
+  at startup so M-` and M-x shell do not depend on the user's
+  `imports.scm`.  (Earlier the shell pass had put shell only in
+  `loadup.scm`/`imports.scm`.)
+* **`completing-read-default` and `completing-read`** share the body;
+  `completing-read` delegates by `apply`.  No `completing-read-function`
+  variable is carried.
+* Next in the audit plan's Tier 2: `dired-x`'s omit-mode, `hideshow`,
+  `register`, `follow`, `isearchb`, `visual-wrap`, `string-edit`,
+  `reporter`, `format`, `facemenu`, `xdg`, `mailcap`,
+  `find-func`/`finder`, `delete-selection-mode`, `electric-indent-mode`.

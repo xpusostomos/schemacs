@@ -113,7 +113,7 @@
           *current-keymap*
           *default-keymap*
           *special-event-map* define-key keymap-parent keymap-type?
-          %keymap-lookup lookup-key key-parse
+          %keymap-lookup lookup-key key-parse keymap-by-name
           *menu-item-eval-property-function*
           ;; Emacs's `key-description', which the undefined-key message is
           ;; built out of (`subr.el:1297') - and `single-key-description',
@@ -171,7 +171,7 @@
     ;; `default-value` is `data.c`'s: a minor mode's variable may have no
     ;; buffer-local binding and its global value is what then decides
     ;; whether its keymap is active (`current_active_maps`).
-    (only (schemacs data) default-value)
+    (only (schemacs data) default-value *functionp-symbol-function*)
     ;; `uarg->integer' is `callint.c''s, in the command library the
     ;; commands' interactive specs come from.
     (only (schemacs command) uarg->integer current-prefix-arg
@@ -4644,5 +4644,16 @@ With argument, insert ARG copies of the character."
     ;; reads to tell a mouse event from a key. It is `*last-read-event*`
     ;; here (the display's own event value), and this library owns it.
     (*last-input-event-function* (lambda () (*last-read-event*)))
+
+    ;; A prefix command is a keymap in its function cell in Emacs; here
+    ;; it is a name in the keymap registry. Extend the resolver
+    ;; `command.scm` installed (commands and autoloads) with it, so
+    ;; `functionp` and `indirect-function` answer for prefix commands as
+    ;; Emacs's do.
+    (let ((previous (*functionp-symbol-function*)))
+      (*functionp-symbol-function*
+       (lambda (symbol)
+         (or (keymap-by-name symbol)
+             (and previous (previous symbol))))))
 
     ))

@@ -213,6 +213,7 @@
         (schemacs comint)
         (schemacs pcomplete)
         (schemacs shell)
+        (schemacs tmm)
         (schemacs coding)
         (schemacs international mule-conf)
         (schemacs version)
