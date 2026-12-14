@@ -312,7 +312,18 @@
       ;;--------------------------------------------------------------
       (let ((predicate (if (pair? args) (car args) #f)))
         (if (eq? (collection-type collection) 'function)
-            (collection string predicate #t)
+            ;; A completion table's `t' answer may be a dotted
+            ;; `(COMPLETIONS . BASE-SIZE)' (Emacs's
+            ;; `completion-table-with-quoting' does this). The base-size
+            ;; convention is for the completion-style machinery, which
+            ;; this tree does not carry, so the list is made proper here.
+            (let ((res (collection string predicate #t)))
+              (if (and (pair? res) (not (list? res)))
+                  (let loop ((rest res) (acc '()))
+                    (if (pair? rest)
+                        (loop (cdr rest) (cons (car rest) acc))
+                        (reverse acc)))
+                  res))
             (let loop ((rest (elements-of collection)) (acc '()))
               (cond
                ((null? rest) (reverse acc))

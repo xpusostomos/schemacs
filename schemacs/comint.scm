@@ -68,7 +68,7 @@
           field-beginning field-end field-at-pos
           field-string-no-properties constrain-to-field save-restriction
           widen narrow-to-region save-excursion following-char preceding-char
-          char-after
+          char-after char-before
           bolp bobp eobp eolp
           message format point-marker point-min-marker buffer-string
           compare-buffer-substrings field-string
@@ -79,7 +79,7 @@
           self-insert-command)
     (only (schemacs keyboard) *this-command-keys* command-remapping
           sit-for)
-    (only (schemacs syntax) skip-chars-forward syntax-ppss)
+    (only (schemacs syntax) skip-chars-backward skip-chars-forward syntax-ppss)
     ;; `put` - `fns.c`'s symbol property - for `comint-mode`'s
     ;; `mode-class` (`comint.el:703`), which `view-mode-enter` reads.
     (only (schemacs symbol-props) put)
@@ -93,13 +93,16 @@
     (only (schemacs subr)
           run-hooks run-hook-with-args add-hook with-silent-modifications
           remq user-error with-temp-buffer ignore
+          run-hook-with-args-until-success
           string-trim string-suffix-p string-replace
           posn-point event-end posn-window)
     (only (schemacs search)
           re-search-backward re-search-forward looking-at string-match
           replace-match regexp-quote match-beginning match-end match-string
-          looking-at-p search-forward save-match-data)
+          looking-at-p search-forward save-match-data set-match-data)
     (only (schemacs character) kbd)
+    (only (schemacs env) getenv)
+    (only (schemacs core regexp-opt) regexp-opt-charset)
     (only (schemacs simple) copy-region-as-kill push-mark kill-region
           kill-whole-line just-one-space *last-command* *this-command*
           fundamental-mode string-empty-p)
@@ -111,7 +114,12 @@
     (only (schemacs fileio) file-name-directory-part)
     (only (schemacs fileio) file-readable-p file-writable-p
           file-accessible-directory-p file-name-nondirectory-part
-          file-exists-p file-directory-p substitute-in-file-name)
+          file-exists-p file-directory-p file-name-absolute-p
+          substitute-in-file-name)
+    (only (schemacs minibuffer)
+          completion-in-region completion-file-name-table
+          complete-with-action completion-table-with-quoting minibufferp
+          *read-file-name-completion-ignore-case*)
     (only (schemacs coding) coding-system-change-eol-conversion)
     (only (schemacs process)
           start-file-process processp process-buffer process-mark
@@ -161,6 +169,18 @@
           *password-word-equivalents* *password-colon-equivalents*))
 
   (export comint-mode comint-mode-map
+          comint-bol comint-completion-at-point comint-filename-completion
+          comint-dynamic-complete-filename comint-completion-file-name-table
+          comint--complete-file-name-data comint-completion-addsuffix
+          set!comint-completion-addsuffix comint-completion-fignore
+          set!comint-completion-fignore comint-dynamic-complete-functions
+          set!comint-dynamic-complete-functions comint-unquote-function
+          set!comint-unquote-function comint-requote-function
+          set!comint-requote-function
+          comint-word comint-substitute-in-file-name
+          comint--match-partial-filename comint--unquote&requote-argument
+          comint--unquote-argument comint-match-partial-filename
+          comint-quote-filename comint--requote-argument
           make-comint-in-buffer make-comint comint-exec comint-exec-1
           comint-term-environment comint-check-proc comint-nonblank-p
           comint-output-filter comint-snapshot-last-prompt
@@ -614,6 +634,174 @@ executed once, when the buffer is created."
       (buffer-local-value (current-buffer) 'comint-file-name-quote-list #f))
     (define (set!comint-file-name-quote-list v)
       (set-buffer-local-value! (current-buffer) 'comint-file-name-quote-list v))
+
+    (define (comint-completion-addsuffix)
+      (buffer-local-value (current-buffer) 'comint-completion-addsuffix
+                          (*comint-completion-addsuffix*)))
+    (define (set!comint-completion-addsuffix v)
+      (set-buffer-local-value! (current-buffer) 'comint-completion-addsuffix v))
+    (define (comint-completion-fignore)
+      (buffer-local-value (current-buffer) 'comint-completion-fignore
+                          (*comint-completion-fignore*)))
+    (define (set!comint-completion-fignore v)
+      (set-buffer-local-value! (current-buffer) 'comint-completion-fignore v))
+    (define (comint-dynamic-complete-functions)
+      (buffer-local-value (current-buffer) 'comint-dynamic-complete-functions
+                          (*comint-dynamic-complete-functions*)))
+    (define (set!comint-dynamic-complete-functions v)
+      (set-buffer-local-value! (current-buffer) 'comint-dynamic-complete-functions v))
+    (define (comint-unquote-function)
+      (buffer-local-value (current-buffer) 'comint-unquote-function
+                          (*comint-unquote-function*)))
+    (define (set!comint-unquote-function v)
+      (set-buffer-local-value! (current-buffer) 'comint-unquote-function v))
+    (define (comint-requote-function)
+      (buffer-local-value (current-buffer) 'comint-requote-function
+                          (*comint-requote-function*)))
+    (define (set!comint-requote-function v)
+      (set-buffer-local-value! (current-buffer) 'comint-requote-function v))
+
+
+    ;;----------------------------------------------------------------
+    ;; File name at point, quoting and unquoting - `comint.el:3296'-`:3412'
+    ;;----------------------------------------------------------------
+
+    (define (%char-code c)
+      ;; Emacs compares characters as integers; this tree's `char-after'
+      ;; and friends answer character objects. The tests are written
+      ;; with Emacs's letter (`?\\' etc.), so each is converted.
+      (cond ((not c) -1)
+            ((char? c) (char->integer c))
+            (else c)))
+
+    (define (%comint-quote-char-member? c lst)
+      (and c lst
+           (memv (%char-code c)
+                 (map (lambda (x) (%char-code x)) lst))))
+
+    (define (comint-word word-chars)
+      "Return the word of WORD-CHARS at point, or nil if none is found.
+Word constituents are considered to be those in WORD-CHARS, which is like the
+inside of a \"[...]\" (see `skip-chars-forward'), plus all non-ASCII characters."
+      ;; FIXME: Need to handle "..." and '...' quoting in shell.el!
+      (let ((beg
+             (save-excursion
+               (let ((giveup #f))
+                 (while (not giveup)
+                   (let ((startpoint (point)))
+                     (skip-chars-backward (concat "\\\\" word-chars))
+                     (if (and (eqv? (%char-code (char-before (- (point) 1))) 92)
+                              (%comint-quote-char-member?
+                               (char-before) (comint-file-name-quote-list)))
+                         (forward-char -2))
+                     ;; FIXME: This isn't consistent with Bash, at least --
+                     ;; not all non-ASCII chars should be word constituents.
+                     (if (and (not (bobp)) (>= (%char-code (char-before)) 128))
+                         (forward-char -1))
+                     (if (= (point) startpoint)
+                         (set! giveup #t)))))
+               (point))))
+        (if (< beg (point))
+            (let ((end
+                   (save-excursion
+                     (let ((giveup #f))
+                       (while (not giveup)
+                         (let ((startpoint (point)))
+                           (skip-chars-forward (concat "\\\\" word-chars))
+                           (if (and (eqv? (%char-code (char-before)) 92)
+                                    (%comint-quote-char-member?
+                                     (char-after) (comint-file-name-quote-list)))
+                               (forward-char 1))
+                           (if (and (not (eobp))
+                                    (>= (%char-code (char-after)) 128))
+                               (forward-char 1))
+                           (if (= (point) startpoint)
+                               (set! giveup #t)))))
+                     (point))))
+              ;; Set match-data to match the entire string.
+              (set-match-data (list beg end))
+              (match-string 0))
+            #f)))
+
+    (define (comint-substitute-in-file-name filename)
+      "Return FILENAME with environment variables substituted.
+Supports additional environment variable syntax of the command
+interpreter (e.g., the percent notation of cmd.exe on Windows)."
+      ;; `system-type` is GNU/Linux here, so the w32 percent notation arm
+      ;; is not carried.
+      (substitute-in-file-name filename))
+
+    (define (comint--match-partial-filename)
+      "Return the filename at point as-is, or nil if none is found.
+See `comint-word'."
+      (comint-word (comint-file-name-chars)))
+
+    (define (comint--unquote&requote-argument qstr . rest)
+      ;; GNU Emacs's `comint--unquote&requote-argument' (`comint.el:3357').
+      ;; The `system-type` percent arm is not carried (GNU/Linux here).
+      (let ((upos (if (pair? rest) (or (car rest) 0) 0))
+            (qpos 0)
+            (ustrs '())
+            (qupos #f)
+            (re (concat
+                 "\\$\\(?:\\([[:alpha:]][[:alnum:]]*\\)"
+                 "\\|{\\(?1:[^{}]+\\)}\\)"
+                 (if (comint-file-name-quote-list)
+                     "\\|\\\\\\(.\\)"
+                     ""))))
+        (define (push str end)
+          (set! ustrs (cons str ustrs))
+          (set! upos (- upos (string-length str)))
+          (unless (or qupos (> upos 0))
+            (set! qupos (if (< end 0) (- end) (+ upos end)))))
+        (let ((match (string-match re qstr qpos)))
+          (while match
+            (push (substring qstr qpos match) match)
+            (cond
+             ((match-beginning 2)
+              (push (match-string 2 qstr) (match-end 0)))
+             ((match-beginning 1)
+              (push (getenv (match-string 1 qstr)) (- (match-end 0))))
+             (else
+              (error "Unexpected case in comint--unquote&requote-argument!")))
+            (set! qpos (match-end 0))
+            (set! match (string-match re qstr qpos))))
+        (push (substring qstr qpos) (string-length qstr))
+        (list (mapconcat (lambda (s) s) (reverse ustrs) "")
+              qupos
+              comint-quote-filename)))
+
+    (define (comint--unquote-argument str)
+      (car (comint--unquote&requote-argument str)))
+
+    (define (comint-match-partial-filename)
+      "Return the unquoted&expanded filename at point, or nil if none is found.
+Environment variables are substituted. See `comint-word'."
+      (let ((filename (comint--match-partial-filename)))
+        (and filename (comint--unquote-argument filename))))
+
+    (define (comint-quote-filename filename)
+      "Return FILENAME with magic characters quoted.
+Magic characters are those in `comint-file-name-quote-list'."
+      (let ((qlist (comint-file-name-quote-list)))
+        (if (not qlist)
+            filename
+            (let ((regexp (regexp-opt-charset
+                           (map (lambda (c) (%char-code c)) qlist))))
+              (save-match-data
+                (let ((i 0))
+                  (let ((m (string-match regexp filename i)))
+                    (while m
+                      (set! filename (replace-match "\\\\\\&" #f #f filename))
+                      (set! i (+ (match-end 0) 1))
+                      (set! m (string-match regexp filename i))))
+                  filename))))))
+
+    (define (comint--requote-argument upos qstr)
+      ;; See `completion-table-with-quoting'.
+      (let ((res (comint--unquote&requote-argument qstr upos)))
+        (cons (nth 1 res) (nth 2 res))))
+
     (define (comint-last-prompt)
       (buffer-local-value (current-buffer) 'comint-last-prompt #f))
     (define (set!comint-last-prompt v)
@@ -626,6 +814,28 @@ executed once, when the buffer is created."
     (define (set!comint-preoutput-filter-functions v)
       (set-buffer-local-value! (current-buffer)
                                'comint-preoutput-filter-functions v))
+
+    (define-custom *comint-completion-addsuffix* #t
+      "If non-nil, add ` ' to file names.
+It can either be a string FILESUFFIX or a cons (DIRSUFFIX . FILESUFFIX)
+where DIRSUFFIX is ignored and FILESUFFIX is a string added on unambiguous
+or exact completion."
+      :type '(choice (const :tag "None" nil)
+                     (const :tag "Add SPC" t)
+                     (string :tag "File suffix")
+                     (cons :tag "Obsolete suffix pair"
+                           (string :tag "Ignored")
+                           (string :tag "File suffix")))
+      :group 'comint-completion)
+
+    (define-custom *comint-completion-fignore* '()
+      "List of suffixes to be disregarded during file completion."
+      :type '(repeat (string :tag "Suffix")) :group 'comint-completion)
+
+    (define *comint-unquote-function* (make-parameter comint--unquote-argument))
+    (define *comint-requote-function* (make-parameter comint--requote-argument))
+
+    (define *comint-dynamic-complete-functions* (make-parameter '()))
 
     (define-custom *comint-inhibit-carriage-motion* #f
       "If nil, Comint will interpret `carriage control' characters in output.
@@ -2656,6 +2866,99 @@ the process mark is at the beginning of the accumulated input."
         (message "Process mark set")))
 
     ;;----------------------------------------------------------------
+    ;; Completion at point (`comint.el:3414'-`:3520'); the parts shell's
+    ;; `shell-dynamic-complete-functions' names.
+    ;;----------------------------------------------------------------
+
+    (define (comint-completion-at-point)
+      ;; GNU Emacs's `comint-completion-at-point' (`comint.el:3414').
+      ;;--------------------------------------------------------------
+      (run-hook-with-args-until-success (comint-dynamic-complete-functions)))
+
+    (define (comint-completion-file-name-table string pred action)
+      ;; GNU Emacs's `comint-completion-file-name-table' (`comint.el:3442').
+      ;;--------------------------------------------------------------
+      (if (not (file-name-absolute-p string))
+          (completion-file-name-table string pred action)
+          (cond
+           ((or (eq? action #t) (eq? action 'lambda))
+            (completion-file-name-table
+             (concat (comint-file-name-prefix) string) pred action))
+           ((not action)
+            (let ((res (completion-file-name-table
+                        (concat (comint-file-name-prefix) string) pred action)))
+              (if (and (string? res)
+                       (string-match
+                        (concat "\\`" (regexp-quote (comint-file-name-prefix)))
+                        res))
+                  (substring res (match-end 0))
+                  res)))
+           (else (completion-file-name-table string pred action)))))
+
+    (define (comint--complete-file-name-data)
+      ;; GNU Emacs's `comint--complete-file-name-data' (`comint.el:3468'):
+      ;; "Return the completion data for file name at point."
+      ;;--------------------------------------------------------------
+      (let* ((filesuffix
+              (let ((suffix (comint-completion-addsuffix)))
+                (cond ((not suffix) "")
+                      ((string? suffix) suffix)
+                      ((not (pair? suffix)) " ")
+                      (else (cdr suffix)))))
+             (filename (comint--match-partial-filename))
+             (filename-beg (if filename (match-beginning 0) (point)))
+             (filename-end (if filename (match-end 0) (point)))
+             (table
+              (completion-table-with-quoting
+               comint-completion-file-name-table
+               (comint-unquote-function)
+               (comint-requote-function))))
+        (nconc
+         (list
+          filename-beg filename-end
+          (lambda (string pred action)
+            (parameterize ((*read-file-name-completion-ignore-case*
+                            (*read-file-name-completion-ignore-case*)))
+              (parameterize ((*comint-completion-fignore*
+                              (comint-completion-fignore)))
+                (complete-with-action action table string pred))))
+         (if (zero? (string-length filesuffix))
+             '()
+             (list ':exit-function
+                   (lambda (_s status)
+                     (when (eq? status 'finished)
+                       (if (looking-at (regexp-quote filesuffix))
+                           (goto-char (match-end 0))
+                           (insert filesuffix))))))))))
+
+    (define (comint-filename-completion)
+      ;; GNU Emacs's `comint-filename-completion' (`comint.el:3437').
+      ;;--------------------------------------------------------------
+      (if (comint--match-partial-filename)
+          (comint--complete-file-name-data)
+          #f))
+
+    (define-command (comint-dynamic-complete-filename)
+      "Dynamically complete the filename at point.
+Completes if after a filename."
+      (interactive '())
+      (when (comint--match-partial-filename)
+        (unless (minibufferp)
+          (message "Completing file name..."))
+        (let ((data (comint--complete-file-name-data)))
+          (completion-in-region (nth 0 data) (nth 1 data) (nth 2 data)))))
+
+    (define (comint-bol . rest)
+      "Go to the beginning of line, then skip past the prompt, if any.
+If prefix argument is given, the prompt is not skipped."
+      (let ((arg (and (pair? rest) (car rest))))
+        (if arg
+            ;; Unlike `beginning-of-line', forward-line ignores field
+            ;; boundaries.
+            (forward-line 0)
+            (goto-char (comint-line-beginning-position)))))
+
+    ;;----------------------------------------------------------------
     ;; The keymap bindings (`comint.el:548'-`:650'), after the commands:
     ;; a Scheme keymap holds procedures.
     ;;----------------------------------------------------------------
@@ -2695,5 +2998,9 @@ the process mark is at the beginning of the accumulated input."
     ;; filter (`comint-output-filter`, for carriage motion). Installed
     ;; after both definitions, as every same-library seam is.
     (*comint-term-environment-function* comint-term-environment)
-    (*shell-command-process-filter-function* comint-output-filter)))
+    (*shell-command-process-filter-function* comint-output-filter)
+
+    (*comint-dynamic-complete-functions*
+     (list comint-c-a-p-replace-by-expanded-history
+           comint-filename-completion))))
 

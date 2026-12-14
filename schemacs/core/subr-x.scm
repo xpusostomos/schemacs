@@ -49,11 +49,11 @@
     (only (schemacs data) natnump)
     ;; `string-suffix-p` is `subr.el`'s; `subr.scm` imports neither this
     ;; library nor anything that imports it, so this is not a cycle.
-    (only (schemacs subr) string-suffix-p)
+    (only (schemacs subr) string-suffix-p string-trim replace-regexp-in-string)
     (only (schemacs fns) %substring mapconcat))
 
   (export string-limit string-pad string-join string-remove-suffix
-          string-truncate-left
+          string-clean-whitespace string-truncate-left
           when-let* if-let* and-let* thread-first thread-last)
 
   (begin
@@ -184,6 +184,12 @@
     ;;----------------------------------------------------------------
     ;; `string-limit` (`subr-x.el:178')
     ;;----------------------------------------------------------------
+
+    (define (string-clean-whitespace string)
+      "Clean up whitespace in STRING."
+      (let ((blank "[[:blank:]\r\n]+"))
+        (string-trim (replace-regexp-in-string blank " " string #t #t)
+                     blank blank)))
 
     (define (string-pad string length . rest)
       ;; GNU Emacs's `string-pad' (`subr-x.el:260'): "Pad STRING to

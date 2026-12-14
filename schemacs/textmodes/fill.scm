@@ -141,7 +141,8 @@
           comment-indent-default comment-column comment-styles
           *comment-style* *comment-multi-line* comment-multi-line
           *comment-auto-fill-only-comments*)
-    (only (schemacs minibuffer) minibufferp minibuffer-prompt-end)
+    (only (schemacs minibuffer) minibufferp minibuffer-prompt-end
+          fill-common-string-prefix)
     (only (schemacs custom) define-custom)
     ;; `uarg->integer` is `define-minor-mode`'s: the interactive form it
     ;; generates for `auto-fill-mode` reads it when a prefix is given, and
@@ -575,19 +576,6 @@ Remove indentation from each line."
                               (else 1))))))
                  m0e))
               (loop))))))
-
-    (define (fill-common-string-prefix s1 s2)
-      ;; GNU Emacs's `fill-common-string-prefix' (`fill.el:229'):
-      ;; "Return the longest common prefix of strings S1 and S2, or nil
-      ;; if none."
-      ;;--------------------------------------------------------------
-      (let ((cmp (compare-strings s1 #f #f s2 #f #f)))
-        (if (eq? cmp #t)
-            s1
-            (let ((cmp (- (abs cmp) 1)))
-              (if (zero? cmp)
-                  #f
-                  (substring s1 0 cmp))))))
 
     (define (fill-match-adaptive-prefix)
       ;; GNU Emacs's `fill-match-adaptive-prefix' (`fill.el:238').

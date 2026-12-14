@@ -81,6 +81,7 @@
     ;; which the completion map is built with - this library's `km:' names
     ;; are the keymap library's, not this one's.)
     (only (schemacs textprop)
+          add-text-properties text-properties-at
           get-text-property put-text-property remove-text-properties
           ;; `completion-list-candidate-at-point` walks the
           ;; `completion--string` run, as `simple.el:10557` does.
@@ -146,8 +147,10 @@
     ;; `xdisp.c''s and sits beside it there - because `editfns' only
     ;; re-exports the one name. The search primitives are `search.c''s,
     ;; which have their own library now (`zap-to-char' walks with them).
+    (only (schemacs core cl-macs) cl-assert)
     (only (schemacs editfns)
           bolp buffer-size buffer-substring buffer-substring-no-properties
+          propertize
           char-after char-before delete-region eobp eolp forward-line goto-char
           insert mark-marker
           ;; `choose-completion-string` reads the text from
@@ -166,11 +169,11 @@
           narrow-map
           text-editor-cursor-column text-editor-cursor-line)
     (only (schemacs fns) %count-lines concat string-search compare-strings
-          delete nth nthcdr plist-get hash-table-p)
+          delete nth nthcdr plist-get hash-table-p nconc)
     ;; `forward-char' is `cmds.c''s and lives in `(schemacs cmds)'.
     (only (schemacs cmds) backward-char forward-char)
-    (only (schemacs search) match-beginning search-backward search-forward
-          string-match string-match-p)
+    (only (schemacs search) match-beginning match-end regexp-quote
+          search-backward search-forward string-match string-match-p)
     ;; `current-column' is indent.c's, which this library is the first
     ;; user of - `set-fill-column''s bare-C-u case reads it.
     ;; `line-next-start' and `window-line-rows-at' are what
@@ -301,7 +304,8 @@
     (only (schemacs eval) *debugger* run-hook-wrapped funcall)
     (only (schemacs subr) apply-partially assq-delete-all
           error-message-string last user-error add-hook remove-hook
-          car-safe
+          car-safe delq string-prefix-p string-suffix-p
+          string-equal-ignore-case
           ;; `choose-completion`'s EVENT is the posn of the click or key;
           ;; these are `subr.el`'s accessors.
           event-start posn-window posn-point
@@ -395,7 +399,9 @@
    assoc-string
    complete-with-action completion-table-with-context
    completion-table-with-predicate completion-table-with-metadata
-   completion-table-case-fold
+   completion-table-case-fold completion-table-subvert
+   completion-table-with-quoting completion-metadata
+   fill-common-string-prefix
    completion-file-name-table
    *read-file-name-completion-ignore-case*
    minibuffer-visible-completions--maybe-compose-map
@@ -3176,6 +3182,259 @@ The completion method is determined by `completion-at-point-functions'."
         (lambda (string pred action)
           (parameterize ((*completion-ignore-case* (not dont-fold)))
             (complete-with-action action table string pred)))))
+
+
+    (define (completion-metadata string table pred)
+      ;; GNU Emacs's `completion-metadata' (`minibuffer.el:117'): "Return
+      ;; the metadata of elements to complete at the end of STRING. ...
+      ;; The metadata of a completion table should be constant between
+      ;; two boundaries."
+      ;;--------------------------------------------------------------
+      (let ((metadata (if (procedure? table)
+                          (table string pred 'metadata))))
+        (cons 'metadata
+              (if (and (pair? metadata) (eq? (car metadata) 'metadata))
+                  (cdr metadata)
+                  '()))))
+
+    (define (fill-common-string-prefix s1 s2)
+      ;; GNU Emacs's `fill-common-string-prefix' (`fill.el:229'):
+      ;; "Return the longest common prefix of strings S1 and S2, or nil
+      ;; if none."
+      ;;
+      ;; **Placement departure**: Emacs has it in fill.el, but
+      ;; `completion-table-with-quoting' (minibuffer.el:682) uses it and
+      ;; fill is above this library; `textmodes/fill.scm' imports and
+      ;; re-exports it.
+      ;;--------------------------------------------------------------
+      (let ((cmp (compare-strings s1 #f #f s2 #f #f)))
+        (if (eq? cmp #t)
+            s1
+            (let ((cmp (- (abs cmp) 1)))
+              (if (zero? cmp)
+                  #f
+                  (substring s1 0 cmp))))))
+
+    (define (completion-table-subvert table s1 s2)
+      ;; GNU Emacs's `completion-table-subvert' (`minibuffer.el:344'):
+      ;; "Return a completion table from TABLE with S1 replaced by S2."
+      ;;--------------------------------------------------------------
+      (lambda (string pred action)
+        (let* ((str (if (string-prefix-p s1 string (*completion-ignore-case*))
+                        (concat s2 (substring string (string-length s1)))
+                        #f))
+               (res (if str (complete-with-action action table str pred))))
+          (if (or res (and (pair? action) (eq? (car action) 'boundaries)))
+              (cond
+               ((and (pair? action) (eq? (car action) 'boundaries))
+                (let ((beg (or (and (pair? res) (eq? (car res) 'boundaries)
+                                    (cadr res))
+                               0)))
+                  (cons 'boundaries
+                        (cons (min (string-length string)
+                                   (max (string-length s1)
+                                        (+ beg (- (string-length s1)
+                                                  (string-length s2)))))
+                              (and (pair? res) (eq? (car res) 'boundaries)
+                                   (cddr res))))))
+               ((string? res)
+                (if (string-prefix-p s2 res (*completion-ignore-case*))
+                    (concat s1 (substring res (string-length s2)))
+                    #f))
+               ((eq? action #t)
+                (let ((bounds (completion-boundaries str table pred "")))
+                  (if (>= (car bounds) (string-length s2))
+                      res
+                      (let ((re (concat "\\`"
+                                        (regexp-quote
+                                         (substring s2 (car bounds))))))
+                        (delq #f
+                              (map (lambda (c)
+                                     (if (string-match re c)
+                                         (substring c (match-end 0))
+                                         #f))
+                                   res))))))
+               (else res))
+              #f))))
+
+    (define (completion--twq-try string ustring completion point
+                                 unquote requote)
+      ;; GNU Emacs's `completion--twq-try' (`minibuffer.el:682').
+      ;;--------------------------------------------------------------
+      (let* ((prefix (fill-common-string-prefix ustring completion))
+             (suffix (substring completion (max point (string-length prefix))))
+             (qpair (requote (string-length prefix) string))
+             (qpos (car qpair))
+             (qfun (cdr qpair))
+             (qstr1 (if (> point (string-length prefix))
+                        (qfun (substring completion (string-length prefix)
+                                         point))
+                        ""))
+             (qsuffix (qfun suffix))
+             (qstring (concat (substring string 0 qpos) qstr1 qsuffix))
+             (qpoint (cond ((zero? point) 0)
+                           ((> point (string-length prefix))
+                            (+ qpos (string-length qstr1)))
+                           (else (car (requote point string))))))
+        (if (equal? (unquote qstring) completion)
+            (cons qstring qpoint)
+            (let ((qstr (qfun completion)))
+              (cons qstr (string-length qstr))))))
+
+    (define (%completion-proper-list lst)
+      ;; A completion table's `t' answer may be a dotted
+      ;; `(COMPLETIONS . BASE-SIZE)'; the list operations below need a
+      ;; proper list (the base size is not used by this renderer).
+      (if (and (pair? lst) (not (list? lst)))
+          (let loop ((rest lst) (acc '()))
+            (if (pair? rest)
+                (loop (cdr rest) (cons (car rest) acc))
+                (reverse acc)))
+          lst))
+
+    (define (%completion-last-pair lst)
+      ;; Emacs's `(last LIST)' is the last *cons*, and tolerates a dotted
+      ;; list; this tree's `last' is list-only.
+      (if (pair? lst)
+          (let loop ((l lst))
+            (if (pair? (cdr l)) (loop (cdr l)) l))
+          #f))
+
+    (define (completion--twq-all string ustring completions boundary
+                                 _unquote requote)
+      ;; GNU Emacs's `completion--twq-all' (`minibuffer.el:709').
+      ;;--------------------------------------------------------------
+      (if (not (pair? completions))
+          #f
+          (let* ((completions (%completion-proper-list completions))
+                 (prefix
+                  ;; Emacs binds `completion-regexp-list` to nil here;
+                  ;; this tree does not carry that variable at all.
+                  (try-completion "" (cons (substring ustring boundary)
+                                           completions)))
+                 (qpair (requote (+ boundary (string-length prefix)) string))
+                 (qfullpos (car qpair))
+                 (qfun (cdr qpair))
+                 (qfullprefix (substring string 0 qfullpos))
+                 (qboundary (car (requote boundary string))))
+            (cl-assert (<= qboundary qfullpos))
+            (let* ((qprefix (propertize (substring qfullprefix qboundary)
+                                        'face 'completions-common-part))
+                   (last (%completion-last-pair completions)))
+              (when (pair? last) (set-cdr! last '()))
+              (nconc
+               (map (lambda (completion)
+                      (cl-assert (string-prefix-p prefix completion
+                                                  (*completion-ignore-case*)))
+                      (let* ((new (substring completion (string-length prefix)))
+                             (qnew (qfun new))
+                             (qprefix
+                              (if (not (*completion-ignore-case*))
+                                  qprefix
+                                  (let* ((rest (substring completion
+                                                          0 (string-length prefix)))
+                                         (qrest (qfun rest)))
+                                    (if (string-equal-ignore-case qprefix qrest)
+                                        (propertize qrest 'face
+                                                    'completions-common-part)
+                                        qprefix))))
+                             (qcompletion (concat qprefix qnew)))
+                        (add-text-properties 0 1 (text-properties-at 0 completion)
+                                             qcompletion)
+                        (put-text-property 0 1 'completion--unquoted
+                                           completion qcompletion)
+                        qcompletion))
+                    completions)
+               qboundary)))))
+
+    (define (completion-table-with-quoting table unquote requote)
+      ;; GNU Emacs's `completion-table-with-quoting'
+      ;; (`minibuffer.el:530'): "Return a new completion table operating
+      ;; on quoted text."
+      ;;--------------------------------------------------------------
+      (lambda (string pred action)
+        (cond
+         ((eq? action 'metadata)
+          (append (completion-metadata string table pred)
+                  '((completion--unquote-requote . t))))
+         ((eq? action 'lambda)
+          (let ((ustring (unquote string)))
+            (test-completion ustring table pred)))
+         ((and (pair? action) (eq? (car action) 'boundaries))
+          (let* ((ustring (unquote string))
+                 (qsuffix (cdr action))
+                 (ufull (if (zero? (string-length qsuffix))
+                            ustring
+                            (unquote (concat string qsuffix))))
+                 (usuffix (if (string-prefix-p ustring ufull)
+                              (substring ufull (string-length ustring))
+                              qsuffix))
+                 (boundaries (completion-boundaries ustring table pred usuffix))
+                 (qlboundary (car (requote (car boundaries) string)))
+                 (qrboundary (if (zero? (cdr boundaries))
+                                 0
+                                 (let* ((urfullboundary
+                                         (+ (cdr boundaries)
+                                            (string-length ustring))))
+                                   (- (car (requote urfullboundary
+                                                    (concat string qsuffix)))
+                                      (string-length string))))))
+            (cons 'boundaries (cons qlboundary qrboundary))))
+         ((not action)
+          (let* ((ustring (unquote string))
+                 (completion (try-completion ustring table pred)))
+            (if (not (string? completion))
+                completion
+                (car (completion--twq-try string ustring completion 0
+                                          unquote requote)))))
+         ((eq? action #t)
+          (let* ((ustring (unquote string))
+                 (completions (%completion-proper-list
+                               (all-completions ustring table pred)))
+                 (boundary (car (completion-boundaries ustring table pred "")))
+                 (completions (completion--twq-all
+                               string ustring completions boundary
+                               unquote requote))
+                 (last (%completion-last-pair completions)))
+            (when (pair? last) (set-cdr! last '()))
+            completions))
+         ((eq? action 'completion--unquote)
+          ;; PRED is really a POINT in STRING.
+          (let* ((qpos pred)
+                 (ustring (unquote string))
+                 (uprefix (unquote (substring string 0 qpos)))
+                 (uqpos (if (string-prefix-p uprefix ustring)
+                            (string-length uprefix)
+                            (let ((usuffix (unquote (substring string qpos))))
+                              (if (string-suffix-p usuffix ustring)
+                                  (- (string-length ustring)
+                                     (string-length usuffix))
+                                  (quotient
+                                   (+ (min (string-length uprefix)
+                                           (string-length ustring))
+                                      (max (- (string-length ustring)
+                                              (string-length usuffix))
+                                           0))
+                                   2))))))
+            (list ustring table uqpos
+                  (lambda (unquoted-result op)
+                    (cond
+                     ((= op 1)
+                      (if (not (string? (car-safe unquoted-result)))
+                          unquoted-result
+                          (completion--twq-try
+                           string ustring
+                           (car unquoted-result) (cdr unquoted-result)
+                           unquote requote)))
+                     ((= op 2)
+                      (let* ((last (%completion-last-pair unquoted-result))
+                             (base (or (and (pair? last) (cdr last)) 0)))
+                        (when (pair? last)
+                          (set-cdr! last '())
+                          (completion--twq-all string ustring
+                                               unquoted-result base
+                                               unquote requote)))))))))
+         (else #f))))
 
     (define (completion-table-with-metadata table metadata)
       ;; GNU Emacs's `completion-table-with-metadata' (`minibuffer.el:335').
