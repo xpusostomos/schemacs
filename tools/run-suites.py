@@ -56,6 +56,7 @@ SUITES = [
     'test/cmds-test.scm',
     'test/coding-test.scm',
     'test/comint-test.scm',
+    'test/pcomplete-test.scm',
     'test/command-test.scm',
     'test/core/cl-extra-test.scm',
     'test/core/cl-indent-test.scm',

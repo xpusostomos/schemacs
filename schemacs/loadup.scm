@@ -211,6 +211,7 @@
         (schemacs cmds)
         (schemacs auth-source)
         (schemacs comint)
+        (schemacs pcomplete)
         (schemacs coding)
         (schemacs international mule-conf)
         (schemacs version)

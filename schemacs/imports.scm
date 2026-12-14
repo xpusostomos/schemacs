@@ -165,6 +165,7 @@
     (schemacs pages)
     (schemacs paren)
     (schemacs password-cache)
+    (schemacs pcomplete)
     (except (schemacs print)  *standard-output*)
     (except (schemacs process)  *process-environment*)
     (schemacs progmodes cc-align)
@@ -206,7 +207,7 @@
     (schemacs tabify)
     (schemacs term tty-colors)
     (schemacs test-display)
-    (except (schemacs textmodes fill)  *inhibit-auto-fill*)
+    (except (schemacs textmodes fill)  fill-common-string-prefix *inhibit-auto-fill*)
     (except (schemacs textmodes paragraphs)  *use-hard-newlines* *page-delimiter* page-delimiter set!page-delimiter)
     (schemacs textmodes text-mode)
     (schemacs textprop)
@@ -3534,6 +3535,11 @@
     combine-change-calls
     combine-change-calls-1
     combine-windows
+    comint--complete-file-name-data
+    comint--match-partial-filename
+    comint--requote-argument
+    comint--unquote&requote-argument
+    comint--unquote-argument
     comint-accum-marker
     comint-accumulate
     comint-add-to-input-history
@@ -3548,6 +3554,10 @@
     comint-check-proc
     comint-check-source
     comint-clear-buffer
+    comint-completion-addsuffix
+    comint-completion-at-point
+    comint-completion-fignore
+    comint-completion-file-name-table
     comint-continue-subjob
     comint-copy-old-input
     comint-delchar-or-maybe-eof
@@ -3555,6 +3565,8 @@
     comint-delete-output
     comint-delim-arg
     comint-delimiter-argument-list
+    comint-dynamic-complete-filename
+    comint-dynamic-complete-functions
     comint-eol-on-send
     comint-exec
     comint-exec-1
@@ -3563,6 +3575,7 @@
     comint-file-name-chars
     comint-file-name-prefix
     comint-file-name-quote-list
+    comint-filename-completion
     comint-forward-matching-input
     comint-get-next-from-history
     comint-get-old-input
@@ -3588,6 +3601,7 @@
     comint-last-prompt
     comint-line-beginning-position
     comint-magic-space
+    comint-match-partial-filename
     comint-matching-input-from-input-string
     comint-mode
     comint-mode-hook
@@ -3612,11 +3626,13 @@
     comint-prompt-regexp
     comint-ptyp
     comint-quit-subjob
+    comint-quote-filename
     comint-read-input-ring
     comint-read-noecho
     comint-regexp-arg
     comint-replace-by-expanded-history
     comint-replace-by-expanded-history-before-point
+    comint-requote-function
     comint-restore-input
     comint-save-input-ring-index
     comint-search-arg
@@ -3636,12 +3652,15 @@
     comint-stop-subjob
     comint-stored-incomplete-input
     comint-strip-ctrl-m
+    comint-substitute-in-file-name
     comint-term-environment
     comint-truncate-buffer
+    comint-unquote-function
     comint-update-fence
     comint-use-prompt-regexp
     comint-watch-for-password-prompt
     comint-within-quotes
+    comint-word
     command-advice-add!
     command-advice-remove!
     command-api
@@ -3884,14 +3903,17 @@
     completion-list-mode
     completion-list-mode-hook
     completion-list-mode-map
+    completion-metadata
     completion-setup-function
     completion-styles-alist
     completion-substring-all-completions
     completion-substring-try-completion
     completion-table-case-fold
+    completion-table-subvert
     completion-table-with-context
     completion-table-with-metadata
     completion-table-with-predicate
+    completion-table-with-quoting
     completion-try-completion
     completions-header-string
     concat
@@ -7657,6 +7679,84 @@
     pcase-let*
     pcase-let*-strict
     pcase-setq
+    pcomplete
+    pcomplete--common-suffix
+    pcomplete--entries
+    pcomplete--here
+    pcomplete-actual-arg
+    pcomplete-all-entries
+    pcomplete-allow-modifications
+    pcomplete-arg
+    pcomplete-autolist
+    pcomplete-begin
+    pcomplete-comint-setup
+    pcomplete-command-completion-function
+    pcomplete-command-name
+    pcomplete-command-name-function
+    pcomplete-compare-entry-function
+    pcomplete-completions
+    pcomplete-completions-at-point
+    pcomplete-continue
+    pcomplete-current-completions
+    pcomplete-cycle-completions
+    pcomplete-cycle-cutoff-length
+    pcomplete-default-completion-function
+    pcomplete-default-exit-function
+    pcomplete-dir-ignore
+    pcomplete-dirs
+    pcomplete-dirs-or-entries
+    pcomplete-do-complete
+    pcomplete-entries
+    pcomplete-executables
+    pcomplete-exit-function
+    pcomplete-expand
+    pcomplete-expand-and-complete
+    pcomplete-expand-before-complete
+    pcomplete-file-ignore
+    pcomplete-find-completion-function
+    pcomplete-from-help
+    pcomplete-help
+    pcomplete-here
+    pcomplete-here*
+    pcomplete-here-using-help
+    pcomplete-hosts-file
+    pcomplete-insert-entry
+    pcomplete-last-completion-length
+    pcomplete-last-completion-raw
+    pcomplete-last-completion-stub
+    pcomplete-last-window-config
+    pcomplete-list
+    pcomplete-long-option-completion-table
+    pcomplete-man-function
+    pcomplete-match
+    pcomplete-match-string
+    pcomplete-next-arg
+    pcomplete-opt
+    pcomplete-parse-arguments
+    pcomplete-parse-arguments-function
+    pcomplete-parse-buffer-arguments
+    pcomplete-parse-comint-arguments
+    pcomplete-process-result
+    pcomplete-read-host-names
+    pcomplete-read-hosts
+    pcomplete-read-hosts-file
+    pcomplete-recexact
+    pcomplete-remote-file-ignore
+    pcomplete-requote-argument-function
+    pcomplete-restore-window-delay
+    pcomplete-reverse
+    pcomplete-shell-setup
+    pcomplete-std-complete
+    pcomplete-stub
+    pcomplete-suffix-list
+    pcomplete-termination-string
+    pcomplete-test
+    pcomplete-try-first-hook
+    pcomplete-uniquify-list
+    pcomplete-unquote-argument
+    pcomplete-unquote-argument-function
+    pcomplete-use-paring
+    pcomplete-window-restore-timer
     pending-uarg
     percent99
     perform-replace
@@ -8021,6 +8121,7 @@
     register-history-parameter!
     register-hook!
     register-mode-line-variable!
+    register-pcomplete-function!
     remember-mouse-glyph
     remhash
     remove
@@ -8464,12 +8565,17 @@
     set!cache-long-scans
     set!cd-path
     set!change-log-default-name
+    set!comint-completion-addsuffix
+    set!comint-completion-fignore
+    set!comint-dynamic-complete-functions
     set!comint-eol-on-send
     set!comint-get-old-input
     set!comint-input-filter
     set!comint-password-function
     set!comint-process-echoes
     set!comint-prompt-regexp
+    set!comint-requote-function
+    set!comint-unquote-function
     set!comint-use-prompt-regexp
     set!comment-end
     set!comment-multi-line
@@ -8712,6 +8818,10 @@
     set!paragraph-ignore-fill-prefix
     set!paragraph-separate
     set!paragraph-start
+    set!pcomplete-command-completion-function
+    set!pcomplete-default-completion-function
+    set!pcomplete-parse-arguments-function
+    set!pcomplete-termination-string
     set!read-symbol-shorthands
     set!reveal-last-tick
     set!reveal-open-spots
@@ -9178,6 +9288,7 @@
     store-in-keymap
     string->re-text
     string->texts
+    string-clean-whitespace
     string-collate-lessp
     string-empty-p
     string-equal

@@ -113,7 +113,7 @@
    pcomplete-window-restore-timer pcomplete-default-exit-function
    pcomplete-exit-function pcomplete-unquote-argument-function
    pcomplete-unquote-argument pcomplete-requote-argument-function
-   pcomplete-completions-at-point pcomplete-std-complete pcomplete
+   pcomplete--common-suffix pcomplete-completions-at-point pcomplete-std-complete pcomplete
    pcomplete-reverse pcomplete-expand-and-complete pcomplete-continue
    pcomplete-expand pcomplete-help pcomplete-list pcomplete-actual-arg
    pcomplete-arg pcomplete-begin pcomplete-next-arg pcomplete-command-name
@@ -294,7 +294,7 @@
       ;; GNU Emacs's `pcomplete--common-suffix' (`pcomplete.el:413').
       ;;--------------------------------------------------------------
       (parameterize ((*case-fold-search* #f))
-        (let ((sep (string (integer->char #x3FFF7F))))
+        (let ((sep (string (integer->char #x10FFFD))))
           (string-match
            (concat "\\(?:.\\|\n\\)*?\\(\\(?:.\\|\n\\)*\\)"
                    sep
@@ -1162,11 +1162,17 @@ Returns non-nil if a space was appended at the end."
              (argument (or (plist-get args ':argument) "-[-[:alnum:]]+=?"))
              (metavar
               (or (plist-get args ':metavar)
-                  " ?\\([[:alnum:]_-]+\\|\\[[^\\n]+?\\]\\|<[^\\n]+?>\\|{[^\\n]+?}\\)"))
+                  " ?\\(?:[[:alnum:]_-]+\\|\\[[^
+]+?\\]\\|<[^
+]+?>\\|{[^
+]+?}\\)"))
              (separator (or (plist-get args ':separator) ", \\_<"))
              (description
               (or (plist-get args ':description)
-                  "[^\\n]*\\(\\n \\{9,\\}[^\\n]*\\)*"))
+                  "[^
+]*\\(
+ \\{9,\\}[^
+]*\\)*"))
              (narrow-start (plist-get args ':narrow-start))
              (narrow-end (plist-get args ':narrow-end))
              (key (cons command args)))
