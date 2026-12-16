@@ -5,7 +5,8 @@
 (import
  (scheme base)
  (only (srfi 64) test-assert test-equal test-begin test-end)
- (only (schemacs core subr-x) string-pad string-truncate-left))
+ (only (schemacs core subr-x) string-pad string-truncate-left hash-table-keys)
+ (only (schemacs fns) make-hash-table puthash))
 
 (test-begin "schemacs_core_subr_x")
 
@@ -44,5 +45,16 @@
 (test-equal "a length of three leaves only the three dots"
   "...f"
   (string-truncate-left "abcdef" 3))
+
+
+(test-equal "hash-table-keys returns the keys in a list"
+  '(#t #t #t)
+  (let ((t (make-hash-table)))
+    (puthash "a" 1 t)
+    (puthash "b" 2 t)
+    (let ((ks (hash-table-keys t)))
+      (list (and (member "a" ks) #t)
+            (and (member "b" ks) #t)
+            (null? (hash-table-keys (make-hash-table)))))))
 
 (test-end)

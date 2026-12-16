@@ -24,11 +24,12 @@
     ;; the `logand' `key-parse' already folds control characters with, and
     ;; `filter' orders a symbol event's modifiers.
     (only (guile) delete filter string-contains format catch string-index hashv-ref
-          getenv
+          getenv gensym
           caddr cdddr cadddr cddddr make-hash-table hash-ref hash-set!
           parameter?)
     ;; `push` is `subr.el`'s own macro and lives in `syntax-macros` here.
     (only (schemacs core syntax-macros) dolist push)
+    (only (schemacs symbol-props) get)
     (only (schemacs hook-table)
           hook-name-bound? hook-name-value hook-name-parameter
           hook-name-setter set-hook-name-value!)
@@ -43,7 +44,7 @@
     (only (schemacs fns)
           compare-strings concat copy-sequence nreverse nconc
           plist-get plist-put nthcdr nth delete string-search string-equal
-          identity)
+          identity %substring string-lessp sort gethash)
     ;; `keywordp` is `data.c`'s and `eventp` below is `subr.el`'s own
     ;; composition of `integerp`, `symbolp` and it. `data.scm` imports
     ;; only `custom.scm` (which imports the symbol-property leaf), so
@@ -140,10 +141,10 @@
     )
 
   (export
-   user-error
+   user-error error-type-p
    assoc-delete-all assq-delete-all delq remq remove copy-tree last
    delete-dups delete-consecutive-dups butlast nbutlast car-safe cdr-safe
-   add-to-history add-to-list
+   add-to-history add-to-list booleanp
    ;; string/list helpers `subr.el`'s, for the external packages and
    ;; anything else written in Emacs's idiom
    split-string string-split replace-regexp-in-string subst-char-in-string
@@ -170,7 +171,7 @@
    y-or-n-p-use-read-key y-or-n-p-history-variable
    *global-minor-modes* add-minor-mode
    regexp-unmatchable
-   string-prefix-p
+   string-prefix-p string-greaterp
    make-syntax-table
    string-to-list drop-while all member-if any number-sequence
    minusp plusp zerop forward-whitespace forward-symbol
@@ -190,6 +191,7 @@
    version-separator version-regexp-alist version-to-list
    version-list-not-zero version-list-< version-list-= version-list-<=
    version< version<=
+   hash-table-contains-p
    ctl-x-4-map
    ;; The key event model. `char-alt' and the five beside it are the C's
    ;; `CHAR_*'; the rest are `subr.el''s two decomposition functions,
@@ -278,6 +280,12 @@
                                (or (and (pair? rest) (car rest))
                                    (standard-syntax-table)))
         table))
+
+    (define (string-greaterp string1 string2)
+      ;; GNU Emacs's `string-greaterp` (`subr.el:6291`): "Return non-nil
+      ;; if STRING1 is greater than STRING2 in lexicographic order.
+      ;; Case is significant." Symbols use their print names.
+      (string-lessp string2 string1))
 
     (define (string-prefix-p prefix string . rest)
       ;; GNU Emacs's `string-prefix-p' (subr.el:6246): "Return non-nil if
@@ -697,7 +705,7 @@ Unless optional argument INPLACE is non-nil, return a new string."
                               (string-append "\\`\\(?:" regexp "\\)")
                               "\\`[ \t\n\r]+")
                           string)
-            (substring string (match-end 0))
+            (%substring string (match-end 0))
             string)))
 
     (define (string-trim-right string . args)
@@ -710,7 +718,7 @@ Unless optional argument INPLACE is non-nil, return a new string."
                                     (string-append "\\(?:" regexp "\\)\\'")
                                     "[ \t\n\r]+\\'")
                                 string)))
-        (if i (substring string 0 i) string)))
+        (if i (%substring string 0 i) string)))
 
     (define (string-trim string . args)
       ;; GNU Emacs's `string-trim` (`subr.el:7768`): "Trim STRING of
@@ -734,7 +742,7 @@ Unless optional argument INPLACE is non-nil, return a new string."
             ;; (`validate_substring_args'), and BEG is nil whenever the
             ;; leading trim did not match. Guile's `substring' has no
             ;; such rule, so the nil is resolved here.
-            (substring string (or beg 0) (or end (string-length string)))
+            (%substring string (or beg 0) (or end (string-length string)))
             string)))
 
     (define (shell-quote-argument argument . args)
@@ -899,6 +907,12 @@ Unless optional argument INPLACE is non-nil, return a new string."
             ;; being the nil it started from.
             (if (pair? lists) (car lists) '())
             (append (reverse result) (car lists)))))
+
+    (define (error-type-p symbol)
+      ;; GNU Emacs's `error-type-p' (`subr.el:576'): "Return non-nil if
+      ;; SYMBOL is a condition type." The C's `get symbol 'error-conditions'`.
+      ;;--------------------------------------------------------------
+      (get symbol 'error-conditions))
 
     (define (user-error fmt . args)
       ;; GNU Emacs's `user-error' (`subr.el'): "Signal an error of type
@@ -1150,7 +1164,16 @@ Unless optional argument INPLACE is non-nil, return a new string."
       ;; buffer-local half. Anything else is already the value.
       (cond ((symbol? hook)
              (if (hook-name-bound? hook)
-                 (let ((value (hook-name-value hook)))
+                 ;; A hook registered by `define-custom' names a
+                 ;; parameter, and its buffer-local half lives in a
+                 ;; buffer slot keyed by that parameter. Reading through
+                 ;; `hook-name-value' alone would drop the local entries
+                 ;; (the C has one binding; here the merge is
+                 ;; `hook-value`). Use the parameter when there is one.
+                 (let* ((param (hook-name-parameter hook))
+                        (value (if param
+                                   (hook-value param)
+                                   (hook-name-value hook))))
                    (if value value '()))
                  (error "Unregistered hook name: ~s" hook)))
             ((parameter? hook) (hook-value hook))
@@ -1191,6 +1214,61 @@ Unless optional argument INPLACE is non-nil, return a new string."
             (set-hook-name-value! name (car args))
             (hook-name-value name))))
 
+    ;; `add-hook`'s DEPTH ordering (`subr.el:2344-2371`): the C keeps a
+    ;; per-hook `hook--depth-alist` on the hook's symbol property (made
+    ;; buffer-local with it) and sorts the list by the recorded depths
+    ;; whenever the alist exists; a function with no entry is depth 0.
+    ;; Here a hook is a parameter object or a registered name, so the
+    ;; two tables below are keyed by that object (or name) instead of a
+    ;; symbol property. Local tables are per buffer.
+    (define %hook-depth-global '())
+    (define %hook-depth-local '())
+
+    (define (%hook-depth-global-table key)
+      (let ((cell (assq key %hook-depth-global)))
+        (and cell (cdr cell))))
+
+    (define (%hook-depth-global-set! key alist)
+      (let ((cell (assq key %hook-depth-global)))
+        (if cell
+            (set-cdr! cell alist)
+            (set! %hook-depth-global
+                  (cons (cons key alist) %hook-depth-global)))))
+
+    (define (%hook-depth-local-table key buffer)
+      (let ((cell (assq key %hook-depth-local)))
+        (and cell
+             (let ((b (assq buffer (cdr cell))))
+               (and b (cdr b))))))
+
+    (define (%hook-depth-local-set! key buffer alist)
+      (let ((cell (assq key %hook-depth-local)))
+        (if cell
+            (let ((b (assq buffer (cdr cell))))
+              (if b
+                  (set-cdr! b alist)
+                  (set-cdr! cell (cons (cons buffer alist) (cdr cell)))))
+            (set! %hook-depth-local
+                  (cons (cons key (list (cons buffer alist)))
+                        %hook-depth-local)))))
+
+    (define (%hook-depth-of alist function)
+      (let ((cell (assq function alist)))
+        (if cell (cdr cell) 0)))
+
+    (define (%hook-depth-put alist function depth)
+      (let loop ((rest alist))
+        (cond ((null? rest) (list (cons function depth)))
+              ((eq? (caar rest) function)
+               (cons (cons function depth) (cdr rest)))
+              (else (cons (car rest) (loop (cdr rest)))))))
+
+    (define (%hook-depth-sort hook-value alist)
+      (sort hook-value
+            (lambda (f1 f2)
+              (< (%hook-depth-of alist f1)
+                 (%hook-depth-of alist f2)))))
+
     (define (add-hook hook function . rest)
       ;; GNU Emacs's `add-hook' (subr.el:2295): "Add to the value of HOOK
       ;; the function FUNCTION. FUNCTION is not added if already
@@ -1203,9 +1281,10 @@ Unless optional argument INPLACE is non-nil, return a new string."
       ;;
       ;; DEPTH is the C's `(unless (numberp depth) (setq depth (if depth
       ;; 90 0)))' and the two positions it chooses: a function is added
-      ;; at the end for a positive depth and at the front otherwise. The
-      ;; `hook--depth-alist' that orders functions *among themselves* by
-      ;; depth is not carried - nothing here sets a depth but 0.
+      ;; at the end for a positive depth and at the front otherwise; the
+      ;; per-hook `hook--depth-alist' tables below then sort the list by
+      ;; ascending depth whenever any non-zero depth has been recorded
+      ;; (`subr.el:2344-2371').
       ;;
       ;; LOCAL modifies the hook's buffer-local value instead, which is a
       ;; buffer slot keyed by the hook parameter (`hook-value',
@@ -1224,45 +1303,73 @@ Unless optional argument INPLACE is non-nil, return a new string."
       ;; with no parameter has no storage here to mutate, and silently
       ;; acting on the symbol is exactly what let `server.scm`'s
       ;; `(remove-hook 'kill-buffer-hook ...)` do nothing.
-      (when (symbol? hook)
-        (let ((name hook)
-              (parameter (hook-name-parameter hook)))
-          (cond (parameter (set! hook parameter))
-                ((hook-name-setter name)
-                 (when (and (pair? rest) (pair? (cdr rest)) (cadr rest))
-                   (error "add-hook: LOCAL needs a parameter for hook name ~s"
-                          name))
-                 (set! hook (%hook-named-cell name)))
-                ((hook-name-bound? name)
-                 (error "add-hook: hook name ~s has no setter" name))
-                (else (error "Unregistered hook name: ~s" name)))))
-      (let* ((depth (if (pair? rest) (car rest) #f))
-             (depth (if (number? depth) depth (if depth 90 0)))
-             (local-arg (and (pair? rest) (pair? (cdr rest)) (cadr rest)))
-             (buffer (current-buffer))
-             (local (and buffer
-                         (or local-arg (local-variable-p hook buffer)))))
-        (if local
-            (let* ((bound (local-variable-p hook buffer))
-                   (current (and bound (buffer-local-value buffer hook)))
-                   (current (cond ((not current) (list #t))
-                                  ((procedure? current) (list current))
-                                  (else current))))
-              (unless (member function current)
-                (set-buffer-local-value!
-                 buffer hook
-                 (if (> depth 0)
-                     (append current (list function))
-                     (cons function current)))))
-            (let* ((current (hook))
-                   (current (cond ((not current) '())
-                                  ((procedure? current) (list current))
-                                  (else current))))
-              (if (member function current)
-                  (hook current)
-                  (hook (if (> depth 0)
-                            (append current (list function))
-                            (cons function current))))))))
+      (let ((depth-key hook))
+        (when (symbol? hook)
+          (let ((name hook)
+                (parameter (hook-name-parameter hook)))
+            (cond (parameter (set! hook parameter)
+                             (set! depth-key parameter))
+                  ((hook-name-setter name)
+                   (when (and (pair? rest) (pair? (cdr rest)) (cadr rest))
+                     (error "add-hook: LOCAL needs a parameter for hook name ~s"
+                            name))
+                   (set! hook (%hook-named-cell name)))
+                  ((hook-name-bound? name)
+                   (error "add-hook: hook name ~s has no setter" name))
+                  (else (error "Unregistered hook name: ~s" name)))))
+        (let* ((depth (if (pair? rest) (car rest) #f))
+               (depth (if (number? depth) depth (if depth 90 0)))
+               (local-arg (and (pair? rest) (pair? (cdr rest)) (cadr rest)))
+               (buffer (current-buffer))
+               (local (and buffer
+                           (or local-arg (local-variable-p hook buffer)))))
+          (if local
+              (let* ((bound (local-variable-p hook buffer))
+                     (current (and bound (buffer-local-value buffer hook)))
+                     (current (cond ((not current) (list #t))
+                                    ((procedure? current) (list current))
+                                    (else current))))
+                (unless (member function current)
+                  (let* ((old-depths
+                          (%hook-depth-local-table depth-key buffer))
+                         (depths
+                          (if (or old-depths (not (zero? depth)))
+                              (%hook-depth-put (or old-depths '())
+                                               function depth)
+                              #f)))
+                    (when (not (zero? depth))
+                      (%hook-depth-local-set! depth-key buffer depths))
+                    (let ((hook-value
+                           (if (> depth 0)
+                               (append current (list function))
+                               (cons function current))))
+                      (set-buffer-local-value!
+                       buffer hook
+                       (if depths
+                           (%hook-depth-sort hook-value depths)
+                           hook-value))))))
+              (let* ((current (hook))
+                     (current (cond ((not current) '())
+                                    ((procedure? current) (list current))
+                                    (else current))))
+                (if (member function current)
+                    (hook current)
+                    (let* ((old-depths
+                            (%hook-depth-global-table depth-key))
+                           (depths
+                            (if (or old-depths (not (zero? depth)))
+                                (%hook-depth-put (or old-depths '())
+                                                 function depth)
+                                #f)))
+                      (when (not (zero? depth))
+                        (%hook-depth-global-set! depth-key depths))
+                      (let ((hook-value
+                             (if (> depth 0)
+                                 (append current (list function))
+                                 (cons function current))))
+                        (hook (if depths
+                                  (%hook-depth-sort hook-value depths)
+                                  hook-value))))))))))
 
     (define (remove-hook hook function . rest)
       ;; GNU Emacs's `remove-hook' (subr.el:2385): "Remove FUNCTION from
@@ -1272,10 +1379,12 @@ Unless optional argument INPLACE is non-nil, return a new string."
       ;;--------------------------------------------------------------
       ;; As `add-hook`: a parameter stands for the name; a setter-backed
       ;; plain list gets a cell; LOCAL needs the parameter.
+      (let ((depth-key hook))
       (when (symbol? hook)
         (let ((name hook)
               (parameter (hook-name-parameter hook)))
-          (cond (parameter (set! hook parameter))
+          (cond (parameter (set! hook parameter)
+                           (set! depth-key parameter))
                 ((hook-name-setter name)
                  (when (and (pair? rest) (car rest))
                    (error "remove-hook: LOCAL needs a parameter for hook name ~s"
@@ -1290,28 +1399,37 @@ Unless optional argument INPLACE is non-nil, return a new string."
                          (or local-arg (local-variable-p hook buffer)))))
         (if local
             (when (and buffer (local-variable-p hook buffer))
-              (let ((current (buffer-local-value buffer hook)))
-                (set-buffer-local-value!
-                 buffer hook
-                 (cond ((not current) '())
-                       ((procedure? current)
-                        (if (equal? current function) '() current))
-                       (else (let loop ((rest current) (acc '()))
-                               (cond ((null? rest) (reverse acc))
-                                     ((equal? (car rest) function)
-                                      (append (reverse acc) (cdr rest)))
-                                     (else (loop (cdr rest)
-                                                 (cons (car rest) acc))))))))))
-            (let ((current (hook)))
-              (hook (cond ((not current) '())
-                          ((procedure? current)
-                           (if (equal? current function) '() current))
-                          (else (let loop ((rest current) (acc '()))
-                                  (cond ((null? rest) (reverse acc))
-                                        ((equal? (car rest) function)
-                                         (append (reverse acc) (cdr rest)))
-                                        (else (loop (cdr rest)
-                                                    (cons (car rest) acc))))))))))))
+              (let* ((current (buffer-local-value buffer hook))
+                     (new (cond ((not current) '())
+                                ((procedure? current)
+                                 (if (equal? current function) '() current))
+                                (else (let loop ((rest current) (acc '()))
+                                        (cond ((null? rest) (reverse acc))
+                                              ((equal? (car rest) function)
+                                               (append (reverse acc) (cdr rest)))
+                                              (else (loop (cdr rest)
+                                                          (cons (car rest) acc)))))))))
+                (set-buffer-local-value! buffer hook new)
+                (let* ((depths (%hook-depth-local-table depth-key buffer))
+                       (cell (and depths (assq function depths))))
+                  (when cell
+                    (%hook-depth-local-set!
+                     depth-key buffer (remq cell depths))))))
+            (let* ((current (hook))
+                   (new (cond ((not current) '())
+                              ((procedure? current)
+                               (if (equal? current function) '() current))
+                              (else (let loop ((rest current) (acc '()))
+                                      (cond ((null? rest) (reverse acc))
+                                            ((equal? (car rest) function)
+                                             (append (reverse acc) (cdr rest)))
+                                            (else (loop (cdr rest)
+                                                        (cons (car rest) acc)))))))))
+              (hook new)
+              (let* ((depths (%hook-depth-global-table depth-key))
+                     (cell (and depths (assq function depths))))
+                (when cell
+                  (%hook-depth-global-set! depth-key (remq cell depths)))))))))
 
     (define (run-hook-with-args hook . args)
       ;; GNU Emacs's `run-hook-with-args' (`eval.c:2908'): "Run HOOK with
@@ -2233,6 +2351,12 @@ one is kept."
             (delq elt (copy-sequence list))
             list)))
 
+    (define (booleanp object)
+      ;; GNU Emacs's `booleanp' (`subr.el:4762`): "Return t if OBJECT
+      ;; is one of the two canonical boolean values: t or nil."
+      ;;--------------------------------------------------------------
+      (if (or (not object) (null? object) (eq? object #t)) #t #f))
+
     (define (add-to-history history-list newelt . args)
       ;; GNU Emacs's `add-to-history': HISTORY-LIST with NEWELT on the
       ;; front, duplicates of it removed when
@@ -3024,6 +3148,20 @@ which is higher than \"1alpha\"."
       ;; `subr.el:7606`.
       ;;--------------------------------------------------------------
       (version-list-<= (version-to-list v1) (version-to-list v2)))
+
+    (define %hash-table-missing (gensym "missing"))
+    ;; ^ `hash-table-contains-p`'s sentinel (`subr.el:7788`): one
+    ;; uninterned symbol made once, at load time, by the `let` that
+    ;; wraps the `defsubst`.
+
+    (define (hash-table-contains-p key table)
+      "Return non-nil if TABLE has an element with KEY."
+      ;; GNU Emacs's `hash-table-contains-p' (`subr.el:7789'): the
+      ;; `defsubst` compares what `gethash` answers for an uninterned
+      ;; MISSING symbol, since a table may hold nil as a value.
+      ;;--------------------------------------------------------------
+      (not (eq? (gethash key table %hash-table-missing)
+                %hash-table-missing)))
 
     ;;----------------------------------------------------------------
     ;; The hook runner, into the library that needs it

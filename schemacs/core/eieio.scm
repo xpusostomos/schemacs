@@ -65,11 +65,14 @@
           ;; `&context' dispatch reads the current buffer's major mode
           ;; and walks the mode hierarchy (`cl-generic.el''s
           ;; `major-mode' context rewriter).
-          (only (schemacs buffer) major-mode)
+          (only (schemacs buffer) major-mode bufferp)
+          (only (schemacs marker) markerp)
+          (only (schemacs process) processp)
           (only (schemacs core derived) derived-mode-all-parents)
           (only (schemacs symbol-props) get put))
 
   (export defclass cl-defgeneric cl-defmethod
+          register-eieio-context-reader!
           %eieio-class-constructor
           eieio--unbound
           oref oset oref-default eieio-oref-default with-slots
@@ -651,7 +654,7 @@
         (let loop ((ms methods) (kept '()))
           (cond ((null? ms)
                  (vector-set! entry 1 (cons record (reverse kept))))
-                ((and (eq? (vector-ref (car ms) 0) qualifier)
+                ((and (equal? (vector-ref (car ms) 0) qualifier)
                       (%eieio-specs-equal? (vector-ref (car ms) 5)
                                            specializers)
                       (equal? (vector-ref (car ms) 6) contexts))
@@ -671,41 +674,71 @@
     ;;--------------------------------------------------------------
 
     (define %eieio-context-readers
-      ;; context variable -> a thunk answering its current value. Only
-      ;; `major-mode' is seeded, because it is the only one Magit uses;
-      ;; another name is refused when its method is defined rather than
-      ;; matched against nothing.
+      ;; context variable -> a thunk answering its current value.
+      ;; `major-mode' is seeded because it is the special variable
+      ;; cl-generic knows; any other context variable a ported file
+      ;; declares is registered by that file with
+      ;; `register-eieio-context-reader!'.
       (let ((table (make-hash-table)))
         (hashq-set! table 'major-mode (lambda () (major-mode)))
         table))
 
+    (define (register-eieio-context-reader! var thunk)
+      "Register THUNK as the reader of context variable VAR for `cl-defmethod'."
+      (hashq-set! %eieio-context-readers var thunk))
+
+    (define (%eieio-unquote x)
+      (if (and (pair? x) (eq? (car x) 'quote) (pair? (cdr x)) (null? (cddr x)))
+          (cadr x)
+          x))
+
+    (define (%eieio-eql? a b)
+      ;; Emacs's `eql' over this tree's two nils: a context variable
+      ;; holding `nil' may hold `#f' or `'()'. Symbols, numbers and
+      ;; characters compare as `eqv?'; anything else as `equal?'.
+      (cond ((and (or (not a) (null? a)) (or (not b) (null? b))) #t)
+            ((or (not a) (null? a) (not b) (null? b)) #f)
+            ((or (symbol? a) (number? a) (char? a)
+                 (symbol? b) (number? b) (char? b))
+             (eqv? a b))
+            (else (equal? a b))))
+
     (define (%eieio-context-spec spec)
       ;; One `&context (VAR TYPE)' argument as `(VAR . SPECIALIZER)'.
       ;; `cl-generic.el' rewrites `(major-mode MODE)' to
-      ;; `(derived-mode MODE)'; anything else is not carried.
+      ;; `(derived-mode MODE)' and accepts `(eql VALUE)' for any
+      ;; special variable.
       (unless (and (pair? spec) (symbol? (car spec)))
         (error "Invalid &context arg: ~s" spec))
       (let ((var (car spec)))
         (unless (hashq-ref %eieio-context-readers var)
-          (error "&context: no reader for context variable ~a; only `major-mode' is carried"
+          (error "&context: no reader for context variable ~a; register one with register-eieio-context-reader!"
                  var))
         (let ((type (and (pair? (cdr spec)) (cadr spec))))
           (cond
            ((and (eq? var 'major-mode) (symbol? type))
             (list var (list 'derived-mode type)))
+           ((and (pair? type) (eq? (car type) 'eql)
+                 (pair? (cdr type)) (null? (cddr type)))
+            (list var (list 'eql (%eieio-unquote (cadr type)))))
            (else
-            (error "&context: only `(major-mode MODE)' is carried, got ~s"
-                   spec))))))
+            (error "&context: unsupported specializer ~s for ~a"
+                   type var))))))
 
     (define (%eieio-context-match? context)
-      ;; Does one context `(VAR . (derived-mode MODE))' hold now?
+      ;; Does one context `(VAR . (derived-mode MODE))' or
+      ;; `(VAR . (eql VALUE))' hold now?
       (let* ((var (car context))
              (spec (cadr context))
              (value ((hashq-ref %eieio-context-readers var))))
         (and (pair? spec)
-             (eq? (car spec) 'derived-mode)
-             (symbol? value)
-             (memq (cadr spec) (derived-mode-all-parents value)))))
+             (cond
+              ((eq? (car spec) 'derived-mode)
+               (and (symbol? value)
+                    (memq (cadr spec) (derived-mode-all-parents value))))
+              ((eq? (car spec) 'eql)
+               (%eieio-eql? value (cadr spec)))
+              (else #f)))))
 
     (define (%eieio-context-mode contexts)
       ;; The mode a method's first context names, for specificity.
@@ -732,6 +765,17 @@
                        ((memq bm (derived-mode-all-parents am)) #t)
                        (else #f)))))))
 
+    (define (%eieio-qualifier-kind qualifier)
+      ;; The effective standard qualifier of QUALIFIER: `(:extra
+      ;; "name" . REST)' strips the extra part, leaving REST's single
+      ;; qualifier or primary.
+      (if (and (pair? qualifier) (eq? (car qualifier) ':extra))
+          (let ((rest (cddr qualifier)))
+            (if (and (pair? rest) (null? (cdr rest)))
+                (car rest)
+                'primary))
+          qualifier))
+
     (define (%eieio-method-applicable? record args)
       ;; GOOPS' applicability rule: every required argument's class has
       ;; the method's specializer on its precedence list, and the
@@ -755,6 +799,18 @@
                       (if (or (not (car args)) (null? (car args)))
                           (loop (cdr specs) (cdr args))
                           #f))
+                     ((and (vector? (car specs))
+                           (eq? (vector-ref (car specs) 0) 'eieio-eql))
+                      (if (%eieio-eql? (car args) (vector-ref (car specs) 1))
+                          (loop (cdr specs) (cdr args))
+                          #f))
+                     ((and (vector? (car specs))
+                           (eq? (vector-ref (car specs) 0) 'eieio-type))
+                      (let ((pred (hashq-ref %eieio-builtin-types
+                                             (vector-ref (car specs) 1))))
+                        (if (and pred (pred (car args)))
+                            (loop (cdr specs) (cdr args))
+                            #f)))
                      ;; `(derived-mode MODE)' matches a mode symbol
                      ;; whose parent chain includes MODE (`cl-generic''s
                      ;; derived-mode generalizer).
@@ -764,6 +820,16 @@
                       (if (and (symbol? (car args))
                                (memq (vector-ref (car specs) 1)
                                      (derived-mode-all-parents (car args))))
+                          (loop (cdr specs) (cdr args))
+                          #f))
+                     ;; `(head VAL)' matches a cons whose car is `eql'
+                     ;; to VAL (`cl-generic.el's head generalizer).
+                     ((and (vector? (car specs))
+                           (eq? (vector-ref (car specs) 0)
+                                'eieio-head))
+                      (if (and (pair? (car args))
+                               (%eieio-eql? (car (car args))
+                                            (vector-ref (car specs) 1)))
                           (loop (cdr specs) (cdr args))
                           #f))
                      ((memq (car specs)
@@ -796,11 +862,33 @@
                   ;; is the more specific one. A mixed pair with a class
                   ;; keeps the table's order (nothing ported meets one).
                   ((and (vector? sa) (vector? sb))
-                   (let ((ma (vector-ref sa 1)) (mb (vector-ref sb 1)))
-                     (cond ((eq? ma mb) #f)
-                           ((memq mb (derived-mode-all-parents ma)) #t)
-                           (else #f))))
-                  ((or (vector? sa) (vector? sb)) #f)
+                   (cond
+                    ((eq? (vector-ref sa 0) 'eieio-eql)
+                     #t)
+                    ((eq? (vector-ref sb 0) 'eieio-eql)
+                     #f)
+                    ((not (eq? (vector-ref sa 0) (vector-ref sb 0))) #f)
+                    ((eq? (vector-ref sa 0) 'eieio-head)
+                     (not (%eieio-eql? (vector-ref sa 1)
+                                       (vector-ref sb 1))))
+                    ((eq? (vector-ref sa 0) 'eieio-type)
+                     (let ((ta (vector-ref sa 1)) (tb (vector-ref sb 1)))
+                       (cond ((eq? ta tb) #f)
+                             ((%eieio-type-more-specific? ta tb) #t)
+                             (else #f))))
+                    (else
+                     (let ((ma (vector-ref sa 1)) (mb (vector-ref sb 1)))
+                       (cond ((eq? ma mb) #f)
+                             ((memq mb (derived-mode-all-parents ma)) #t)
+                             (else #f))))))
+                  ;; An `eql' specializer is the most specific of all.
+                  ((and (vector? sa) (eq? (vector-ref sa 0) 'eieio-eql)) #t)
+                  ((and (vector? sb) (eq? (vector-ref sb 0) 'eieio-eql)) #f)
+                  ;; A `(head VAL)' specializer is more specific than a
+                  ;; plain class specializer it can match (only `<top>'
+                  ;; and classes of cons cells can meet one).
+                  ((vector? sa) #t)
+                  ((vector? sb) #f)
                   (else
                    (let cpl ((classes (class-precedence-list type)))
                      (cond ((null? classes) #f)
@@ -842,7 +930,7 @@
                                       (reverse primaries) (reverse afters)
                                       args)
             (let ((record (car records)))
-              (case (vector-ref record 0)
+              (case (%eieio-qualifier-kind (vector-ref record 0))
                 ((:around)
                  (loop (cdr records) (cons record arounds)
                        befores primaries afters))
@@ -1003,6 +1091,48 @@
          (else (error "cl-defmethod: bad argument: ~s" (car ds))))))
 
     (define %eieio-null-specializer (vector 'eieio-null))
+
+    ;; Built-in type specializers (`cl-generic.el' accepts types where
+    ;; GOOPS accepts classes): a symbol like `string' or `process' is a
+    ;; predicate, not an EIEIO class.  A specializer is
+    ;; `#(eieio-type SYMBOL)'; `(eql VALUE)' is `#(eieio-eql VALUE)'.
+    (define %eieio-builtin-types
+      (let ((table (make-hash-table)))
+        (hashq-set! table 'string string?)
+        (hashq-set! table 'symbol symbol?)
+        (hashq-set! table 'integer integer?)
+        (hashq-set! table 'number number?)
+        (hashq-set! table 'float (lambda (x) (and (number? x) (inexact? x))))
+        (hashq-set! table 'character
+                    (lambda (x)
+                      (or (char? x)
+                          (and (exact-integer? x) (<= 0 x #x10FFFF)))))
+        (hashq-set! table 'boolean boolean?)
+        (hashq-set! table 'cons pair?)
+        (hashq-set! table 'list
+                    (lambda (x) (or (not x) (null? x) (pair? x))))
+        (hashq-set! table 'vector vector?)
+        (hashq-set! table 'buffer bufferp)
+        (hashq-set! table 'process processp)
+        (hashq-set! table 'marker markerp)
+        (hashq-set! table 'function procedure?)
+        (hashq-set! table 'subr procedure?)
+        table))
+
+    (define (%eieio-type-more-specific? a b)
+      ;; A small type hierarchy: a narrower builtin type beats a wider
+      ;; one when both match.  Emacs's full type lattice is not carried;
+      ;; the pairs the ported code uses are here.
+      (let ((supers '((integer number)
+                      (float number)
+                      (character number)
+                      (string sequence)
+                      (vector sequence)
+                      (cons list)
+                      (string array)
+                      (vector array)
+                      (boolean symbol))))
+        (or (memq b (cdr (assq a supers))) #f)))
     ;; ^ Emacs's `null' type as a `cl-defmethod' specializer. Emacs has
     ;;   one nil; this tree has two objects (`#f' and `'()`), and GOOPS'
     ;;   `<null>' class matches only the empty list - so the *type*
@@ -1042,7 +1172,34 @@
                       (quasisyntax
                        (vector 'eieio-derived-mode
                                #,(datum->syntax stx
-                                                (list 'quote (cadr class))))))
+                                                (list 'quote (%eieio-unquote (cadr class)))))))
+                     ;; Emacs's `(head VAL)' specializer (`cl-generic.el's
+                     ;; head generalizer): the argument is a cons whose
+                     ;; car is `eql' to VAL.
+                     ((and (pair? class)
+                           (eq? (car class) 'head)
+                           (pair? (cdr class))
+                           (null? (cddr class)))
+                      (quasisyntax
+                       (vector 'eieio-head
+                               #,(datum->syntax stx
+                                                (list 'quote (%eieio-unquote (cadr class)))))))
+                     ;; Emacs's `(eql VALUE)' specializer (`cl-generic.el's
+                     ;; eql generalizer): the argument is `eql' to VALUE.
+                     ((and (pair? class)
+                           (eq? (car class) 'eql)
+                           (pair? (cdr class))
+                           (null? (cddr class)))
+                      (quasisyntax
+                       (vector 'eieio-eql
+                               #,(datum->syntax stx
+                                                (list 'quote (%eieio-unquote (cadr class)))))))
+                     ((and (symbol? class)
+                           (not (hashq-ref %eieio-classes class))
+                           (hashq-ref %eieio-builtin-types class))
+                      (quasisyntax
+                       (vector 'eieio-type
+                               #,(datum->syntax stx (list 'quote class)))))
                      ((symbol? class) (%eieio-class-id stx class))
                      (else
                       (error "cl-defmethod: bad specializer: ~s" class)))))
@@ -1072,15 +1229,25 @@
       ;; "(cl-defmethod NAME [QUALIFIER] (ARGS...) BODY...)".
       (lambda (stx)
         (define (expand name-datum parts)
-          ;; PARTS is everything after NAME: [QUALIFIER] ARGLIST BODY...
+          ;; PARTS is everything after NAME: [EXTRA] [QUALIFIER] ARGLIST
+          ;; BODY...  `:extra' and its string are qualifiers too
+          ;; (`cl-generic.el:563'), stored as `(:extra "name")' and
+          ;; treated as a primary method by method combination.
           (if (null? parts)
               (error "cl-defmethod: bad syntax: ~s" (syntax->datum stx))
-              (let* ((qualified? (memq (car parts)
-                                       '(:around :before :after)))
-                     (qualifier (if qualified? (car parts) 'primary))
-                     (args-datum (if qualified? (cadr parts) (car parts)))
-                     (body-datums (if qualified? (cddr parts) (cdr parts)))
-                     (body-forms (map (lambda (b) (datum->syntax stx b))
+              (let-values
+                  (((quals rest)
+                    (let loop ((ps parts) (qs '()))
+                      (if (and (pair? ps) (not (list? (car ps))))
+                          (loop (cdr ps) (cons (car ps) qs))
+                          (values (reverse qs) ps)))))
+                (let* ((qualifier (cond ((null? quals) 'primary)
+                                        ((eq? (car quals) ':extra) quals)
+                                        ((null? (cdr quals)) (car quals))
+                                        (else quals)))
+                       (args-datum (if (pair? rest) (car rest) '()))
+                       (body-datums (if (pair? rest) (cdr rest) '()))
+                       (body-forms (map (lambda (b) (datum->syntax stx b))
                                       body-datums))
                      (body-forms (if (null? body-forms)
                                      (list (datum->syntax stx #f))
@@ -1199,7 +1366,7 @@
                        #,(length fixed)
                        #,(length optionals)
                        #,(and rest #t)
-                       #,(datum->syntax stx (list 'quote contexts))))))))))
+                       #,(datum->syntax stx (list 'quote contexts)))))))))))
         (syntax-case stx ()
           ((_ name rest ...)
            (expand (syntax->datum #'name)

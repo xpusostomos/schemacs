@@ -27,8 +27,8 @@
           hashq-set! hashq-ref caddr cadddr cdddr)
     (only (schemacs buffer)
           current-buffer *case-fold-search* hook-value
-          buffer-local-value set-buffer-local-value!
-          buffer-live-p get-buffer bury-buffer major-mode)
+          buffer-local-value set-buffer-local-value! call-with-buffer-local
+          local-variable-p buffer-live-p get-buffer bury-buffer major-mode)
     (scheme eval)
     (only (schemacs editfns)
           buffer-substring buffer-substring-no-properties
@@ -96,25 +96,43 @@
     (only (schemacs custom) define-custom))
 
   (export
-   pcomplete-file-ignore pcomplete-dir-ignore pcomplete-remote-file-ignore
-   set!pcomplete-remote-file-ignore
-   pcomplete-autolist pcomplete-suffix-list pcomplete-recexact
-   pcomplete-man-function pcomplete-compare-entry-function pcomplete-help
-   pcomplete-expand-before-complete pcomplete-allow-modifications
-   pcomplete-parse-arguments-function pcomplete-parse-arguments-function
-   set!pcomplete-parse-arguments-function pcomplete-cycle-completions
-   pcomplete-cycle-cutoff-length pcomplete-restore-window-delay
-   pcomplete-try-first-hook pcomplete-executables pcomplete-here
+   *pcomplete-file-ignore* *pcomplete-dir-ignore*
+   pcomplete-file-ignore set!pcomplete-file-ignore
+   pcomplete-dir-ignore set!pcomplete-dir-ignore
+   pcomplete-remote-file-ignore set!pcomplete-remote-file-ignore
+   pcomplete-autolist set!pcomplete-autolist
+   *pcomplete-suffix-list* pcomplete-recexact set!pcomplete-recexact
+   pcomplete-man-function set!pcomplete-man-function
+   pcomplete-compare-entry-function set!pcomplete-compare-entry-function
+   pcomplete-expand-before-complete set!pcomplete-expand-before-complete
+   pcomplete-cycle-completions set!pcomplete-cycle-completions
+   pcomplete-cycle-cutoff-length set!pcomplete-cycle-cutoff-length
+   pcomplete-restore-window-delay set!pcomplete-restore-window-delay
+   pcomplete-use-paring set!pcomplete-use-paring
+   pcomplete-command-name-function set!pcomplete-command-name-function
+      *pcomplete-man-function* *pcomplete-compare-entry-function*
+   pcomplete-help
+   *pcomplete-expand-before-complete* *pcomplete-allow-modifications*
+   pcomplete-parse-arguments-function
+   set!pcomplete-parse-arguments-function *pcomplete-cycle-completions*
+   *pcomplete-cycle-cutoff-length* *pcomplete-restore-window-delay*
+   *pcomplete-try-first-hook* pcomplete-executables pcomplete-here
    pcomplete-command-completion-function set!pcomplete-command-completion-function
-   pcomplete-command-name-function pcomplete-default-completion-function
-   set!pcomplete-default-completion-function pcomplete-use-paring
+   *pcomplete-command-name-function* pcomplete-command-name-function
+   set!pcomplete-command-name-function pcomplete-default-completion-function
+   set!pcomplete-default-completion-function *pcomplete-use-paring*
    pcomplete-termination-string set!pcomplete-termination-string
-   pcomplete-hosts-file pcomplete-current-completions
+   *pcomplete-hosts-file* pcomplete-current-completions
    pcomplete-last-completion-length pcomplete-last-completion-stub
-   pcomplete-last-completion-raw pcomplete-last-window-config
+   pcomplete-last-completion-raw set!pcomplete-last-completion-raw
+   pcomplete-last-window-config
    pcomplete-window-restore-timer pcomplete-default-exit-function
-   pcomplete-exit-function pcomplete-unquote-argument-function
-   pcomplete-unquote-argument pcomplete-requote-argument-function
+   *pcomplete-exit-function* *pcomplete-unquote-argument-function*
+   pcomplete-unquote-argument *pcomplete-requote-argument-function*
+   *pcomplete-args* *pcomplete-begins* *pcomplete-last*
+   *pcomplete-index* *pcomplete-stub* *pcomplete-seen*
+   *pcomplete-norm-func* *pcomplete-show-help* *pcomplete-show-list*
+   *pcomplete-expand-only-p*
    pcomplete--common-suffix pcomplete-completions-at-point pcomplete-std-complete pcomplete
    pcomplete-reverse pcomplete-expand-and-complete pcomplete-continue
    pcomplete-expand pcomplete-help pcomplete-list pcomplete-actual-arg
@@ -135,9 +153,17 @@
     (define-custom *pcomplete-file-ignore* #f
       "A regexp of filenames to be disregarded during file completion."
       :type '(choice regexp (const :tag "None" nil)) :group 'pcomplete)
+    (define (pcomplete-file-ignore)
+      (buffer-local-value (current-buffer) 'pcomplete-file-ignore (*pcomplete-file-ignore*)))
+    (define (set!pcomplete-file-ignore v)
+      (set-buffer-local-value! (current-buffer) 'pcomplete-file-ignore v))
     (define-custom *pcomplete-dir-ignore* #f
       "A regexp of names to be disregarded during directory completion."
       :type '(choice regexp (const :tag "None" nil)) :group 'pcomplete)
+    (define (pcomplete-dir-ignore)
+      (buffer-local-value (current-buffer) 'pcomplete-dir-ignore (*pcomplete-dir-ignore*)))
+    (define (set!pcomplete-dir-ignore v)
+      (set-buffer-local-value! (current-buffer) 'pcomplete-dir-ignore v))
     (define (pcomplete-remote-file-ignore)
       (buffer-local-value (current-buffer) 'pcomplete-remote-file-ignore
                           (*pcomplete-remote-file-ignore*)))
@@ -149,21 +175,37 @@
     (define-custom *pcomplete-autolist* #f
       "If non-nil, automatically list possibilities on partial completion."
       :type 'boolean :group 'pcomplete)
+    (define (pcomplete-autolist)
+      (buffer-local-value (current-buffer) 'pcomplete-autolist (*pcomplete-autolist*)))
+    (define (set!pcomplete-autolist v)
+      (set-buffer-local-value! (current-buffer) 'pcomplete-autolist v))
     (define-custom *pcomplete-suffix-list* (list #\/ #\:)
       "A list of characters which constitute a proper suffix."
       :type '(repeat character) :group 'pcomplete)
     (define-custom *pcomplete-recexact* #f
       "If non-nil, use shortest completion if characters cannot be added."
       :type 'boolean :group 'pcomplete)
+    (define (pcomplete-recexact)
+      (buffer-local-value (current-buffer) 'pcomplete-recexact (*pcomplete-recexact*)))
+    (define (set!pcomplete-recexact v)
+      (set-buffer-local-value! (current-buffer) 'pcomplete-recexact v))
     (define-custom *pcomplete-man-function*
       (lambda (name) (error "the `man' package is not ported"))
       "A function to that will be called to display a manual page."
       :type 'function :group 'pcomplete)
+    (define (pcomplete-man-function)
+      (buffer-local-value (current-buffer) 'pcomplete-man-function (*pcomplete-man-function*)))
+    (define (set!pcomplete-man-function v)
+      (set-buffer-local-value! (current-buffer) 'pcomplete-man-function v))
     (define-custom *pcomplete-compare-entry-function* string-lessp
       "This function is used to order file entries for completion."
       :type '(radio (function-item string-lessp)
                     (function-item file-newer-than-file-p)
                     (function :tag "Other")) :group 'pcomplete)
+    (define (pcomplete-compare-entry-function)
+      (buffer-local-value (current-buffer) 'pcomplete-compare-entry-function (*pcomplete-compare-entry-function*)))
+    (define (set!pcomplete-compare-entry-function v)
+      (set-buffer-local-value! (current-buffer) 'pcomplete-compare-entry-function v))
     (define-custom *pcomplete-help* #f
       "A string or function (or nil) used for context-sensitive help."
       :type '(choice string sexp (const :tag "Use man page" nil))
@@ -171,6 +213,10 @@
     (define-custom *pcomplete-expand-before-complete* #f
       "If non-nil, expand the current argument before completing it."
       :type 'boolean :group 'pcomplete)
+    (define (pcomplete-expand-before-complete)
+      (buffer-local-value (current-buffer) 'pcomplete-expand-before-complete (*pcomplete-expand-before-complete*)))
+    (define (set!pcomplete-expand-before-complete v)
+      (set-buffer-local-value! (current-buffer) 'pcomplete-expand-before-complete v))
     (define *pcomplete-allow-modifications* (make-parameter #f))
 
     (define *pcomplete-parse-arguments-function* (make-parameter #f))
@@ -184,14 +230,26 @@
     (define-custom *pcomplete-cycle-completions* #t
       "If non-nil, hitting the TAB key cycles through the completion list."
       :type 'boolean :group 'pcomplete)
+    (define (pcomplete-cycle-completions)
+      (buffer-local-value (current-buffer) 'pcomplete-cycle-completions (*pcomplete-cycle-completions*)))
+    (define (set!pcomplete-cycle-completions v)
+      (set-buffer-local-value! (current-buffer) 'pcomplete-cycle-completions v))
     (define-custom *pcomplete-cycle-cutoff-length* 5
       "If the number of completions is greater than this, don't cycle."
       :type '(choice integer (const :tag "Always cycle" nil))
       :group 'pcomplete)
+    (define (pcomplete-cycle-cutoff-length)
+      (buffer-local-value (current-buffer) 'pcomplete-cycle-cutoff-length (*pcomplete-cycle-cutoff-length*)))
+    (define (set!pcomplete-cycle-cutoff-length v)
+      (set-buffer-local-value! (current-buffer) 'pcomplete-cycle-cutoff-length v))
     (define-custom *pcomplete-restore-window-delay* 1
       "The number of seconds to wait before restoring completion windows."
       :type '(choice integer (const :tag "Never restore" nil))
       :group 'pcomplete)
+    (define (pcomplete-restore-window-delay)
+      (buffer-local-value (current-buffer) 'pcomplete-restore-window-delay (*pcomplete-restore-window-delay*)))
+    (define (set!pcomplete-restore-window-delay v)
+      (set-buffer-local-value! (current-buffer) 'pcomplete-restore-window-delay v))
     (define-custom *pcomplete-try-first-hook* '()
       "A list of functions which are called before completing an argument."
       :type 'hook :group 'pcomplete)
@@ -202,6 +260,8 @@
 
     (define-syntax pcomplete-here
       (syntax-rules ()
+        ((_)
+         (pcomplete--here (lambda () #f) #f #f #f))
         ((_ form stub paring form-only)
          (pcomplete--here (lambda () form) stub paring form-only))
         ((_ form stub paring)
@@ -222,6 +282,10 @@
     (define-custom *pcomplete-command-name-function* #f
       "Function called for determining the current command name."
       :type 'function :group 'pcomplete)
+    (define (pcomplete-command-name-function)
+      (buffer-local-value (current-buffer) 'pcomplete-command-name-function (*pcomplete-command-name-function*)))
+    (define (set!pcomplete-command-name-function v)
+      (set-buffer-local-value! (current-buffer) 'pcomplete-command-name-function v))
     (define *pcomplete-default-completion-function*
       (make-parameter (lambda () (while (pcomplete-here (pcomplete-entries))))))
     (define (pcomplete-default-completion-function)
@@ -233,6 +297,10 @@
     (define-custom *pcomplete-use-paring* #t
       "If t, pare alternatives that have already been used."
       :type 'boolean :group 'pcomplete)
+    (define (pcomplete-use-paring)
+      (buffer-local-value (current-buffer) 'pcomplete-use-paring (*pcomplete-use-paring*)))
+    (define (set!pcomplete-use-paring v)
+      (set-buffer-local-value! (current-buffer) 'pcomplete-use-paring v))
     (define *pcomplete-termination-string* (make-parameter " "))
     (define (pcomplete-termination-string)
       (buffer-local-value (current-buffer) 'pcomplete-termination-string
@@ -309,10 +377,19 @@
            (concat s1 sep s2)))
         (- (match-end 1) (match-beginning 1))))
 
+    (define (%pcomplete-completion-ignore-case)
+      "The buffer's `completion-ignore-case', else the global value."
+      (let ((buf (current-buffer)))
+        (if (and buf (local-variable-p 'completion-ignore-case buf))
+            (buffer-local-value buf 'completion-ignore-case)
+            (*completion-ignore-case*))))
+
     (define (pcomplete-completions-at-point)
       "Provide standard completion using pcomplete's completion tables."
       (catch 'pcompleted
         (lambda ()
+          (call-with-buffer-local 'pcomplete-autolist (pcomplete-autolist)
+           (lambda ()
           (parameterize ((*pcomplete-stub* #f)
                          (*pcomplete-allow-modifications*
                           (if (*pcomplete-allow-modifications*) #t #f))
@@ -322,7 +399,6 @@
                          (*pcomplete-last* #f)
                          (*pcomplete-index* #f)
                          (*pcomplete-exit-function* (*pcomplete-exit-function*))
-                         (*pcomplete-autolist* (*pcomplete-autolist*))
                          (*pcomplete-suffix-list* (*pcomplete-suffix-list*)))
             (let* ((completions (pcomplete-completions))
                    (argbeg (pcomplete-begin))
@@ -364,7 +440,7 @@
                          (*pcomplete-unquote-argument-function*)
                          (*pcomplete-requote-argument-function*)))
                        (pred
-                        (if (and (*pcomplete-use-paring*) (*pcomplete-seen*))
+                        (if (and (pcomplete-use-paring) (*pcomplete-seen*))
                             (let ((norm-func (*pcomplete-norm-func*))
                                   (seen (map (lambda (f)
                                                ((*pcomplete-norm-func*)
@@ -375,8 +451,8 @@
                                       (norm-func (directory-file-name f))
                                       seen))))
                             #f)))
-                  (when (*completion-ignore-case*)
-                    (set! table (completion-table-case-fold table)))
+                  (set! table (completion-table-case-fold table
+                                                          (not (%pcomplete-completion-ignore-case))))
                   (list beg end table
                         ':annotation-function
                         (lambda (cand)
@@ -387,7 +463,7 @@
                           (when (string? cand)
                             (get-text-property 0 'pcomplete-help cand)))
                         ':predicate pred
-                        ':exit-function (*pcomplete-exit-function*)))))))
+                        ':exit-function (*pcomplete-exit-function*)))))))))
         (lambda (key value) value)))
 
     (define (pcomplete-std-complete)
@@ -411,7 +487,7 @@
 `completion-at-point' and `pcomplete-completions-at-point'."
       (let ((interactively (and (pair? rest) (car rest))))
         (if (and interactively
-                 (*pcomplete-cycle-completions*)
+                 (pcomplete-cycle-completions)
                  (pcomplete-current-completions)
                  (memq (*last-command*)
                        (list pcomplete pcomplete-expand-and-complete
@@ -438,6 +514,8 @@
               (set!pcomplete-last-completion-raw #f)
               (catch 'pcompleted
                 (lambda ()
+                  (call-with-buffer-local 'pcomplete-autolist (pcomplete-autolist)
+                   (lambda ()
                   (parameterize ((*pcomplete-stub* #f)
                                  (*pcomplete-allow-modifications* #t)
                                  (*pcomplete-seen* #f)
@@ -445,7 +523,6 @@
                                  (*pcomplete-args* #f)
                                  (*pcomplete-last* #f)
                                  (*pcomplete-index* #f)
-                                 (*pcomplete-autolist* (*pcomplete-autolist*))
                                  (*pcomplete-suffix-list* (*pcomplete-suffix-list*)))
                     (let* ((completions (pcomplete-completions))
                            (result (pcomplete-do-complete (*pcomplete-stub*)
@@ -456,7 +533,7 @@
                            (pcomplete-insert-entry (*pcomplete-stub*) (cdr result)
                                                    (memq (car result)
                                                          '(sole shortest))
-                                                   (pcomplete-last-completion-raw))))))
+                                                   (pcomplete-last-completion-raw))))))))
                 (lambda (key value) value))))))
 
     (define-command (pcomplete-reverse)
@@ -468,9 +545,9 @@
       "Expand the textual value of the current argument.
 This will modify the current buffer."
       (interactive '())
-      (parameterize ((*pcomplete-expand-before-complete* #t)
-                     (*pcomplete-allow-modifications* #t))
-        (pcomplete)))
+      (parameterize ((*pcomplete-allow-modifications* #t))
+        (call-with-buffer-local 'pcomplete-expand-before-complete #t
+         (lambda () (pcomplete)))))
 
     (define-command (pcomplete-continue)
       "Complete without reference to any cycling completions."
@@ -483,9 +560,10 @@ This will modify the current buffer."
       "Expand the textual value of the current argument.
 This will modify the current buffer."
       (interactive '())
-      (parameterize ((*pcomplete-expand-before-complete* #t)
-                     (*pcomplete-allow-modifications* #t)
+      (parameterize ((*pcomplete-allow-modifications* #t)
                      (*pcomplete-expand-only-p* #t))
+        (call-with-buffer-local 'pcomplete-expand-before-complete #t
+         (lambda ()
         (pcomplete)
         (when (and (pcomplete-current-completions)
                    (> (length (pcomplete-current-completions)) 0))
@@ -496,7 +574,7 @@ This will modify the current buffer."
                      (pcomplete-last-completion-raw))
               (insert-and-inherit (pcomplete-termination-string)))
             (set!pcomplete-current-completions
-             (cdr (pcomplete-current-completions)))))))
+             (cdr (pcomplete-current-completions)))))))))
 
     (define-command (pcomplete-help)
       "Display any help information relative to the current argument."
@@ -507,7 +585,7 @@ This will modify the current buffer."
     (define-command (pcomplete-list)
       "Show the list of possible completions for the current argument."
       (interactive '())
-      (when (and (*pcomplete-cycle-completions*)
+      (when (and (pcomplete-cycle-completions)
                  (pcomplete-current-completions)
                  (eq? (*last-command*) 'pcomplete-argument))
         (delete-char (- (pcomplete-last-completion-length)))
@@ -692,7 +770,7 @@ This will modify the current buffer."
                            (common-prefix (try-completion "" completions))
                            (len (string-length common-prefix)))
                       (*pcomplete-stub* common-prefix)
-                      (*pcomplete-autolist* #t)
+                      (set!pcomplete-autolist #t)
                       (when (and beg (> len 0) (not (*pcomplete-show-list*)))
                         (delete-region beg (point))
                         (pcomplete-insert-entry "" (*pcomplete-stub*)))
@@ -731,9 +809,9 @@ This will modify the current buffer."
       (let* ((regexp (and (pair? rest) (car rest)))
              (predicate (and (pair? rest) (pair? (cdr rest)) (cadr rest)))
              (ign-pred
-              (if (or (*pcomplete-file-ignore*) (*pcomplete-dir-ignore*))
-                  (let ((file-ignore (*pcomplete-file-ignore*))
-                        (dir-ignore (*pcomplete-dir-ignore*)))
+              (if (or (pcomplete-file-ignore) (pcomplete-dir-ignore))
+                  (let ((file-ignore (pcomplete-file-ignore))
+                        (dir-ignore (pcomplete-dir-ignore)))
                     (lambda (file)
                       (not
                        (if (string-suffix-p "/" file)
@@ -748,14 +826,15 @@ This will modify the current buffer."
                               ((or predicate file-exists-p) f)))
                        predicate)))
         (lambda (s p a)
-          (if (and (eq? a 'metadata) (*pcomplete-compare-entry-function*))
+          (if (and (eq? a 'metadata) (pcomplete-compare-entry-function))
               (append (list 'metadata
                             (cons 'cycle-sort-function
                                   (lambda (comps)
-                                    (sort comps (*pcomplete-compare-entry-function*)))))
+                                    (sort comps (pcomplete-compare-entry-function)))))
                       (cdr (completion-file-name-table s p a)))
               (parameterize ((*completion-ignored-extensions* #f)
-                             (*completion-ignore-case* (*completion-ignore-case*)))
+                             (*completion-ignore-case*
+                              (%pcomplete-completion-ignore-case)))
                 (completion-table-with-predicate
                  comint-completion-file-name-table pred 'strict s p a))))))
 
@@ -814,9 +893,10 @@ This will modify the current buffer."
       "Like `pcomplete-entries', but doesn't ignore any entries."
       (let ((regexp (and (pair? rest) (car rest)))
             (predicate (and (pair? rest) (pair? (cdr rest)) (cadr rest))))
-        (parameterize ((*pcomplete-file-ignore* #f)
-                       (*pcomplete-dir-ignore* #f))
-          (pcomplete-entries regexp predicate))))
+        (call-with-buffer-local 'pcomplete-file-ignore #f
+         (lambda ()
+           (call-with-buffer-local 'pcomplete-dir-ignore #f
+            (lambda () (pcomplete-entries regexp predicate)))))))
 
     (define (pcomplete-dirs . rest)
       "Complete amongst a list of directories."
@@ -835,11 +915,11 @@ This will modify the current buffer."
       "Return a list of completions for the current argument position."
       (catch 'pcomplete-completions
         (lambda ()
-          (when (pcomplete-parse-arguments (*pcomplete-expand-before-complete*))
+          (when (pcomplete-parse-arguments (pcomplete-expand-before-complete))
             (if (= (*pcomplete-index*) (*pcomplete-last*))
                 ((pcomplete-command-completion-function))
                 (let ((sym (or (pcomplete-find-completion-function
-                                ((*pcomplete-command-name-function*)))
+                                ((pcomplete-command-name-function)))
                                (pcomplete-default-completion-function))))
                   (pcomplete-next-arg)
                   (sym)))))
@@ -977,7 +1057,7 @@ Returns non-nil if a space was appended at the end."
             (raw-p (and (pair? rest) (pair? (cdr rest)) (cadr rest)))
             (here (point))
             (space-added #f))
-        (if (not (*completion-ignore-case*))
+        (if (not (%pcomplete-completion-ignore-case))
             (insert-and-inherit
              (if raw-p
                  (substring entry (string-length stub))
@@ -1010,7 +1090,7 @@ Returns non-nil if a space was appended at the end."
               (message "No completions of %s" stub)
               (message "No completions"))
           (begin
-            (when (and (*pcomplete-use-paring*) (*pcomplete-seen*))
+            (when (and (pcomplete-use-paring) (*pcomplete-seen*))
               (*pcomplete-seen*
                (map directory-file-name (*pcomplete-seen*)))
               (for-each (lambda (p)
@@ -1049,10 +1129,10 @@ Returns non-nil if a space was appended at the end."
           (set! result 'sole))
          ((= 1 (length completions))
           (set! result 'sole))
-         ((and (*pcomplete-cycle-completions*)
+         ((and (pcomplete-cycle-completions)
                (or cycle-p
-                   (not (*pcomplete-cycle-cutoff-length*))
-                   (<= (length completions) (*pcomplete-cycle-cutoff-length*))))
+                   (not (pcomplete-cycle-cutoff-length))
+                   (<= (length completions) (pcomplete-cycle-cutoff-length))))
           (let ((bound (car (completion-boundaries stub candidates #f ""))))
             (unless (zero? bound)
               (set! completions
@@ -1060,12 +1140,12 @@ Returns non-nil if a space was appended at the end."
                          completions)))
             (set! entry (car completions))
             (set!pcomplete-current-completions completions)))
-         ((and (*pcomplete-recexact*)
+         ((and (pcomplete-recexact)
                (string-equal stub entry)
                (member entry completions))
           (message "Completed shortest")
           (set! result 'shortest))
-         ((or (*pcomplete-autolist*) (string-equal stub entry))
+         ((or (pcomplete-autolist) (string-equal stub entry))
           (pcomplete-show-completions completions)
           (set! result 'listed))
          (else
@@ -1078,10 +1158,10 @@ Returns non-nil if a space was appended at the end."
       (if (and (*pcomplete-help*)
                (list? (*pcomplete-help*)))
           (message "%s" (eval (*pcomplete-help*) (current-module)))
-          (if (*pcomplete-man-function*)
-              (let ((cmd ((*pcomplete-command-name-function*))))
+          (if (pcomplete-man-function)
+              (let ((cmd ((pcomplete-command-name-function))))
                 (if (and cmd (> (string-length cmd) 0))
-                    ((*pcomplete-man-function*) cmd)))
+                    ((pcomplete-man-function) cmd)))
               (message "No context-sensitive help available"))))
 
     (define (pcomplete-uniquify-list sequence)

@@ -136,6 +136,7 @@
           font-lock-flush set!font-lock-defaults!)
     (only (schemacs keymap) make-sparse-keymap define-key)
     (only (schemacs character) kbd)
+    (only (schemacs ansi-color) set!ansi-color-apply-face-function)
         (only (schemacs core easy-mmode) define-minor-mode))
 
   (export
@@ -537,8 +538,7 @@
       ;; of output stays at the window bottom; this renderer keeps that
       ;; policy in `scroll-to-cursor!' and has no such variable.
       (shell-dirtrack-mode 1)
-      (set-buffer-local-value! (current-buffer) 'ansi-color-apply-face-function
-                               shell-apply-ansi-color)
+      (set!ansi-color-apply-face-function shell-apply-ansi-color)
       (shell-reapply-ansi-color)
       (set-buffer-local-value! (current-buffer) 'list-buffers-directory
                                (expand-file-name (default-directory)))
@@ -590,8 +590,7 @@
                                             #f #f)
       "Major mode for the output of asynchronous `shell-command'."
       (set!font-lock-defaults! (list *shell-font-lock-keywords* #t))
-      (set-buffer-local-value! (current-buffer) 'ansi-color-apply-face-function
-                               shell-apply-ansi-color)
+      (set!ansi-color-apply-face-function shell-apply-ansi-color)
       (set-buffer-local-value! (current-buffer) 'list-buffers-directory
                                (expand-file-name (default-directory))))
 

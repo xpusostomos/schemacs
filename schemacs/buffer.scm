@@ -247,7 +247,7 @@
    buffer-local-keymap
    current-local-map
    use-local-map
-   buffer-local-value
+   buffer-local-value buffer-local-variables
    ;; `cache-long-scans' (`buffer.c:5786'), the buffer-local the
    ;; line-break cache hangs on
    cache-long-scans  set!cache-long-scans
@@ -1176,11 +1176,12 @@ Lisp programs may give this variable certain special values:
       (*buffer-list* (cons (cons name buffer) (*buffer-list*)))
       (run-buffer-list-update-hook!)
       buffer)
-    (define (generate-new-buffer name)
+    (define (generate-new-buffer name . rest)
       ;; A new buffer with a name based on NAME but unique: GNU Emacs's
-      ;; `generate-new-buffer'. Emacs's optional second argument is about
-      ;; *hooks* rather than the name - "inhibit-buffer-hooks" - and there
-      ;; are no buffer hooks here yet, so this takes the name alone.
+      ;; `generate-new-buffer'. Emacs's optional second argument,
+      ;; INHIBIT-BUFFER-HOOKS, is about *hooks* rather than the name -
+      ;; there are no buffer hooks here yet, so it is accepted and has
+      ;; no effect.
       ;;--------------------------------------------------------------
       (let ((buffer (allocate-buffer)))
         (register-buffer! buffer (generate-new-buffer-name name))
@@ -2329,6 +2330,23 @@ Lisp programs may give this variable certain special values:
         (cond (entry (cdr entry))
               ((pair? args) (car args))
               (else #f))))
+    (define (buffer-local-variables . rest)
+      ;; GNU Emacs's `buffer-local-variables' (`buffer.c:1485'): "Return
+      ;; an alist of variables that are buffer-local in BUFFER. Most
+      ;; elements look like (SYMBOL . VALUE)."
+      ;;
+      ;; In this tree the buffer-local variables are the buffer's slot
+      ;; alist; structured slots are not symbols, and only the symbol-keyed
+      ;; entries a ported Elisp reads and writes are Elisp's buffer-local
+      ;; variables. Returning fresh conses matches Emacs's "storing new
+      ;; VALUEs in these elements doesn't change the variables".
+      ;;--------------------------------------------------------------
+      (let ((buffer (or (and (pair? rest) (car rest)) (current-buffer))))
+        (if (not buffer)
+            '()
+            (map (lambda (cell) (cons (car cell) (cdr cell)))
+                 (hashq-ref buffer-slots-table buffer '())))))
+
     (define (set-buffer-local-value! buffer key value)
       ;; Make KEY locally VALUE in BUFFER: GNU Emacs's `setq-local' and the
       ;; `make-local-variable' beneath it.

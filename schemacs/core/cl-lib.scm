@@ -33,7 +33,9 @@
           (only (schemacs fns) mapcar nconc)
           (only (schemacs core cl-seq) cl-adjoin)
           (only (schemacs core cl-extra) cl--mapcar-many)
-          (only (schemacs core gv) incf decf))
+          (only (schemacs core gv)
+                incf decf gv-get %gv-get %gv-user %gv-user? %gv-user-tag
+                %gv-get-value %gv-set! %gv-assq))
 
   ;; `cl-incf'/`cl-decf' are gv's `incf'/`decf' (cl-lib.el aliases them
   ;; with `defalias'), re-exported under cl-lib's names. A *forwarding
@@ -174,7 +176,11 @@ as an integer unless JUNK-ALLOWED is non-nil."
       (and (pair? form) (eq? (car form) %cl-lib-user-tag)))
 
     (define (%cl-lib-emit ctx-user ctx-lib form)
-      (cond ((%cl-lib-user? form)
+      (cond ((%gv-user? form)
+             ;; `(schemacs core gv)`'s marker: a place's subexpressions,
+             ;; which `gv-get` hands back.
+             (datum->syntax ctx-user (cdr form)))
+            ((%cl-lib-user? form)
              (let ((datum (cdr form)))
                (if (%cl-lib-keyword? datum)
                    ;; Elisp's `:key', `:test' and friends are
@@ -237,34 +243,52 @@ as an integer unless JUNK-ALLOWED is non-nil."
              (let ((x (cadr form))
                    (place (caddr form))
                    (keys (cdddr form)))
-               (unless (symbol? place)
-                 (error "cl-pushnew: PLACE is not a symbol (no generalized variables): ~a"
-                        place))
                (%cl-lib-emit
                 stx (syntax let)
-                (if (null? keys)
-                    ;; Emacs: `(if (memql ,var ,place) ,place
-                    ;;            (setq ,place (cons ,var ,place)))'
-                    ;; with `var' bound to X first. `set!' answers the
-                    ;; unspecified value, so the place is read again -
-                    ;; Emacs's `setq' answers the new list.
+                (if (symbol? place)
+                    (if (null? keys)
+                        ;; Emacs: `(if (memql ,var ,place) ,place
+                        ;;            (setq ,place (cons ,var ,place)))'
+                        ;; with `var' bound to X first. `set!' answers the
+                        ;; unspecified value, so the place is read again -
+                        ;; Emacs's `setq' answers the new list.
+                        (let ((var (gensym "cl-pushnew")))
+                          (list 'let
+                                (list (list var (%cl-lib-user x)))
+                                (list 'if
+                                      (list 'memv var (%cl-lib-user place))
+                                      (%cl-lib-user place)
+                                      (list 'begin
+                                            (list 'set! (%cl-lib-user place)
+                                                  (list 'cons var
+                                                        (%cl-lib-user place)))
+                                            (%cl-lib-user place)))))
+                        (list 'begin
+                              (list 'set! (%cl-lib-user place)
+                                    (cons 'cl-adjoin
+                                          (cons (%cl-lib-user x)
+                                                (cons (%cl-lib-user place)
+                                                      (map %cl-lib-user keys)))))
+                              (%cl-lib-user place)))
+                    ;; A generalized place: `cl-callf2 cl-adjoin'
+                    ;; (`cl-lib.el:155') through `gv-get'.
                     (let ((var (gensym "cl-pushnew")))
                       (list 'let
                             (list (list var (%cl-lib-user x)))
-                            (list 'if
-                                  (list 'memv var (%cl-lib-user place))
-                                  (%cl-lib-user place)
-                                  (list 'begin
-                                        (list 'set! (%cl-lib-user place)
-                                              (list 'cons var (%cl-lib-user place)))
-                                        (%cl-lib-user place)))))
-                    (list 'begin
-                          (list 'set! (%cl-lib-user place)
-                                (cons 'cl-adjoin
-                                      (cons (%cl-lib-user x)
-                                            (cons (%cl-lib-user place)
-                                                  (map %cl-lib-user keys)))))
-                          (%cl-lib-user place))))))))))
+                            (gv-get place
+                                    (lambda (getter setter)
+                                      (let ((nv (gensym "cl-pushnew")))
+                                        (list 'let
+                                              (list
+                                               (list nv
+                                                     (cons 'cl-adjoin
+                                                           (cons var
+                                                                 (cons getter
+                                                                       (map %cl-lib-user
+                                                                            keys))))))
+                                              (setter nv)
+                                              nv))))))))))))))
+
     (define (cl-mapcon function sequence . rest)
       ;; GNU Emacs's `cl-mapcon' (`cl-lib.el'): "Apply FUNCTION to each
       ;; slice of SEQUENCE, and `nconc' the results." The slices are the

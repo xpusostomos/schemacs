@@ -347,6 +347,7 @@
           customize-version-lessp customize-package-emacs-version
           custom-unsaved-options customize-changed-options-previous-release
           customize-package-emacs-version-alist
+          set!customize-package-emacs-version-alist
           ;; the face commands and widget
           customize-face customize-face-other-window
           custom-face-default-form custom-face-documentation
@@ -3835,6 +3836,13 @@ If given a prefix (or a COMMENT argument), also prompt for a comment."
     ;; on the installed 31.1 too). A package updates it.
     (set! customize-package-emacs-version-alist
           customize-package-emacs-version-alist)
+
+    (define (set!customize-package-emacs-version-alist value)
+      ;; The setter other libraries need for Emacs's
+      ;; `(add-to-list 'customize-package-emacs-version-alist ...)':
+      ;; this tree has no `symbol-value`, so a cross-library write to a
+      ;; plain variable goes through its setter.
+      (set! customize-package-emacs-version-alist value))
 
     (define (customize-version-lessp version1 version2)
       ;; GNU Emacs's `customize-version-lessp' (`cus-edit.el:1523'):

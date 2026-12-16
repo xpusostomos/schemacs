@@ -339,6 +339,7 @@
     (only (schemacs textprop)
           get-text-property next-single-property-change
           previous-single-property-change text-properties-at)
+    (only (schemacs fileio) find-file-name-handler)
     (only (schemacs buffer)
           *transient-mark-mode*
           ;; `mark_window_display_accurate_1` records what the rows were
@@ -2307,6 +2308,16 @@ buffer size, the line number and the column number."
              ;; names it. A symbol element is evaluated and its value
              ;; processed as a construct (`mode-line-symbol-value`).
              'mode-line-position
+             ;; `(project-mode-line project-mode-line-format)` - Emacs's
+             ;; element (`bindings.el:832`). `project-mode-line` is
+             ;; `project.el`'s defcustom (a parameter, named here without
+             ;; its stars through `mode-line-symbol-value`'s custom
+             ;; lookup), and `project-mode-line-format` is registered by
+             ;; `project.scm` as the construct `(:eval (project-mode-line-
+             ;; format))` - this tree's `:eval` holds a procedure where
+             ;; Emacs evaluates a form. Until project.el is loaded the test
+             ;; is false, as `featurep 'project` is in Emacs.
+             (list 'project-mode-line 'project-mode-line-format)
        ;; and the mode name, where Emacs's default puts `mode-line-modes':
        ;; after the position, two spaces along. Emacs names the variable
        ;; in the format and evaluates it; there is no variable registry
@@ -2520,7 +2531,13 @@ buffer size, the line number and the column number."
       ;; above it; when a handler list arrives it moves down beside
       ;; `find-file-name-handler', which is `fileio.sld''s.
       ;;--------------------------------------------------------------
-      (if (string? filename) #f #f))
+      (let ((identification (and (pair? rest) (car rest)))
+            (connected (and (pair? rest) (pair? (cdr rest)) (cadr rest))))
+        (let ((handler (and filename
+                            (find-file-name-handler filename 'file-remote-p))))
+          (if handler
+              (handler 'file-remote-p filename identification connected)
+              #f))))
 
     (define (graphical-frame?)
       ;; GNU Emacs's `FRAME_WINDOW_P': whether this frame has a window

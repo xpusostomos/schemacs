@@ -41,7 +41,7 @@
     ;; `logand' is Guile's, not R7RS's, and `file-modes' masks with it;
     ;; `string-rindex' is what the two name helpers find their slash
     ;; with.
-    (only (guile) logand lognot logior string-rindex umask)
+    (only (guile) logand lognot logior string-rindex umask getuid getgid)
     ;; `statvfs' is reached through Guile's FFI - `(system foreign)'
     ;; dlopens libc and calls the function through its pointer, so there
     ;; is no C to write. `(rnrs bytevectors)' is here for the struct: the
@@ -123,6 +123,7 @@
    file-writable-p
    file-executable-p
    file-modes
+   file-user-uid file-group-gid
    file-name-absolute-p
    file-name-as-directory
    file-name-concat
@@ -689,6 +690,19 @@
     ;; The mode bits
     ;;------------------------------------------------------------------
 
+    (define (file-user-uid)
+      ;; GNU Emacs's `file-user-uid` (`fileio.c`): "Return the user id of
+      ;; the current process." The C answers `getuid ()`; the optional
+      ;; FILENAME of older/newer Emacs is not present in 31.1.
+      ;;--------------------------------------------------------------
+      (getuid))
+
+    (define (file-group-gid)
+      ;; GNU Emacs's `file-group-gid` (`fileio.c`): "Return the group id
+      ;; of the current process."
+      ;;--------------------------------------------------------------
+      (getgid))
+
     (define (file-modes filename . rest)
       ;; GNU Emacs's `file-modes' (fileio.c:3644): "Return mode bits of
       ;; file named FILENAME, as an integer. Return nil if FILENAME does
@@ -1021,7 +1035,8 @@
       ;; `0777 & ~auto_saving_dir_umask' - the umask comes off, so what
       ;; is asked for is 0777 and the system applies the rest.
       ;;--------------------------------------------------------------
-      (mkdir (expand-file-name directory) #o777))
+      (mkdir (expand-file-name directory) #o777)
+      #f)
 
     (define (delete-directory-internal directory)
       ;; GNU Emacs's `delete-directory-internal' (fileio.c:2583): remove
@@ -1029,7 +1044,8 @@
       ;; anything in it is an error rather than a recursive delete -
       ;; `delete-directory' (`files.el') is the recursive one.
       ;;--------------------------------------------------------------
-      (rmdir (expand-file-name directory)))
+      (rmdir (expand-file-name directory))
+      #f)
 
     ;; ---------------------------------------------------------------
     ;; `make-temp-file-internal' (`fileio.c:771') and `make-temp-name'
@@ -1127,7 +1143,9 @@
       ;; and reports every other failure - which is what makes
       ;; `delete-file' safe to call twice.
       ;;--------------------------------------------------------------
-      (guard (e (#t #f)) (delete-file (expand-file-name filename))))
+      (guard (e (#t #f))
+        (delete-file (expand-file-name filename))
+        #f))
 
     ;;----------------------------------------------------------------
     ;; `file-already-exists' as a condition
@@ -1198,7 +1216,8 @@
                                               (substring file (+ i 1) (string-length file))
                                               (loop (- i 1)))))
                          newname)))
-        (%rename-file (expand-file-name file) (expand-file-name newname))))
+        (%rename-file (expand-file-name file) (expand-file-name newname))
+        #f))
 
     (define (copy-file file newname . rest)
       ;; GNU Emacs's `copy-file' (fileio.c:2252): "Copy FILE to NEWNAME.

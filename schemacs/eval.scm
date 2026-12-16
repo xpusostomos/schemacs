@@ -15,7 +15,7 @@
           ;; A hook may be handed over as its parameter object; `hook-value`
           ;; dereferences it and merges a buffer-local half, exactly as the
           ;; `run-hooks` family in `subr.scm` does.
-          (only (guile) parameter?)
+          (only (guile) parameter? procedure-minimum-arity caddr)
           (only (schemacs buffer) hook-value set-variable-alias!)
           ;; The debugger's variables are `cus-start.el`'s entries for this
           ;; file's DEFVARs, and are declared the way every `defcustom` is
@@ -26,7 +26,8 @@
           ;; tree signals by name - `<scan-error>` and `<search-failed>` -
           ;; which take the place of the C's `error-conditions` property
           ;; for those two. See `%debug-conditions`.
-          (only (schemacs command) quit-condition?)
+          (only (schemacs command) quit-condition?
+                command-record-named command-value-of)
           (only (schemacs syntax) scan-error?)
           (only (schemacs search) search-failed? string-match)
           ;; `skip_debugger` asks `error-message-string` for the message a
@@ -34,7 +35,7 @@
           ;; (`print.c:1037`).
           (only (schemacs subr) error-message-string))
 
-  (export funcall defvaralias run-hook-wrapped
+  (export funcall func-arity defvaralias run-hook-wrapped
           *inhibit-debugger* debug-on-error debug-ignored-errors
           debug-on-quit debug-on-signal *debugger*
           *debugger-may-continue*
@@ -48,6 +49,34 @@
       ;; that function returns."
       ;;--------------------------------------------------------------
       (apply function arguments))
+
+    (define (func-arity function)
+      ;; GNU Emacs's `func-arity' (`eval.c:3476'): "Return minimum and
+      ;; maximum number of args allowed for FUNCTION. FUNCTION must be a
+      ;; function of some kind. The returned value is a cons cell
+      ;; (MIN . MAX). MIN is the minimum number of args. MAX is the
+      ;; maximum number, or the symbol `many', for a function with
+      ;; `&rest' args, or `unevalled' for a special form."
+      ;;
+      ;; A function here is a procedure, so `procedure-minimum-arity'
+      ;; answers Guile's `(required optional rest?)' list; a symbol
+      ;; naming a command resolves through the command table (Emacs's
+      ;; function cell), and another symbol is no function at all.
+      ;;--------------------------------------------------------------
+      (cond
+       ((procedure? function)
+        (let ((arity (procedure-minimum-arity function)))
+          (cons (car arity)
+                (if (caddr arity)
+                    'many
+                    (+ (car arity) (cadr arity))))))
+       ((symbol? function)
+        (let ((record (command-record-named function)))
+          (if record
+              (func-arity (command-value-of record))
+              (error "Invalid function: ~a" function))))
+       (else
+        (error "Invalid function: ~a" function))))
 
     (define (defvaralias new-alias base-variable . rest)
       ;; GNU Emacs's `defvaralias' (`eval.c:631'): "Make NEW-ALIAS a

@@ -62,7 +62,8 @@
     (reverse acc)))
 
 (test-equal "the Tools menu carries the Ediff group after Shell Commands"
-  '(shell-commands compile compare ediff-merge epatch separator-compare)
+  '(shell-commands compile project-compile project
+    compare ediff-merge epatch separator-compare)
   %tools-keys)
 
 (test-end "schemacs_vc_ediff_hook")

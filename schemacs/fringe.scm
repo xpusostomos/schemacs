@@ -50,7 +50,8 @@
           modify-frame-parameters modify-all-frames-parameters
           *default-frame-alist* window-fringes window-point
           window-buffer selected-window window-live-p)
-    (only (schemacs window) force-window-update)
+    (only (schemacs window) force-window-update
+          *overflow-newline-into-fringe-function*)
     (only (schemacs command) define-command))
 
   (export
@@ -785,6 +786,7 @@ The Lisp value should be one of the following:
         value))
 
     (register-standard-fringe-bitmaps!)
+    (*overflow-newline-into-fringe-function* overflow-newline-into-fringe)
 
     ;; The one seam the command layer needs: the minibuffer's
     ;; `completing-read'. It is installed by `(schemacs minibuffer)',

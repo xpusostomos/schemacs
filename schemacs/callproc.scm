@@ -43,7 +43,8 @@
                 file-name-as-directory)
           (only (schemacs fns) identity mapconcat nreverse
                 string-search concat)
-          (only (schemacs env) *process-environment* getenv))
+          (only (schemacs env) *process-environment* getenv
+                %child-environment))
 
   (export call-process call-process-region call-process-shell-command
           call-shell-region process-lines-handling-status process-lines
@@ -69,48 +70,6 @@
         (cond ((null? rest) default)
               ((= k 0) (car rest))
               (else (loop (cdr rest) (- k 1))))))
-
-    (define (%child-environment dir)
-      ;; `make_environment_block` (`callproc.c:1815'): the entries of
-      ;; `process-environment`, with `PWD` corrected to DIR and the
-      ;; entries without `=` dropped ("Remove variable names without
-      ;; values", `:1936'). The C writes the block for `execve`
-      ;; directly; the pipe runs a shell, so `env -i` takes the same
-      ;; entries and clears the inherited environment. GNU `env` cannot
-      ;; take a bare name, and the C removes those anyway, so they are
-      ;; filtered here. A duplicated `NAME=VALUE` keeps its first
-      ;; occurrence - what a child's libc `getenv` answers for the C's
-      ;; environment vector.
-      ;;--------------------------------------------------------------
-      (let loop ((env (*process-environment*)) (seen '()) (out '()))
-        (cond
-         ((or (not (pair? env)) (not (string? (car env))))
-          (reverse out))
-         (else
-          (let ((entry (car env)))
-            (let ((eq (string-search "=" entry)))
-              (cond
-               ((not eq) (loop (cdr env) seen out))
-               (else
-                (let ((name (substring entry 0 eq)))
-                  (if (member name seen)
-                      (loop (cdr env) seen out)
-                      (loop (cdr env)
-                            (cons name seen)
-                            (cons (if (equal? name "PWD")
-                                      (concat "PWD=" (%pwd-value dir))
-                                      entry)
-                                  out))))))))))))
-
-    (define (%pwd-value dir)
-      ;; The C's `pwd_var`: DIR without trailing slashes, leaving "/"
-      ;; and "//" alone (`callproc.c:1836').
-      ;;--------------------------------------------------------------
-      (let ((len (string-length dir)))
-        (let loop ((i len))
-          (if (and (> i 2) (char=? (string-ref dir (- i 1)) #\/))
-              (loop (- i 1))
-              (substring dir 0 i)))))
 
     (define (%join-quoted strings)
       ;; STRINGS as one shell command line, each quoted by

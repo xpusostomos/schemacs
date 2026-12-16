@@ -45,6 +45,7 @@
     (scheme base)
     (only (guile) while catch throw)
     (only (schemacs custom) define-custom)
+    (only (schemacs faces) defface)
     ;; comint.el requires ansi-color (`ansi-color-process-output` is in
     ;; its default filter list). The library is below this one; this
     ;; library installs the seam it reads for `comint-last-output-start`.
@@ -325,6 +326,13 @@ This mirrors the optional behavior of tcsh (its autoexpand and histlist)."
       "If non-nil, highlight input with `comint-highlight-input' face.
 Otherwise keep the original highlighting untouched."
       :version "28.1" :type 'boolean :group 'comint)
+
+    (defface 'comint-highlight-input '((t (:weight bold)))
+      "Face to use to highlight user input.")
+
+    (defface 'comint-highlight-prompt
+      '((t :inherit minibuffer-prompt))
+      "Face to use to highlight prompts.")
 
     (define-custom *comint-input-ignoredups* #f
       "If non-nil, don't add input matching the last on the input ring.

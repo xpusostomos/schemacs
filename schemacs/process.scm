@@ -41,9 +41,13 @@
   ;;     `openp' call in `make-process') and an exec failure in the
   ;;     child exits 127.
   ;;
-  ;;   * **`:stderr' is not carried**: a process's standard error is
-  ;;     its standard output, which is Emacs's `:stderr nil' behaviour
-  ;;     and what comint uses.
+  ;;   * **`:stderr' and `make-pipe-process' are carried** over
+  ;;     `pipe(2)`: a pipe process's read end is read by the process
+  ;;     service loop and its write end is dup2'd to descriptor 2 in a
+  ;;     child (`process.c:2277`).  `:stderr` accepts a pipe process or
+  ;;     a buffer name string (which makes one as Emacs does).  The pipe
+  ;;     process's descriptors are close-on-exec; Emacs closes the
+  ;;     unnecessary descriptors in the child explicitly.
   ;;
   ;;   * **The connection type is a pty or a pipe.**  `:connection-type'
   ;;     is read as the C reads it (`pty', `pipe', nil for the
@@ -77,7 +81,7 @@
           logand logior lognot ash
           ;; the child and the descriptors
           primitive-fork primitive-exit execlp chdir setsid dup2
-          close-fdes open-fdes fcntl F_GETFL F_SETFL O_NONBLOCK O_WRONLY
+          close-fdes open-fdes fcntl F_GETFL F_SETFL F_GETFD F_SETFD FD_CLOEXEC O_NONBLOCK O_WRONLY
           waitpid WNOHANG WUNTRACED
           status:exit-val status:term-sig status:stop-sig
           select kill sleep
@@ -120,10 +124,10 @@
     (only (schemacs subr) error-message-string split-string)
     ;; `callproc.c`'s two variables, which `start-process-shell-command`
     ;; needs; the tree has them in the synchronous library.
-    (only (schemacs env) *process-environment*)
+    (only (schemacs env) *process-environment* %child-environment)
     (only (schemacs callproc) shell-file-name shell-command-switch
           call-process)
-    (only (schemacs fns) concat plist-get plist-put)
+    (only (schemacs fns) concat plist-get plist-put mapconcat identity)
     (only (schemacs core timer) timer-next-delay run-at-time cancel-timer)
     ;; `timer_check' is `keyboard.c''s, and the tree put it where the C
     ;; has it: `(schemacs keyboard)'.
@@ -132,7 +136,7 @@
 
   (export
    make-process start-process start-process-shell-command start-file-process
-   start-file-process-shell-command process-file
+   start-file-process-shell-command process-file process-file-shell-command
    process-query-on-exit-flag set-process-query-on-exit-flag
    num-processors
    interrupt-process kill-process quit-process stop-process continue-process
@@ -140,7 +144,7 @@
    process-get process-put process-plist set-process-plist
    process-mark set-process-mark process-filter set-process-filter
    process-sentinel set-process-sentinel process-status process-exit-status
-   process-id process-live-p process-list get-process get-buffer-process
+   process-type process-id process-live-p process-list get-process get-buffer-process
    delete-process signal-process process-send-string process-send-region
    process-send-eof accept-process-output process-tty-name
    internal-default-process-filter internal-default-process-sentinel
@@ -151,7 +155,8 @@
    process-service-ready-now!
    process-alive-processes? *process-event-function*
    list-system-processes process-attributes
-   make-network-process process-contact format-network-address)
+   make-network-process process-contact format-network-address
+   make-pipe-process)
 
   (begin
 
@@ -164,6 +169,7 @@
       (pointer->procedure return (dynamic-func name %libc) args))
 
     (define %c-pipe (%c-func int "pipe" (list '*)))
+    (define %c-dup2 (%c-func int "dup2" (list int int)))
     (define %c-read (%c-func ssize_t "read" (list int '* size_t)))
     (define %c-write (%c-func ssize_t "write" (list int '* size_t)))
     (define %c-openpty (%c-func int "openpty" (list '* '* '* '* '*)))
@@ -332,6 +338,7 @@
       (let ((status (process-status process)))
         (and (memq status '(run stop open listen connect)) #t)))
 
+    (define (process-type process) (%process-type (%get-process-x process)))
     (define (process-command process) (%process-command process))
     (define (process-buffer process) (%process-buffer process))
     (define (process-mark process) (%process-mark process))
@@ -398,13 +405,22 @@
               (%update-status! process)
               (let* ((raw (%process-status process))
                      (status (if (pair? raw) (car raw) raw)))
-                (if (eq? (%process-kind process) 'network)
-                    ;; `NETCONN1_P''s remapping (`process.c:1246'):
-                    ;; run is `open' and exit is `closed'.
-                    (cond ((eq? status 'run) 'open)
-                          ((eq? status 'exit) 'closed)
-                          (else status))
-                    status))))))
+                (cond ((eq? (%process-kind process) 'network)
+                       ;; `NETCONN1_P''s remapping (`process.c:1246'):
+                       ;; run is `open' and exit is `closed'.
+                       (cond ((eq? status 'run) 'open)
+                             ((eq? status 'exit) 'closed)
+                             (else status)))
+                      ((eq? (%process-kind process) 'pipe)
+                       ;; `PIPECONN1_P''s remapping (`process.c:1239'):
+                       ;; exit is `closed', run is `open', and a pipe
+                       ;; started with `:stop' (COMMAND `t') answers
+                       ;; `stop'.
+                       (cond ((eq? status 'exit) 'closed)
+                             ((eq? (%process-command process) #t) 'stop)
+                             ((eq? status 'run) 'open)
+                             (else status)))
+                      (else status)))))))
 
     (define (process-exit-status process)
       ;; `process.c:1251': the exit code or the signal number, 0 before.
@@ -625,6 +641,12 @@
               ((eq? (car rest) key) (and (pair? (cdr rest)) (cadr rest)))
               (else (loop (cddr rest))))))
 
+    (define (%plist-member? plist key)
+      (let loop ((rest plist))
+        (cond ((null? rest) #f)
+              ((eq? (car rest) key) #t)
+              (else (loop (cddr rest))))))
+
     (define (%is-pty-from-symbol sym)
       ;; `is_pty_from_symbol' (`process.c:1381').
       (cond ((eq? sym 'pty) #t)
@@ -701,7 +723,19 @@
                  (program (and (pair? command) (car command))))
             (when (not (string? name))
               (error "make-process: :name must be a string"))
-            (let ((proc (make<process> (%unique-process-name name))))
+            (let* ((xstderr (%plist-get contact ':stderr))
+                   (stderrproc
+                    (cond ((process? xstderr)
+                           (unless (eq? (%process-kind xstderr) 'pipe)
+                             (error "Process is not a pipe process"))
+                           xstderr)
+                          ((and xstderr (string? xstderr))
+                           (make-pipe-process
+                            ':name (string-append name " stderr")
+                            ':buffer (get-buffer-create xstderr)
+                            ':noquery (%plist-get contact ':noquery)))
+                          (else #f)))
+                   (proc (make<process> (%unique-process-name name))))
               (%set-process-tty-name! proc #f)
               (%set-process-command! proc
                                      (if (pair? command) (list-copy command) #f))
@@ -755,8 +789,86 @@
               (%update-process-mark! proc)
               (set! %process-alist
                     (cons (cons (process-name proc) proc) %process-alist))
-              (%create-process! proc program (and (pair? command) (cdr command)))
+              (%create-process! proc program (and (pair? command) (cdr command))
+                                (and stderrproc (%process-outfd stderrproc)))
+              (when (and stderrproc (>= (%process-outfd stderrproc) 0))
+                (close-fdes (%process-outfd stderrproc))
+                (%set-process-outfd! stderrproc -1))
               proc))))
+
+    (define (make-pipe-process . args)
+      ;; GNU Emacs's `make-pipe-process' (`process.c:2441'): "Create
+      ;; and return a bidirectional pipe process."  The pipe's read end
+      ;; is the process's input descriptor and its write end is given
+      ;; to a child as `:stderr' (`make-process' above).
+      (if (null? args)
+          #f
+          (let* ((contact args)
+                 (name (%plist-get contact ':name)))
+            (unless (string? name)
+              (error "make-pipe-process: :name must be a string"))
+            (let* ((buffer-specified? (%plist-member? contact ':buffer))
+                   (buffer-arg (%plist-get contact ':buffer))
+                   (buffer (cond ((not buffer-specified?)
+                                  (get-buffer-create name))
+                                 ((not buffer-arg) #f)
+                                 (else (get-buffer-create buffer-arg))))
+                   (pipe (%make-pipe))
+                   (infd (car pipe))
+                   (outfd (cdr pipe)))
+              (fcntl infd F_SETFL (logior (fcntl infd F_GETFL) O_NONBLOCK))
+              (fcntl outfd F_SETFL (logior (fcntl outfd F_GETFL) O_NONBLOCK))
+              (fcntl infd F_SETFD (logior (fcntl infd F_GETFD) FD_CLOEXEC))
+              (fcntl outfd F_SETFD (logior (fcntl outfd F_GETFD) FD_CLOEXEC))
+              (let ((proc (make<process> (%unique-process-name name))))
+                (%set-process-tty-name! proc #f)
+                (%set-process-command! proc
+                                       (if (%plist-get contact ':stop) #t #f))
+                (%set-process-buffer! proc buffer)
+                (%set-process-filter!
+                 proc (or (%plist-get contact ':filter)
+                          internal-default-process-filter))
+                (%set-process-sentinel!
+                 proc (or (%plist-get contact ':sentinel)
+                          internal-default-process-sentinel))
+                (%set-process-type! proc 'pipe)
+                (%set-process-kind! proc 'pipe)
+                (%set-process-contact! proc '())
+                (%set-process-server! proc #f)
+                (%set-process-parent! proc #f)
+                (%set-process-sock! proc #f)
+                (%set-process-mark! proc (make-marker))
+                (%set-process-status! proc 'run)
+                (%set-process-alive! proc #t)
+                (%set-process-raw-status! proc #f)
+                (%set-process-tick! proc 0)
+                (%set-process-update-tick! proc 0)
+                (%set-process-nbytes-read! proc 0)
+                (%set-process-write-queue! proc '())
+                (%set-process-infd! proc infd)
+                (%set-process-outfd! proc outfd)
+                (%set-process-pid! proc 0)
+                (%set-process-kill-without-query!
+                 proc (%plist-get contact ':noquery))
+                (%set-process-pty-in! proc #f)
+                (%set-process-pty-out! proc #f)
+                (%set-process-plist! proc '())
+                (let* ((coding (%plist-get contact ':coding))
+                       (decode (if (pair? coding)
+                                   (car coding)
+                                   (or coding (*coding-system-for-read*)
+                                       (car (*default-process-coding-system*)))))
+                       (encode (if (pair? coding)
+                                   (cdr coding)
+                                   (or coding (*coding-system-for-write*)
+                                       (cdr (*default-process-coding-system*))))))
+                  (%set-process-decode-coding! proc decode)
+                  (%set-process-encode-coding! proc encode))
+                (%update-process-mark! proc)
+                (set! %process-alist
+                      (cons (cons (process-name proc) proc) %process-alist))
+                (ensure-process-poll!)
+                proc)))))
 
     ;;----------------------------------------------------------------
     ;; Network stream processes - `make-network-process'
@@ -1140,17 +1252,26 @@
             (list-set! v 3 lflag)
             (%c-tcsetattr fd 0 (make-c-struct types v))))))
 
-    (define (%spawn-pty! path cwd argv envp)
+    (define (%spawn-pty! path cwd argv envp . rest)
       ;; `forkpty(3)': openpty, fork and `login_tty' in C - the pty
       ;; branch of `emacs_spawn' (setsid, TIOCSCTTY and the three
       ;; descriptors), none of it in Scheme.  Answers the master fd in
       ;; the parent; the child either execs the program or exits 127.
-      (let* ((m (make-c-struct (list int) (list 0)))
+      ;; Optional STDERR-FD is the write end of a stderr pipe process;
+      ;; in the child it becomes descriptor 2 (`create_pty' and
+      ;; `create_process' both `dup2' the stderr process's descriptors,
+      ;; `process.c:2277').
+      (let* ((stderr-fd (and (pair? rest) (car rest)))
+             (fd (if (and stderr-fd (>= stderr-fd 0)) stderr-fd -1))
+             (m (make-c-struct (list int) (list 0)))
              (pid (%c-forkpty m %null-pointer %null-pointer %null-pointer)))
         (cond
          ((= pid 0)
           (when cwd (%c-chdir-guard (string->pointer cwd)))
           (%child-setup-tty 1)
+          (when (>= fd 0)
+            (%c-dup2 fd 2)
+            (when (> fd 2) (close-fdes fd)))
           ;; **`execve`, not `execv`**: `execv` takes two arguments and
           ;; leaves the child the parent's environment, which silently
           ;; ignored every entry `process-environment` held - measured as
@@ -1165,12 +1286,15 @@
                    (logior (fcntl master F_GETFL) O_NONBLOCK))
             (cons pid master))))))
 
-    (define (%spawn-pipe! path cwd argv envp)
+    (define (%spawn-pipe! path cwd argv envp . rest)
       ;; `posix_spawn' with the C's pipe descriptors as file actions -
       ;; Emacs's preferred mechanism for a subprocess, and the one that
       ;; never enters Guile's fork wrapper.  Answers (PID . (IN .
-      ;; OUT)) with the parent's two ends.
-      (let* ((stdin-pipe (%make-pipe))
+      ;; OUT)) with the parent's two ends.  Optional STDERR-FD becomes
+      ;; descriptor 2 in the child (`process.c:2277`).
+      (let* ((stderr-fd (and (pair? rest) (car rest)))
+             (fd (if (and stderr-fd (>= stderr-fd 0)) stderr-fd -1))
+             (stdin-pipe (%make-pipe))
              (stdout-pipe (%make-pipe))
              (forkin (car stdin-pipe))
              (outchannel (cdr stdin-pipe))
@@ -1185,7 +1309,11 @@
                (logior (fcntl outchannel F_GETFL) O_NONBLOCK))
         (%c-fa-adddup2 fa forkin 0)
         (%c-fa-adddup2 fa forkout 1)
-        (%c-fa-adddup2 fa forkout 2)
+        (if (>= fd 0)
+            (begin
+              (%c-fa-adddup2 fa fd 2)
+              (%c-fa-addclose fa fd))
+            (%c-fa-adddup2 fa forkout 2))
         (%c-fa-addclose fa forkin)
         (%c-fa-addclose fa forkout)
         (%c-fa-addclose fa outchannel)
@@ -1205,33 +1333,41 @@
               (close-fdes outchannel)
               (%spawn-error "Searching for program" rc)))))
 
-    (define (%create-process! process program args)
+    (define (%create-process! process program args . rest)
       ;; `create_process' (`process.c:2206') on `emacs_spawn''s two
       ;; mechanisms: `forkpty' for a pty, `posix_spawn' for a pipe.
       (when (not program)
         (error "make-process: no :command"))
-      (let* ((pty-in (%process-pty-in process))
+      (let* ((stderr-fd (and (pair? rest) (car rest)))
+             (pty-in (%process-pty-in process))
              (pty-out (%process-pty-out process))
-             (pty (and (or pty-in pty-out) #t))
+             ;; A mixed `:connection-type' (one direction pty, the
+             ;; other pipe, as `eshell-in-pipeline-p''s `first'/`last'
+             ;; cons asks for) is Emacs's openpty-plus-pipe spawn;
+             ;; this tree's spawn is one or the other, so a mixed
+             ;; request runs as a pipe.  Named departure.
+             (pty (and pty-in pty-out #t))
              (path (%locate-program program))
              (cwd (or (buffer-local-value (current-buffer)
                                           'default-directory #f)
                       (getcwd)))
              (argv (%string-array (cons path args)))
-             (envp (%string-array (*process-environment*))))
+             (envp (%string-array (%child-environment cwd))))
         (%install-child-signal!)
         (cond
          (pty
-          (when (not (and pty-in pty-out))
-            (error "make-process: a mixed :connection-type is not carried"))
-          (let ((r (%spawn-pty! path cwd argv envp)))
+          (let ((r (if (and stderr-fd (>= stderr-fd 0))
+                       (%spawn-pty! path cwd argv envp stderr-fd)
+                       (%spawn-pty! path cwd argv envp))))
             (%free-string-array! argv)
             (%free-string-array! envp)
             (%set-process-tty-name! process (%ptsname (cdr r)))
             (%install-process-running! process (car r) (cdr r) (cdr r))
             (ensure-process-poll!)))
          (else
-          (let ((r (%spawn-pipe! path cwd argv envp)))
+          (let ((r (if (and stderr-fd (>= stderr-fd 0))
+                       (%spawn-pipe! path cwd argv envp stderr-fd)
+                       (%spawn-pipe! path cwd argv envp))))
             (%free-string-array! argv)
             (%free-string-array! envp)
             (%install-process-running! process (car r)
@@ -1281,6 +1417,27 @@
       ;; `call-process` itself, which already takes that form.
       ;;--------------------------------------------------------------
       (apply call-process program rest))
+
+    (define (process-file-shell-command command . args)
+      ;; GNU Emacs's `process-file-shell-command' (`subr.el:5104`).
+      ;;
+      ;; **A placement departure**, as for `process-file` above: Emacs
+      ;; has it in `subr.el`, which is below this library here, and it
+      ;; calls `process-file`. Emacs's `with-connection-local-variables`
+      ;; arm is not carried - no connection-local machinery exists here
+      ;; and no file-name handler either - so the shell name is the
+      ;; plain `shell-file-name` and the call is `process-file'.
+      (let* ((infile (if (pair? args) (car args) #f))
+             (buffer (if (and (pair? args) (pair? (cdr args)))
+                         (cadr args) #f))
+             (display (if (and (pair? args) (pair? (cdr args))
+                               (pair? (cddr args)))
+                          (caddr args) #f))
+             (more (if (and (pair? args) (pair? (cdr args))
+                            (pair? (cddr args)))
+                       (cdddr args) '())))
+        (process-file shell-file-name infile buffer display shell-command-switch
+                      (mapconcat identity (cons command more) " "))))
 
     (define (start-file-process-shell-command name buffer command)
       ;; GNU Emacs's `start-file-process-shell-command' (`subr.el:5063'):
@@ -1438,10 +1595,11 @@
               (cond
                ((< n 0) -1)              ; EAGAIN or EINTR: nothing now
                ((= n 0)
-                ;; End of file.  For a network connection the C marks
-                ;; it closed (status `(exit 0)') so `status_notify' can
-                ;; run the sentinel; a pipe's EOF is the child's exit.
-                (if (eq? (%process-kind process) 'network)
+                ;; End of file.  For a network connection or a pipe
+                ;; process the C marks it closed (status `(exit 0)') so
+                ;; `status_notify' can run the sentinel; a subprocess
+                ;; pipe's EOF is the child's exit.
+                (if (memq (%process-kind process) '(network pipe))
                     (begin
                       (%set-process-raw-status! process 0)
                       (%set-process-alive! process #f)
@@ -1655,15 +1813,40 @@
               (%set-process-outfd! process (open-fdes "/dev/null" O_WRONLY 0)))))
         #f))
 
-    (define (signal-process process sig)
-      ;; `process.c:7455', the pid form.
+    (define %signal-names
+      '((HUP . 1) (INT . 2) (QUIT . 3) (ILL . 4) (TRAP . 5) (ABRT . 6)
+        (BUS . 7) (FPE . 8) (KILL . 9) (USR1 . 10) (SEGV . 11) (USR2 . 12)
+        (PIPE . 13) (ALRM . 14) (TERM . 15) (STKFLT . 16) (CHLD . 17)
+        (CONT . 18) (STOP . 19) (TSTP . 20) (TTIN . 21) (TTOU . 22)
+        (URG . 23) (XCPU . 24) (XFSZ . 25) (VTALRM . 26) (PROF . 27)
+        (WINCH . 28) (IO . 29) (PWR . 30) (SYS . 31)))
+
+    (define (%signal-number sig)
+      ;; Emacs's `signal-process` takes an integer, a symbol or a
+      ;; string naming a signal (`process.c:7455`); Scheme's `kill` wants
+      ;; the number.
+      (cond ((integer? sig) sig)
+            ((symbol? sig)
+             (let* ((name (symbol->string sig))
+                    (name (if (string-prefix? "SIG" name)
+                              (substring name 3) name))
+                    (cell (assoc name %signal-names)))
+               (if cell (cdr cell) sig)))
+            ((string? sig)
+             (%signal-number (string->symbol sig)))
+            (else sig)))
+
+    (define (signal-process process sig . rest)
+      ;; `process.c:7455', the pid form.  The optional REMOTE-ID is
+      ;; ignored here: no file-name handler exists, so there is no
+      ;; remote pid to signal.
       (let ((pid (cond ((process? process) (%process-pid process))
                        ((string? process)
                         (let ((p (get-process process)))
                           (and p (%process-pid p))))
                        (else process))))
         (if (and pid (> pid 0))
-            (begin (kill pid sig) 0)
+            (begin (kill pid (%signal-number sig)) 0)
             (error "Process %s does not exist" process))))
 
     (define (num-processors . query-arg)

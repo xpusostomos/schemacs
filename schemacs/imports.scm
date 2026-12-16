@@ -28,6 +28,7 @@
     (schemacs abbrev)
     (schemacs alloc)
     (schemacs ansi-color)
+    (schemacs ansi-osc)
     (schemacs apropos)
     (schemacs arrays)
     (schemacs auth-source)
@@ -67,6 +68,7 @@
     (schemacs core easy-mmode)
     (schemacs core easymenu)
     (schemacs core eieio)
+    (schemacs core generator)
     (schemacs core gv)
     (schemacs core icons)
     (schemacs core let-alist)
@@ -102,9 +104,40 @@
     (schemacs dispnew)
     (schemacs doc)
     (schemacs editfns)
+    (schemacs ehelp)
     (schemacs elec-pair)
     (schemacs electric)
     (schemacs env)
+    (schemacs eshell em-alias)
+    (schemacs eshell em-banner)
+    (schemacs eshell em-basic)
+    (schemacs eshell em-cmpl)
+    (schemacs eshell em-dirs)
+    (schemacs eshell em-elecslash)
+    (schemacs eshell em-extpipe)
+    (schemacs eshell em-glob)
+    (schemacs eshell em-hist)
+    (schemacs eshell em-ls)
+    (schemacs eshell em-pred)
+    (schemacs eshell em-prompt)
+    (schemacs eshell em-rebind)
+    (schemacs eshell em-script)
+    (schemacs eshell em-smart)
+    (schemacs eshell em-term)
+    (schemacs eshell em-unix)
+    (schemacs eshell em-xtra)
+    (schemacs eshell esh-arg)
+    (schemacs eshell esh-cmd)
+    (schemacs eshell esh-ext)
+    (except (schemacs eshell esh-io)  *eshell-post-rewrite-command-function* eshell-post-rewrite-command-function set!eshell-post-rewrite-command-function)
+    (schemacs eshell esh-mode)
+    (schemacs eshell esh-module)
+    (schemacs eshell esh-opt)
+    (except (schemacs eshell esh-proc)  *eshell-in-pipeline-p*)
+    (schemacs eshell esh-util)
+    (schemacs eshell esh-var)
+    (except (schemacs eshell esh-worker)  eshell-complex-commands set!eshell-complex-commands *eshell-complex-commands*)
+    (schemacs eshell eshell)
     (schemacs eval)
     (schemacs face-remap)
     (schemacs faces)
@@ -115,7 +148,7 @@
     (schemacs filevercmp)
     (schemacs find-cmd)
     (schemacs floatfns)
-    (except (schemacs fns)  line-number-at-pos)
+    (except (schemacs fns)  clrhash line-number-at-pos)
     (schemacs font)
     (schemacs font-core)
     (schemacs font-lock)
@@ -160,6 +193,13 @@
     (schemacs minibuffer)
     (schemacs mouse)
     (schemacs mwheel)
+    (schemacs net browse-url)
+    (schemacs net rfc2104)
+    (schemacs net tramp-cache)
+    (schemacs net tramp-compat)
+    (schemacs net tramp-message)
+    (schemacs net tramp-uu)
+    (schemacs net trampver)
     (schemacs newcomment)
     (schemacs novice)
     (schemacs pages)
@@ -182,10 +222,13 @@
     (schemacs progmodes cmacexp)
     (schemacs progmodes compile)
     (schemacs progmodes elisp-mode)
+    (schemacs progmodes grep)
     (schemacs progmodes prog-mode)
+    (schemacs progmodes project)
     (schemacs progmodes scheme)
     (schemacs progmodes subword)
     (schemacs progmodes which-func)
+    (schemacs progmodes xref)
     (schemacs regex-emacs)
     (schemacs region-cache)
     (schemacs repl)
@@ -206,6 +249,7 @@
     (schemacs tab-bar)
     (schemacs tab-line)
     (schemacs tabify)
+    (schemacs term)
     (schemacs term tty-colors)
     (schemacs test-display)
     (except (schemacs textmodes fill)  fill-common-string-prefix *inhibit-auto-fill*)
@@ -222,6 +266,8 @@
     (schemacs transient)
     (except (schemacs undo)  text-editor-undo-list set!text-editor-undo-list)
     (schemacs uniquify)
+    (schemacs url url-parse)
+    (schemacs url url-util)
     (schemacs vc add-log)
     (schemacs vc diff)
     (schemacs vc ediff)
@@ -238,7 +284,10 @@
     (schemacs vc log-edit)
     (schemacs vc pcvs-util)
     (schemacs vc smerge-mode)
-    (schemacs version)
+    (schemacs vc vc)
+    (schemacs vc vc-git)
+    (schemacs vc vc-hg)
+    (except (schemacs version)  source-directory)
     (schemacs view)
     (schemacs wid-edit)
     (schemacs widget)
@@ -246,6 +295,7 @@
     (except (schemacs window)  *cursor-in-echo-area* window-live-p window-normal-size window-size)
     (schemacs window-x)
     (schemacs winner)
+    (schemacs xdg)
     (except (schemacs xdisp)  *truncate-partial-width-windows* line-display-rows invisible-p window-line-rows window-line-slices window-start window-truncates-lines? vertical-motion)
     (schemacs xfaces)
     )
@@ -271,6 +321,7 @@
     %c-langvar
     %c-true
     %call-with-line-measure
+    %child-environment
     %class-in
     %comend-first?
     %comend-second?
@@ -283,6 +334,7 @@
     %custom-variable-name
     %downcase
     %eieio-class-constructor
+    %eshell-symbol-target-value
     %eval-expression-environment
     %extract-dimension
     %filevercmp
@@ -407,6 +459,7 @@
     *ansi-color-for-comint-mode*
     *ansi-color-for-compilation-mode*
     *ansi-color-names-vector*
+    *ansi-osc-for-compilation-buffer*
     *ascii-canon-table*
     *ascii-downcase-table*
     *ascii-eqv-table*
@@ -471,6 +524,7 @@
     *blink-matching-paren-highlight-offscreen*
     *blink-matching-paren-on-screen*
     *blink-paren-function*
+    *block-size*
     *bookmark-automatically-show-annotations*
     *bookmark-bmenu-file-column*
     *bookmark-bmenu-toggle-filenames*
@@ -487,6 +541,7 @@
     *bookmark-use-annotations*
     *bookmark-version-control*
     *bookmark-watch-bookmark-file*
+    *browse-url-url-history*
     *buffer-before-last-command-or-undo*
     *buffer-face-mode-face*
     *buffer-list*
@@ -583,6 +638,7 @@
     *c-tab-always-indent*
     *c-used-syntactic-symbols*
     *c-warn-ids-with-dollar*
+    *calc-eval-function*
     *calculate-lisp-indent-function*
     *calculate-lisp-indent-last-sexp*
     *called-interactively*
@@ -674,7 +730,9 @@
     *compilation-always-kill*
     *compilation-ask-about-save*
     *compilation-auto-jump-to-first-error*
+    *compilation-buffer-name-function*
     *compilation-context-lines*
+    *compilation-directory*
     *compilation-disable-input*
     *compilation-environment*
     *compilation-error-case-fold-search*
@@ -727,6 +785,8 @@
     *confirm-kill-emacs*
     *confirm-kill-processes*
     *confirm-nonexistent-file-or-buffer*
+    *connection-local-default-application*
+    *connection-local-profile-name-for-setq*
     *constrain-to-field-function*
     *crm-completion-table*
     *crm-local-completion-map*
@@ -781,6 +841,7 @@
     *delete-by-moving-to-trash*
     *delete-exited-processes*
     *delete-horizontal-space-function*
+    *dereference-links*
     *describe-bindings-show-prefix-commands*
     *describe-coding-system-function*
     *describe-function-1-function*
@@ -792,6 +853,7 @@
     *diff-refine*
     *diff-setup-whitespace-function*
     *diff-switches*
+    *dir-literal*
     *directory-abbrev-alist*
     *directory-files-no-dot-files-regexp*
     *dired-actual-switches*
@@ -809,6 +871,7 @@
     *dired-del-marker*
     *dired-deletion-confirmer*
     *dired-directory*
+    *dired-flag*
     *dired-free-space*
     *dired-garbage-files-regexp*
     *dired-goto-subdir-function*
@@ -833,6 +896,7 @@
     *dired-no-confirm*
     *dired-overwrite-confirmed*
     *dired-prev-subdir-function*
+    *dired-project-root-function*
     *dired-recursive-deletes*
     *dired-sort-inhibit*
     *dired-subdir-alist*
@@ -922,8 +986,13 @@
     *electric-quote-replace-consecutive*
     *electric-quote-replace-double*
     *electric-quote-string*
+    *em-interactive*
+    *em-preview*
+    *em-recursive*
+    *em-verbose*
     *emacs-lisp-docstring-fill-column*
     *emacs-startup-hook*
+    *enable-connection-local-variables*
     *enable-dir-local-variables*
     *enable-disabled-menus-and-buttons*
     *enable-kinsoku*
@@ -934,6 +1003,243 @@
     *enable-remote-dir-locals*
     *end-of-defun-function*
     *end-of-defun-moves-to-eol*
+    *error-func*
+    *eshell--args*
+    *eshell--buffered-print-current-size*
+    *eshell--buffered-print-next-redisplay*
+    *eshell--buffered-print-queue*
+    *eshell--cmd*
+    *eshell--command-body*
+    *eshell--history-isearch-message-overlay*
+    *eshell--local-vars*
+    *eshell--save-history-function*
+    *eshell--stored-incomplete-input*
+    *eshell--test-body*
+    *eshell-add-input-to-history-function*
+    *eshell-aliases-file*
+    *eshell-allow-commands*
+    *eshell-ange-ls-uids*
+    *eshell-arg-listified*
+    *eshell-ask-to-save-last-dir*
+    *eshell-background-commands*
+    *eshell-bad-command-tolerance*
+    *eshell-banner-message*
+    *eshell-binary-suffixes*
+    *eshell-buffer-maximum-lines*
+    *eshell-buffer-name*
+    *eshell-buffered-print-redisplay-throttle*
+    *eshell-buffered-print-size*
+    *eshell-cannot-leave-input-list*
+    *eshell-cd-on-directory*
+    *eshell-cd-shows-directory*
+    *eshell-cmpl-autolist*
+    *eshell-cmpl-command-name-function*
+    *eshell-cmpl-compare-entry-function*
+    *eshell-cmpl-cycle-completions*
+    *eshell-cmpl-cycle-cutoff-length*
+    *eshell-cmpl-dir-ignore*
+    *eshell-cmpl-expand-before-complete*
+    *eshell-cmpl-file-ignore*
+    *eshell-cmpl-ignore-case*
+    *eshell-cmpl-man-function*
+    *eshell-cmpl-recexact*
+    *eshell-cmpl-remote-file-ignore*
+    *eshell-cmpl-restore-window-delay*
+    *eshell-cmpl-use-paring*
+    *eshell-command-aliases-list*
+    *eshell-command-arguments*
+    *eshell-command-async-buffer*
+    *eshell-command-completion-function*
+    *eshell-command-completions-alist*
+    *eshell-command-interpreter-max-length*
+    *eshell-command-line-args-left*
+    *eshell-command-name*
+    *eshell-complete-export-definition*
+    *eshell-complex-commands*
+    *eshell-confine-point-to-input*
+    *eshell-convert-numeric-arguments*
+    *eshell-cp-interactive-query*
+    *eshell-cp-overwrite-files*
+    *eshell-current-argument*
+    *eshell-current-argument-plain*
+    *eshell-current-handles*
+    *eshell-current-modifiers*
+    *eshell-current-quoted*
+    *eshell-current-subjob-p*
+    *eshell-debug-command*
+    *eshell-default-completion-function*
+    *eshell-default-target-is-dot*
+    *eshell-delete-exited-processes*
+    *eshell-delimiter-argument-list*
+    *eshell-destroy-buffer-when-process-dies*
+    *eshell-directory-name*
+    *eshell-dirstack*
+    *eshell-dirtrack-verbose*
+    *eshell-done-messages-in-minibuffer*
+    *eshell-du-prefer-over-ange*
+    *eshell-ensure-newline-p*
+    *eshell-environment-variables-function*
+    *eshell-error-handle*
+    *eshell-error-if-move-away*
+    *eshell-error-if-no-glob*
+    *eshell-escape-control-x*
+    *eshell-exit-success-p-function*
+    *eshell-explicit-command-char*
+    *eshell-explicit-remote-commands*
+    *eshell-external-command-function*
+    *eshell-failed-commands-alist*
+    *eshell-force-execution*
+    *eshell-foreground-command*
+    *eshell-function*
+    *eshell-glob-case-insensitive*
+    *eshell-glob-chars-list*
+    *eshell-glob-chars-regexp-cache*
+    *eshell-glob-include-dot-dot*
+    *eshell-glob-include-dot-files*
+    *eshell-glob-matches*
+    *eshell-glob-show-progress*
+    *eshell-glob-splice-results*
+    *eshell-glob-translate-alist*
+    *eshell-group-file*
+    *eshell-handle-errors*
+    *eshell-highlight-prompt*
+    *eshell-hist--new-items*
+    *eshell-hist-event-designator*
+    *eshell-hist-ignoredups*
+    *eshell-hist-match-partial*
+    *eshell-hist-modifier*
+    *eshell-hist-move-to-end*
+    *eshell-hist-rebind-keys-alist*
+    *eshell-hist-word-designator*
+    *eshell-history-append*
+    *eshell-history-file-name*
+    *eshell-history-index*
+    *eshell-history-isearch*
+    *eshell-history-ring*
+    *eshell-history-size*
+    *eshell-hosts-file*
+    *eshell-in-local-scope-p*
+    *eshell-in-pipeline-p*
+    *eshell-in-subcommand-p*
+    *eshell-input-filter*
+    *eshell-inside-emacs*
+    *eshell-interactive-output-filter-function*
+    *eshell-interactive-print-function*
+    *eshell-interpreter-alist*
+    *eshell-kill-on-exit*
+    *eshell-kill-process-signals*
+    *eshell-kill-process-wait-time*
+    *eshell-kill-processes-on-exit*
+    *eshell-last-arguments*
+    *eshell-last-command-name*
+    *eshell-last-command-result*
+    *eshell-last-command-status*
+    *eshell-last-dir-ring*
+    *eshell-last-dir-ring-file-name*
+    *eshell-last-dir-ring-size*
+    *eshell-last-dir-unique*
+    *eshell-lexical-binding*
+    *eshell-lisp-form-nil-is-failure*
+    *eshell-lisp-regexp*
+    *eshell-list-files-after-cd*
+    *eshell-ln-interactive-query*
+    *eshell-ln-overwrite-files*
+    *eshell-login-script*
+    *eshell-ls-archive-regexp*
+    *eshell-ls-backup-regexp*
+    *eshell-ls-clutter-regexp*
+    *eshell-ls-date-format*
+    *eshell-ls-default-blocksize*
+    *eshell-ls-dired-initial-args*
+    *eshell-ls-exclude-hidden*
+    *eshell-ls-exclude-regexp*
+    *eshell-ls-highlight-alist*
+    *eshell-ls-initial-args*
+    *eshell-ls-product-regexp*
+    *eshell-ls-use-colors*
+    *eshell-ls-use-in-dired*
+    *eshell-modifier-alist*
+    *eshell-modify-global-environment*
+    *eshell-module-loading-messages*
+    *eshell-modules-list*
+    *eshell-mv-interactive-query*
+    *eshell-mv-overwrite-files*
+    *eshell-nested-argument*
+    *eshell-no-completion-during-jobs*
+    *eshell-no-grep-available*
+    *eshell-non-interactive-p*
+    *eshell-number-of-handles*
+    *eshell-output-handle*
+    *eshell-parent-buffer*
+    *eshell-parse-command-function*
+    *eshell-parse-modifiers-function*
+    *eshell-passwd-file*
+    *eshell-password-prompt-regexp*
+    *eshell-path-env*
+    *eshell-path-env-list*
+    *eshell-plain-diff-behavior*
+    *eshell-plain-echo-behavior*
+    *eshell-plain-grep-behavior*
+    *eshell-plain-locate-behavior*
+    *eshell-post-rewrite-command-function*
+    *eshell-predicate-alist*
+    *eshell-prefer-lisp-functions*
+    *eshell-prefer-lisp-variables*
+    *eshell-prevent-alias-expansion*
+    *eshell-print-queue-size*
+    *eshell-private-directory-modes*
+    *eshell-private-file-modes*
+    *eshell-process-wait-milliseconds*
+    *eshell-process-wait-seconds*
+    *eshell-process-wait-time*
+    *eshell-prompt-function*
+    *eshell-prompt-regexp*
+    *eshell-pushd-dextract*
+    *eshell-pushd-dunique*
+    *eshell-pushd-tohome*
+    *eshell-pwd-convert-function*
+    *eshell-rc-script*
+    *eshell-rebind-keys-alist*
+    *eshell-remap-previous-input*
+    *eshell-reset-function*
+    *eshell-reset-signals*
+    *eshell-review-quick-commands*
+    *eshell-rm-interactive-query*
+    *eshell-rm-removes-directories*
+    *eshell-save-history-index*
+    *eshell-save-history-on-exit*
+    *eshell-scroll-show-maximum-output*
+    *eshell-scroll-to-bottom-on-input*
+    *eshell-scroll-to-bottom-on-output*
+    *eshell-search-path-function*
+    *eshell-send-direct-to-subprocesses*
+    *eshell-set-exit-info-function*
+    *eshell-show-lisp-alternatives*
+    *eshell-show-lisp-completions*
+    *eshell-skip-prompt-function*
+    *eshell-smart-display-navigate-list*
+    *eshell-smart-space-goes-to-end*
+    *eshell-special-chars-inside-quoting*
+    *eshell-special-chars-outside-quoting*
+    *eshell-special-ref-default*
+    *eshell-status-in-mode-line*
+    *eshell-stringify-t*
+    *eshell-subcommand-bindings*
+    *eshell-subjob-messages*
+    *eshell-tail-process-function*
+    *eshell-tar-regexp*
+    *eshell-term-as-value-function*
+    *eshell-term-name*
+    *eshell-this-command-hook*
+    *eshell-variable-aliases-list*
+    *eshell-variable-name-regexp*
+    *eshell-virtual-targets*
+    *eshell-visual-commands*
+    *eshell-visual-options*
+    *eshell-visual-subcommands*
+    *eshell-warn-dot-directories*
+    *eshell-where-to-jump*
+    *eshell-windows-shell-file*
     *eval-expression-debug-on-error*
     *eval-expression-print-maximum-character*
     *eval-minibuffer-function*
@@ -949,7 +1255,9 @@
     *face-name-history*
     *file-auto-mode-skip*
     *file-coding-system-alist*
+    *file-name-at-point-functions*
     *file-name-handler-alist*
+    *files-x-project-root-function*
     *fill-column-override*
     *fill-find-break-point-function-table*
     *fill-individual-varying-indent*
@@ -965,7 +1273,9 @@
     *find-directory-functions*
     *find-file-hook*
     *find-file-run-dired*
+    *find-grep-dired-function*
     *find-library-source-path*
+    *find-name-dired-function*
     *find-program*
     *find-word-boundary-function-table*
     *fit-frame-to-buffer*
@@ -1030,6 +1340,11 @@
     *global-mode-string*
     *goal-column*
     *graft-intervals-function*
+    *grep-files-aliases*
+    *grep-find-ignored-directories*
+    *grep-find-ignored-files*
+    *grep-mode-function*
+    *grep-read-files-function*
     *gui--last-selected-text-clipboard*
     *gui--last-selected-text-primary*
     *gui-last-cut-in-clipboard*
@@ -1052,8 +1367,10 @@
     *hl-line-face*
     *hl-line-overlay-priority*
     *hl-line-sticky-flag*
+    *human-readable*
     *icon-preference*
     *idl-font-lock-extra-types*
+    *ignore-pattern*
     *ignore-window-parameters*
     *ignored-local-variable-values*
     *ignored-local-variables*
@@ -1079,6 +1396,9 @@
     *indent-tabs-mode*
     *indicate-buffer-boundaries*
     *indicate-empty-lines*
+    *info-directory-function*
+    *info-find-node-function*
+    *info-menu-function*
     *inhibit-auto-fill*
     *inhibit-debugger*
     *inhibit-field-text-motion*
@@ -1101,6 +1421,7 @@
     *input-pending-p-function*
     *insert-default-directory*
     *insert-directory-program*
+    *insert-func*
     *interactive-read-buffer-function*
     *interactive-read-directory-name-function*
     *interactive-read-existing-buffer-function*
@@ -1171,10 +1492,13 @@
     *list-matching-lines-face*
     *list-matching-lines-jump-to-current-line*
     *list-matching-lines-prefix-face*
+    *list-processes-function*
+    *listing-style*
     *load-file-rep-suffixes*
     *load-path*
     *load-suffixes*
     *local-enable-local-variables*
+    *locate-with-filter-function*
     *log-edit-author*
     *log-edit-changelog-full-paragraphs*
     *log-edit-changelog-use-first*
@@ -1210,6 +1534,7 @@
     *major-mode-remap-alist*
     *major-mode-remap-defaults*
     *make-marker-function*
+    *man-function*
     *man-support-local-filenames-function*
     *mark-even-if-inactive*
     *mark-marker-function*
@@ -1236,6 +1561,7 @@
     *message-function*
     *message-log-function*
     *message-log-max*
+    *message-shown*
     *messages-buffer-name*
     *minibuf-0*
     *minibuffer*
@@ -1278,6 +1604,7 @@
     *mouse-buffer-menu-mode-mult*
     *mouse-event-keys*
     *mouse-fixup-help-message-function*
+    *mouse-leave-buffer-hook*
     *mouse-scroll-delay*
     *mouse-scroll-min-lines*
     *next-error-find-buffer-function*
@@ -1291,6 +1618,9 @@
     *next-line-add-newlines*
     *next-screen-context-lines*
     *next-selection-coding-system*
+    *no-dereference*
+    *non-essential*
+    *numeric-uid-gid*
     *objc-font-lock-extra-types*
     *occur--final-pos*
     *occur-excluded-properties*
@@ -1300,6 +1630,7 @@
     *open-paren-in-column-0-is-defun-start*
     *other-buffer-scratch-function*
     *overflow-newline-into-fringe*
+    *overflow-newline-into-fringe-function*
     *overlay-property-alias-function*
     *overriding-local-map*
     *overriding-local-map-menu-flag*
@@ -1322,6 +1653,34 @@
     *password-cache-expiry*
     *password-colon-equivalents*
     *password-word-equivalents*
+    *pcmpl-unix-complete-hostname-function*
+    *pcomplete-allow-modifications*
+    *pcomplete-args*
+    *pcomplete-begins*
+    *pcomplete-command-name-function*
+    *pcomplete-compare-entry-function*
+    *pcomplete-cycle-completions*
+    *pcomplete-cycle-cutoff-length*
+    *pcomplete-dir-ignore*
+    *pcomplete-exit-function*
+    *pcomplete-expand-before-complete*
+    *pcomplete-expand-only-p*
+    *pcomplete-file-ignore*
+    *pcomplete-hosts-file*
+    *pcomplete-index*
+    *pcomplete-last*
+    *pcomplete-man-function*
+    *pcomplete-norm-func*
+    *pcomplete-requote-argument-function*
+    *pcomplete-restore-window-delay*
+    *pcomplete-seen*
+    *pcomplete-show-help*
+    *pcomplete-show-list*
+    *pcomplete-stub*
+    *pcomplete-suffix-list*
+    *pcomplete-try-first-hook*
+    *pcomplete-unquote-argument-function*
+    *pcomplete-use-paring*
     *pending-coding-system*
     *pending-undo-list*
     *pike-font-lock-extra-types*
@@ -1334,6 +1693,7 @@
     *pp--inhibit-function-formatting*
     *pre-command-hook*
     *pre-redisplay-functions*
+    *prefix-command-preserve-state-hook*
     *prefix-cu*
     *prefix-digits*
     *prefix-negative*
@@ -1347,6 +1707,39 @@
     *prog-indentation-context*
     *progress-reporter-message-function*
     *progress-reporter-update-functions*
+    *project--dir-history*
+    *project--eshell-function*
+    *project--fileloop-continue-function*
+    *project--fileloop-initialize-replace-function*
+    *project--fileloop-initialize-search-function*
+    *project--name-history*
+    *project--within-roots-fallback*
+    *project--xref-matches-in-files-function*
+    *project--xref-show-xrefs-function*
+    *project-buffers-viewer*
+    *project-compilation-buffer-name-function*
+    *project-current-directory-override*
+    *project-file-history-behavior*
+    *project-files-relative-names*
+    *project-find-functions*
+    *project-find-matching-buffer-function*
+    *project-ignore-buffer-conditions*
+    *project-key-prompt-style*
+    *project-kill-buffer-conditions*
+    *project-kill-buffers-display-buffer-list*
+    *project-list-exclude*
+    *project-list-file*
+    *project-mode-line*
+    *project-prompter*
+    *project-prune-zombie-projects*
+    *project-read-file-name-function*
+    *project-switch-commands*
+    *project-switch-use-entire-map*
+    *project-vc-extra-root-markers*
+    *project-vc-ignores*
+    *project-vc-include-untracked*
+    *project-vc-merge-submodules*
+    *project-vc-name*
     *ptrdiff-max*
     *ptrdiff-min*
     *query-replace-defaults*
@@ -1381,6 +1774,7 @@
     *read-string-function*
     *read-symbol-shorthands*
     *read-variable-function*
+    *real-last-command*
     *real-this-command*
     *recenter-positions*
     *record-window-buffer-function*
@@ -1389,6 +1783,7 @@
     *regexp-search-ring-max*
     *region-beginning-function*
     *region-end-function*
+    *remote-file-name-inhibit-cache*
     *rename-non-directory-query*
     *rename-regexp-query*
     *rename-uniquely-function*
@@ -1398,6 +1793,7 @@
     *resize-mini-windows*
     *reveal-around-mark*
     *reveal-auto-hide*
+    *reverse-list*
     *run-hooks-function*
     *safe-local-eval-forms*
     *safe-local-variable-directories*
@@ -1406,6 +1802,7 @@
     *save-some-buffers--switch-window-callback*
     *save-some-buffers-action-alist*
     *save-some-buffers-default-predicate*
+    *save-some-buffers-root-project-function*
     *saved-region-selection*
     *scheme-mit-dialect*
     *scratch-buffer-name*
@@ -1453,6 +1850,8 @@
     *shell-command-guess-open*
     *shell-command-process-filter-function*
     *shell-command-prompt-show-cwd*
+    *show-all*
+    *show-almost-all*
     *show-help-echo-function*
     *show-help-function*
     *show-paren-context-when-offscreen*
@@ -1465,6 +1864,8 @@
     *show-paren-style*
     *show-paren-when-point-in-periphery*
     *show-paren-when-point-inside-paren*
+    *show-recursive*
+    *show-size*
     *show-trailing-whitespace*
     *signal-wake-function*
     *small-temporary-file-directory*
@@ -1473,6 +1874,7 @@
     *smerge-refine-ignore-whitespace*
     *smerge-resolve-function*
     *sort-fold-case*
+    *sort-method*
     *sort-numeric-base*
     *special-event-map*
     *split-string-default-separators*
@@ -1554,6 +1956,25 @@
     *temporary-file-directory*
     *temporary-file-directory-function*
     *temporary-goal-column*
+    *term-bind-function-keys*
+    *term-buffer-maximum-size*
+    *term-char-mode-buffer-read-only*
+    *term-char-mode-point-at-process-mark*
+    *term-clear-full-screen-programs*
+    *term-completion-addsuffix*
+    *term-completion-autolist*
+    *term-completion-fignore*
+    *term-completion-recexact*
+    *term-eol-on-send*
+    *term-input-autoexpand*
+    *term-input-chunk-size*
+    *term-input-ignoredups*
+    *term-input-ring-file-name*
+    *term-scroll-show-maximum-output*
+    *term-scroll-snap-to-bottom*
+    *term-scroll-to-bottom-on-output*
+    *term-set-terminal-size*
+    *term-suppress-hard-newline*
     *text-property-append*
     *text-property-default-nonsticky*
     *text-property-default-nonsticky-value-function*
@@ -1599,6 +2020,30 @@
     *tooltip-x-offset*
     *tooltip-y-offset*
     *track-eol*
+    *tramp-cache-read-persistent-data*
+    *tramp-completion-use-cache*
+    *tramp-connection-properties*
+    *tramp-current-connection*
+    *tramp-debug-buffer-limit*
+    *tramp-debug-command-messages*
+    *tramp-debug-message-fnh-function*
+    *tramp-debug-nesting*
+    *tramp-debug-to-file*
+    *tramp-dissect-file-name-function*
+    *tramp-error-show-message-timeout*
+    *tramp-file-local-name-function*
+    *tramp-file-name-equal-p-function*
+    *tramp-file-name-unify-function*
+    *tramp-get-buffer-string-function*
+    *tramp-get-connection-buffer-function*
+    *tramp-get-default-directory-function*
+    *tramp-get-method-parameter-function*
+    *tramp-inhibit-progress-reporter*
+    *tramp-make-tramp-file-name-function*
+    *tramp-persistency-file-name*
+    *tramp-trace-functions*
+    *tramp-tramp-file-p-function*
+    *tramp-verbose*
     *transient--max-group-level*
     *transient--pending-group*
     *transient--prefix*
@@ -1625,6 +2070,7 @@
     *unread-command-events*
     *up-list-function*
     *update-search-regs-function*
+    *url-scheme-get-property-function*
     *use-dialog-box*
     *use-dialog-box-override*
     *use-empty-active-region*
@@ -1635,8 +2081,18 @@
     *user-init-file*
     *vc-backend-function*
     *vc-delete-file-function*
+    *vc-directory-exclusion-list*
     *vc-file-tree-walk-function*
     *vc-find-conflicted-file-function*
+    *vc-git--program-version-cache*
+    *vc-git-commits-coding-system*
+    *vc-git-log-output-coding-system*
+    *vc-git-program*
+    *vc-git-use-literal-pathspecs*
+    *vc-handled-backends*
+    *vc-hg-global-switches*
+    *vc-hg-program*
+    *vc-ignore-dir-regexp*
     *vc-register-function*
     *vc-rename-file-function*
     *vc-responsible-backend-function*
@@ -1711,6 +2167,13 @@
     /=
     <display>
     <eieio-default-superclass>
+    <eshell-accumulate-worker>
+    <eshell-apply-lines-worker>
+    <eshell-function-target>
+    <eshell-generic-target>
+    <eshell-map-lines-worker>
+    <eshell-princ-target>
+    <eshell-worker>
     <file-already-exists>
     <fringe-bitmap>
     <fringe-draw-params>
@@ -1753,11 +2216,13 @@
     Buffer-menu-bury
     Buffer-menu-delete
     Buffer-menu-execute
+    Buffer-menu-files-only
     Buffer-menu-mark
     Buffer-menu-not-modified
     Buffer-menu-other-window
     Buffer-menu-redraw!
     Buffer-menu-save
+    Buffer-menu-show-internal
     Buffer-menu-switch-other-window
     Buffer-menu-this-window
     Buffer-menu-toggle-read-only
@@ -1917,6 +2382,7 @@
     ansi-color--face-vec-face
     ansi-color--update-face-vec
     ansi-color-apply
+    ansi-color-apply-face-function
     ansi-color-apply-on-region
     ansi-color-apply-overlay-face
     ansi-color-apply-sequence
@@ -1959,6 +2425,18 @@
     ansi-color-underline
     ansi-color-white
     ansi-color-yellow
+    ansi-osc--marker
+    ansi-osc-apply-on-region
+    ansi-osc-compilation-filter
+    ansi-osc-directory-tracker
+    ansi-osc-filter-region
+    ansi-osc-handlers
+    ansi-osc-hyperlink--state
+    ansi-osc-hyperlink-handler
+    ansi-osc-hyperlink-map
+    ansi-osc-window-title
+    ansi-osc-window-title-handler
+    ansi-term
     any
     append-key
     apply-command
@@ -2137,6 +2615,12 @@
     balance-windows-1
     balance-windows-2
     barf-if-buffer-read-only
+    base64-decode-region
+    base64-decode-string
+    base64-encode-region
+    base64-encode-string
+    base64url-encode-region
+    base64url-encode-string
     beep
     beginning-of-buffer
     beginning-of-defun
@@ -2333,10 +2817,28 @@
     bool-vector-subsetp
     bool-vector-union
     bool-vector?
+    booleanp
     bounds-of-thing-at-mouse
     bounds-of-thing-at-point
     bounds-of-thing-at-point-for-char-property
     bounds-of-thing-at-point-provider-alist
+    browse-url
+    browse-url-browser-function
+    browse-url-button-open
+    browse-url-button-open-url
+    browse-url-button-regexp
+    browse-url-can-use-xdg-open
+    browse-url-default-browser
+    browse-url-default-handlers
+    browse-url-default-scheme
+    browse-url-handlers
+    browse-url-interactive-arg
+    browse-url-new-window-flag
+    browse-url-secondary-browser-function
+    browse-url-select-handler
+    browse-url-transform-alist
+    browse-url-url-at-point
+    browse-url-xdg-open
     buffer->re-text
     buffer-auto-fill-function
     buffer-auto-hscroll-mode
@@ -2361,6 +2863,7 @@
     buffer-face-toggle
     buffer-file-coding-system
     buffer-file-name
+    buffer-file-read-only
     buffer-fill-column
     buffer-hash
     buffer-hscroll-margin
@@ -2375,6 +2878,7 @@
     buffer-live-p
     buffer-local-keymap
     buffer-local-value
+    buffer-local-variables
     buffer-markers
     buffer-match-p
     buffer-menu
@@ -3453,8 +3957,12 @@
     cl-block
     cl-case
     cl-coerce
+    cl-count
+    cl-count-if
+    cl-count-if-not
     cl-defgeneric
     cl-defmethod
+    cl-defstruct
     cl-defun
     cl-delete
     cl-delete-duplicates
@@ -3473,9 +3981,12 @@
     cl-intersection
     cl-letf
     cl-letf*
+    cl-loop
+    cl-mapc
     cl-mapcar
     cl-mapcon
     cl-member
+    cl-mismatch
     cl-nsubstitute
     cl-oddp
     cl-parse-integer
@@ -3493,7 +4004,12 @@
     cl-return
     cl-return-from
     cl-set-difference
+    cl-set-exclusive-or
     cl-some
+    cl-struct-sequence-type
+    cl-struct-slot-info
+    cl-struct-slot-offset
+    cl-struct-slot-value
     cl-subseq
     cl-subsetp
     cl-substitute
@@ -3811,7 +4327,6 @@
     compilation-beginning-of-line
     compilation-buffer-internal-p
     compilation-buffer-name
-    compilation-buffer-name-function
     compilation-buffer-p
     compilation-button-map
     compilation-column-face
@@ -3916,6 +4431,8 @@
     completion-basic-try-completion
     completion-boundaries
     completion-candidates-message
+    completion-category-defaults
+    completion-category-get
     completion-complete-and-exit
     completion-file-name-table
     completion-help-at-point
@@ -3934,6 +4451,8 @@
     completion-substring-all-completions
     completion-substring-try-completion
     completion-table-case-fold
+    completion-table-dynamic
+    completion-table-merge
     completion-table-subvert
     completion-table-with-context
     completion-table-with-metadata
@@ -3956,6 +4475,20 @@
     cond*-un-backquote-list*
     cond-e
     confirm-nonexistent-file-or-buffer
+    connection-local-criteria
+    connection-local-criteria-alist
+    connection-local-criteria-for-default-directory
+    connection-local-get-profile-variables
+    connection-local-get-profiles
+    connection-local-normalize-criteria
+    connection-local-p
+    connection-local-profile-alist
+    connection-local-profile-name-for-criteria
+    connection-local-set-profile-variables
+    connection-local-set-profiles
+    connection-local-update-profile-variables
+    connection-local-value
+    connection-local-variables-alist
     constrain-to-field
     continue-process
     convert-standard-filename
@@ -3968,6 +4501,7 @@
     copy-face
     copy-file
     copy-file-locals-to-dir-locals
+    copy-hash-table
     copy-interval-parent
     copy-intervals
     copy-intervals-to-string
@@ -3979,6 +4513,7 @@
     copy-sequence
     copy-syntax-table
     copy-theme-options
+    copy-tramp-file-name
     copy-tree
     count-lines
     count-screen-lines
@@ -4397,6 +4932,7 @@
     define-coding-system-alias
     define-command
     define-compilation-mode
+    define-completion-category
     define-custom
     define-derived-mode
     define-fringe-bitmap
@@ -4488,6 +5024,7 @@
     describe-minor-mode-from-symbol
     describe-mode
     describe-mode--minor-modes
+    describe-prefix-bindings
     describe-symbol
     describe-syntax
     describe-theme
@@ -4547,6 +5084,7 @@
     directory-files
     directory-files-and-attributes
     directory-files-no-dot-files-regexp
+    directory-files-recursively
     directory-listing-before-filename-regexp
     directory-name-p
     directory-path?
@@ -4841,21 +5379,26 @@
     disable-command
     disable-theme
     disabled-command-function
+    discard-input
     discard-menu-items
     dispatch-input-event
     dispatch-key
     dispatch-key-event
     display-buffer
     display-buffer--lru-window
+    display-buffer--maybe-at-bottom
     display-buffer--maybe-pop-up-frame
     display-buffer--maybe-pop-up-frame-or-window
     display-buffer--maybe-pop-up-window
     display-buffer--maybe-same-window
+    display-buffer--other-frame-action
     display-buffer--same-window-action
+    display-buffer-at-bottom
     display-buffer-below-selected
     display-buffer-in-previous-window
     display-buffer-in-side-window
     display-buffer-no-window
+    display-buffer-other-frame
     display-buffer-override-next-command
     display-buffer-pop-up-frame
     display-buffer-pop-up-window
@@ -5635,6 +6178,16 @@
     eieio-oref-default
     electric--after-char-pos
     electric--pair-psif-1
+    electric-help-command-loop
+    electric-help-exit
+    electric-help-form-to-execute
+    electric-help-help
+    electric-help-map
+    electric-help-mode
+    electric-help-mode-hook
+    electric-help-retain
+    electric-help-shrink-window
+    electric-help-undefined
     electric-indent--activate-indent-actions
     electric-indent-can-reindent-p
     electric-indent-chars
@@ -5695,6 +6248,8 @@
     elisp-mode-syntax-propertize
     elisp-shorthand-font-lock-face
     elt
+    em-ls-unload-function
+    em-smart-unload-hook
     emacs-lisp-mode
     emacs-lisp-mode-hook
     emacs-lisp-mode-map
@@ -5702,6 +6257,12 @@
     emacs-major-version
     emacs-minor-version
     emacs-pid
+    emacs-repository-branch
+    emacs-repository-branch-git
+    emacs-repository-get-branch
+    emacs-repository-get-version
+    emacs-repository-version
+    emacs-repository-version-git
     emacs-version
     en/disable-command
     enable-command
@@ -5737,6 +6298,801 @@
     erase-window-cursor!
     erevision
     error-message-string
+    error-type-p
+    eshell
+    eshell--after-range-token-regexp
+    eshell--all-glob-chars-p
+    eshell--append-text-property
+    eshell--apply-print
+    eshell--apply-redirections
+    eshell--cmd
+    eshell--command-body
+    eshell--complete-commands-list
+    eshell--contains-glob-char-p
+    eshell--do-mark-numeric-string
+    eshell--do-opts
+    eshell--eval
+    eshell--find-plain-lisp-command
+    eshell--find-subcommands
+    eshell--force-history-isearch
+    eshell--get-option-symbols
+    eshell--glob-anything
+    eshell--glob-char-p
+    eshell--history-isearch-message-overlay
+    eshell--invoke-command-directly-p
+    eshell--isearch-setup
+    eshell--local-prefix
+    eshell--local-vars
+    eshell--mark-as-output
+    eshell--mark-yanked-as-output
+    eshell--non-special-inside-quote-regexp
+    eshell--non-special-outside-quote-regexp
+    eshell--numeric-string-p
+    eshell--output-maybe-n
+    eshell--pcomplete-insert-tab
+    eshell--process-args
+    eshell--process-option
+    eshell--range-string-p
+    eshell--region-p
+    eshell--reset-after-signal
+    eshell--save-history
+    eshell--set-option
+    eshell--source-file
+    eshell--special-ref-function
+    eshell--split-switch
+    eshell--stored-incomplete-input
+    eshell--string-to-range
+    eshell--test-body
+    eshell--unmark-string-as-output
+    eshell-accumulate-worker-buffer-or-value
+    eshell-accumulate-worker-create
+    eshell-accumulate-worker-function
+    eshell-accumulate-worker-p
+    eshell-add-command
+    eshell-add-glob-modifier
+    eshell-add-input-to-history
+    eshell-add-pred-func
+    eshell-add-to-dir-ring
+    eshell-add-to-history
+    eshell-after-initialize-hook
+    eshell-after-prompt-hook
+    eshell-alias-completions
+    eshell-alias-function-info
+    eshell-alias-function-names
+    eshell-alias-initialize
+    eshell-alias-load-hook
+    eshell-alternate-command-hook
+    eshell-always-debug-command
+    eshell-apply
+    eshell-apply*
+    eshell-apply-indices
+    eshell-apply-lines-worker-args
+    eshell-apply-lines-worker-create
+    eshell-apply-lines-worker-p
+    eshell-apply-modifiers
+    eshell-applyn
+    eshell-arg-delimiter
+    eshell-arg-initialize
+    eshell-arg-load-hook
+    eshell-arg-mode
+    eshell-arg-mode-map
+    eshell-background-commands
+    eshell-backward-argument
+    eshell-backward-matching-input
+    eshell-backward-paragraph
+    eshell-banner-initialize
+    eshell-banner-load-hook
+    eshell-batch-file
+    eshell-before-prompt-hook
+    eshell-begin-on-new-line
+    eshell-beginning-of-input
+    eshell-beginning-of-output
+    eshell-bol-ignoring-prompt
+    eshell-bookmark-jump
+    eshell-bookmark-make-record
+    eshell-bookmark-name
+    eshell-buffered-print
+    eshell-clear
+    eshell-clipboard-append
+    eshell-close-handle
+    eshell-close-handles
+    eshell-close-target
+    eshell-cmd-initialize
+    eshell-cmd-load-hook
+    eshell-cmpl--custom-variable-docstring
+    eshell-cmpl-initialize
+    eshell-cmpl-load-hook
+    eshell-cmpl-mode
+    eshell-cmpl-mode-map
+    eshell-command
+    eshell-command-aliased-p
+    eshell-command-arguments
+    eshell-command-buffer-name-async
+    eshell-command-buffer-name-sync
+    eshell-command-finished
+    eshell-command-map
+    eshell-command-mode
+    eshell-command-mode-exit
+    eshell-command-mode-map
+    eshell-command-name
+    eshell-command-output-properties
+    eshell-command-repeat-map
+    eshell-command-result
+    eshell-command-running-string
+    eshell-command-started
+    eshell-commands-for-process
+    eshell-commands-forbidden-kind
+    eshell-commands-forbidden?
+    eshell-compile
+    eshell-complete--eval-argument-form
+    eshell-complete-buffer-ref
+    eshell-complete-history-reference
+    eshell-complete-host-reference
+    eshell-complete-lisp-symbol
+    eshell-complete-lisp-symbols
+    eshell-complete-marker-ref
+    eshell-complete-parse-arguments
+    eshell-complete-process-ref
+    eshell-complete-special-reference
+    eshell-complete-user-reference
+    eshell-complete-variable-assignment
+    eshell-complete-variable-reference
+    eshell-completion-command-name
+    eshell-completion-help
+    eshell-complex-commands
+    eshell-concat
+    eshell-concat-1
+    eshell-concat-groups
+    eshell-condition-case
+    eshell-connection-local-command
+    eshell-convert
+    eshell-convert-args
+    eshell-convert-to-number
+    eshell-convertible-to-number-p
+    eshell-copy-environment
+    eshell-copy-old-input
+    eshell-copy-output-handle
+    eshell-copy-tree
+    eshell-create-handles
+    eshell-current-ange-uids
+    eshell-current-redirections
+    eshell-currently-handling-window
+    eshell-debug-command
+    eshell-debug-command-buffer
+    eshell-debug-command-start
+    eshell-debug-show-parsed-args
+    eshell-deferrable-commands
+    eshell-delchar-or-maybe-eof
+    eshell-delete-backward-char
+    eshell-delete-output
+    eshell-directory-change-hook
+    eshell-directory-files
+    eshell-directory-files-and-attributes
+    eshell-dirs-initialize
+    eshell-dirs-load-hook
+    eshell-dirs-substitute-cd
+    eshell-dirstack
+    eshell-disable-after-change
+    eshell-display-modifier-help
+    eshell-display-predicate-help
+    eshell-do-eval
+    eshell-do-ls
+    eshell-du-sum-directory
+    eshell-duplicate-handles
+    eshell-echo
+    eshell-elecslash-initialize
+    eshell-electric-forward-slash
+    eshell-emit-prompt
+    eshell-end-of-output
+    eshell-environment-variables
+    eshell-envvar-names
+    eshell-error
+    eshell-error-maybe-n
+    eshell-errorn
+    eshell-escape-arg
+    eshell-eval
+    eshell-eval*
+    eshell-eval-argument
+    eshell-eval-command
+    eshell-eval-indices
+    eshell-eval-using-options
+    eshell-eval-variable-bound?
+    eshell-eval-variable-set!
+    eshell-eval-variable-value
+    eshell-evaln
+    eshell-exec-hook
+    eshell-exec-lisp
+    eshell-exec-visual
+    eshell-execute-file
+    eshell-exit-hook
+    eshell-exit-success-p
+    eshell-expand-glob
+    eshell-expand-history-references
+    eshell-expand-input-functions
+    eshell-expand-multiple-dots
+    eshell-expand-user-reference
+    eshell-explicit-command
+    eshell-explicit-command--which
+    eshell-ext-initialize
+    eshell-ext-load-hook
+    eshell-extended-glob
+    eshell-external-command
+    eshell-external-command--which
+    eshell-external-command-p
+    eshell-external-pipeline
+    eshell-extpipe--or-with-catch
+    eshell-extpipe-initialize
+    eshell-failed-commands-alist
+    eshell-file-attributes
+    eshell-find-alias-function
+    eshell-find-delimiter
+    eshell-find-interpreter
+    eshell-find-previous-directory
+    eshell-find-tag
+    eshell-finish-arg
+    eshell-first-time-mode-hook
+    eshell-first-time-p
+    eshell-fix-bad-commands
+    eshell-flatten-and-stringify
+    eshell-flatten-list
+    eshell-flush
+    eshell-for-iterate
+    eshell-foreground-command
+    eshell-forward-argument
+    eshell-forward-matching-input
+    eshell-forward-paragraph
+    eshell-funcall
+    eshell-funcall*
+    eshell-funcalln
+    eshell-function-target
+    eshell-function-target--eieio-childp
+    eshell-function-target-close-function
+    eshell-function-target-create
+    eshell-function-target-output-function
+    eshell-function-target-p
+    eshell-gather-process-output
+    eshell-generic-target
+    eshell-generic-target--eieio-childp
+    eshell-generic-target-p
+    eshell-get-buffer
+    eshell-get-comparison-modifier-argument
+    eshell-get-delimited-modifier-argument
+    eshell-get-history
+    eshell-get-marker
+    eshell-get-next-from-history
+    eshell-get-numeric-modifier-argument
+    eshell-get-old-input
+    eshell-get-path
+    eshell-get-pipe
+    eshell-get-target
+    eshell-get-variable
+    eshell-glob-chars-regexp
+    eshell-glob-convert
+    eshell-glob-convert-1
+    eshell-glob-entries
+    eshell-glob-initialize
+    eshell-glob-load-hook
+    eshell-glob-p
+    eshell-glob-recursive-alist
+    eshell-glob-regexp
+    eshell-goto-history
+    eshell-goto-input-start
+    eshell-grep
+    eshell-group-id
+    eshell-group-name
+    eshell-group-names
+    eshell-group-timestamp
+    eshell-handle-ansi-color
+    eshell-handle-control-codes
+    eshell-handle-local-variables
+    eshell-head-process
+    eshell-hist--new-items
+    eshell-hist--update-keymap
+    eshell-hist-initialize
+    eshell-hist-load-hook
+    eshell-hist-mode
+    eshell-hist-mode-map
+    eshell-hist-parse-arguments
+    eshell-hist-parse-event-designator
+    eshell-hist-parse-modifier
+    eshell-hist-parse-word-designator
+    eshell-hist-unload-function
+    eshell-hist-unload-hook
+    eshell-hist-word-reference
+    eshell-history-file-name
+    eshell-history-index
+    eshell-history-isearch-end
+    eshell-history-isearch-message
+    eshell-history-isearch-push-state
+    eshell-history-isearch-search
+    eshell-history-isearch-wrap
+    eshell-history-reference
+    eshell-history-ring
+    eshell-history-size
+    eshell-history-substitution
+    eshell-include-members
+    eshell-index-value
+    eshell-init-print-buffer
+    eshell-initialize-modules
+    eshell-input-filter-default
+    eshell-input-filter-functions
+    eshell-input-filter-initial-space
+    eshell-input-keymap
+    eshell-insert-buffer-name
+    eshell-insert-envvar
+    eshell-insert-marker
+    eshell-insert-process
+    eshell-insert-special-reference
+    eshell-insertion-filter
+    eshell-inside-emacs
+    eshell-integer-regexp
+    eshell-interactive-filter
+    eshell-interactive-output-filter
+    eshell-interactive-output-p
+    eshell-interactive-print
+    eshell-interactive-process-filter
+    eshell-interactive-process-p
+    eshell-interactive-query-p
+    eshell-intercept-commands
+    eshell-interpolate-variable
+    eshell-interpreter-alist
+    eshell-interrupt-process
+    eshell-invoke-batch-file
+    eshell-invoke-directly-p
+    eshell-invokify-arg
+    eshell-io-initialize
+    eshell-io-load-hook
+    eshell-isearch-backward
+    eshell-isearch-backward-regexp
+    eshell-isearch-forward
+    eshell-isearch-forward-regexp
+    eshell-join-members
+    eshell-kill-append
+    eshell-kill-buffer-function
+    eshell-kill-hook
+    eshell-kill-input
+    eshell-kill-new
+    eshell-kill-process
+    eshell-kill-process-function
+    eshell-last-arguments
+    eshell-last-command-name
+    eshell-last-command-result
+    eshell-last-command-status
+    eshell-last-dir-ring
+    eshell-last-input-end
+    eshell-last-input-start
+    eshell-last-output-block-begin
+    eshell-last-output-end
+    eshell-last-output-start
+    eshell-last-sync-output-start
+    eshell-life-is-too-much
+    eshell-lisp-command
+    eshell-list-history
+    eshell-list-to-string
+    eshell-load-hook
+    eshell-load-modules
+    eshell-local-variable-bindings
+    eshell-lock-keymap
+    eshell-lock-local-map
+    eshell-lone-directory-p
+    eshell-looking-at-backslash-return
+    eshell-lookup-alias
+    eshell-ls--dired
+    eshell-ls--expand-wildcards
+    eshell-ls--insert-directory
+    eshell-ls-annotate
+    eshell-ls-applicable
+    eshell-ls-compare-entries
+    eshell-ls-decorated-name
+    eshell-ls-dir
+    eshell-ls-disable-in-dired
+    eshell-ls-enable-in-dired
+    eshell-ls-entries
+    eshell-ls-file
+    eshell-ls-files
+    eshell-ls-filetype-p
+    eshell-ls-find-column-lengths
+    eshell-ls-find-column-widths
+    eshell-ls-printable-size
+    eshell-ls-size-string
+    eshell-ls-sort-entries
+    eshell-make-private-directory
+    eshell-make-process-list
+    eshell-make-task-list
+    eshell-map-lines-worker--apply
+    eshell-map-lines-worker-create
+    eshell-map-lines-worker-current-line
+    eshell-map-lines-worker-function
+    eshell-map-lines-worker-p
+    eshell-mark-numeric-string
+    eshell-mark-output
+    eshell-matching-input-from-input-string
+    eshell-maybe-output-newline
+    eshell-maybe-replace-by-alias
+    eshell-maybe-replace-by-alias--which
+    eshell-mode
+    eshell-mode-hook
+    eshell-mode-map
+    eshell-mode-syntax-table
+    eshell-mode-unload-hook
+    eshell-mode-variable
+    eshell-modifier-help-string
+    eshell-module--feature-name
+    eshell-module-unload-hook
+    eshell-modules-list
+    eshell-move-argument
+    eshell-mvcpln-template
+    eshell-named-command
+    eshell-named-command-hook
+    eshell-next-input
+    eshell-next-matching-input
+    eshell-next-matching-input-from-input
+    eshell-next-prompt
+    eshell-nil-blank-string
+    eshell-no-command-conversion
+    eshell-no-command-globbing
+    eshell-number-regexp
+    eshell-occur-mode-goto-occurrence
+    eshell-occur-mode-mouse-goto
+    eshell-operator
+    eshell-output-file-buffer
+    eshell-output-filter
+    eshell-output-filter-functions
+    eshell-output-object
+    eshell-output-object-to-target
+    eshell-output-region-to-target
+    eshell-parent-buffer
+    eshell-parse-ange-ls
+    eshell-parse-arg-modifier
+    eshell-parse-argument
+    eshell-parse-argument-hook
+    eshell-parse-arguments
+    eshell-parse-backslash
+    eshell-parse-colon-path
+    eshell-parse-command
+    eshell-parse-command-input
+    eshell-parse-comment
+    eshell-parse-delimiter
+    eshell-parse-double-quote
+    eshell-parse-drive-letter
+    eshell-parse-external-pipeline
+    eshell-parse-glob-chars
+    eshell-parse-glob-string
+    eshell-parse-index
+    eshell-parse-indices
+    eshell-parse-integer
+    eshell-parse-lisp-argument
+    eshell-parse-literal-quote
+    eshell-parse-local-variables
+    eshell-parse-modifiers
+    eshell-parse-non-special
+    eshell-parse-number
+    eshell-parse-pipeline
+    eshell-parse-range-token
+    eshell-parse-redirection
+    eshell-parse-special-reference
+    eshell-parse-subcommand-argument
+    eshell-parse-user-reference
+    eshell-parse-variable
+    eshell-parse-variable-ref
+    eshell-parse-whitespace
+    eshell-password-prompt-max-length
+    eshell-path-env
+    eshell-path-env-list
+    eshell-pipe-broken-target
+    eshell-pipe-broken?
+    eshell-plain-command
+    eshell-plain-command--which
+    eshell-point-within-input-p
+    eshell-poor-mans-grep
+    eshell-post-command-hook
+    eshell-post-rewrite-command-function
+    eshell-post-rewrite-command-hook
+    eshell-postoutput-scroll-to-bottom
+    eshell-pre-command-hook
+    eshell-pre-rewrite-command-hook
+    eshell-pred-delimiter-pairs
+    eshell-pred-file-links
+    eshell-pred-file-mode
+    eshell-pred-file-size
+    eshell-pred-file-time
+    eshell-pred-file-type
+    eshell-pred-initialize
+    eshell-pred-load-hook
+    eshell-pred-mode
+    eshell-pred-mode-map
+    eshell-pred-substitute
+    eshell-pred-user-or-group
+    eshell-predicate-help-string
+    eshell-preinput-scroll-to-bottom
+    eshell-preoutput-filter-functions
+    eshell-prepare-command-hook
+    eshell-prepare-indices
+    eshell-prepare-splice
+    eshell-previous-input
+    eshell-previous-input-string
+    eshell-previous-matching-input
+    eshell-previous-matching-input-from-input
+    eshell-previous-matching-input-string
+    eshell-previous-matching-input-string-position
+    eshell-previous-point
+    eshell-previous-prompt
+    eshell-princ-target
+    eshell-princ-target--eieio-childp
+    eshell-princ-target-create
+    eshell-princ-target-p
+    eshell-princ-target-printcharfun
+    eshell-print
+    eshell-print-count
+    eshell-print-maybe-n
+    eshell-print-queue
+    eshell-print-queue-count
+    eshell-printable-size
+    eshell-printn
+    eshell-proc-initialize
+    eshell-proc-load-hook
+    eshell-proc-mode
+    eshell-proc-mode-map
+    eshell-process-interact
+    eshell-process-list
+    eshell-process-list-p
+    eshell-processp
+    eshell-prompt
+    eshell-prompt-initialize
+    eshell-prompt-load-hook
+    eshell-prompt-mode
+    eshell-prompt-mode-map
+    eshell-prompt-repeat-map
+    eshell-protect-handles
+    eshell-push-command-mark
+    eshell-put-history
+    eshell-query-kill-processes
+    eshell-queue-input
+    eshell-quit-process
+    eshell-quote-argument
+    eshell-quote-backslash
+    eshell-quoted-file-command
+    eshell-quoted-file-command--which
+    eshell-range
+    eshell-range-begin
+    eshell-range-create
+    eshell-range-end
+    eshell-range-p
+    eshell-read-aliases-list
+    eshell-read-command
+    eshell-read-group-names
+    eshell-read-history
+    eshell-read-host-names
+    eshell-read-hosts
+    eshell-read-hosts-file
+    eshell-read-last-dir-ring
+    eshell-read-passwd
+    eshell-read-passwd-file
+    eshell-read-process-name
+    eshell-read-user-names
+    eshell-rebind-initialize
+    eshell-rebind-input-map
+    eshell-rebind-keys-alist
+    eshell-rebind-load-hook
+    eshell-rebind-mode
+    eshell-rebind-mode-map
+    eshell-record-process-object
+    eshell-record-process-properties
+    eshell-redirection-operators-alist
+    eshell-regexp-arg
+    eshell-register-alias-function!
+    eshell-register-eval-function!
+    eshell-register-eval-variable!
+    eshell-register-macro!
+    eshell-remote-command
+    eshell-remove-command
+    eshell-remove-entries
+    eshell-remove-process-entry
+    eshell-repeat-argument
+    eshell-reset
+    eshell-resolve-current-argument
+    eshell-resume-command
+    eshell-resume-eval
+    eshell-return-exits-minibuffer
+    eshell-rewrite-command-hook
+    eshell-rewrite-external-pipeline
+    eshell-rewrite-for-command
+    eshell-rewrite-if-command
+    eshell-rewrite-initial-subcommand
+    eshell-rewrite-named-command
+    eshell-rewrite-sexp-command
+    eshell-rewrite-while-command
+    eshell-round-robin-kill
+    eshell-run-output-filters
+    eshell-run-startup-scripts
+    eshell-save-history-index
+    eshell-save-previous-point
+    eshell-save-some-history
+    eshell-save-some-last-dir
+    eshell-scratch-buffer
+    eshell-script-initialize
+    eshell-script-interpreter
+    eshell-script-load-hook
+    eshell-scroll-show-maximum-output
+    eshell-scroll-to-bottom-on-input
+    eshell-scroll-to-bottom-on-output
+    eshell-search-arg
+    eshell-search-path
+    eshell-search-start
+    eshell-self-insert-command
+    eshell-send-eof-to-process
+    eshell-send-eof-to-target
+    eshell-send-input
+    eshell-send-invisible
+    eshell-sentinel
+    eshell-separate-commands
+    eshell-set-all-output-handles
+    eshell-set-exit-info
+    eshell-set-output-handle
+    eshell-set-path
+    eshell-set-variable
+    eshell-setup-input-keymap
+    eshell-shorthand-tar-command
+    eshell-show-elapsed-time
+    eshell-show-maximum-output
+    eshell-show-output
+    eshell-show-usage
+    eshell-shuffle-files
+    eshell-silence-test-command
+    eshell-skip-prompt
+    eshell-smart-command-done
+    eshell-smart-display-move
+    eshell-smart-display-setup
+    eshell-smart-goto-end
+    eshell-smart-initialize
+    eshell-smart-load-hook
+    eshell-smart-maybe-jump-to-end
+    eshell-smart-scroll
+    eshell-smart-scroll-windows
+    eshell-smart-unload-hook
+    eshell-source-file
+    eshell-special-chars-inside-quoting
+    eshell-special-chars-outside-quoting
+    eshell-special-ref-alist
+    eshell-splice-args
+    eshell-split-commands
+    eshell-split-filename
+    eshell-split-members
+    eshell-split-path
+    eshell-stringify
+    eshell-stringify-list
+    eshell-strip-redirections
+    eshell-structure-basic-command
+    eshell-subcommand-arg-values
+    eshell-subcommand-bindings
+    eshell-subgroups
+    eshell-sublist
+    eshell-substring
+    eshell-supports-asynchronous-processes
+    eshell-tail-process
+    eshell-target-line-oriented-p
+    eshell-task-active-p
+    eshell-task-list-p
+    eshell-task-p
+    eshell-task-status
+    eshell-term-as-value
+    eshell-term-initialize
+    eshell-term-load-hook
+    eshell-term-sentinel
+    eshell-this-command-hook
+    eshell-to-flat-string
+    eshell-toggle-direct-send
+    eshell-truncate-buffer
+    eshell-under-windows-p
+    eshell-unescape-inner-double-quote
+    eshell-uniqify-list
+    eshell-uniquify-list
+    eshell-unix-initialize
+    eshell-unix-load-hook
+    eshell-unload-extension-modules
+    eshell-unload-function
+    eshell-unload-hook
+    eshell-unload-modules
+    eshell-unmark-range-token
+    eshell-update-markers
+    eshell-user-id
+    eshell-user-login-name
+    eshell-user-name
+    eshell-user-names
+    eshell-user-timestamp
+    eshell-using-module
+    eshell-var-initialize
+    eshell-var-load-hook
+    eshell-var-mode
+    eshell-var-mode-map
+    eshell-variable-aliases-list
+    eshell-variables-list
+    eshell-visual-command-p
+    eshell-wait-for-process
+    eshell-wait-for-processes
+    eshell-watch-for-password-prompt
+    eshell-winnow-list
+    eshell-with-buffered-print
+    eshell-with-file-modes
+    eshell-with-private-file-modes
+    eshell-with-temp-command
+    eshell-worker-create
+    eshell-worker-ensure-newline-p
+    eshell-worker-eshell-buffer
+    eshell-worker-initialize
+    eshell-worker-name
+    eshell-worker-output-handles
+    eshell-worker-p
+    eshell-worker-status
+    eshell-write-aliases-list
+    eshell-write-history
+    eshell-write-last-dir-ring
+    eshell/.
+    eshell/accumulate
+    eshell/addpath
+    eshell/agrep
+    eshell/alias
+    eshell/apply-lines
+    eshell/cat
+    eshell/cd
+    eshell/clear
+    eshell/clear-scrollback
+    eshell/compile
+    eshell/count
+    eshell/cp
+    eshell/define
+    eshell/diff
+    eshell/dirs
+    eshell/du
+    eshell/echo
+    eshell/egrep
+    eshell/env
+    eshell/eshell-debug
+    eshell/exit
+    eshell/export
+    eshell/expr
+    eshell/ff
+    eshell/fgrep
+    eshell/funcall
+    eshell/gf
+    eshell/glimpse
+    eshell/grep
+    eshell/history
+    eshell/info
+    eshell/intersection
+    eshell/jobs
+    eshell/kill
+    eshell/listify
+    eshell/ln
+    eshell/locate
+    eshell/ls
+    eshell/make
+    eshell/man
+    eshell/map-lines
+    eshell/mismatch
+    eshell/mkdir
+    eshell/mv
+    eshell/occur
+    eshell/popd
+    eshell/printnl
+    eshell/pushd
+    eshell/pwd
+    eshell/rgrep
+    eshell/rm
+    eshell/rmdir
+    eshell/set
+    eshell/set-difference
+    eshell/set-exclusive-or
+    eshell/setq
+    eshell/source
+    eshell/substitute
+    eshell/time
+    eshell/umask
+    eshell/union
+    eshell/unset
+    eshell/wait
+    eshell/which
+    eshell/whoami
     eval-and-compile
     eval-buffer
     eval-defun
@@ -5776,6 +7132,7 @@
     explicit-csh-args
     explicit-shell-file-name
     extend-fill-token
+    external-debugging-output
     face->attribute
     face-all-attributes
     face-at-buffer-position
@@ -5833,6 +7190,7 @@
     file-already-exists?
     file-attribute-access-time
     file-attribute-device-number
+    file-attribute-file-identifier
     file-attribute-group-id
     file-attribute-inode-number
     file-attribute-link-number
@@ -5850,6 +7208,7 @@
     file-executable-p
     file-exists-p
     file-expand-wildcards
+    file-group-gid
     file-in-directory-p
     file-local-copy
     file-local-name
@@ -5918,11 +7277,13 @@
     file-symlink-p
     file-system-info
     file-truename
+    file-user-uid
     file-writable-p
     file-write-protected?
     files--buffers-needing-to-be-saved
     files--message
     files--name-absolute-system-p
+    files--recursively
     files--splice-dirname-file
     files--use-insert-directory-program-p
     fill-column
@@ -6217,6 +7578,7 @@
     fringe-mode-value
     fringe-query-style
     fringe-styles
+    func-arity
     funcall
     funcall-interactively
     function-key-name
@@ -6357,6 +7719,12 @@
     goto-line-relative
     graft-intervals-into-buffer
     graphicp
+    grep--filter-list-by-dir
+    grep-files-history
+    grep-find-ignored-files
+    grep-read-files
+    grep-read-files--default
+    grep-regexp-history
     grow-mini-window
     gtkdoc-font-lock-doc-comments
     gtkdoc-font-lock-doc-protection
@@ -6376,6 +7744,8 @@
     gv-define-simple-setter
     gv-get
     gv-setter
+    hack-connection-local-variables
+    hack-connection-local-variables-apply
     hack-dir-local--get-variables
     hack-dir-local-get-variables-functions
     hack-dir-local-variables
@@ -6391,7 +7761,9 @@
     handle-delete-frame
     handle-interrupt
     hard-newline
+    hash-table-contains-p
     hash-table-count
+    hash-table-keys
     hash-table-p
     help--analyze-key
     help--binding-undefined-p
@@ -6422,6 +7794,7 @@
     help-fns--key-bindings
     help-fns--obsolete
     help-fns--run-describe-functions
+    help-fns-function-description-header
     help-fns-function-name
     help-for-help
     help-for-help-buffer-name
@@ -6566,6 +7939,7 @@
     indent-relative-maybe
     indent-rigidly
     indent-sexp
+    indent-tabs-mode
     indent-to
     indent-to-left-margin
     indicate-buffer-boundaries
@@ -6598,8 +7972,10 @@
     insert-button
     insert-char
     insert-directory
+    insert-directory-wildcard-in-dir-p
     insert-file
     insert-file-contents
+    insert-file-contents-literally
     insert-from-string
     insert-from-string-1
     insert-into-buffer
@@ -6763,6 +8139,17 @@
     item-property-name
     item-property-selected
     item-property-type
+    iter-close
+    iter-defun
+    iter-do
+    iter-empty
+    iter-end-of-sequence-value
+    iter-end-of-sequence?
+    iter-lambda
+    iter-make
+    iter-next
+    iter-yield
+    iter-yield-from
     itree-check-tree
     itree-clear
     itree-contains
@@ -6849,6 +8236,7 @@
     keyboard-escape-quit
     keyboard-quit
     keymap
+    keymap--read-only-filter
     keymap-bindings
     keymap-by-name
     keymap-canonicalize
@@ -6861,6 +8249,7 @@
     keymap-panes
     keymap-parent
     keymap-prompt
+    keymap-read-only-bind
     keymap-set
     keymap-type?
     keymap-unset
@@ -6999,6 +8388,7 @@
     load-init
     load-theme
     local-abbrev-table
+    local-set-key
     local-variable-p
     locate-dominating-file
     locate-dominating-stop-dir-regexp
@@ -7144,6 +8534,8 @@
     make-easy-menu-box
     make-empty-face
     make-empty-file
+    make-eshell-commands-forbidden
+    make-eshell-pipe-broken
     make-face
     make-file-already-exists
     make-file-notify
@@ -7171,6 +8563,7 @@
     make-obsolete
     make-obsolete-variable
     make-overlay
+    make-pipe-process
     make-process
     make-progress-reporter
     make-prop-match
@@ -7190,7 +8583,9 @@
     make-temp-file
     make-temp-file-internal
     make-temp-name
+    make-term
     make-text-button
+    make-tramp-file-name
     make-widget-value
     make<command>
     make<frame>
@@ -7279,6 +8674,8 @@
     menu-bar-options-save
     menu-bar-positive-p
     menu-bar-print-menu
+    menu-bar-project-item
+    menu-bar-project-menu
     menu-bar-replace-menu
     menu-bar-right-scroll-bar
     menu-bar-search-literal
@@ -7500,6 +8897,7 @@
     mouse-wheel-text-scale
     mouse-wheel-tilt-scroll
     mouse-wheel-up-event
+    move-beginning-of-line
     move-file-to-trash
     move-marker
     move-overlay
@@ -7652,7 +9050,9 @@
     oset
     other-buffer
     other-frame
+    other-frame-prefix
     other-window
+    other-window-prefix
     overflow-newline-into-fringe
     overlay-arrow-position
     overlay-arrow-string
@@ -7718,7 +9118,6 @@
     pcomplete--here
     pcomplete-actual-arg
     pcomplete-all-entries
-    pcomplete-allow-modifications
     pcomplete-arg
     pcomplete-autolist
     pcomplete-begin
@@ -7741,7 +9140,6 @@
     pcomplete-do-complete
     pcomplete-entries
     pcomplete-executables
-    pcomplete-exit-function
     pcomplete-expand
     pcomplete-expand-and-complete
     pcomplete-expand-before-complete
@@ -7752,7 +9150,6 @@
     pcomplete-here
     pcomplete-here*
     pcomplete-here-using-help
-    pcomplete-hosts-file
     pcomplete-insert-entry
     pcomplete-last-completion-length
     pcomplete-last-completion-raw
@@ -7775,21 +9172,23 @@
     pcomplete-read-hosts-file
     pcomplete-recexact
     pcomplete-remote-file-ignore
-    pcomplete-requote-argument-function
     pcomplete-restore-window-delay
     pcomplete-reverse
     pcomplete-shell-setup
     pcomplete-std-complete
     pcomplete-stub
-    pcomplete-suffix-list
     pcomplete-termination-string
     pcomplete-test
-    pcomplete-try-first-hook
     pcomplete-uniquify-list
     pcomplete-unquote-argument
-    pcomplete-unquote-argument-function
     pcomplete-use-paring
     pcomplete-window-restore-timer
+    pcomplete/eshell-mode/alias
+    pcomplete/eshell-mode/eshell-debug
+    pcomplete/eshell-mode/export
+    pcomplete/eshell-mode/set
+    pcomplete/eshell-mode/setq
+    pcomplete/eshell-mode/unset
     pending-uarg
     percent99
     perform-replace
@@ -7874,6 +9273,8 @@
     ppss-string-terminator
     preceding-char
     prefix-argument-description
+    prefix-command-preserve-state
+    prefix-command-update
     prefix-echo-pending?
     prefix-numeric-value
     prepare-change-group
@@ -7921,6 +9322,7 @@
     process-contact
     process-exit-status
     process-file
+    process-file-shell-command
     process-filter
     process-get
     process-id
@@ -7943,6 +9345,7 @@
     process-service-ready-now!
     process-status
     process-tty-name
+    process-type
     process-wait-descriptors
     processp
     prog--text-at-point-or-region-p
@@ -7968,6 +9371,120 @@
     progress-reporter-make
     progress-reporter-text
     progress-reporter-update
+    project--buffer-check
+    project--buffers-completion-table
+    project--buffers-to-kill
+    project--clear-cache
+    project--completing-read-strict
+    project--delete-zombie-projects
+    project--dir-ignores
+    project--ensure-read-project-list
+    project--file-completion-table
+    project--files-in-directory
+    project--files-safe
+    project--find-default-from
+    project--find-in-directory
+    project--find-regexp-in-files
+    project--get-cached
+    project--git-submodules
+    project--keymap-prompt
+    project--list
+    project--menu-prompt
+    project--other-place-command
+    project--other-place-prefix
+    project--read-dir-locals
+    project--read-file-absolute
+    project--read-file-cpd-relative
+    project--read-file-name
+    project--read-project-buffer
+    project--read-project-list
+    project--read-regexp
+    project--remember-dir
+    project--remote-file-names
+    project--remove-from-project-list
+    project--set-cached
+    project--submodule-p
+    project--switch-project-command
+    project--transplant-file-name
+    project--value-in-dir
+    project--vc-ignores
+    project--vc-merge-submodules-p
+    project--write-project-list
+    project-any-command
+    project-async-shell-command
+    project-buffers
+    project-change-to-matching-directory
+    project-combine-directories
+    project-compile
+    project-current
+    project-current-directory-override
+    project-customize-dirlocals
+    project-dired
+    project-display-buffer
+    project-display-buffer-other-frame
+    project-eshell
+    project-execute-extended-command
+    project-external-roots
+    project-files
+    project-files-relative-names
+    project-find-dir
+    project-find-file
+    project-find-file-in
+    project-find-matching-buffer
+    project-find-matching-file-or-directory
+    project-find-regexp
+    project-forget-project
+    project-forget-projects-under
+    project-forget-zombie-projects
+    project-ignores
+    project-kill-buffers
+    project-known-project-roots
+    project-list-buffers
+    project-list-buffers-buffer-menu
+    project-list-buffers-ibuffer
+    project-mode-line-face
+    project-mode-line-format
+    project-mode-line-format-construct
+    project-mode-line-map
+    project-name
+    project-or-external-find-file
+    project-or-external-find-regexp
+    project-other-frame-command
+    project-other-frame-map
+    project-other-tab-command
+    project-other-window-command
+    project-other-window-map
+    project-prefix-map
+    project-prefix-or-any-command
+    project-prefixed-buffer-name
+    project-prompt-project-dir
+    project-prompt-project-name
+    project-prune-zombies-default
+    project-query-replace-regexp
+    project-read-project
+    project-recompile
+    project-regexp-history-variable
+    project-remember-project
+    project-remember-projects-under
+    project-root
+    project-root-find-file
+    project-roots
+    project-save-some-buffers
+    project-search
+    project-shell
+    project-shell-command
+    project-subtract-directories
+    project-switch-project
+    project-switch-to-buffer
+    project-try-vc
+    project-try-vc--search
+    project-uniquify-dirname-transform
+    project-vc--backend
+    project-vc-backend-markers-alist
+    project-vc-cache-timeout
+    project-vc-dir
+    project-vc-external-roots-function
+    project-vc-non-essential-cache-timeout
     prompt-for-change-log-name
     prop-match-beginning
     prop-match-end
@@ -8151,10 +9668,13 @@
     register-command!
     register-custom-load!
     register-display-buffer-action!
+    register-eieio-context-reader!
     register-history-parameter!
     register-hook!
     register-mode-line-variable!
     register-pcomplete-function!
+    register-vc-backend-function!
+    register-vc-default-function!
     remember-mouse-glyph
     remhash
     remove
@@ -8204,6 +9724,9 @@
     revert-buffer--default
     revert-buffer-with-coding-system
     revert-without-query
+    rfc2104-hash
+    rfc2104-ipad
+    rfc2104-opad
     rfc822-goto-eoh
     right-char
     ring-bell-function
@@ -8277,6 +9800,7 @@
     save-selected-window
     save-some-buffers
     save-some-buffers-functions
+    save-some-buffers-root
     save-window-excursion
     scan-error-end
     scan-error-message
@@ -8384,6 +9908,15 @@
     seq-union
     seq-uniq
     sequencep
+    serial-nice-speed-history
+    serial-port-is-file-p
+    serial-read-name
+    serial-read-speed
+    serial-speed
+    serial-supported-or-barf
+    serial-term
+    serial-update-config-menu
+    serial-update-speed-menu
     server--external-socket-initialized
     server--process-filter-pending
     server-add-client
@@ -8462,12 +9995,19 @@
     set!%window-top
     set!%window-width
     set!*menu-bar-final-items*
+    set!Buffer-menu-files-only
+    set!Buffer-menu-show-internal
     set!abbrev-mode-variable!
     set!adaptive-fill-first-line-regexp
     set!adaptive-fill-mode
     set!adaptive-fill-regexp
+    set!ansi-color-apply-face-function
     set!ansi-color-context
     set!ansi-color-context-region
+    set!ansi-osc--marker
+    set!ansi-osc-handlers
+    set!ansi-osc-hyperlink--state
+    set!ansi-osc-window-title
     set!auto-revert--global-mode
     set!auto-revert--last-time
     set!auto-revert--lockout-timer
@@ -8493,6 +10033,7 @@
     set!buffer-face-mode-variable!
     set!buffer-file-coding-system
     set!buffer-file-name
+    set!buffer-file-read-only
     set!buffer-fill-column
     set!buffer-hscroll-margin
     set!buffer-hscroll-step
@@ -8637,6 +10178,7 @@
     set!compilation-locs
     set!compilation-messages-start
     set!compilation-search-path
+    set!connection-local-variables-alist
     set!custom--listed-themes
     set!custom-command-buttons
     set!custom-dirlocals-file-widget
@@ -8649,6 +10191,7 @@
     set!custom-theme-insert-variable-marker
     set!custom-theme-name
     set!custom-theme-variables
+    set!customize-package-emacs-version-alist
     set!dir-local-variables-alist
     set!dired-actual-switches!
     set!dired-buffers!
@@ -8760,6 +10303,56 @@
     set!electric-indent-inhibit
     set!electric-layout-rules
     set!electric-pair-skip-whitespace-function
+    set!eshell--history-isearch-message-overlay
+    set!eshell--stored-incomplete-input
+    set!eshell-background-commands
+    set!eshell-command-arguments
+    set!eshell-command-name
+    set!eshell-command-running-string
+    set!eshell-complex-commands
+    set!eshell-current-redirections
+    set!eshell-dirstack
+    set!eshell-failed-commands-alist
+    set!eshell-foreground-command
+    set!eshell-hist--new-items
+    set!eshell-history-file-name
+    set!eshell-history-index
+    set!eshell-history-ring
+    set!eshell-history-size
+    set!eshell-input-keymap
+    set!eshell-inside-emacs
+    set!eshell-interpreter-alist
+    set!eshell-last-arguments
+    set!eshell-last-command-name
+    set!eshell-last-command-result
+    set!eshell-last-command-status
+    set!eshell-last-dir-ring
+    set!eshell-last-input-end
+    set!eshell-last-input-start
+    set!eshell-last-output-block-begin
+    set!eshell-last-output-end
+    set!eshell-last-output-start
+    set!eshell-lock-keymap
+    set!eshell-mode-variable
+    set!eshell-modules-list
+    set!eshell-output-file-buffer
+    set!eshell-parent-buffer
+    set!eshell-path-env
+    set!eshell-path-env-list
+    set!eshell-post-rewrite-command-function
+    set!eshell-previous-point
+    set!eshell-process-list
+    set!eshell-rebind-keys-alist
+    set!eshell-save-history-index
+    set!eshell-scroll-show-maximum-output
+    set!eshell-scroll-to-bottom-on-input
+    set!eshell-scroll-to-bottom-on-output
+    set!eshell-smart-command-done
+    set!eshell-special-chars-inside-quoting
+    set!eshell-special-chars-outside-quoting
+    set!eshell-special-ref-alist
+    set!eshell-subcommand-bindings
+    set!eshell-variable-aliases-list
     set!file-local-variables-alist
     set!file-notify--pending-rename
     set!file-notify--watch-callback
@@ -8819,6 +10412,7 @@
     set!imenu-prev-index-position-function
     set!imenu-submenus-on-top
     set!imenu-syntax-alist
+    set!indent-tabs-mode
     set!indicate-buffer-boundaries
     set!indicate-empty-lines
     set!interval-left
@@ -8862,11 +10456,25 @@
     set!paragraph-ignore-fill-prefix
     set!paragraph-separate
     set!paragraph-start
+    set!pcomplete-autolist
     set!pcomplete-command-completion-function
+    set!pcomplete-command-name-function
+    set!pcomplete-compare-entry-function
+    set!pcomplete-cycle-completions
+    set!pcomplete-cycle-cutoff-length
     set!pcomplete-default-completion-function
+    set!pcomplete-dir-ignore
+    set!pcomplete-expand-before-complete
+    set!pcomplete-file-ignore
+    set!pcomplete-last-completion-raw
+    set!pcomplete-man-function
     set!pcomplete-parse-arguments-function
+    set!pcomplete-recexact
     set!pcomplete-remote-file-ignore
+    set!pcomplete-restore-window-delay
     set!pcomplete-termination-string
+    set!pcomplete-use-paring
+    set!project-current-directory-override
     set!read-symbol-shorthands
     set!reveal-last-tick
     set!reveal-open-spots
@@ -8887,6 +10495,20 @@
     set!tabulated-list-revert-hook
     set!tabulated-list-sort-key
     set!tabulated-list-use-header-line
+    set!term-ansi-current-bold
+    set!term-ansi-current-color
+    set!term-current-face
+    set!term-escape-char
+    set!term-height
+    set!term-home-marker
+    set!term-input-autoexpand
+    set!term-input-ring-index
+    set!term-prompt-regexp
+    set!term-scroll-end
+    set!term-scroll-start
+    set!term-term-name
+    set!term-vertical-motion-function
+    set!term-width
     set!test-display-color-cells
     set!test-display-column-width
     set!test-display-columns
@@ -8908,11 +10530,26 @@
     set!thing-at-point-provider-alist
     set!timer-due-at
     set!tool-bar-mode-variable!
+    set!tramp-current-connection
+    set!tramp-debug-message-fnh-function
+    set!tramp-debug-nesting
     set!transient-resume-mode-variable!
     set!uniquify-item-dirname
     set!uniquify-item-proposed
     set!uniquify-list-buffers-directory-modes
     set!uniquify-managed
+    set!url-asynchronous
+    set!url-attributes
+    set!url-filename
+    set!url-fullness
+    set!url-host
+    set!url-password
+    set!url-portspec
+    set!url-silent
+    set!url-target
+    set!url-type
+    set!url-use-cookies
+    set!url-user
     set!widget-value-button-type
     set!widget-value-call-data
     set!widget-value-contents
@@ -9151,6 +10788,7 @@
     shell-cd-regexp
     shell-chdrive-regexp
     shell-command
+    shell-command--same-buffer-confirm
     shell-command-buffer-name
     shell-command-buffer-name-async
     shell-command-completion
@@ -9386,6 +11024,7 @@
     sort-reorder-buffer
     sort-skip-fields
     sort-subr
+    source-directory
     special-mode
     special-mode-hook
     special-mode-map
@@ -9430,12 +11069,14 @@
     store-in-keymap
     string->re-text
     string->texts
+    string-blank-p
     string-chop-newline
     string-clean-whitespace
     string-collate-lessp
     string-empty-p
     string-equal
     string-equal-ignore-case
+    string-greaterp
     string-help-echo-at
     string-intervals
     string-join
@@ -9694,6 +11335,7 @@
     tab-line-tab-name-ellipsis
     tab-line-tab-name-format-default
     tab-line-tabs-buffer-group-by-mode
+    tab-line-tabs-buffer-group-by-project
     tab-line-tabs-buffer-group-name
     tab-line-tabs-buffer-group-sort-by-name
     tab-line-tabs-buffer-groups
@@ -9767,6 +11409,166 @@
     temp-buffer-window-setup
     temp-buffer-window-show
     temporary-file-directory
+    term
+    term--filter-buffer-substring
+    term--handle-colors-list
+    term--last-line
+    term--remove-fake-newlines
+    term--reset-scroll-region
+    term--unwrap-visible-long-lines
+    term--update-term-menu
+    term-adjust-current-row-cache
+    term-after-pmark-p
+    term-ansi-current-bg-color
+    term-ansi-current-bold
+    term-ansi-current-color
+    term-ansi-make-term
+    term-ansi-reset
+    term-args
+    term-arguments
+    term-backward-matching-input
+    term-bol
+    term-buffer-vertical-motion
+    term-char-mode
+    term-check-proc
+    term-check-source
+    term-command-hook
+    term-continue-subjob
+    term-copy-old-input
+    term-current-column
+    term-current-face
+    term-current-row
+    term-delchar-or-maybe-eof
+    term-delete-chars
+    term-delete-lines
+    term-delim-arg
+    term-directory
+    term-display-buffer-line
+    term-display-line
+    term-down
+    term-dynamic-complete
+    term-dynamic-complete-as-filename
+    term-dynamic-complete-filename
+    term-dynamic-list-completions
+    term-dynamic-list-filename-completions
+    term-dynamic-list-input-ring
+    term-emulate-terminal
+    term-erase-in-display
+    term-erase-in-line
+    term-escape-char
+    term-exec
+    term-exec-1
+    term-exec-hook
+    term-extract-string
+    term-forward-matching-input
+    term-generate-db-directory
+    term-get-old-input-default
+    term-get-source
+    term-goto
+    term-goto-home
+    term-goto-process-mark-maybe
+    term-handle-ansi-escape
+    term-handle-ansi-terminal-messages
+    term-handle-colors-array
+    term-handle-deferred-scroll
+    term-handle-exit
+    term-handle-scroll
+    term-height
+    term-home-marker
+    term-horizontal-column
+    term-how-many-region
+    term-input-autoexpand
+    term-input-ring
+    term-input-ring-index
+    term-input-ring-size
+    term-insert-char
+    term-insert-lines
+    term-insert-spaces
+    term-interrupt-subjob
+    term-kill-input
+    term-kill-output
+    term-kill-subjob
+    term-last-input-match
+    term-line-mode
+    term-line-mode-buffer-read-only
+    term-load-hook
+    term-magic-space
+    term-match-partial-filename
+    term-mode
+    term-mode-hook
+    term-mode-map
+    term-move-columns
+    term-move-to-column
+    term-next-input
+    term-next-matching-input
+    term-next-matching-input-from-input
+    term-next-prompt
+    term-osc-handlers
+    term-pager-back-line
+    term-pager-back-page
+    term-pager-bob
+    term-pager-break-map
+    term-pager-continue
+    term-pager-disable
+    term-pager-discard
+    term-pager-enable
+    term-pager-eob
+    term-pager-help
+    term-pager-line
+    term-pager-page
+    term-pager-toggle
+    term-previous-input
+    term-previous-matching-input
+    term-previous-matching-input-from-input
+    term-previous-prompt
+    term-proc-query
+    term-process-mark
+    term-prompt-regexp
+    term-protocol-version
+    term-ptyp
+    term-quit-subjob
+    term-raw-escape-map
+    term-raw-map
+    term-read-input-ring
+    term-replace-by-expanded-filename
+    term-replace-by-expanded-history
+    term-reset-size
+    term-reset-terminal
+    term-scroll-end
+    term-scroll-start
+    term-send-eof
+    term-send-input
+    term-send-invisible
+    term-send-raw
+    term-send-raw-meta
+    term-send-raw-string
+    term-send-region
+    term-send-string
+    term-sentinel
+    term-set-escape-char
+    term-set-goto-process-mark
+    term-set-scroll-region
+    term-show-maximum-output
+    term-show-output
+    term-simple-send
+    term-skip-prompt
+    term-source-default
+    term-start-line-column
+    term-start-output-log
+    term-stop-output-log
+    term-stop-subjob
+    term-switch-to-alternate-sub-buffer
+    term-term-name
+    term-terminal-pos
+    term-unwrap-line
+    term-update-mode-line
+    term-vertical-motion
+    term-vertical-motion-function
+    term-watch-for-password-prompt
+    term-width
+    term-within-quotes
+    term-word
+    term-write-input-ring
     terminal-coding-system
     terpri
     test-completion
@@ -9967,6 +11769,95 @@
     tooltip-timeout-id
     top-level
     track-mouse
+    tramp-backtrace
+    tramp-bug-report-address
+    tramp-cache-data
+    tramp-cache-data-changed
+    tramp-cache-get-counts
+    tramp-cache-print
+    tramp-cache-set-counts
+    tramp-cache-undefined
+    tramp-cache-unload-hook
+    tramp-cache-version
+    tramp-compat-auth-info-password
+    tramp-compat-connection-local-p
+    tramp-compat-connection-local-value
+    tramp-compat-emacs-compiled-version
+    tramp-compat-error-type-p
+    tramp-compat-funcall
+    tramp-compat-make-temp-file
+    tramp-compat-make-temp-name
+    tramp-compat-password-colon-equivalents
+    tramp-compat-temporary-file-directory
+    tramp-connection-property-p
+    tramp-current-connection
+    tramp-debug-buffer-command-completion-p
+    tramp-debug-buffer-name
+    tramp-debug-button-action
+    tramp-debug-button-type
+    tramp-debug-font-lock-keywords
+    tramp-debug-link-messages
+    tramp-debug-message
+    tramp-debug-message-buttonize
+    tramp-debug-message-fnh-function
+    tramp-debug-nesting
+    tramp-debug-outline-level
+    tramp-debug-outline-regexp
+    tramp-dump-connection-properties
+    tramp-error
+    tramp-error-with-buffer
+    tramp-file-name-domain
+    tramp-file-name-hop
+    tramp-file-name-host
+    tramp-file-name-host-port
+    tramp-file-name-localname
+    tramp-file-name-method
+    tramp-file-name-p
+    tramp-file-name-port
+    tramp-file-name-unify
+    tramp-file-name-user
+    tramp-file-name-user-domain
+    tramp-file-property-p
+    tramp-flush-connection-properties
+    tramp-flush-connection-property
+    tramp-flush-directory-properties
+    tramp-flush-file-function
+    tramp-flush-file-properties
+    tramp-flush-file-property
+    tramp-flush-file-upper-properties
+    tramp-get-connection-property
+    tramp-get-debug-buffer
+    tramp-get-debug-file-name
+    tramp-get-file-property
+    tramp-get-hash-table
+    tramp-inside-emacs
+    tramp-list-connections
+    tramp-message
+    tramp-null-hop
+    tramp-parse-connection-properties
+    tramp-prefix-domain-format
+    tramp-prefix-port-format
+    tramp-repository-branch
+    tramp-repository-version
+    tramp-set-connection-property
+    tramp-set-file-property
+    tramp-setup-debug-buffer
+    tramp-suppress-remote-file-name-inhibit-cache
+    tramp-temp-name-prefix
+    tramp-test-message
+    tramp-trace-add-package
+    tramp-trace-buffer-name
+    tramp-trace-functions
+    tramp-unload-hook
+    tramp-user-error
+    tramp-uu-b64-alphabet
+    tramp-uu-b64-char-to-byte
+    tramp-uu-b64-char-to-byte-alist
+    tramp-uu-byte-to-uu-char
+    tramp-uuencode-region
+    tramp-version
+    tramp-warning
+    tramp-with-demoted-errors
     transient--active-suffixes
     transient--add-face
     transient--advise-this-command
@@ -10351,6 +12242,7 @@
     unibyte-to-char
     unicode-category
     unify-charset
+    unintern
     uniquify--buffer-refresh
     uniquify--create-file-buffer-advice
     uniquify--rename-buffer-advice
@@ -10412,6 +12304,32 @@
     update-tool-bar
     update-window-begin!
     update-window-end!
+    url-asynchronous
+    url-attributes
+    url-bit-for-url
+    url-filename
+    url-fullness
+    url-generic-parse-url
+    url-host
+    url-p
+    url-parse-make-urlobj
+    url-parse-syntax-table
+    url-password
+    url-password-for-url
+    url-path-and-query
+    url-port
+    url-port-if-non-default
+    url-portspec
+    url-recreate-url
+    url-scheme-get-property
+    url-silent
+    url-target
+    url-type
+    url-unhex
+    url-unhex-string
+    url-use-cookies
+    url-user
+    url-user-for-url
     use-file-dialog
     use-hard-newlines
     use-local-map
@@ -10432,10 +12350,39 @@
     variable-alias
     variable-at-point
     variable-pitch-mode
+    vc--read-lines
     vc-backend
-    vc-call
+    vc-call-backend
+    vc-default-ignore-completion-table
+    vc-default-project-list-files
+    vc-default-responsible-p
+    vc-dir
+    vc-do-command
+    vc-file-clearprops
     vc-file-getprop
+    vc-file-prop-obarray
+    vc-file-setprop
+    vc-find-backend-function
+    vc-find-root
+    vc-git--call
+    vc-git--env-vars
+    vc-git--out-ok
+    vc-git--program-version
+    vc-git--run-command-string
+    vc-git-command
+    vc-git-find-ignore-file
+    vc-git-project-list-files
+    vc-git-responsible-p
+    vc-git-root
+    vc-hg--command-1
+    vc-hg-command
+    vc-hg-find-ignore-file
+    vc-hg-project-list-files
+    vc-hg-responsible-p
+    vc-hg-root
     vc-latest-version
+    vc-make-backend-sym
+    vc-responsible-backend
     vc-revision-other-window
     vc-symbolic-working-revision
     vc-working-revision
@@ -10967,6 +12914,7 @@
     window-live-p
     window-main-window
     window-margins
+    window-max-chars-per-line
     window-max-delta
     window-min-delta
     window-min-height
@@ -11026,6 +12974,7 @@
     window-safe-min-pixel-width
     window-safe-min-size
     window-safe-min-width
+    window-screen-lines
     window-scroll
     window-scroll-bar-cols
     window-scroll-bar-height
@@ -11110,13 +13059,16 @@
     winner-win-data
     with-buffer-modified-unmodified
     with-buffer-unmodified-if-unchanged
+    with-connection-local-application-variables
     with-connection-local-variables
+    with-connection-local-variables-1
     with-current-buffer
     with-current-buffer-window
     with-debugger
     with-decoded-time-value
     with-defun-functions-nil
     with-demoted-errors
+    with-electric-help
     with-environment-variables
     with-file-modes
     with-help-window
@@ -11131,6 +13083,13 @@
     with-syntax-table
     with-temp-buffer
     with-temp-file
+    with-tramp-connection-property
+    with-tramp-debug-message
+    with-tramp-file-property
+    with-tramp-saved-connection-properties
+    with-tramp-saved-connection-property
+    with-tramp-saved-file-properties
+    with-tramp-saved-file-property
     without-restriction
     word-at-point
     word-boundary-p
@@ -11149,7 +13108,31 @@
     x-popup-menu
     x-popup-menu-1
     x-show-tip
+    xdg-cache-home
+    xdg-config-dirs
+    xdg-config-home
+    xdg-current-desktop
+    xdg-data-dirs
+    xdg-data-home
+    xdg-desktop-entry-regexp
+    xdg-desktop-group-regexp
+    xdg-desktop-read-file
+    xdg-desktop-strings
+    xdg-line-regexp
+    xdg-mime-apps
+    xdg-mime-apps-files
+    xdg-mime-collect-associations
+    xdg-mime-table
+    xdg-runtime-dir
+    xdg-session-type
+    xdg-state-home
+    xdg-thumb-mtime
+    xdg-thumb-name
+    xdg-thumb-uri
+    xdg-user-dir
+    xdg-user-dirs
     xor
+    xref--find-ignores-arguments
     xselect--encode-string
     xselect--int-to-cons
     xselect-convert-to-atom

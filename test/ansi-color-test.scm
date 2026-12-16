@@ -48,7 +48,7 @@
 ;;----------------------------------------------------------------------
 ;; Strings
 ;;----------------------------------------------------------------------
-(let ((s (ansi-color-apply "a\033[31mred\033[0m b")))
+(let ((s (ansi-color-apply "a\x1b[31mred\x1b[0m b")))
   (test-equal "apply strips the sequences" "ared b" s)
   (test-equal "the coloured run carries the face at its start"
     '(:foreground "red3") (get-text-property 1 'font-lock-face s))
@@ -60,14 +60,14 @@
     #f (get-text-property 4 'font-lock-face s)))
 
 (test-equal "filter-apply removes the sequences"
-  "xy z" (ansi-color-filter-apply "x\033[31my\033[0m z"))
+  "xy z" (ansi-color-filter-apply "x\x1b[31my\x1b[0m z"))
 
 ;; Two calls with a sequence split across them: the context carries the
 ;; partial sequence, as `ansi-color-context' documents.
 (set!ansi-color-context #f)
 (test-equal "a partial sequence is carried over"
   (list "a" "red")
-  (list (ansi-color-filter-apply "a\033[3")
+  (list (ansi-color-filter-apply "a\x1b[3")
         (ansi-color-filter-apply "1mred")))
 (set!ansi-color-context #f)
 
@@ -77,7 +77,7 @@
 (let ((b (get-buffer-create "*ansi-color-test*")))
   (with-current-buffer b
     (set!ansi-color-context-region #f)
-    (insert "a\033[31mred\033[0m b")
+    (insert "a\x1b[31mred\x1b[0m b")
     (ansi-color-apply-on-region (point-min) (point-max))
     (test-equal "the region loses the sequences" "ared b" (buffer-string))
     (let ((faces (map (lambda (o) (overlay-get o 'face))
@@ -92,7 +92,7 @@
     (set!ansi-color-context-region #f)
     (parameterize ((*ansi-color-apply-face-function*
                     ansi-color-apply-text-property-face))
-      (insert "a\033[32mgreen\033[0m b")
+      (insert "a\x1b[32mgreen\x1b[0m b")
       (ansi-color-apply-on-region (point-min) (point-max)))
     (test-equal "the text-property face function colours the text"
       '(:foreground "green3") (get-text-property 2 'font-lock-face)))

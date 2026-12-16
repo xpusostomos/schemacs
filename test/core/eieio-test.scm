@@ -397,3 +397,60 @@
   (edm-redefine))
 
 (test-end "schemacs_core_eieio_derived_mode")
+
+;;----------------------------------------------------------------------
+;; `(head VALUE)' specializers and `(eql VALUE)' contexts
+;;
+;; Added for `project.el': `project-root` dispatches on `(head
+;; transient)` and `(head vc)`, and the `project-root` method that
+;; avoids itself uses `&context (project--within-roots-fallback (eql
+;; nil))`. Measured on Emacs 31.1's cl-generic.
+;;----------------------------------------------------------------------
+(test-begin "schemacs_core_eieio_head_eql")
+
+(cl-defgeneric hq-head (x) 'plain)
+(cl-defmethod hq-head ((x (head transient))) 'transient)
+
+(test-equal "a head specializer matches the car of a cons"
+  '(transient plain)
+  (list (hq-head (cons 'transient "/tmp/x/"))
+        (hq-head (cons 'vc "/tmp/x/"))))
+
+(define *hq-flag* (make-parameter #f))
+(register-eieio-context-reader! 'hq-flag (lambda () (*hq-flag*)))
+(cl-defgeneric hq-eql (x) 'base)
+(cl-defmethod hq-eql (x &context (hq-flag (eql #f))) 'unset)
+(cl-defmethod hq-eql (x &context (hq-flag (eql 'yes))) 'yes)
+
+(test-equal "an eql context selects by equality, nil matching ()"
+  '(unset unset yes base)
+  (list (parameterize ((*hq-flag* #f)) (hq-eql 1))
+        (parameterize ((*hq-flag* '())) (hq-eql 1))
+        (parameterize ((*hq-flag* 'yes)) (hq-eql 1))
+        (parameterize ((*hq-flag* 'other)) (hq-eql 1))))
+
+(test-end "schemacs_core_eieio_head_eql")
+
+;;----------------------------------------------------------------------
+;; Built-in type and `(eql VALUE)' specializers
+;;
+;; Added for `esh-io.el', whose `eshell-get-target' and
+;; `eshell-output-object-to-target' methods specialize on `string',
+;; `symbol', `process', `marker' and `(eql t)'.  Errors on Emacs 31.1's
+;; cl-generic are `(str sym int eqt num)'.
+;;----------------------------------------------------------------------
+(test-begin "schemacs_core_eieio_type_eql")
+
+(cl-defgeneric hq-type (x) 'plain)
+(cl-defmethod hq-type ((x string)) 'str)
+(cl-defmethod hq-type ((x symbol)) 'sym)
+(cl-defmethod hq-type ((x integer)) 'int)
+(cl-defmethod hq-type ((x (eql #t))) 'eqt)
+(cl-defmethod hq-type ((x number)) 'num)
+
+(test-equal "builtin type and eql specializers dispatch in specificity order"
+  '(str sym int eqt num plain)
+  (list (hq-type "ab") (hq-type 'foo) (hq-type 5) (hq-type #t)
+        (hq-type 1.5) (hq-type '())))
+
+(test-end "schemacs_core_eieio_type_eql")

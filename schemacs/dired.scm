@@ -143,7 +143,7 @@
           ;; `(not (and #f ...))' is true - and the whole listing came out
           ;; in `dired-broken-symlink' with nothing saying why. A missing
           ;; import hid behind a handler meant for a *file* error.
-          file-truename
+          file-truename file-relative-name
           read-file-name read-directory-name next-read-file-uses-dialog-p
           revert-buffer)
     ;; `indent-rigidly' is indent.el's, and is what gives a dired buffer
@@ -223,7 +223,7 @@
           set!font-lock-defaults!)
     (only (schemacs core regexp-opt) regexp-opt)
     (only (schemacs font-core) font-lock-mode)
-    (only (schemacs indentc) *indent-tabs-mode* current-column
+    (only (schemacs indentc) indent-tabs-mode current-column
           move-to-column)
     (prefix (schemacs keymap) km:)
     (only (schemacs window)
@@ -253,7 +253,7 @@
     ;; C does (`(concat (if current-prefix-arg "Unmark" "Mark") ...)`).
     ;; `length>`/`mapc`/`string-lessp` are the `dired--filename-with-
     ;; newline-p` and `dired-build-subdir-alist` primitives.
-    (only (schemacs fns) concat identity length> length= mapc mapconcat nreverse
+    (only (schemacs fns) concat identity length> length= mapc mapcar mapconcat nreverse
           string-lessp)
     ;; `dired-change-marks` refuses a mark character the terminal cannot
     ;; display.
@@ -400,7 +400,8 @@
    dired-change-marks dired-unmark-all-marks dired-unmark-all-files
    dired-unmark-backward
    dired-display-file dired-view-file *dired-goto-subdir-function*
-   *dired-kill-subdir-function* dired-clean-up-after-deletion
+   *dired-kill-subdir-function* *dired-project-root-function*
+   dired-clean-up-after-deletion
    dired-get-subdir dired-do-delete dired-post-do-command
    dired-uncache
    ;; the hide-details mode, its options and its helpers
@@ -1483,8 +1484,9 @@ BEG..END is the line where the file info is located."
         ;; "If we used --dired and it worked, the lines are already
         ;; indented. Otherwise, indent them."
         (if (not (save-excursion (goto-char opoint) (looking-at-p "  ")))
-            (parameterize ((*indent-tabs-mode* #f))
-              (indent-rigidly opoint (point) 2)))
+            (call-with-buffer-local
+             'indent-tabs-mode #f
+             (lambda () (indent-rigidly opoint (point) 2))))
         ;; "Insert text at the beginning to standardize things."
         (let ((content-point opoint))
           (save-excursion
@@ -2527,6 +2529,13 @@ Any other non-nil value is treated as `bounded'."
     ;; ^ `dired-aux.el`'s `dired-prev-subdir` (`:3654`), which
     ;; `dired-subdir-min` calls with the C's `(dired-prev-subdir 0 t t)`.
 
+    (define *dired-project-root-function* (make-parameter #f))
+    ;; ^ The project root `dired-copy-filename-as-kill` asks for with a
+    ;; prefix argument of 1 (`dired.el:3629`): Emacs calls
+    ;; `(project-root (project-current t))`, and project.el is above this
+    ;; library, so it arrives through a seam that project.scm installs as
+    ;; it loads.
+
     (define-command (dired-view-file)
       "In Dired, examine a file in view mode, returning to Dired when done.
 When file is a directory, show it in this buffer if it is inserted.
@@ -2853,10 +2862,10 @@ You can then feed the file name(s) to other commands with \\[yank]."
       (interactive "P")
       ;; `dired.el:3604'.
       ;;
-      ;; **The prefix-1 arm is a named gap**: Emacs asks
-      ;; `project-current'/`project-root', which are `project.el`'s, and
-      ;; that library is not ported. The arm signals rather than
-      ;; guessing at a root, as `tab-line`'s project grouping does.
+      ;; The prefix-1 arm asks `*dired-project-root-function*`, which
+      ;; project.scm installs: Emacs calls `(project-root (project-current
+      ;; t))` there. If project.scm has not been loaded, signal rather
+      ;; than guess at a root.
       ;;
       ;; Emacs's `(or (ensure-list (dired-get-subdir)) ...)` cannot be
       ;; an `or` here: `(ensure-list nil)` is the empty list, which is
@@ -2872,7 +2881,16 @@ You can then feed the file name(s) to other commands with \\[yank]."
                         (cond ((eqv? arg 0)
                                (dired-get-marked-files))
                               ((eqv? arg 1)
-                               (error "project.el is not ported, so the project-relative name is not available"))
+                               (let ((root-fn (*dired-project-root-function*)))
+                                 (if root-fn
+                                     (let ((root (root-fn))
+                                           (files (dired-get-marked-files)))
+                                       (if root
+                                           (mapcar (lambda (file)
+                                                     (file-relative-name file root))
+                                                   files)
+                                           (error "Not in a project")))
+                                     (error "project support is not loaded"))))
                               ((pair? arg)
                                (dired-get-marked-files #t))
                               (else

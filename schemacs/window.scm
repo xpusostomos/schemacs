@@ -245,7 +245,7 @@
     (only (schemacs insdel) *inhibit-modification-hooks*)
     ;; `temp-buffer-window-show' puts point at the beginning of the
     ;; buffer it is about to show, which `goto-char' is.
-    (only (schemacs editfns) buffer-size char-before format goto-char
+    (only (schemacs editfns) buffer-size char-before format goto-char message
           narrow-to-region point-max point-min save-excursion
           save-restriction widen)
     ;; `count-screen-lines` measures with `vertical-motion` and asks
@@ -260,6 +260,8 @@
    delete-other-windows
    delete-window
    display-buffer *display-buffer-overriding-action*
+   window-max-chars-per-line window-screen-lines
+   *overflow-newline-into-fringe-function*
    display-buffer--same-window-action
    display-buffer-record-window *display-buffer-mark-dedicated*
    ;; The `display-buffer' action protocol - the functions, the options
@@ -267,9 +269,12 @@
    display-buffer-same-window display-buffer-reuse-window
    display-buffer-pop-up-window display-buffer-use-some-window
    display-buffer-pop-up-frame display-buffer-in-previous-window
+   display-buffer-at-bottom display-buffer--maybe-at-bottom
+   display-buffer--other-frame-action display-buffer-other-frame
    display-buffer--maybe-same-window display-buffer--maybe-pop-up-window
    display-buffer--maybe-pop-up-frame display-buffer--maybe-pop-up-frame-or-window
-   display-buffer-override-next-command *switch-to-buffer-obey-display-actions*
+   display-buffer-override-next-command other-window-prefix other-frame-prefix
+   *switch-to-buffer-obey-display-actions*
    *last-input-event-function* window-swap-states
    window--maybe-raise-frame
    display-buffer-below-selected
@@ -3221,6 +3226,54 @@ If non-nil, the value you specify here is used by the default
                             (loop (cdr fs))))))))
        (else #f)))
 
+    (define display-buffer--other-frame-action
+      ;; GNU Emacs's `display-buffer--other-frame-action'
+      ;; (`window.el:8173').  A defvar, not a defcustom.
+      (list (list 'display-buffer-reuse-window 'display-buffer-pop-up-frame)
+            (cons 'reusable-frames 0)
+            (cons 'inhibit-same-window #t)))
+
+    (define-command (display-buffer-other-frame buffer)
+      ;; GNU Emacs's `display-buffer-other-frame` (`window.el:8450`).
+      (interactive "bDisplay buffer in other frame: ")
+      (display-buffer buffer display-buffer--other-frame-action #t))
+
+    (define (display-buffer-at-bottom buffer alist)
+      ;; GNU Emacs's `display-buffer-at-bottom' (`window.el:9091`).
+      (let ((bottom-window #f) (bottom-window-shows-buffer #f) (window #f))
+        (walk-window-tree
+         (lambda (window)
+           (cond ((window-in-direction 'below window))
+                 ((and (not bottom-window-shows-buffer)
+                       (eq? buffer (window-buffer window)))
+                  (set! bottom-window-shows-buffer #t)
+                  (set! bottom-window window))
+                 ((not bottom-window)
+                  (set! bottom-window window))))
+         #f #f 'nomini)
+        (or (and bottom-window-shows-buffer
+                 (window--display-buffer buffer bottom-window 'reuse alist))
+            (and (not (frame-parameter #f 'unsplittable))
+                 (begin (set! window (split-window-no-error
+                                      (window-main-window) #f #f))
+                        window)
+                 (window--display-buffer buffer window 'window alist))
+            (and (begin (set! window bottom-window) window)
+                 (not (window-dedicated-p window))
+                 (window--display-buffer buffer window 'reuse alist)))))
+
+    (define (display-buffer--maybe-at-bottom buffer alist)
+      ;; GNU Emacs's `display-buffer--maybe-at-bottom' (`window.el:9078`).
+      ;; `temp-buffer-resize-mode` is not ported (it is off by default
+      ;; and `temp-buffer-window-show` here does not read it either), so
+      ;; the C's `(if temp-buffer-resize-mode ...)` takes its nil arm.
+      (let ((alist (append alist
+                           (list (cons 'window-height 'fit-window-to-buffer)))))
+        (or (display-buffer--maybe-same-window buffer alist)
+            (display-buffer-reuse-window buffer alist)
+            (display-buffer--maybe-pop-up-frame buffer alist)
+            (display-buffer-at-bottom buffer alist))))
+
     (define (display-buffer buffer . args)
       ;; GNU Emacs's `display-buffer' (`window.el:8183') so far as this
       ;; tree carries it: ACTION's action functions are tried in order
@@ -3487,6 +3540,53 @@ to deactivate this overriding action."
           (*display-buffer-overriding-action*
            (cons (list action) '()))
           exitfun)))
+
+    (define-command (other-window-prefix)
+      "Display the buffer of the next command in a new window.
+The next buffer is the buffer displayed by the next command invoked
+immediately after this command (ignoring reading from the minibuffer).
+In case of multiple consecutive mouse events such as <down-mouse-1>,
+a mouse release event <mouse-1>, <double-mouse-1>, <triple-mouse-1>
+all bound commands are handled until one of them displays a buffer.
+Creates a new window before displaying the buffer.
+When `switch-to-buffer-obey-display-actions' is non-nil,
+`switch-to-buffer' commands are also supported."
+      (interactive '())
+      (display-buffer-override-next-command
+       (lambda (buffer alist)
+         (let ((alist (append '((inhibit-same-window . #t)) alist))
+               (window #f) (type #f))
+           (if (begin (set! window (display-buffer-pop-up-window buffer alist))
+                      window)
+               (set! type 'window)
+               (begin
+                 (set! window (display-buffer-use-some-window buffer alist))
+                 (set! type 'reuse)))
+           (cons window type)))
+       #f "[other-window]")
+      (message "Display next command buffer in a new window..."))
+
+    (define-command (other-frame-prefix)
+      "Display the buffer of the next command in a new frame.
+The next buffer is the buffer displayed by the next command invoked
+immediately after this command (ignoring reading from the minibuffer).
+In case of multiple consecutive mouse events such as <down-mouse-1>,
+a mouse release event <mouse-1>, <double-mouse-1>, <triple-mouse-1>
+all bound commands are handled until one of them displays a buffer.
+Creates a new frame before displaying the buffer.
+When `switch-to-buffer-obey-display-actions' is non-nil,
+`switch-to-buffer' commands are also supported."
+      ;; Placement departure: Emacs has this in frame.el, which is below
+      ;; this library here and cannot call the window display functions.
+      (interactive '())
+      (display-buffer-override-next-command
+       (lambda (buffer alist)
+         (cons (display-buffer-pop-up-frame
+                buffer (append '((inhibit-same-window . #t))
+                               alist))
+               'frame))
+       #f "[other-frame]")
+      (message "Display next command buffer in a new frame..."))
 
     (define-command (switch-to-buffer buffer-or-name . args)
       "Display buffer BUFFER-OR-NAME in the selected window.
@@ -8666,6 +8766,42 @@ When point is already on that position, then signal an error."
      'display-buffer-in-direction display-buffer-in-direction)
     (register-display-buffer-action!
      'display-buffer-no-window display-buffer-no-window)
+    (register-display-buffer-action!
+     'display-buffer-at-bottom display-buffer-at-bottom)
+    (register-display-buffer-action!
+     'display-buffer--maybe-at-bottom display-buffer--maybe-at-bottom)
+
+    (define *overflow-newline-into-fringe-function*
+      (make-parameter (lambda () #t)))
+    ;; ^ a seam: `overflow-newline-into-fringe` lives in `(schemacs
+    ;; fringe)`, which imports this library.
+
+    (define (window-max-chars-per-line . args)
+      "Return the number of characters that can be displayed on one line in WINDOW.
+WINDOW is optional and defaults to the selected one.  **Named
+departure**: `line-number-display-width` is not carried, so the
+line-number term is zero; this tree's `window-font-width` is the
+frame's cell width, so `window-body-width` is already the character
+count."
+      (let* ((window (if (and (pair? args) (car args))
+                         (window-normalize-window (car args) #t)
+                         (selected-window)))
+             (ncols (window-body-width window))
+             (fringes (window-fringes window))
+             (lfringe (car fringes))
+             (rfringe (cadr fringes)))
+        (if (and (display-graphic-p)
+                 ((*overflow-newline-into-fringe-function*))
+                 (not (eq? lfringe 0))
+                 (not (eq? rfringe 0)))
+            ncols
+            (- ncols 1))))
+
+    (define (window-screen-lines)
+      "Return the number of screen lines in the text area of the selected window.
+This tree is a cell grid, so the answer is the window's body height as
+a float; the C divides the pixel edges by the default line height."
+      (exact->inexact (window-body-height (selected-window))))
 
     ;;----------------------------------------------------------------
     ;; The generalized-variable places of this file - see the note in

@@ -55,6 +55,7 @@
           set!buffer-default-directory default-directory)
     (only (schemacs editfns)
           buffer-string buffer-substring-no-properties insert goto-char point
+          buffer-size
           point-min point-max char-after propertize save-excursion
           text-quoting-style)
     ;; the movement and deletion the walk spells the Elisp way
@@ -69,7 +70,7 @@
     (only (schemacs keyboard)
           where-is-internal command-remapping key-binding read-key-sequence
           read-key-sequence-vector lookup-keymaps undefined
-          *unread-command-events* *this-command-keys*
+          *unread-command-events* *this-command-keys* this-command-keys
           help-char help-event-list
           *overriding-terminal-local-map* *overriding-local-map*
           ;; "Substitute key descriptions and quotes in HELP" - the C
@@ -92,7 +93,7 @@
     ;; `prepare_to_modify_buffer`'s gate, which the temp buffer sets.
     (only (schemacs insdel) *inhibit-modification-hooks*)
     (only (schemacs core derived) derived-mode-p)
-    (only (schemacs fns) string-version-lessp nthcdr)
+    (only (schemacs fns) string-version-lessp nthcdr %substring)
     ;; the window a description is laid out in, and the separator line
     (only (schemacs frame) selected-window window-body-width
           %window-start-set! set-window-point!
@@ -151,7 +152,7 @@
           help--describe-map-compare help--shadow-lookup
           describe-map describe-map--align-section
           describe-map--fill-columns help--describe-map-tree
-          describe-buffer-bindings describe-bindings
+          describe-buffer-bindings describe-bindings describe-prefix-bindings
           help-map *help-mode-function* *help-xref-following*
           *help-xref-stack-item* *describe-bindings-show-prefix-commands*
           %help-arg
@@ -1268,6 +1269,23 @@ or a buffer name."
             ;; with them the hiding of the ^L section separators.
             #f))
         #f))
+
+    (define-command (describe-prefix-bindings)
+      "Describe the bindings of the prefix used to reach this command.
+The prefix described consists of all but the last event
+of the key sequence that ran this command."
+      (interactive)
+      (let* ((key (this-command-keys))
+             (prefix
+              (if (string? key)
+                  (%substring key 0 (- (string-length key) 1))
+                  (vector-copy key 0 (- (vector-length key) 1)))))
+        (describe-bindings prefix)
+        (with-current-buffer (help-buffer)
+          (when (< (buffer-size) 10)
+            (parameterize ((*inhibit-read-only* #t))
+              (insert (format "No commands with a binding that start with %s."
+                              (help--key-description-fontified prefix))))))))
 
     ;; `help-map` (`help.el:62`) and the keys this tree can back. Emacs
     ;; hangs it off `C-h` as a prefix map; this tree's lookup takes the

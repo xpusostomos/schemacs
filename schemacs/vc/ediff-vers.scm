@@ -6,10 +6,11 @@
   ;;
   ;; Emacs's file requires `ediff-init' only (`eval-when-compile') and
   ;; loads `vc-hooks' for the `vc-call' macro; the runtime functions it
-  ;; calls are `vc.el''s and `rcs.el''s, which are **not ported**. Each
-  ;; is a signalling stub here, named with what it waits for, so the
-  ;; dispatch, the prompts and the buffer handling are all Emacs's while
-  ;; the version-control backends are not.
+  ;; calls are `vc.el''s and `rcs.el''s.  The partial `(schemacs vc vc)'
+  ;; provides `vc-file-getprop' and `vc-backend'; `vc-revision-other-window',
+  ;; `vc-working-revision', `vc-latest-version' and
+  ;; `vc-symbolic-working-revision' remain signalling stubs, and RCS is
+  ;; not ported.
   ;;
   ;; **Departures.**
   ;;
@@ -17,6 +18,8 @@
   ;;     is not carried: there is no function obarray, so the port is
   ;;     Emacs's fallback arm - `vc-file-getprop'/`vc-backend'/`vc-call'
   ;;     - which is what an Emacs without that function does.
+  ;;   * `vc-call` is a procedure here wrapping `vc-call-backend`, where
+  ;;     Emacs has a macro (`vc-hooks.el:334`).
   ;;   * `rcs-default-co-switches' is a `defvar' with no value in
   ;;     Emacs; here it is `'()`, the reading of a void variable that
   ;;     `append' does (`(append X nil)`).
@@ -45,6 +48,9 @@
     (only (schemacs subr) user-error)
     (only (schemacs vc ediff-init) ediff-version-control-package
           ediff-with-current-buffer)
+    ;; The VC core `ediff-vc-latest-version` falls back to when
+    ;; `vc-latest-version` is absent (`ediff-vers.el:51-56`).
+    (only (schemacs vc vc) vc-file-getprop vc-backend vc-call-backend)
     (only (schemacs print) *standard-output*)
     (only (schemacs vc ediff)
           ediff-buffers ediff-merge-buffers ediff-merge-buffers-with-ancestor
@@ -56,7 +62,7 @@
           ediff-rcs-internal ediff-vc-merge-internal
           ediff-rcs-merge-internal ediff-vers-register!
           vc-revision-other-window vc-working-revision
-          vc-latest-version vc-file-getprop vc-backend vc-call
+          vc-latest-version
           vc-symbolic-working-revision
           ediff-vc-revision-other-window ediff-vc-working-revision)
   (begin
@@ -75,12 +81,10 @@
       (vc-not-ported "vc-working-revision"))
     (define (vc-latest-version file)
       (vc-not-ported "vc-latest-version"))
-    (define (vc-file-getprop file prop)
-      (vc-not-ported "vc-file-getprop"))
-    (define (vc-backend file)
-      (vc-not-ported "vc-backend"))
-    (define (vc-call . args)
-      (vc-not-ported "vc-call"))
+    (define (vc-call fun file . args)
+      ;; Emacs's `vc-call` macro (`vc-hooks.el:334`) expands to this call
+      ;; through `vc-call-backend`.
+      (apply vc-call-backend (vc-backend file) fun file args))
     (define (vc-symbolic-working-revision file)
       (vc-not-ported "vc-symbolic-working-revision"))
 

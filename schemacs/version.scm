@@ -18,10 +18,27 @@
 
   (import (scheme base)
           (only (guile) readlink string-rindex)
-          (only (srfi srfi-13) string-contains))
+          (only (srfi srfi-13) string-contains)
+          ;; The repository helpers of `version.el` (`:162'-`:248`) are
+          ;; here beside the version data; they were not carried in the
+          ;; first pass because nothing called them. TRAMP's `trampver`
+          ;; calls them now.
+          (only (schemacs lread) source-directory)
+          (only (schemacs subr) with-temp-buffer)
+          (only (schemacs callproc) call-process)
+          (only (schemacs editfns)
+                message goto-char point point-min line-end-position buffer-substring
+                with-demoted-errors)
+          (only (schemacs search) looking-at match-string)
+          (only (schemacs fileio) file-name-as-directory)
+          (only (schemacs buffer) call-with-buffer-local))
 
   (export emacs-version emacs-major-version emacs-minor-version
-          invocation-name invocation-directory)
+          invocation-name invocation-directory
+          emacs-repository-version-git emacs-repository-branch-git
+          emacs-repository-get-version emacs-repository-get-branch
+          emacs-repository-version emacs-repository-branch
+          source-directory)
 
   (begin
 
@@ -60,4 +77,70 @@
       (let* ((dot (string-contains emacs-version "."))
              (rest (substring emacs-version (+ dot 1)))
              (dot2 (string-contains rest ".")))
-        (string->number (if dot2 (substring rest 0 dot2) rest))))))
+        (string->number (if dot2 (substring rest 0 dot2) rest))))
+
+    ;;----------------------------------------------------------------
+    ;; Repository version - `version.el:162'-`:248'
+    ;;----------------------------------------------------------------
+    ;;
+    ;; The Android arms (`emacs-repository-version-android',
+    ;; `emacs-repository-branch-android') are not carried: this tree
+    ;; runs on GNU/Linux and has no `(featurep 'android)`. The git
+    ;; probes are `version.el`'s own.
+
+    (define (emacs-repository-version-git dir)
+      ;; GNU Emacs's `emacs-repository-version-git' (`version.el:162').
+      ;;--------------------------------------------------------------
+      (message "Waiting for git...")
+      (with-temp-buffer
+        (call-with-buffer-local
+         'default-directory (file-name-as-directory dir)
+         (lambda ()
+           (and (eqv? 0
+                      (with-demoted-errors "Error running git rev-parse: %S"
+                        (call-process "git" #f (list #t #f) #f
+                                      "rev-parse" "HEAD")))
+                (begin (goto-char (point-min))
+                       (looking-at "[[:xdigit:]]\\{40\\}"))
+                (match-string 0))))))
+
+    (define (emacs-repository-branch-git dir)
+      ;; GNU Emacs's `emacs-repository-branch-git' (`version.el:219').
+      ;;--------------------------------------------------------------
+      (message "Waiting for git...")
+      (with-temp-buffer
+        (call-with-buffer-local
+         'default-directory (file-name-as-directory dir)
+         (lambda ()
+           (and (eqv? 0
+                      (with-demoted-errors
+                          "Error running git rev-parse --abbrev-ref: %S"
+                        (call-process "git" #f (list #t #f) #f
+                                      "rev-parse" "--abbrev-ref" "HEAD")))
+                (begin (goto-char (point-min))
+                       (buffer-substring (point) (line-end-position))))))))
+
+    (define emacs-repository-version #f)
+    (set! emacs-repository-version emacs-repository-version)
+
+    (define emacs-repository-branch #f)
+    (set! emacs-repository-branch emacs-repository-branch)
+
+    (define (emacs-repository-get-version . rest)
+      ;; GNU Emacs's `emacs-repository-get-version' (`version.el:183'):
+      ;; "Try to return as a string the repository revision of the Emacs
+      ;; sources." The DIR optional is used instead of
+      ;; `source-directory`; EXTERNAL is ignored, as there.
+      ;;--------------------------------------------------------------
+      (let ((dir (and (pair? rest) (car rest))))
+        (emacs-repository-version-git (or dir source-directory))))
+
+    (define (emacs-repository-get-branch . rest)
+      ;; GNU Emacs's `emacs-repository-get-branch' (`version.el:231'):
+      ;; "Try to return as a string the repository branch of the Emacs
+      ;; sources."
+      ;;--------------------------------------------------------------
+      (let ((dir (and (pair? rest) (car rest))))
+        (emacs-repository-branch-git (or dir source-directory))))
+
+))

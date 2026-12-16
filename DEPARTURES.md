@@ -40739,3 +40739,1705 @@ inside-entry/duplicate cases, `get-display-property`,
 hook's two prompt arms).  `tools/pty-check.py` gained `tmm`: M-`
 opens the menu, the shortcut keys walk a test menu's submenu and run
 its command.
+
+# `project.el`, and the integrations it pulled in (2026-12-15)
+
+`lisp/progmodes/project.el` is ported whole as
+`(schemacs progmodes project)` in the file's order, with the partial VC
+libraries it needs (`vc/vc.scm`, `vc-git.scm`, `vc-hg.scm`), the pure
+`xref--find-ignores-arguments` in `progmodes/xref.scm`, and
+`progmodes/grep.scm`'s ignore data.  `test/progmodes/project-test.scm`
+(67 assertions) pins every answer that Emacs 31.1 can be asked for in
+batch, plus the prompting paths through a `<test-display>`.
+
+## Named seams and gaps
+
+* `xref-show-xrefs` and `xref-matches-in-files` arrive through
+  `*project--xref-show-xrefs-function*` and
+  `*project--xref-matches-in-files-function*`; xref.el is not ported
+  beyond `xref--find-ignores-arguments`.  Calling `project-find-regexp`
+  without installing those seams signals a named error.
+* `project-search` and `project-query-replace-regexp` wait on
+  `generator.el` / `fileloop.el`; `project--files-safe` signals, and
+  both commands signal through the fileloop seams rather than
+  pretending to search.  Their menu items exist (`Edit -> Search` /
+  `Replace`) but are the named gap when click.
+* `project-eshell` signals through `*project--eshell-function*`;
+  `project-list-buffers-ibuffer` signals (ibuffer is not ported);
+  `tags-table-list` is etags.el's and is absent, so
+  `project-vc-external-roots-function`'s default has no tags tables to
+  return.
+* The VC subsystem is only the partial core project.el calls:
+  `vc.scm` has the options, the per-file property store, the
+  hash-table backend registry, `vc-find-root`, `vc-backend`,
+  `vc-responsible-backend`, `vc-call-backend`, the two default
+  functions, `vc-do-command` and a signalling `vc-dir`; `vc-git` / `vc-hg`
+  provide the `project-list-files` backends.  `ediff-vers.scm` now
+  imports the real `vc-file-getprop` / `vc-backend` from `vc.scm`
+  instead of its own signalling stubs (and its local `vc-call` calls
+  `vc-call-backend`); its `vc-revision-other-window` /
+  `vc-working-revision` / `vc-latest-version` stubs remain as the
+  unported vc.el parts.  That emptied the loadup clash census.
+
+## Representation departures
+
+* Options are starred `define-custom` parameters read by calling.
+  `project--value-in-dir` takes Emacs's *unstarred* symbol (the
+  `.dir-locals.scm` key) and resolves the starred default through
+  `custom--getter`.  `project-vc-*` option names inside
+  `project--value-in-dir` calls stay unstarred for that reason.
+* `project-mode-line-format` is both a variable and a function in
+  Emacs; here the function keeps the plain name and the mode-line
+  variable is the construct registered under the symbol
+  `project-mode-line-format` through `register-mode-line-variable!`.
+  The default mode line in `xdisp.scm` now carries Emacs's
+  `(project-mode-line project-mode-line-format)` element.
+* `project-current-directory-override` is a parameter whose default is
+  the sentinel `'unset`, plus a buffer-local slot behind the accessor:
+  Emacs `let`-binds the variable around a buffer-local override and
+  that shadowing needs both.
+* The EIEIO shim gained `(head VALUE)` specializers,
+  `(eql VALUE)` `&context` clauses, `register-eieio-context-reader!`,
+  and `%eieio-unquote` for quoted `eql`/`head` values.  `project-root`'s
+  `&context (project--within-roots-fallback (eql #f))` installation is
+  done at macro-expansion time via `(eval-when (expand load eval) ...)`
+  because the context variable is read when the method is parsed; this
+  is a macro change, so libraries defining `cl-defmethod`s were
+  recompiled.
+* `project--get-cached`, `project--read-project-list`, `project-vc-ignores`,
+  `project-buffers` and `project--find-regexp-in-files` use explicit
+  `if`/`pair?` tests where Emacs's nil is one object; `'()` is true in
+  Scheme.  `error`/`user-error` templates use `~a` (this tree's error
+  formatter formats only templates containing `~`), while `message` and
+  `format` keep Emacs's `%` directives.
+* `project--buffer-check` resolves a condition symbol's predicate by
+  name: `buffer-file-name` and the other predicates this tree defines
+  are procedures; an unknown symbol is treated as a named predicate
+  lookup rather than an obarray walk.
+* `project--keymap-prompt` converts integer key events to characters
+  before calling `string`/`help-key-description`; Emacs's key events are
+  integers and its `string` accepts them.
+* `project-any-command` reads `*overriding-terminal-local-map*`, which
+  `keyboard.scm` keeps as a *list* of maps, so the temporary map is
+  wrapped in `(list map)`.
+* `project-read-project` and its history use `<history>` records (the
+  tree's history type), and `project-switch-project` uses `parameterize`
+  for the directory override (the parameter is dynamic, a `let` would
+  shadow the procedure).
+
+## Integrations wired by this pass
+
+* **Dired**: `dired-copy-filename-as-kill` with prefix 1 calls the new
+  seam `*dired-project-root-function*` (installed by project.scm), so a
+  file arg of 1 copies names relative to `(project-root (project-current t))`
+  as `dired.el:3629` does.  The old signalling stub is gone.
+* **files-x**: `read-dir-locals-file`'s project-root fallback goes
+  through `*files-x-project-root-function*` (installed by project.scm);
+  a direct import would close the cycle project -> cus-edit -> files-x
+  -> project.
+* **tab-line**: `tab-line-tabs-buffer-group-by-project` is ported and
+  exported, on `project-current` / `project-name` (returns "No project"
+  when there is none).
+* **menu-bar**: `menu-bar-project-menu`, `menu-bar-project-item`, the
+  Project submenu in Tools, the project items in File, Edit->Search,
+  Edit->Replace, Tools->Shell Commands and the two Buffers command
+  entries are ported.  The menu items hold command *symbols* (Emacs's
+  data) so menu-bar imports nothing from project; project imports
+  `menu-bar-project-item` and binds it into `project-mode-line-map`.
+  Importing project in menu-bar was deliberately avoided: project ->
+  shell -> bookmark -> menu-bar is a cycle.
+* **buff-menu**: `list-buffers-noselect` accepts Emacs's optional
+  FILES-ONLY, BUFFER-LIST and FILTER-PREDICATE (a procedure or list),
+  with buffer-local accessor pairs `Buffer-menu-files-only` and
+  `Buffer-menu-show-internal`; `project-list-buffers-buffer-menu` uses
+  them.  The files-only/show-internal toggle *commands* remain the
+  named gap in buff-menu.
+* **compile**: `*compilation-buffer-name-function*` (a parameter) and
+  `*compilation-directory*` are exported for project-recompile.
+* **loadup / front ends**: `(schemacs progmodes project)`, `grep`,
+  `xref`, `vc`, `vc-git`, `vc-hg` are in `loadup.scm` and both front
+  ends import project so C-x p and the mode-line project element exist
+  at startup regardless of `imports.scm`.
+
+# Eshell starts: `generator.el` over Guile continuations (2026-12-15)
+
+Eshell is being ported with the approved scope "whole eshell plus
+dependencies" (`generator.el`, `term.el`, TRAMP and Info included).
+First tranche: `(schemacs core generator)` (`lisp/emacs-lisp/generator.el`
+in function), which `esh-cmd.el` requires.
+
+**Departure - no CPS source transformation.**  Emacs's `generator.el`
+compiles `iter-defun`/`iter-lambda` bodies into a CPS state machine
+because Emacs Lisp lacks first-class continuations.  Guile has
+delimited continuations, so this port keeps the public API
+(`iter-defun`, `iter-lambda`, `iter-make`, `iter-yield`,
+`iter-yield-from`, `iter-next`, `iter-close`, `iter-do`, `iter-empty`)
+and implements it directly over `call-with-prompt`/`abort-to-prompt`:
+a yield aborts to the prompt installed by `iter-next` with its value,
+the handler saves the continuation, and the next `iter-next` re-enters
+it.  The internal `cps-*` variables, compiler and `cl-loop`'s `iter-by`
+hook are not ported (`cl-loop` itself is not ported here).
+
+Consequences:
+* `iter-yield`/`iter-yield-from` are procedures in the runtime rather
+  than macros over `cps-internal-yield`; they work from nested
+  procedures dynamically inside a generator, a superset of the Elisp
+  lexical restriction.
+* An `iter-yield` inside a Scheme `dynamic-wind` runs the wind's
+  after-thunk on yield and before-thunk on resume (Scheme's control
+  transfer rule); Emacs's CPS version defers cleanup to `iter-close`.
+  Eshell's own generators do not yield inside `dynamic-wind`.
+* Conditions are Scheme records (`iter-end-of-sequence?`,
+  `iter-end-of-sequence-value`) instead of `(signal
+  'iter-end-of-sequence VALUE)`; `iter-close` still runs the unwind
+  handlers in scope at the suspended point up to that point.
+* `iter-yield-from` tracks active sub-iterators and closes them on
+  outer close/error, without using `dynamic-wind` (which would fire on
+  every yield).
+
+Tests: `test/core/generator-test.scm` (10), registered in
+`tools/run-suites.py`; `(schemacs core generator)` is in `loadup.scm`
+and `imports.scm` regenerated (230 libraries, 11,166 names).
+
+# Eshell tranche 2: `esh-util.el` (2026-12-15)
+
+`(schemacs eshell esh-util)` is `lisp/eshell/esh-util.el` in the file's
+order, with `test/eshell/esh-util-test.scm` (35 assertions) in the
+runner.  `schemacs/loadup.scm` lists it, `tools/gen-imports.scm`'s
+directories gained `/eshell`, and `imports.scm` was regenerated (231
+libraries, 11,265 names).
+
+Named departures/gaps:
+* `eshell-condition-case` is a syntax-case macro over `guard`:
+  `%eshell-condition-matches?` currently maps `error` to every
+  condition, `quit` to `quit-condition?`, and has an `eshell-pipe-broken`
+  placeholder until that condition is defined in esh-proc.  The
+  `:success` arm is accepted as a begin wrapper.
+* Connection-local variables are not ported yet; `with-connection-local-application-variables`
+  expands to its body and the single `setq-connection-local` is written
+  as the direct buffer-local setter `set!eshell-path-env-list` (the
+  full connection-local port comes with TRAMP).
+* `eshell-read-passwd` keeps Emacs's symbol arguments but resolves the
+  four cache variables through a small `ref`/`set` table instead of
+  `symbol-value`/`set`; unknown symbols answer `#f`.
+* `eshell-parse-ange-ls` signals "ange-ftp and tramp are not ported";
+  the FTP branches of `eshell-file-attributes` and
+  `eshell-directory-files-and-attributes` are written but unreachable
+  while `file-remote-p` is always nil.
+* `eshell-command-output-properties` stores the hook **symbols**
+  (`eshell--mark-as-output`, `eshell--mark-yanked-as-output`) as Emacs's
+  `#'` does; `report_interval_modification` is not carried, so those
+  insertion hooks do not run yet.
+* `eshell-stringify` prints `t` as "t" (respecting
+  `eshell-stringify-t`) and `#f`/`'()` as "nil"; nested values still go
+  through the tree's Scheme printer (`pp-to-string`), so an inner `#f`
+  prints `#f` where Emacs prints `nil` - a named representation
+  departure until the Elisp printer is wired here.
+* `eshell-get-path`/`eshell-set-path` read `exec-path` from files.scm
+  and keep the per-buffer `eshell-path-env-list` slot; `eshell-path-env`
+  is a parameter + accessor pair (obsolete).
+* `eshell--string-to-range` and `eshell-convert` use `%substring` (fns)
+  so numeric/range text properties survive slicing, as Emacs's
+  `substring` does.
+* `eshell-find-delimiter` accepts either character objects or integer
+  code points for OPEN/CLOSE and normalises them to characters (Emacs's
+  API spells both as integer codes).
+* `eshell-task-p`/`-status`/`-active-p` are `cl-defgeneric`s with nil
+  defaults; the process methods arrive with esh-proc.
+* `eshell-redisplay` obsolete alias is omitted (`redisplay` primitive
+  is not ported).
+
+# Eshell module, options, arguments and I/O (2026-12-15)
+
+Covers `esh-module.scm`, `esh-opt.scm`, `esh-arg.scm`, `esh-io.scm` and
+the shared primitives they changed.
+
+## Shared primitives
+
+* `(schemacs eval)` gained `func-arity` (`eval.c`, measured answers
+  `(0 . 1)`, `(1 . 2)`, `(1 . many)`, `(0 . 0)`); a symbol resolves
+  through `command-record-named`/`command-value-of`.
+* `(schemacs core eieio)` dispatch accepts **built-in type**
+  specializers (`string`, `symbol`, `integer`, `number`, `float`,
+  `character`, `boolean`, `cons`, `list`, `vector`, `buffer`, `process`,
+  `marker`, `function`, `subr`) as `#(eieio-type SYMBOL)`, and
+  `(eql VALUE)` as `#(eieio-eql VALUE)`. `esh-io.el`'s
+  `cl-defmethod`s on `string`/`symbol`/`process`/`marker`/`(eql t)`
+  are the first callers; `eieio-test` pins Emacs 31.1's dispatch order
+  `(str sym int eqt num plain)`.
+* `schemacs/pcomplete.scm` exported stale unstarred names that were
+  never defined (`pcomplete-exit-function`, ...); they were replaced
+  by the starred parameter names actually exported
+  (`*pcomplete-exit-function*`, etc.) and `pcomplete-here` gained its
+  zero-argument pattern. `pcomplete-test` is 12.
+* `(schemacs files)` gained `buffer-file-read-only` /
+  `set!buffer-file-read-only` (buffer-local accessor pair), set by
+  `find-file-noselect` and `revert-buffer--default` from
+  `file-write-protected?`, as Emacs's `set-visited-file-name` maintains
+  it; `esh-io`'s string target is the first reader.
+* `(schemacs eshell esh-util)` defines the `<eshell-pipe-broken>`
+  condition record and `eshell-pipe-broken?` / its constructor and
+  target accessor (`define-error` is not a tree primitive), and
+  `%eshell-condition-matches?` now tests it instead of returning `#f`.
+
+## esh-module
+
+* `load`, `featurep` and `unload-feature` are Guile module resolution:
+  a feature `em-x`/`esh-x` maps to library `(schemacs eshell em-x)`;
+  loaded-ness is `module-submodules` of `(schemacs eshell)` keyed by
+  the feature symbol; because Guile cannot truly unload a module, a
+  `%eshell-unloaded-features` hash marks unloaded features so
+  `eshell-using-module` answers nil again.
+* `eshell-initialize-modules` looks up exported `MODULE-load-hook` and
+  `MODULE-initialize` with `module-variable`/`variable-ref` (no
+  `intern-soft` over an obarray).
+* `esh-module-loaddefs` is absent; the `eshell-modules-list` custom
+  `:type` data was transferred from Emacs 31.1 into the source.
+* `eshell-module-unload-hook` default installed after function definition.
+
+## esh-opt
+
+* Dynamic `eshell--args` is parameter `*eshell--args*`; option
+  SHORT/option data use Scheme characters as Emacs integer chars.
+* `(pop (nthcdr ai args))` is `%eshell--pop-at!`.
+* The `eshell-eval-using-options` macro is `syntax-case` and gives its
+  binding identifiers the call site's lexical context; :preserve-args
+  uses `copy-tree` and otherwise `eshell-stringify-list`/`flatten-tree`.
+* `eshell-ext`'s search functions are seams
+  `*eshell-external-command-function*` and `*eshell-search-path-function*`
+  signalling until `esh-ext` installs them. Guile `catch`/`throw` replace
+  Elisp catch/throw. Exact usage strings, including `‘...’` external
+  tail, are measured on Emacs 31.1.
+
+## esh-arg
+
+* Dynamic parser state is parameters (`*eshell-current-argument*`,
+  `*eshell-current-modifiers*`, `*eshell-arg-listified*`,
+  `*eshell-nested-argument*`, `*eshell-current-quoted*`,
+  `*eshell-current-argument-plain*`).
+* `eshell-special-chars-inside/outside-quoting` are parameter +
+  buffer-local accessor pairs; the three regexp caches are buffer slots
+  keyed by Emacs names because the `defsubst` and function cannot share
+  a name in a Lisp-1.
+* `eshell-special-ref-alist` stores procedures instead of function
+  symbols; its default is built after the functions; `%assq` is used
+  for its assoc lookups.
+* `eshell-term-as-value` is the seam `*eshell-term-as-value-function*`
+  until esh-cmd installs it. Option data convert character literals to
+  integers for `rx`. `eshell-arg-mode`/map defined after commands;
+  `pcomplete-exit-function` advice is installed by replacing the
+  parameter value with a wrapper.
+* `eshell-parse-delimiter` uses an `rx` `seq` form (a malformed quote
+  there produced a runtime syntax object error).
+
+## esh-io
+
+* Options/internal dynamic vars are starred parameters; buffer-local
+  `eshell-current-redirections`, `eshell-output-file-buffer` and
+  `eshell-post-rewrite-command-function` are parameter +
+  buffer-local accessor pairs (the latter replaces nadvice's
+  `(local ...)` place, installing a wrapper in `eshell-io-initialize`).
+* Targets are EIEIO classes (`eshell-generic-target` with subclass
+  `eshell-function-target`) replacing `cl-defstruct`; generic functions
+  and methods are `cl-defgeneric`/`cl-defmethod`. `eshell-generic-target-p`
+  is rebound to the child predicate because Emacs's `cl-defstruct`
+  predicates accept subclasses (measured).
+* `eshell-pipe-broken` raised as the `<eshell-pipe-broken>` record.
+* Symbol targets use the private `%eshell-symbol-targets` hash table in
+  place of `symbol-value`/`set`; `t` target is `#t` (methods for
+  `(eql #t)` added where Emacs relies on `t` being a symbol:
+  `eshell-get-target`, `eshell-close-target`).
+* `eshell-interactive-print`, `eshell-exit-success-p` and
+  `eshell-set-exit-info` are seams (`*...-function*`) installed by
+  esh-mode/esh-cmd; default signals not ported.
+* `eshell-flush` uses `redisplay-frames!` for `redisplay`;
+  `process-tty-name` takes no stream argument here.
+* `eshell-strip-redirections` returns the redirection list (setter
+  values are unspecified so it binds the result explicitly);
+  `eshell-parse-redirection` returns `#f` when quoted/plain.
+* `eshell-with-buffered-print` is a `syntax-rules` macro using
+  `parameterize` and `dynamic-wind` cleanup; queue/size parameters
+  default to `'()`/0 rather than Emacs's uninitialized nil, so direct
+  buffered printing before init works instead of erroring.
+* `eshell-virtual-targets` calls helper procedures defined later in the
+  file (lambdas defer the reference); `/dev/eshell` calls the
+  interactive-print seam.
+
+# esh-proc, and the pipe-process primitive (2026-12-15)
+
+## process.scm gained `make-pipe-process` and `:stderr`
+
+`make-process` now accepts `:stderr` (a pipe process or a buffer-name
+string, creating one as Emacs does), and `make-pipe-process` (`process.c:2441`)
+is ported over `pipe(2)`: the read end is `infd`, the write end is handed
+to a child's descriptor 2 by both spawn paths (`posix_spawn` file actions
+and `forkpty`'s child via `dup2`), and both descriptors are close-on-exec.
+EOF is handled like a network connection in `%read-process-output`;
+`process-status` gives Emacs's pipe mapping (run->open, exit->closed,
+`:stop`->stop); `process-type` is ported.  A mixed `:connection-type`
+(one direction pty, the other pipe, as eshell's pipeline conses ask for)
+falls back to a pipe rather than signalling - Emacs's openpty-plus-pipe
+spawn is not carried; named departure.  `signal-process` accepts signal
+names/symbols as well as numbers (`str2sig` is not exported by glibc, so
+a table of the standard Linux signal numbers is used) and accepts the
+optional REMOTE-ID argument ignored (no file-name handlers).
+`(schemacs keyboard)` gained `discard-input`, clearing
+`*unread-command-events*` and calling `*discard-input-function*` for the
+front end's queue (not installed by either front end yet - named gap).
+
+## esh-proc
+
+* Dynamic state is parameters (`*eshell-subjob-messages*`,
+  `*eshell-current-subjob-p*`, `*eshell-in-pipeline-p*`);
+  `eshell-process-list` is a buffer-local accessor pair over a
+  parameter.  `eshell-in-pipeline-p` lives here as
+  `*eshell-in-pipeline-p*` and esh-cmd will import/re-export it (lower
+  library).
+* Seams: `*eshell-environment-variables-function*` (esh-var; default is
+  `(lambda () (*process-environment*))`), `*eshell-tail-process-function*`
+  (esh-cmd; default `#f`), `*eshell-reset-function*`,
+  `*eshell-interactive-output-filter-function*` (esh-mode; signalling
+  defaults), and `*list-processes-function*` (`list-processes` is not
+  ported yet; signalling default).
+* `eshell-reset-after-proc`'s `define-obsolete-function-alias` is placed
+  after `eshell--reset-after-signal` because the tree's alias macro
+  resolves its target at load.
+* Windows arms (locale coding in gather, SIGTERM on broken pipe) are not
+  carried (`system-type` absent); remote-file observations are kept but
+  unreachable (`file-remote-p` always nil).  The obsolete asynchronous
+  fallback branch is carried but dead (`eshell-supports-asynchronous-processes`
+  is the constant `#t`).
+* `eshell-proc-mode-map` holds command symbols (resolved through the
+  command table at keypress), so it is defined before the commands as
+  Emacs's file order has it.
+* `signal-process` in `eshell/kill` passes `file-remote-p` as remote-id;
+  `eshell-process-interact` uses `funcall` from `(schemacs eval)`.
+* `eshell-sentinel`'s `(and wait-for-stderr (car stderr-live))` needs an
+  explicit `%non-nil? stderr-live` here because Scheme's `(car #f)` is an
+  error; found by the probe.
+* `eshell-insert-process` is a `define-command` with the C's interactive
+  list; completion is `pcomplete-here` over process names.
+
+Tests: `test/eshell/esh-proc-test.scm` (21), `process-test` 45 (11 new
+pipe/stderr assertions), `process-network-test` 22, `tty-editor-test` 430.
+
+# Eshell tranche 8: esh-ext and the external-command lookup (2026-12-15)
+
+`schemacs/eshell/esh-ext.scm` is `lisp/eshell/esh-ext.el` in file order,
+with 64 Emacs-measured assertions in `test/eshell/esh-ext-test.scm`.
+The named departures:
+
+* Options are starred `define-custom` parameters; the three hooks keep
+  Emacs's unstarred names (`eshell-ext-load-hook`,
+  `eshell-alternate-command-hook`).
+* `eshell-binary-suffixes`'s standard is the tree's `*exec-suffixes*`
+  parameter, called once; `eshell-explicit-command-char` is a Scheme
+  character and string indexing uses `string-ref`/`char=`.
+* `eshell-parse-command` (esh-cmd, not yet ported) is the seam
+  `*eshell-parse-command-function*`; `eshell-invoke-batch-file` is the
+  Windows-only arm and is unreachable on this platform.
+* The Windows defaults of `eshell-force-execution`,
+  `eshell-windows-shell-file` and `eshell-interpreter-alist` are the
+  POSIX constants `#f`/`#f`/`'()`.
+* `eshell-ext-initialize` adds to `eshell-named-command-hook` by symbol;
+  the hook itself is esh-cmd's (not yet ported), so the form works once
+  esh-cmd's `define-custom` registers it. The unit test registers a
+  temporary hook parameter to pin the two local additions.
+* `eshell-remote-command` binds `default-directory` with
+  `call-with-buffer-local` (it is a buffer slot here); the
+  `file-remote-p` branches are written but unreachable while
+  `file-remote-p` answers `#f`.
+* `insert-file-contents-literally` (added in this pass to files.scm)
+  uses `no-conversion` rather than a separate unibyte path, and
+  `insert-file-contents` now clips BEG/END to the file's size as the C
+  does (a shebang probe on a short file needs it).
+* Error templates use `~a` (Guile's `error`); `message`/`format` use
+  Emacs's `%`.
+* `eshell-search-path`'s and `eshell-find-interpreter`'s Emacs
+  `(cdr nil)` steps are guarded with `pair?`, because Scheme's `cdr`
+  rejects `'()`; the answers are identical to Emacs's.
+
+# Eshell tranche 9: esh-worker and the worker target classes (2026-12-15)
+
+`schemacs/eshell/esh-worker.scm` is Emacs 32's `lisp/eshell/esh-worker.el`
+in file order, with `test/eshell/esh-worker-test.scm` (19 assertions).
+The named departures:
+
+* Emacs's `cl-defstruct` worker types are EIEIO classes here (the tree's
+  cl-defstruct substitute): `eshell-worker` and its three subclasses
+  (`eshell-accumulate-worker`, `eshell-map-lines-worker`,
+  `eshell-apply-lines-worker`) are `defclass` records with the same
+  constructor/accessor names; `eshell-worker-create` etc. wrap the
+  constructors. `eshell-worker` is a predicate replaced through EIEIO's
+  child predicate.
+* `eshell-get-pipe`'s function-qualified method is the eieio shim's new
+  `:extra "function"` qualifier; `eieio.scm` now strips leading
+  qualifiers before the arglist and stores the qualified method under its
+  full qualifier list (equal?-compared), while primary methods keep the
+  `:around`/`:before`/`:after` combination.
+* The dynamic `eshell-current-handles`/`eshell-ensure-newline-p` bindings
+  in the around methods are `parameterize`s of the starred parameters.
+* `eshell-set-exit-info` is reached through the `esh-io` seam
+  (`*eshell-set-exit-info-function*`), and `eshell-kill-process-function`
+  lives in esh-proc (placement note in the file).
+* Dead worker targets raise the `eshell-pipe-broken` record (from
+  esh-util), as Emacs raises the signal; `eshell-last-output-end` is not
+  carried (not read by the worker code).
+
+# Eshell tranche 10: esh-cmd (2026-12-15)
+
+`schemacs/eshell/esh-cmd.scm` is GNU Emacs's `lisp/eshell/esh-cmd.el` in
+file order, through command parsing, rewriting, the iterative evaluator,
+invocation and the registry setup. `test/eshell/esh-cmd-test.scm` has 78
+assertions (the Emacs-measured ones marked in the suite); `imports.scm`
+is regenerated (239 libraries, 11670 names).
+
+Named departures:
+
+* **Generated command forms are Scheme data interpreted by a ported
+  `eshell-do-eval`.** The evaluator handles quote/function, if, and/or,
+  while/wrapped-while, let, setq, progn/prog1, unwind-protect, catch,
+  condition-case, eshell-condition-case and iter-do; other forms are
+  evaluated in the current module by Scheme `eval`. The runtime macro
+  expanders for the Eshell command macros live in
+  `%eshell-macro-expanders` (there is no runtime `macroexpand` for
+  Scheme syntax); `eshell-do-command` etc. are therefore procedures on
+  generated forms, not macros visible to Scheme's expander.
+* **Variable registry**: generated forms use Emacs's unstarred names;
+  `eshell-register-eval-variable!` maps them to parameters and
+  buffer-local accessor pairs, and `eshell--eval`/`eshell-do-eval`
+  evaluate a symbol through that registry (and the symbol-target
+  fallback used by `eshell-command-to-value`).
+* **No function obarray**: alias functions `eshell/NAME` are registered
+  in esh-util's registry (`eshell-register-alias-function!`); the
+  evaluator resolves a function symbol through
+  `eshell-register-eval-function!`, this module, or the current module,
+  and `eshell-named-command`/`eshell-lisp-command` treat an alias symbol
+  as `functionp`. That is why esh-util gained the registry (root cause:
+  `eshell-find-alias-function` cannot intern `eshell/NAME` check
+  `fboundp`).
+* `eshell-complete-lisp-symbols` completes over
+  `custom-variable-names` rather than an obarray (an explicitly
+  documented placeholder; the completion is only used by esm-cmpl).
+* `eshell--find-subcommands` is an `iter-defun`; the generator's
+  `iter-do` is handled directly by `eshell-do-eval` (copy-tree body per
+  iteration; returns nil like Emacs's macro expansion).
+* `eshell-condition-case` is a runtime form read by the evaluator rather
+  than an Elisp macro; its handler receives the Guile exception object,
+  and `%eshell-control-exception?` re-raises the control tags
+  `eshell-defer`/`eshell-incomplete`/`eshell-replace-command` and the
+  other Eshell throws instead of swallowing them.
+* `eshell-post-rewrite-command-function`'s buffer-local slot holds the
+  procedure (the nadvice `(local ...)` place from esh-io is the explicit
+  wrapper installed by esh-io).
+* `eshell-parse-lisp-argument` reads from a string with
+  `read-from-string` (Scheme reader) and advances point by the returned
+  position; it leaves the Scheme datum as the quoted form. Emacs reads
+  Elisp syntax (`#`, backquote); the reader is the runtime's (the same
+  documented reader departure as `eval-expression`).
+* Missing obsolete aliases of macros (`eshell-trap-errors`,
+  `eshell-copy-handles`) are carried as evaluator macro-expander entries;
+  the obsolete variable aliases `eshell-last-async-procs` and
+  `eshell-current-command` are not separate boxes because the target is
+  a buffer-local accessor pair. `eshell-invoke-directly` is absent for
+  the same reason as other function-obarray aliases.
+* `eshell-term-as-value` is exported though Emacs leaves it internal —
+  tests and ports call it as a function.
+
+## Eshell tranche 11: esh-var (2026-12-15)
+
+`schemacs/eshell/esh-var.scm` is `lisp/eshell/esh-var.el` in file order;
+`test/eshell/esh-var-test.scm` is 48 assertions and green. Named
+departures:
+
+* **Options are starred `define-custom` parameters**, read by calling;
+  the hook keeps Emacs's unstarred name `eshell-var-load-hook`.
+  `eshell-inside-emacs` is the tree's parameter + buffer-local
+  accessor pair, matching Emacs's `defvar-local`; alias entries
+  that name Lisp variables hold the symbol and are resolved through
+  esh-cmd's evaluator variable registry
+  (`eshell-eval-variable-value`), since there is no `symbol-value`
+  obarray. Alias entries that are functions hold Scheme procedures where
+  Emacs holds byte-code objects.
+* **`process-environment` is a buffer-local slot when
+  `eshell-var-initialize` makes one**, falling back to the global
+  `*process-environment*` parameter. `(schemacs env)`'s `getenv`/
+  `setenv` still read the parameter; esh-var's own `%eshell-getenv`/
+  `%eshell-setenv` and `eshell-environment-variables` work on the
+  buffer-local list. Writing an environment variable with nil leaves the
+  name marker that Emacs's `setenv` leaves (measured).
+* **The `$(` variable reference reads Scheme data** with
+  `read-from-string` and advances point by the returned position; an
+  incomplete read is detected by matching the reader's error text
+  (`end of input`/`End of file`) and raised as `eshell-incomplete`
+  rather than by Emacs's `end-of-file` condition.
+* **`eshell-insert-envvar`'s interactive prompt** uses `completing-read`
+  over `eshell-envvar-names`; Emacs's C `read-envvar-name` has no
+  counterpart.
+* **The `COLUMNS`/`LINES` alias getters** call `window-body-width`/
+  `window-body-height` on the selected window and ignore Emacs's
+  PIXELWISE remap argument.
+* **Completion over bound symbols** uses `custom-variable-names` (a
+  plain list here; no obarray); the pcomplete exit-function advice is
+  installed by setting `*pcomplete-exit-function*` directly.
+* **`eshell/define` deletes matching aliases by name (`equal?`)** rather
+  than Emacs's `delq` by identity; it still builds the same
+  (documented broken) alias-definition shape.
+* **`eshell-index-value`'s sequence element lookup** uses a list `nth`
+  for lists (nil out of range, as Emacs's `seq-elt` on a list), while
+  vectors and strings raise on out-of-range as their primitives do.
+  `eshell-parse-index` on a raw unmarked string returns the string, as
+  measured; numerals/ranges are recognized only after the text
+  properties esh-arg's parser adds (`number`, `eshell-range`).
+* **`eshell-apply-indices` and `eshell-get-variable` use `%assoc`**
+  (`fns.scm`) so an alist containing non-cons elements skips them like
+  Emacs's `assoc` instead of raising.
+* **A Scheme truthiness fix**: `eshell-parse-local-variables` and
+  `eshell-interpolate-variable` use `when-e` so no-match returns `#f`,
+  not the unspecified value (which would stop esh-arg's hook walk).
+  `eshell-parse-variable` was corrected to parse the reference before
+  parsing indices (the `let*` order in Emacs), so `$FOO[0]`'s point
+  advances through the indices.
+* **Structure**: the ported `eshell-get-variable`'s alias `let` was
+  missing its closing parenthesis before the `if` else arm, which made
+  the else `begin` part of the then-branch body; fixed and verified by
+  the `INSIDE_EMACS` alias test.
+
+# Eshell tranche 12: esh-mode (2026-12-15)
+
+`lisp/eshell/esh-mode.el` is ported in file order as
+`schemacs/eshell/esh-mode.scm`, with `test/eshell/esh-mode-test.scm`
+(18 tests, every expectation measured on Emacs 31.1 first).
+`(schemacs eshell esh-mode)` is in `loadup.scm`, the suite is in
+`tools/run-suites.py`, and `imports.scm` is regenerated (241 libraries,
+11,812 names) and compiled.
+
+## Departures and representation notes
+
+* **Options are starred `define-custom` parameters** (`*eshell-kill-on-exit*`,
+  `*eshell-send-direct-to-subprocesses*`, ...), read by calling; hooks keep
+  Emacs's unstarred names. `eshell-non-interactive-p` is let-bound in
+  `eshell.el`, so it is the parameter `*eshell-non-interactive-p*`.
+* **Emacs's `eshell-mode` is both a command and a variable** (a Lisp-2
+  name). Here the command keeps the name and the buffer-local flag is the
+  accessor pair `eshell-mode-variable` / `set!eshell-mode-variable`.
+* **`print-length` / `print-level`** are stored in the buffer's slots but
+  the printer reads `*print-length*` / `*print-level*` (the parameters in
+  `print.scm`). `max-lisp-eval-depth` and `scroll-conservatively` have no
+  counterpart and are not set.
+* **`mode-line-format`** is the tree's buffer-local accessor pair in
+  `xdisp.scm`. The default format spells the front-space element as
+  `(:eval mode-line-front-space)` rather than Emacs's symbol, so the mode
+  line edit finds either spelling and replaces the next element with
+  `eshell-command-running-string`.
+* **`filter-buffer-substring-function`** has no `(local ...)` nadvice
+  place; the wrapper is installed on the buffer's slot directly, as
+  magit-section does.
+* **`eshell-intercept-commands`** reads `this-command` as the command
+  procedure and gets its name from the command table; `last-input-event` is
+  `*last-read-event*`; `eshell-self-insert-command` is set as the procedure
+  itself.
+* **`eshell-find-tag`** is obsolete in Emacs 31 and needs etags, which is
+  not ported: it signals by name.
+* **`eshell-bookmark-jump`** calls `eshell` through the seam
+  `*eshell-function*` (installed by eshell.scm, which imports this library).
+* **`widen`/`narrow-to-region`, field motions and invisible text** are the
+  tree's own primitives; `inhibit-field-text-motion` is the parameter
+  `*inhibit-field-text-motion*`; `buffer-read-only` lets are
+  `(parameterize ((*inhibit-read-only* #t)) ...)`.
+* **The mode's syntax table is passed as `define-derived-mode`'s sixth
+  argument**; without it the derived mode did not install
+  `eshell-mode-syntax-table` and `char-syntax` read the standard table.
+  The table itself is built with `modify-syntax-entry` for ASCII ranges
+  and `map-char-table` to give non-word multibyte characters symbol syntax,
+  matching Emacs 31.1 on the tested ASCII set (`w w w _ _ _ _ space space >
+  > ( ) ( ) ( )` for `"aA0_-.+ \t\n\r()[]{}"`).
+* **Keymaps are built with `defvar-keymap` after the commands exist**, with
+  quoted command symbols (`'eshell-send-input`, ...), matching Emacs's
+  data. `key-binding` returns a keymap list for `C-c` (as Emacs does); the
+  test just checks that `eshell-command-map` is the terminal symbol.
+* **The mode's interactive-print/reset/output-filter seams** are installed
+  at the end of the library:
+  `*eshell-interactive-print-function*` -> `eshell-interactive-print`,
+  `*eshell-reset-function*` -> `eshell-reset`,
+  `*eshell-interactive-output-filter-function*` ->
+  `eshell-interactive-output-filter`. `eshell-bookmark-jump` gets the
+  bookmark handler type put at load.
+* **`eshell-interactive-filter`'s pre-output hook walk** tests
+  `(%non-nil? functions)` (not bare `functions`): `'()` is true in Scheme,
+  so an empty hook list otherwise attempted to call `#f`.
+* **`eshell-mode`'s syntax table** and mode-line edits are in the mode
+  body; `eshell-command-started`/`finished` set the buffer-local running
+  string via the accessor pair.
+
+## Bugs fixed while landing it
+
+* **`esh-module.scm` `eshell-initialize-modules`** resolved only the
+  extension feature `em-*` when finding a module's library, so every core
+  `eshell-*` module initializer was skipped. It now checks
+  `%eshell-feature-loaded?` for the core feature first and falls back to
+  the extension feature, then resolves the matching
+  `(schemacs eshell <feature>)` library. Verified: `eshell-mode` now
+  initializes its configured core modules.
+* **`esh-cmd.scm`'s `cl-assert`** used `(null? (eshell-foreground-command))`
+  where the value is `#f` (not `'()`); `(null? #f)` is `#f` in Scheme, so
+  every normal `eshell-eval-command` hit "Assertion failed". Changed to
+  `(%nil? (eshell-foreground-command))`.
+* **Shared `simple.scm` additions for esh-mode's keymap**: ported
+  `move-beginning-of-line` (`simple.el`, `^p` interactive spec), made
+  `kill-ring-save` accept explicit `(BEG END [REGION])` via rest args
+  (needed by `eshell-kill-new`), made `copy-region-as-kill` coerce markers
+  and return `#f`, and let `yank` be called with no argument.
+* **Test-harness expectations**: `key-binding` was called outside any
+  eshell buffer in the first draft (so it saw the global `RET` binding);
+  the test wraps it in `with-eshell`. `eshell-interactive-output-filter`'s
+  `field` property is the symbol `command-output`, not a string;
+  `eshell-truncate-buffer` test used Guile's `~a` fmt by mistake (switched
+  to `number->string`); the bookmark test's `let` of `default-directory`
+  shadowed the procedure (used `set!buffer-default-directory` instead).
+
+# Eshell tranche 13: eshell.scm and the plain-Lisp command lookup (2026-12-15)
+
+`lisp/eshell/eshell.el` is ported in file order as
+`schemacs/eshell/eshell.scm`, with `test/eshell/eshell-test.scm` (9 tests,
+every expectation measured on Emacs 31.1 first). `(schemacs eshell eshell)`
+is in `loadup.scm`, the suite is in `tools/run-suites.py`, and
+`imports.scm` is regenerated (242 libraries, 11,830 names) and compiled.
+
+## Departures and fixes
+
+* **Options are starred parameters**; hooks keep Emacs's unstarred names
+  (`eshell-load-hook`, `eshell-unload-hook`). `eshell-load-hook` is run at
+  the end of the library.
+* **`eshell-command-mode-exit` uses seams for `esh-hist`**
+  (`*eshell-add-input-to-history-function*`,
+  `*eshell--save-history-function*`): `em-hist` installs them when ported.
+  Until then the history hooks are no-ops even if `eshell-hist` is in the
+  module list.
+* **`eshell-command-result`'s STATUS-VAR symbol** is written through
+  `set-default` (readable as `default-value`), because this tree has no
+  symbol-value/set over arbitrary variables. `(symbolp nil)` is false here
+  (`symbolp` follows Emacs's object test; callers test `status-var` first).
+* **`temp-buffer-resize-mode` / `resize-temp-buffer-window`** are not
+  ported (off by default); the Emacs resize arm is omitted.
+* **`eshell-command`'s temporary buffer and output-buffer handling** is
+  the C's: `stdout`/`stderr` targets are captured before `set-buffer` to
+  the ` *eshell cmd*` buffer, `eshell-with-handles` and
+  `eshell-eval-command` evaluate the parsed form, the `bufname` conflict
+  actions (`confirm-kill-process`, `new-buffer`, `rename-buffer`, etc.)
+  use `shell-command--same-buffer-confirm`, and trailing newlines are
+  stripped from single-line output.
+* **`shell-command--same-buffer-confirm` is exported from
+  `minibuffer.scm`** now (it already existed; eshell.scm is its second
+  caller after `shell-command`).
+* **`eshell-command-result` and `eshell-command` parse and evaluate through
+  the evaluator**; because the evaluator is Scheme, Eshell Lisp-form
+  bodies are Scheme expressions (`begin` not `progn`). `eshell-command-result`
+  returns the value of `eshell-command-to-value`.
+
+## Esh-cmd fix: plain Lisp commands by name
+
+`eshell--find-plain-lisp-command` lacked Emacs's `(fboundp sym)` arm: it
+recognized only `eshell/` aliases and command-table commands, so a plain
+Lisp function such as `funcall`/`list` answered "command not found".
+Added `%eshell-procedure-variable?` (a bound procedure in the current
+module or this library, plus the command table), and the same predicate
+is used for `eshell-lisp-command`'s `command-form-p` test (Emacs's
+`functionp` through the obarray). Also registered `eshell/which` and
+`eshell/funcall` in the alias-function registry at the end of esh-cmd,
+which the earlier tranches had omitted for esh-cmd's own `eshell/`
+commands. `eshell-command-result "list 1 2"` and
+`"funcall list 1 2"` now return `(1 2)`, matching Emacs.
+
+# Eshell tranche 14: em-basic, and two evaluator fixes it exposed
+# (2026-12-15)
+
+`lisp/eshell/em-basic.el` is ported in file order as
+`schemacs/eshell/em-basic.scm`, with `test/eshell/em-basic-test.scm` (14
+tests, Emacs 31.1-measured). It is in `loadup.scm`, `tools/run-suites.py`,
+and `imports.scm` regenerated (243 libraries, 11,838 names) and compiled.
+
+## What landed
+
+`*eshell-plain-echo-behavior*` (define-custom), `eshell-echo`,
+`eshell/echo`, `eshell/printnl`, `eshell/listify`, `eshell/umask`,
+`eshell/eshell-debug`, `pcomplete/eshell-mode/eshell-debug`, and the two
+`put` properties (`eshell-literal-result` on echo,
+`eshell-no-numeric-conversions` on umask). The four commands are
+registered in esh-util's alias-function registry with module
+`'eshell-basic`, so `eshell-command-result "echo ..."` and the others
+resolve through the alias path.
+
+## Departures
+
+* Options are starred `define-custom` parameters; option tables use
+  Scheme characters (`#\n`) and `#f`/`(#f)` for Emacs's characters and
+  `(nil)`.
+* `push`/`pop` on `eshell-debug-command` use parameter at-arg calls
+  (`*eshell-debug-command*`), and `eshell-handle-errors` is the parameter
+  `*eshell-handle-errors*`.
+* `format`'s `%03o` and `string-to-number` base 8 are the tree's own.
+* `eshell-command-result "echo hello world"` returns `("hello" "world")`
+  in lisp mode and `"hello world\n"` with plain-echo behavior.
+* `eshell/echo` keeps Emacs's `-n` compatibility warning path
+  (`display-warning`).
+
+## Two pre-existing evaluator bugs fixed
+
+1. **`esh-util.scm` `eshell-convert-args` used a plain `when` in value
+   position**: when neither numeric conversion nor filename arguments
+   applied (as for every command with the `eshell-no-numeric-conversions`
+   property, like `umask`), it returned the truthy unspecified value, and
+   `eshell-exec-lisp` then failed with `Apply to non-list: #<unspecified>`.
+   It is `(when-e ...)` now.
+2. **`esh-cmd.scm` `eshell-exec-lisp` normalizes a #f args list to
+   `'()`** before applying, matching Emacs's `(apply fn nil)`: previously
+   `eshell-command-result "umask"` passed #f to `apply` and raised
+   `Apply to non-list: #f`. Both fixes are pinned by `em-basic-test`'s
+   `umask` and command-result rows.
+
+# Eshell tranche 15: em-banner (2026-12-15)
+
+`lisp/eshell/em-banner.el` is ported in file order as
+`schemacs/eshell/em-banner.scm`, with `test/eshell/em-banner-test.scm`
+(5). `*eshell-banner-message*` is a starred `define-custom`; the load hook
+keeps its unstarred name; `eshell-banner-initialize` reads the accessor
+`eshell-mode-variable` and the parameter `*eshell-non-interactive-p*`.
+The suite is in the runner, `(schemacs eshell em-banner)` is in `loadup.scm`,
+and `imports.scm` is regenerated (244 libraries, 11,841 names) and compiled.
+
+# Eshell tranche 16: em-script (2026-12-15)
+
+`lisp/eshell/em-script.el` is ported in file order as
+`schemacs/eshell/em-script.scm`, with `test/eshell/em-script-test.scm`
+(11). It is in `loadup.scm`, `tools/run-suites.py`, and `imports.scm`
+regenerated (245 libraries, 11,862 names) and compiled.
+
+## What landed and departures
+
+* `*eshell-login-script*` and `*eshell-rc-script*` (starred
+  `define-custom`s); `eshell-script-load-hook` keeps its name.
+* `eshell-script-initialize` sets buffer-local `eshell-interpreter-alist`
+  and `eshell-complex-commands` through new accessors in esh-ext/esh-cmd,
+  and adds `eshell-run-startup-scripts` to
+  `eshell-after-initialize-hook` at depth 90 locally.
+* `eshell--source-file`, `eshell-source-file` (obsolete),
+  `eshell-execute-file`, `eshell/source`, `eshell/.`; the two aliases are
+  registered with module `'eshell-script`.
+* `eshell-princ-target` is an EIEIO class derived from
+  `eshell-generic-target`, with constructor, predicate, accessor and
+  `cl-defmethod`s for output-object, line-oriented and close.
+* `eshell-batch-file` reads the launcher-substitute parameter
+  `*eshell-command-line-args-left*` (the SRFI-37 launcher has no
+  `command-line-args-left`), sets the `/dev/stdout` and `/dev/stderr`
+  virtual targets, and runs the script.
+* `external-debugging-output` (`print.c:927`) is now in `(schemacs print)`
+  and accepts integer or Scheme character; `eshell`'s batch stderr target
+  uses it.
+* `eshell-run-startup-scripts` ends with `#f` so the no-scripts case
+  returns Emacs's nil rather than the unspecified value.
+* Behaviour verified against Emacs's own em-script tests: script
+  `echo hi\necho bye` writes `"hibye"`, args `+ $@*` with `(1 2 3)` writes
+  `"6"`, file target yields `"hibyeinitial"`, symbol target `"hibye"`, and
+  `eshell-batch-file` on `echo hi` prints `"hi\n"`.
+
+# Eshell tranche 17: em-dirs (2026-12-15)
+
+`lisp/eshell/em-dirs.el` is ported in file order as
+`schemacs/eshell/em-dirs.scm`, with `test/eshell/em-dirs-test.scm` (13).
+It is in `loadup.scm` and the suite runner; `imports.scm` is regenerated
+(246 libraries, 11,902 names) and compiled.
+
+## What landed and departures
+
+* Options are starred `define-custom` parameters; load hook and
+  `eshell-directory-change-hook` keep their unstarred names.
+* `*eshell-dirstack*` and `*eshell-last-dir-ring*` are parameters with
+  buffer-local accessor pairs (`eshell-dirstack`/`set!eshell-dirstack`,
+  `eshell-last-dir-ring`/`set!eshell-last-dir-ring`) because Emacs makes
+  them buffer-local with `defvar-local` in `eshell-dirs-initialize`.
+  `eshell-variable-aliases-list` in `esh-var.scm` received the same
+  parameter + accessor treatment (parameter `*eshell-variable-aliases-list*`)
+  so `eshell-dirs-initialize`'s local alias additions do not leak across
+  buffers.
+* `eshell/cd` binds `case-fold-search` with `parameterize` to
+  `(eshell-under-windows-p)`; `eshell-list-files-after-cd`'s
+  `eshell-last-command-name`/`-status`/`-arguments` are read in
+  `call-with-buffer-local`.
+* Empty ARGS is checked as nil (`pair?`) before `car` in `eshell/cd`,
+  `eshell/pushd` and `eshell/popd` - Scheme's `(car '())` signals where
+  Elisp's `(car nil)` answers nil.
+* `eshell/cd`'s tail returns `(unless-e handled ...)`, so when the
+  directory is handled it answers `#f` (Emacs's nil) rather than the
+  unspecified value.
+* `eshell-complete-user-reference` returns the completion table in the
+  same shape as Emacs (`metadata` `(category . file)` and boundaries for
+  the typed user reference); it builds the candidates from
+  `eshell-user-names`.
+* `eshell-read-last-dir-ring` / `eshell-write-last-dir-ring` use the
+  tree's ring API and the line-oriented format Emacs writes: oldest first,
+  then the current `default-directory`. Measured Emacs, read
+  `("/b" "/a")` from `"/a\n/b\n"`, write `"/a\n/b\n/tmp\n"` for the same
+  entries from `/tmp/`.
+* `eshell-parse-user-reference`'s third element is the procedure
+  `eshell-expand-user-reference` (Emacs stores the symbol); the
+  mechanism callers use is unchanged.
+* Named gaps: Windows drive-letter parsing returns the same `(nil . 0)`
+  result on this platform as Emacs's non-DOS arm; `eshell-dirs-initialize`
+  writes the last-dir ring to the file named by
+  `*eshell-last-dir-ring-file-name*` only when non-nil (no default
+  `~/.eshell-last-dir-ring` file is written unless configured).
+
+## em-dirs addendum: hook returns, and the missing registrations (2026-12-15)
+
+* `eshell-parse-user-reference`, `eshell-parse-drive-letter` and
+  `eshell-complete-user-reference` used plain `when` in value position;
+  when the hook did not match they returned the truthy unspecified value
+  instead of nil. `eshell-parse-user-reference` is installed on
+  `eshell-parse-argument-hook` by `eshell-dirs-initialize`, and its
+  truthy no-match return made the parser treat every ordinary argument
+  as a `~` reference; `eshell-command-result` with the default module
+  list hung. They are explicit `if ... #f` forms now.
+* `em-dirs` registers its `eshell/pwd`, `eshell/cd`, `eshell/pushd`,
+  `eshell/popd`, `eshell/dirs` commands in esh-util's alias-function
+  registry with module `'eshell-dirs` at load (Emacs finds them through
+  its obarray/`symbol-file`). The missing registration was found while
+  porting em-alias.
+* `em-basic.scm` and `esh-var.scm` register their `pcomplete/eshell-mode/...`
+  completion functions with pcomplete's function registry
+  (`register-pcomplete-function!`); the pcomplete port's registry
+  replaces Emacs's `intern-soft`/`fboundp` lookup, and these were missed
+  when those libraries landed.
+* `esh-cmd.scm`'s complex-command predicate test now resolves a symbol
+  entry of `eshell-complex-commands` through `%eshell-fn-lookup` (which
+  consults the evaluator function registry where em-alias registers
+  `eshell-command-aliased-p`), matching Emacs's `functionp`/`funcall`.
+
+# Eshell tranche 18: em-alias (2026-12-15)
+
+`lisp/eshell/em-alias.el` is ported in file order as
+`schemacs/eshell/em-alias.scm`, with `test/eshell/em-alias-test.scm`
+(11). It is in `loadup.scm` and the suite runner; `imports.scm` is
+regenerated (247 libraries, 11,921 names) and compiled.
+
+## What landed and departures
+
+* Options are starred `define-custom` parameters; `eshell-alias-load-hook`
+  keeps its name. `*eshell-aliases-file*`'s standard is computed from
+  `(*eshell-directory-name*)` at declaration as Emacs's is.
+* `eshell-command-aliases-list` is the parameter
+  `*eshell-command-aliases-list*` (it is dynamically `let`-bound in
+  `eshell-read-aliases-list`); `eshell-failed-commands-alist` is a
+  buffer-local accessor pair over `*eshell-failed-commands-alist*`
+  (Emacs `make-local-variable`s it in initialize);
+  `eshell-prevent-alias-expansion` is the parameter
+  `*eshell-prevent-alias-expansion*`, registered with the evaluator
+  variable registry under its unstarred Emacs name so generated forms'
+  `let` bindings work.
+* `eshell-write-aliases-list` expands `eshell-with-handles` directly:
+  `parameterize` of `*eshell-current-handles*` around a `dynamic-wind`
+  whose after-thunk calls `eshell-close-handles`, and it writes the
+  line-per-alias format measured on Emacs (`alias NAME DEFINITION\n`).
+* `eshell/alias` has Emacs's optional/rest signature (rest parameter in
+  Scheme); the file-writing call is inside the `(not alias)` else branch
+  as in Emacs (a first port placed it outside and recursed for ever on
+  the listing call in `eshell-write-aliases-list`). `eshell-lookup-alias`
+  is a plain define (Emacs defsubst).
+* `eshell-fix-bad-commands` reads the alias name with
+  `read-from-minibuffer` (the tree's prompt-reading spelling; `(scheme
+  base)`'s `read-string` shadows minibuffer's here), and
+  `eshell-maybe-replace-by-alias`/`--which` test the prevented list with
+  `%non-nil?` and return explicit `#f`.
+* `eshell-alias-completions` returns `'()` (Emacs's nil) when nothing
+  matches; aliases list is sorted with `string<` on names as Emacs sorts.
+* `eshell/alias` is registered in esh-util's alias-function registry
+  under module `'eshell-alias`; `pcomplete/eshell-mode/alias` is
+  registered with pcomplete's registry.
+
+# Eshell tranche 19: em-hist (2026-12-15)
+
+`lisp/eshell/em-hist.el` is ported in file order as
+`schemacs/eshell/em-hist.scm`, with `test/eshell/em-hist-test.scm` (19).
+It is in `loadup.scm` and the suite runner; `imports.scm` is regenerated
+(248 libraries, 12,014 names) and compiled. `em-hist` installs the two
+`eshell.scm` history seams and registers `eshell/history` in the
+alias-function registry with module `'eshell-hist`.
+
+## What landed and departures
+
+* Options are starred `define-custom` parameters; `eshell-hist-load-hook`
+  and `eshell-hist-unload-hook` keep their names. The two input filter
+  predicates are defined just before `*eshell-input-filter*` (a named
+  placement departure) because the option's standard value is the
+  procedure, not a symbol.
+* Buffer-local state is parameter + accessor pairs:
+  `eshell-history-ring`, `eshell-history-index`,
+  `eshell-save-history-index`, `eshell-hist--new-items`,
+  `eshell-history-file-name`, `eshell-history-size`,
+  `eshell--stored-incomplete-input`,
+  `eshell--history-isearch-message-overlay`,
+  `eshell-rebind-keys-alist`. `eshell-matching-input-from-input-string`
+  and `eshell--force-history-isearch` are plain variables.
+  `eshell-hist--update-keymap` is the `:set` function for
+  `*eshell-hist-match-partial*`; it updates the keymap through
+  `keymap-by-name`/`keymap-set` and writes the option with
+  `custom-set-default`.
+* `eshell-hist-mode-map` is a `defvar-keymap`; the mode is
+  `define-minor-mode` with `:keymap eshell-hist-mode-map`.
+* `eshell-hist-parse-arguments` renames Emacs's local variable `begin`
+  to `beg`: in Scheme a lexical `begin` shadows the `begin` syntax, and
+  `(begin ...)` became an application of the number 1.
+* `eshell-write-history` uses the tree's `subst-char-in-string`/
+  `subst-char-in-region` with `(integer->char 127)` as DEL and
+  `#\newline`; writes lines oldest-first in the measured format
+  (`"a\x7fb\nc\n"` style) and resets `eshell-hist--new-items`.
+* `eshell-list-history` passes PREFIX (a string) to the tree's
+  `display-completion-list` instead of calling
+  `completion-hilit-commonality` (not ported); `display-completion-list`
+  now honours `*standard-output*` when it is a buffer, so the
+  ` *Input History*` buffer is filled rather than `*Completions*`.
+* `eshell/history` is registered as an Eshell alias function; its
+  `eshell-eval-using-options` table uses Scheme option vars and checks
+  `pair?` wherever Emacs tested a list's truth.
+* **Isearch integration is the named gap**: this tree's isearch is a
+  command-level loop, not Emacs's `isearch-mode` with hooks and
+  search-function variables. `eshell--isearch-setup` and the
+  `eshell-history-isearch-*` functions signal by name; the four
+  `eshell-isearch-*` commands are carried as ordinary incremental search
+  commands (`isearch`). The hooks are not added in
+  `eshell-hist-initialize`.
+* `eshell-hist-parse-modifier` calls em-pred's `eshell-parse-modifiers`
+  through `*eshell-parse-modifiers-function*` (signals until em-pred is
+  ported); `eshell-history-substitution` and `eshell-history-reference`
+  consult `eshell-using-module` as Emacs does.
+* `eshell-list-history` reads a key with `read-key-event -1` (Emacs
+  `read-event` is not ported) and compares it with 32/`#\space`; pushes
+  onto `*unread-command-events*` on a non-space key.
+* Shared primitives: `string-blank-p` ported into `(schemacs core
+  subr-x)` (from `subr-x.el`); `display-completion-list` honouring
+  `*standard-output*` (minibuffer.scm).
+
+## Tests
+
+`em-hist-test.scm` pins the measured Emacs answers for filters, word
+references, the ring, all three ignoredups modes, search positions,
+history event/word designators, the malformed-event signal,
+`eshell-hist-parse-arguments`, history file read/write, add-to-history
+with markers, goto-history's save/restore, option defaults,
+`eshell-hist-initialize` and the history alias registration. All 19
+pass; all targeted eshell suites and `loadup-test` pass.
+
+# Eshell tranche 20: em-prompt (2026-12-15)
+
+`lisp/eshell/em-prompt.el` is ported in file order as
+`schemacs/eshell/em-prompt.scm`, with `test/eshell/em-prompt-test.scm`
+(7). It is in `loadup.scm` and the suite runner; `imports.scm` is
+regenerated (249 libraries, 12,035 names) and compiled.
+
+## What landed and departures
+
+* Options starred `define-custom` parameters; hooks keep Emacs's names.
+  `*eshell-prompt-function*` holds the default closure (dependencies
+  `eshell/pwd`, `eshell-exit-success-p`, `eshell-last-command-status`,
+  `file-user-uid`, `abbreviate-file-name` are imported before the option
+  is declared). The obsolete `eshell-prompt-regexp` is a starred
+  parameter with the newline character inside its character class (an
+  Emacs string literal `\n`, written as a Scheme newline escape).
+* `eshell-prompt` face is defined with `defface` (the `default` branch
+  is `(#t :weight bold)`), `eshell-prompt-mode-map` and
+  `eshell-prompt-repeat-map` with `defvar-keymap`.
+* `eshell--append-text-property` treats Emacs `listp` as nil/empty/pair.
+* `eshell-emit-prompt` clears `ansi-color-context-region` through its
+  buffer-local setter when the accessor is present (Emacs uses `boundp`
+  and `setq`); it writes the prompt's `field`, `read-only`,
+  `font-lock-face`, `front-sticky` and `rear-nonsticky` properties and
+  passes the prompt to `eshell-interactive-filter`.
+* `eshell-forward-paragraph` binds `paragraph-start` with
+  `call-with-buffer-local` and `inhibit-field-text-motion` with
+  `parameterize`, and uses explicit `if` forms for `if-let*`/`when-let*`.
+  `eshell-next-prompt`/`previous-prompt` and `forward-matching-input`
+  translate Emacs's `pcase`/`catch`/`setq`-as-value shapes into Scheme
+  `cond`/`let`/`begin` forms. `eshell-skip-prompt` and
+  `eshell-bol-ignoring-prompt` are carried with their obsolete/doc
+  behaviour; the latter parameterizes `*inhibit-field-text-motion*`.
+* `eshell--append-text-property` etc use the tree's text-property
+  primitives; `eshell--append-text-property`'s OBJECT is optional.
+
+## Tests
+
+Measured on Emacs 31.1: option defaults (including the prompt regexp's
+newline byte list), the default prompt function in `/tmp/`, appending
+list and non-list text properties, `eshell-next-prompt`/
+`eshell-previous-prompt`/`eshell-bol-ignoring-prompt` positions, and
+`eshell-forward-paragraph`/`eshell-backward-paragraph` stopping at
+prompt fields. All 7 pass; targeted eshell suites and `loadup-test`
+pass.
+
+# Eshell tranche 21: em-glob (2026-12-15)
+
+`lisp/eshell/em-glob.el` is ported in file order as
+`schemacs/eshell/em-glob.scm`, with `test/eshell/em-glob-test.scm` (18)
+green. It is in `loadup.scm` and the suite runner; `imports.scm` is
+regenerated (250 libraries, 12,065 names) and compiled.
+
+## Departures and fixed bugs
+
+* Options are starred `define-custom` parameters; hooks keep Emacs's
+  unstarred names. `*eshell-glob-chars-list*` and
+  `*eshell-glob-translate-alist*` are keyed by Scheme characters (the
+  translate lambda converts `aref` code points with `integer->char`);
+  `*eshell-glob-chars-regexp-cache*` is the private cache behind
+  `eshell-glob-chars-regexp` (Emacs has both a defvar and a defsubst of
+  that name).
+* `*eshell-glob-matches*` and `*message-shown*` are parameters because
+  `eshell-expand-glob` dynamically binds them. The result `cond` is
+  inside the `parameterize`; putting it outside made every match look
+  empty. `eshell-glob-entries` conses onto `(or *eshell-glob-matches*
+  '())`, and `glob-remainder` is tested with `pair?` (`'()` is true in
+  Scheme where Emacs's nil is false).
+* `eshell-parse-glob-string`'s rx literal is a single backslash string
+  (`"\\"` in Scheme source); doubling it matched two backslashes and
+  left escape syntax unremoved.
+* `eshell-no-command-globbing` is Emacs's `pcase` as an explicit `cond`
+  returning `#f`; `eshell-glob-convert`'s `(cdr (assoc ...))` is guarded
+  for a missing entry, its absolute start-directory is not given an
+  extra `/` (the true branch keeps the component's slash, as Emacs's
+  `(pop globs)` does), and `cddr` is only called when the tail is a
+  pair. The "No matches found" error uses `~a` so the tree's reporter
+  renders Emacs's message.
+* `eshell-parse-glob-chars` returns `#f` on a non-glob character
+  (Emacs's `when` returns nil).
+* Shared primitive fixes: `subr.scm`'s `string-trim-left`,
+  `string-trim-right` and `string-trim` use `%substring` so they keep
+  text properties (Emacs's `substring` does); `esh-util.scm`'s
+  `eshell-split-filename` likewise, which is what preserves the
+  `eshell-glob-char` properties across path splitting.
+
+## Tests
+
+All expectations are GNU Emacs 31.1's: option defaults, the chars
+regexp string, parse properties, regexp translation for the glob
+dialect, `eshell-glob-p`, the glob-char predicates, `convert-1`'s dot
+rules and negation, `eshell-glob-convert`'s directory/recursion split,
+`eshell--glob-anything`, `eshell-no-command-globbing`,
+`eshell-parse-glob-chars`, `eshell-add-glob-modifier`,
+`eshell-glob-initialize`, and `eshell-extended-glob` / splice /
+no-match error on a temporary directory fixture. All 18 pass; all
+targeted eshell suites (20 files), `loadup-test`, `subr-test` and
+`files-test` pass.
+
+# Eshell tranche 22: em-cmpl (2026-12-15)
+
+`lisp/eshell/em-cmpl.el` is ported in file order as
+`schemacs/eshell/em-cmpl.scm`, with `test/eshell/em-cmpl-test.scm` (13)
+green. It is in `loadup.scm` and the suite runner; `imports.scm` is
+regenerated (251 libraries, 12,124 names) and compiled.
+
+## What landed and what it changed underneath
+
+* Options are starred `define-custom` parameters; hooks keep Emacs's
+  unstarred names. `eshell-completion-command-name` and the `man`
+  signalling stub are defined before the options whose standards name
+  them; derived docstrings look up the starred pcomplete custom
+  variable's `variable-documentation` and `custom-type`.
+* **`pcomplete` options are buffer-local now**: `pcomplete-file-ignore`,
+  `dir-ignore`, `autolist`, `recexact`, `man-function`,
+  `compare-entry-function`, `expand-before-complete`,
+  `cycle-completions`, `cycle-cutoff-length`, `restore-window-delay`,
+  `use-paring` and `command-name-function` gained accessor/setter pairs
+  (the starred parameter is the default), and pcomplete's readers and
+  internal `let`/`setq` sites use the accessors and
+  `call-with-buffer-local`. `completion-ignore-case` keeps its existing
+  parameter storage; `eshell-cmpl-initialize` writes the local symbol
+  slot and pcomplete has a helper `%pcomplete-completion-ignore-case`
+  reading it, so pcomplete's case-fold decision uses the buffer's value.
+* `eshell-cmpl-initialize` sets the pcomplete locals, adds the local
+  `eshell-mode-hook` quote-list setter, the pcomplete quote hook (a
+  private parameter, as Emacs's obsolete hook is created on demand) and
+  `completion-at-point-functions`, and enables `eshell-cmpl-mode`.
+* `eshell-complete-parse-arguments` uses `marker-position` coercion,
+  `call-with-buffer-local` for the `eshell-parse-argument-hook` binding,
+  `cl-mapc` for the paired args/posns walk, and evaluates forms through
+  `parameterize` of the allow-commands/handle-errors parameters.
+* `eshell-external-command-p` substitutes the command table for
+  `intern-soft`/`fboundp`; `eshell--complete-commands-list` enumerates
+  registered `eshell/NAME` commands through the new
+  `eshell-alias-function-names` (`esh-util.scm`) and Lisp alternatives
+  through the command table.
+* **Named gap**: `elisp-completion-at-point` is not ported, so
+  `eshell-complete-lisp-symbol` and the `(`/`$(` arm of
+  `eshell-complete-parse-arguments` use a small completion helper over
+  the command table and `custom-variable-names`.
+* Shared primitives ported: `completion-table-dynamic`
+  (`minibuffer.scm`), `describe-prefix-bindings` (`help.scm`, with its
+  `describe-bindings` and `help--key-description-fontified` calls),
+  `cl-mapc` (`cl-extra.scm`), and `eshell-alias-function-names`
+  (`esh-util.scm`).
+
+## Tests
+
+All expectations are Emacs 31.1's: defaults, derived docstrings,
+keymap/command registration, initialize locals, command-name stripping,
+parse-arguments args/positions and variable expansion, tab insertion
+under `pcomplete-allow-modifications`, alias external-command predicate,
+alias/executable command completion, and explicit `*` command
+completion. All 13 pass; all 20 eshell suites, pcomplete, shell,
+comint, help, minibuffer, cl-extra and loadup pass.
+
+# Eshell tranche 23: em-pred (2026-12-15)
+
+`lisp/eshell/em-pred.el` is ported in file order as
+`schemacs/eshell/em-pred.scm`, with `test/eshell/em-pred-test.scm` (23)
+green. It is in `loadup.scm` and the suite runner; `imports.scm` is
+regenerated (253 libraries, 12,164 names) and compiled. The partial
+`schemacs/ehelp.scm` is also in `loadup.scm` now (em-pred is its first
+importer).
+
+## Departures
+
+* Options are starred `define-custom` parameters; hooks keep Emacs's
+  unstarred names. The two predicate/modifier alist standards store
+  Scheme thunks (`(lambda () ...)`) which `eshell-parse-modifiers` calls
+  when it needs a constructor, matching Emacs's `eval` of the stored
+  sexp at parse time.
+* `eshell-parse-modifiers` reads a Scheme datum from the buffer with
+  `read-from-string` and evaluates function predicates/modifiers with
+  `eval` in `(current-module)`, so the dialect is Scheme (a test or
+  user lambda uses Scheme function names). It catches the reader's
+  end-of-buffer condition (`forward-char` at eob) and signals Emacs's
+  `"Predicate or modifier ended prematurely"`.
+* The help commands use the partial `(schemacs ehelp)` port, whose
+  `with-electric-help` displays the buffer and returns without an
+  electric command loop (named gap in ehelp.scm).
+* Error templates use `~a`/`~s` so the tree's reporter renders Emacs's
+  `%s`/`%c` text; the reporter's quote style is the tree's straight
+  backtick/apostrophe rather than Emacs's curved quotes.
+* `eshell-apply-modifiers` tests the winnow result with `pair?` before
+  applying modifiers or signalling `"No matches found"`: Emacs nil is
+  `'()` here and `'()` is true in Scheme, so the literal `or` would
+  never take the `eshell-error-if-no-glob` branch.
+
+## Shared primitive: add-hook DEPTH ordering
+
+`subr.scm`'s `add-hook` previously honoured only the positive/negative
+append-or-front position and dropped the per-hook depth ordering. That
+made `em-pred`'s depth-50 modifier hook run after `em-glob`'s depth-90
+glob-char hook, so `abc(:U)` parsed `(` as a glob character and never
+applied `:U`. Ported Emacs's `hook--depth-alist` (`subr.el:2344-2371`):
+`%hook-depth-global`/`%hook-depth-local` tables keyed by the hook
+parameter (or symbol name), per-buffer local tables, a sort by ascending
+depth whenever any non-zero depth has been recorded, stable within a
+depth; `remove-hook` removes the function's depth entry. Emacs-measured
+order `(f4 f1 f2 f5 f3)` for depths `-10, 0, 50, 90, 50` is pinned in
+`test/subr-test.scm`'s hooks group.
+
+## Tests
+
+All expectations are Emacs 31.1's: alist entry order and counts
+`(28 19)`, the mode map, list modifiers (`:o`, `:o:u`, `:O`, `:R`,
+`:U:j`, `:t:e`), substitution/backrefs/escaped slash, split/join,
+string and empty inputs, parse errors, function predicate/modifier
+(Scheme reader), the fixture file predicates (type, mode, ownership,
+links, size, inverse/follow, time, user/group, no-match with and without
+`eshell-error-if-no-glob`), malformed arguments, modifier-argument
+readers, hook ordering and a real `eshell-do-eval` of a parsed
+`abc(:U)` argument. `subr-test`, `loadup-test` and the eshell suites
+pass.
+
+# Eshell tranches 24-28: em-smart, em-rebind, em-extpipe, em-elecslash,
+# em-ls (2026-12-16)
+
+* `em-smart`: `eshell-scroll-to-bottom-on-*` are options plus
+  buffer-local accessor pairs (the starred parameter is the default);
+  `eshell-smart-command-done` is a buffer-local accessor pair; commands
+  compare command names via `procedure-name` (a command is a procedure
+  here); markers coerced with `%pos`; `scroll-down` called with `#f`.
+* `em-rebind`: `*eshell-rebind-keys-alist*` moved here from em-hist (its
+  Emacs home, and em-hist imports/re-exports it); input keymap and
+  previous point are buffer-local slots; `overriding-local-map` as a
+  local is not carried (the tree has no buffer-local overriding map);
+  keys use `(kbd ...)`; `delete-char`'s KILLFLAG is not carried.
+* `em-extpipe`: `cl-flet` -> `letrec`, `cl-list*` written out, `cl-loop`
+  -> named lets; `eshell-extpipe--or-with-catch` is a `syntax-rules`
+  macro over Guile `catch`; `*eshell-virtual-targets*` starred;
+  `with-connection-local-variables` expands to its body.
+* `em-elecslash`: `file-remote-p` always answers #f here until TRAMP is
+  ported, so the remote arm is inert; `(fboundp (intern-soft command))`
+  is a local helper asking the command table and module bindings;
+  `set-transient-map` is called with its three required arguments
+  (`#f #f`); the keymap's anonymous command is a plain lambda (the
+  dispatcher calls a procedure binding directly); `eshell-last-output-end`
+  is coerced with `%pos`.
+* `em-ls`: options starred; the Emacs `defvar` dynamic variables are
+  starred parameters bound by `parameterize` from the option macro's
+  lexical values; `eshell-ls-applicable` is a procedure taking a
+  procedure; mode strings read with `string-ref` and chars;
+  `insert-directory-wildcard-in-dir-p` ported into files.scm (and
+  `window-body-width` takes optional WINDOW/PIXELWISE); the dired
+  enable/disable/option block is placed after the advice functions so
+  `:set` sees them; advice on `dired` is a named gap (command records
+  hold the procedure), `insert-directory` advice is live; `eshell/ls`
+  is registered in the alias registry and carries its symbosl props.
+  `em-ls` tests (21) pin options/faces, filetype/applicable, decoration
+  faces, sizing, sorting, wildcard expansion and `-1/-a/-d/-r/-X/-S/-R/-l`
+  output against Emacs 31.1.
+
+# Eshell tranches 29-30: em-unix and em-xtra (2026-12-16)
+
+* `em-unix`: options are starred `define-custom` procedures read by
+  calling; the Emacs `defvar` dynamic variables are parameters
+  (`*em-interactive*`, `*em-recursive*`, `*em-verbose*`,
+  `*no-dereference*`, `*eshell-warn-dot-directories*`,
+  `*eshell-time-start*`, `*eshell-diff-window-config*`).  `man`, `info`,
+  `locate`, `grep-mode`, hostname completion and the two grep-mode
+  arguments are seams (`*man-function*`, `*info-find-node-function*`,
+  `*info-directory-function*`, `*info-menu-function*`,
+  `*locate-with-filter-function*`, `*grep-mode-function*`,
+  `*pcmpl-unix-complete-hostname-function*`) with signalling defaults;
+  `eshell-poor-mans-grep` omits `resize-temp-buffer-window` (not
+  ported).  `eshell-mvcpln-template` takes explicit `args` and `force`
+  parameters because Emacs's backquote template is a macro.  A local
+  variable named `continue` was renamed `cont` (Guile syntax).
+  `eshell/occur` binds `occur-mode-goto-occurrence` only in the buffer
+  it creates.  Tests (13, Emacs-measured) pin the option defaults,
+  cat/mkdir/mv/cp/ln/rm/rmdir, basename/dirname/whoami, the `du`
+  helper and the signalling seams.
+* `em-xtra`: wrapped `cl-substitute`/`cl-count`/`cl-mismatch`/
+  `cl-union`/`cl-intersection`/`cl-set-difference`/
+  `cl-set-exclusive-or` pass `equal?` as a procedure (no function
+  obarray); `calc-eval`, `find-name-dired` and `find-grep-dired` are
+  seams (`*calc-eval-function*`, `*find-name-dired-function*`,
+  `*find-grep-dired-function*`) with signalling defaults (calc and
+  find-dired are unported); `eshell/ff`/`eshell/gf` forward to them,
+  so Emacs's bare `defalias` becomes two forwarding procedures.  All
+  ten alias functions are registered in `esh-util`'s alias registry
+  under module `eshell-xtra`.  `cl-seq.scm` gained `cl-count`,
+  `cl-count-if`, `cl-count-if-not`, `cl-mismatch` and
+  `cl-set-exclusive-or` (Emacs's list/vector walks, `:test`/
+  `:test-not`/`:key`/`:if`/`:if-not`/`:start`/`:end`, `:from-end`,
+  `:start1`/`:end1`/`:start2`/`:end2`).  Tests (16) pin the wrappers,
+  seams and alias registry.
+* Shared primitives: `files.scm` gained
+  `insert-directory-wildcard-in-dir-p` (from files.el, ls-lisp option
+  consulted) and `file-attribute-file-identifier`; `make-directory`,
+  `delete-directory`, `delete-file-internal`, `rename-file`,
+  `make-directory-internal` and `delete-directory-internal` now answer
+  Emacs's nil on success (files/fileio); `window-body-width` accepts
+  optional WINDOW/PIXELWISE; `local-set-key` is in `keyboard.scm`
+  (placement: it needs `current-local-map` from buffer and
+  `define-key` from keymap); `lread.scm` gained `unintern` (two
+  required args, returns `#t` since Guile symbols cannot be
+  uninterned); `replace.scm`'s `occur` takes NLINES as optional
+  (`(REGEXP &optional NLINES REGION)`), fixing the arity; `eshell-exec-
+  lisp`'s error reporter no longer calls `symbol-name` on a procedure;
+  `ls-lisp` is imported for the wildcard option.
+
+## term.el, em-term, ansi-osc and the URL decoding helpers (2026-12-16)
+
+The display-independent half of Eshell's visual-command support is in:
+`schemacs/term.scm` (Emacs `lisp/term.el`), `schemacs/ansi-osc.scm`
+(`lisp/ansi-osc.el`), `schemacs/url/url-parse.scm` and
+`schemacs/url/url-util.scm` (the URL pieces ansi-osc needs), and
+`schemacs/eshell/em-term.scm` (`lisp/eshell/em-term.el`).  `em-term` is
+in `%editor-libraries`; all four URL/terminal libraries are in the user
+environment (`gen-imports.scm`'s `editor-dirs` gained `/url`).
+
+### Departures specific to term.el
+
+* Buffer-local variables (`term-current-column`, `term-current-row`,
+  `term-start-line-column`, `term-char-mode-buffer-read-only`, the
+  input ring and history variables, the ANSI state, the pager state,
+  the serial settings) are a starred parameter as the global default
+  plus a buffer-local accessor/setter pair (`term-NAME` / `set!term-NAME`)
+  using `buffer-local-value` / `set-buffer-local-value!`.  Options are
+  starred `define-custom` parameters; hooks keep their unstarred names.
+* `term-current-column`, `term-current-row` and `term-start-line-column`
+  are both a variable and a function in Emacs (Lisp-2).  The variable
+  accessors are `term-current-column-value`, `term-current-row-value`
+  and `term-start-line-column-value`; the functions keep Emacs's names.
+  `term-vertical-motion` is a macro over the
+  `term-vertical-motion-function` slot (the function name).  The
+  serial-option variables follow the same accessor rule.
+* `term-display-table` is defined, but the `buffer-display-table`
+  assignment is a no-op: this tree's renderer has no display table.
+* `add-function` on `(local 'filter-buffer-substring-function)` and
+  `(local 'window-adjust-process-window-size-function)` is not carried
+  (nadvice has no per-buffer place); `term--filter-buffer-substring`
+  itself is.
+* `locale-coding-system` is the constant `utf-8`; the ASCII/UTF-8
+  decoder path converts `decode-coding-string`'s `u32vector` back to a
+  Scheme string.  Raw eight-bit bytes have no string representation
+  here.
+* `term-read-noecho` uses `read-char-event`; serial ports are
+  signalling seams (`*make-serial-process-function*`,
+  `*serial-process-configure-function*`) since process serial devices
+  do not exist here.  The Windows-only branches are not carried.
+* `term-mode` is a `define-derived-mode` with `:interactive #f`;
+  `term-height` uses `inexact->exact` around `floor` because Guile's
+  `floor` answers a flonum where Emacs's `floor` answers an integer.
+
+### Shared primitives this pass changed
+
+* **`save-restriction` with no active restriction** now saves the
+  current buffer object and restores by widening, as
+  `save_restriction_save_1`/`save_restriction_restore_1`
+  (`editfns.c:3043`, `:3067`) do, instead of always building two
+  markers.  With a marker pair, `insert-before-markers` at position 1
+  moved the saved start marker to 2 and the restore narrowed the buffer
+  to `(2 . 2)`; `term-erase-in-line`'s newline disappeared from the
+  accessible portion inside `term-emulate-terminal`.  The regression is
+  in `test/editfns-test.scm` (91 passes).
+* **`indent-tabs-mode` is buffer-local**: the `define-custom` parameter
+  `*indent-tabs-mode*` is the default and `indent-tabs-mode` /
+  `set!indent-tabs-mode` are its buffer-local accessor pair in
+  `indentc.scm` (Emacs `bindings.el:1052` makes it buffer-local).  The
+  readers in `indentc`, `indent`, `newcomment`, `fill` and `cc-styles`,
+  and the temporary bindings in `tabify.scm` and `dired.scm`
+  (`call-with-buffer-local`), were updated.  `term-mode`'s
+  `(setq indent-tabs-mode nil)` now actually reaches `indent-to`, so a
+  TAB in terminal output expands to spaces in the default face as in
+  Emacs.
+* `url-util.scm` is partial (only `url-unhex` and `url-unhex-string`,
+  which is all ansi-osc needs); `url-parse.scm` is whole except that
+  the `url-*` backend libraries do not exist, so the
+  `url-scheme-get-property` seam answers the common schemes'
+  default ports (`http` 80, `https` 443, `ftp`/`file` 21, `imap` 143,
+  `irc` 6667, `ircs` 6697, `ldap` 389) and 0 otherwise.
+* `ansi-osc-filter-region`/`ansi-osc-apply-on-region` rename their
+  Emacs parameter `begin` to `beg`: a lexical binding named `begin`
+  shadows Scheme's `begin` syntax, so the `(begin ...)` body of the
+  handler called the integer position instead.
+
+### em-term and the tests
+
+`em-term.scm` has the options, `eshell-term-initialize`,
+`eshell-visual-command-p`, `eshell-exec-visual`, `eshell-term-sentinel`
+and the parent-buffer parameter/accessor pair; the interaction is the
+term port above.  Tests added and registered in `tools/run-suites.py`:
+`test/term-test.scm` (13; term-mode size/mode, CR/LF, overwrite,
+backspace, SGR colours, erase/clear, TAB expansion, cursor motion,
+char/line modes, term-send-string through the filter, `make-term`),
+`test/eshell/em-term-test.scm` (7; option defaults, visual-command
+checks including subcommands/options and the interactive handle,
+interpreter-alist install, parent buffer, `eshell-exec-visual`),
+`test/ansi-osc-test.scm` (5), `test/url/url-parse-test.scm` (2) and
+`test/url/url-util-test.scm` (2).
+
+Still not ported in the Eshell dependency tree: **`em-tramp` needs
+TRAMP** (`lisp/net/tramp.el` plus its backend/method files; not
+started).  `em-term`'s terminal rendering is tested through the test
+display and process filters, not an actual terminal-like pty session
+with a real curses program.  `em-xtra`'s `calc-eval` and
+`find-name-dired`/`find-grep-dired` remain seams until calc/find-dired
+are ported.
+
+# The ANSI colour regexps, and the TRAMP foundations (2026-12-16)
+
+## `ansi-color` matched NUL+"33", not ESC
+
+`M-x shell` showed bash's bracketed-paste sequences (`\e[?2004h`) literally
+in the prompt.  The cause was the string escape in `ansi-color.scm`:
+Guile reads `"\033"` as NUL followed by `33` (Guile has no octal escapes),
+so `ansi-color-control-seq-regexp`, `ansi-color--control-seq-fragment-regexp`
+and every test fixture spelling ESC as `\033` were all using the wrong
+character, and the string tests passed only because both sides were wrong
+alike.  The three regexps now use `\x1b`, and the test fixtures were
+updated to the same spelling.
+
+`*ansi-color-apply-face-function*` also had no buffer-local reader, so
+`shell-mode`'s `(setq-local ansi-color-apply-face-function
+#'shell-apply-ansi-color)` wrote a slot nothing read.  `ansi-color.scm` now
+has the parameter as the global default and an `ansi-color-apply-face-function`
+/ `set!ansi-color-apply-face-function` buffer-local accessor pair;
+`ansi-color-apply-on-region` uses it and `shell-mode` sets it with the
+setter.
+
+## `cl-loop` and `cl-defstruct` subsets; generalized `cl-pushnew`
+
+`(schemacs core cl-macs)` gained the subsets TRAMP needs:
+
+* `cl-loop`: `named`, `initially`, `finally` (and `finally return`),
+  `for`/`as` with `from`/`upfrom`/`downfrom`/`to`/`upto`/`downto`/`above`/
+  `below`/`by`, `in`/`on`, `=`, `across`, `repeat`, `with`, `while`,
+  `until`, `always`, `never`, `thereis`, `if`/`when`/`unless` (with
+  `else` and `it`), `do`, `return`, and the accumulators `collect`,
+  `append`/`nconc`, `sum`, `count`, `maximize`/`minimize` (with `into`).
+  Not carried: `for ... being` of symbols/overlays/intervals/keymaps/
+  frames/windows, hash-table iteration, `in-ref`/`across-ref`,
+  `concat`/`vconcat`, and the advertised extension handlers.  The C's
+  `cl--loop-build-ands` optimisation is not carried - the condition is
+  the `and` of every clause's test in source order, which preserves its
+  semantics.
+* `cl-defstruct` with `(:type list) :named` (and `vector` accepted at
+  declaration but only list accessors carried), constructor keyword
+  arguments with defaults evaluated when absent, predicate, slot
+  accessors and `gv` setters, copier, `cl-struct-slot-info`,
+  `cl-struct-slot-offset`, `cl-struct-slot-value` (plus its `setf`
+  setter through `gv-define-simple-setter`), `cl-struct-sequence-type`,
+  and the `cl-deftype-satisfies` registration.  Not carried: record
+  structs, `:include`, `:initial-offset`, `:print-function`,
+  `:read-only` enforcement.
+* `cl-pushnew` now accepts a generalized PLACE through `gv-get` (its
+  emitter understands gv's user markers); the symbol-place arms are
+  unchanged.
+
+`xdg.el` is ported whole as `(schemacs xdg)` and wired into `loadup.scm`,
+`imports.scm` and `tools/run-suites.py` (`test/xdg-test.scm`, 10).
+`xdg-mime-collect-associations`'s `(cl-pushnew STR (pcase-exhaustive SEC
+...))` is written as a `case` over SEC: `gv-get` has no macroexpansion arm
+and so cannot turn a `pcase-exhaustive` place into its target variable.
+`xdg-line-regexp` is a simplified equivalent of the `rx` form (same
+captures: key and whole value); `xdg-desktop-group-regexp` and the entry
+regexps are the equivalent forms of the `rx` expressions.
+
+
+# The shell prompt's control characters: the child environment was not deduplicated (2026-12-16)
+
+The `M-x shell` prompt carrying control sequences (`ESC]0;host:dir BEL` and
+colour SGRs) was **not** the `ansi-color` escape-line fix in the section
+above alone - that fix is still right (Guile reads `"\033"` as NUL + "33",
+so the ported regexp really was matching the wrong character and real ESC
+from programs was never stripped, which affects compilation/Magit output
+too), but the shell's own output should never have contained them.
+
+`comint-exec-1` builds the child environment by putting
+`(comint-term-environment)` - `TERM=dumb`, `COLUMNS=...` - **before**
+`process-environment`, so the first `TERM=` in `process-environment` wins.
+GNU Emacs's `make_environment_block` (`callproc.c:1816`) calls `add_env`
+(`:1164`), which keeps only the **first** definition of each variable:
+the child receives a single `TERM=dumb`.  This tree's asynchronous
+`%create-process!` (`process.scm`) passed `(*process-environment*)`
+whole, duplicates included.  Bash resolves a repeated `TERM=dumb` ...
+`TERM=xterm` envp to the *last* one, so bash saw the editor's outer `TERM`
+(and emitted the title/colour sequences).  Real Emacs in the same shell
+returns the plain prompt `[user@host dir]$ `, as its batch `shell` buffer
+shows (0 ESC bytes); the blue prompt the user remembers is
+`comint-highlight-prompt`'s face.
+
+Fixed at the primitive: `%child-environment` in `(schemacs env)` is now
+`make_environment_block` + `add_env` (first-definition dedupe, corrected
+`PWD` prepended when the initial environment had `PWD`, entries without `=`
+removed after blocking a later value), used by `process.scm`'s spawn path
+and by `callproc.scm`'s synchronous path.  `test/env-test.scm` gains three
+rows (17 passes).  The `ansi-color` `\x1b` change and its buffer-local
+`ansi-color-apply-face-function` accessor stay.
+
+
+# The shell prompt's missing faces (2026-12-16)
+
+`comint.scm` applied `comint-highlight-input` and `comint-highlight-prompt`
+to text but never defined either face (both `(facep ...)` were `#f`), so the
+shell prompt came out in the default face.  Both `defface`s are now ported
+with GNU Emacs 31.1's specs (`comint.el:235-242`): input `((t (:weight bold)))`
+and prompt `((t :inherit minibuffer-prompt))`, so a dark terminal draws the
+prompt in `minibuffer-prompt`'s cyan.  `shell-font-lock-keywords` already
+paints a line beginning `bash:` (or any `^[^ \t\n]+:`) with
+`font-lock-string-face`; the test display had shown no face only because the
+probe had checked `font-lock-face` while `font-lock-apply-highlight` writes
+`face` and because global font-lock was off in that headless script.  With
+font-lock on (as startup enables it), a bash error line gets
+`font-lock-string-face`.  `test/shell-test.scm` pins both faces and the
+error-line face (12 passes).
+
+
+# To do soon: finish `comint.el` (2026-12-16)
+
+`comint.scm` is not yet a complete port of `lisp/comint.el`. The missing
+faces above were an omission even in the ported part; these named pieces are
+the remaining unported surface, several of whose dependencies have since
+landed:
+
+- `comint-write-output` / `comint-append-output-to-file`
+  (`write-region` is now ported)
+- `comint-history-isearch-*` (needs isearch search-function/hook
+  integration)
+- `comint-redirect-*`
+- `comint-osc-process-output` (`(schemacs ansi-osc)` is now ported)
+- `comint-fontify-input-mode` and `comint-indent-input-*` (indirect buffers
+  are now ported)
+- `comint-run` (needs a minibuffer `read-string` seam and
+  `split-string-and-unquote`/`read-from-string`)
+- the `follow-mode` integration
+- full docstrings (currently abridged)
+
+Also update `comint.scm`'s header, still listing the dynamic completion
+cluster, `ansi-osc`, and indirect buffers as unported when they have since
+landed.
+
+# Eshell did not prompt again: a named hook lost its buffer-local half (2026-12-16)
+
+Two departures made the Eshell prompt after a command fail:
+
+1. **`run-hooks` with a hook *name* dropped buffer-local entries.**
+   `eshell-parse-pipeline` emits `(run-hooks 'eshell-post-command-hook)`;
+   `eshell-emit-prompt` is added buffer-locally with `(add-hook
+   eshell-post-command-hook eshell-emit-prompt #f #t)`. In GNU Emacs a
+   hook has one binding, so reading the symbol sees the buffer-local
+   value. Here `%hook-value` (`subr.scm`) resolved a registered hook
+   symbol with `hook-name-value`, which for a `define-custom` hook calls
+   the parameter's reader and sees only the *global* value, dropping the
+   buffer-local slot keyed by the parameter. Fixed in `%hook-value`: when
+   the registered name has a parameter, read through `(hook-value
+   param)`, which merges both halves. `test/subr-test.scm` pins
+   `run-hooks` by name with a local and a global function (121 passes).
+2. **`em-prompt.scm` used `format` without importing it.** The default
+   `eshell-prompt-function` formats `" [%d]"` when
+   `eshell-exit-success-p` is false; the compiler warned "possibly unbound
+   variable `format`" and the non-zero-status prompt would raise. Added
+   `format` to the `editfns` import; `test/eshell/em-prompt-test.scm` now
+   pins the non-zero-status prompt (`"/tmp [1] $ "`).
+
+# TRAMP prerequisites: connection-local variables, trampver and tramp-compat (2026-12-16)
+
+The first TRAMP files are ported and the machinery they stand on:
+
+* **`schemacs/net/trampver.scm`** is `trampver.el`'s version data and its
+  `tramp-inside-emacs` and repository probes. `tramp-repository-branch`
+  and `-version` use `version.scm`'s new `emacs-repository-get-branch`/
+  `-version` (with `emacs-repository-version-git`/`-branch-git` and the
+  two variables ported from `version.el`), which need `source-directory`
+  (added to `lread.scm`, computed by finding the load-path entry holding
+  this tree's sources - named departure: no build step records it). The
+  `(locate-library "tramp")` probe also falls back to
+  `"schemacs/net/tramp"` because this tree's libraries are module paths.
+  The `tramp-unload-hook` entry and `(provide 'trampver)` are omitted
+  (`unload-feature` is not ported and provides are Guile's).
+* **`schemacs/net/tramp-compat.scm`** is `tramp-compat.el` in file
+  order. `tramp-compat-funcall` is a procedure (Scheme functions are not
+  obarray symbols); `tramp-temp-name-prefix` is declared here with
+  `tramp.el`'s value so the two temp helpers work before `tramp.el`
+  loads; `tramp-compat-password-colon-equivalents` is the same
+  parameter object as mule-conf's `*password-colon-equivalents*`;
+  `tramp-compat-error-type-p` uses the newly ported `error-type-p`
+  (`subr.scm`); the `with-eval-after-load` warnings and
+  `unload-feature` hooks are omitted (no `with-eval-after-load` here).
+* **Connection-local variables** (`files-x.el:687-1050`) are now really
+  ported in `files-x.scm`: profiles, criteria, `connection-local-p`/
+  `connection-local-value` macros, `with-connection-local-application-
+  variables`, `hack-connection-local-variables(-apply)`,
+  `connection-local-criteria-for-default-directory`, and the criteria /
+  profile alists as `define-custom`s. `setq-connection-local` is not
+  carried: it needs Emacs's generic `set` over a symbol, which this tree
+  has no symbol-value cell for. `esh-util.scm` now uses
+  `with-connection-local-application-variables` for its `eshell-get-path`
+  and `eshell-set-path` (with a direct setter for the one variable, as
+  the placeholder did).
+* **`file-remote-p` now asks the file-name handlers** (`xdisp.scm`):
+  it was a constant `#f` with a note saying it should move when a handler
+  list arrived; it now calls `find-file-name-handler` for `file-remote-p`
+  and invokes the handler, exactly as `files.el:1501` does. With no
+  handler installed it still answers nil, so existing behaviour is
+  unchanged; a test's mock handler makes connection-local profiles live.
+* `buffer-local-variables` (`buffer.scm`, `buffer.c:1485`) is ported for
+  `with-connection-local-variables-1`'s save/restore.
+* `cus-edit.scm` exports `set!customize-package-emacs-version-alist`:
+  trampver's `(add-to-list 'customize-package-emacs-version-alist ...)`
+  needs a writer for a plain variable in this tree's no-obarray world.
+* `tools/gen-imports.scm`'s `editor-dirs` gained `"/net"` (a stale
+  omission - `browse-url` and `rfc2104` were already in `loadup.scm`'s
+  list but not in `imports.scm`); `imports.scm` is regenerated and
+  compiled, and the two tramp libraries are in `loadup.scm`'s list.
+
+Tests: `test/net/trampver-test.scm` (6) and
+`test/net/tramp-compat-test.scm` (12, including mock-handler
+connection-local profile lookups and unwind), both in the runner.
+Affected suites pass: buffer 57, files 118, files-x 17, subr 140,
+esh-util 35, loadup 16.
+
+Still ahead for TRAMP: `tramp-message.el`, `tramp-cache.el`,
+`tramp-integration.el`, `tramp.el`, `tramp-sh.el`, the file-name-handler
+dispatch wiring in the file primitives (only a few call
+`find-file-name-handler` so far), and then `em-tramp.el`.
+
+# The TRAMP message layer, format-time-string's %N, and tramp-cache
+# (2026-12-16)
+
+Two TRAMP libraries landed before `tramp.el`: `schemacs/net/tramp-message.scm`
+(`tramp-message.el`, 11 tests) and `schemacs/net/tramp-cache.scm`
+(`tramp-cache.el`, 35 tests).  Both are in `loadup.scm`, `imports.scm` is
+regenerated (272 libraries) and compiled.
+
+- **`tramp-message.scm`** carries the `tramp-file-name` `cl-defstruct`
+  (imported and re-exported by `tramp.scm` later), `tramp-null-hop` and the
+  `tramp-file-name-unify` wrapper over its seam.  The seam defaults are
+  working local implementations: `tramp-file-name-unify` is
+  `tramp.el:1667`'s function (absolute localname set, relative answers
+  `undef`, hop stripped, copy made).  Named gaps: `outline-mode`/font-lock
+  debug face, `trace-function-background`, `apropos-internal`,
+  `help-function-def` buttons, `backtrace-frames` (empty function name),
+  `tramp-error` conditions are the tree's error/user-error records,
+  `unload-feature` hooks and `provide`.
+- **`format-time-string`** gained `%N` (nanoseconds, 9 digits by default,
+  truncated or left-padded to a width `%6N`/`%3N` etc.), measured against
+  Emacs 31.1: `(format-time-string "%N|%6N|%3N" '(0 0 123456 789000))` ->
+  `"123456789|123456|123"`.  `test/timefns-test.scm` pins it.
+- **`tramp-cache.scm`**: options are starred `define-custom` parameters
+  (`*tramp-connection-properties*`, `*tramp-persistency-file-name*`,
+  `*tramp-completion-use-cache*`); `tramp-cache-read-persistent-data` is the
+  parameter `*tramp-cache-read-persistent-data*` (default `(or
+  (*init-file-user*) #f)`; `site-run-file` is not ported).  Departures:
+  `time-stamp-string` is replaced by `(format-time-string "%y/%m/%d
+  %H:%M:%S")`; the verbose>=10 `tramp-cache-get/set-count-*` interned
+  symbols are two hash tables (`tramp-cache-get-counts`,
+  `tramp-cache-set-counts`); the two `condition-case` arms (silent
+  `file-error`/version mismatch vs `error` message) are emulated with a
+  private `<tramp-cache-file-error>` record because the tree has one error
+  type; the persistency file is Scheme data read/written with the Scheme
+  reader/printer (an empty cache prints `()` not `(nil)`); the
+  `tramp-cache-unload-hook` is a registered parameter and its
+  `unload-feature` entry is omitted; the `eshell-pre-command-hook` add/remove
+  happens only when the hook name is registered.  `tramp-make-tramp-file-name`,
+  `tramp-file-local-name` and `tramp-get-method-parameter` are seam
+  parameters with minimal working defaults, installed for real by
+  `tramp.scm`.
+- Primitives added: `clrhash` and `copy-hash-table` in `fns.scm` (`cl-seq`'s
+  duplicate `clrhash` is now an import from `fns`); `hash-table-keys` in
+  `core/subr-x.scm`; `*remote-file-name-inhibit-cache*` define-custom in
+  `files.scm`; `set!customize-package-emacs-version-alist` in `cus-edit.scm`.
+- Verified: `test/net/tramp-cache-test.scm` 35, `tramp-message-test` 11,
+  `tramp-compat-test` 12, `trampver-test` 6, `loadup-test` 16, `fns-test`
+  87 total (13 in hash group), `core/subr-x-test` 10.  The load-time read of
+  a persistency file was verified by hand with a temporary `XDG_CONFIG_HOME`
+  (a dumped file with a matching `tramp-version` gives back its properties).
+
+# base64, and tramp-uu (2026-12-16)
+
+`base64-encode-region`, `base64url-encode-region`, `base64-encode-string`,
+`base64url-encode-string`, `base64-decode-region` and `base64-decode-string`
+(`fns.c:3979`) are ported in `editfns.scm` - a placement departure, because
+the region variants need the editing primitives there.  Decoded bytes above
+127 become eight-bit characters in a buffer (the C's multibyte
+`BYTE8_STRING` arm); `base64-decode-string` answers a Unicode string of the
+bytes' code points 0..255, since this tree has no unibyte strings.
+Encoding takes ASCII and eight-bit characters as bytes and signals
+`"Multibyte character in data for base64 encoding"` for any other non-ASCII
+character.  `test/editfns-test.scm`'s `schemacs_editor_editfns_base64`
+group is Emacs-measured.
+
+`schemacs/net/tramp-uu.scm` is `tramp-uu.el` whole (the `unload-feature`
+hook entry is omitted); `test/net/tramp-uu-test.scm` (8) pins the four
+helper values and Emacs 31.1's uuencoded output for five inputs.
+
+# Eshell interactive commands with no arguments (2026-12-16)
+
+Typing `pwd` in an interactive Eshell buffer printed
+`Wrong type argument in position 1 (expecting pair): ()` and re-prompted
+without running.  Two Scheme departures in `esh-cmd.scm`:
+
+- **`eshell--invoke-command-directly-p`** called `(eshell--find-subcommands
+  (car args))` where `args` is `(cddr named)` and is `'()` for a command
+  with no arguments.  Elisp's `(car nil)` is nil; Scheme's raises.  It is
+  `(%car args)` (the file's nil-safe car) now.  This was the throw:
+  `eshell-send-input` calls `eshell-invoke-directly-p` to choose the direct
+  path, and the error escaped before the command ran.
+- **`eshell-add-command`** returned `(cons background
+  (set!eshell-foreground-command ...))`; the setter answers the unspecified
+  value (not the new list, as Elisp's `setq` does), so the command entry's
+  cdr was not the `(FORM ())` list.  It now builds the entry in a `let`,
+  sets the buffer-local, and returns `(entry)` properly.
+
+Regression tests: `test/eshell/esh-cmd-test.scm`'s "invoke-command-directly-p
+accepts a command with no arguments" (79 passes), and
+`test/eshell/eshell-test.scm`'s "interactive pwd with no arguments prints
+and re-prompts" (10 passes), driving `eshell-send-input` in a
+`<test-display>`.

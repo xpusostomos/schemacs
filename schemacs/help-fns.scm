@@ -139,6 +139,7 @@
           describe-syntax internal-describe-syntax-value describe-symbol
           describe-function describe-function-1 help-fns--key-bindings
           help-fns--insert-bindings help-fns--insert-menu-bindings
+          help-fns-function-description-header
           help-fns--obsolete
           help-fns--ensure-empty-line ensure-empty-lines
           describe-variable variable-at-point

@@ -22,7 +22,10 @@
        ;; the labeled restrictions over it, and the redisplay's bracket
        with-restriction without-restriction buffer-narrowed-p
        point-min-marker point-max-marker %with-outermost-restrictions
-       char-equal subst-char-in-region insert-before-markers-and-inherit)
+       char-equal subst-char-in-region insert-before-markers insert-before-markers-and-inherit
+       base64-encode-string base64url-encode-string
+       base64-decode-string base64-encode-region base64url-encode-region
+       base64-decode-region)
  (only (schemacs undo)
        text-editor-undo-enable! text-editor-undo-list
        text-editor-undo-recording?)
@@ -30,7 +33,8 @@
  (only (schemacs xdisp) *message-log-max*)
  (only (schemacs simple) messages-buffer messages-buffer-mode)
  (only (schemacs textprop) get-char-property get-text-property put-text-property)
- (only (ice-9 exceptions) exception-message))
+ (only (ice-9 exceptions) exception-message)
+ (only (schemacs subr) error-message-string))
 
 ;; editfns.c's position primitives, and `forward-line' with them.
 ;;
@@ -731,6 +735,17 @@
     (goto-char 2)
     (list (char-after) (char-after 2) (char-after 99))))
 
+;; `save-restriction` with no active restriction saves the buffer itself
+;; (`editfns.c:3043`), not a pair of markers: `insert-before-markers` must
+;; not make the form leave the buffer narrowed.  Measured on Emacs 31.1.
+(test-equal '(1 2 "x" 2)
+  (let ((b (allocate-buffer)))
+    (set-buffer b)
+    (save-restriction
+      (goto-char 1)
+      (insert-before-markers "x"))
+    (list (point-min) (point-max) (buffer-string) (point))))
+
 (test-end "schemacs_editor_editfns_narrowing")
 
 ;;--------------------------------------------------------------------
@@ -996,3 +1011,75 @@
       (buffer-string))))
 
 (test-end "schemacs_editor_editfns")
+
+(test-begin "schemacs_editor_editfns_base64")
+;; `fns.c:3979' base64 family - every expectation measured on Emacs 31.1
+(test-equal "base64-encode-string rows"
+  '("aGVsbG8gd29ybGQ=" "aGVsbG8=" "Zm9v" "Zm9vYg==" "Zm9vYmE=" "Zm9vYmFy" "")
+  (list (base64-encode-string "hello world")
+        (base64-encode-string "hello" #t)
+        (base64-encode-string "foo")
+        (base64-encode-string "foob")
+        (base64-encode-string "fooba")
+        (base64-encode-string "foobar")
+        (base64-encode-string "")))
+(test-equal "base64-encode-string wraps at 76 characters"
+  '(81 76 #\newline)
+  (let ((s (base64-encode-string (make-string 60 #\a))))
+    (list (string-length s) (string-index s #\newline)
+          (string-ref s 76))))
+(test-equal "base64url-encode-string and no-pad"
+  '("aGk" "Pz4" "Pz4=")
+  (list (base64url-encode-string "hi" #t)
+        (base64url-encode-string "?>" #t)
+        (base64url-encode-string "?>")))
+(test-equal "base64-decode-string"
+  '("hello world" "hello" "hello?" "hi" "hi" "hi")
+  (list (base64-decode-string "aGVsbG8gd29ybGQ=")
+        (base64-decode-string "aGVs\nbG8=")
+        (base64-decode-string "aGVsbG8_" #t)
+        (base64-decode-string "a!Gk=" #f #t)
+        (base64-decode-string "aGk" #t)
+        (base64-decode-string "aGk=" #t)))
+(test-equal "base64-decode-string bytes above 127 are Latin-1 chars"
+  (string (integer->char 1) (integer->char 251) (integer->char 255))
+  (base64-decode-string "Afv_" #t))
+(test-equal "base64-decode-string invalid signals"
+  '("Invalid base64 data" "Invalid base64 data" "Invalid base64 data")
+  (map (lambda (s)
+         (guard (e (#t (error-message-string e)))
+           (base64-decode-string s) #f))
+       '("aGk" "aGk==" "!!!")))
+(test-equal "base64-encode-region replaces the region and answers its length"
+  '(16 "aGVsbG8gd29ybGQ=")
+  (let ((b (get-buffer-create "*base64-r1*")))
+    (with-current-buffer b
+      (erase-buffer)
+      (insert "hello world")
+      (list (base64-encode-region (point-min) (point-max))
+            (buffer-string)))))
+(test-equal "base64-encode-region no-line-break"
+  '(8 "aGVsbG8=")
+  (let ((b (get-buffer-create "*base64-r2*")))
+    (with-current-buffer b
+      (erase-buffer)
+      (insert "hello")
+      (list (base64-encode-region (point-min) (point-max) #t)
+            (buffer-string)))))
+(test-equal "base64-decode-region replaces the region and answers its length"
+  '(5 "hello")
+  (let ((b (get-buffer-create "*base64-r3*")))
+    (with-current-buffer b
+      (erase-buffer)
+      (insert "aGVsbG8=")
+      (list (base64-decode-region (point-min) (point-max))
+            (buffer-string)))))
+(test-equal "base64url-encode-region"
+  '(3 "Pz4")
+  (let ((b (get-buffer-create "*base64-r4*")))
+    (with-current-buffer b
+      (erase-buffer)
+      (insert "?>")
+      (list (base64url-encode-region (point-min) (point-max) #t)
+            (buffer-string)))))
+(test-end "schemacs_editor_editfns_base64")

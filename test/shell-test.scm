@@ -20,7 +20,11 @@
        shell-process-cd shell-process-pushd shell-process-popd
        shell-dirstack shell-last-dir shell-get-old-input
        shell-mode shell-dirtrack-mode-variable shell-mode-map
-       shell-directory-tracker))
+       shell-directory-tracker)
+ (only (schemacs faces) facep)
+ (only (schemacs font-core) font-lock-mode)
+ (only (schemacs font-lock) font-lock-ensure)
+ (only (schemacs textprop) get-text-property))
 
 ;; Tests for `(schemacs shell)' - `lisp/shell.el'. Expectations are GNU
 ;; Emacs 31.1's own, except the nil displays `'()'.
@@ -141,5 +145,18 @@
       (list (procedure? (lookup-key shell-mode-map (kbd "TAB")))
             (procedure? (lookup-key shell-mode-map (kbd "C-c C-f")))
             (procedure? shell-get-old-input)))))
+
+(test-equal "comint defines the faces it puts on input and prompts"
+  '(#t #t)
+  (list (facep 'comint-highlight-input) (facep 'comint-highlight-prompt)))
+
+(test-equal "shell-mode font-lock paints a shell error line"
+  'font-lock-string-face
+  (with-buffer "bash: garbage: command not found\n"
+    (lambda (b)
+      (shell-mode)
+      (font-lock-mode 1)
+      (font-lock-ensure)
+      (get-text-property 1 'face))))
 
 (test-end "schemacs_shell")

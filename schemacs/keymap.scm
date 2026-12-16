@@ -63,6 +63,7 @@
     (only (schemacs fns) vconcat plist-get)
     (only (schemacs symbol-props) get put)
     (only (schemacs data) listp)
+    (only (schemacs buffer) current-buffer buffer-read-only?)
     (only (schemacs character)
           char-alt char-ctl char-hyper char-meta char-shift char-super
           event-convert-list kbd)
@@ -86,6 +87,7 @@
    ;; builder needs from libraries above this one.
    key-parse keymap-set keymap-unset define-keymap defvar-keymap
    *define-keymap-warn-function* *suppress-keymap-function*
+   keymap--read-only-filter keymap-read-only-bind
    store-in-keymap access-keymap
    keymap-parent set-keymap-parent keymap-prompt
    keymap-char-table set-keymap-char-table!
@@ -1946,6 +1948,18 @@
                  ((and (integer? key) (= key 27))
                   (loop (cdr rest) acc #t))
                  (else (loop (cdr rest) (cons key acc) #f))))))))
+
+    (define (keymap--read-only-filter cmd)
+      "Return CMD if `browse-url' and similar button bindings should be active.
+They are considered active only in read-only buffers."
+      (when (buffer-read-only? (current-buffer)) cmd))
+
+    (define (keymap-read-only-bind binding)
+      "Behave like BINDING, but only when the buffer is read-only.
+BINDING should be a command to put in a keymap.
+Return an element that can be added in a keymap with `keymap-set', such that
+it is active only when the current buffer is read-only."
+      (list 'menu-item "" binding ':filter keymap--read-only-filter))
 
     (define (keymap-unset keymap key . args)
       ;; GNU Emacs's `keymap-unset` (`keymap.el`): "Remove key sequence

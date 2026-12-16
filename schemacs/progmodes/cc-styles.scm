@@ -51,7 +51,7 @@
     (only (schemacs search) string-match)
     (only (schemacs casefiddle) downcase upcase)
     (only (schemacs symbol-props) get put)
-    (only (schemacs indentc) *indent-tabs-mode*)
+    (only (schemacs indentc) *indent-tabs-mode* indent-tabs-mode set!indent-tabs-mode)
     (only (schemacs textmodes paragraphs)
           paragraph-start set!paragraph-start
           paragraph-separate set!paragraph-separate
@@ -124,9 +124,9 @@
 ;; `*indent-tabs-mode*' is where `indent-tabs-mode' lives here (indentc),
 ;; and `fill-column' is the current buffer's slot.
 (c-style-variable-register! 'indent-tabs-mode
-  (lambda () (*indent-tabs-mode*))
-  (lambda (value) (*indent-tabs-mode* value))
-  (lambda () (*indent-tabs-mode*)))
+  (lambda () (indent-tabs-mode))
+  (lambda (value) (set!indent-tabs-mode value))
+  (lambda () (indent-tabs-mode)))
 (c-style-variable-register! 'fill-column
   (lambda () (fill-column))
   (lambda (value) (set!buffer-fill-column (current-buffer) value))

@@ -39,7 +39,7 @@
           ;; `truncate-lines' and `word-wrap', and moves point when
           ;; `vertical-motion' has walked.
           buffer-beg buffer-truncate-lines buffer-word-wrap set-point
-          buffer-local-value)
+          buffer-local-value set-buffer-local-value!)
     (only (schemacs editfns)
           delete-region forward-line goto-char insert-char point
           point-min point-max save-excursion
@@ -73,7 +73,7 @@
     )
 
   (export
-   *indent-tabs-mode*
+   *indent-tabs-mode* indent-tabs-mode set!indent-tabs-mode
    current-column
    current-indentation
    current-line-display-column
@@ -169,6 +169,15 @@
       "Indentation can insert tabs if this is non-nil."
       :type 'boolean
       :group 'indent)
+    ;; Emacs makes `indent-tabs-mode' buffer-local
+    ;; (`bindings.el:1052' `make-variable-buffer-local'): the parameter is
+    ;; its default, the slot is the buffer's value, and this pair is
+    ;; `symbol-value'/`set'.
+    (define (indent-tabs-mode)
+      (buffer-local-value (current-buffer) 'indent-tabs-mode
+                          (*indent-tabs-mode*)))
+    (define (set!indent-tabs-mode value)
+      (set-buffer-local-value! (current-buffer) 'indent-tabs-mode value))
     ;; ^ GNU Emacs's `indent-tabs-mode', which the C defines here in
     ;; `indent.c:2579' as a `DEFVAR_BOOL': "Indentation can insert tabs
     ;; if this is non-nil." It is `t` there - `emacs -Q --batch` answers
@@ -433,7 +442,7 @@
              (tab-width (buffer-tab-width (current-buffer))))
         (if (= fromcol mincol)
             mincol
-            (let* ((fromcol (if (*indent-tabs-mode*)
+            (let* ((fromcol (if (indent-tabs-mode)
                                 (let ((n (- (quotient mincol tab-width)
                                             (quotient fromcol tab-width))))
                                   (if (not (= n 0))

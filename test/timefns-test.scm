@@ -159,6 +159,11 @@ rest into USEC and PSEC" '(1 0 500000 0)
         (format-time-string "%q" '(27300 0 0 0))   ; 2026-09-29
         (format-time-string "%q" (current-time))))
 
+;; `%N' is the nanosecond, `%6N' the microsecond (measured on Emacs 31.1).
+(test-equal '("123456789|123456|123" "03:02:00.000000 ")
+  (list (format-time-string "%N|%6N|%3N" '(0 0 123456 789000))
+        (format-time-string "%T.%6N " (encode-time 0 2 3 4 5 2024))))
+
 ;; `decode-time' (`timefns.c:1508'), measured on Emacs 31.1:
 ;; (0 0 0 1 1 1970 4 nil 0) in Universal Time and
 ;; (0 0 23 31 12 1969 3 nil -3600) for an hour west

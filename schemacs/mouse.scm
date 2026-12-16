@@ -187,7 +187,8 @@
     ;; help text with.
     (only (schemacs fns) concat %substring))
 
-  (export *mouse-1-click-follows-link* *mouse-1-click-in-non-selected-windows*
+  (export *mouse-leave-buffer-hook*
+          *mouse-1-click-follows-link* *mouse-1-click-in-non-selected-windows*
           mouse-event-areas-with-no-buffer-positions mouse--last-down
           mouse--down-1-maybe-follows-link mouse--click-1-maybe-follows-link
           mouse-posn-property mouse-on-link-p mouse-fixup-help-message

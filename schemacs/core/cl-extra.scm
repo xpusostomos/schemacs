@@ -18,12 +18,12 @@
 
   (import (scheme base)
           (only (guile) array?)
-          (only (schemacs fns) concat vconcat %length copy-sequence mapcar)
+          (only (schemacs fns) concat vconcat %length copy-sequence mapcar mapc)
           (only (schemacs data) aref bool-vector bool-vector-p)
           (only (schemacs floatfns) float)
           (only (schemacs core cl-macs) cl-typep))
 
-  (export cl-coerce cl--mapcar-many cl-subseq)
+  (export cl-coerce cl--mapcar-many cl-subseq cl-mapc)
 
   (begin
 
@@ -74,6 +74,23 @@
                         (set! res (cons val res))))
                     (loop (+ i 1) x y))))
               (and acc (reverse res))))))
+
+    (define (cl-mapc func seq . rest)
+      ;; GNU Emacs's `cl-mapc' (`cl-extra.el:161'): "Like `cl-mapcar',
+      ;; but does not accumulate values returned by the function."
+      (define (%nlistp x) (and x (not (null? x)) (not (pair? x))))
+      (if (pair? rest)
+          (if (or (pair? (cdr rest))
+                  (%nlistp seq)
+                  (%nlistp (car rest)))
+              (begin (cl--mapcar-many func (cons seq rest)) seq)
+              (let ((x seq) (y (car rest)))
+                (let loop ((x x) (y y))
+                  (when (and (pair? x) (pair? y))
+                    (func (car x) (car y))
+                    (loop (cdr x) (cdr y))))
+                seq))
+          (mapc func seq)))
 
     (define (cl-coerce x type)
       ;; GNU Emacs's `cl-coerce' (`cl-extra.el:46'): "Coerce OBJECT to

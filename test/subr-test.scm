@@ -6,7 +6,7 @@
  (only (schemacs subr) kbd event-modifiers event-basic-type
        event-convert-list event-symbol-elements with-silent-modifications
        define-key-after keymap-canonicalize
-       add-hook remove-hook
+       add-hook remove-hook run-hooks
        assoc-delete-all assq-delete-all alist-get
        string-lines ensure-list
        dolist-with-progress-reporter
@@ -16,6 +16,7 @@
        *progress-reporter-update-functions*
        *progress-reporter-message-function*
        delete-consecutive-dups)
+ (only (schemacs custom) define-custom)
  (only (schemacs keymap)
        keymap-index keymap-index->events
        make-sparse-keymap define-key set-keymap-parent keymap-parent
@@ -430,6 +431,12 @@
 (define hook-fn-1 (lambda () 'one))
 (define hook-fn-2 (lambda () 'two))
 (define hook-fn-3 (lambda () 'three))
+(define hook-fn-4 (lambda () 'four))
+(define hook-fn-5 (lambda () 'five))
+
+(define-custom test-named-hook '()
+  "A named hook for the run-hooks-by-name test."
+  :type 'hook)
 
 (define (with-test-hook thunk)
   ;; A fresh *global* hook for every case: the parameter is module state
@@ -500,6 +507,33 @@
                 (add-hook *test-hook* hook-fn-1 #f #t)
                 (add-hook *test-hook* hook-fn-1 #f #t)
                 (buffer-local-value b *test-hook*))))
+
+;; Emacs-measured: `(add-hook h f1)` (depth 0), f2 50, f3 90, f4 -10,
+;; f5 50 yields `(f4 f1 f2 f5 f3)`: ascending depth, same depth in
+;; insertion order.
+(test-equal "functions are ordered by depth"
+             (list hook-fn-4 hook-fn-1 hook-fn-2 hook-fn-5 hook-fn-3)
+             (let ((hook (make-parameter '())))
+               (add-hook hook hook-fn-1)
+               (add-hook hook hook-fn-2 50)
+               (add-hook hook hook-fn-3 90)
+               (add-hook hook hook-fn-4 -10)
+               (add-hook hook hook-fn-5 50)
+               (hook)))
+
+(test-equal "run-hooks by name merges the buffer-local half"
+             (list 'local 'global)
+             (with-test-hook
+              (lambda (b)
+                (let ((log '()))
+                  (parameterize ((test-named-hook '()))
+                    (add-hook test-named-hook
+                              (lambda () (set! log (append log '(global)))))
+                    (add-hook test-named-hook
+                              (lambda () (set! log (append log '(local))))
+                              #f #t)
+                    (run-hooks 'test-named-hook)
+                    log)))))
 
 (test-end "schemacs_editor_subr_hooks")
 

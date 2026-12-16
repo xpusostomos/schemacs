@@ -113,6 +113,7 @@
           *current-keymap*
           *default-keymap*
           *special-event-map* define-key keymap-parent keymap-type?
+          make-sparse-keymap
           %keymap-lookup lookup-key key-parse keymap-by-name
           *menu-item-eval-property-function*
           ;; Emacs's `key-description', which the undefined-key message is
@@ -122,6 +123,7 @@
     ;; The keys the current buffer has of its own - what gives a buffer
     ;; like `*Completions*' its own bindings - and which buffer is current.
     (only (schemacs buffer)
+          current-local-map use-local-map
           buffer-local-keymap buffer-overwrite-mode
           current-buffer mark-active transient-mark-mode-value
           ;; the command loop's re-assertion of the selected window's
@@ -153,7 +155,7 @@
     ;; (`casefiddle.c:418`); `casefiddle.scm` is below this library.
     (only (schemacs casefiddle) upcase-initials)
     (only (schemacs simple)
-          *last-command* *this-command* *real-this-command*
+          *last-command* *this-command* *real-this-command* *real-last-command*
           *this-original-command*
           *select-active-regions*
           deactivate-mark clear-prefix! delete-char pending-uarg
@@ -248,7 +250,7 @@
    *recursive-edit-exit*
    *minibuffer-depth-function*
    *unread-command-events*
-   *input-pending-p-function* input-pending-p
+   *input-pending-p-function* input-pending-p discard-input
    abort-recursive-edit
    command-loop
    dispatch-key
@@ -336,7 +338,7 @@
    keymap-lookup
    read-wait-ms
    recursive-edit recursive-edit-1 recursion-depth
-   set-transient-map
+   set-transient-map local-set-key
    sit-for
    report-command-error!
    ;; The tree's spelling of `signal_or_quit`'s debugger offer
@@ -886,7 +888,8 @@
           ;; `Vsaved_region_selection = Qnil' (keyboard.c:1647) - spent
           ;; after every command the mark was active through.
           (*saved-region-selection* #f))
-        (*last-command* (*this-command*))))
+        (*last-command* (*this-command*))
+        (*real-last-command* (*real-this-command*))))
 
     (define (command-error-default-function data context signal)
       ;; GNU Emacs's `command-error-default-function` (`keyboard.c:1052'):
@@ -2118,15 +2121,19 @@
                  (set! answer (%read-key-sequence-answer events vector?))))))))
         answer))
 
-    (define (read-key-sequence prompt)
+    (define (read-key-sequence prompt . rest)
       ;; GNU Emacs's `read-key-sequence` (`keyboard.c:12501`): "Read a
       ;; sequence of keystrokes, ignoring clicks and other discarded
       ;; input. Return the sequence as a string if all events are
-      ;; characters, else a vector."
+      ;; characters, else a vector." The five optional arguments
+      ;; (`continue-echo`, `dont-downcase-last`, `can-return-switch-frame`,
+      ;; `command-loop`, `disable-text-conversion`) are accepted and not
+      ;; carried - this reader has no down/up discard, no echo of the
+      ;; partial sequence, and no switch-frame return.
       ;;--------------------------------------------------------------
       (%read-key-sequence prompt #f))
 
-    (define (read-key-sequence-vector prompt)
+    (define (read-key-sequence-vector prompt . rest)
       ;; GNU Emacs's `read-key-sequence-vector` (`keyboard.c:12562`):
       ;; the same, always a vector.
       ;;--------------------------------------------------------------
@@ -2808,6 +2815,20 @@
               (when check-timers (timer-check!))
               (let ((f (*input-pending-p-function*)))
                 (and f (f) #t))))))
+
+    (define *discard-input-function* (make-parameter #f))
+    ;; ^ The front end's own queue-drain thunk, for the events this
+    ;; library cannot see.  The terminal and Gtk front ends can install
+    ;; one; without it only the unread-events list is cleared.  Named
+    ;; departure (Emacs's `Fdiscard_input` clears `kbd_buffer` too).
+
+    (define (discard-input)
+      ;; GNU Emacs's `discard-input` (`keyboard.c:12707`): "Discard
+      ;; pending keyboard input."  Returns nil.
+      (*unread-command-events* '())
+      (let ((f (*discard-input-function*)))
+        (when f (f)))
+      #f)
 
     (define %dispatching #f)
     ;; ^ Whether a command is running right now, so that a front end can
@@ -4655,5 +4676,18 @@ With argument, insert ARG copies of the character."
        (lambda (symbol)
          (or (keymap-by-name symbol)
              (and previous (previous symbol))))))
+
+    (define (local-set-key key command)
+      ;; GNU Emacs's `local-set-key' (`subr.el:1566'): "Give KEY a local
+      ;; binding as COMMAND."  Its Emacs home is subr.el; here it needs
+      ;; both `current-local-map' (buffer.scm) and `define-key'
+      ;; (keymap.scm), and keyboard.scm is the library importing both.
+      ;;--------------------------------------------------------------
+      (let ((map (current-local-map)))
+        (or map
+            (use-local-map (begin (set! map (make-sparse-keymap)) map)))
+        (or (vector? key) (string? key)
+            (error "Wrong type argument: arrayp, ~a" key))
+        (define-key map key command)))
 
     ))

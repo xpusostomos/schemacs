@@ -51,4 +51,13 @@
   (let ((l (list 1)))
     (eq? (cl-pushnew 2 l) l)))
 
+(test-equal "pushnew on a generalized place (car)"
+  '((2 1) (2 1))
+  (let ((cells (list (list 1))))
+    (list (cl-pushnew 2 (car cells)) (car cells))))
+(test-equal "pushnew on a generalized place with :test"
+  '(("b" "a") ("b" "a"))
+  (let ((cells (list (list "a"))))
+    (list (cl-pushnew "b" (car cells) ':test equal?) (car cells))))
+
 (test-end "schemacs_core_cl_lib")

@@ -57,7 +57,7 @@
     (scheme char)
     (only (guile) caddr string-index)
     (only (schemacs character) *tab-width*)
-    (only (schemacs indentc) *indent-tabs-mode*)
+    (only (schemacs indentc) indent-tabs-mode)
     ;; the two character tables are `make-char-table`s - `chartab.scm`
     (only (schemacs chartab) make-char-table char-table-range
           set-char-table-range)
@@ -1445,7 +1445,7 @@ themselves."
                         (goto-char comstart)
                         (if has-code-and-comment
                             (string-append
-                             (if (not (*indent-tabs-mode*))
+                             (if (not (indent-tabs-mode))
                                  (make-string (current-column) #\space)
                                  (string-append
                                   (make-string (quotient (current-column)

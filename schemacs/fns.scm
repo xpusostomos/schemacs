@@ -87,7 +87,7 @@
           hashv-ref hashv-set! hashv-remove! hash-table?
           make-object-property make-weak-key-hash-table
           make-weak-value-hash-table make-doubly-weak-hash-table
-          hash-count const)
+          hash-count hash-clear! const)
     (rename (only (guile) make-hash-table sort)
             (make-hash-table %guile-make-hash-table)
             (sort %guile-sort))
@@ -122,7 +122,7 @@
           buffer-line-statistics
           maphash
           make-hash-table gethash puthash remhash hash-table-p
-          hash-table-count
+          hash-table-count copy-hash-table clrhash
           sort
           concat
           vconcat
@@ -577,11 +577,28 @@
       ;;--------------------------------------------------------------
       (hash-count (const #t) table))
 
+    (define (clrhash table)
+      ;; GNU Emacs's `clrhash' (`fns.c:5910'): "Clear hash table TABLE
+      ;; and return it."  Guile's `hash-clear!' clears in place.
+      ;;--------------------------------------------------------------
+      (hash-clear! table)
+      table)
+
+    (define (copy-hash-table table)
+      ;; GNU Emacs's `copy-hash-table' (`fns.c:5815'): "Return a copy of
+      ;; hash table TABLE."  The test is kept; the C's size, rehash and
+      ;; weakness fields are not carried (the tree's `make-hash-table'
+      ;; ignores them too).
+      ;;--------------------------------------------------------------
+      (let ((new (make-hash-table ':test (%hash-table-test-of table))))
+        (maphash (lambda (key value) (puthash key value new)) table)
+        new))
+
     ;; Not carried from the hash-table API, each because nothing in this
-    ;; tree calls it: `clrhash',
-    ;; `hash-table-keys'/`-values', `hash-table-size' and the size and
-    ;; weakness readers, `define-hash-table-test', `sxhash' and
-    ;; `sxhash-equal'. `maphash' above is the iteration hook, and
+    ;; tree calls it: `hash-table-keys'/`-values' (they are `subr-x.el''s
+    ;; `defsubst`s, in `(schemacs core subr-x)'), `hash-table-size' and
+    ;; the size and weakness readers, `define-hash-table-test', `sxhash'
+    ;; and `sxhash-equal'. `maphash' above is the iteration hook, and
     ;; `cl-extra.scm' names `cl-maphash'/`cl-hash-table-count' as the
     ;; cl-lib spellings it does not carry.
 

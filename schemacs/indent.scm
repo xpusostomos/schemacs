@@ -56,7 +56,7 @@
           save-restriction widen)
     (only (schemacs marker) copy-marker marker-position set-marker)
     (only (schemacs indentc)
-          *indent-tabs-mode*
+          indent-tabs-mode
           current-column current-indentation indent-to move-to-column)
     (only (schemacs search) looking-at regexp-quote match-end
           re-search-backward)
@@ -255,7 +255,7 @@ next tab stop."
         (if (and (abbrev-mode-variable)
                  (eqv? (char-syntax (preceding-char)) #\w))
             (expand-abbrev))
-        (if (*indent-tabs-mode*)
+        (if (indent-tabs-mode)
             (insert-char #\tab count)
             (let ((tab-width (buffer-tab-width (current-buffer))))
               (indent-to (* tab-width

@@ -16,11 +16,11 @@
     (only (schemacs search) match-beginning re-search-forward search-forward)
     (only (schemacs syntax) skip-chars-forward)
     (only (schemacs indentc)
-          current-column indent-to move-to-column *indent-tabs-mode*)
+          current-column indent-to move-to-column indent-tabs-mode)
     ;; `tab-width' is the buffer's, as Emacs's `DEFVAR_PER_BUFFER' is -
     ;; the same slot `current-column' and `indent-to' read, so the
     ;; straddle test below and the columns it compares cannot disagree.
-    (only (schemacs buffer) buffer-tab-width current-buffer))
+    (only (schemacs buffer) buffer-tab-width current-buffer call-with-buffer-local))
 
   (export untabify tabify tabify-regexp)
 
@@ -50,11 +50,13 @@ The variable `tab-width' controls the spacing of tab stops."
                 (forward-char -1)
                 (let ((tab-beg (point))
                       (column #f))
-                  (parameterize ((*indent-tabs-mode* #f))
-                    (skip-chars-forward "\t")
-                    (set! column (current-column))
-                    (delete-region tab-beg (point))
-                    (indent-to column)))
+                  (call-with-buffer-local
+                   'indent-tabs-mode #f
+                   (lambda ()
+                     (skip-chars-forward "\t")
+                     (set! column (current-column))
+                     (delete-region tab-beg (point))
+                     (indent-to column))))
                 (loop)))))
         (move-to-column c)))
 
@@ -86,25 +88,27 @@ The variable `tab-width' controls the spacing of tab stops."
           (beginning-of-line)
           (narrow-to-region (point) end)
           (goto-char start)
-          (parameterize ((*indent-tabs-mode* #t))
-            (let loop ()
-              (when (re-search-forward tabify-regexp #f #t)
-              ;; The region between (match-beginning 0) and (match-end
-              ;; 0) is just spacing which we want to adjust to use TABs
-              ;; where possible.
-              (let ((end-col (current-column))
-                    (beg-col (save-excursion
-                               (goto-char (match-beginning 0))
-                               (skip-chars-forward "\t")
-                               (current-column))))
-                (if (= (quotient end-col (buffer-tab-width (current-buffer)))
-                       (quotient beg-col (buffer-tab-width (current-buffer))))
-                    ;; The spacing does not straddle a TAB boundary:
-                    ;; there is nothing to do.
-                    #f
-                    (begin
-                      (delete-region (match-beginning 0) (point))
-                      (indent-to end-col))))
-                (loop)))))))
+          (call-with-buffer-local
+           'indent-tabs-mode #t
+           (lambda ()
+             (let loop ()
+               (when (re-search-forward tabify-regexp #f #t)
+                 ;; The region between (match-beginning 0) and (match-end
+                 ;; 0) is just spacing which we want to adjust to use TABs
+                 ;; where possible.
+                 (let ((end-col (current-column))
+                       (beg-col (save-excursion
+                                  (goto-char (match-beginning 0))
+                                  (skip-chars-forward "\t")
+                                  (current-column))))
+                   (if (= (quotient end-col (buffer-tab-width (current-buffer)))
+                          (quotient beg-col (buffer-tab-width (current-buffer))))
+                       ;; The spacing does not straddle a TAB boundary:
+                       ;; there is nothing to do.
+                       #f
+                       (begin
+                         (delete-region (match-beginning 0) (point))
+                         (indent-to end-col))))
+                 (loop))))))))
 
     ))

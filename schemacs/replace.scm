@@ -1968,7 +1968,7 @@ You can add this to `occur-hook' if you always want a separate
     ;; variable `occur-1` `let`-binds and `occur-engine` sets - a
     ;; parameter under this tree's convention for that reason.
 
-    (define-command (occur regexp nlines . rest)
+    (define-command (occur regexp . rest)
       ;; GNU Emacs's `occur' (`replace.el:2078'): "Show all lines in the
       ;; current buffer containing a match for REGEXP. ..."
       ;;
@@ -1982,9 +1982,11 @@ If a match spreads across multiple lines, all those lines are shown."
        (append (occur-read-primary-args)
                (if (use-region-p) (list (region-bounds)) '())))
       ;; REGION is optional in Emacs, and the interactive expression above
-      ;; supplies it only when a region is active - so it arrives in the
-      ;; rest list, as `occur-next-error`'s RESET does.
-      (let* ((region (if (pair? rest) (car rest) #f))
+      ;; supplies it only when a region is active - so the rest list is
+      ;; (NLINES), (NLINES REGION) or empty.
+      (let* ((nlines (and (pair? rest) (car rest)))
+             (rest (if (pair? rest) (cdr rest) '()))
+             (region (if (pair? rest) (car rest) #f))
              (first (and (pair? region) (pair? (car region))
                          (car (car region))))
              (start (and first (max first (point-min))))

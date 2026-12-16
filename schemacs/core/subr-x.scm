@@ -50,13 +50,23 @@
     ;; `string-suffix-p` is `subr.el`'s; `subr.scm` imports neither this
     ;; library nor anything that imports it, so this is not a cycle.
     (only (schemacs subr) string-suffix-p string-trim replace-regexp-in-string)
-    (only (schemacs fns) %substring mapconcat))
+    (only (schemacs search) string-match-p)
+    (only (schemacs fns) %substring mapconcat maphash))
 
   (export string-limit string-pad string-join string-remove-suffix
           string-clean-whitespace string-chop-newline string-truncate-left
+          string-blank-p hash-table-keys
           when-let* if-let* and-let* thread-first thread-last)
 
   (begin
+
+    ;; `subr-x.el:91' `hash-table-keys' as a `defsubst': the keys in the
+    ;; order `maphash' walks them. Emacs builds the list with `push';
+    ;; this conses directly.
+    (define (hash-table-keys hash-table)
+      (let ((keys '()))
+        (maphash (lambda (k _v) (set! keys (cons k keys))) hash-table)
+        keys))
 
     ;;----------------------------------------------------------------
     ;; `when-let*' and `and-let*' (`subr.el:2893', `:2907')
@@ -292,6 +302,12 @@ characters; nil stands for the empty string."
     ;;----------------------------------------------------------------
     ;; `string-remove-suffix' (`subr-x.el')
     ;;----------------------------------------------------------------
+
+    (define (string-blank-p string)
+      "Check whether STRING is either empty or only whitespace.
+The following characters count as whitespace here: space, tab, newline and
+carriage return."
+      (string-match-p "\\`[ \t\n\r]*\\'" string))
 
     (define (string-remove-suffix suffix string)
       "If STRING ends with SUFFIX, remove that suffix.

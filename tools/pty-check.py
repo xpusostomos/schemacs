@@ -7131,14 +7131,15 @@ def check_tty_menu():
     # cursor, so a down arrow at the bottom ran the last item - which on
     # the File menu is Quit, so the editor exited as well.
     #
-    # The File menu is 23 entries, so 22 downs sit on the last and the
-    # 23rd wraps to "Visit New File...". RET then prompts. (The menu grew
-    # with Print, New Tab and Close Tab after this check was first
-    # calibrated; the count is the menu's, like the Options one above.)
-    screen = screen_of(drive([b"\x1b[21~"] + [b"\x1bOB"] * 23 + [b"\r"],
+    # The File menu is 25 entries, so 24 downs sit on the last and the
+    # 25th wraps to "Visit New File...". RET then prompts. (The menu grew
+    # with Print, New Tab, Close Tab and the two project entries after
+    # this check was first calibrated; the count is the menu's, like the
+    # Options one above.)
+    screen = screen_of(drive([b"\x1b[21~"] + [b"\x1bOB"] * 25 + [b"\r"],
                              None, config=MENUBAR_CONFIG_HOME))
     if "Find file: " not in screen:
-        problems.append("23 down arrows did not wrap back to the top of "
+        problems.append("25 down arrows did not wrap back to the top of "
                         "the File menu: %r" % (screen.split("\n")[-3:],))
 
     # ...and the other way: one up from the top wraps to the bottom

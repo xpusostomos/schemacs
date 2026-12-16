@@ -111,6 +111,7 @@
           with-current-buffer set-buffer-modified-p
           *show-trailing-whitespace*
           buffer-local-value buffer-truncate-lines current-buffer hook-value
+          call-with-buffer-local
           mark-active
           next-overlay-change previous-overlay-change overlay-recenter
           local-variable-p
@@ -162,7 +163,8 @@
           ;; `count-lines` narrows to its range and counts inside it -
           ;; the narrowing is `editfns.c`'s, and `save-restriction` is
           ;; what puts the old bounds back.
-          narrow-to-region point-min save-restriction widen)
+          narrow-to-region point-min save-restriction widen
+          *inhibit-field-text-motion*)
     ;; The line movement's screen geometry: `vertical-motion` is
     ;; `indent.c`'s and lives in `indent.c`'s library since 2026-11-07,
     ;; with the row walk under it. `current-column` and `move-to-column`
@@ -229,6 +231,7 @@
           get-char-property get-text-property text-prop-means-invisible
           invisible-p next-single-property-change
           previous-single-property-change
+          next-char-property-change previous-char-property-change
           put-text-property)
     ;; `casify-region` is `casefiddle.c`'s, and `upcase-region` and
     ;; `downcase-region` - which read the region and so cannot live in
@@ -282,7 +285,9 @@
    upcase-region downcase-region capitalize-region upcase-initials-region
    %blank-line? *amalgamating-count% *amalgamating-undo-limit*
    undo--last-change-was-undo-p undo-equiv-table *last-command* *this-command*
-   *real-this-command* *this-original-command* *temporary-goal-column*
+   *real-this-command* *real-last-command* *this-original-command*
+   *temporary-goal-column* *non-essential* *prefix-command-preserve-state-hook*
+   prefix-command-update prefix-command-preserve-state
    *kill-do-not-save-duplicates* *kill-read-only-ok*
    *kill-ring* *kill-ring-max* *kill-ring-yank-pointer*
    *interprogram-cut-function* *interprogram-paste-function*
@@ -323,7 +328,7 @@
    ;; GNU Emacs's `line-move' and the three variables it reads
    ;; (`simple.el:7811-7866'). `next-line' and `previous-line' are
    ;; `line-move' with a sign, as they are in Emacs.
-   line-move line-move-1 line-move-visual
+   line-move line-move-1 line-move-visual move-beginning-of-line
    *line-move-visual* *goal-column* *track-eol* widen-automatically
    ;; completion.el's - `simple.el`'s `completion-auto-wrap`
    *completion-auto-wrap*
@@ -875,6 +880,56 @@ This has no effect when the variable `line-move-visual' is non-nil."
                  (= 0 (%window-hscroll window)))
             (line-move-visual arg noerror)
             (line-move-1 arg noerror))))
+
+    (define-command (move-beginning-of-line arg)
+      "Move point to visible beginning of current logical line.
+This disregards any invisible newline characters.
+
+When moving from position that has no `field' property, this
+command doesn't enter text which has non-nil `field' property.
+In particular, when invoked in the minibuffer, the command will
+stop short of entering the text of the minibuffer prompt.
+See `inhibit-field-text-motion' for how to inhibit this.
+
+With argument ARG not nil or 1, move forward ARG - 1 lines first.
+If point reaches the beginning or end of buffer, it stops there.
+\(But if the buffer doesn't end in a newline, it stops at the
+beginning of the last line.)
+
+To ignore intangibility, bind `inhibit-point-motion-hooks' to t.
+For motion by visual lines, see `beginning-of-visual-line'."
+      (interactive "^p")
+      (if (not arg) (set! arg 1))
+      (let ((orig (point)) (first-vis #f) (first-vis-field-value #f))
+        ;; Move by lines, if ARG is not 1 (the default).
+        (if (not (= arg 1))
+            (call-with-buffer-local
+             'line-move-visual #f
+             (lambda () (line-move (- arg 1) #t))))
+        ;; Move to beginning-of-line, ignoring fields and invisible text.
+        (parameterize ((*inhibit-field-text-motion* #t))
+          (goto-char (line-beginning-position))
+          (let loop ()
+            (when (and (not (bobp)) (invisible-p (- (point) 1)))
+              (goto-char (previous-char-property-change (point) #f))
+              (goto-char (line-beginning-position))
+              (loop))))
+        ;; Now find first visible char in the line.
+        (let loop ()
+          (when (and (< (point) orig) (invisible-p (point)))
+            (goto-char (next-char-property-change (point) orig))
+            (loop)))
+        (set! first-vis (point))
+        ;; See if fields would stop us from reaching FIRST-VIS.
+        (set! first-vis-field-value
+              (constrain-to-field first-vis orig (not (= arg 1)) #t #f))
+        (goto-char (if (not (= first-vis-field-value first-vis))
+                       ;; If yes, obey them.
+                       first-vis-field-value
+                       ;; Otherwise, move to START with attention to fields.
+                       ;; (It is possible that fields never matter in this case.)
+                       (constrain-to-field (point) orig (not (= arg 1))
+                                           #t #f)))))
 
     (define-custom *next-line-add-newlines* #f
       "If non-nil, `next-line' inserts newline to avoid `end of buffer' error."
@@ -1941,6 +1996,16 @@ is supplied, or Transient Mark mode is enabled and the mark is active."
       ;;--------------------------------------------------------------
       (make-parameter #f))
 
+    (define *real-last-command* (make-parameter #f))
+    ;; ^ GNU Emacs's `real-last-command' (`keyboard.c'): the command
+    ;; before the current one, as `*real-this-command*`'s predecessor.
+    ;; `prefix-command-preserve-state` copies it into `real-this-command`.
+
+    (define *non-essential* (make-parameter #f))
+    ;; ^ GNU Emacs's `non-essential' (`simple.el:7699`): non-nil while
+    ;; doing work whose failure is not the user's business (Tramp and
+    ;; `project-vc` read it); dynamically bound.
+
     (define *this-original-command*
       ;; GNU Emacs's `this-original-command' (`keyboard.c:14397'): "The
       ;; command before remapping, if the command that was run was the
@@ -2345,28 +2410,44 @@ to copy the new kill to the window system selection."
       ;; without deleting it. The appending rule is the kill one, so M-w
       ;; after a kill extends that kill rather than starting a new entry.
       ;;--------------------------------------------------------------
-      (let ((string (make-buffer-string (current-buffer) beg end)))
-        (if (eq? (*last-command*) kill-region)
-            (kill-append string (< end beg))
-            (kill-new string))
-        ;; M-w does *not* rename itself: Emacs's `copy-region-as-kill' has
-        ;; no `(setq this-command ...)', so copying twice makes two
-        ;; entries where killing twice makes one.
-        (set-buffer-local-value! (current-buffer) 'deactivate-mark #t)))
+      (let ((beg (if (markerp beg) (marker-position beg) beg))
+            (end (if (markerp end) (marker-position end) end)))
+        (let ((string (make-buffer-string (current-buffer) beg end)))
+          (if (eq? (*last-command*) kill-region)
+              (kill-append string (< end beg))
+              (kill-new string))
+          ;; M-w does *not* rename itself: Emacs's `copy-region-as-kill' has
+          ;; no `(setq this-command ...)', so copying twice makes two
+          ;; entries where killing twice makes one.
+          (set-buffer-local-value! (current-buffer) 'deactivate-mark #t)
+          #f)))
 
-    (define-command (kill-ring-save)
+    (define-command (kill-ring-save . args)
       ;; GNU Emacs's `kill-ring-save' (M-w), which is `copy-region-as-kill'
       ;; with a moment of visual feedback - Emacs's
       ;; `indicate-copied-region', which blinks the other end of the
       ;; region. There is no blink here, so it is the copy alone.
       "Save the region as if killed, but don't kill it."
       (interactive)
-      (let ((args (kill-region-arguments)))
-        (if (not args)
-            (error "The mark is not set now, so there is no region")
-            (copy-region-as-kill (car args) (cadr args)))))
+      (if (pair? args)
+          ;; From Lisp: BEG END [REGION]. REGION uses the active region
+          ;; instead of BEG and END.
+          (let ((region (and (pair? (cdr args)) (pair? (cddr args))
+                             (caddr args))))
+            (if region
+                (let ((r (kill-region-arguments)))
+                  (if (not r)
+                      (error "The mark is not set now, so there is no region")
+                      (copy-region-as-kill (car r) (cadr r))))
+                (copy-region-as-kill (car args)
+                                     (and (pair? (cdr args)) (cadr args)))))
+          ;; Interactively, the current region.
+          (let ((r (kill-region-arguments)))
+            (if (not r)
+                (error "The mark is not set now, so there is no region")
+                (copy-region-as-kill (car r) (cadr r))))))
 
-    (define-command (yank arg)
+    (define-command (yank . rest)
       ;; GNU Emacs's `yank' (C-y): insert the most recent kill at point,
       ;; put point after it, and set the mark at the beginning of it
       ;; **without activating it** - which is what `yank-pop' then uses to
@@ -2388,11 +2469,12 @@ to copy the new kill to the window system selection."
       ;; *before* the latest - which is -2 because `current-kill'
       ;; counts back from the yank pointer, and the pointer has already
       ;; moved to the latest - and a number is that many kills back.
-      (let ((n (cond ((not arg) 0)
-                     ((pair? arg) 0)
-                     ((eq? '- arg) -2)
-                     (else (- arg 1))))
-            (ed (current-buffer)))
+      (let* ((arg (if (pair? rest) (car rest) #f))
+             (n (cond ((not arg) 0)
+                      ((pair? arg) 0)
+                      ((eq? '- arg) -2)
+                      (else (- arg 1))))
+             (ed (current-buffer)))
         (push-mark)
         (insert (current-kill n))
         ;; `C-u C-y' leaves point *before* what it inserted and the
@@ -3404,6 +3486,27 @@ No argument or nil as argument means do this for the current buffer."
         (let ((description (prefix-argument-description)))
           (when description
             (set!frame-message (*current-frame*) description)))))
+
+    (define prefix-command--needs-update #f)
+    (define *prefix-command-preserve-state-hook* (make-parameter '()))
+    (define *prefix-command-echo-keystrokes-functions* (make-parameter '()))
+
+    (define (prefix-command-update)
+      "Update state of prefix commands.
+Call it whenever you change the \"prefix command state\"."
+      (set! prefix-command--needs-update #t))
+
+    (define (prefix-command-preserve-state)
+      "Pass the current prefix command state to the next command.
+Should be called by all prefix commands.
+Runs `prefix-command-preserve-state-hook'."
+      ;; GNU Emacs's `prefix-command-preserve-state' (`simple.el:5478`).
+      ;; The two `setq's are parameter writes here; their old-value
+      ;; return is not read.
+      (run-hooks *prefix-command-preserve-state-hook*)
+      (*this-command* (*last-command*))
+      (*real-this-command* (*real-last-command*))
+      (prefix-command-update))
 
     (define-command (universal-argument)
       "Begin a numeric argument for the following command.

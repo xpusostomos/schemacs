@@ -75,7 +75,7 @@
     ;; (`minibuffer.el:5518') - the `%s' directives, not Guile's `~a' -
     ;; so editfns' `format' arrives under another name: `format' itself
     ;; is Guile's here (`minibuffer-default-clause' uses it).
-    (only (schemacs print) print-object-to-string)
+    (only (schemacs print) print-object-to-string *standard-output*)
     (rename (only (schemacs editfns) format) (format %emacs-format))
     ;; The `*Completions*' buffer is filled with the `face' text property
     ;; and shown in a window. (`keymap' above is `(schemacs keymap)''s,
@@ -95,7 +95,7 @@
           buffer-fill-column set!buffer-fill-column
           set!buffer-local-keymap set!buffer-default-directory
           ;; `completion-base-position' is a variable local to `*Completions*'
-          buffer-local-value erase-buffer set!mode-name
+          buffer-local-value erase-buffer set!mode-name bufferp
           buffer-chars-modified-tick
           set-buffer-local-value! use-local-map with-current-buffer
           ;; `read-minibuffer-1` makes the minibuffer buffer current, which
@@ -311,6 +311,7 @@
           ;; these are `subr.el`'s accessors.
           event-start posn-window posn-point
           run-hook-with-args-until-success)
+    (only (schemacs symbol-props) get put)
     ;; `completion-list-mode` is `(define-derived-mode completion-list-mode
     ;; special-mode ...)` in `simple.el:10732`, and `special-mode` is in
     ;; `(schemacs simple)`; the macro is `derived.el`'s and lives in the
@@ -400,7 +401,11 @@
    assoc-string
    complete-with-action completion-table-with-context
    completion-table-with-predicate completion-table-with-metadata
+   completion-table-merge
+   completion-category-defaults completion-category-get
+   define-completion-category
    completion-table-case-fold completion-table-subvert
+   completion-table-dynamic
    completion-table-with-quoting completion-metadata
    fill-common-string-prefix
    completion-file-name-table
@@ -521,6 +526,7 @@ read-number-history
    shell-command async-shell-command shell-command-on-region
    display-message-or-buffer max-mini-window-lines
    shell-command-sentinel shell-command-set-point-after-cmd
+   shell-command--same-buffer-confirm
    *shell-command-dont-erase-buffer* *async-shell-command-buffer*
    *async-shell-command-display-buffer* *async-shell-command-width*
    *comint-term-environment-function*
@@ -3178,6 +3184,23 @@ The completion method is determined by `completion-at-point-functions'."
                   elt
                   (loop (cdr tail)))))))))
 
+    (define (completion-table-dynamic fun . rest)
+      ;; GNU Emacs's `completion-table-dynamic` (`minibuffer.el:256`):
+      ;; "Use function FUN as a dynamic completion table."
+      ;;--------------------------------------------------------------
+      (let ((switch-buffer (and (pair? rest) (car rest))))
+        (lambda (string pred action)
+          (if (or (and (pair? action) (eq? (car action) 'boundaries))
+                  (eq? action 'metadata))
+              #f
+              (with-current-buffer
+                  (if (not switch-buffer)
+                      (current-buffer)
+                      (let ((win (minibuffer-selected-window)))
+                        (if (window-live-p win) (window-buffer win)
+                            (current-buffer))))
+                (complete-with-action action (fun string) string pred))))))
+
     (define (completion-table-case-fold table . rest)
       ;; GNU Emacs's `completion-table-case-fold` (`minibuffer.el:327`):
       ;; "Return new completion TABLE that is case insensitive. If
@@ -3193,6 +3216,72 @@ The completion method is determined by `completion-at-point-functions'."
           (parameterize ((*completion-ignore-case* (not dont-fold)))
             (complete-with-action action table string pred)))))
 
+
+    (define completion-category-defaults
+      ;; GNU Emacs's `completion-category-defaults' (`minibuffer.el:1265`).
+      '((buffer (styles . (basic substring)))
+        (unicode-name (styles . (basic substring)))
+        (project-file (styles . (substring)))
+        (xref-location (styles . (substring)))
+        (info-menu (styles . (basic substring)))
+        (symbol-help (styles . (basic shorthand substring)))))
+
+    (define *completion-category-overrides* (make-parameter '()))
+    ;; ^ GNU Emacs's `completion-category-overrides' (`minibuffer.el:1299`).
+
+    (define (completion-category-get cat prop)
+      ;; GNU Emacs's `completion-category-get' (`minibuffer.el:183`).
+      ;; `merge-ordered-lists` and the memo cache are not needed for the
+      ;; parent sets `define-completion-category` records here.
+      (let loop ((cats (cons cat
+                             (or (get cat 'completion-category-parents) '()))))
+        (cond ((null? cats) #f)
+              (else
+               (let* ((c (car cats))
+                      (override (assq c (*completion-category-overrides*)))
+                      (default (assq c completion-category-defaults))
+                      (entry (cond ((and override (assq prop (cdr override)))
+                                    (assq prop (cdr override)))
+                                   ((and default (assq prop (cdr default)))
+                                    (assq prop (cdr default)))
+                                   (else #f))))
+                 (if entry (cdr entry) (loop (cdr cats))))))))
+
+    (define (define-completion-category name . rest)
+      ;; GNU Emacs's `define-completion-category' (`minibuffer.el:209`).
+      ;; A procedure rather than the Elisp defun's keyword-taking form:
+      ;; the DEFAULTS are a plist passed as data (`:group-function` is
+      ;; quoted, as a Scheme keyword is an ordinary symbol).
+      (let* ((parents (if (pair? rest) (car rest) #f))
+             (doc (if (and (pair? rest) (pair? (cdr rest))) (cadr rest) #f))
+             (defaults (if (and (pair? rest) (pair? (cdr rest)))
+                           (cddr rest) '()))
+             (alist (let loop ((ds defaults) (acc '()))
+                      (cond ((null? ds) (reverse acc))
+                            (else
+                             (let* ((k (car ds))
+                                    (name-str (if (symbol? k)
+                                                  (symbol->string k)
+                                                  ""))
+                                    (kname (string->symbol
+                                            (if (and (> (string-length name-str) 0)
+                                                     (char=? #\: (string-ref name-str 0)))
+                                                (substring name-str 1)
+                                                name-str))))
+                               (loop (cdr ds)
+                                     (cons (cons kname (and (pair? (cdr ds))
+                                                            (cadr ds)))
+                                           acc))))))))
+        (set! completion-category-defaults
+              (cons (cons name alist)
+                    (assq-delete-all name completion-category-defaults)))
+        (put name 'completion-category-documentation doc)
+        (put name 'completion-category-parents
+             (cond ((pair? parents) parents)
+                   ((null? parents) '())
+                   ((not parents) '())
+                   (else (list parents))))
+        name))
 
     (define (completion-metadata string table pred)
       ;; GNU Emacs's `completion-metadata' (`minibuffer.el:117'): "Return
@@ -3452,6 +3541,36 @@ The completion method is determined by `completion-at-point-functions'."
         (if (eq? action 'metadata)
             (cons 'metadata metadata)
             (complete-with-action action table string pred))))
+
+    (define (completion-table-merge . tables)
+      ;; GNU Emacs's `completion-table-merge' (`minibuffer.el:505`):
+      ;; "Create a completion table that collects completions from all
+      ;; TABLES."
+      (lambda (string pred action)
+        (cond
+         ((not action)
+          (let ((retvals (map (lambda (table)
+                                (try-completion string table pred))
+                              tables)))
+            (if (member string retvals)
+                string
+                (try-completion
+                 string
+                 (map (lambda (value)
+                        (if (eq? value #t) string value))
+                      (delq #f retvals))
+                 pred))))
+         ((eq? action #t)
+          (apply append
+                 (map (lambda (table)
+                        (all-completions string table pred))
+                      tables)))
+         (else
+          (let loop ((rest tables))
+            (cond ((null? rest) #f)
+                  (else
+                   (or (complete-with-action action (car rest) string pred)
+                       (loop (cdr rest))))))))))
 
     (define (completion-table-with-context prefix table string pred action)
       ;; GNU Emacs's `completion-table-with-context' (`minibuffer.el:379'):
@@ -4307,7 +4426,9 @@ in one column."
       ;; The erase used to be here, which meant this function could not be
       ;; used the way Emacs's is, to add to a list already on screen.
       ;;--------------------------------------------------------------
-      (let ((buffer (get-buffer-create "*Completions*")))
+      (let ((buffer (if (bufferp (*standard-output*))
+                        (*standard-output*)
+                        (get-buffer-create "*Completions*"))))
         (with-current-buffer buffer
           (goto-char (point-max))
           (*completions-common-substring* common-substring)

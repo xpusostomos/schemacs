@@ -36,11 +36,33 @@
     (only (rnrs io ports) port-position)
     ;; The error message's `~s` spelling is Guile's `format`, and
     ;; `string-contains` classifies a reader error (below).
-    (only (guile) format string-contains))
+    (only (guile) format string-contains %load-path getcwd)
+    ;; `source-directory` is computed from the load path, where this
+    ;; tree's libraries live (this is a named placement departure for a
+    ;; build-time C variable; `fileio` is below and nothing it imports
+    ;; reaches `lread`).
+    (only (schemacs fileio) file-exists-p file-name-as-directory expand-file-name))
 
-  (export read-from-string values values--store-value)
+  (export read-from-string values values--store-value unintern
+          source-directory)
 
   (begin
+
+    (define source-directory
+      ;; GNU Emacs's `source-directory` (`lread.c:5731`, a `DEFVAR_LISP`):
+      ;; "Directory in which Emacs sources were found when Emacs was
+      ;; built. You cannot count on them to still be there!" Emacs sets
+      ;; it from its build-time load path; this tree finds the load-path
+      ;; entry that holds its own sources. A named departure: there is
+      ;; no build step to record it.
+      ;;--------------------------------------------------------------
+      (let loop ((paths %load-path))
+        (cond
+         ((not (pair? paths))
+          (file-name-as-directory (or (getcwd) ".")))
+         ((file-exists-p (expand-file-name "schemacs/version.scm" (car paths)))
+          (file-name-as-directory (expand-file-name (car paths))))
+         (else (loop (cdr paths))))))
 
     (define (%read-position-check value)
       ;; Emacs's `validate_subarray' type check: "Integer" - anything
@@ -152,4 +174,21 @@
                  (object (%read-datum port text)))
             (if (eof-object? object)
                 (error "End of file during parsing")
-                (cons object (+ start (port-position port))))))))))
+                (cons object (+ start (port-position port))))))))
+
+    (define (unintern name obarray)
+      ;; GNU Emacs's `unintern` (`lread.c:4828`): "Delete the symbol named
+      ;; NAME, if any, from OBARRAY.  The value is t if a symbol was found
+      ;; and deleted, nil otherwise.
+      ;;
+      ;; Named departure: there is no obarray here (`intern` is
+      ;; `string->symbol`), and Guile symbols cannot be uninterned.
+      ;; OBARRAY is accepted and ignored; the answer is t for a symbol or
+      ;; string as Emacs returns for a symbol found in the obarray.  The
+      ;; arity is the C's two required arguments, so `eshell/rm`'s
+      ;; one-argument call signals exactly as in Emacs.
+      ;;--------------------------------------------------------------
+      (if (or (symbol? name) (string? name))
+          #t
+          (error "Wrong type argument: stringp, ~a" name)))
+))

@@ -74,7 +74,7 @@
           region-beginning region-end save-excursion save-restriction)
     (only (schemacs indent) back-to-indentation indent-according-to-mode)
     (only (schemacs indentc)
-          *indent-tabs-mode* current-column current-indentation indent-to
+          indent-tabs-mode current-column current-indentation indent-to
           move-to-column)
     (only (schemacs marker)
           copy-marker marker-position set-marker)
@@ -1136,7 +1136,7 @@ With prefix ARG, kill comments on that many lines starting with this one."
       ;; "Make a white-space string of width LEN for use at BOL. When
       ;; `indent-tabs-mode' is non-nil, tab characters will be used."
       ;;--------------------------------------------------------------
-      (if (and (*indent-tabs-mode*) (> (*tab-width*) 0))
+      (if (and (indent-tabs-mode) (> (*tab-width*) 0))
           (concat (make-string (quotient len (*tab-width*)) #\tab)
                   (make-string (modulo len (*tab-width*)) #\space))
           (make-string len #\space)))

@@ -548,6 +548,19 @@
   (guard (e (#t (string-prefix? "make-hash-table: :weakness"
                                 (error-message-string e))))
     (make-hash-table ':weakness 'key-or-value) #f))
+(test-equal "copy-hash-table makes an independent copy"
+  '(2 "none")
+  (let ((t (make-hash-table)))
+    (puthash "a" 1 t)
+    (let ((c (copy-hash-table t)))
+      (puthash "b" 2 c)
+      (list (gethash "b" c) (gethash "b" t "none")))))
+(test-equal "clrhash empties the table and answers it"
+  '(#t "none" 0)
+  (let ((t (make-hash-table)))
+    (puthash "a" 1 t)
+    (let ((same (clrhash t)))
+      (list (eq? same t) (gethash "a" t "none") (hash-table-count t)))))
 
 (test-end "schemacs_editor_fns_hash_tables")
 

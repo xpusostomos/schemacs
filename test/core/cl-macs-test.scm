@@ -24,6 +24,7 @@
  (scheme base)
  (only (srfi 64) test-assert test-equal test-begin test-end)
  (schemacs core cl-macs)
+ (only (schemacs core gv) setf)
  (only (schemacs subr) error-message-string)
  (only (schemacs symbol-props) get put))
 
@@ -323,3 +324,110 @@
 ;; it, so it cannot be caught by a `guard` in the same file. It is
 ;; carried, not testable this way.
 (test-end "schemacs_core_cl_macs_case")
+
+;;----------------------------------------------------------------------
+;; cl-loop - cl-macs.el:937 (the carried subset)
+;;----------------------------------------------------------------------
+
+(test-begin "schemacs_core_cl_macs_loop")
+
+(test-equal "collect maps the list" '(2 4 6)
+  (cl-loop for x in '(1 2 3) collect (* x 2)))
+(test-equal "for-from/to/sum adds the range" 15
+  (cl-loop for x from 1 to 5 sum x))
+(test-equal "downto counts down" '(5 4 3 2 1)
+  (cl-loop for x from 5 downto 1 collect x))
+(test-equal "by steps" '(0 2 4 6 8 10)
+  (cl-loop for x from 0 to 10 by 2 collect x))
+(test-equal "repeat repeats" '(a a a)
+  (cl-loop repeat 3 collect 'a))
+(test-equal "when filters" '(2 4)
+  (cl-loop for x in '(1 2 3 4) when (= 0 (modulo x 2)) collect x))
+(test-equal "unless filters the other way" '(1 3 4)
+  (cl-loop for x in '(1 2 3 4) unless (= x 2) collect x))
+(test-equal "if/else collects both arms" '(other two other)
+  (cl-loop for x in '(1 2 3)
+           if (= x 2) collect 'two else collect 'other))
+(test-equal "thereis stops at the first truthy value" 3
+  (cl-loop for x in '(1 2 3) thereis (and (> x 2) x)))
+(test-equal "always answers t when every clause holds" #t
+  (cl-loop for x in '(1 2 3) always (> x 0)))
+(test-equal "never answers nil when one holds" #f
+  (cl-loop for x in '(1 2 3) never (> x 0)))
+(test-equal "return ends the loop with its value" 'found
+  (cl-loop for x in '(1 2 3) if (= x 2) return 'found))
+(test-equal "with and finally" 6
+  (cl-loop with acc = 0 for x in '(1 2 3)
+           do (set! acc (+ acc x)) finally return acc))
+(test-equal "collect into and sum into" '((1 2 3) 6)
+  (cl-loop for x in '(1 2 3) collect x into a sum x into s
+           finally return (list a s)))
+(test-equal "across iterates a vector" '(1 2 3)
+  (cl-loop for x across #(1 2 3) collect x))
+(test-equal "for = then threads" '(1 2 4 8 16)
+  (cl-loop for x = 1 then (* x 2) repeat 5 collect x))
+(test-equal "chained and iterates in parallel" '((1 a) (2 b))
+  (cl-loop for x in '(1 2) and y in '(a b) collect (list x y)))
+(test-equal "maximize finds the largest" 5
+  (cl-loop for x in '(1 5 3) maximize x))
+(test-equal "minimize finds the smallest" 1
+  (cl-loop for x in '(1 5 3) minimize x))
+(test-equal "count counts truthy values" 2
+  (cl-loop for x in '(1 2 3) count (> x 1)))
+(test-equal "append flattens" '(1 2 3)
+  (cl-loop for x in '((1) (2 3)) append x))
+(test-equal "for ... on walks tails" '((1 2 3) (2 3) (3))
+  (cl-loop for l on '(1 2 3) collect l))
+(test-equal "named block returns early" 2
+  (cl-loop named foo for x in '(1 2 3)
+           if (= x 2) do (cl-return-from foo x) else collect x))
+(test-equal "nested cl-loop" '(((1 a) (1 b)) ((2 a) (2 b)))
+  (cl-loop for x in '(1 2)
+           collect (cl-loop for y in '(a b) collect (list x y))))
+
+(test-end "schemacs_core_cl_macs_loop")
+
+;;----------------------------------------------------------------------
+;; cl-defstruct - cl-macs.el:3053 (the :type list :named shape)
+;;----------------------------------------------------------------------
+
+(cl-defstruct (clmacs-test-struct (:type list) :named) a b)
+
+(test-begin "schemacs_core_cl_macs_defstruct")
+
+(test-equal "the constructor makes the tagged list"
+  '(clmacs-test-struct 1 2)
+  (make-clmacs-test-struct ':a 1 ':b 2))
+(test-equal "unmentioned slots default to nil" '(clmacs-test-struct 1 #f)
+  (make-clmacs-test-struct ':a 1))
+(test-assert "the predicate accepts an instance"
+  (clmacs-test-struct-p (make-clmacs-test-struct ':a 1)))
+(test-assert "and rejects anything else"
+  (not (clmacs-test-struct-p '(other 1 2))))
+(test-equal "the accessors read slots" '(1 2)
+  (let ((s (make-clmacs-test-struct ':a 1 ':b 2)))
+    (list (clmacs-test-struct-a s) (clmacs-test-struct-b s))))
+(test-equal "setf on an accessor writes the slot"
+  '(clmacs-test-struct 1 7)
+  (let ((s (make-clmacs-test-struct ':a 1 ':b 2)))
+    (setf (clmacs-test-struct-b s) 7)
+    s))
+(test-equal "setf on cl-struct-slot-value writes the slot"
+  '(clmacs-test-struct 1 9)
+  (let ((s (make-clmacs-test-struct ':a 1 ':b 2)))
+    (setf (cl-struct-slot-value 'clmacs-test-struct 'b s) 9)
+    s))
+(test-equal "cl-struct-slot-info lists the tag and slots"
+  '((cl-tag-slot #f) (a #f) (b #f))
+  (cl-struct-slot-info 'clmacs-test-struct))
+(test-equal "cl-struct-slot-offset counts the tag" 2
+  (cl-struct-slot-offset 'clmacs-test-struct 'b))
+(test-equal "cl-struct-sequence-type is list" 'list
+  (cl-struct-sequence-type 'clmacs-test-struct))
+(test-equal "cl-struct-slot-value reads by name" 2
+  (cl-struct-slot-value 'clmacs-test-struct 'b
+                        (make-clmacs-test-struct ':a 1 ':b 2)))
+(test-equal "the copier copies" '(clmacs-test-struct 1 2)
+  (copy-clmacs-test-struct (make-clmacs-test-struct ':a 1 ':b 2)))
+
+(test-end "schemacs_core_cl_macs_defstruct")

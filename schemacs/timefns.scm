@@ -678,17 +678,19 @@ non-nil answers (HIGH LOW); both forms are the same instant."
              (month (list-ref dec 4))
              (year (list-ref dec 5))
              (off (list-ref dec 8))
+             (nsec (quotient (cdr args) 1000))
              (name
               (cond ((and (pair? zone) (pair? (cdr zone))) (cadr zone))
                     ((and zone (integer? zone)) (%zone-offset-name zone))
                     ((pair? zone) (%zone-offset-name (car zone)))
                     ((eq? zone #t) "GMT")
                     (else (vector-ref (localtime (car args)) 10)))))
-        (date->string (make-date (quotient (cdr args) 1000)
+        (date->string (make-date nsec
                                       sec min hour mday month year off)
-                      (%format-time-directives format year month hour name off))))
+                      (%format-time-directives format year month hour name off
+                                               nsec))))
 
-    (define (%format-time-directives format year month hour zone-name offset)
+    (define (%format-time-directives format year month hour zone-name offset nsec)
       ;; FORMAT with its `%' directives spelled as SRFI-19's `~' ones.
       ;;
       ;; Four of the C's directives are not SRFI-19's and are written
@@ -709,31 +711,58 @@ non-nil answers (HIGH LOW); both forms are the same instant."
               (let ((c (string-ref format i)))
                 (if (and (char=? c #\%)
                          (< (+ i 1) (string-length format)))
-                    (let ((d (string-ref format (+ i 1))))
-                      (loop (+ i 2)
-                            (string-append
-                             acc
-                             (cond
-                              ;; a literal `%' - written in as itself,
-                              ;; because SRFI-19 reads `~' and not
-                              ;; `%', so there is nothing to escape
-                              ((char=? d #\%) "%")
-                              ((char=? d #\C)
-                               (let ((n (number->string (quotient year 100))))
-                                 (if (< (string-length n) 2)
-                                     (string-append "0" n)
-                                     n)))
-                              ((char=? d #\P) (if (< hour 12) "am" "pm"))
-                              ((char=? d #\F) "~Y-~m-~d")
-                              ((char=? d #\q)
-                               (number->string (+ 1 (quotient (- month 1) 3))))
-                              ((char=? d #\Z) zone-name)
-                              ((char=? d #\z) (%zone-hhmm offset))
-                              ((string-index %srfi-19-directives d)
-                               (string #\~ d))
-                              ;; "an unknown directive stands for
-                              ;; itself", as the C's copy loop leaves it
-                              (else (string #\% d))))))
+                    (let* ((j (+ i 1))
+                           (k (let advance ((k j))
+                                (if (and (< k (string-length format))
+                                         (char-numeric? (string-ref format k)))
+                                    (advance (+ k 1))
+                                    k)))
+                           (width (if (> k j)
+                                      (string->number (substring format j k))
+                                      #f))
+                           (d (and (< k (string-length format))
+                                   (string-ref format k))))
+                      ;; `%N', `%6N', `%3N', ... : the nanoseconds,
+                      ;; truncated to WIDTH digits (9 when no width) or
+                      ;; left-padded to WIDTH when wider.
+                      (if (and d (char=? d #\N))
+                          (let* ((digits (number->string nsec))
+                                 (digits (string-append
+                                          (make-string
+                                           (max 0 (- 9 (string-length digits)))
+                                           #\0)
+                                          digits))
+                                 (w (or width 9))
+                                 (piece (if (<= w 9)
+                                            (substring digits 0 w)
+                                            (string-append
+                                             (make-string (- w 9) #\0)
+                                             digits))))
+                            (loop (+ k 1) (string-append acc piece)))
+                          (let ((d (string-ref format j)))
+                            (loop (+ i 2)
+                                  (string-append
+                                   acc
+                                   (cond
+                                    ;; a literal `%' - written in as itself,
+                                    ;; because SRFI-19 reads `~' and not `%',
+                                    ;; so there is nothing to escape
+                                    ((char=? d #\%) "%")
+                                    ((char=? d #\C)
+                                     (let ((n (number->string (quotient year 100))))
+                                       (if (< (string-length n) 2)
+                                           (string-append "0" n)
+                                           n)))
+                                    ((char=? d #\P) (if (< hour 12) "am" "pm"))
+                                    ((char=? d #\F) "~Y-~m-~d")
+                                    ((char=? d #\q)
+                                     (number->string (+ 1 (quotient (- month 1) 3))))
+                                    ((char=? d #\Z) zone-name)
+                                    ((char=? d #\z) (%zone-hhmm offset))
+                                    ((string-index %srfi-19-directives d)
+                                     (string #\~ d))
+                                    ;; "an unknown directive stands for
+                                    ;; itself", as the C's copy loop leaves it
+                                    (else (string #\% d))))))))
                     (loop (+ i 1) (string-append acc (string c)))))))))
-
     ))

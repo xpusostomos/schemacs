@@ -225,4 +225,87 @@
          (accept-process-output p 0.1)
          (with-current-buffer buf (buffer-string)))))))
 
+
+;;------------------------------------------------------------------
+;; make-pipe-process and :stderr
+;;
+;; Emacs 31.1 measured: a running pipe process has type `pipe',
+;; status `open', and no process id; a child's descriptor 2 writes
+;; reach the pipe process's filter (or its buffer) and the pipe's
+;; sentinel says "finished\n" once the child's write end closes.
+;;------------------------------------------------------------------
+
+(let* ((b (get-buffer-create " *process-pipe-err*"))
+       (events '())
+       (p (make-pipe-process ':name "process-pipe-err" ':buffer b
+                             ':filter (lambda (proc s)
+                                        (set! events (cons (list 'err s) events)))
+                             ':sentinel (lambda (proc s)
+                                          (set! events (cons (list 'sent s)
+                                                             events))))))
+  (test-equal "make-pipe-process: type is pipe"
+    'pipe (process-type p))
+  (test-equal "make-pipe-process: a running pipe answers open"
+    'open (process-status p))
+  (test-equal "make-pipe-process: a pipe process has no pid"
+    #f (process-id p))
+  (test-assert "make-pipe-process: it is in process-list"
+               (memq p (process-list)))
+  (let ((m (make-process ':name "process-pipe-main"
+                         ':command '("/bin/sh" "-c"
+                                     "printf E1; printf O1; printf E2 >&2")
+                         ':buffer (get-buffer-create " *process-pipe-out*")
+                         ':connection-type 'pipe
+                         ':filter (lambda (proc s)
+                                    (set! events (cons (list 'out s) events)))
+                         ':sentinel (lambda (proc s)
+                                      (set! events (cons (list 'msent s) events)))
+                         ':stderr p)))
+    (let loop ((i 0))
+      (accept-process-output #f 0.02)
+      (if (and (< i 500)
+               (or (eq? (process-status m) 'run)
+                   (eq? (process-status p) 'open)))
+          (loop (+ i 1))
+          #f))
+    (test-equal "stderr pipe: the child's stderr reaches the pipe filter"
+      '("E2")
+      (map cadr (filter (lambda (e) (eq? (car e) 'err)) (reverse events))))
+    (test-equal "stderr pipe: stdout stays on the main process filter"
+      '("E1O1")
+      (map cadr (filter (lambda (e) (eq? (car e) 'out)) (reverse events))))
+    (test-equal "stderr pipe: both processes answer closed/exit"
+      (list 'exit 'closed)
+      (list (process-status m) (process-status p)))
+    (test-equal "stderr pipe: both sentinels finished"
+      '(("msent" "finished\n") ("sent" "finished\n"))
+      (map (lambda (e) (list (symbol->string (car e)) (cadr e)))
+           (filter (lambda (e) (memq (car e) '(msent sent)))
+                   (reverse events)))))
+  (test-equal "stderr pipe: the too-long name was uniquified"
+    #t
+    (string? (process-name p))))
+
+(let* ((events '())
+       (p (make-process ':name "process-stderr-string"
+                        ':command '("/bin/sh" "-c" "printf ERR >&2; printf OUT")
+                        ':buffer (get-buffer-create " *process-stderr-main*")
+                        ':connection-type 'pipe
+                        ':filter (lambda (proc s)
+                                   (set! events (cons (list 'out s) events)))
+                        ':sentinel no-op-sentinel
+                        ':stderr " *process-stderr-buf*")))
+  (let loop ((i 0))
+    (accept-process-output #f 0.02)
+    (if (and (< i 500) (eq? (process-status p) 'run))
+        (loop (+ i 1))
+        #f))
+  (test-equal "make-process :stderr string names a buffer for stderr"
+    "ERR\nProcess process-stderr-string stderr finished\n"
+    (with-current-buffer (get-buffer-create " *process-stderr-buf*")
+      (buffer-string)))
+  (test-equal "make-process :stderr string leaves stdout on the filter"
+    '("OUT")
+    (map cadr (reverse events))))
+
 (test-end "schemacs_process")

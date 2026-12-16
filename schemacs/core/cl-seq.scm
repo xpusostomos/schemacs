@@ -63,19 +63,21 @@
   (import (scheme base)
           ;; `list-head' is `cl-remove''s `:count' selection - R7RS has
           ;; `list-tail' but no counterpart for the front of a list.
-          (only (guile) list-head hash-clear!)
+          (only (guile) list-head hash-clear! while)
           ;; `length' and `elt' are `fns.c`'s, and `cl--position`'s
           ;; non-list arm reads a sequence through them; `%assq' and
           ;; `%assoc' are the Emacs-faithful association walks
           ;; `cl-assoc` falls back to when no keyword was given.
           (only (schemacs fns) elt %length nthcdr %assq %assoc rassq
-                             copy-sequence))
+                             copy-sequence clrhash))
 
   (export cl-member cl-assoc cl-rassoc cl-subsetp
           cl-set-difference cl-intersection cl-delete-duplicates
           cl-position cl-find cl-find-if cl-find-if-not
           cl-adjoin cl--adjoin cl-union
           cl-substitute cl-nsubstitute
+          cl-count cl-count-if cl-count-if-not cl-mismatch
+          cl-set-exclusive-or
           cl-every cl-some cl-remove cl-delete cl-remove-if cl-remove-if-not
           cl-remove-duplicates
           clrhash)
@@ -598,10 +600,134 @@
                                      (cons (car rest) list1))))
                        (loop (cdr rest)))))))))
 
-    (define (clrhash table)
-      ;; GNU Emacs's `clrhash' (`cl-seq.el'): clear TABLE and answer it.
-      (hash-clear! table)
-      table)
+    (define (cl-count item seq . cl-keys)
+      ;; GNU Emacs's `cl-count' (`cl-seq.el:597'): "Count the number of
+      ;; occurrences of ITEM in SEQ." The C's `while' pops a list or
+      ;; indexes a vector/string; the list walk steps a local `s'.
+      ;;--------------------------------------------------------------
+      (let ((keys (%cl-parse-keywords cl-keys
+                                      '(:test :test-not :key :if :if-not
+                                        :start :end))))
+        (let ((start (or (cl-sequence-keys-start keys) 0))
+              (end (cl-sequence-keys-end keys))
+              (count 0))
+          (or end (set! end (%length seq)))
+          (let ((s (if (pair? seq) (nthcdr start seq) #f)))
+            (while (< start end)
+              (let ((x (if (pair? seq)
+                           (let ((v (car s)))
+                             (set! s (cdr s))
+                             v)
+                           (elt seq start))))
+                (if (%cl-check-test keys item x)
+                    (set! count (+ count 1))))
+              (set! start (+ start 1))))
+          count)))
+
+    (define (cl-count-if pred list . cl-keys)
+      ;; GNU Emacs's `cl-count-if' (`cl-seq.el:613'): "Count the number
+      ;; of items satisfying PREDICATE in SEQ."
+      ;;--------------------------------------------------------------
+      (apply cl-count pred list ':test (lambda (f x) (f x)) cl-keys))
+
+    (define (cl-count-if-not pred list . cl-keys)
+      ;; GNU Emacs's `cl-count-if-not' (`cl-seq.el:621'): "Count the
+      ;; number of items not satisfying PREDICATE in SEQ."
+      ;;--------------------------------------------------------------
+      (apply cl-count pred list ':test-not (lambda (f x) (f x)) cl-keys))
+
+    (define (cl-mismatch seq1 seq2 . cl-keys)
+      ;; GNU Emacs's `cl-mismatch' (`cl-seq.el:629'): "Compare SEQ1 with
+      ;; SEQ2, return index of first mismatching element. Return nil if
+      ;; the sequences match. If one sequence is a prefix of the other,
+      ;; the return value indicates the end of the shorter sequence."
+      ;;--------------------------------------------------------------
+      (let loop ((rest cl-keys) (seen '())
+                 (test #f) (test-not #f) (key #f) (from-end #f)
+                 (start1 #f) (end1 #f) (start2 #f) (end2 #f))
+        (if (null? rest)
+            (let* ((allowed '(:test :test-not :key :from-end
+                              :start1 :end1 :start2 :end2))
+                   (keys (%make-cl-sequence-keys
+                          test test-not key #f #f
+                          start1 end1 from-end #f))
+                   (start1 (or start1 0))
+                   (start2 (or start2 0)))
+              (or end1 (set! end1 (%length seq1)))
+              (or end2 (set! end2 (%length seq2)))
+              (let ((check-match
+                     (lambda (x y)
+                       (let ((kx (%cl-check-key keys x))
+                             (ky (%cl-check-key keys y)))
+                         (if test
+                             (eq? (not (test kx ky)) test-not)
+                             (eqv? kx ky))))))
+                (if from-end
+                    (begin
+                      (while (and (< start1 end1) (< start2 end2)
+                                  (check-match (elt seq1 (- end1 1))
+                                               (elt seq2 (- end2 1))))
+                        (set! end1 (- end1 1))
+                        (set! end2 (- end2 1)))
+                      (and (or (< start1 end1) (< start2 end2))
+                           (- end1 1)))
+                    (let ((p1 (and (or (null? seq1) (pair? seq1))
+                                   (nthcdr start1 seq1)))
+                          (p2 (and (or (null? seq2) (pair? seq2))
+                                   (nthcdr start2 seq2))))
+                      (while (and (< start1 end1) (< start2 end2)
+                                  (check-match (if p1 (car p1) (elt seq1 start1))
+                                               (if p2 (car p2) (elt seq2 start2))))
+                        (set! p1 (and p1 (cdr p1)))
+                        (set! p2 (and p2 (cdr p2)))
+                        (set! start1 (+ start1 1))
+                        (set! start2 (+ start2 1)))
+                      (and (or (< start1 end1) (< start2 end2))
+                           start1)))))
+            (let* ((k (car rest))
+                   (rest (cdr rest)))
+              (unless (memq k '(:test :test-not :key :from-end
+                                :start1 :end1 :start2 :end2))
+                (error "Bad keyword argument ~a" k))
+              (unless (pair? rest)
+                (error "Bad keyword argument ~a" k))
+              (let ((v (car rest)) (rest (cdr rest)))
+                (if (memq k seen)
+                    (loop rest seen test test-not key from-end
+                          start1 end1 start2 end2)
+                    (let ((seen (cons k seen)))
+                      (case k
+                        ((:test) (loop rest seen v test-not key from-end
+                                       start1 end1 start2 end2))
+                        ((:test-not) (loop rest seen test v key from-end
+                                           start1 end1 start2 end2))
+                        ((:key) (loop rest seen test test-not v from-end
+                                      start1 end1 start2 end2))
+                        ((:from-end) (loop rest seen test test-not key v
+                                           start1 end1 start2 end2))
+                        ((:start1) (loop rest seen test test-not key from-end
+                                         v end1 start2 end2))
+                        ((:end1) (loop rest seen test test-not key from-end
+                                       start1 v start2 end2))
+                        ((:start2) (loop rest seen test test-not key from-end
+                                         start1 end1 v end2))
+                        ((:end2) (loop rest seen test test-not key from-end
+                                       start1 end1 start2 v))))))))))
+
+    (define (cl-set-exclusive-or list1 list2 . cl-keys)
+      ;; GNU Emacs's `cl-set-exclusive-or' (`cl-seq.el:964'): "Combine
+      ;; LIST1 and LIST2 using a set-exclusive-or operation. The
+      ;; resulting list contains all items appearing in exactly one of
+      ;; LIST1, LIST2." The C's nil tests are `null' and `equal' opens.
+      ;;--------------------------------------------------------------
+      (let ((list1 (if (pair? list1) list1 '()))
+            (list2 (if (pair? list2) list2 '())))
+        (cond ((null? list1) list2)
+              ((null? list2) list1)
+              ((equal? list1 list2) '())
+              (else
+               (append (apply cl-set-difference list1 list2 cl-keys)
+                       (apply cl-set-difference list2 list1 cl-keys))))))
 
     (define (cl-every pred seq . rest)
       ;; GNU Emacs's `cl-every' (`cl-extra.el:227'): "Return true if

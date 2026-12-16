@@ -37,6 +37,7 @@
 
   (export
    *process-environment* initial-environment
+   %child-environment
    setenv-internal setenv getenv getenv-internal with-environment-variables
    env--substitute-vars-regexp
    substitute-env-vars
@@ -285,5 +286,59 @@ is \"DISPLAY\", it searches the `initial-environment' list."
                           ;; value))'
                           (loop (+ (match-beginning 0) (string-length value))
                                 (replace-match value #t #t string))))))))))))
+
+
+    ;;----------------------------------------------------------------
+    ;; `make_environment_block' - `callproc.c:1816'
+    ;;----------------------------------------------------------------
+    ;;
+    ;; The child environment is `process-environment', deduplicated the
+    ;; C's way: `add_env' keeps the *first* definition of each name.
+    ;; Passing duplicate `NAME=VALUE' entries to execve is not the same
+    ;; thing - bash resolves a repeated `TERM=dumb' against a later
+    ;; `TERM=xterm-256color' to the last one, where Emacs's C block
+    ;; has only the first.  `PWD' is prepended with the directory being
+    ;; used, if the initial environment had a `PWD'; entries without
+    ;; `=' are placeholders removed at the end (the C's "Remove
+    ;; variable names without values", `:1931'), but a lone name that
+    ;; comes before a `NAME=VALUE' entry hides the latter's value, as
+    ;; `add_env' compares names up to `=' or end.
+
+    (define (%pwd-value dir)
+      ;; The C's `pwd_var`: DIR without trailing slashes, leaving "/"
+      ;; and "//" alone (`callproc.c:1836').
+      (let ((len (string-length dir)))
+        (let loop ((i len))
+          (if (and (> i 2) (char=? (string-ref dir (- i 1)) #\/))
+              (loop (- i 1))
+              (substring dir 0 i)))))
+
+    (define (%env-name entry)
+      (let ((eq (string-search "=" entry)))
+        (if eq (substring entry 0 eq) entry)))
+
+    (define (%child-environment dir)
+      (let* ((has-pwd (getenv-internal "PWD" initial-environment))
+             (out '()))
+        (define (add! entry)
+          (let ((name (%env-name entry)))
+            (if (and (string-search "=" entry)
+                     (let loop ((l out))
+                       (and (pair? l)
+                            (if (string=? (%env-name (car l)) name)
+                                #t
+                                (loop (cdr l))))))
+                #f
+                (set! out (cons entry out)))))
+        (when has-pwd
+          (add! (string-append "PWD=" (%pwd-value dir))))
+        (let loop ((env (*process-environment*)))
+          (if (and (pair? env) (string? (car env)))
+              (begin (add! (car env)) (loop (cdr env)))))
+        (let loop ((l (reverse out)) (res '()))
+          (cond ((null? l) (reverse res))
+                ((not (string-search "=" (car l)))
+                 (loop (cdr l) res))
+                (else (loop (cdr l) (cons (car l) res)))))))
 
     ))

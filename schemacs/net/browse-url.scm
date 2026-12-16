@@ -30,16 +30,21 @@
           (only (schemacs command)
                 define-command called-interactively? current-prefix-arg)
           (only (schemacs editfns)
-                buffer-substring-no-properties region-beginning region-end)
+                buffer-substring-no-properties region-beginning region-end point)
           (only (schemacs simple) region-active-p)
           (only (schemacs search)
                 string-match string-match-p replace-match)
           (only (schemacs thingatpt) thing-at-point)
+          (only (schemacs mouse) mouse-set-point)
+          (only (schemacs keyboard) *last-nonmenu-event*)
+          (only (schemacs textprop) get-text-property)
           (only (schemacs subr) user-error replace-regexp-in-string)
           (only (schemacs core syntax-macros) dolist))
 
   (export browse-url browse-url-xdg-open browse-url-default-browser
-          browse-url-browser-function browse-url-new-window-flag
+          browse-url-browser-function browse-url-secondary-browser-function
+          browse-url-new-window-flag browse-url-button-open
+          browse-url-button-open-url
           browse-url-handlers browse-url-default-handlers
           browse-url-button-regexp browse-url-default-scheme
           browse-url-transform-alist browse-url-can-use-xdg-open
@@ -215,6 +220,45 @@ Also see `browse-url-secondary-browser-function' and
     ;; this tree's standard is the procedure, so the declaration follows
     ;; its definition - a placement departure. `browse-url-at-point',
     ;; `browse-url-at-mouse' and `browse-url-of-file' are not ported.
+
+    (define-custom browse-url-secondary-browser-function
+      browse-url-default-browser
+      "Function used to launch an alternative browser.
+
+This browser is used as the secondary browser choice, typically
+when a prefix argument is given to a URL-opening command in those
+modes that support this (for instance `browse-url-at-point',
+`goto-addr-at-point', eww or shr)."
+      :type 'function
+      :group 'browse-url)
+
+    (define-command (browse-url-button-open . args)
+      "Follow the link under point using `browse-url'.
+If SECONDARY (the prefix if used interactively), open with the
+secondary browser instead of the default one."
+      (interactive (list (current-prefix-arg) (*last-nonmenu-event*)))
+      (let ((secondary (and (pair? args) (car args)))
+            (mouse-event (and (pair? args) (pair? (cdr args)) (cadr args))))
+        (mouse-set-point mouse-event)
+        (let ((url (get-text-property (point) 'browse-url-data)))
+          (unless url
+            (error "No URL under point"))
+          (let ((browse-url-browser-function
+                 (if secondary
+                     (browse-url-secondary-browser-function)
+                     (browse-url-browser-function))))
+            (browse-url url)))))
+
+    (define-command (browse-url-button-open-url url)
+      "Open URL using `browse-url'.
+If `current-prefix-arg' is non-nil, use
+`browse-url-secondary-browser-function' instead."
+      (interactive "sURL: ")
+      (let ((browse-url-browser-function
+             (if (current-prefix-arg)
+                 (browse-url-secondary-browser-function)
+                 (browse-url-browser-function))))
+        (browse-url url)))
 
     (define (browse-url-select-handler url . kind-arg)
       ;; GNU Emacs's `browse-url-select-handler' (`browse-url.el:622`):

@@ -44,9 +44,10 @@
     (only (schemacs character) kbd)
     (scheme base)
     (scheme char)
+    (only (guile) caddr)
     (prefix (schemacs keymap) km:)
     (only (schemacs command)
-          current-prefix-arg define-command)
+          current-prefix-arg define-command prefix-numeric-value)
     
     ;; The line arithmetic is `editfns.c`'s and lives there now.
     (only (schemacs editfns)
@@ -127,6 +128,8 @@
    list-buffers
    list-buffers--refresh
    list-buffers-noselect
+   Buffer-menu-files-only set!Buffer-menu-files-only
+   Buffer-menu-show-internal set!Buffer-menu-show-internal
    )
 
   (begin
@@ -289,15 +292,33 @@ number."
             (Buffer-menu--pretty-file-name (text-editor-file-name buffer)
                                            buffer)))
 
-    (define (Buffer-menu--listed? buffer)
+    (define (Buffer-menu-files-only)
+      "Non-nil if the current Buffer Menu lists only file buffers."
+      (buffer-local-value (current-buffer) 'Buffer-menu-files-only #f))
+
+    (define (set!Buffer-menu-files-only value)
+      (set-buffer-local-value! (current-buffer) 'Buffer-menu-files-only value))
+
+    (define (Buffer-menu-show-internal)
+      "Non-nil if the current Buffer Menu lists internal buffers."
+      (buffer-local-value (current-buffer) 'Buffer-menu-show-internal #f))
+
+    (define (set!Buffer-menu-show-internal value)
+      (set-buffer-local-value! (current-buffer) 'Buffer-menu-show-internal value))
+
+    (define (Buffer-menu--listed? buffer menu show-internal files-only)
       ;; Whether the list shows this buffer: GNU Emacs's filter, which is
       ;; "not a buffer whose name starts with a space" - those are its
-      ;; internal buffers - and never the list buffer itself.
+      ;; internal buffers - and never the list buffer itself. SHOW-INTERNAL
+      ;; and FILES-ONLY are the menu buffer's buffer-local values.
       ;;--------------------------------------------------------------
-      (let ((name (buffer-name buffer)))
+      (let ((name (buffer-name buffer))
+            (file (text-editor-file-name buffer)))
         (and (> (string-length name) 0)
-             (not (char=? (string-ref name 0) #\space))
-             (not (string=? name "*Buffer List*")))))
+             (or show-internal
+                 (not (char=? (string-ref name 0) #\space)))
+             (not (string=? name "*Buffer List*"))
+             (or file (not files-only)))))
 
     (define (list-buffers--refresh . args)
       ;; The rows of the buffer list, which is what the mode calls for its
@@ -315,10 +336,27 @@ number."
              ;; the tags are only in the text - GNU Emacs's
              ;; `(marked-buffers (Buffer-menu-marked-buffers))', the first
              ;; binding of its `list-buffers--refresh'.
-             (marked (Buffer-menu-marked-buffers menu)))
-        (let loop ((rest (buffer-list)) (entries '()))
+             (marked (Buffer-menu-marked-buffers menu))
+             (show-internal
+              (buffer-local-value menu 'Buffer-menu-show-internal #f))
+             (files-only
+              (buffer-local-value menu 'Buffer-menu-files-only #f))
+             (filter-predicate
+              (buffer-local-value menu 'Buffer-menu-filter-predicate #f))
+             (buffer-list-arg
+              (buffer-local-value menu 'Buffer-menu-buffer-list #f))
+             (candidates
+              (cond
+               ((procedure? buffer-list-arg) (buffer-list-arg))
+               ((pair? buffer-list-arg)
+                buffer-list-arg)
+               (else (buffer-list)))))
+        (let loop ((rest candidates) (entries '()))
           (cond ((null? rest) (reverse entries))
-                ((Buffer-menu--listed? (car rest))
+                ((and (Buffer-menu--listed? (car rest) menu
+                                            show-internal files-only)
+                      (or (not (procedure? filter-predicate))
+                          (filter-predicate (car rest))))
                  (loop (cdr rest)
                        (cons (cons (car rest)
                                    (Buffer-menu--row-for (car rest) old-buffer
@@ -326,16 +364,31 @@ number."
                              entries)))
                 (else (loop (cdr rest) entries))))))
 
-    (define (list-buffers-noselect)
+    (define (list-buffers-noselect . args)
       ;; The `*Buffer List*' buffer, filled in and set up: GNU Emacs's
       ;; `list-buffers-noselect'. The buffer is made once and redrawn
       ;; afterwards, so that a window already showing it goes on showing
-      ;; it.
+      ;; it. Optional FILES-ONLY, BUFFER-LIST and FILTER-PREDICATE are
+      ;; Emacs's (`buff-menu.el:764').
       ;;--------------------------------------------------------------
-      (let ((old-buffer (current-buffer))
-            (buffer (get-buffer-create "*Buffer List*")))
+      (let* ((files-only (and (pair? args) (car args)))
+             (buffer-list-arg (and (pair? args) (pair? (cdr args))
+                                   (cadr args)))
+             (filter-predicate (and (pair? args) (pair? (cdr args))
+                                    (pair? (cddr args))
+                                    (caddr args)))
+             (old-buffer (current-buffer))
+             (buffer (get-buffer-create "*Buffer List*")))
         (with-current-buffer buffer
           (set!buffer-local-keymap buffer buffer-menu-mode-map)
+          (set-buffer-local-value! buffer 'Buffer-menu-files-only
+                                   (and files-only
+                                        (>= (prefix-numeric-value files-only) 0)))
+          (set-buffer-local-value! buffer 'Buffer-menu-buffer-list
+                                   buffer-list-arg)
+          (set-buffer-local-value! buffer 'Buffer-menu-filter-predicate
+                                   filter-predicate)
+          (set-buffer-local-value! buffer 'Buffer-menu-show-internal #f)
           ;; `tabulated-list-mode' sets `revert-buffer-function' to
           ;; `tabulated-list-revert' (tabulated-list.el:872), which
           ;; runs the `tabulated-list-revert-hook' and prints again -

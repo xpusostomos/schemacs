@@ -63,9 +63,10 @@
   ;;     arm says `tmm-prompt` is not ported.
   ;;   * **touch input**: there is none, so `tab-line-track-tap` answers
   ;;     t for every event and the `touchscreen-begin` arms are dead.
-  ;;   * **`tab-line-tabs-buffer-group-by-project`**: `project.el` is not
-  ;;     ported. The group *function* is a defcustom, so a user's own
-  ;;     grouping works.
+  ;;   * **`tab-line-tabs-buffer-group-by-project`** is carried, on
+  ;;     `(schemacs progmodes project)`'s `project-current` and
+  ;;     `project-name`; the group *function* is a defcustom, so a user's
+  ;;     own grouping works too.
   ;;   * `switch-to-buffer-obey-display-actions` (there are no display
   ;;     actions) and `repeat-mode` (`tab-line-switch-repeat-map` is
   ;;     defined but nothing reads it).
@@ -153,7 +154,10 @@
           seq-do-indexed seq-drop seq-difference seq-filter seq-find
           seq-group-by seq-keep seq-position seq-remove seq-sort
           seq-sort-by seq-subseq seq-take seq-uniq)
-    (only (schemacs core derived) buffer-match-p derived-mode-p))
+    (only (schemacs core derived) buffer-match-p derived-mode-p)
+    ;; `tab-line-tabs-buffer-group-by-project` reads `project-current`'s
+    ;; project and its name.
+    (only (schemacs progmodes project) project-current project-name))
 
   (export
    ;; the commands
@@ -172,6 +176,7 @@
    tab-line-tabs-window-buffers tab-line-tabs-fixed-window-buffers
    tab-line-tabs-mode-buffers tab-line-tabs-buffer-list
    tab-line-tabs-buffer-groups tab-line-tabs-buffer-group-by-mode
+   tab-line-tabs-buffer-group-by-project
    tab-line-tabs-buffer-group-name tab-line-tabs-buffer-group-sort-by-name
    tab-line-tabs-non-excluded tab-line-tabs-buffer-list-function
    tab-line-tab-name-buffer tab-line-tab-name-format-default
@@ -415,6 +420,19 @@ When a function, it is called with the tab as its argument."
                                      (*tab-line-tabs-buffer-groups*))))
                 (and group (cdr group)))
               mode))))
+
+    (define (tab-line-tabs-buffer-group-by-project . args)
+      ;; GNU Emacs's `tab-line-tabs-buffer-group-by-project` (`:517`):
+      ;; "Group tab buffers by project name."
+      ;;--------------------------------------------------------------
+      (let ((buffer (if (pair? args) (car args) #f)))
+        (let ((project (if buffer
+                           (with-current-buffer buffer
+                             (project-current))
+                           (project-current))))
+          (if project
+              (project-name project)
+              "No project"))))
 
     (define (tab-line-tabs-buffer-group-name . args)
       ;; GNU Emacs's `tab-line-tabs-buffer-group-name` (`:502`).

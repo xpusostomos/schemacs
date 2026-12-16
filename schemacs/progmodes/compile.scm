@@ -207,11 +207,11 @@
    *compilation-filter-start* *compilation-hidden-output*
    compilation-first-column set!compilation-first-column
    compilation-parse-errors-filename-function
-   compilation-process-setup-function compilation-buffer-name-function
+   compilation-process-setup-function *compilation-buffer-name-function*
    *compilation-finish-functions* compilation-in-progress
    *compilation-error-regexp-alist* compilation-error-regexp-alist
    set!compilation-error-regexp-alist *compilation-error-case-fold-search*
-   compilation-error-regexp-alist-alist compilation-directory
+   compilation-error-regexp-alist-alist *compilation-directory* compilation-directory
    compilation-directory-matcher compilation-page-delimiter
    compilation-error compilation-arguments set!compilation-arguments
    compilation-num-errors-found compilation-num-warnings-found
@@ -351,7 +351,10 @@ This can also be a list of regexps."
     (define compilation-parse-errors-filename-function identity)
     ;; GNU Emacs's default is `ignore' (`compile.el:139').
     (define compilation-process-setup-function ignore)
-    (define compilation-buffer-name-function #f)
+    (define *compilation-buffer-name-function* (make-parameter #f))
+    ;; ^ GNU Emacs's `compilation-buffer-name-function` (`compile.el:146`),
+    ;; a defvar holding a function; project.el `let`-binds it, which is
+    ;; the tree's test for a parameter.
     (define *compilation-finish-functions* (make-parameter '()))
     (define compilation-in-progress '())
 
@@ -1728,7 +1731,7 @@ or nil."
       ;; `compile.el:2012'.
       ;;--------------------------------------------------------------
       ((or name-function
-           compilation-buffer-name-function
+           (*compilation-buffer-name-function*)
            compilation--default-buffer-name)
        name-of-mode))
 

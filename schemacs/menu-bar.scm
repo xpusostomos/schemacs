@@ -19,8 +19,8 @@
   ;;
   ;;   File: "Print" is the two `lpr.el` entries; the four PostScript
   ;;     ones (ps-print), Undelete Frame (frame.c's deleted-frame ring),
-  ;;     New Frame on Monitor/Display Server, Recover Crashed Session
-  ;;     (auto-save) and the project entries (project.el) are not here.
+  ;;     New Frame on Monitor/Display Server and Recover Crashed Session
+  ;;     (auto-save) are not here.
   ;;
   ;;   Edit: "Go To" is Goto Line, Goto Beginning and Goto End - the
   ;;     xref and tags items are not ported - and "Fill" is here.
@@ -40,10 +40,11 @@
   ;;     save-place/desktop, Battery/Time, Speedbar/Outlines, line
   ;;     numbers and Window Divider are not.
   ;;
-  ;;   Tools: Compile, the Shell Commands submenu and the three Ediff
-  ;;     menus (Compare, Merge, Apply Patch - `ediff-hook.scm`, which
-  ;;     carries the items whose commands this tree has); grep,
-  ;;     project, gdb, spell and vc are not ported.
+  ;;   Tools: Compile, Compile Project, the Project submenu, the Shell
+  ;;     Commands submenu and the three Ediff menus (Compare, Merge,
+  ;;     Apply Patch - `ediff-hook.scm`, which carries the items whose
+  ;;     commands this tree has); grep, gdb, spell and vc are not
+  ;;     ported.
   ;;
   ;;   Help: the Describe submenu (buffer modes, key, command,
   ;;     function, variable, face, bindings, coding system). The manuals,
@@ -168,6 +169,13 @@
     (only (schemacs buffer) buffer-local-keymap)
     ;; The menu itself - `x-popup-menu` (`menu.c:1433`).
     (only (schemacs menu) x-popup-menu)
+    ;; The Project menu and the project entries in File/Edit/Tools/Buffers
+    ;; (`menu-bar.el:230`, `:366`, `:420`, `:1788`, `:1810`, `:1931`,
+    ;; `:2458`). Every item holds its command *symbol*, as Emacs's data
+    ;; does, so this library needs no import from project.el; project.scm
+    ;; imports `menu-bar-project-item` back for the mode-line map. Importing
+    ;; project here would close the cycle project -> shell -> bookmark ->
+    ;; menu-bar.
     (only (schemacs dired) dired dired-from-menubar)
     ;; The predicates the `:enable` expressions read. They are evaluated
     ;; by `menu-item-eval-property` when the bar is built, in the
@@ -242,6 +250,7 @@
    menu-bar-custom-menu
    menu-bar-file-menu menu-bar-edit-menu menu-bar-print-menu
    menu-bar-goto-menu menu-bar-options-menu menu-bar-tools-menu
+   menu-bar-project-menu menu-bar-project-item
    menu-bar-help-menu menu-bar-describe-menu
    menu-bar-line-wrapping-menu menu-bar-showhide-menu
    menu-bar-showhide-scroll-bar-menu menu-bar-showhide-fringe-menu
@@ -1124,12 +1133,14 @@ by \"Save Options\" in Custom buffers."
 
     (define menu-bar-shell-commands-menu
       ;; GNU Emacs's `menu-bar-shell-commands-menu` (`menu-bar.el:1785`),
-      ;; less "Run Shell" (the `shell` command is not ported) and the
-      ;; project entry.
+      ;; less "Run Shell" (the `shell` command is not ported).
       (let ((menu (make-sparse-keymap "Shell Commands")))
-        ;; The C's definition order (`menu-bar.el:1795-1806`), and so its
+        ;; The C's definition order (`menu-bar.el:1787-1806`), and so its
         ;; display order reversed: Shell Command..., Shell Command on
-        ;; Region..., Async Shell Command...
+        ;; Region..., Async Shell Command..., Run Shell In Project.
+        (define-key menu (kbd "<project-interactive-shell>")
+          '(menu-item "Run Shell In Project" project-shell
+                      :help "Run a subshell interactively, in the current project's root directory"))
         (define-key menu (kbd "<async-shell-command>")
           '(menu-item "Async Shell Command..." async-shell-command
                       :help "Invoke a shell command asynchronously in background"))
@@ -1142,10 +1153,83 @@ by \"Save Options\" in Custom buffers."
                       :help "Invoke a shell command and catch its output"))
         menu))
 
+    (define menu-bar-project-menu
+      ;; GNU Emacs's `menu-bar-project-menu` (`menu-bar.el:1810`).
+      (let ((menu (make-sparse-keymap "Project")))
+        (define-key menu (kbd "<project-execute-extended-command>")
+          '(menu-item "Execute Extended Command..." project-execute-extended-command
+                      :help "Execute an extended command in project root directory"))
+        (define-key menu (kbd "<project-query-replace-regexp>")
+          '(menu-item "Query Replace Regexp..." project-query-replace-regexp
+                      :help "Interactively replace a regexp in files belonging to current project"))
+        (define-key menu (kbd "<project-or-external-find-regexp>")
+          '(menu-item "Find Regexp Including External Roots..." project-or-external-find-regexp
+                      :help "Search for a regexp in files belonging to current project or external files"))
+        (define-key menu (kbd "<project-find-regexp>")
+          '(menu-item "Find Regexp..." project-find-regexp
+                      :help "Search for a regexp in files belonging to current project"))
+        (define-key menu (kbd "<separator-project-search>") menu-bar-separator)
+        (define-key menu (kbd "<project-kill-buffers>")
+          '(menu-item "Kill Buffers..." project-kill-buffers
+                      :help "Kill the buffers belonging to the current project"))
+        (define-key menu (kbd "<project-list-buffers>")
+          '(menu-item "List Buffers" project-list-buffers
+                      :help "Pop up a window listing all Emacs buffers belonging to current project"))
+        (define-key menu (kbd "<project-switch-to-buffer>")
+          '(menu-item "Switch To Buffer..." project-switch-to-buffer
+                      :help "Prompt for a buffer belonging to current project, and switch to it"))
+        (define-key menu (kbd "<separator-project-buffers>") menu-bar-separator)
+        (define-key menu (kbd "<project-async-shell-command>")
+          '(menu-item "Async Shell Command..." project-async-shell-command
+                      :help "Invoke a shell command in project root asynchronously in background"))
+        (define-key menu (kbd "<project-shell-command>")
+          '(menu-item "Shell Command..." project-shell-command
+                      :help "Invoke a shell command in project root and catch its output"))
+        (define-key menu (kbd "<project-eshell>")
+          '(menu-item "Run Eshell" project-eshell
+                      :help "Run eshell for the current project"))
+        (define-key menu (kbd "<project-shell>")
+          '(menu-item "Run Shell" project-shell
+                      :help "Run a subshell interactively, in the current project's root directory"))
+        (define-key menu (kbd "<project-compile>")
+          '(menu-item "Compile..." project-compile
+                      :help "Invoke compiler or Make for current project, view errors"))
+        (define-key menu (kbd "<separator-project-programs>") menu-bar-separator)
+        (define-key menu (kbd "<project-switch-project>")
+          '(menu-item "Switch Project..." project-switch-project
+                      :help "Switch to another project and then run a command"))
+        (define-key menu (kbd "<project-customize-dirlocals>")
+          '(menu-item "Customize Directory Local Variables" project-customize-dirlocals
+                      :help "Customize current project Directory Local Variables."))
+        (define-key menu (kbd "<project-vc-dir>")
+          '(menu-item "VC Dir" project-vc-dir
+                      :help "Show the VC status of the project repository"))
+        (define-key menu (kbd "<project-dired>")
+          '(menu-item "Open Project Root" project-dired
+                      :help "Read the root directory of the current project, to operate on its files"))
+        (define-key menu (kbd "<project-find-dir>")
+          '(menu-item "Open Directory..." project-find-dir
+                      :help "Open existing directory that belongs to current project"))
+        (define-key menu (kbd "<project-or-external-find-file>")
+          '(menu-item "Open File Including External Roots..." project-or-external-find-file
+                      :help "Open existing file that belongs to current project or its external roots"))
+        (define-key menu (kbd "<project-open-file>")
+          '(menu-item "Open File..." project-find-file
+                      :help "Open an existing file that belongs to current project"))
+        menu))
+
+    (define menu-bar-project-item
+      (list 'menu-item "Project" menu-bar-project-menu))
+    ;; Emacs's `menu-bar.el:1836` is a `(defvar ... `(menu-item "Project"
+    ;; ,menu-bar-project-menu))`; the list is the same data, and
+    ;; `parse_menu_item` evaluates its `:filter`/`:enable` slots here.
+    ;; The mode-line binding is made in project.scm, which imports this
+    ;; name (Emacs preloads menu-bar, so there it is bound at load).
+
     (define menu-bar-tools-menu
       ;; GNU Emacs's `menu-bar-tools-menu` (`menu-bar.el:1677`), less the
-      ;; grep, project, gdb, spell, ediff, vc, mail, calendar and games
-      ;; entries - see the header.
+      ;; grep, gdb, spell, ediff, vc, mail, calendar and games entries -
+      ;; see the header.
       (let ((menu (make-sparse-keymap "Tools")))
         ;; The Ediff group - `menu-bar.el:1900'-`:1904`, in the C's
         ;; definition order (`define-key` prepends, so the display
@@ -1157,6 +1241,11 @@ by \"Save Options\" in Custom buffers."
           `(menu-item "Merge" ,menu-bar-ediff-merge-menu))
         (define-key menu (kbd "<compare>")
           `(menu-item "Compare (Ediff)" ,menu-bar-ediff-menu))
+        (define-key menu (kbd "<project>")
+          menu-bar-project-item)
+        (define-key menu (kbd "<project-compile>")
+          '(menu-item "Compile Project..." project-compile
+                      :help "Invoke compiler or Make for current project, view errors"))
         (define-key menu (kbd "<compile>")
           '(menu-item "Compile..." compile
                       :help "Invoke compiler or Make in current buffer's directory, view errors"))
@@ -1314,12 +1403,22 @@ by \"Save Options\" in Custom buffers."
           '(menu-item "Insert File..." insert-file
                       :help "Insert another file into current buffer"))
 
+        (define-key menu (kbd "<project-dired>")
+          '(menu-item "Open Project Directory" project-dired
+                      :enable (menu-bar-non-minibuffer-window-p)
+                      :help "Read the root directory of the current project, to operate on its files"))
+
         ;; "Open Directory..." binds `dired-from-menubar` in the C
         ;; (`menu-bar.el:235`), a command of its own so that a remapping
         ;; of `dired` cannot make a menu click do the wrong thing.
         (define-key menu (kbd "<open-directory>")
           '(menu-item "Open Directory..." dired-from-menubar
                       :help "Read a directory, to operate on its files"))
+
+        (define-key menu (kbd "<project-open-file>")
+          '(menu-item "Open File In Project..." project-find-file
+                      :enable (menu-bar-non-minibuffer-window-p)
+                      :help "Read existing file that belongs to current project into an Emacs buffer"))
 
         ;; "Open File..." binds `menu-find-file-existing`
         ;; (`menu-bar.el:243`), which reads a name that must name an
@@ -1394,6 +1493,10 @@ by \"Save Options\" in Custom buffers."
       ;; `project-query-replace-regexp`) and `fileloop-continue`.
       ;;--------------------------------------------------------------
       (let ((menu (make-sparse-keymap "Replace")))
+        (define-key menu (kbd "<project-replace>")
+          '(menu-item "Replace in Project Files..." project-query-replace-regexp
+                      :help "Interactively replace a regexp in files belonging to current project"))
+        (define-key menu (kbd "<separator-replace-tags>") menu-bar-separator)
         (define-key menu (kbd "<query-replace-regexp>")
           '(menu-item "Replace Regexp..." query-replace-regexp
                       :enable (not (buffer-read-only? (current-buffer)))
@@ -1512,6 +1615,10 @@ by \"Save Options\" in Custom buffers."
       ;; Repeat Backwards.
       ;;--------------------------------------------------------------
       (let ((menu (make-sparse-keymap "Search")))
+        (define-key menu (kbd "<project-search>")
+          '(menu-item "Search in Project Files..." project-find-regexp
+                      :help "Search for a regexp in files belonging to current project"))
+        (define-key menu (kbd "<separator-tag-search>") menu-bar-separator)
         (define-key menu (kbd "<repeat-search-back>")
           '(menu-item "Repeat Backwards"
                       nonincremental-repeat-search-backward
@@ -1863,7 +1970,7 @@ Buffers menu is regenerated."
 
     (define menu-bar-buffers-menu-command-entries
       ;; GNU Emacs's `menu-bar-buffers-menu-command-entries`
-      ;; (`menu-bar.el:2441`), less the two project entries
+      ;; (`menu-bar.el:2441`), including the two project entries
       ;; (`project-switch-to-buffer`, `project-list-buffers`).
       ;;
       ;; Each entry is `(KEY menu-item NAME COMMAND ...)`, which
@@ -1889,7 +1996,17 @@ Buffers menu is regenerated."
                   'menu-item
                   "List All Buffers"
                   'list-buffers
-                  ':help "Pop up a window listing all Emacs buffers")))
+                  ':help "Pop up a window listing all Emacs buffers")
+            (list 'select-buffer-in-project
+                  'menu-item
+                  "Select Buffer In Project..."
+                  'project-switch-to-buffer
+                  ':help "Prompt for a buffer belonging to current project, and switch to it")
+            (list 'list-buffers-in-project
+                  'menu-item
+                  "List Buffers In Project..."
+                  'project-list-buffers
+                  ':help "Pop up a window listing all Emacs buffers belonging to current project")))
 
     (define global-buffers-menu-map
       ;; GNU Emacs's `global-buffers-menu-map` (`menu-bar.el:50`), "just

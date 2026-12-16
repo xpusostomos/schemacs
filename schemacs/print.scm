@@ -47,7 +47,8 @@
   (export *standard-output* *print-echo-function*
           *print-length* *print-level* *print-quoted*
           prin1-to-string print-object-to-string
-          princ-to-string prin1 princ terpri print)
+          princ-to-string prin1 princ terpri print
+          external-debugging-output)
 
   (begin
 
@@ -128,6 +129,15 @@
           (display string dest))
          (else
           (error "Invalid printcharfun: ~a" dest)))))
+
+    (define (external-debugging-output character)
+      ;; GNU Emacs's `external-debugging-output' (`print.c:927'): write
+      ;; CHARACTER to stderr and return it.  Characters are passed as
+      ;; integers by Emacs's printcharfun protocol; accept a Scheme
+      ;; character too, as this tree's `%print-string` passes characters.
+      (let ((code (if (char? character) (char->integer character) character)))
+        (write-char (integer->char code) (current-error-port))
+        character))
 
     (define (prin1 object . printcharfun-arg)
       ;; GNU Emacs's `prin1' (`print.c:...`): "Output the printed

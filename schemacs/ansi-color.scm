@@ -62,6 +62,8 @@
           ansi-color-basic-faces-vector ansi-color-normal-colors-vector
           ansi-color-bright-colors-vector
           *ansi-color-apply-face-function*
+          ansi-color-apply-face-function
+          set!ansi-color-apply-face-function
           ansi-color-control-seq-regexp ansi-color--control-seq-fragment-regexp
           ansi-color-parameter-regexp
           ansi-color-for-comint-mode-on ansi-color-for-comint-mode-off
@@ -227,10 +229,10 @@ version of that color."
       :group 'ansi-colors)
 
     (define ansi-color-control-seq-regexp
-      "\033\\[[\x30-\x3F]*[\x20-\x2F]*[\x40-\x7E]")
+      "\x1b\\[[\x30-\x3F]*[\x20-\x2F]*[\x40-\x7E]")
 
     (define ansi-color--control-seq-fragment-regexp
-      "\033\\[[\x30-\x3F]*[\x20-\x2F]*\\|\033")
+      "\x1b\\[[\x30-\x3F]*[\x20-\x2F]*\\|\x1b")
 
     (define ansi-color-parameter-regexp "\\([0-9]*\\)[m;]")
 
@@ -519,7 +521,7 @@ control sequences into text properties."
                     (esc-end (point)))
                 (let ((old-start (marker-position start-marker)))
                   (set-marker start-marker esc-end)
-                  (funcall (*ansi-color-apply-face-function*)
+                  (funcall (ansi-color-apply-face-function)
                            old-start esc-beg
                            (ansi-color--face-vec-face face-vec)))
                 (when (char=? (char-before esc-end) #\m)
@@ -543,12 +545,12 @@ control sequences into text properties."
                    (= (point) (marker-position end-marker)))
               (begin
                 (goto-char (match-beginning 0))
-                (funcall (*ansi-color-apply-face-function*)
+                (funcall (ansi-color-apply-face-function)
                          start-marker (point)
                          (ansi-color--face-vec-face face-vec))
                 (set-marker start-marker (point)))
               (let ((faces (ansi-color--face-vec-face face-vec)))
-                (funcall (*ansi-color-apply-face-function*)
+                (funcall (ansi-color-apply-face-function)
                          start-marker end-marker faces)
                 (set-marker start-marker (and faces end-marker)))))
         (set-marker end-marker #f)))
@@ -565,6 +567,15 @@ control sequences into text properties."
 
     (define *ansi-color-apply-face-function*
       (make-parameter ansi-color-apply-overlay-face))
+    ;; ^ The global default (Emacs's defcustom).  `shell-mode`
+    ;; `setq-local`s it, so the reader a buffer-local value first, as
+    ;; `defcustom` + `make-local-variable` would.
+    (define (ansi-color-apply-face-function)
+      (buffer-local-value (current-buffer) '*ansi-color-apply-face-function*
+                          (*ansi-color-apply-face-function*)))
+    (define (set!ansi-color-apply-face-function v)
+      (set-buffer-local-value! (current-buffer) '*ansi-color-apply-face-function*
+                               v))
 
     (define (ansi-color-parse-sequence escape-sequence)
       "Return the list of SGR parameters in ESCAPE-SEQUENCE."

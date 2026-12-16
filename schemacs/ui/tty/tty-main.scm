@@ -123,6 +123,10 @@
     ;; `shell.el`'s `shell` command and `tmm.el`'s `M-` bound menu, loaded
     ;; so the editor has them without depending on the user's imports.scm.
     (only (schemacs shell))
+    ;; `project.el': C-x p and the three `project-other-*-command'
+    ;; bindings, and the `project-mode-line-format' construction
+    ;; registration the default mode line names.
+    (only (schemacs progmodes project))
     (only (schemacs tmm)))
 
   (export

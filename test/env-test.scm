@@ -129,4 +129,29 @@
     (with-environment-variables (("MAGIT_TEST_H" "v")) #f)
     (*process-environment*)))
 
+(test-equal "child environment keeps the first definition of a name"
+  '("TERM=dumb" "A=1" "B=2")
+  (parameterize ((*process-environment*
+                  (list "TERM=dumb" "A=1" "TERM=xterm-256color" "B=2" "A=3")))
+    (let loop ((l (%child-environment "/tmp/x")) (r '()))
+      (cond ((null? l) (reverse r))
+            ((string-prefix? "PWD=" (car l)) (loop (cdr l) r))
+            (else (loop (cdr l) (cons (car l) r)))))))
+
+(test-equal "a lone name before a value removes it"
+  '("B=2")
+  (parameterize ((*process-environment* (list "A" "A=1" "B=2")))
+    (let loop ((l (%child-environment "/tmp/x")) (r '()))
+      (cond ((null? l) (reverse r))
+            ((string-prefix? "PWD=" (car l)) (loop (cdr l) r))
+            (else (loop (cdr l) (cons (car l) r)))))))
+
+(test-equal "PWD is corrected when the initial environment had one"
+  (list (string-append "PWD=/tmp/x"))
+  (parameterize ((*process-environment* (list "PWD=/old" "A=1")))
+    (let loop ((l (%child-environment "/tmp/x/")) (r '()))
+      (cond ((null? l) (reverse r))
+            ((string-prefix? "PWD=" (car l)) (loop (cdr l) (cons (car l) r)))
+            (else (loop (cdr l) r))))))
+
 (test-end "env_environment")

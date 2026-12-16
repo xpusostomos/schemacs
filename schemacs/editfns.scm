@@ -215,7 +215,7 @@
           ;; `define-keymap`'s duplicate-key message, below.
           *define-keymap-warn-function*)
     ;; `kbd` is `character.scm`'s (`subr.scm` is above this library).
-    (only (schemacs character) kbd)
+    (only (schemacs character) kbd char-byte8?)
     ;; **This library no longer imports `frame.scm'.**
     ;;
     ;; `message' puts its text in the echo area, which is the frame's -
@@ -294,6 +294,9 @@ point-marker
    ;; `replace-region-contents` - the DEFUN, and the two bit-vector
    ;; helpers under its apply loop are not exported.
    replace-region-contents
+   base64-encode-region base64url-encode-region
+   base64-encode-string base64url-encode-string
+   base64-decode-region base64-decode-string
    ;; the restriction, `narrow-to-region` and its friends
    narrow-to-region widen narrow-map save-restriction buffer-narrowed-p
    ;; the labeled restrictions those three understand, the two internal
@@ -2362,15 +2365,20 @@ argument.  To gain access to other portions of the buffer, use
       (list (%save-restriction-save-1) (%labeled-restrictions-save)))
 
     (define (%save-restriction-save-1)
-      ;; `save_restriction_save_1' (`editfns.c:3043'): a pair of markers
+      ;; `save_restriction_save_1' (`editfns.c:3043'): the current buffer
+      ;; itself when it is not narrowed, otherwise a pair of markers
       ;; bounding the accessible portion - the end one advancing on an
       ;; insertion at its own position.
       ;;--------------------------------------------------------------
-      (let ((buffer (current-buffer)))
-        (list (build-marker buffer (buffer-begv buffer))
-              (let ((end (build-marker buffer (buffer-zv buffer))))
-                (set-marker-insertion-type end #t)
-                end))))
+      (let* ((buffer (current-buffer))
+             (txt (text-editor-text buffer)))
+        (if (and (= (buffer-begv buffer) (buffer-text-base txt))
+                 (= (buffer-zv buffer) (buffer-text-z txt)))
+            buffer
+            (list (build-marker buffer (buffer-begv buffer))
+                  (let ((end (build-marker buffer (buffer-zv buffer))))
+                    (set-marker-insertion-type end #t)
+                    end)))))
 
     (define (%save-restriction-restore saved)
       ;; `save_restriction_restore` (`editfns.c:3071'): the labeled
@@ -2382,24 +2390,34 @@ argument.  To gain access to other portions of the buffer, use
 
     (define (%save-restriction-restore-1 saved)
       ;; `save_restriction_restore_1' (`editfns.c:3067'), less the
-      ;; labeled-restriction stack.
+      ;; labeled-restriction stack.  A buffer object means there was no
+      ;; old restriction: if the body narrowed the buffer, widen it.
       ;;--------------------------------------------------------------
-      (let* ((start (car saved))
-             (end (cadr saved))
-             (buffer (marker-buffer start)))
-        (when buffer
-          (let ((s (marker-position start))
-                (e (marker-position end)))
-            (unless (and (= (buffer-begv buffer) s) (= (buffer-zv buffer) e))
-              (set!buffer-begv buffer s)
-              (set!buffer-zv buffer e)
-              (let ((pt (buffer-pt buffer)))
-                (when (or (< pt s) (> pt e))
-                  (set-point buffer (min (max pt s) e))))
-              (%clip-changed! buffer))))
-        ;; "Detach the markers, and free the cons"
-        (set-marker start #f)
-        (set-marker end #f))
+      (if (bufferp saved)
+          (when (buffer-live-p saved)
+            (let* ((txt (text-editor-text saved))
+                   (b (buffer-text-base txt))
+                   (z (buffer-text-z txt)))
+              (unless (and (= (buffer-begv saved) b) (= (buffer-zv saved) z))
+                (set!buffer-begv saved b)
+                (set!buffer-zv saved z)
+                (%clip-changed! saved))))
+          (let* ((start (car saved))
+                 (end (cadr saved))
+                 (buffer (marker-buffer start)))
+            (when buffer
+              (let ((s (marker-position start))
+                    (e (marker-position end)))
+                (unless (and (= (buffer-begv buffer) s) (= (buffer-zv buffer) e))
+                  (set!buffer-begv buffer s)
+                  (set!buffer-zv buffer e)
+                  (let ((pt (buffer-pt buffer)))
+                    (when (or (< pt s) (> pt e))
+                      (set-point buffer (min (max pt s) e))))
+                  (%clip-changed! buffer))))
+            ;; "Detach the markers, and free the cons"
+            (set-marker start #f)
+            (set-marker end #f)))
       #f)
 
 (define-syntax save-excursion
@@ -3243,5 +3261,312 @@ argument.  To gain access to other portions of the buffer, use
     (*define-keymap-warn-function*
      (lambda (key keymap)
        (message "Duplicate definition for key: %S %s" key keymap)))
+
+
+    ;;------------------------------------------------------------------
+    ;; base64 (`fns.c:3979' and below) - placement departure: `fns.c`'s
+    ;; family lives here because the region variants need this library's
+    ;; editing primitives.
+    ;;
+    ;; Decoded bytes above 127 become eight-bit characters in the buffer
+    ;; (`BYTE8_STRING`'s multibyte arm). `base64-decode-string` answers a
+    ;; Unicode string of the bytes' code points 0..255 - the tree has no
+    ;; unibyte strings (a named departure). Encoding accepts ASCII and
+    ;; eight-bit characters as their bytes and signals "Multibyte
+    ;; character in data for base64 encoding" for any other non-ASCII
+    ;; character, as the C does.
+    ;;------------------------------------------------------------------
+
+    (define %base64-alphabet
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
+    (define %base64url-alphabet
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
+
+    (define (%base64-decode-table alphabet)
+      (let ((table (make-vector 256 0)))
+        ;; Whitespace is -1 ("ignorable"), valid symbols are 1 + value,
+        ;; everything else 0 ("invalid") - the C's
+        ;; `base64_char_to_value' tables (`fns.c:4008').
+        (for-each (lambda (c) (vector-set! table c -1))
+                  '(9 10 12 13 32))
+        (let loop ((i 0))
+          (when (< i (string-length alphabet))
+            (vector-set! table (char->integer (string-ref alphabet i))
+                         (+ i 1))
+            (loop (+ i 1))))
+        table))
+
+    (define %base64-char-to-value
+      (%base64-decode-table %base64-alphabet))
+    (define %base64url-char-to-value
+      (%base64-decode-table %base64url-alphabet))
+
+    (define (%base64-code-to-byte code)
+      (cond ((char-byte8? code) (- code #x3FFF00))
+            ((< code 128) code)
+            (else
+             (error "Multibyte character in data for base64 encoding"))))
+
+    (define (%base64-encode-bytes bytes line-break? pad? url?)
+      ;; `base64_encode_1` (`fns.c:4224').  BYTES is a vector of 0..255.
+      ;;--------------------------------------------------------------
+      (let* ((alphabet (if url? %base64url-alphabet %base64-alphabet))
+             (len (vector-length bytes))
+             (chars '())
+             (counter 0))
+        (define (emit! ch) (set! chars (cons ch chars)))
+        (define (emit-index! idx) (emit! (string-ref alphabet idx)))
+        (define (maybe-newline!)
+          (when line-break?
+            (if (< counter 19)
+                (set! counter (+ counter 1))
+                (begin
+                  (emit! #\newline)
+                  (set! counter 1)))))
+        (let loop ((i 0))
+          (when (< i len)
+            (maybe-newline!)
+            (let* ((c (vector-ref bytes i))
+                   (i (+ i 1)))
+              (emit-index! (logand #x3f (ash c -2)))
+              (let ((value (ash (logand #x03 c) 4)))
+                (if (= i len)
+                    (begin
+                      (emit-index! value)
+                      (when pad?
+                        (emit! #\=)
+                        (emit! #\=)))
+                    (let* ((c2 (vector-ref bytes i))
+                           (i (+ i 1)))
+                      (emit-index! (logior value
+                                           (logand #x0f (ash c2 -4))))
+                      (set! value (ash (logand #x0f c2) 2))
+                      (if (= i len)
+                          (begin
+                            (emit-index! value)
+                            (when pad? (emit! #\=)))
+                          (let* ((c3 (vector-ref bytes i))
+                                 (i (+ i 1)))
+                            (emit-index!
+                             (logior value (logand #x03 (ash c3 -6))))
+                            (emit-index! (logand #x3f c3))
+                            (loop i)))))))))
+        (list->string (reverse chars))))
+
+    (define (%base64-decode-values input url? ignore-invalid?)
+      ;; `base64_decode_1` (`fns.c:4433').  INPUT is a vector of code
+      ;; points.  Answers a list of decoded bytes, or #f for invalid
+      ;; data.
+      ;;--------------------------------------------------------------
+      (let* ((table (if url?
+                        %base64url-char-to-value
+                        %base64-char-to-value))
+             (len (vector-length input))
+             (bytes '())
+             (f 0))
+        (define (value-at i)
+          (let ((c (vector-ref input i)))
+            (if (and (exact-integer? c) (>= c 0) (< c 256))
+                (vector-ref table c)
+                0)))
+        (define (read-v)
+          ;; Skip ignorable characters; answer (v . c) or 'eof.
+          (let skip ()
+            (if (= f len)
+                'eof
+                (let* ((c (vector-ref input f))
+                       (v (value-at f)))
+                  (set! f (+ f 1))
+                  (if (or (< v 0) (and (= v 0) ignore-invalid?))
+                      (skip)
+                      (cons v c))))))
+        (define (emit! b) (set! bytes (cons b bytes)))
+        (define (pad-rest)
+          ;; After the third-position "=": skip to the final "=".
+          (let loop ()
+            (if (= f len)
+                #f
+                (let* ((c (vector-ref input f))
+                       (v (value-at f)))
+                  (set! f (+ f 1))
+                  (if (< v 0)
+                      (loop)
+                      (if (= c 61) #t #f))))))
+        (call/cc
+         (lambda (return)
+           (let loop ()
+             (let ((r1 (read-v)))
+               (if (eq? r1 'eof)
+                   (return (reverse bytes))
+                   (if (= (car r1) 0)
+                       (return #f)
+                       (let ((value (ash (- (car r1) 1) 18)))
+                         (let ((r2 (read-v)))
+                           (if (or (eq? r2 'eof) (= (car r2) 0))
+                               (return #f)
+                               (let ((value (+ value (ash (- (car r2) 1) 12))))
+                                 (emit! (logand #xff (ash value -16)))
+                                 (let ((r3 (read-v)))
+                                   (cond
+                                    ((eq? r3 'eof)
+                                     (if (and (not url?) (not ignore-invalid?))
+                                         (return #f)
+                                         (return (reverse bytes))))
+                                    ((and (= (car r3) 0) (= (cdr r3) 61))
+                                     (if (pad-rest)
+                                         (loop)
+                                         (return #f)))
+                                    ((= (car r3) 0) (return #f))
+                                    (else
+                                     (let ((value (+ value (ash (- (car r3) 1) 6))))
+                                       (emit! (logand #xff (ash value -8)))
+                                       (let ((r4 (read-v)))
+                                         (cond
+                                          ((eq? r4 'eof)
+                                           (if (and (not url?) (not ignore-invalid?))
+                                               (return #f)
+                                               (return (reverse bytes))))
+                                          ((and (= (car r4) 0) (= (cdr r4) 61))
+                                           (loop))
+                                          ((= (car r4) 0) (return #f))
+                                          (else
+                                           (let ((value (+ value (- (car r4) 1))))
+                                             (emit! (logand #xff value))
+                                             (loop)))))))))))))))))))))
+
+    (define (%base64-region-code-points beg end)
+      (let* ((store (text-editor-text (current-buffer)))
+             (v (make-vector (- end beg) 0)))
+        (let loop ((pos beg) (i 0))
+          (when (< pos end)
+            (vector-set! v i (buffer-text-ref store pos))
+            (loop (+ pos 1) (+ i 1))))
+        v))
+
+    (define (%base64-replace-region beg end replacement)
+      ;; Emacs's insert-then-delete, with its point restoration.
+      (let* ((old-point (point))
+             (len (if (string? replacement)
+                      (string-length replacement)
+                      (length replacement)))
+             (old-len (- end beg)))
+        (goto-char beg)
+        (if (string? replacement)
+            (insert replacement)
+            (insert-from-string replacement))
+        (delete-region (+ beg len) (+ end len))
+        (let ((new-point
+               (cond ((>= old-point end) (+ old-point (- len old-len)))
+                     ((> old-point beg) beg)
+                     (else old-point))))
+          (when (> new-point (point-max)) (set! new-point (point-max)))
+          (goto-char new-point))
+        len))
+
+    (define (base64-encode-region beg end . rest)
+      "Base64-encode the region between BEG and END.
+Return the length of the encoded data.
+
+Optional third argument NO-LINE-BREAK means do not break long lines
+into shorter lines."
+      ;; `fns.c:4082'.
+      (let-values (((beg end) (validate-region beg end)))
+        (let* ((no-line-break (and (pair? rest) (car rest)))
+               (points (%base64-region-code-points beg end))
+               (bytes (make-vector (vector-length points) 0)))
+          (let loop ((i 0))
+            (when (< i (vector-length points))
+              (vector-set! bytes i (%base64-code-to-byte (vector-ref points i)))
+              (loop (+ i 1))))
+          (%base64-replace-region
+           beg end
+           (%base64-encode-bytes bytes (not no-line-break) #t #f)))))
+
+    (define (base64url-encode-region beg end . rest)
+      "Base64url-encode the region between BEG and END.
+Return the length of the encoded text.
+Optional second argument NO-PAD means do not add padding char =."
+      ;; `fns.c:4101'.
+      (let-values (((beg end) (validate-region beg end)))
+        (let* ((no-pad (and (pair? rest) (car rest)))
+               (points (%base64-region-code-points beg end))
+               (bytes (make-vector (vector-length points) 0)))
+          (let loop ((i 0))
+            (when (< i (vector-length points))
+              (vector-set! bytes i (%base64-code-to-byte (vector-ref points i)))
+              (loop (+ i 1))))
+          (%base64-replace-region
+           beg end
+           (%base64-encode-bytes bytes #f (not no-pad) #t)))))
+
+    (define (%base64-string-bytes string)
+      (let* ((len (string-length string))
+             (bytes (make-vector len 0)))
+        (let loop ((i 0))
+          (when (< i len)
+            (vector-set! bytes i
+                         (%base64-code-to-byte
+                          (char->integer (string-ref string i))))
+            (loop (+ i 1))))
+        bytes))
+
+    (define (base64-encode-string string . rest)
+      "Base64-encode STRING and return the result.
+Optional second argument NO-LINE-BREAK means do not break long lines
+into shorter lines."
+      ;; `fns.c:4170'.
+      (let ((no-line-break (and (pair? rest) (car rest))))
+        (%base64-encode-bytes (%base64-string-bytes string)
+                              (not no-line-break) #t #f)))
+
+    (define (base64url-encode-string string . rest)
+      "Base64url-encode STRING and return the result.
+Optional second argument NO-PAD means do not add padding char =."
+      ;; `fns.c:4182'.
+      (let ((no-pad (and (pair? rest) (car rest))))
+        (%base64-encode-bytes (%base64-string-bytes string)
+                              #f (not no-pad) #t)))
+
+    (define (base64-decode-region beg end . rest)
+      "Base64-decode the region between BEG and END.
+Return the length of the decoded data.
+
+If the region can't be decoded, signal an error and don't modify the buffer.
+Optional third argument BASE64URL determines whether to use the URL variant
+of the base 64 encoding, as defined in RFC 4648.
+If optional fourth argument IGNORE-INVALID is non-nil invalid characters
+are ignored instead of signaling an error."
+      ;; `fns.c:4340'.
+      (let-values (((beg end) (validate-region beg end)))
+        (let* ((url? (and (pair? rest) (car rest)))
+               (ignore-invalid?
+                (and (pair? rest) (pair? (cdr rest)) (cadr rest)))
+               (input (%base64-region-code-points beg end))
+               (decoded (%base64-decode-values input url? ignore-invalid?)))
+          (unless decoded (error "Invalid base64 data"))
+          (%base64-replace-region
+           beg end
+           (map (lambda (b) (if (>= b 128) (+ #x3FFF00 b) b)) decoded)))))
+
+    (define (base64-decode-string string . rest)
+      "Base64-decode STRING and return the result as a string.
+Optional argument BASE64URL determines whether to use the URL variant of
+the base 64 encoding, as defined in RFC 4648.
+If optional third argument IGNORE-INVALID is non-nil invalid characters are
+ignored instead of signaling an error."
+      ;; `fns.c:4384'.  The answer is a Unicode string of the bytes'
+      ;; code points; see the section comment.
+      (let* ((url? (and (pair? rest) (car rest)))
+             (ignore-invalid?
+              (and (pair? rest) (pair? (cdr rest)) (cadr rest)))
+             (len (string-length string))
+             (input (make-vector len 0)))
+        (let loop ((i 0))
+          (when (< i len)
+            (vector-set! input i (char->integer (string-ref string i)))
+            (loop (+ i 1))))
+        (let ((decoded (%base64-decode-values input url? ignore-invalid?)))
+          (unless decoded (error "Invalid base64 data"))
+          (list->string (map integer->char decoded)))))
 
     ))

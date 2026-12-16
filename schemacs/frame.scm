@@ -1838,16 +1838,23 @@
             sum
             (loop (cdr rest) (+ sum (window-scroll-bar-cols (car rest)))))))
 
-    (define (window-body-width window)
+    (define (window-body-width . args)
       ;; The columns of the window available to text: GNU Emacs's
       ;; `window-body-width' (`window.c:1095'): `window_box_width' for
       ;; the text area, divided by the frame's column width. The box
       ;; arithmetic is in pixels - that is what makes an 8-pixel fringe
       ;; cost the columns it actually costs rather than a rounded-up
       ;; whole column.
+      ;;
+      ;; PIXELWISE is optional and `'remap'` is accepted and treated as
+      ;; the column count (em-ls passes it); this tree's unit is a cell
+      ;; anyway.
       ;;--------------------------------------------------------------
-      (quotient (window-box-width window)
-                (window-cell-width window)))
+      (let ((window (if (and (pair? args) (car args))
+                        (car args)
+                        (selected-window))))
+        (quotient (window-box-width window)
+                  (window-cell-width window))))
 
     (define (window-edges window)
       ;; The window's rectangle as (LEFT TOP RIGHT BOTTOM), Emacs's

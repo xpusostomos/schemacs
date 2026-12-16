@@ -55,7 +55,8 @@
               menu-bar-search-literal menu-bar-search-regexp
               menu-bar-search-words menu-bar-search-symbols
               toggle-case-fold-search toggle-debug-on-error toggle-debug-on-quit
-              menu-bar-options-menu menu-bar-custom-menu)
+              menu-bar-options-menu menu-bar-custom-menu
+              menu-bar-project-menu menu-bar-project-item)
         (only (schemacs isearch) search-ring regexp-search-ring
               search-default-mode word-search-regexp isearch-symbol-regexp)
         (only (schemacs buffer) *case-fold-search*)
@@ -110,6 +111,37 @@
                        (kbd "<menu-bar> <help-menu> <describe> <describe-mode>"))
         (%keymap-lookup *default-keymap*
                        (kbd "<menu-bar> <help-menu> <describe> <describe-key-1>"))))
+
+(test-equal "the Project submenu is Emacs's, in display order"
+  '(project-open-file project-or-external-find-file project-find-dir
+    project-dired project-vc-dir project-customize-dirlocals
+    project-switch-project separator-project-programs project-compile
+    project-shell project-eshell project-shell-command
+    project-async-shell-command separator-project-buffers
+    project-switch-to-buffer project-list-buffers project-kill-buffers
+    separator-project-search project-find-regexp
+    project-or-external-find-regexp project-query-replace-regexp
+    project-execute-extended-command)
+  (keymap-order menu-bar-project-menu))
+
+(test-equal "the project items sit in the File, Edit, Tools and Buffers menus"
+  '(project-find-file project-find-regexp project-query-replace-regexp
+    project-compile project-shell project-switch-to-buffer
+    project-list-buffers)
+  (list (%keymap-lookup *default-keymap*
+                       (kbd "<menu-bar> <file> <project-open-file>"))
+        (%keymap-lookup *default-keymap*
+                       (kbd "<menu-bar> <edit> <search> <project-search>"))
+        (%keymap-lookup *default-keymap*
+                       (kbd "<menu-bar> <edit> <replace> <project-replace>"))
+        (%keymap-lookup *default-keymap*
+                       (kbd "<menu-bar> <tools> <project> <project-compile>"))
+        (%keymap-lookup *default-keymap*
+                       (kbd "<menu-bar> <tools> <project> <project-shell>"))
+        (%keymap-lookup *default-keymap*
+                       (kbd "<menu-bar> <tools> <project> <project-switch-to-buffer>"))
+        (%keymap-lookup *default-keymap*
+                       (kbd "<menu-bar> <tools> <project> <project-list-buffers>"))))
 
 (test-equal "the Describe submenu is Emacs's, in display order"
   '(describe-mode describe-key-1 describe-command describe-function
@@ -299,7 +331,9 @@
              (and rest
                   (memq 'select-named-buffer (cdr rest))
                   (memq 'list-all-buffers
-                        (cddr rest))))))))
+                        (cddr rest))
+                  (memq 'select-buffer-in-project (cdddr rest))
+                  (memq 'list-buffers-in-project (cddddr rest))))))))
 
 (test-assert "a buffer entry is a name and a command"
   (begin
@@ -438,7 +472,8 @@
 
 (test-equal "the Search submenu is Emacs's, in display order"
   '(search-forward search-backward re-search-forward re-search-backward
-    separator-repeat-search repeat-search-fwd repeat-search-back)
+    separator-repeat-search repeat-search-fwd repeat-search-back
+    separator-tag-search project-search)
   (keymap-order menu-bar-search-menu))
 
 (test-equal "the Search items reach their commands"
