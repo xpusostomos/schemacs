@@ -776,6 +776,7 @@
     *completion-in-region-mode--predicate*
     *completion-in-region-mode-predicate*
     *completion-no-auto-exit*
+    *completion-regexp-list*
     *completion-setup-hook*
     *completion-show-help*
     *completion-show-inline-help*
@@ -2021,6 +2022,7 @@
     *tooltip-x-offset*
     *tooltip-y-offset*
     *track-eol*
+    *tramp--last-hop-directory*
     *tramp-add-hops-function*
     *tramp-antispoof-regexp*
     *tramp-auto-save-directory*
@@ -2031,6 +2033,8 @@
     *tramp-cleanup-all-buffers-function*
     *tramp-cleanup-all-connections-function*
     *tramp-cleanup-connection-function*
+    *tramp-completion-multi-hop-methods*
+    *tramp-completion-use-auth-sources*
     *tramp-completion-use-cache*
     *tramp-connection-min-time-diff*
     *tramp-connection-properties*
@@ -2059,6 +2063,7 @@
     *tramp-file-name-equal-p-function*
     *tramp-file-name-unify-function*
     *tramp-fingerprint-prompt-regexp*
+    *tramp-fnac-add-trailing-slash*
     *tramp-get-buffer-string-function*
     *tramp-get-connection-buffer-function*
     *tramp-get-default-directory-function*
@@ -11881,10 +11886,19 @@
     tramp-compat-make-temp-name
     tramp-compat-password-colon-equivalents
     tramp-compat-temporary-file-directory
+    tramp-completion-dissect-file-name
+    tramp-completion-dissect-file-name1
     tramp-completion-file-name-handler
     tramp-completion-file-name-handler-alist
     tramp-completion-file-name-regexp
     tramp-completion-function-alist
+    tramp-completion-handle-expand-file-name
+    tramp-completion-handle-file-directory-p
+    tramp-completion-handle-file-exists-p
+    tramp-completion-handle-file-name-all-completions
+    tramp-completion-handle-file-name-completion
+    tramp-completion-handle-file-name-directory
+    tramp-completion-handle-file-name-nondirectory
     tramp-completion-make-tramp-file-name
     tramp-completion-method-regexp
     tramp-completion-method-regexp-alist
@@ -11959,6 +11973,8 @@
     tramp-get-buffer
     tramp-get-buffer-string
     tramp-get-completion-function
+    tramp-get-completion-methods
+    tramp-get-completion-user-host
     tramp-get-connection-buffer
     tramp-get-connection-local-criteria
     tramp-get-connection-name
@@ -11990,7 +12006,29 @@
     tramp-methods
     tramp-multi-hop-p
     tramp-null-hop
+    tramp-parse-auth-sources
     tramp-parse-connection-properties
+    tramp-parse-default-user-host
+    tramp-parse-etc-group
+    tramp-parse-etc-group-group
+    tramp-parse-file
+    tramp-parse-group
+    tramp-parse-hosts
+    tramp-parse-hosts-group
+    tramp-parse-netrc
+    tramp-parse-passwd
+    tramp-parse-passwd-group
+    tramp-parse-putty
+    tramp-parse-putty-group
+    tramp-parse-rhosts
+    tramp-parse-rhosts-group
+    tramp-parse-sconfig
+    tramp-parse-sconfig-group
+    tramp-parse-shostkeys
+    tramp-parse-shostkeys-sknownhosts
+    tramp-parse-shosts
+    tramp-parse-shosts-group
+    tramp-parse-sknownhosts
     tramp-password-save-function
     tramp-port-regexp
     tramp-postfix-hop-format
@@ -12019,6 +12057,7 @@
     tramp-progress-reporter-update
     tramp-register-autoload-file-name-handlers
     tramp-register-backend-file-name-handler-alist!
+    tramp-register-completion-function!
     tramp-register-file-name-handlers
     tramp-register-foreign-file-name-handler
     tramp-register-operation-function!
@@ -12038,6 +12077,7 @@
     tramp-set-syntax
     tramp-setup-debug-buffer
     tramp-signal-hook-function
+    tramp-skeleton-file-name-all-completions
     tramp-string-empty-or-nil-p
     tramp-suppress-remote-file-name-inhibit-cache
     tramp-syntax-values

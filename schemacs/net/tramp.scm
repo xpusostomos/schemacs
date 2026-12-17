@@ -53,44 +53,67 @@
   ;;     `*tramp-inhibit-progress-reporter*`.
   ;;   * `make-symbol` is `gensym`; `buffer-undo-list` is
   ;;     `buffer-disable-undo`.
+  ;;   * This third tranche adds the completion-mode file name handlers and
+  ;;     their parsers (`tramp.el:2981'-`:3718'`).
+  ;;     `tramp-fnac-add-trailing-slash` and `tramp--last-hop-directory`
+  ;;     are `let`-bound in Emacs, so here they are parameters
+  ;;     (`*tramp-fnac-add-trailing-slash*`, `*tramp--last-hop-directory*`).
+  ;;     Emacs funcalls the parser symbols in `tramp-completion-function-alist`
+  ;;     through the function obarray; here they are registered in
+  ;;     `tramp--completion-functions` with
+  ;;     `tramp-register-completion-function!`, and the seven completion
+  ;;     handlers are registered in `tramp--operation-functions` as the
+  ;;     other file operations are. `ignore-error file-missing` becomes
+  ;;     `ignore-errors` (this tree has one error condition type).
+  ;;     `tramp-call-process` in `tramp-parse-passwd` and
+  ;;     `tramp-parse-etc-group` still goes through
+  ;;     `*tramp-call-process-function*` until the Utility section lands.
+  ;;     `tramp-skeleton-file-name-all-completions` binds `v` and
+  ;;     `localname` with a direct `let*` instead of the nested
+  ;;     `with-parsed-tramp-file-name` macro (the same accessors).
+  ;;     `tramp-methods` carries only the default-method marker until
+  ;;     `tramp-sh.el` loads, so method completions are stunted until then.
   ;;--------------------------------------------------------------
 
   (import
     (scheme base)
     (only (guile) while logand delq datum->syntax with-syntax quasisyntax
           syntax syntax->datum syntax-case unsyntax unsyntax-splicing
-          hashq-ref hashq-set! hashq-remove!)
+          hashq-ref hashq-set! hashq-remove! most-positive-fixnum)
     (only (schemacs custom) define-custom defgroup custom-initialize-default)
     (only (schemacs core gv) setf)
     (only (schemacs core subr-x) and-let* if-let* thread-last when-let*)
     (only (schemacs core timer)
           *timer-list* *timer-idle-list* with-timeout with-timeout-suspend
           with-timeout-unsuspend run-at-time cancel-timer)
-    (only (schemacs core seq) seq-some seq-union)
+    (only (schemacs core seq) seq-some seq-union seq-uniq seq-keep
+          seq-difference)
     (only (schemacs command) define-command)
     (only (schemacs core rx) rx rx-to-string)
     (only (schemacs startup) system-type)
     (only (schemacs fns)
-          concat %length mapcar nth %assq %assoc rassq length>
+          concat %length mapcar mapc nth %assq %assoc rassq length>
           %substring substring-no-properties string-equal symbol-name
           string-search delete nreverse hash-table-p hash-table-count
-          make-hash-table mapconcat)
+          make-hash-table mapconcat plist-get)
     (only (schemacs subr)
           last ignore-errors error-message-string user-error
           string-prefix-p string-suffix-p replace-regexp-in-string
           with-temp-buffer add-to-list alist-get add-hook copy-tree
           make-progress-reporter progress-reporter-update
-          progress-reporter-done zerop)
+          progress-reporter-done zerop string-replace string-split)
     (only (schemacs data) natnump string-to-number stringp functionp)
     (only (schemacs editfns)
           format format-message message current-message system-name
-          user-login-name buffer-string *inhibit-message* propertize)
+          user-login-name buffer-string *inhibit-message* propertize
+          point point-min point-max goto-char eobp forward-line
+          line-end-position buffer-substring)
     (only (schemacs buffer)
           current-buffer get-buffer get-buffer-create bufferp
           buffer-live-p buffer-local-value set-buffer-local-value!
           set!buffer-default-directory call-with-buffer-local
           with-current-buffer default-directory buffer-file-name
-          set!buffer-file-name)
+          set!buffer-file-name *case-fold-search*)
     (only (schemacs files)
           expand-file-name file-local-name file-name-quote file-name-unquote
           file-name-quoted-p executable-find
@@ -100,12 +123,12 @@
           delete-directory insert-directory insert-file-contents
           find-backup-file-name get-file-buffer copy-directory file-equal-p
           file-in-directory-p file-name-sans-versions make-nearby-temp-file
-          temporary-file-directory)
+          temporary-file-directory insert-file-contents-literally)
     (only (schemacs fileio)
           *file-name-handler-alist*
           *inhibit-file-name-handlers* *inhibit-file-name-operation*
           directory-file-name file-name-absolute-p file-directory-p
-          file-name-case-insensitive-p
+          file-name-case-insensitive-p file-readable-p file-name-concat
           file-accessible-directory-p file-readable-p file-executable-p
           file-regular-p file-symlink-p file-modes set-file-modes
           set-file-times file-newer-than-file-p file-name-as-directory
@@ -126,7 +149,8 @@
     (only (schemacs symbol-props) get put)
     (only (schemacs env) getenv substitute-env-vars)
     (only (schemacs search) string-match-p string-match match-string
-          replace-match save-match-data regexp-quote)
+          replace-match save-match-data regexp-quote re-search-forward)
+    (only (schemacs syntax) skip-chars-forward)
     (only (schemacs process) processp get-process get-buffer-process
           process-get process-buffer process-live-p make-process
           start-file-process process-file list-system-processes
@@ -134,7 +158,12 @@
     (only (schemacs dispnew) noninteractive)
     (only (schemacs simple) buffer-disable-undo string-empty-p
           *non-essential*)
-    (only (schemacs minibuffer) *minibuffer-completing-file-name*)
+    (only (schemacs minibuffer) *minibuffer-completing-file-name*
+          *read-file-name-completion-ignore-case*)
+    (only (schemacs minibuf) all-completions try-completion
+          *completion-regexp-list*)
+    (only (schemacs auth-source) auth-source-search *auth-source-do-cache*
+          auth-source-netrc-parse-all)
     (only (schemacs international mule-conf)
           *password-word-equivalents* *password-colon-equivalents*)
     (only (schemacs coding) *file-coding-system-alist*)
@@ -142,7 +171,8 @@
     (only (schemacs xdisp) *message-log-max* file-remote-p)
     (only (schemacs net tramp-compat)
           tramp-compat-funcall tramp-compat-password-colon-equivalents
-          tramp-temp-name-prefix tramp-unload-hook)
+          tramp-temp-name-prefix tramp-unload-hook
+          tramp-compat-temporary-file-directory)
     (only (schemacs net tramp-message)
           make-tramp-file-name tramp-file-name-p tramp-null-hop
           tramp-file-name-method tramp-file-name-user tramp-file-name-domain
@@ -169,6 +199,9 @@
           tramp-connection-property-p tramp-get-connection-property
           tramp-set-connection-property tramp-flush-connection-property
           with-tramp-saved-connection-properties
+          with-tramp-file-property with-tramp-connection-property
+          tramp-suppress-remote-file-name-inhibit-cache
+          tramp-parse-connection-properties
           tramp-cache-data
           *tramp-make-tramp-file-name-function*
           *tramp-file-local-name-function*
@@ -308,7 +341,35 @@
           tramp-register-foreign-file-name-handler
           tramp-exists-file-name-handler
           tramp-command-completion-p tramp-active-command-completion-p
-          tramp-connectable-p inhibit-remote-files without-remote-files
+          tramp-connectable-p
+          tramp-completion-handle-expand-file-name
+          tramp-completion-handle-file-directory-p
+          tramp-completion-handle-file-exists-p
+          *tramp-fnac-add-trailing-slash*
+          tramp-skeleton-file-name-all-completions
+          *tramp--last-hop-directory*
+          tramp-completion-handle-file-name-all-completions
+          tramp-completion-handle-file-name-completion
+          tramp-completion-dissect-file-name
+          tramp-completion-dissect-file-name1
+          tramp-get-completion-methods tramp-get-completion-user-host
+          tramp-completion-handle-file-name-directory
+          tramp-completion-handle-file-name-nondirectory
+          tramp-parse-default-user-host
+          *tramp-completion-multi-hop-methods*
+          *tramp-completion-use-auth-sources*
+          tramp-parse-auth-sources tramp-parse-group tramp-parse-file
+          tramp-parse-rhosts tramp-parse-rhosts-group
+          tramp-parse-shosts tramp-parse-shosts-group
+          tramp-parse-sconfig tramp-parse-sconfig-group
+          tramp-parse-shostkeys-sknownhosts tramp-parse-shostkeys
+          tramp-parse-sknownhosts tramp-parse-hosts
+          tramp-parse-hosts-group tramp-parse-passwd
+          tramp-parse-passwd-group tramp-parse-etc-group
+          tramp-parse-etc-group-group tramp-parse-netrc
+          tramp-parse-putty tramp-parse-putty-group
+          tramp-register-completion-function!
+          inhibit-remote-files without-remote-files
           *tramp-call-process-function* *tramp-cleanup-connection-function*
           *tramp-cleanup-all-connections-function*
           *tramp-list-remote-buffers-function*)
@@ -2709,6 +2770,870 @@ They are completed by `M-x TAB' only if there's an active connection or buffer."
                    (let ((p (tramp-get-process vec)))
                      (and (process-live-p p)
                           (tramp-get-connection-property p "connected"))))))))
+
+
+    ;;------------------------------------------------------------------
+    ;; File name handler functions for completion mode (`tramp.el:2981')
+    ;;
+    ;; These handlers are the seven entries of
+    ;; `tramp-completion-file-name-handler-alist'; each is registered in
+    ;; `tramp--operation-functions` after its definition so the
+    ;; completion handler can find it (there is no function obarray).
+    ;;------------------------------------------------------------------
+
+    (define tramp--completion-functions (make-hash-table ':test eq?))
+    ;; ^ Stand-in for Emacs's function obarray for the completion parser
+    ;;   functions named in `tramp-completion-function-alist'. Emacs
+    ;;   `funcall's the symbol; here the procedures are registered under
+    ;;   their Emacs names and `%tramp-completion-function` resolves either
+    ;;   a procedure or a registered symbol.
+    (define (tramp-register-completion-function! name function)
+      "Register FUNCTION as the completion parser named NAME."
+      (hashq-set! tramp--completion-functions name function)
+      function)
+    (define (%tramp-completion-function function)
+      (cond ((procedure? function) function)
+            ((symbol? function)
+             (let ((proc (hashq-ref tramp--completion-functions function)))
+               (if proc proc (error "Void function: ~a" function))))
+            (else function)))
+
+    (define (tramp-completion-handle-expand-file-name filename . rest)
+      "Like `expand-file-name' for partial Tramp files."
+      (let ((directory (if (pair? rest) (car rest) #f)))
+        ;; We need special handling only when a method is needed.  Then we
+        ;; check, whether DIRECTORY is "/method:" or "/[method/".
+        (tramp-drop-volume-letter
+         (let ((dir (or directory (default-directory) "/")))
+           (cond
+            ((file-name-absolute-p filename)
+             ;; FILENAME could be like "~/".  We must expand this.
+             (tramp-run-real-handler 'expand-file-name
+                                     (list filename directory)))
+            ((and (eq? (*tramp-syntax*) 'simplified)
+                  (string-suffix-p tramp-postfix-host-format dir))
+             (concat dir filename))
+            ((string-match-p
+              (rx (regexp tramp-prefix-regexp)
+                  (* (regexp tramp-remote-file-name-spec-regexp)
+                     (regexp tramp-postfix-hop-regexp))
+                  (? (regexp tramp-method-regexp)
+                     (regexp tramp-postfix-method-regexp)
+                     (? (regexp tramp-user-regexp)
+                        (regexp tramp-postfix-user-regexp)))
+                  eos)
+              dir)
+             (concat dir filename))
+            (else (tramp-run-real-handler 'expand-file-name
+                                          (list filename directory))))))))
+    ;; ^ GNU Emacs's `tramp-completion-handle-expand-file-name'
+    ;;   (`tramp.el:3004').
+
+    ;; This is needed in pcomplete.el.
+    (define (tramp-completion-handle-file-directory-p filename)
+      "Like `file-directory-p' for partial Tramp files."
+      ;; We need special handling only when a method is needed.  Then we
+      ;; regard all files "/method:" or "/[method/" as existent, if
+      ;; "method" is a valid Tramp method.
+      (or (and (cond
+                ;; Completion styles like `flex' and `substring' check for
+                ;; the file name "/".  This does exist.
+                ((string-equal filename tramp-prefix-format) #t)
+                ;; Is it a valid method?
+                ((and (not (string-empty-p tramp-postfix-method-format))
+                      (string-match
+                       (rx
+                        (regexp tramp-prefix-regexp)
+                        (* (regexp tramp-remote-file-name-spec-regexp)
+                           (regexp tramp-postfix-hop-regexp))
+                        (group-n 9 (regexp tramp-method-regexp))
+                        (| (regexp tramp-postfix-method-regexp) eos))
+                       filename))
+                 (assoc (match-string 9 filename) tramp-methods))
+                ;; Is it a completion file name?
+                ((string-match-p tramp-completion-file-name-regexp filename)
+                 #t))
+               #t)
+          (tramp-run-real-handler 'file-directory-p (list filename))))
+
+    (define (tramp-completion-handle-file-exists-p filename)
+      "Like `file-exists-p' for partial Tramp files."
+      ;; We need special handling only when a method is needed.  Then we
+      ;; regard all files "/method:" or "/[method/" as existent, if
+      ;; "method" is a valid Tramp method.
+      (or (and (cond
+                ;; Completion styles like `flex' and `substring' check for
+                ;; the file name "/".  This does exist.
+                ((string-equal filename "/") #t)
+                ;; Is it a valid method?
+                ((and (not (string-empty-p tramp-postfix-method-format))
+                      (string-match
+                       (rx
+                        (regexp tramp-prefix-regexp)
+                        (* (regexp tramp-remote-file-name-spec-regexp)
+                           (regexp tramp-postfix-hop-regexp))
+                        (group-n 9 (regexp tramp-method-regexp))
+                        (| (regexp tramp-postfix-method-regexp) eos))
+                       filename))
+                 (assoc (match-string 9 filename) tramp-methods))
+                ;; Is it a completion file name?
+                ((string-match-p tramp-completion-file-name-regexp filename)
+                 #t))
+               #t)
+          (tramp-run-real-handler 'file-exists-p (list filename))))
+
+    (define *tramp-fnac-add-trailing-slash* (make-parameter #t))
+    ;; ^ GNU Emacs's `tramp-fnac-add-trailing-slash' (`tramp.el:3098'):
+    ;;   whether `file-name-all-completions' shall add a trailing slash.
+    ;;   It is `let`-bound in `tramp-completion-handle-file-name-all-completions`
+    ;;   and by backends, so by the project's convention it is a parameter.
+
+    (define-syntax tramp-skeleton-file-name-all-completions
+      ;; GNU Emacs's `tramp-skeleton-file-name-all-completions'
+      ;; (`tramp.el:3103'); BODY is the backend specific code.
+      ;;
+      ;; `ignore-error file-missing' is `ignore-errors' here: this tree
+      ;; has one error condition type (see the header's departures).
+      ;; `tramp-fnac-add-trailing-slash' and `completion-regexp-list' are
+      ;; the starred parameters of this tree.
+      (syntax-rules ()
+        ((_ filename directory body ...)
+         (ignore-errors
+          (all-completions
+           filename
+           (if (file-directory-p directory)
+               (seq-uniq
+                (delq #f
+                 (let* ((remote-file-name-inhibit-cache
+                         (tramp-suppress-remote-file-name-inhibit-cache))
+                        (result
+                         (parameterize
+                             ((*case-fold-search*
+                               (*read-file-name-completion-ignore-case*)))
+                           (if (tramp-tramp-file-p directory)
+                               (let* ((v (tramp-dissect-file-name
+                                          (expand-file-name directory)))
+                                      (localname (tramp-file-name-localname v)))
+                                 (if (and (not (string-search "/" filename))
+                                          (tramp-connectable-p v))
+                                     (with-tramp-file-property
+                                         v localname
+                                         (format "file-name-all-completions-%s"
+                                                 *tramp-fnac-add-trailing-slash*)
+                                       ;; Mark directories, including
+                                       ;; symlinks to directories.
+                                       (mapcar
+                                        (lambda (x)
+                                          (let ((f (file-name-concat
+                                                    directory x)))
+                                            (if (and *tramp-fnac-add-trailing-slash*
+                                                     (not (string-suffix-p "/" x))
+                                                     (file-directory-p f))
+                                                (concat x "/") x)))
+                                        ;; Some storage systems do not
+                                        ;; return "." and "..".
+                                        (seq-union
+                                         (seq-difference
+                                          (begin body ...) '("." ".."))
+                                         '("./" "../"))))
+                                     #f))
+                               (begin body ...)))))
+                   ;; Discriminate over `completion-regexp-list'.
+                   (if (pair? (*completion-regexp-list*))
+                       (mapcar
+                        (lambda (x)
+                          (if (string? x)
+                              (let loop ((elts (*completion-regexp-list*)))
+                                (cond
+                                 ((not (pair? elts)) x)
+                                 ((string-match-p (car elts) x)
+                                  (loop (cdr elts)))
+                                 (else #f)))
+                              #f))
+                        result)
+                       result))))
+               #f))))))
+
+    (define *tramp--last-hop-directory* (make-parameter #f))
+    ;; ^ GNU Emacs's `tramp--last-hop-directory' (`tramp.el:3152').
+    ;;   Set inside the completion handler and `let`-bound there, so it is
+    ;;   a parameter here rather than a plain variable.
+
+    ;; Method, host name and user name completion.
+    ;; `tramp-completion-dissect-file-name' returns a list of
+    ;; `tramp-file-name' structures.  For all of them we return possible
+    ;; completions.
+    (define (tramp-completion-handle-file-name-all-completions filename directory)
+      "Like `file-name-all-completions' for partial Tramp files."
+      (parameterize ((*tramp-fnac-add-trailing-slash* #f))
+        (tramp-skeleton-file-name-all-completions
+            filename directory
+          (parameterize ((*tramp--last-hop-directory* #f))
+            (let* ((fullname
+                    (tramp-drop-volume-letter
+                     (expand-file-name filename directory)))
+                   (directory (tramp-drop-volume-letter directory))
+                   (hop #f)
+                   (result '())
+                   (result1 '()))
+
+              ;; Suppress hop from completion.
+              (when (string-match
+                     (rx
+                      (regexp tramp-prefix-regexp)
+                      (group (+ (regexp tramp-remote-file-name-spec-regexp)
+                                (regexp tramp-postfix-hop-regexp))))
+                     fullname)
+                (set! hop (match-string 1 fullname))
+                (set! fullname (replace-match "" #f #f fullname 1))
+                (*tramp--last-hop-directory*
+                 (tramp-make-tramp-file-name (tramp-dissect-hop-name hop))))
+
+              (parameterize ((*tramp-default-user* #f)
+                             (*tramp-default-user-alist* '())
+                             (*tramp-default-host* #f)
+                             (*tramp-default-host-alist* '()))
+
+                ;; Possible completion structures.
+                (for-each
+                 (lambda (elt)
+                   (let* ((method (tramp-file-name-method elt))
+                          (user (tramp-file-name-user elt))
+                          (host (tramp-file-name-host elt))
+                          (localname (tramp-file-name-localname elt))
+                          (m (tramp-find-method method user host))
+                          (all-user-hosts '()))
+
+                     (unless localname ;; Nothing to complete.
+                       (if (or user host)
+                           ;; Method dependent user / host combinations.
+                           (begin
+                             (mapc
+                              (lambda (x)
+                                (set! all-user-hosts
+                                      (append
+                                       all-user-hosts
+                                       (or ((%tramp-completion-function
+                                             (nth 0 x))
+                                            (nth 1 x))
+                                           '()))))
+                              (tramp-get-completion-function m))
+
+                             (set! result
+                                   (append
+                                    result
+                                    (mapcar
+                                     (lambda (x)
+                                       (tramp-get-completion-user-host
+                                        method user host
+                                        (nth 0 x) (nth 1 x)))
+                                     all-user-hosts))))
+
+                         ;; Possible methods.
+                         (set! result
+                               (append result
+                                       (tramp-get-completion-methods
+                                        m hop)))))))
+                 (tramp-completion-dissect-file-name fullname))
+
+                ;; Add hop.
+                (for-each
+                 (lambda (elt)
+                   (if elt
+                       (begin
+                         (set! elt (replace-regexp-in-string
+                                    tramp-prefix-regexp
+                                    (concat tramp-prefix-format hop) elt))
+                         (set! result1
+                               (cons (%substring elt (%length directory))
+                                     result1)))))
+                 result)
+
+                ;; Complete local parts.
+                (append
+                 result1
+                 (ignore-errors
+                   (tramp-run-real-handler
+                    'file-name-all-completions
+                    (list filename directory))))))))))
+
+    ;; Method, host name and user name completion for a file.
+    (define (tramp-completion-handle-file-name-completion
+             filename directory . rest)
+      "Like `file-name-completion' for partial Tramp files.
+It ignores PREDICATE, because there's no meaningful result."
+      ;; Suppress eager completion on not connected hosts.
+      (parameterize ((*non-essential* #t))
+        (try-completion
+         filename
+         (mapcar (lambda (x) (list x))
+                 (file-name-all-completions filename directory)))))
+
+    ;; I misuse a little bit the `tramp-file-name' structure in order to
+    ;; handle completion possibilities for partial methods / user names /
+    ;; host names.  Return value is a list of `tramp-file-name' structures
+    ;; according to possible completions.  If "localname" is non-nil it
+    ;; means there shouldn't be a completion anymore.
+    (define (tramp-completion-dissect-file-name name)
+      "Return a list of `tramp-file-name' structures for NAME.
+They are collected by `tramp-completion-dissect-file-name1'."
+      ;; We don't need a special handling for "user%domain", because "%"
+      ;; is also hit by `tramp-user-regexp'.  "host#port" is normalized
+      ;; for IPv6 hosts.
+      (let ((internal-name
+             (replace-regexp-in-string
+              (rx (regexp tramp-postfix-ipv6-regexp)
+                  (regexp tramp-prefix-port-regexp))
+              tramp-prefix-port-format name))
+            ;; "/method" "/[method"
+            (tramp-completion-file-name-structure1
+             (list
+              (rx
+               (regexp tramp-prefix-regexp)
+               (group (? (regexp tramp-completion-method-regexp))) eol)
+              1 #f #f #f))
+            ;; "/method:user" "/[method/user"
+            (tramp-completion-file-name-structure2
+             (list
+              (rx
+               (regexp tramp-prefix-regexp)
+               (group (regexp tramp-method-regexp))
+               (regexp tramp-postfix-method-regexp)
+               (group (? (regexp tramp-user-regexp))) eol)
+              1 2 #f #f))
+            ;; "/method:host" "/[method/host"
+            (tramp-completion-file-name-structure3
+             (list
+              (rx
+               (regexp tramp-prefix-regexp)
+               (group (regexp tramp-method-regexp))
+               (regexp tramp-postfix-method-regexp)
+               (group (? (regexp tramp-host-regexp))) eol)
+              1 #f 2 #f))
+            ;; "/method:[ipv6" "/[method/ipv6"
+            (tramp-completion-file-name-structure4
+             (list
+              (rx
+               (regexp tramp-prefix-regexp)
+               (group (regexp tramp-method-regexp))
+               (regexp tramp-postfix-method-regexp)
+               (regexp tramp-prefix-ipv6-regexp)
+               (group (? (regexp tramp-ipv6-regexp))) eol)
+              1 #f 2 #f))
+            ;; "/method:user@host" "/[method/user@host"
+            (tramp-completion-file-name-structure5
+             (list
+              (rx
+               (regexp tramp-prefix-regexp)
+               (group (regexp tramp-method-regexp))
+               (regexp tramp-postfix-method-regexp)
+               (group (regexp tramp-user-regexp))
+               (regexp tramp-postfix-user-regexp)
+               (group (? (regexp tramp-host-regexp))) eol)
+              1 2 3 #f))
+            ;; "/method:user@[ipv6" "/[method/user@ipv6"
+            (tramp-completion-file-name-structure6
+             (list
+              (rx
+               (regexp tramp-prefix-regexp)
+               (group (regexp tramp-method-regexp))
+               (regexp tramp-postfix-method-regexp)
+               (group (regexp tramp-user-regexp))
+               (regexp tramp-postfix-user-regexp)
+               (regexp tramp-prefix-ipv6-regexp)
+               (group (? (regexp tramp-ipv6-regexp))) eol)
+              1 2 3 #f))
+            ;; "/method:host#port" "/[method/host#port"
+            (tramp-completion-file-name-structure7
+             (list
+              (rx
+               (regexp tramp-prefix-regexp)
+               (group (regexp tramp-method-regexp))
+               (regexp tramp-postfix-method-regexp)
+               (group (regexp tramp-host-regexp)
+                      (regexp tramp-prefix-port-regexp)
+                      (? (regexp tramp-port-regexp)))
+               eol)
+              1 #f 2 #f))
+            ;; "/method:[ipv6]#port" "/[method/ipv6#port"
+            (tramp-completion-file-name-structure8
+             (list
+              (rx
+               (regexp tramp-prefix-regexp)
+               (group (regexp tramp-method-regexp))
+               (regexp tramp-postfix-method-regexp)
+               (regexp tramp-prefix-ipv6-regexp)
+               (group (regexp tramp-ipv6-regexp)
+                      (regexp tramp-prefix-port-regexp)
+                      (? (regexp tramp-port-regexp)))
+               eol)
+              1 #f 2 #f))
+            ;; "/method:user@host#port" "/[method/user@host#port"
+            (tramp-completion-file-name-structure9
+             (list
+              (rx
+               (regexp tramp-prefix-regexp)
+               (group (regexp tramp-method-regexp))
+               (regexp tramp-postfix-method-regexp)
+               (group (regexp tramp-user-regexp))
+               (regexp tramp-postfix-user-regexp)
+               (group (regexp tramp-host-regexp)
+                      (regexp tramp-prefix-port-regexp)
+                      (? (regexp tramp-port-regexp)))
+               eol)
+              1 2 3 #f))
+            ;; "/method:user@[ipv6]#port" "/[method/user@ipv6#port"
+            (tramp-completion-file-name-structure10
+             (list
+              (rx
+               (regexp tramp-prefix-regexp)
+               (group (regexp tramp-method-regexp))
+               (regexp tramp-postfix-method-regexp)
+               (group (regexp tramp-user-regexp))
+               (regexp tramp-postfix-user-regexp)
+               (regexp tramp-prefix-ipv6-regexp)
+               (group (regexp tramp-ipv6-regexp)
+                      (regexp tramp-prefix-port-regexp)
+                      (? (regexp tramp-port-regexp)))
+               eol)
+              1 2 3 #f)))
+        (seq-keep
+         (lambda (structure)
+           (tramp-completion-dissect-file-name1 structure internal-name))
+         (list
+          tramp-completion-file-name-structure1
+          tramp-completion-file-name-structure2
+          tramp-completion-file-name-structure3
+          tramp-completion-file-name-structure4
+          tramp-completion-file-name-structure5
+          tramp-completion-file-name-structure6
+          tramp-completion-file-name-structure7
+          tramp-completion-file-name-structure8
+          tramp-completion-file-name-structure9
+          tramp-completion-file-name-structure10))))
+
+    (define (tramp-completion-dissect-file-name1 structure name)
+      "Return a `tramp-file-name' structure for NAME matching STRUCTURE.
+The structure consists of remote method, remote user,
+remote host and localname (filename on remote host)."
+      (save-match-data
+        (if (string-match (nth 0 structure) name)
+            (make-tramp-file-name
+             ':method (and (nth 1 structure)
+                           (match-string (nth 1 structure) name))
+             ':user (and (nth 2 structure)
+                         (match-string (nth 2 structure) name))
+             ':host (and (nth 3 structure)
+                         (match-string (nth 3 structure) name)))
+            #f)))
+
+    ;; This function returns all possible method completions, adding the
+    ;; trailing method delimiter.
+    (define (tramp-get-completion-methods partial-method . rest)
+      "Return all method completions for PARTIAL-METHOD.
+If MULTI-HOP is non-nil, return only multi-hop capable methods."
+      (let ((multi-hop (if (pair? rest) (car rest) #f))
+            (partial (or partial-method "")))
+        (seq-keep
+         (lambda (method)
+           (and method (string-prefix-p partial method)
+                (or (not multi-hop)
+                    (tramp-multi-hop-p (make-tramp-file-name ':method method)))
+                (tramp-completion-make-tramp-file-name
+                 method #f #f #f)))
+         (mapcar car tramp-methods))))
+
+    ;; Compares partial user and host names with possible completions.
+    (define (tramp-get-completion-user-host
+             method partial-user partial-host user host)
+      "Return the most expanded string for user and host name completion.
+PARTIAL-USER must match USER, PARTIAL-HOST must match HOST."
+      (cond
+
+       ((and partial-user partial-host)
+        (if (and host (string-prefix-p partial-host host)
+                 (string-equal partial-user (or user partial-user)))
+            (set! user partial-user)
+            (begin
+              (set! user #f)
+              (set! host #f))))
+
+       (partial-user
+        (set! host #f)
+        (unless (and user (string-prefix-p partial-user user))
+          (set! user #f)))
+
+       (partial-host
+        (set! user #f)
+        (unless (and host (string-prefix-p partial-host host))
+          (set! host #f)))
+
+       (else (set! user #f)
+             (set! host #f)))
+
+      (if (not (zerop (+ (%length user) (%length host))))
+          (tramp-completion-make-tramp-file-name method user host #f)
+          #f))
+
+    (define (tramp-completion-handle-file-name-directory filename)
+      "Like `file-name-directory' for partial Tramp files."
+      ;; We need special handling only when a method is needed.  Then we
+      ;; return "/method:" or "/[method/", if "method" is a valid Tramp
+      ;; method.  In the `separate' file name syntax, we return "/[" when
+      ;; `filename' is "/[string" w/o a trailing method separator "/".
+      (cond
+       ((string-match
+         (rx (group (regexp tramp-prefix-regexp)
+                    (* (regexp tramp-remote-file-name-spec-regexp)
+                       (regexp tramp-postfix-hop-regexp)))
+             (? (regexp tramp-completion-method-regexp)) eos)
+         filename)
+        (match-string 1 filename))
+       ((and (string-match
+              (rx (group
+                   (regexp tramp-prefix-regexp)
+                   (* (regexp tramp-remote-file-name-spec-regexp)
+                      (regexp tramp-postfix-hop-regexp))
+                   (group (regexp tramp-method-regexp))
+                   (regexp tramp-postfix-method-regexp)
+                   (? (regexp tramp-user-regexp)
+                      (regexp tramp-postfix-user-regexp)))
+                  (? (| (regexp tramp-host-regexp)
+                        (: (regexp tramp-prefix-ipv6-regexp)
+                           (? (regexp tramp-ipv6-regexp)
+                              (? (regexp tramp-postfix-ipv6-regexp))))))
+                  eos)
+              filename)
+             ;; Is it a valid method?
+             (or (tramp-string-empty-or-nil-p (match-string 2 filename))
+                 (assoc (match-string 2 filename) tramp-methods)))
+        (match-string 1 filename))
+       (else (tramp-run-real-handler 'file-name-directory (list filename)))))
+
+    (define (tramp-completion-handle-file-name-nondirectory filename)
+      "Like `file-name-nondirectory' for partial Tramp files."
+      (string-replace (file-name-directory filename) "" filename))
+
+    (define (tramp-parse-default-user-host method)
+      "Return a list of (user host) tuples allowed to access for METHOD.
+This function is added always in `tramp-get-completion-function'
+for all methods.  Resulting data are derived from default settings."
+      (let ((user (tramp-find-user method #f #f))
+            (host (tramp-find-host method #f #f)))
+        (if (or user host)
+            (list (list user host))
+            #f)))
+
+    (define-custom *tramp-completion-multi-hop-methods* '()
+      "Methods for which to provide completions over multi-hop connections."
+      :version "30.1"
+      :type '(repeat (string :tag "Method name"))
+      :link '(info-link :tag "Tramp manual" "(tramp) Ad-hoc multi-hops"))
+
+    (define-custom *tramp-completion-use-auth-sources* (*auth-source-do-cache*)
+      "Whether to use `auth-source-search' for completion of user and host names.
+This could be disturbing, if it requires a password / passphrase,
+as for \"~/.authinfo.gpg\"."
+      :version "27.1"
+      :type 'boolean
+      :link '(info-link :tag "Tramp manual" "(tramp) File name completion"))
+
+    (define (tramp-parse-auth-sources method)
+      "Return a list of (user host) tuples allowed to access for METHOD.
+This function is added always in `tramp-get-completion-function'
+for all methods.  Resulting data are derived from default settings."
+      (and (*tramp-completion-use-auth-sources*)
+           (seq-uniq
+            (seq-keep
+             (lambda (x) (list (plist-get x ':user) (plist-get x ':host)))
+             (auth-source-search
+              ':port method ':require '(:port)
+              ':max most-positive-fixnum)))))
+
+    ;; Generic function.
+    (define (tramp-parse-group regexp match-level skip-chars)
+      "Return a (user host) tuple allowed to access.
+User is always nil."
+      (let ((result #f))
+        (when (re-search-forward regexp (line-end-position) #t)
+          (set! result (list #f (match-string match-level))))
+        (or
+         (> (skip-chars-forward skip-chars) 0)
+         (forward-line 1))
+        result))
+
+    ;; Generic function.
+    (define (tramp-parse-file filename function)
+      "Return a list of (user host) tuples allowed to access.
+User is always nil."
+      ;; On Windows, there are problems in completion when
+      ;; `default-directory' is remote.
+      (call-with-buffer-local
+       'default-directory tramp-compat-temporary-file-directory
+       (lambda ()
+         (if (file-readable-p filename)
+             (with-temp-buffer
+               (insert-file-contents-literally filename)
+               (goto-char (point-min))
+               (seq-uniq
+                (delq #f
+                      (let loop ((acc '()))
+                        (if (eobp)
+                            (reverse acc)
+                            (let ((item ((%tramp-completion-function function))))
+                              (loop (if item (cons item acc) acc))))))))
+             #f))))
+
+    (define (tramp-parse-rhosts filename)
+      "Return a list of (user host) tuples allowed to access.
+Either user or host may be nil."
+      (tramp-parse-file filename tramp-parse-rhosts-group))
+
+    (define (tramp-parse-rhosts-group)
+      "Return a (user host) tuple allowed to access.
+Either user or host may be nil."
+      (let ((result #f)
+            (regexp
+             (rx
+              bol (group (regexp tramp-host-regexp))
+              (? (+ blank) (group (regexp tramp-user-regexp))))))
+        (when (re-search-forward regexp (line-end-position) #t)
+          (set! result (list (match-string 2) (match-string 1))))
+        (forward-line 1)
+        result))
+
+    (define (tramp-parse-shosts filename)
+      "Return a list of (user host) tuples allowed to access.
+User is always nil."
+      (tramp-parse-file filename tramp-parse-shosts-group))
+
+    (define (tramp-parse-shosts-group)
+      "Return a (user host) tuple allowed to access.
+User is always nil."
+      (tramp-parse-group
+       (rx bol (group (| (regexp tramp-ipv6-regexp)
+                         (regexp tramp-host-regexp))))
+       1 ","))
+
+    (define (tramp-parse-sconfig filename)
+      "Return a list of (user host) tuples allowed to access.
+User is always nil."
+      (tramp-parse-file filename tramp-parse-sconfig-group))
+
+    (define (tramp-parse-sconfig-group)
+      "Return a (user host) tuple allowed to access.
+User is always nil."
+      (tramp-parse-group
+       (rx
+        (| (: bol (* blank) "Host")
+           (: bol (+ nonl)) ;; ???
+           (group (regexp tramp-host-regexp))))
+       1 (rx blank)))
+
+    ;; Generic function.
+    (define (tramp-parse-shostkeys-sknownhosts dirname regexp)
+      "Return a list of (user host) tuples allowed to access.
+User is always nil."
+      ;; On Windows, there are problems in completion when
+      ;; `default-directory' is remote.
+      (call-with-buffer-local
+       'default-directory tramp-compat-temporary-file-directory
+       (lambda ()
+         (let ((files (and (file-directory-p dirname)
+                           (directory-files dirname))))
+           (let loop ((rest (or files '())) (acc '()))
+             (if (not (pair? rest))
+                 (reverse acc)
+                 (let ((f (car rest)))
+                   (if (and (not (string-match-p (rx bol (** 1 2 ".") eol) f))
+                            (string-match regexp f))
+                       (loop (cdr rest)
+                             (cons (list #f (match-string 1 f)) acc))
+                       (loop (cdr rest) acc)))))))))
+
+    (define (tramp-parse-shostkeys dirname)
+      "Return a list of (user host) tuples allowed to access.
+User is always nil."
+      (tramp-parse-shostkeys-sknownhosts
+       dirname
+       (rx bol "key_" (+ digit) "_"
+           (group (regexp tramp-host-regexp)) ".pub" eol)))
+
+    (define (tramp-parse-sknownhosts dirname)
+      "Return a list of (user host) tuples allowed to access.
+User is always nil."
+      (tramp-parse-shostkeys-sknownhosts
+       dirname
+       (rx
+        bol (group (regexp tramp-host-regexp))
+        ".ssh-" (| "dss" "rsa") ".pub" eol)))
+
+    (define (tramp-parse-hosts filename)
+      "Return a list of (user host) tuples allowed to access.
+User is always nil."
+      (tramp-parse-file filename tramp-parse-hosts-group))
+
+    (define (tramp-parse-hosts-group)
+      "Return a (user host) tuple allowed to access.
+User is always nil."
+      (tramp-parse-group
+       (rx bol (group (| (regexp tramp-ipv6-regexp)
+                         (regexp tramp-host-regexp))))
+       1 (rx blank)))
+
+    (define (tramp-parse-passwd filename)
+      "Return a list of (user host) tuples allowed to access.
+Host is always \"localhost\"."
+      (with-tramp-connection-property #f "parse-passwd"
+        (if (executable-find "getent")
+            (with-temp-buffer
+              (if (zerop ((*tramp-call-process-function*)
+                          #f "getent" #f #t #f "passwd"))
+                  (begin
+                    (goto-char (point-min))
+                    (let loop ((acc '()))
+                      (if (eobp)
+                          (reverse acc)
+                          (let ((item (tramp-parse-passwd-group)))
+                            (loop (if item (cons item acc) acc))))))
+                  #f))
+            (tramp-parse-file filename tramp-parse-passwd-group))))
+
+    (define (tramp-parse-passwd-group)
+      "Return a (user host) tuple allowed to access.
+Host is always \"localhost\"."
+      (let ((result #f)
+            (regexp (rx bol (group (regexp tramp-user-regexp)) ":")))
+        (when (re-search-forward regexp (line-end-position) #t)
+          (set! result (list (match-string 1) "localhost")))
+        (forward-line 1)
+        result))
+
+    (define (tramp-parse-etc-group filename)
+      "Return a list of (group host) tuples allowed to access.
+Host is always \"localhost\"."
+      (with-tramp-connection-property #f "parse-group"
+        (if (executable-find "getent")
+            (with-temp-buffer
+              (if (zerop ((*tramp-call-process-function*)
+                          #f "getent" #f #t #f "group"))
+                  (begin
+                    (goto-char (point-min))
+                    (let loop ((acc '()))
+                      (if (eobp)
+                          (reverse acc)
+                          (let ((item (tramp-parse-etc-group-group)))
+                            (loop (if item (cons item acc) acc))))))
+                  #f))
+            (tramp-parse-file filename tramp-parse-etc-group-group))))
+
+    (define (tramp-parse-etc-group-group)
+      "Return a (group host) tuple allowed to access.
+Host is always \"localhost\"."
+      (let ((result #f)
+            (split
+             (string-split
+              (buffer-substring (point) (line-end-position)) ":")))
+        (when (member (user-login-name)
+                      (string-split (nth 3 split) "," 'omit))
+          (set! result (list (nth 0 split) "localhost")))
+        (forward-line 1)
+        result))
+
+    (define (tramp-parse-netrc filename)
+      "Return a list of (user host) tuples allowed to access.
+User may be nil."
+      (seq-uniq
+       (seq-keep
+        (lambda (item)
+          (if (assoc "machine" item)
+              (list (cdr (assoc "login" item)) (cdr (assoc "machine" item)))
+              #f))
+        (auth-source-netrc-parse-all filename))))
+
+    (define (tramp-parse-putty registry-or-dirname)
+      "Return a list of (user host) tuples allowed to access.
+User is always nil."
+      (if (eq? system-type 'windows-nt)
+          (with-tramp-connection-property #f "parse-putty"
+            (with-temp-buffer
+              (if (zerop ((*tramp-call-process-function*)
+                          #f "reg" #f #t #f
+                          "query" registry-or-dirname))
+                  (begin
+                    (goto-char (point-min))
+                    (let loop ((acc '()))
+                      (if (eobp)
+                          (reverse acc)
+                          (let ((item (tramp-parse-putty-group
+                                       registry-or-dirname)))
+                            (loop (if item (cons item acc) acc))))))
+                  #f)))
+          ;; UNIX case.
+          (tramp-parse-shostkeys-sknownhosts
+           registry-or-dirname
+           (rx bol (group (regexp tramp-host-regexp)) eol))))
+
+    (define (tramp-parse-putty-group registry)
+      "Return a (user host) tuple allowed to access.
+User is always nil."
+      (let ((result #f)
+            (regexp (rx (literal registry) "\\" (group (+ nonl)))))
+        (when (re-search-forward regexp (line-end-position) #t)
+          (set! result (list #f (match-string 1))))
+        (forward-line 1)
+        result))
+
+    ;; Register the completion handlers in the operation table, as
+    ;; Emacs resolves their symbols through the function obarray.
+    (for-each
+     (lambda (entry)
+       (tramp-register-operation-function! (car entry) (cdr entry)))
+     (list (cons 'tramp-completion-handle-expand-file-name
+                 tramp-completion-handle-expand-file-name)
+           (cons 'tramp-completion-handle-file-directory-p
+                 tramp-completion-handle-file-directory-p)
+           (cons 'tramp-completion-handle-file-exists-p
+                 tramp-completion-handle-file-exists-p)
+           (cons 'tramp-completion-handle-file-name-all-completions
+                 tramp-completion-handle-file-name-all-completions)
+           (cons 'tramp-completion-handle-file-name-completion
+                 tramp-completion-handle-file-name-completion)
+           (cons 'tramp-completion-handle-file-name-directory
+                 tramp-completion-handle-file-name-directory)
+           (cons 'tramp-completion-handle-file-name-nondirectory
+                 tramp-completion-handle-file-name-nondirectory)))
+
+    ;; Register the parser functions for `tramp-get-completion-function'.
+    (for-each
+     (lambda (entry)
+       (tramp-register-completion-function! (car entry) (cdr entry)))
+     (list (cons 'tramp-parse-default-user-host
+                 tramp-parse-default-user-host)
+           (cons 'tramp-parse-auth-sources tramp-parse-auth-sources)
+           (cons 'tramp-parse-connection-properties
+                 tramp-parse-connection-properties)
+           (cons 'tramp-parse-group tramp-parse-group)
+           (cons 'tramp-parse-file tramp-parse-file)
+           (cons 'tramp-parse-rhosts tramp-parse-rhosts)
+           (cons 'tramp-parse-rhosts-group tramp-parse-rhosts-group)
+           (cons 'tramp-parse-shosts tramp-parse-shosts)
+           (cons 'tramp-parse-shosts-group tramp-parse-shosts-group)
+           (cons 'tramp-parse-sconfig tramp-parse-sconfig)
+           (cons 'tramp-parse-sconfig-group tramp-parse-sconfig-group)
+           (cons 'tramp-parse-shostkeys-sknownhosts
+                 tramp-parse-shostkeys-sknownhosts)
+           (cons 'tramp-parse-shostkeys tramp-parse-shostkeys)
+           (cons 'tramp-parse-sknownhosts tramp-parse-sknownhosts)
+           (cons 'tramp-parse-hosts tramp-parse-hosts)
+           (cons 'tramp-parse-hosts-group tramp-parse-hosts-group)
+           (cons 'tramp-parse-passwd tramp-parse-passwd)
+           (cons 'tramp-parse-passwd-group tramp-parse-passwd-group)
+           (cons 'tramp-parse-etc-group tramp-parse-etc-group)
+           (cons 'tramp-parse-etc-group-group tramp-parse-etc-group-group)
+           (cons 'tramp-parse-netrc tramp-parse-netrc)
+           (cons 'tramp-parse-putty tramp-parse-putty)
+           (cons 'tramp-parse-putty-group tramp-parse-putty-group)))
 
     (define-command (inhibit-remote-files)
       "Deactivate remote file names."

@@ -42749,3 +42749,76 @@ window's matrix, and a restriction that has been put back costs nothing.
 * The existing `narrow` pty check and the narrowing tests in
   `tty-editor-test.scm` pass, as do `eshell-test`, `esh-cmd-test`,
   `buffer-test`, `editfns-test` and `window-test`.
+
+# TRAMP tranche 3: the completion handlers and parsers (2026-12-17)
+
+`tramp.el:2981-3718` is ported: the completion file-name handlers, the
+completion dissectors, `tramp-get-completion-methods`/
+`-user-host`, and every parser (`tramp-parse-rhosts` through
+`tramp-parse-putty-group`). The library compiles warning-free and
+`test/net/tramp-test.scm` is 40 assertions.
+
+## Departures and what each replaces
+
+* `tramp-fnac-add-trailing-slash` and `tramp--last-hop-directory` are
+  `let`-bound in Emacs, so they are the parameters
+  `*tramp-fnac-add-trailing-slash*` and `*tramp--last-hop-directory*`
+  (the project convention stars dynamic variables).
+* Emacs resolves the parser function symbols in
+  `tramp-completion-function-alist` through its function obarray. Here
+  `tramp--completion-functions` (a hash keyed by the Emacs symbol) and
+  `tramp-register-completion-function!` stand in for that; the seven
+  completion handlers are registered in `tramp--operation-functions`, as
+  the other file operations already are.
+* `ignore-error file-missing` in
+  `tramp-skeleton-file-name-all-completions` is `ignore-errors`: this
+  tree has one error condition type (the same collapse `tramp-cache.scm`
+  records).
+* `tramp-skeleton-file-name-all-completions` binds `v`/`localname` with
+  a direct `let*` over `tramp-dissect-file-name` rather than expanding the
+  nested `with-parsed-tramp-file-name` macro inside its template; the
+  accessors and the `with-tramp-file-property` macro are the same.
+* `tramp-parse-passwd`, `-etc-group` and `-putty` call `tramp-call-process`
+  through the existing `*tramp-call-process-function*` seam, whose real
+  implementation arrives with the Utility section (`tramp.el:7288`).
+* The Windows branch of `tramp-parse-putty` is written but dead on this
+  `system-type`; `tramp-parse-shostkeys-sknownhosts` keeps its
+  `default-directory` binding through `call-with-buffer-local` because
+  `default-directory` is a buffer-local slot here.
+* `tramp-methods` is only the default-method marker until `tramp-sh.el`
+  is ported, so method completions list `/-:` and the parsers for real
+  methods are not registered yet.
+* Test expectation note: installed Emacs 31.1 and GITE's 32.0.50 source
+  differ in `tramp-user-regexp` (`#` is in the Emacs 31.1 class but not
+  in the GITE rx expression); the port follows GITE's source, so
+  `/ssh:host#22` gives only the host completion here. The test says so.
+
+## The shared bug this found: `skip-chars-forward`'s character classes
+
+`tramp-parse-sconfig` differed from Emacs because `skip-chars-forward`
+treated `[:blank:]` as `char-whitespace?`, which includes newline; it
+skipped across a line boundary. `(schemacs syntax)`'s
+`%wctype-member?` was using Guile predicates instead of the C's
+`ISBLANK`/`ISDIGIT`/`ISCNTRL`/`ISGRAPH`/`ISPRINT`/`ISALPHA`/`ISALNUM`/
+`ISLOWER`/`ISUPPER`/`ISPUNCT`/`ISSPACE`/`ISWORD` macros
+(`regex-emacs.c:107-153`): DEL counted as cntrl, Arabic-Indic digits as
+`:digit:`, no-break space as `:blank:`, etc. It now uses the same
+predicates as `regex-emacs.scm` (`character.scm`'s
+`alphabeticp`/`alphanumericp`/`graphicp`/`printablep`/`blankp` and
+`casetab.scm`'s `%lowercasep`/`%uppercasep`, with syntax classes from
+`buffer-syntax-code`). `test/syntax-test.scm`'s
+`schemacs_editor_skip_chars_classes` group pins the Emacs 31.1 answers.
+
+## Primitive added for it
+
+`completion-regexp-list` (`minibuf.c:2671') is now ported in `minibuf.scm`
+as the parameter `*completion-regexp-list*`; `try-completion`,
+`all-completions` and `test-completion` filter through `match_regexps`
+with `case-fold-search` bound to `completion-ignore-case`, and
+`test/syntax-test.scm`/`test/minibuf-test.scm` pin the measured answers.
+
+## Verified
+
+`tramp-test` 40, `minibuf-test` 14, `syntax-test` 102, plus `tramp-cache-test`
+35, `tramp-uu-test`, `tramp-message-test`, `trampver-test`,
+`tramp-compat-test`, `minibuffer-test` 35, `files-test`, `dired-mode-test`.

@@ -28,9 +28,10 @@
   ;; may also be the symbol `commandp'; nothing here is a command in that
   ;; sense, so a predicate is a procedure.
   ;;
-  ;; The C's `completion_regexp_list' - `completion-regexp-list', by which
-  ;; every candidate must also match some regexps - is not ported either:
-  ;; it needs a regexp engine, and nothing here sets it.
+  ;; `completion-regexp-list' (`minibuf.c:2671') is a parameter,
+  ;; `*completion-regexp-list*' by the project's naming convention, and
+  ;; `try-completion', `all-completions' and `test-completion' filter
+  ;; candidates through it as the C's `match_regexps' does.
   ;;
   ;; See COMPLETION-PLAN.txt for the plan this library is the first step
   ;; of.
@@ -47,13 +48,18 @@
     ;; still exported from here, so that the callers below and the tests
     ;; that reach it as `mb:compare-strings' do not move.
     (only (schemacs fns) compare-strings)
+    ;; `completion-regexp-list' is matched with `string-match-p' under
+    ;; `case-fold-search' bound to `completion-ignore-case' - the C's
+    ;; `match_regexps' (`minibuf.c:1595').
+    (only (schemacs search) string-match-p)
     ;; `get_minibuffer` (`minibuf.c:1044`) makes and resets the buffers
     ;; a prompt is read in, so it needs buffer.c's constructors and its
     ;; reset (`buffer.c`'s `reset_buffer`: erase, drop the local
     ;; variables, clear read-only).
     (only (schemacs buffer)
           get-buffer-create buffer-live-p erase-buffer with-current-buffer
-          set!buffer-read-only kill-all-local-variables))
+          set!buffer-read-only kill-all-local-variables
+          *case-fold-search*))
 
   (export
    *history-add-new-input*
@@ -66,6 +72,7 @@
    test-completion
    try-completion
    *completion-ignore-case*
+   *completion-regexp-list*
    get-minibuffer
    )
 
@@ -80,6 +87,29 @@
       ;; `(schemacs buffer)''s `buffer-local-value').
       ;;--------------------------------------------------------------
       (make-parameter #f))
+
+    (define *completion-regexp-list* (make-parameter '()))
+    ;; ^ GNU Emacs's `completion-regexp-list' (`minibuf.c:2671'): "List of
+    ;; regexps that should restrict possible completions.  The basic
+    ;; completion functions only consider a completion acceptable if it
+    ;; matches all regular expressions in this list, with
+    ;; `case-fold-search' bound to the value of `completion-ignore-case'."
+    ;; A parameter because Elisp `let`-binds it around completion calls,
+    ;; and the project convention stars dynamic variables.
+    ;;--------------------------------------------------------------
+
+    (define (match-completion-regexps? string)
+      ;; GNU Emacs's `match_regexps` (`minibuf.c:1595').
+      ;;--------------------------------------------------------------
+      (let loop ((regexps (*completion-regexp-list*)))
+        (cond
+         ((not (pair? regexps)) #t)
+         ((not (string? (car regexps))) #f)
+         (else
+          (parameterize ((*case-fold-search* (*completion-ignore-case*)))
+            (if (string-match-p (car regexps) string)
+                (loop (cdr regexps))
+                #f))))))
 
     ;; `buffer-name-history' is NOT here. It is `minibuf.c''s variable
     ;; (`:2515', where the C does `DEFSYM' and then `Fset (..., Qnil)') -
@@ -237,6 +267,7 @@
                 (let ((eltstring (element-name (car rest))))
                   (if (or (not eltstring)
                           (not (candidate-matches-string? string eltstring))
+                          (not (match-completion-regexps? eltstring))
                           (not (predicate-accepts? predicate (car rest))))
                       (loop (cdr rest) bestmatch bestmatchsize matchcount)
                       (cond
@@ -331,6 +362,7 @@
                 (let ((eltstring (element-name (car rest))))
                   (if (and eltstring
                            (candidate-matches-string? string eltstring)
+                           (match-completion-regexps? eltstring)
                            (predicate-accepts? predicate (car rest)))
                       (loop (cdr rest) (cons eltstring acc))
                       (loop (cdr rest) acc)))))))))
@@ -358,7 +390,8 @@
                          ;; completion of it, not the same as it.
                          (eq? (compare-strings string 0 #f eltstring 0 #f
                                                (*completion-ignore-case*))
-                              #t))
+                              #t)
+                         (match-completion-regexps? string))
                     #t
                     (loop (cdr rest)))))))))
 

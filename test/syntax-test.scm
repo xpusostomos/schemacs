@@ -599,6 +599,36 @@
 
 (test-end "schemacs_editor_skip_chars_bound")
 
+(test-begin "schemacs_editor_skip_chars_classes")
+
+;; `skip-chars-forward`'s `[:NAME:]` classes are the C's `re_iswctype`
+;; macros (`regex-emacs.c:107-153`), not Guile's `char-whitespace?`:
+;; `[:blank:]` excludes newline, `[:digit:]` is ASCII only, `[:cntrl:]`
+;; excludes DEL. Emacs 31.1 values measured on the same buffers.
+(with-buffer
+ (lambda (b)
+   (let ((measure (lambda (set text)
+                    (erase-buffer)
+                    (insert text)
+                    (goto-char 1)
+                    (list (skip-chars-forward set) (point)))))
+     (test-equal "[:blank:] skips space and tab, not newline"
+       '(2 3) (measure "[:blank:]" " \t\nx"))
+     (test-equal "[:space:] skips newline"
+       '(3 4) (measure "[:space:]" " \t\nx"))
+     (test-equal "[:digit:] is ASCII only"
+       '(3 4) (measure "[:digit:]" "123\x0661x"))
+     (test-equal "[:alpha:] uses the Unicode predicate"
+       '(5 6) (measure "[:alpha:]" "abc\xe9x"))
+     (test-equal "[:cntrl:] is below space; DEL is not a control"
+       '(0 1) (measure "[:cntrl:]" "\x7fx"))
+     (test-equal "[:word:] reads the syntax table"
+       '(2 3) (measure "[:word:]" "ab_c-d"))
+     (test-equal "[:punct:] excludes letters"
+       '(1 2) (measure "[:punct:]" "!a")))))
+
+(test-end "schemacs_editor_skip_chars_classes")
+
 ;;--------------------------------------------------------------
 ;; The two departures behind "the cursor jumps down and the buffer is
 ;; marked modified when a .scm file is opened" (2026-11-25).

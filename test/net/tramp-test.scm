@@ -3,12 +3,17 @@
 ;; (`emacs -Q --batch -l /tmp/em-tramp1.el').
 
 (import (scheme base) (scheme write)
-        (only (guile) usleep)
+        (only (guile) usleep call-with-output-file mkdir sort)
         (only (srfi 64) test-assert test-equal test-begin test-end)
         (only (schemacs buffer) allocate-buffer set-buffer default-directory
               set!buffer-default-directory)
         (only (schemacs simple) *non-essential*)
         (only (schemacs fileio) *file-name-handler-alist*)
+        (only (schemacs files) make-temp-file)
+        (only (schemacs subr) with-temp-buffer)
+        (only (schemacs diredc) file-name-all-completions)
+        (only (schemacs minibuf) *completion-regexp-list*)
+        (only (schemacs auth-source) *auth-sources*)
         (only (schemacs env) getenv)
         (only (schemacs keyboard) timer-check!)
         (only (schemacs net tramp)
@@ -38,10 +43,27 @@
               tramp-register-file-name-handlers
               *tramp-mode* without-remote-files
               with-parsed-tramp-file-name
-              with-tramp-timeout with-tramp-progress-reporter)
+              with-tramp-timeout with-tramp-progress-reporter
+              tramp-completion-handle-expand-file-name
+              tramp-completion-handle-file-directory-p
+              tramp-completion-handle-file-exists-p
+              *tramp-fnac-add-trailing-slash*
+              tramp-completion-handle-file-name-all-completions
+              tramp-completion-handle-file-name-completion
+              tramp-completion-dissect-file-name
+              tramp-get-completion-methods tramp-get-completion-user-host
+              tramp-completion-handle-file-name-directory
+              tramp-completion-handle-file-name-nondirectory
+              tramp-parse-default-user-host *tramp-completion-use-auth-sources*
+              tramp-parse-auth-sources tramp-parse-rhosts tramp-parse-hosts
+              tramp-parse-shosts tramp-parse-sconfig
+              tramp-parse-shostkeys tramp-parse-sknownhosts
+              tramp-parse-putty tramp-parse-netrc
+              tramp-parse-passwd-group tramp-parse-etc-group-group)
         (only (schemacs fns) concat nth)
         (only (schemacs format-spec) format-spec-make)
-        (only (schemacs editfns) *inhibit-message*))
+        (only (schemacs editfns) *inhibit-message* user-login-name
+              insert goto-char point-min eobp))
 
 (test-begin "schemacs_net_tramp")
 
@@ -274,5 +296,165 @@
         (set! tramp-foreign-file-name-handler-alist old)
         result))))
 
+
+;;--------------------------------------------------------------------
+;; Completion handlers and parsers (`tramp.el:2981')
+;;--------------------------------------------------------------------
+
+(let ((b (allocate-buffer)))
+  (set-buffer b)
+
+  (define (dissect-completion name)
+    (map (lambda (v) (list (tramp-file-name-method v)
+                           (tramp-file-name-user v)
+                           (tramp-file-name-host v)
+                           (tramp-file-name-localname v)))
+         (tramp-completion-dissect-file-name name)))
+
+  ;; Emacs 31.1's answers for the same names (except `/ssh:host#22', which
+  ;; in the Emacs 32 source this port follows is only a host completion:
+  ;; its user regexp excludes `#').
+  (test-equal "tramp-completion-dissect-file-name matches Emacs"
+    '( (("x" #f #f #f))
+       (("ssh" #f #f #f))
+       (("ssh" "" #f #f) ("ssh" #f "" #f))
+       (("ssh" "user" #f #f) ("ssh" #f "user" #f))
+       (("ssh" "user@" #f #f) ("ssh" "user" "" #f))
+       (("ssh" "host" #f #f) ("ssh" #f "host" #f))
+       (("ssh" "user@host" #f #f) ("ssh" "user" "host" #f))
+       ()
+       ()
+       (("ssh" #f "host#22" #f))
+       (("ssh" #f "::1" #f))
+       () )
+    (map dissect-completion
+         '("/x" "/ssh" "/ssh:" "/ssh:user" "/ssh:user@" "/ssh:host"
+           "/ssh:user@host" "/ssh:user@host:" "/ssh:user@host:/x"
+           "/ssh:host#22" "/ssh:[::1" "/ssh:user@[::1]")))
+
+  (test-equal "tramp-completion-handle-file-name-directory"
+    '("/ssh:host:/" "/ssh:" "/" "/")
+    (list (tramp-completion-handle-file-name-directory "/ssh:host:/x")
+          (tramp-completion-handle-file-name-directory "/ssh:")
+          (tramp-completion-handle-file-name-directory "/")
+          (tramp-completion-handle-file-name-directory "/ssh")))
+
+  (test-equal "tramp-completion-handle-file-name-nondirectory"
+    "bar"
+    (tramp-completion-handle-file-name-nondirectory "/ssh:host:/tmp/foo/bar"))
+
+  (test-equal "completion expand-file-name and existence"
+    '(("/ssh:foo" "/tmp/foo" "/abs") (#t #t #t) (#t #t #t))
+    (list
+     (list (tramp-completion-handle-expand-file-name "foo" "/ssh:")
+           (tramp-completion-handle-expand-file-name "foo" "/tmp")
+           (tramp-completion-handle-expand-file-name "/abs" "/tmp"))
+     (list (tramp-completion-handle-file-exists-p "/-:")
+           (tramp-completion-handle-file-exists-p "/")
+           (tramp-completion-handle-file-exists-p "/tmp"))
+     (list (tramp-completion-handle-file-directory-p "/-:")
+           (tramp-completion-handle-file-directory-p "/")
+           (tramp-completion-handle-file-directory-p "/tmp"))))
+
+  (test-equal "tramp-get-completion-user-host filters partials"
+    '(#f #f #f "/ssh:user@")
+    (list (tramp-get-completion-user-host "ssh" "u" "h" "user" "host")
+          (tramp-get-completion-user-host "ssh" "u" "h" "user" "other")
+          (tramp-get-completion-user-host "ssh" #f #f "user" "host")
+          (tramp-get-completion-user-host "ssh" "us" #f "user" "host")))
+
+  (test-equal "tramp-get-completion-methods includes the default marker"
+    (list '("/-:") '())
+    (list (tramp-get-completion-methods "-")
+          (tramp-get-completion-methods "zzz")))
+
+  ;; Fixtures for the parsers.
+  (define base (string-append (make-temp-file "schemacs-tramp-comp" #t) "/"))
+  (define (write-fixture name text)
+    (call-with-output-file (string-append base name)
+      (lambda (out) (display text out))))
+  (define (sorted result)
+    (sort result (lambda (a b)
+                   (string<? (or (cadr a) "") (or (cadr b) "")))))
+  (write-fixture "rhosts" "host1 user1\nhost2 user2 # comment\n# full comment\n\nhost3\n")
+  (write-fixture "hosts" "127.0.0.1 localhost\n::1 ip6-localhost\n10.0.0.5 host5 alias\n")
+  (write-fixture "shosts" "host1.example.com,user1\nhost2.example.com\n")
+  (write-fixture "sconfig" "Host foo bar\n  Host baz\n")
+  (write-fixture "netrc" "machine host1 login user1 password pass1 port ssh\nmachine host2 login user2 password pass2\n")
+  (mkdir (string-append base "shostkeys"))
+  (mkdir (string-append base "sknownhosts"))
+  (mkdir (string-append base "putty"))
+  (for-each (lambda (f) (write-fixture (string-append "shostkeys/" f) ""))
+            '("key_1_host1.example.com.pub" "key_22_host2.example.com.pub"
+              "notakey" ".hidden"))
+  (for-each (lambda (f) (write-fixture (string-append "sknownhosts/" f) ""))
+            '("host1.example.com.ssh-rsa.pub" "host2.example.com.ssh-dss.pub"
+              "host3.ssh-rsa.pub" "host4.ssh-ed25519.pub" ".hidden.ssh-rsa.pub"))
+  (for-each (lambda (f) (write-fixture (string-append "putty/" f) ""))
+            '("winhost" "other" ".dot"))
+
+  (test-equal "tramp-parse-* match Emacs 31.1"
+    '( (("user1" "host1") ("user2" "host2") (#f "host3"))
+       ((#f "127.0.0.1") (#f "::1") (#f "10.0.0.5"))
+       ((#f "host1.example.com") (#f "host2.example.com"))
+       ((#f #f) (#f "foo") (#f "bar") (#f "baz"))
+       ((#f "host1.example.com") (#f "host2.example.com"))
+       ((#f ".hidden") (#f "host1.example.com")
+        (#f "host2.example.com") (#f "host3"))
+       ((#f ".dot") (#f "other") (#f "winhost"))
+       (("user1" "host1") ("user2" "host2")) )
+    (list
+     (tramp-parse-rhosts (string-append base "rhosts"))
+     (tramp-parse-hosts (string-append base "hosts"))
+     (tramp-parse-shosts (string-append base "shosts"))
+     (tramp-parse-sconfig (string-append base "sconfig"))
+     (sorted (tramp-parse-shostkeys (string-append base "shostkeys")))
+     (sorted (tramp-parse-sknownhosts (string-append base "sknownhosts")))
+     (sorted (tramp-parse-putty (string-append base "putty")))
+     (parameterize ((*auth-sources* (list (string-append base "netrc"))))
+       (tramp-parse-netrc (string-append base "netrc")))))
+
+  (test-equal "passwd and group line parsers"
+    '( (("root" "localhost") ("alice" "localhost"))
+       (("developers" "localhost")) )
+    (list
+     (with-temp-buffer
+       (insert "root:x:0:0:root:/root:/bin/bash\nalice:x:1000:1000:User:/home/alice:/bin/bash\n")
+       (goto-char (point-min))
+       (let loop ((acc '()))
+         (if (eobp) (reverse acc)
+             (let ((item (tramp-parse-passwd-group)))
+               (loop (if item (cons item acc) acc))))))
+     (with-temp-buffer
+       (insert (string-append "developers:x:1001:" (user-login-name)
+                              ":Group:/x:/bin/false\n"))
+       (goto-char (point-min))
+       (let loop ((acc '()))
+         (if (eobp) (reverse acc)
+             (let ((item (tramp-parse-etc-group-group)))
+               (loop (if item (cons item acc) acc))))))))
+
+  (test-equal "tramp-parse-auth-sources uses auth-source-search"
+    (list '(("user1" "host1")) #f)
+    (parameterize ((*auth-sources* (list (string-append base "netrc"))))
+      (list
+       (parameterize ((*tramp-completion-use-auth-sources* #t))
+         (tramp-parse-auth-sources "ssh"))
+       (parameterize ((*tramp-completion-use-auth-sources* #f))
+         (tramp-parse-auth-sources "ssh")))))
+
+  (test-equal "local directory completion and completion-regexp-list"
+    (list
+     (file-name-all-completions "" base)
+     '("rhosts")
+     "rhosts"
+     '("rhosts"))
+    (parameterize ((*non-essential* #t))
+      (list
+       (tramp-completion-handle-file-name-all-completions "" base)
+       (tramp-completion-handle-file-name-all-completions "rh" base)
+       (tramp-completion-handle-file-name-completion "rh" base)
+       (parameterize ((*completion-regexp-list* '("^r")))
+         (tramp-completion-handle-file-name-all-completions "" base))))))
 
 (test-end "schemacs_net_tramp")

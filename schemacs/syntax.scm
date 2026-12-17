@@ -84,6 +84,14 @@
           char-table-subtype copy-char-table char-table-ref-and-range)
     ;; `word_boundary_p' (`category.c`), the word scans' script test.
     (only (schemacs category) word-boundary-p)
+    ;; The character-class predicates `regex-emacs.c`'s ISALNUM/ISBLANK/...
+    ;; use for non-ASCII (`character.c`), and the case-table tests
+    ;; ISLOWER/ISUPPER read (`buffer.h`'s INLINEs). The regexp engine
+    ;; cannot be imported here (it imports this library), so the same
+    ;; predicates it uses are imported from their own libraries.
+    (only (schemacs character) alphabeticp alphanumericp graphicp
+          printablep blankp)
+    (only (schemacs casetab) %uppercasep %lowercasep)
     (only (schemacs command) maybe-quit rarely-quit define-command)
     ;; `define-custom' - the three `syntax.c' variables `cus-start.el'
     ;; makes customizable (see "the variables scan_words reads" below).
@@ -1155,48 +1163,55 @@ by `find-word-boundary-function-table'.  It is also not interactive."
     ;; ---------------------------------------------------------------
     (define (%wctype-member? name c)
       ;; `[:NAME:]' in a skip set - `re_wctype_parse' and
-      ;; `re_iswctype' (`regex-emacs.c'). ASCII answers are the C's
-      ;; macros; the rest are Guile's character predicates, which is
-      ;; this tree's answer for the wide-character tables.
+      ;; `re_iswctype' (`regex-emacs.c'). These are the C's macros
+      ;; (`regex-emacs.c:107-153') exactly: ASCII has its own rules,
+      ;; the rest use the Unicode predicates in `character.c', and
+      ;; `space', `word' and `punct` read the current buffer's syntax
+      ;; table - so no Guile `char-whitespace?' can stand in for them
+      ;; (`[:blank:]' would include newline, for instance).
       ;;--------------------------------------------------------------
       (define (ascii lo hi) (and (>= c lo) (<= c hi)))
-      (define (wide pred) (and (<= c #x10FFFF) (pred (integer->char c))))
+      (define (real-ascii?) (< c #x80))
+      (define (unibyte?) (and (>= c 0) (< c 256)))
+      (define (class) (buffer-syntax-code (syntax-table) c))
       (case name
-        ((alnum) (or (ascii (char->integer #\0) (char->integer #\9))
-                     (ascii (char->integer #\A) (char->integer #\Z))
-                     (ascii (char->integer #\a) (char->integer #\z))
-                     (wide char-alphabetic?)))
-        ((alpha) (or (ascii (char->integer #\A) (char->integer #\Z))
-                     (ascii (char->integer #\a) (char->integer #\z))
-                     (wide char-alphabetic?)))
-        ((blank) (or (= c 32) (= c 9) (wide char-whitespace?)))
-        ((cntrl) (or (and (>= c 0) (< c 32)) (= c 127)))
-        ((digit) (or (ascii (char->integer #\0) (char->integer #\9))
-                     (wide char-numeric?)))
-        ((graph) (and (> c 32) (< c 127)))
-        ((lower) (or (ascii (char->integer #\a) (char->integer #\z))
-                     (wide char-lower-case?)))
-        ((print) (and (>= c 32) (< c 127)))
-        ((punct) (and (> c 32) (< c 127)
-                      (not (ascii (char->integer #\0) (char->integer #\9)))
-                      (not (ascii (char->integer #\A) (char->integer #\Z)))
-                      (not (ascii (char->integer #\a) (char->integer #\z)))))
-        ((space) (or (= c 32) (= c 9) (= c 10) (= c 13) (= c 12) (= c 11)
-                     (wide char-whitespace?)))
-        ((upper) (or (ascii (char->integer #\A) (char->integer #\Z))
-                     (wide char-upper-case?)))
-        ((xdigit) (or (ascii (char->integer #\0) (char->integer #\9))
-                      (ascii (char->integer #\A) (char->integer #\F))
-                      (ascii (char->integer #\a) (char->integer #\f))))
+        ((alnum) (if (real-ascii?)
+                     (or (ascii #x61 #x7A) (ascii #x41 #x5A)
+                         (ascii #x30 #x39))
+                     (alphanumericp c)))
+        ((alpha) (if (real-ascii?)
+                     (or (ascii #x61 #x7A) (ascii #x41 #x5A))
+                     (alphabeticp c)))
+        ((blank) (if (real-ascii?)
+                     (or (= c 32) (= c 9))
+                     (blankp c)))
+        ((cntrl) (< c 32))
+        ((digit) (ascii #x30 #x39))
+        ((graph) (if (unibyte?)
+                     (and (> c 32)
+                          (not (and (>= c #x7F) (<= c #xA0))))
+                     (graphicp c)))
+        ((lower) (%lowercasep c))
+        ((print) (if (unibyte?)
+                     (and (>= c 32)
+                          (not (and (>= c #x7F) (<= c #x9F))))
+                     (printablep c)))
+        ((punct) (if (real-ascii?)
+                     (and (> c 32) (< c #x7F)
+                          (not (ascii #x30 #x39))
+                          (not (ascii #x41 #x5A))
+                          (not (ascii #x61 #x7A)))
+                     (not (= (class) sword))))
+        ((space) (= (class) swhitespace))
+        ((upper) (%uppercasep c))
+        ((xdigit) (or (ascii #x30 #x39)
+                      (ascii #x41 #x46)
+                      (ascii #x61 #x66)))
         ((ascii) (< c 128))
         ((nonascii) (>= c 128))
         ((unibyte) (<= c #xFF))
         ((multibyte) (> c #xFF))
-        ((word) (or (ascii (char->integer #\0) (char->integer #\9))
-                    (ascii (char->integer #\A) (char->integer #\Z))
-                    (ascii (char->integer #\a) (char->integer #\z))
-                    (= c (char->integer #\_))
-                    (wide char-alphabetic?)))
+        ((word) (= (class) sword))
         (else #f)))
 
     (define (%skip-chars-set set)

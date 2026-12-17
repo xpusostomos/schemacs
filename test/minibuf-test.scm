@@ -120,4 +120,23 @@
         ;; ranges that are not the whole strings
         (mb:compare-strings "hello" 0 5 "help" 0 4 #f)))
 
+;; `completion-regexp-list' restricts the candidates to those matching every
+;; regexp, with case folding from `completion-ignore-case' (Emacs 31.1
+;; values measured first).
+(test-equal '("ba" ("bar" "baz") #t #f ("bar") ())
+  (list
+   (parameterize ((mb:*completion-regexp-list* '("^b")))
+     (mb:try-completion "" '("foo" "bar" "baz")))
+   (parameterize ((mb:*completion-regexp-list* '("^b")))
+     (mb:all-completions "" '("foo" "bar" "baz")))
+   (parameterize ((mb:*completion-regexp-list* '("^b")))
+     (mb:test-completion "bar" '("foo" "bar" "baz")))
+   (parameterize ((mb:*completion-regexp-list* '("^b")))
+     (mb:test-completion "foo" '("foo" "bar" "baz")))
+   (parameterize ((mb:*completion-regexp-list* '("\\`BAR"))
+                  (mb:*completion-ignore-case* #t))
+     (mb:all-completions "" '("bar" "foo")))
+   (parameterize ((mb:*completion-regexp-list* '("\\`BAR")))
+     (mb:all-completions "" '("bar" "foo")))))
+
 (test-end "schemacs_editor_minibuf")
