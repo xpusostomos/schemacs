@@ -42557,3 +42557,124 @@ Also fixed while running the net suites: `test/net/tramp-cache-test.scm`
 had one paren too many after the saved-file-properties test, which
 closed its outer `parameterize` early and made the whole file fail to
 read (`unexpected ")"` at the final call); it now runs its 35 tests.
+
+# Eshell and TRAMP
+
+## Eshell: the esh-opt seams were never installed (2026-12-17)
+
+`schemacs/eshell/esh-opt.scm` declares two seams - `eshell-external-command`
+and `eshell-search-path` as parameters whose defaults signal "esh-ext is not
+ported" - and its header says `esh-ext` installs them when it loads.  It
+never did.  `esh-ext.scm` ended after defining its functions without the two
+install forms, so every external command that went through
+`eshell-eval-using-options` (or `eshell-search-path`, e.g. `em-unix`'s
+`eshell/cat`, `eshell/ls`, the `*cmd` path) raised "esh-ext is not ported",
+even though `esh-ext.scm` was fully ported.  The two install calls are now at
+the end of `esh-ext.scm` (inside its `(begin ...)`), and the library imports
+the two parameters.  Reported from a user session that also showed the old
+`Unknown connection type %s` message: that string is the pre-commit
+`process.scm` text, so the running editor was an old snapshot; `make install
+PREFIX=$HOME/.local` (or restarting a checkout editor) picks up both fixes.
+The `C-c C-d` sentinel error ("Not a list #f") could not be reproduced on the
+current tree for an idle prompt, a running `*cat`, or an external pipeline;
+the esh-opt seam fix removes the external-command failure that preceded it.
+
+## Timer: `with-timeout` and its suspend pair (2026-12-17)
+
+`lisp/emacs-lisp/timer.el`'s `with-timeout`, `with-timeout-suspend` and
+`with-timeout-unsuspend` are ported into `(schemacs core timer)`, with
+`with-timeout-timers` as the parameter `*with-timeout-timers*`.
+
+* Emacs's `throw`/`catch` tag is `call-with-current-continuation`: the timer
+  callback invokes the escape continuation captured in `with-timeout`.  The
+  timer is cancelled in the `dynamic-wind` after thunk on the normal path
+  and on a timeout.
+* `with-timeout-suspend` records each timer's remaining delay as a Lisp time
+  value `(time-subtract (timer-due-at timer) #f)` - the same value Emacs's
+  `(time-subtract (timer--time timer) nil)` produces; `with-timeout-unsuspend`
+  turns it back into `timer-due-at` with `float-time (time-add #f delay)`.
+  `timer-activate` itself is not ported; re-insertion is the two-line
+  `*timer-list*` append in the unsuspend.
+* A timer fires only when the event loop calls `timer-check!` (the command
+  loop or a front-end read); `with-timeout` has the same contract as Emacs's
+  ("checked whenever Emacs waits for an external event").
+
+Tests in `test/core/timer-test.scm` (28): body value, timeout value, empty
+timeout forms, and suspend/unsuspend.
+
+## TRAMP tranche 2: macros and the Config Manipulation Functions (2026-12-17)
+
+`schemacs/net/tramp.scm` now carries `tramp.el`'s progress/timeout macros and
+`;;; Config Manipulation Functions` (through `without-remote-files` and the
+completion predicates), plus the completion handler as a stub that falls back
+to the real handler until the completion-handler section is ported.
+
+What landed:
+
+* `tramp-barf-if-file-missing` (`condition-case` -> `guard`, re-`raise`),
+  `tramp-signal-hook-function`, `with-parsed-tramp-file-name` (procedural
+  macro binding `v`/`method`/... or `VAR`/`VAR-method`/... at the call site),
+  `tramp-progress-reporter-update`, `with-tramp-progress-reporter`,
+  `with-tramp-timeout` (the `timeout` symbol in the test is the *caller's*
+  variable, as in Emacs's unhygienic macro), `with-tramp-suspended-timers`.
+* `tramp-set-completion-function` / `tramp-get-completion-function`,
+  `tramp-inodes`, `tramp-devices`, `tramp-default-file-modes`,
+  `tramp-replace-environment-variables`,
+  `tramp-find-file-name-coding-system-alist`.
+* The operation table (`tramp--operation-functions`,
+  `tramp-register-operation-function!`) and the real handler
+  (`tramp-run-real-handler`, `tramp-file-name-for-operation-external`,
+  `tramp-file-name-for-operation`, `tramp-find-foreign-file-name-handler`,
+  `tramp-add-external-operation`, `tramp-external-operation-p`,
+  `tramp-remove-external-operation`, `tramp-file-name-handler`), the
+  backend-alist registry (`tramp-register-backend-file-name-handler-alist!`),
+  `tramp-completion-file-name-handler`,
+  `tramp-autoload-file-name-handler`,
+  `tramp-register-autoload-file-name-handlers`,
+  `tramp-use-absolute-autoload-file-names`,
+  `tramp-unload-file-name-handlers`, `tramp-register-file-name-handlers`
+  (now installed as the syntax startup hook), `tramp-register-foreign-file-name-handler`,
+  `tramp-exists-file-name-handler`, `tramp-command-completion-p`,
+  `tramp-active-command-completion-p`, `tramp-connectable-p`,
+  `inhibit-remote-files` (a `define-command`), `without-remote-files`.
+
+Named departures and gaps:
+
+* Emacs's function obarray is `tramp--operation-functions`, keyed by symbol,
+  filled with procedures here; backend handler symbols resolve through it.
+  A backend must register its alist with
+  `tramp-register-backend-file-name-handler-alist!` instead of
+  `symbol-value` (no obarray), and `require backend` is not carried.
+* `tramp-add-external-operation` records the operation and its advice in
+  `tramp--external-operation-advice`, but does not install the advice: the
+  file primitives are plain procedures, not symbol function cells.  A real
+  external operation also needs the file primitives to dispatch through
+  `find-file-name-handler`; that wiring is still pending.  Consequently
+  `tramp-exists-file-name-handler` answers `t` only for primitives that
+  already consult the handler (`abbreviate-file-name`), and `#f` for
+  `file-exists-p`.
+* `tramp-mode` is the parameter `*tramp-mode*` (the defvar is `let`-bound in
+  `without-remote-files`); `tramp-inhibit-progress-reporter` is exported as
+  `*tramp-inhibit-progress-reporter*` (the previous export list named the
+  unstarred symbol, which was unbound).
+* `tramp-completion-file-name-handler` currently falls back to the real
+  handler because the completion handler functions are not ported yet; it
+  looks their symbols up in the operation table when they are.
+* `tramp-signal-hook-function` is defined but `signal-hook-function` is not a
+  variable this evaluator consults; `tramp-autoload-file-name-handler`'s
+  `load "tramp"` is replaced by `tramp-register-file-name-handlers`.
+* `tramp-cleanup-connection` is the seam
+  `*tramp-cleanup-connection-function*` (no-op until `tramp-cmds`), and
+  `inhibit-remote-files` calls `tramp-cleanup-all-connections` through
+  `*tramp-cleanup-all-connections-function*` when installed.
+* `tramp-syntax` registration now installs the tramp and completion handler
+  entries in `*file-name-handler-alist*` at startup; `epa-file-handler` /
+  `jka-compr-handler` reordering is not carried (neither is ported).
+* `with-tramp-progress-reporter` evaluates its vec/level/message arguments
+  once (in a helper) where Emacs's expansion repeats them; all call sites pass
+  variables/constants.
+
+Tests: `test/net/tramp-test.scm` 30 (17 previous + 13 for the macros, the
+operation table, the handler with a fake foreign handler, completion-alist
+filtering, environment substitution, file modes, connectable,
+`without-remote-files`, timeout and progress reporter).

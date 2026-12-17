@@ -156,4 +156,40 @@
                (fr:*blink-cursor-mode* #t) (fr:*frame-focus* #t))
   (test-equal #f (fr:blink-cursor--should-blink)))
 
+;;------------------------------------------------------------------
+;; `with-timeout'
+;;------------------------------------------------------------------
+
+;; The body's value is returned when it finishes in time.
+(test-equal 5 (t:with-timeout (0.05 'timed-out) 5))
+
+;; When the timer runs, the timeout forms are evaluated and returned.
+(test-equal 'timed-out
+  (t:with-timeout (0.02 'timed-out)
+    (let loop ((n 0))
+      (if (< n 20)
+          (begin (usleep 5000) (kb:timer-check!) (loop (+ n 1)))
+          7))))
+
+;; An empty timeout-forms list returns nil (#f here).
+(test-equal #f
+  (t:with-timeout (0.02)
+    (let loop ((n 0))
+      (if (< n 20)
+          (begin (usleep 5000) (kb:timer-check!) (loop (+ n 1)))
+          7))))
+
+;; `with-timeout-suspend' stops the clock; `with-timeout-unsuspend'
+;; restarts it.
+(test-equal 'timed-out
+  (t:with-timeout (0.05 'timed-out)
+    (let ((stimers (t:with-timeout-suspend)))
+      (usleep 80000)
+      (run-due-timers!)
+      (t:with-timeout-unsuspend stimers)
+      (let loop ((n 0))
+        (if (< n 20)
+            (begin (usleep 5000) (kb:timer-check!) (loop (+ n 1)))
+            'body-frame)))))
+
 (test-end "schemacs_editor_timer")

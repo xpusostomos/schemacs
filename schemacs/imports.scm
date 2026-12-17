@@ -198,7 +198,7 @@
     (schemacs net tramp)
     (schemacs net tramp-cache)
     (except (schemacs net tramp-compat)  tramp-temp-name-prefix)
-    (except (schemacs net tramp-message)  tramp-current-connection set!tramp-current-connection *tramp-get-connection-buffer-function* *tramp-get-buffer-string-function* *tramp-file-name-unify-function* *tramp-dissect-file-name-function* *tramp-tramp-file-p-function* *tramp-get-default-directory-function* *tramp-file-name-equal-p-function* make-tramp-file-name tramp-file-name-p tramp-null-hop tramp-file-name-unify tramp-file-name-method tramp-file-name-user tramp-file-name-domain tramp-file-name-host tramp-file-name-port tramp-file-name-localname tramp-file-name-hop copy-tramp-file-name tramp-prefix-domain-format tramp-prefix-port-format tramp-file-name-user-domain tramp-file-name-host-port)
+    (except (schemacs net tramp-message)  tramp-current-connection set!tramp-current-connection *tramp-inhibit-progress-reporter* *tramp-get-connection-buffer-function* *tramp-get-buffer-string-function* *tramp-file-name-unify-function* *tramp-dissect-file-name-function* *tramp-tramp-file-p-function* *tramp-get-default-directory-function* *tramp-file-name-equal-p-function* make-tramp-file-name tramp-file-name-p tramp-null-hop tramp-file-name-unify tramp-file-name-method tramp-file-name-user tramp-file-name-domain tramp-file-name-host tramp-file-name-port tramp-file-name-localname tramp-file-name-hop copy-tramp-file-name tramp-prefix-domain-format tramp-prefix-port-format tramp-file-name-user-domain tramp-file-name-host-port)
     (schemacs net tramp-uu)
     (schemacs net trampver)
     (schemacs newcomment)
@@ -2026,8 +2026,11 @@
     *tramp-auto-save-directory*
     *tramp-backup-directory-alist*
     *tramp-cache-read-persistent-data*
+    *tramp-call-process-function*
     *tramp-chunksize*
     *tramp-cleanup-all-buffers-function*
+    *tramp-cleanup-all-connections-function*
+    *tramp-cleanup-connection-function*
     *tramp-completion-use-cache*
     *tramp-connection-min-time-diff*
     *tramp-connection-properties*
@@ -2063,10 +2066,12 @@
     *tramp-ignored-file-name-regexp*
     *tramp-inhibit-progress-reporter*
     *tramp-keyboard-interactive-authentication-prompt-regexp*
+    *tramp-list-remote-buffers-function*
     *tramp-local-end-of-line*
     *tramp-local-host-regexp*
     *tramp-login-prompt-regexp*
     *tramp-make-tramp-file-name-function*
+    *tramp-mode*
     *tramp-multi-hop-p-function*
     *tramp-operation-not-permitted-regexp*
     *tramp-otp-password-prompt-regexp*
@@ -2206,6 +2211,7 @@
     *winner-boring-buffers-regexp*
     *winner-dont-bind-my-keys*
     *winner-ring-size*
+    *with-timeout-timers*
     *word-combining-categories*
     *word-separating-categories*
     *words-include-escapes*
@@ -8001,6 +8007,7 @@
     inhibit-auto-revert
     inhibit-auto-revert-buffers
     inhibit-local-variables-p
+    inhibit-remote-files
     inhibit-startup-screen
     init-file-had-error
     init-menu-items
@@ -11824,10 +11831,14 @@
     top-level
     track-mouse
     tramp--with-startup-hooks
+    tramp-active-command-completion-p
+    tramp-add-external-operation
     tramp-add-hops
     tramp-allow-double-percent
+    tramp-autoload-file-name-handler
     tramp-autoload-file-name-regexp
     tramp-backtrace
+    tramp-barf-if-file-missing
     tramp-buffer-name
     tramp-bug-report-address
     tramp-build-completion-file-name-regexp
@@ -11855,6 +11866,7 @@
     tramp-cache-undefined
     tramp-cache-unload-hook
     tramp-cache-version
+    tramp-command-completion-p
     tramp-compat-auth-info-password
     tramp-compat-connection-local-p
     tramp-compat-connection-local-value
@@ -11865,12 +11877,14 @@
     tramp-compat-make-temp-name
     tramp-compat-password-colon-equivalents
     tramp-compat-temporary-file-directory
+    tramp-completion-file-name-handler
     tramp-completion-file-name-handler-alist
     tramp-completion-file-name-regexp
     tramp-completion-function-alist
     tramp-completion-make-tramp-file-name
     tramp-completion-method-regexp
     tramp-completion-method-regexp-alist
+    tramp-connectable-p
     tramp-connection-property-p
     tramp-current-connection
     tramp-debug-buffer-command-completion-p
@@ -11885,9 +11899,12 @@
     tramp-debug-nesting
     tramp-debug-outline-level
     tramp-debug-outline-regexp
+    tramp-default-file-modes
     tramp-default-method-marker
+    tramp-devices
     tramp-dissect-file-name
     tramp-dissect-hop-name
+    tramp-dns-sd-service-regexp
     tramp-domain-regexp
     tramp-drop-volume-letter
     tramp-dump-connection-properties
@@ -11898,9 +11915,14 @@
     tramp-ensure-dissected-file-name
     tramp-error
     tramp-error-with-buffer
+    tramp-exists-file-name-handler
+    tramp-external-operation-p
     tramp-file-local-name
     tramp-file-name-domain
     tramp-file-name-equal-p
+    tramp-file-name-for-operation
+    tramp-file-name-for-operation-external
+    tramp-file-name-handler
     tramp-file-name-hop
     tramp-file-name-host
     tramp-file-name-host-port
@@ -11916,6 +11938,8 @@
     tramp-file-name-user
     tramp-file-name-user-domain
     tramp-file-property-p
+    tramp-find-file-name-coding-system-alist
+    tramp-find-foreign-file-name-handler
     tramp-find-host
     tramp-find-method
     tramp-find-user
@@ -11930,6 +11954,7 @@
     tramp-format-spec
     tramp-get-buffer
     tramp-get-buffer-string
+    tramp-get-completion-function
     tramp-get-connection-buffer
     tramp-get-connection-local-criteria
     tramp-get-connection-name
@@ -11945,8 +11970,8 @@
     tramp-get-unique-process-name
     tramp-host-regexp
     tramp-host-with-port-regexp
-    tramp-inhibit-progress-reporter
     tramp-initial-file-name-regexp
+    tramp-inodes
     tramp-inside-emacs
     tramp-ipv6-regexp
     tramp-list-connections
@@ -11959,7 +11984,6 @@
     tramp-method-regexp
     tramp-method-regexp-alist
     tramp-methods
-    tramp-mode
     tramp-multi-hop-p
     tramp-null-hop
     tramp-parse-connection-properties
@@ -11988,18 +12012,28 @@
     tramp-prefix-port-format
     tramp-prefix-port-regexp
     tramp-prefix-regexp
+    tramp-progress-reporter-update
+    tramp-register-autoload-file-name-handlers
+    tramp-register-backend-file-name-handler-alist!
     tramp-register-file-name-handlers
+    tramp-register-foreign-file-name-handler
+    tramp-register-operation-function!
     tramp-remote-file-name-spec-regexp
+    tramp-remove-external-operation
+    tramp-replace-environment-variables
     tramp-repository-branch
     tramp-repository-version
     tramp-root-id-integer
     tramp-root-id-string
+    tramp-run-real-handler
+    tramp-set-completion-function
     tramp-set-connection-local-variables
     tramp-set-connection-local-variables-for-buffer
     tramp-set-connection-property
     tramp-set-file-property
     tramp-set-syntax
     tramp-setup-debug-buffer
+    tramp-signal-hook-function
     tramp-string-empty-or-nil-p
     tramp-suppress-remote-file-name-inhibit-cache
     tramp-syntax-values
@@ -12014,8 +12048,10 @@
     tramp-tramp-file-p
     tramp-unknown-id-integer
     tramp-unknown-id-string
+    tramp-unload-file-name-handlers
     tramp-unload-hook
     tramp-unquote-file-local-name
+    tramp-use-absolute-autoload-file-names
     tramp-user-error
     tramp-user-regexp
     tramp-user-with-domain-regexp
@@ -13245,6 +13281,7 @@
     with-local-quit
     with-output-to-string
     with-output-to-temp-buffer
+    with-parsed-tramp-file-name
     with-restriction
     with-selected-frame
     with-selected-window
@@ -13253,13 +13290,20 @@
     with-syntax-table
     with-temp-buffer
     with-temp-file
+    with-timeout
+    with-timeout-suspend
+    with-timeout-unsuspend
     with-tramp-connection-property
     with-tramp-debug-message
     with-tramp-file-property
+    with-tramp-progress-reporter
     with-tramp-saved-connection-properties
     with-tramp-saved-connection-property
     with-tramp-saved-file-properties
     with-tramp-saved-file-property
+    with-tramp-suspended-timers
+    with-tramp-timeout
+    without-remote-files
     without-restriction
     word-at-point
     word-boundary-p

@@ -36,11 +36,19 @@
     ;; `ceiling' and `inexact->exact' are here for `timer-reschedule!':
     ;; the delay is a fractional number of seconds and a front end wants
     ;; whole milliseconds.
-    (only (guile) ceiling delq inexact->exact))
+    (only (guile) ceiling delq inexact->exact)
+    ;; `with-timeout-suspend' records the remaining delay as a Lisp time
+    ;; value, exactly as Emacs's `(time-subtract (timer--time timer) nil)'
+    ;; does; `time-subtract' takes a number as an absolute Lisp time.
+    (only (schemacs timefns) time-subtract time-add float-time))
 
   (export
    *timer-idle-list*
    *timer-list*
+   *with-timeout-timers*
+   with-timeout
+   with-timeout-suspend
+   with-timeout-unsuspend
    cancel-timer
    current-idle-time
    set!timer-due-at
@@ -282,5 +290,82 @@
             (wake (if delay
                       (max 0 (inexact->exact (ceiling (* 1000 delay))))
                       #f))))))
+
+
+    ;;------------------------------------------------------------------
+    ;; `with-timeout' - `timer.el''s timeout macro
+    ;;------------------------------------------------------------------
+
+    (define *with-timeout-timers* (make-parameter '()))
+    ;; ^ GNU Emacs's `with-timeout-timers' (`timer.el:480'): "List of all
+    ;; timers used by currently pending `with-timeout' calls." It is a
+    ;; parameter because `with-timeout' `let'-binds it dynamically.
+
+    (define (%with-timeout seconds timeout-thunk body-thunk)
+      ;; The runtime half of `with-timeout'.  Emacs's `throw' is
+      ;; `call-with-current-continuation' here: the timer's thunk escapes
+      ;; to the continuation of the body's `call/cc'.  The timer is put on
+      ;; `*with-timeout-timers*' only for the dynamic extent of the body,
+      ;; and cancelled on the way out, including on a timeout escape.
+      ;;--------------------------------------------------------------
+      (let ((timeout-tag (list 'with-timeout)))
+        (let ((value
+               (call-with-current-continuation
+                (lambda (escape)
+                  (let ((timer
+                         (run-at-time seconds #f
+                                      (lambda () (escape timeout-tag)))))
+                    (parameterize ((*with-timeout-timers*
+                                    (cons timer (*with-timeout-timers*))))
+                      (dynamic-wind
+                       (lambda () #f)
+                       body-thunk
+                       (lambda () (cancel-timer timer)))))))))
+          (if (eq? value timeout-tag)
+              (timeout-thunk)
+              value))))
+
+    (define-syntax with-timeout
+      ;; GNU Emacs's `with-timeout' (`timer.el:482').  The timeout forms
+      ;; are a list in the argument; the two syntax-rules arms keep an
+      ;; empty TIMEOUT-FORMS list from making an empty `(lambda ())'.
+      ;;--------------------------------------------------------------
+      (syntax-rules ()
+        ((_ (seconds timeout1 timeout2 ...) body ...)
+         (%with-timeout seconds
+                        (lambda () timeout1 timeout2 ...)
+                        (lambda () body ...)))
+        ((_ (seconds) body ...)
+         (%with-timeout seconds (lambda () #f) (lambda () body ...)))))
+
+    (define (with-timeout-suspend)
+      ;; GNU Emacs's `with-timeout-suspend' (`timer.el:511'): stop the
+      ;; clock for pending `with-timeout' calls.  The answer is the
+      ;; `(timer delay)' list `with-timeout-unsuspend' expects, where
+      ;; DELAY is a Lisp time value as Emacs's is.
+      ;;--------------------------------------------------------------
+      (map (lambda (timer)
+             (cancel-timer timer)
+             (list timer (time-subtract (timer-due-at timer) #f)))
+           (*with-timeout-timers*)))
+
+    (define (with-timeout-unsuspend timer-spec-list)
+      ;; GNU Emacs's `with-timeout-unsuspend' (`timer.el:522'): restart
+      ;; the clock for `with-timeout'.  Emacs's `timer-set-time' plus
+      ;; `timer-activate' are `set!timer-due-at' and putting the timer
+      ;; back on `*timer-list*' here.
+      ;;--------------------------------------------------------------
+      (for-each
+       (lambda (elt)
+         (let* ((timer (car elt))
+                (delay (cadr elt))
+                (new-time (time-add #f delay)))
+           (set!timer-due-at timer (float-time new-time))
+           (unless (memq timer (*timer-list*))
+             (*timer-list* (append (*timer-list*) (list timer))))))
+       timer-spec-list)
+      (timer-reschedule!)
+      #f)
+
 
     ))

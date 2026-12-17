@@ -63,7 +63,8 @@
           eshell-stringify-list eshell-register-alias-function! eshell-alias-function-info)
     (only (schemacs eshell esh-io) eshell-printn)
     (only (schemacs eshell esh-arg) eshell-quote-argument)
-    (only (schemacs eshell esh-opt) eshell-eval-using-options)
+    (only (schemacs eshell esh-opt) eshell-eval-using-options
+          *eshell-external-command-function* *eshell-search-path-function*)
     (only (schemacs eshell esh-proc) eshell-gather-process-output))
 
   (export
@@ -473,5 +474,10 @@ line of the form #!<interp>."
                               (cons (car (eshell-find-interpreter
                                           (car interp) args #t))
                                     (cdr interp)))))
-                  (or interp (list fullname)))))))))
-)
+                  (or interp (list fullname))))))))
+
+    ;; Install the seams `esh-opt' declares (its header names them).
+    (*eshell-external-command-function* eshell-external-command)
+    (*eshell-search-path-function* eshell-search-path)
+
+))

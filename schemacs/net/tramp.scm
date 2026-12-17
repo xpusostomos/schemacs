@@ -33,43 +33,90 @@
   ;;     written with `system-type` (imported from `startup.scm`, always
   ;;     `gnu/linux`); `tramp-restricted-shell-hosts-alist` is the
   ;;     non-Windows nil.
-  ;;   * `tramp-register-file-name-handlers` and
-  ;;     `tramp-cleanup-all-buffers` are seams until the file name
-  ;;     handler and tramp-cmds sections are ported.
+  ;;   * `tramp-register-file-name-handlers` is installed as the
+  ;;     syntax startup hook here; `tramp-cleanup-all-buffers` and
+  ;;     `tramp-cleanup-all-connections` remain seams until
+  ;;     `tramp-cmds.el` is ported.
+  ;;   * This second tranche adds the progress/timeout macros and the
+  ;;     Config Manipulation Functions.  The operation-handler registry
+  ;;     (`tramp--operation-functions`) stands in for Emacs's function
+  ;;     obarray: every operation symbol a backend names is a registered
+  ;;     procedure.  `tramp-add-external-operation` records advice but
+  ;;     cannot install it on a primitive (the file primitives are plain
+  ;;     procedures, not symbol function cells); the handler dispatch
+  ;;     wiring in the file primitives is still pending, so
+  ;;     `tramp-exists-file-name-handler` answers t only for primitives
+  ;;     that already consult `find-file-name-handler`.
+  ;;   * `tramp-mode` is the parameter `*tramp-mode*` (Emacs `let`-binds
+  ;;     it in `without-remote-files'); `tramp-inhibit-progress-reporter`
+  ;;     is exported under its starred parameter name
+  ;;     `*tramp-inhibit-progress-reporter*`.
   ;;   * `make-symbol` is `gensym`; `buffer-undo-list` is
   ;;     `buffer-disable-undo`.
   ;;--------------------------------------------------------------
 
   (import
     (scheme base)
-    (only (guile) while)
+    (only (guile) while logand delq datum->syntax with-syntax quasisyntax
+          syntax syntax->datum syntax-case unsyntax unsyntax-splicing
+          hashq-ref hashq-set! hashq-remove!)
     (only (schemacs custom) define-custom defgroup custom-initialize-default)
     (only (schemacs core gv) setf)
-    (only (schemacs core subr-x) and-let* if-let* thread-last)
+    (only (schemacs core subr-x) and-let* if-let* thread-last when-let*)
+    (only (schemacs core timer)
+          *timer-list* *timer-idle-list* with-timeout with-timeout-suspend
+          with-timeout-unsuspend run-at-time cancel-timer)
+    (only (schemacs core seq) seq-some seq-union)
+    (only (schemacs command) define-command)
     (only (schemacs core rx) rx rx-to-string)
     (only (schemacs startup) system-type)
     (only (schemacs fns)
           concat %length mapcar nth %assq %assoc rassq length>
           %substring substring-no-properties string-equal symbol-name
-          string-search)
+          string-search delete nreverse hash-table-p hash-table-count
+          make-hash-table mapconcat)
     (only (schemacs subr)
           last ignore-errors error-message-string user-error
           string-prefix-p string-suffix-p replace-regexp-in-string
-          with-temp-buffer add-to-list alist-get)
-    (only (schemacs data) natnump string-to-number stringp)
+          with-temp-buffer add-to-list alist-get add-hook copy-tree
+          make-progress-reporter progress-reporter-update
+          progress-reporter-done zerop)
+    (only (schemacs data) natnump string-to-number stringp functionp)
     (only (schemacs editfns)
-          format format-message message system-name user-login-name
-          buffer-string *inhibit-message* propertize)
+          format format-message message current-message system-name
+          user-login-name buffer-string *inhibit-message* propertize)
     (only (schemacs buffer)
           current-buffer get-buffer get-buffer-create bufferp
           buffer-live-p buffer-local-value set-buffer-local-value!
           set!buffer-default-directory call-with-buffer-local
-          with-current-buffer default-directory)
+          with-current-buffer default-directory buffer-file-name
+          set!buffer-file-name)
     (only (schemacs files)
           expand-file-name file-local-name file-name-quote file-name-unquote
           file-name-quoted-p executable-find
-          write-region kill-buffer)
-    (only (schemacs fileio) directory-file-name file-name-absolute-p)
+          write-region kill-buffer file-exists-p file-writable-p
+          default-file-modes make-directory abbreviate-file-name
+          file-local-copy file-truename file-relative-name delete-file
+          delete-directory insert-directory insert-file-contents
+          find-backup-file-name get-file-buffer copy-directory file-equal-p
+          file-in-directory-p file-name-sans-versions make-nearby-temp-file
+          temporary-file-directory)
+    (only (schemacs fileio)
+          *file-name-handler-alist*
+          *inhibit-file-name-handlers* *inhibit-file-name-operation*
+          directory-file-name file-name-absolute-p file-directory-p
+          file-name-case-insensitive-p
+          file-accessible-directory-p file-readable-p file-executable-p
+          file-regular-p file-symlink-p file-modes set-file-modes
+          set-file-times file-newer-than-file-p file-name-as-directory
+          file-name-directory file-name-nondirectory copy-file rename-file
+          make-symbolic-link add-name-to-file set-visited-file-modtime
+          verify-visited-file-modtime make-directory-internal
+          make-temp-file-internal file-user-uid file-group-gid
+          file-system-info substitute-in-file-name)
+    (only (schemacs diredc)
+          directory-files directory-files-and-attributes
+          file-name-completion file-name-all-completions file-attributes)
     (only (schemacs files-x)
           hack-connection-local-variables
           hack-connection-local-variables-apply
@@ -77,17 +124,22 @@
           connection-local-variables-alist)
     (only (schemacs format-spec) format-spec format-spec-make)
     (only (schemacs symbol-props) get put)
-    (only (schemacs env) getenv)
+    (only (schemacs env) getenv substitute-env-vars)
     (only (schemacs search) string-match-p string-match match-string
-          replace-match save-match-data)
+          replace-match save-match-data regexp-quote)
     (only (schemacs process) processp get-process get-buffer-process
-          process-get)
+          process-get process-buffer process-live-p make-process
+          start-file-process process-file list-system-processes
+          process-attributes)
     (only (schemacs dispnew) noninteractive)
     (only (schemacs simple) buffer-disable-undo string-empty-p
           *non-essential*)
     (only (schemacs minibuffer) *minibuffer-completing-file-name*)
     (only (schemacs international mule-conf)
           *password-word-equivalents* *password-colon-equivalents*)
+    (only (schemacs coding) *file-coding-system-alist*)
+    (only (schemacs eval) debug-ignored-errors)
+    (only (schemacs xdisp) *message-log-max* file-remote-p)
     (only (schemacs net tramp-compat)
           tramp-compat-funcall tramp-compat-password-colon-equivalents
           tramp-temp-name-prefix tramp-unload-hook)
@@ -109,18 +161,22 @@
           *tramp-tramp-file-p-function*
           *tramp-get-default-directory-function*
           *tramp-file-name-equal-p-function*
-          tramp-user-error tramp-error tramp-message)
+          *tramp-verbose*
+          with-tramp-debug-message
+          tramp-user-error tramp-error tramp-message tramp-backtrace)
     (only (schemacs net tramp-cache)
           tramp-cache-undefined
           tramp-connection-property-p tramp-get-connection-property
-          tramp-set-connection-property
+          tramp-set-connection-property tramp-flush-connection-property
+          with-tramp-saved-connection-properties
+          tramp-cache-data
           *tramp-make-tramp-file-name-function*
           *tramp-file-local-name-function*
           *tramp-get-method-parameter-function*))
 
   (export *tramp-backup-directory-alist* *tramp-auto-save-directory*
           *tramp-encoding-shell* *tramp-encoding-command-switch*
-          *tramp-encoding-command-interactive* tramp-mode tramp-system-name
+          *tramp-encoding-command-interactive* *tramp-mode* tramp-system-name
           tramp-methods
           *tramp-default-method* *tramp-default-method-alist*
           tramp-default-method-marker
@@ -197,7 +253,7 @@
           tramp-file-name-equal-p tramp-file-name-user-domain
           tramp-file-name-host-port tramp-prefix-domain-format
           tramp-prefix-port-format tramp-current-connection
-          set!tramp-current-connection tramp-inhibit-progress-reporter
+          set!tramp-current-connection *tramp-inhibit-progress-reporter*
           *tramp-file-name-unify-function* *tramp-dissect-file-name-function*
           *tramp-tramp-file-p-function* *tramp-get-default-directory-function*
           *tramp-file-name-equal-p-function*
@@ -226,7 +282,36 @@
           tramp-set-connection-local-variables
           tramp-set-connection-local-variables-for-buffer
           tramp-get-default-directory tramp-get-buffer-string
-          tramp-drop-volume-letter tramp-format-spec)
+          tramp-drop-volume-letter tramp-format-spec
+          tramp-barf-if-file-missing tramp-signal-hook-function
+          with-parsed-tramp-file-name
+          tramp-progress-reporter-update with-tramp-progress-reporter
+          with-tramp-timeout with-tramp-suspended-timers
+          tramp-dns-sd-service-regexp
+          tramp-set-completion-function tramp-get-completion-function
+          tramp-inodes tramp-devices
+          tramp-default-file-modes tramp-replace-environment-variables
+          tramp-find-file-name-coding-system-alist
+          tramp-register-operation-function!
+          tramp-register-backend-file-name-handler-alist!
+          tramp-run-real-handler
+          tramp-file-name-for-operation-external
+          tramp-file-name-for-operation
+          tramp-find-foreign-file-name-handler
+          tramp-add-external-operation tramp-external-operation-p
+          tramp-remove-external-operation
+          tramp-file-name-handler tramp-completion-file-name-handler
+          tramp-autoload-file-name-handler
+          tramp-register-autoload-file-name-handlers
+          tramp-use-absolute-autoload-file-names
+          tramp-unload-file-name-handlers
+          tramp-register-foreign-file-name-handler
+          tramp-exists-file-name-handler
+          tramp-command-completion-p tramp-active-command-completion-p
+          tramp-connectable-p inhibit-remote-files without-remote-files
+          *tramp-call-process-function* *tramp-cleanup-connection-function*
+          *tramp-cleanup-all-connections-function*
+          *tramp-list-remote-buffers-function*)
 
   (begin
 
@@ -255,7 +340,7 @@
       :version "22.1"
       :link '(info-link :tag "Tramp manual" "(tramp) Top"))
 
-    (define tramp-mode #t)
+    (define *tramp-mode* (make-parameter #t))
     ;; ^ `tramp.el:137' - `(fboundp 'make-process)' is t here.
 
     (define-custom *tramp-backup-directory-alist* '()
@@ -1275,7 +1360,7 @@ entry does not exist, return DEFAULT."
 
     (define (tramp-tramp-file-p name)
       "Return t if NAME is a string with Tramp file name syntax."
-      (and tramp-mode (stringp name)
+      (and (*tramp-mode*) (stringp name)
            ;; No "/:" and "/c:".  This is not covered by
            ;; `tramp-file-name-regexp'.
            (not (string-match-p (rx bos "/" (? alpha) ":") name))
@@ -1714,6 +1799,170 @@ of `current-buffer'."
 
     (*tramp-get-buffer-string-function* tramp-get-buffer-string)
 
+
+    ;;------------------------------------------------------------------
+    ;; Progress, timeouts and the parsed-file-name macro
+    ;;------------------------------------------------------------------
+
+    (define-syntax tramp-barf-if-file-missing
+      ;; GNU Emacs's `tramp-barf-if-file-missing' (`tramp.el:2185').
+      ;; `condition-case' becomes `guard'; a non-`file-missing' error is
+      ;; re-raised with `raise`.
+      ;;--------------------------------------------------------------
+      (syntax-rules ()
+        ((_ vec filename body ...)
+         (guard (err
+                 (else
+                  (if (not (or (file-exists-p filename)
+                               (file-symlink-p filename)))
+                      (when (tramp-connectable-p vec)
+                        (tramp-error vec 'file-missing filename))
+                      (raise err))))
+           body ...))))
+
+    (define (tramp-signal-hook-function error-symbol data)
+      "Function to be called via `signal-hook-function'."
+      (unless (eq? error-symbol 'void-variable)
+        (parameterize ((*inhibit-message* #t))
+          (tramp-error
+           (let ((conn (*tramp-current-connection*)))
+             (and (pair? conn) (car conn)))
+           error-symbol
+           (mapconcat (lambda (x) (format "%s" x)) data " ")))))
+
+    (define-syntax with-parsed-tramp-file-name
+      ;; GNU Emacs's `with-parsed-tramp-file-name' (`tramp.el:2216').
+      ;; The component names are made with `datum->syntax' at the call
+      ;; site so the body's identifiers see them; the accessors stay in
+      ;; this library.
+      ;;--------------------------------------------------------------
+      (lambda (stx)
+        (define (elements s)
+          (syntax-case s ()
+            ((a . d) (cons (syntax a) (elements (syntax d))))
+            (_ '())))
+        (syntax-case stx ()
+          ((_ filename var body ...)
+           (let* ((fn-id (syntax filename))
+                  (var-id (syntax var))
+                  (var-datum (syntax->datum var-id))
+                  (prefix (and (symbol? var-datum) var-datum))
+                  (ctx (if prefix var-id fn-id))
+                  (v-id (if prefix var-id (datum->syntax ctx 'v)))
+                  (field-ids
+                   (map (lambda (field)
+                          (if prefix
+                              (datum->syntax
+                               ctx
+                               (string->symbol
+                                (string-append (symbol->string prefix) "-"
+                                               (symbol->string field))))
+                              (datum->syntax ctx field)))
+                        '(method user domain host port localname hop)))
+                  (bodies (elements (syntax (body ...)))))
+             #`(let* ((#,v-id (tramp-dissect-file-name #,fn-id))
+                      (#,(list-ref field-ids 0)
+                       (tramp-file-name-method #,v-id))
+                      (#,(list-ref field-ids 1)
+                       (tramp-file-name-user #,v-id))
+                      (#,(list-ref field-ids 2)
+                       (tramp-file-name-domain #,v-id))
+                      (#,(list-ref field-ids 3)
+                       (tramp-file-name-host #,v-id))
+                      (#,(list-ref field-ids 4)
+                       (tramp-file-name-port #,v-id))
+                      (#,(list-ref field-ids 5)
+                       (tramp-file-name-localname #,v-id))
+                      (#,(list-ref field-ids 6)
+                       (tramp-file-name-hop #,v-id)))
+                 #,@bodies))))))
+
+    (define (tramp-progress-reporter-update reporter . rest)
+      "Report progress of an operation for Tramp."
+      (let* ((value (if (pair? rest) (car rest) #f))
+             (update-text (if (and (pair? rest) (pair? (cdr rest)))
+                              (cadr rest)
+                              #f))
+             (parameters (cdr reporter))
+             (message (vector-ref parameters 3)))
+        (when (string-search message (or (current-message) ""))
+          (progress-reporter-update reporter value update-text))))
+
+    (define (%with-tramp-progress-reporter vec level message thunk)
+      (if (or noninteractive (*inhibit-message*))
+          (thunk)
+          (begin
+            (tramp-message vec level "%s..." message)
+            (let* ((cookie "failed")
+                   (pr (and (not (*tramp-inhibit-progress-reporter*))
+                            (<= level (min (*tramp-verbose*) 3))
+                            (make-progress-reporter message)))
+                   (tm (and pr (run-at-time 3 0.1
+                                            tramp-progress-reporter-update
+                                            pr))))
+              (let ((value
+                     (dynamic-wind
+                      (lambda () #f)
+                      (lambda ()
+                        (let ((v (parameterize
+                                     ((*tramp-inhibit-progress-reporter*
+                                       (or (*tramp-inhibit-progress-reporter*)
+                                           tm)))
+                                   (thunk))))
+                          (set! cookie "done")
+                          v))
+                      (lambda ()
+                        (when (and tm pr)
+                          (cancel-timer tm)
+                          (parameterize ((*inhibit-message* #t)
+                                         (*message-log-max* #f))
+                            (progress-reporter-done pr)))))))
+                (tramp-message vec level "%s...%s" message cookie)
+                value)))))
+
+    (define-syntax with-tramp-progress-reporter
+      ;; Execute BODY, spinning a progress reporter with MESSAGE.
+      (syntax-rules ()
+        ((_ vec level message body ...)
+         (%with-tramp-progress-reporter vec level message
+                                        (lambda () body ...)))))
+
+    (define-syntax with-tramp-timeout
+      ;; GNU Emacs's `with-tramp-timeout' (`tramp.el:2288').  `timeout'
+      ;; in the condition is the caller's variable of that name, as it is
+      ;; in Emacs's unhygienic macro; hence the `datum->syntax' with the
+      ;; use-site context.
+      ;;--------------------------------------------------------------
+      (lambda (stx)
+        (syntax-case stx ()
+          ((_ (seconds timeout ...) body ...)
+           (let ((timeout-id (datum->syntax stx 'timeout)))
+             (with-syntax ((timeout-id timeout-id)
+                           ((timeout-forms ...) (let loop ((s (syntax (timeout ...))) (acc '()))
+                                                  (syntax-case s ()
+                                                    ((a . d) (loop (syntax d) (cons (syntax a) acc)))
+                                                    (_ (reverse acc)))))
+                           ((body-forms ...) (let loop ((s (syntax (body ...))) (acc '()))
+                                               (syntax-case s ()
+                                                 ((a . d) (loop (syntax d) (cons (syntax a) acc)))
+                                                 (_ (reverse acc))))))
+               #'(if (and (natnump seconds) (not (zerop timeout-id)))
+                     (with-timeout (seconds timeout-forms ...) body-forms ...)
+                     (begin body-forms ...))))))))
+
+    (define-syntax with-tramp-suspended-timers
+      ;; Run BODY with suspended timers. Obey `*tramp-dont-suspend-timers*'.
+      (syntax-rules ()
+        ((_ body ...)
+         (if (*tramp-dont-suspend-timers*)
+             (begin body ...)
+             (let ((stimers (with-timeout-suspend)))
+               (parameterize ((*timer-list* '()) (*timer-idle-list* '()))
+                 (dynamic-wind
+                  (lambda () #f)
+                  (lambda () body ...)
+                  (lambda () (with-timeout-unsuspend stimers)))))))))
+
     (define (tramp-drop-volume-letter name)
       "Cut off unnecessary drive letter from file NAME."
       (save-match-data
@@ -1731,6 +1980,754 @@ for example in USER%DOMAIN or POD%NAMESPACE."
       (format-spec
        (replace-regexp-in-string (rx "%" (group (= 2 alnum))) "%%\\1" format)
        specification))
+
+
+    ;;------------------------------------------------------------------
+    ;; Config Manipulation Functions
+    ;;------------------------------------------------------------------
+
+    (define tramp-dns-sd-service-regexp
+      (rx bol "_" (+ (any "-" alnum)) "._tcp" eol))
+    ;; ^ GNU Emacs's `tramp-dns-sd-service-regexp' (`tramp.el:2349').
+
+    (define *tramp-call-process-function*
+      (make-parameter
+       (lambda args (error "tramp-call-process is not ported"))))
+    ;; ^ `tramp-call-process' (`tramp.el:7288') is defined later in
+    ;;   `tramp.el'; the Windows registry arm of
+    ;;   `tramp-set-completion-function' reaches it.
+
+    (define (tramp-set-completion-function method function-list)
+      "Set the list of completion functions for METHOD."
+      (define (entry-valid? entry)
+        (let ((fn (nth 0 entry))
+              (file (nth 1 entry)))
+          (and (or (procedure? fn) (symbol? fn))
+               (stringp file)
+               (cond
+                ((string-prefix-p "HKEY_CURRENT_USER" file)
+                 (and (memq system-type '(cygwin windows-nt))
+                      (zerop ((*tramp-call-process-function*)
+                              #f "reg" #f #f #f "query" file))))
+                ((string-match-p tramp-dns-sd-service-regexp file) #t)
+                ((string-equal method file) #t)
+                (else (file-exists-p file))))))
+      (set! tramp-completion-function-alist
+            (let loop ((rest tramp-completion-function-alist) (acc '()))
+              (cond ((not (pair? rest)) (reverse acc))
+                    ((equal? (caar rest) method) (loop (cdr rest) acc))
+                    (else (loop (cdr rest) (cons (car rest) acc))))))
+      (let ((r (let loop ((v function-list) (seen '()) (kept '()))
+                 (if (not (pair? v))
+                     (reverse kept)
+                     (let ((entry (car v)))
+                       (if (member entry seen)
+                           (loop (cdr v) seen kept)
+                           (loop (cdr v) (cons entry seen)
+                                 (if (entry-valid? entry)
+                                     (cons entry kept)
+                                     kept))))))))
+        (when r
+          (set! tramp-completion-function-alist
+                (cons (cons method r) tramp-completion-function-alist))))
+      #f)
+
+    (define (tramp-get-completion-function method)
+      "Return a list of completion functions for METHOD."
+      (append
+       (list
+        (list 'tramp-parse-default-user-host method)
+        (list 'tramp-parse-auth-sources method)
+        (list 'tramp-parse-connection-properties method))
+       (let ((cell (assoc method tramp-completion-function-alist)))
+         (if cell (cdr cell) '()))))
+
+    (define tramp-inodes 0)
+    ;; ^ GNU Emacs's `tramp-inodes' (`tramp.el:2400').
+
+    (define tramp-devices 0)
+    ;; ^ GNU Emacs's `tramp-devices' (`tramp.el:2409').
+
+    (define (tramp-default-file-modes filename . rest)
+      "Return file modes of FILENAME as integer."
+      (let ((flag (if (pair? rest) (car rest) #f)))
+        (or (file-modes filename flag)
+            (logand (default-file-modes) #o0666))))
+
+    (define (tramp-replace-environment-variables filename)
+      "Replace environment variables in FILENAME.
+Return the string with the replaced variables."
+      (substitute-env-vars filename 'only-defined))
+
+    (define (tramp-find-file-name-coding-system-alist filename tmpname)
+      "Like `find-operation-coding-system' for Tramp filenames."
+      (let loop ((elt-list (*file-coding-system-alist*)) (result '()))
+        (if (not (pair? elt-list))
+            (nreverse result)
+            (let ((elt (car elt-list)))
+              (if (and (pair? elt)
+                       (stringp (car elt))
+                       (string-match-p (car elt) filename))
+                  (loop (cdr elt-list)
+                        (cons (cons (regexp-quote tmpname) (cdr elt))
+                              result))
+                  (loop (cdr elt-list) result))))))
+
+    ;;------------------------------------------------------------------
+    ;; File name operations and the real handler
+    ;;------------------------------------------------------------------
+
+    (define tramp--operation-functions (make-hash-table ':test eq?))
+    ;; ^ The tree's stand-in for Emacs's function obarray in this file:
+    ;;   Emacs's backends name their handler functions with symbols and
+    ;;   rely on `symbol-function'/`funcall' to resolve them.  Every
+    ;;   symbol used as a handler (real file primitive, completion
+    ;;   handler, backend handler) is registered here as a procedure.
+
+    (define (tramp-register-operation-function! name function)
+      "Register FUNCTION as the implementation of file operation NAME."
+      (hashq-set! tramp--operation-functions name function)
+      function)
+
+    (define (%tramp-operation-function operation)
+      (or (hashq-ref tramp--operation-functions operation)
+          (error "Unknown file I/O primitive: ~a" operation)))
+
+    (define *tramp-cleanup-connection-function*
+      (make-parameter (lambda (vec . rest) #f)))
+    ;; ^ `tramp-cleanup-connection' is `tramp-cmds.el`'s; the default is
+    ;;   a no-op until that library lands.
+
+    (define *tramp-cleanup-all-connections-function* (make-parameter #f))
+    ;; ^ `tramp-cleanup-all-connections', likewise.
+
+    (tramp-register-operation-function! 'expand-file-name expand-file-name)
+    (tramp-register-operation-function! 'abbreviate-file-name abbreviate-file-name)
+    (tramp-register-operation-function! 'add-name-to-file add-name-to-file)
+    (tramp-register-operation-function! 'copy-directory copy-directory)
+    (tramp-register-operation-function! 'copy-file copy-file)
+    (tramp-register-operation-function! 'delete-directory delete-directory)
+    (tramp-register-operation-function! 'delete-file delete-file)
+    (tramp-register-operation-function! 'directory-files directory-files)
+    (tramp-register-operation-function! 'directory-files-and-attributes
+                                        directory-files-and-attributes)
+    (tramp-register-operation-function! 'directory-file-name
+                                        directory-file-name)
+    (tramp-register-operation-function! 'file-accessible-directory-p
+                                        file-accessible-directory-p)
+    (tramp-register-operation-function! 'file-attributes file-attributes)
+    (tramp-register-operation-function! 'file-directory-p file-directory-p)
+    (tramp-register-operation-function! 'file-equal-p file-equal-p)
+    (tramp-register-operation-function! 'file-exists-p file-exists-p)
+    (tramp-register-operation-function! 'file-executable-p file-executable-p)
+    (tramp-register-operation-function! 'file-group-gid file-group-gid)
+    (tramp-register-operation-function! 'file-in-directory-p
+                                        file-in-directory-p)
+    (tramp-register-operation-function! 'file-local-copy file-local-copy)
+    (tramp-register-operation-function! 'file-modes file-modes)
+    (tramp-register-operation-function! 'file-name-all-completions
+                                        file-name-all-completions)
+    (tramp-register-operation-function! 'file-name-as-directory
+                                        file-name-as-directory)
+    (tramp-register-operation-function! 'file-name-case-insensitive-p
+                                        file-name-case-insensitive-p)
+    (tramp-register-operation-function! 'file-name-completion
+                                        file-name-completion)
+    (tramp-register-operation-function! 'file-name-directory
+                                        file-name-directory)
+    (tramp-register-operation-function! 'file-name-nondirectory
+                                        file-name-nondirectory)
+    (tramp-register-operation-function! 'file-name-sans-versions
+                                        file-name-sans-versions)
+    (tramp-register-operation-function! 'file-newer-than-file-p
+                                        file-newer-than-file-p)
+    (tramp-register-operation-function! 'file-readable-p file-readable-p)
+    (tramp-register-operation-function! 'file-regular-p file-regular-p)
+    (tramp-register-operation-function! 'file-relative-name
+                                        file-relative-name)
+    (tramp-register-operation-function! 'file-remote-p file-remote-p)
+    (tramp-register-operation-function! 'file-symlink-p file-symlink-p)
+    (tramp-register-operation-function! 'file-system-info file-system-info)
+    (tramp-register-operation-function! 'file-truename file-truename)
+    (tramp-register-operation-function! 'file-user-uid file-user-uid)
+    (tramp-register-operation-function! 'file-writable-p file-writable-p)
+    (tramp-register-operation-function! 'find-backup-file-name
+                                        find-backup-file-name)
+    (tramp-register-operation-function! 'get-file-buffer get-file-buffer)
+    (tramp-register-operation-function! 'insert-directory insert-directory)
+    (tramp-register-operation-function! 'insert-file-contents
+                                        insert-file-contents)
+    (tramp-register-operation-function! 'list-system-processes
+                                        list-system-processes)
+    (tramp-register-operation-function! 'make-directory make-directory)
+    (tramp-register-operation-function! 'make-nearby-temp-file
+                                        make-nearby-temp-file)
+    (tramp-register-operation-function! 'make-process make-process)
+    (tramp-register-operation-function! 'make-symbolic-link
+                                        make-symbolic-link)
+    (tramp-register-operation-function! 'process-attributes
+                                        process-attributes)
+    (tramp-register-operation-function! 'process-file process-file)
+    (tramp-register-operation-function! 'rename-file rename-file)
+    (tramp-register-operation-function! 'set-file-modes set-file-modes)
+    (tramp-register-operation-function! 'set-file-times set-file-times)
+    (tramp-register-operation-function! 'set-visited-file-modtime
+                                        set-visited-file-modtime)
+    (tramp-register-operation-function! 'start-file-process
+                                        start-file-process)
+    (tramp-register-operation-function! 'substitute-in-file-name
+                                        substitute-in-file-name)
+    (tramp-register-operation-function! 'temporary-file-directory
+                                        temporary-file-directory)
+    (tramp-register-operation-function! 'verify-visited-file-modtime
+                                        verify-visited-file-modtime)
+    (tramp-register-operation-function! 'write-region write-region)
+
+    (define (tramp-run-real-handler operation args)
+      "Invoke normal file name handler for OPERATION.
+First arg specifies the OPERATION, second arg ARGS is a list of
+arguments to pass to the OPERATION."
+      (let* ((inhibit-handlers
+              (append
+               (list tramp-file-name-handler
+                     tramp-completion-file-name-handler
+                     tramp-autoload-file-name-handler
+                     'tramp-vc-file-name-handler
+                     'tramp-crypt-file-name-handler
+                     'cygwin-mount-name-hook-function
+                     'cygwin-mount-map-drive-hook-function)
+               (if (eq? (*inhibit-file-name-operation*) operation)
+                   (or (*inhibit-file-name-handlers*) '())
+                   '())))
+             (inhibit-operation operation)
+             (args (if (and (pair? args) (tramp-file-name-p (car args)))
+                       (cons #f (cdr args))
+                       args)))
+        (parameterize ((*inhibit-file-name-handlers* inhibit-handlers)
+                       (*inhibit-file-name-operation* inhibit-operation))
+          (apply (%tramp-operation-function operation) args))))
+
+    (define tramp-file-name-for-operation-external '())
+    ;; ^ GNU Emacs's `tramp-file-name-for-operation-external'
+    ;;   (`tramp.el:2459').
+
+    (define (tramp-file-name-for-operation operation . args)
+      "Return file name related to OPERATION file primitive.
+ARGS are the arguments OPERATION has been called with.
+
+It does not always return a Tramp file name, for example if the
+first argument of `expand-file-name' is absolute and not remote.
+Must be handled by the callers."
+      (let ((external-type (let ((cell (%assq operation
+                                                tramp-file-name-for-operation-external)))
+                             (and cell (cdr cell)))))
+        (cond
+         ;; FILE resp DIRECTORY.
+         ((or (memq operation
+                    '(abbreviate-file-name access-file byte-compiler-base-file-name
+                      delete-directory delete-file diff-latest-backup-file
+                      directory-file-name directory-files
+                      directory-files-and-attributes dired-uncache file-acl
+                      file-accessible-directory-p file-attributes
+                      file-directory-p file-executable-p file-exists-p
+                      file-local-copy file-locked-p file-modes
+                      file-name-as-directory file-name-case-insensitive-p
+                      file-name-directory file-name-nondirectory
+                      file-name-sans-versions file-notify-add-watch
+                      file-ownership-preserved-p file-readable-p file-regular-p
+                      file-remote-p file-selinux-context file-symlink-p
+                      file-system-info file-truename file-writable-p
+                      find-backup-file-name get-file-buffer
+                      insert-directory insert-file-contents load lock-file
+                      make-directory make-lock-file-name set-file-acl
+                      set-file-modes set-file-selinux-context set-file-times
+                      substitute-in-file-name unhandled-file-name-directory
+                      unlock-file vc-registered
+                      tramp-set-file-uid-gid))
+              (eq? external-type 'file))
+          (if (and (pair? args) (stringp (nth 0 args))
+                   (file-name-absolute-p (nth 0 args)))
+              (nth 0 args)
+              (default-directory)))
+
+         ;; STRING FILE.
+         ((eq? operation 'make-symbolic-link) (nth 1 args))
+
+         ;; FILE DIRECTORY resp FILE1 FILE2.
+         ((memq operation
+                '(add-name-to-file copy-directory copy-file
+                  file-equal-p file-in-directory-p
+                  file-name-all-completions file-name-completion
+                  file-newer-than-file-p rename-file))
+          (cond
+           ((tramp-tramp-file-p (nth 0 args)) (nth 0 args))
+           ((and (pair? (cdr args)) (stringp (nth 1 args))
+                 (file-name-absolute-p (nth 1 args)))
+            (nth 1 args))
+           (else (default-directory))))
+
+         ;; FILE DIRECTORY resp FILE1 FILE2.
+         ((eq? operation 'expand-file-name)
+          (cond
+           ((and (pair? args) (stringp (nth 0 args))
+                 (file-name-absolute-p (nth 0 args)))
+            (nth 0 args))
+           ((tramp-tramp-file-p (if (pair? (cdr args)) (nth 1 args) #f))
+            (nth 1 args))
+           (else (default-directory))))
+
+         ;; START END FILE.
+         ((eq? operation 'write-region)
+          (if (and (pair? (cddr args)) (stringp (nth 2 args))
+                   (file-name-absolute-p (nth 2 args)))
+              (nth 2 args)
+            (default-directory)))
+
+         ;; BUFFER.
+         ((memq operation
+                '(make-auto-save-file-name
+                  set-visited-file-modtime verify-visited-file-modtime))
+          (buffer-file-name
+           (if (and (pair? args) (bufferp (nth 0 args)))
+               (nth 0 args)
+               (current-buffer))))
+
+         ;; COMMAND.
+         ((or (memq operation
+                    '(exec-path list-system-processes make-nearby-temp-file
+                      make-process memory-info process-attributes process-file
+                      shell-command start-file-process temporary-file-directory
+                      file-group-gid file-user-uid))
+              (eq? external-type 'default-directory))
+          (default-directory))
+
+         ;; PROC or BUFFER.
+         ((or (memq operation '(file-notify-rm-watch file-notify-valid-p))
+              (eq? external-type 'process))
+          (let ((vec (and (pair? args) (processp (nth 0 args))
+                          (process-get (nth 0 args) 'tramp-vector))))
+            (or (and vec (tramp-make-tramp-file-name vec))
+                (let ((buf
+                       (let ((arg (and (pair? args) (nth 0 args))))
+                         (cond
+                          ((processp arg) (process-buffer arg))
+                          ((bufferp arg) (get-buffer arg))
+                          ((stringp arg)
+                           ;; Process or buffer name.
+                           (or (let ((proc (get-process arg)))
+                                 (and proc (process-buffer proc)))
+                               (get-buffer arg)))
+                          (else #f)))))
+                  (and buf (tramp-get-default-directory buf)))
+                "")))
+
+         ;; VEC.
+         ((or (memq operation
+                    '(tramp-get-home-directory tramp-get-remote-gid
+                      tramp-get-remote-groups tramp-get-remote-uid))
+              (eq? external-type 'tramp-file-name))
+          (or (and (pair? args) (tramp-file-name-p (nth 0 args))
+                   (tramp-make-tramp-file-name (nth 0 args)))
+              ""))
+
+         ;; A function.
+         ((or (procedure? external-type) (symbol? external-type))
+          (let ((fn (if (procedure? external-type)
+                        external-type
+                        (hashq-ref tramp--operation-functions external-type))))
+            (if fn
+                (apply fn operation args)
+                (tramp-error #f 'remote-file-error
+                             "Unknown file I/O primitive: %s" operation))))
+
+         ;; Unknown file primitive.
+         (else
+          (if (memq 'remote-file-error (or (debug-ignored-errors) '()))
+              #f
+              (tramp-error #f 'remote-file-error
+                           "Unknown file I/O primitive: %s" operation))))))
+
+    (define (tramp-find-foreign-file-name-handler vec . rest)
+      "Return foreign file name handler if exists."
+      (when (tramp-file-name-p vec)
+        (let loop ((handler tramp-foreign-file-name-handler-alist)
+                   (res #f))
+          (if (not (pair? handler))
+              res
+              (let* ((elt (car handler))
+                     (func (car elt))
+                     (ok (guard (err
+                                  (else
+                                   (set-car! elt (lambda args #f))
+                                   (unless (memq 'remote-file-error
+                                                 (or (debug-ignored-errors) '()))
+                                     (tramp-error
+                                      vec 'remote-file-error
+                                      "Not a valid Tramp file name function `%s'"
+                                      func))
+                                   #f))
+                           (if (procedure? func)
+                               (func vec)
+                               (let ((fn (hashq-ref tramp--operation-functions
+                                                    func)))
+                                 (if fn (fn vec)
+                                     (error "void-function ~a" func)))))))
+                (if ok
+                    (cdr elt)
+                    (loop (cdr handler) res)))))))
+
+    ;;------------------------------------------------------------------
+    ;; External operations and the backend handler registry
+    ;;------------------------------------------------------------------
+
+    (define tramp--backend-file-name-handler-alists '())
+    ;; ^ The tree's stand-in for Emacs's `(symbol-value (intern (concat
+    ;;   (symbol-name backend) "-file-name-handler-alist")))`: a list of
+    ;;   `(KEY . ALIST)` entries filled by `tramp-register-backend-...'.
+
+    (define (tramp-register-backend-file-name-handler-alist! key alist)
+      "Register ALIST as the file name handler alist for KEY."
+      (set! tramp--backend-file-name-handler-alists
+            (cons (cons key alist)
+                  (let loop ((regs tramp--backend-file-name-handler-alists)
+                             (acc '()))
+                    (cond ((not (pair? regs)) (reverse acc))
+                          ((eq? (caar regs) key) (loop (cdr regs) acc))
+                          (else (loop (cdr regs) (cons (car regs) acc)))))))
+      alist)
+
+    (define (%tramp-backend-alist backend)
+      (let ((cell (assq backend tramp--backend-file-name-handler-alists)))
+        (and cell (cdr cell))))
+
+    (define tramp--external-operation-advice (make-hash-table ':test eq?))
+    ;; ^ Advice is recorded here rather than installed with
+    ;;   `advice-add': the tree's file primitives are plain procedures,
+    ;;   not symbol function cells, so there is no cell to advise yet.
+
+    (define (%tramp-alist-remove key alist)
+      (let loop ((rest alist) (acc '()))
+        (cond ((not (pair? rest)) (reverse acc))
+              ((and (pair? (car rest)) (eq? (caar rest) key))
+               (loop (cdr rest) acc))
+              (else (loop (cdr rest) (cons (car rest) acc))))))
+
+    (define (tramp-add-external-operation operation function backend . rest)
+      "Add FUNCTION to Tramp BACKEND as handler for OPERATION."
+      (let ((arg-type (if (pair? rest) (car rest) 'file)))
+        (let ((alist (%tramp-backend-alist backend)))
+          (when alist
+            (unless (or (memq arg-type
+                              '(file default-directory process tramp-file-name))
+                        (procedure? arg-type) (symbol? arg-type))
+              (tramp-error #f 'remote-file-error
+                           "Unknown arg type: %s" arg-type))
+            ;; Make BACKEND aware of the new operation.
+            (tramp-register-backend-file-name-handler-alist!
+             backend (cons (cons operation function) alist))
+            (unless (%assq operation tramp-file-name-for-operation-external)
+              ;; Make Tramp aware of the new operation.
+              (set! tramp-file-name-for-operation-external
+                    (cons (cons operation arg-type)
+                          tramp-file-name-for-operation-external))
+              (put 'tramp-file-name-handler 'operations
+                   (cons operation
+                         (or (get 'tramp-file-name-handler 'operations) '())))
+              (hashq-set! tramp--external-operation-advice operation
+                          (cons operation function)))
+            #f))))
+
+    (define (tramp-external-operation-p operation backend)
+      "Check, whether Tramp BACKEND supports external OPERATION.
+It returns the function registered as handler, or nil."
+      (let ((alist (%tramp-backend-alist backend)))
+        (and alist (alist-get operation alist))))
+
+    (define (tramp-remove-external-operation operation backend)
+      "Remove OPERATION from Tramp BACKEND as handler for OPERATION."
+      (let ((alist (%tramp-backend-alist backend)))
+        (when alist
+          (tramp-register-backend-file-name-handler-alist!
+           backend (%tramp-alist-remove operation alist))))
+      ;; Check, whether OPERATION is still used in any backend.
+      (unless (let loop ((regs tramp--backend-file-name-handler-alists))
+                (and (pair? regs)
+                     (or (alist-get operation (cdar regs))
+                         (loop (cdr regs)))))
+        ;; Make Tramp unaware of OPERATION.
+        (set! tramp-file-name-for-operation-external
+              (%tramp-alist-remove operation
+                                   tramp-file-name-for-operation-external))
+        (put 'tramp-file-name-handler 'operations
+             (delq operation
+                   (or (get 'tramp-file-name-handler 'operations) '())))
+        (hashq-remove! tramp--external-operation-advice operation))
+      #f)
+
+    ;;------------------------------------------------------------------
+    ;; The main handler
+    ;;------------------------------------------------------------------
+
+    (define (%tramp-call-foreign foreign operation args)
+      (if (procedure? foreign)
+          (apply foreign operation args)
+          (let ((fn (hashq-ref tramp--operation-functions foreign)))
+            (if fn
+                (apply fn operation args)
+                (tramp-error #f 'remote-file-error
+                             "Not a valid Tramp file name function `%s'"
+                             foreign)))))
+
+    (define (tramp-file-name-handler operation . args)
+      "Invoke Tramp file name handler for OPERATION and ARGS.
+Fall back to normal file name handler if no Tramp file name handler exists."
+      (let* ((filename (apply tramp-file-name-for-operation operation args))
+             (ne (or (*non-essential*) (eq? operation 'file-remote-p))))
+        (parameterize ((*non-essential* ne))
+          (set! filename (tramp-replace-environment-variables filename))
+          (if (tramp-tramp-file-p filename)
+              (save-match-data
+                (with-parsed-tramp-file-name filename #f
+                  (let* ((current-connection (*tramp-current-connection*))
+                         (foreign
+                          (tramp-find-foreign-file-name-handler
+                           v operation)))
+                    ;; Set `tramp-current-connection'.
+                    (unless (tramp-file-name-equal-p
+                             v (let ((c (*tramp-current-connection*)))
+                                 (and (pair? c) (car c))))
+                      (*tramp-current-connection* (list v)))
+                    (dynamic-wind
+                     (lambda () #f)
+                     (lambda ()
+                       (if foreign
+                           (let ((res
+                                  (with-tramp-debug-message
+                                      v (format "Running `%S'"
+                                                (cons operation args))
+                                    (with-tramp-saved-connection-properties
+                                        v '(" process-name" " process-buffer")
+                                      (tramp-flush-connection-property
+                                       v " process-name")
+                                      (tramp-flush-connection-property
+                                       v " process-buffer")
+                                      (%tramp-call-foreign
+                                       foreign operation args)))))
+                             (cond
+                              ((eq? res 'non-essential)
+                               (tramp-message
+                                v 5 "Non-essential received in operation %s"
+                                (cons operation args))
+                               (tramp-backtrace v)
+                               (tramp-run-real-handler operation args))
+                              ((eq? res 'suppress)
+                               (parameterize ((*inhibit-message* #t))
+                                 (tramp-message
+                                  v 1 "Suppress received in operation %s"
+                                  (cons operation args))
+                                 ((*tramp-cleanup-connection-function*) v #t)
+                                 (tramp-run-real-handler operation args)))
+                              (else res)))
+                           (let ((res (tramp-run-real-handler operation args)))
+                             (if (string? res)
+                                 (tramp-drop-volume-letter res)
+                                 res))))
+                     (lambda ()
+                       ;; Reset `tramp-current-connection'.
+                       (unless (tramp-file-name-equal-p
+                                (let ((c current-connection))
+                                  (and (pair? c) (car c)))
+                                (let ((c (*tramp-current-connection*)))
+                                  (and (pair? c) (car c))))
+                         (*tramp-current-connection*
+                          current-connection)))))))
+              ;; When `tramp-mode' is not enabled, or the file name is
+              ;; quoted, we don't do anything.
+              (tramp-run-real-handler operation args)))))
+
+    (define (tramp-completion-file-name-handler operation . args)
+      "Invoke Tramp file name completion handler for OPERATION and ARGS."
+      (let ((fn (and (*tramp-mode*) (*minibuffer-completing-file-name*)
+                     (%assq operation
+                            tramp-completion-file-name-handler-alist))))
+        (if fn
+            (save-match-data
+              (let ((proc (hashq-ref tramp--operation-functions (cdr fn))))
+                (if proc
+                    (apply proc args)
+                    (tramp-run-real-handler operation args))))
+            (tramp-run-real-handler operation args))))
+
+    (define (tramp-autoload-file-name-handler operation . args)
+      "Load Tramp file name handler, and perform OPERATION."
+      (tramp-unload-file-name-handlers)
+      (when (*tramp-mode*)
+        (tramp-register-file-name-handlers))
+      (if (procedure? operation)
+          (apply operation args)
+          (apply (%tramp-operation-function operation) args)))
+
+    (define (tramp-register-autoload-file-name-handlers)
+      "Add Tramp file name handlers to `file-name-handler-alist' during autoload."
+      (unless (let loop ((a (*file-name-handler-alist*)))
+                (and (pair? a)
+                     (or (and (pair? (car a))
+                              (eq? (cdr (car a))
+                                   tramp-autoload-file-name-handler))
+                         (loop (cdr a)))))
+        (*file-name-handler-alist*
+         (cons (cons tramp-autoload-file-name-regexp
+                     tramp-autoload-file-name-handler)
+               (*file-name-handler-alist*))))
+      (put 'tramp-autoload-file-name-handler 'safe-magic #t)
+      #f)
+
+    (define (tramp-use-absolute-autoload-file-names)
+      "Change Tramp autoload objects to use absolute file names."
+      ;; Emacs's function walks the obarray for autoload objects; this
+      ;; tree has no autoload objects, so there is nothing to rewrite.
+      #f)
+
+    (define (%tramp-handler-procedure-p handler)
+      (or (eq? handler tramp-file-name-handler)
+          (eq? handler tramp-completion-file-name-handler)
+          (eq? handler tramp-autoload-file-name-handler)
+          (and (symbol? handler)
+               (string-prefix-p "tramp-" (symbol-name handler)))))
+
+    (define (tramp-unload-file-name-handlers)
+      "Unload Tramp file name handlers from `file-name-handler-alist'."
+      (*file-name-handler-alist*
+       (let loop ((a (*file-name-handler-alist*)) (acc '()))
+         (cond ((not (pair? a)) (reverse acc))
+               ((and (pair? (car a))
+                     (%tramp-handler-procedure-p (cdr (car a))))
+                (loop (cdr a) acc))
+               (else (loop (cdr a) (cons (car a) acc))))))
+      #f)
+
+    (add-hook tramp-unload-hook tramp-unload-file-name-handlers)
+
+    (define (tramp-register-file-name-handlers)
+      "Add Tramp file name handlers to `file-name-handler-alist'."
+      (tramp-unload-file-name-handlers)
+      (let ((entry (cons tramp-file-name-regexp tramp-file-name-handler)))
+        (unless (member entry (*file-name-handler-alist*))
+          (*file-name-handler-alist*
+           (cons entry (*file-name-handler-alist*)))))
+      (put 'tramp-file-name-handler 'safe-magic #t)
+      (let ((entry (cons tramp-completion-file-name-regexp
+                         tramp-completion-file-name-handler)))
+        (unless (member entry (*file-name-handler-alist*))
+          (*file-name-handler-alist*
+           (cons entry (*file-name-handler-alist*)))))
+      (put 'tramp-completion-file-name-handler 'safe-magic #t)
+      (put 'tramp-completion-file-name-handler 'operations
+           (map car tramp-completion-file-name-handler-alist))
+      #f)
+
+    (*tramp-register-file-name-handlers-function*
+     tramp-register-file-name-handlers)
+
+    (define (tramp-register-foreign-file-name-handler
+             func handler . rest)
+      "Register (FUNC . HANDLER) in `tramp-foreign-file-name-handler-alist'."
+      (let ((append (and (pair? rest) (car rest)))
+            (entry (cons func handler)))
+        (set! tramp-foreign-file-name-handler-alist
+              (if append
+                  (append tramp-foreign-file-name-handler-alist
+                          (list entry))
+                  (if (member entry tramp-foreign-file-name-handler-alist)
+                      tramp-foreign-file-name-handler-alist
+                      (cons entry tramp-foreign-file-name-handler-alist)))))
+      (let* ((alist (or (%tramp-backend-alist handler)
+                        (%tramp-backend-alist
+                         (and (symbol? handler)
+                              (string->symbol
+                               (string-append (symbol->string handler)
+                                              "-alist"))))))
+             (ops (and alist (map car alist))))
+        (when ops
+          (put 'tramp-file-name-handler 'operations
+               (seq-union (or (get 'tramp-file-name-handler 'operations) '())
+                          ops))))
+      #f)
+
+    (define (tramp-exists-file-name-handler operation . args)
+      "Check, whether OPERATION runs a file name handler."
+      (ignore-errors
+        (let* ((buf (current-buffer))
+               (old-bfn (buffer-file-name buf))
+               (old-dir (default-directory))
+               (old-fnha (*file-name-handler-alist*))
+               (fnha (*file-name-handler-alist*))
+               (check-operation operation)
+               (real-fn (if (procedure? operation)
+                            operation
+                            (%tramp-operation-function operation))))
+          (dynamic-wind
+           (lambda () #f)
+           (lambda ()
+             (set!buffer-file-name buf "/")
+             (set!buffer-default-directory buf "/")
+             (*file-name-handler-alist*
+              (list
+               (cons "/"
+                     (lambda (op . op-args)
+                       (if (equal? check-operation op)
+                           op
+                           (parameterize ((*file-name-handler-alist* fnha))
+                             (apply real-fn op-args)))))))
+             (equal? (apply real-fn args) operation))
+           (lambda ()
+             (set!buffer-file-name buf old-bfn)
+             (set!buffer-default-directory buf old-dir)
+             (*file-name-handler-alist* old-fnha))))))
+
+    (define *tramp-list-remote-buffers-function*
+      (make-parameter (lambda () #f)))
+    ;; ^ `tramp-cmds.el`'s; seam until that library is ported.
+
+    (define (tramp-command-completion-p _symbol buffer)
+      "A predicate for Tramp interactive commands."
+      (tramp-tramp-file-p (tramp-get-default-directory buffer)))
+
+    (define (tramp-active-command-completion-p _symbol _buffer)
+      "A predicate for Tramp interactive commands.
+They are completed by `M-x TAB' only if there's an active connection or buffer."
+      (or (and (hash-table-p tramp-cache-data)
+               (not (zerop (hash-table-count tramp-cache-data))))
+          ((*tramp-list-remote-buffers-function*))))
+
+    (define (tramp-connectable-p vec-or-filename)
+      "Check if it is possible to connect the remote host without side-effects."
+      (or (not (*non-essential*))
+          (parameterize ((*tramp-verbose* 0))
+            (let ((vec (tramp-ensure-dissected-file-name vec-or-filename)))
+              (and vec
+                   (let ((p (tramp-get-process vec)))
+                     (and (process-live-p p)
+                          (tramp-get-connection-property p "connected"))))))))
+
+    (define-command (inhibit-remote-files)
+      "Deactivate remote file names."
+      (interactive)
+      (when (*tramp-cleanup-all-connections-function*)
+        ((*tramp-cleanup-all-connections-function*)))
+      (tramp-unload-file-name-handlers)
+      (*tramp-mode* #f)
+      #f)
+
+    (define-syntax without-remote-files
+      ;; Run BODY with remote file names temporarily deactivated.
+      (syntax-rules ()
+        ((_ body ...)
+         (parameterize ((*tramp-mode* #f)
+                        (*file-name-handler-alist*
+                         (copy-tree (*file-name-handler-alist*))))
+           (tramp-unload-file-name-handlers)
+           body ...))))
 
     ;; The startup hooks run at the very end of the library, as
     ;; `tramp--startup-hook` does in Emacs.
