@@ -43139,3 +43139,63 @@ Tests: `test/fns-test.scm` (`ntake`), `test/subr-test.scm`
 `test/net/tramp-test.scm` (seams, hooks, and expand-file-name/
 make-process skeleton expansion). A compiled consumer library
 exercising all fifteen macros builds cleanly.
+
+# TRAMP common file name handler functions, first part (2026-12-18)
+
+`tramp.el:4352`-`:4817` is ported in `schemacs/net/tramp.scm`: the
+common handlers from `tramp-handle-abbreviate-file-name` through
+`tramp-handle-file-writable-p` (31 functions).  Also added
+`*remote-file-name-access-timeout*` (`files.el:1543`) to `files.scm`,
+plus the imports and exports the section needs.
+
+## Departures and fixes in this tranche
+
+* **`with-parsed-tramp-file-name` now uses the macro call's syntax
+  context (`stx`)** rather than the FILENAME form's syntax for the
+  component identifiers.  A compound FILENAME expression (e.g.
+  `(expand-file-name ...)`) does not carry lexical context where
+  `datum->syntax` expects it, so `v`/`method`/`localname` were reported
+  unbound by the compiler.  Passing `stx` keeps the caller's module
+  context for both simple and compound forms.
+* **`tramp-skeleton-file-local-copy` now binds `tmpfile` with the
+  caller's lexical context**, like the other skeleton locals, so backend
+  bodies can reference it.
+* **Value-position `when`/`unless` were written as `if ... #f`** in the
+  handlers (`tramp-handle-access-file`, `-file-equal-p`,
+  `-file-in-directory-p`, `-file-remote-p` and the completion
+  predicate), because Guile's `when` answers the truthy unspecified
+  value on a false test where Elisp answers nil.
+* **None of the new handlers are hooked into `tramp-file-name-handler`
+  yet.** The current handler only invokes a foreign backend handler;
+  installing the common handlers for each backend is part of
+  `tramp-sh.el` and the file-primitive dispatch pass.  In particular
+  `file-remote-p` returns `#f` when no foreign handler is registered
+  (so `tramp-equal-remote`'s remote branch is untestable until then;
+  its two-local-name branch is tested).
+* `tramp-mode-string-to-int` translates `%c` error formats to Guile
+  `~a` (using `integer->char`), as this tree's `error` takes Guile
+  format strings.
+* `tramp-handle-file-selinux-context` returns `(#f #f #f #f)` where
+  Emacs returns `(nil nil nil nil)`, matching this tree's nil element.
+* `tramp-handle-file-truename` carries a local `tramp-crypt-enabled`
+  variable bound to `#f` (crypt is not ported); it has no runtime effect
+  here.
+* **Placement departure**: `tramp-equal-remote`,
+  `tramp-mode-string-to-int`, `tramp-check-cached-permissions`,
+  `tramp-get-home-directory`, `tramp-get-remote-uid`/`-gid`/`-groups`
+  are defined later in `tramp.el` but are placed immediately after this
+  common-handler chunk with a comment, because the handlers above call
+  them and the compiler otherwise reports them unbound.  They will be
+  kept once when the Utility section is ported.
+* `tramp-handle-file-name-case-insensitive-p` binds the tree's
+  `*case-fold-search*` parameter and uses `call-with-buffer-local` for
+  `default-directory`; `tramp-handle-file-name-completion` reads
+  `(*completion-ignored-extensions*)` and omits the Emacs `push` in
+  favour of an explicit `set!` cons.
+
+Tests: `test/net/tramp-test.scm` (52 -> 53) pins the common handlers'
+local answers (directory-file-name, file-name-directory/nondirectory,
+file-name-as-directory, file-directory-p on an empty localname,
+file-selinux-context, file-remote-p identifications, three
+tramp-mode-string-to-int conversions, tramp-equal-remote's local case)
+and `test/files-test.scm` (120) pins the new option.

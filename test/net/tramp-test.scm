@@ -66,7 +66,15 @@
               tramp-sh-file-name-handler-p
               tramp-skeleton-expand-file-name tramp-skeleton-make-process
               *tramp-use-file-attributes* tramp-handle-file-local-copy-hook
-              tramp-handle-write-region-hook)
+              tramp-handle-write-region-hook
+              tramp-handle-directory-file-name
+              tramp-handle-file-name-directory
+              tramp-handle-file-name-nondirectory
+              tramp-handle-file-name-as-directory
+              tramp-handle-file-directory-p
+              tramp-handle-file-selinux-context
+              tramp-handle-file-remote-p
+              tramp-equal-remote tramp-mode-string-to-int)
         (only (schemacs fns) concat nth)
         (only (schemacs format-spec) format-spec-make)
         (only (schemacs editfns) *inhibit-message* user-login-name
@@ -502,3 +510,39 @@
       (tramp-skeleton-make-process args #f #f (+ 1 2))))
 
 (test-end "schemacs_net_tramp")
+
+(test-begin "schemacs_net_tramp_common_handlers")
+(parameterize ((*non-essential* #t))
+  (test-equal "directory-file-name strips trailing slash but not root"
+    '("/ssh:host:/tmp/x" "/ssh:host:/")
+    (list (tramp-handle-directory-file-name "/ssh:host:/tmp/x/")
+          (tramp-handle-directory-file-name "/ssh:host:/")))
+  (test-equal "file-name-directory and nondirectory operate on localname"
+    '("/ssh:host:/tmp/" "x")
+    (list (tramp-handle-file-name-directory "/ssh:host:/tmp/x")
+          (tramp-handle-file-name-nondirectory "/ssh:host:/tmp/x")))
+  (test-equal "file-name-as-directory adds the slash to the localname"
+    "/ssh:host:/tmp/x/"
+    (tramp-handle-file-name-as-directory "/ssh:host:/tmp/x"))
+  (test-equal "an empty localname is a directory"
+    #t
+    (tramp-handle-file-directory-p "/ssh:host:"))
+  (test-equal "file-selinux-context returns the nil context"
+    (list #f #f #f #f)
+    (tramp-handle-file-selinux-context "/ssh:host:/x"))
+  (test-equal "file-remote-p identifies parts without a connection"
+    '("/ssh:host:" "ssh" "/tmp/x")
+    (list (tramp-handle-file-remote-p "/ssh:host:/tmp/x")
+          (tramp-handle-file-remote-p "/ssh:host:/tmp/x" 'method)
+          (tramp-handle-file-remote-p "/ssh:host:/tmp/x" 'localname)))
+  (test-equal "file-remote-p handler answers nil for a local name"
+    #f
+    (tramp-handle-file-remote-p "/tmp/x"))
+  (test-equal "tramp-equal-remote is t for two local names"
+    #t
+    (tramp-equal-remote "/tmp/a" "/tmp/b"))
+  (test-equal "tramp-mode-string-to-int converts ls mode strings"
+    '(493 2541)
+    (list (tramp-mode-string-to-int "drwxr-xr-x")
+          (tramp-mode-string-to-int "-rwsr-xr-x"))))
+(test-end "schemacs_net_tramp_common_handlers")

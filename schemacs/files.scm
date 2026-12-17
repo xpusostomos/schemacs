@@ -410,6 +410,7 @@
    get-free-disk-space
    *delete-by-moving-to-trash*
    *remote-file-name-inhibit-delete-by-moving-to-trash*
+   *remote-file-name-access-timeout*
    *directory-files-no-dot-files-regexp*
    *trash-directory* trash--hexify-table directory-empty-p
    move-file-to-trash
@@ -4222,6 +4223,23 @@ This overrules any setting of `delete-by-moving-to-trash'."
     ;; ^ GNU Emacs's `remote-file-name-inhibit-delete-by-moving-to-trash'
     ;; (`files.el:6933`): read by TRAMP's delete-file and delete-directory
     ;; skeletons.
+
+    (define-custom *remote-file-name-access-timeout* #f
+      "Timeout (in seconds) for `access-file'.
+This timeout limits the time to check, whether a remote file is
+accessible.  `access-file' returns an error after that time.  If
+the value is 0 or nil, no timeout is used.
+
+This applies only when there isn't time spent for other actions,
+like reading passwords."
+      :group 'files
+      :group 'tramp
+      :version "30.1"
+      :type '(choice
+              (natnum :tag "Timeout (seconds)")
+              (const :tag "Do not use timeout" nil)))
+    ;; ^ GNU Emacs's `remote-file-name-access-timeout'
+    ;; (`files.el:1543`).
 
     (define-command (make-empty-file filename . rest)
       "Create an empty file FILENAME.

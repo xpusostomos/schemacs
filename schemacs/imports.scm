@@ -1787,6 +1787,7 @@
     *regexp-search-ring-max*
     *region-beginning-function*
     *region-end-function*
+    *remote-file-name-access-timeout*
     *remote-file-name-inhibit-cache*
     *remote-file-name-inhibit-delete-by-moving-to-trash*
     *rename-non-directory-query*

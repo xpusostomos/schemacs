@@ -74,7 +74,8 @@
        locate-user-emacs-file convert-standard-filename with-file-modes
        write-region move-file-to-trash *trash-directory*
        *delete-by-moving-to-trash* directory-empty-p
-       *remote-file-name-inhibit-delete-by-moving-to-trash*)
+       *remote-file-name-inhibit-delete-by-moving-to-trash*
+       *remote-file-name-access-timeout*)
  (rename (only (schemacs files) delete-file)
          (delete-file files-delete-file))
  (only (schemacs diredc) file-name-all-completions file-attributes
@@ -1033,4 +1034,8 @@
   '(#f #t)
   (list (*remote-file-name-inhibit-delete-by-moving-to-trash*)
         (custom-variable-p '*remote-file-name-inhibit-delete-by-moving-to-trash*)))
+(test-equal "remote-file-name-access-timeout is a custom option"
+  '(#f #t)
+  (list (*remote-file-name-access-timeout*)
+        (custom-variable-p '*remote-file-name-access-timeout*)))
 (test-end "schemacs_editor_files_remote_trash_option")
