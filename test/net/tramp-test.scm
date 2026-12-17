@@ -75,7 +75,8 @@
               tramp-handle-file-selinux-context
               tramp-handle-file-remote-p
               tramp-equal-remote tramp-mode-string-to-int
-              *tramp-allow-unsafe-temporary-files*)
+              *tramp-allow-unsafe-temporary-files*
+              tramp-shell-quote-argument *tramp-send-command-function*)
         (only (schemacs fns) concat nth)
         (only (schemacs format-spec) format-spec-make)
         (only (schemacs editfns) *inhibit-message* user-login-name
@@ -549,5 +550,14 @@
   (test-equal "tramp-allow-unsafe-temporary-files is a custom option"
     '(#f #t)
     (list (*tramp-allow-unsafe-temporary-files*)
-          (custom-variable-p '*tramp-allow-unsafe-temporary-files*))))
+          (custom-variable-p '*tramp-allow-unsafe-temporary-files*)))
+  (test-equal "tramp-shell-quote-argument quotes like Emacs"
+    '("a\\ b" "~x")
+    (list (tramp-shell-quote-argument "a b")
+          (tramp-shell-quote-argument "~x")))
+  (test-equal "tramp-send-command seam signals until the backend lands"
+    #t
+    (guard (e (#t #t))
+      ((*tramp-send-command-function*) 'vec "cmd")
+      #f)))
 (test-end "schemacs_net_tramp_common_handlers")

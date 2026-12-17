@@ -104,7 +104,7 @@
           with-temp-buffer add-to-list alist-get add-hook copy-tree
           make-progress-reporter progress-reporter-update
           progress-reporter-done zerop string-replace string-split
-          string-or-null-p run-hooks)
+          string-or-null-p run-hooks shell-quote-argument)
     (only (schemacs data) natnump string-to-number stringp functionp symbolp
           aref)
     (only (schemacs editfns)
@@ -119,7 +119,8 @@
           set!buffer-default-directory call-with-buffer-local
           with-current-buffer default-directory buffer-file-name
           set!buffer-file-name *case-fold-search*
-          local-variable-p generate-new-buffer)
+          barf-if-buffer-read-only set!buffer-read-only
+          set-buffer-modified-p local-variable-p generate-new-buffer)
     (only (schemacs files)
           expand-file-name file-local-name file-name-quote file-name-unquote
           file-name-quoted-p executable-find
@@ -137,6 +138,7 @@
           directory-abbrev-apply directory-abbrev-make-regexp
           backup-directory-alist make-backup-files backup-inhibited
           *ls-lisp-use-insert-directory-program*
+          *find-file-not-found-functions* make-temp-file
           y-or-n-p)
     (only (schemacs fileio)
           *file-name-handler-alist*
@@ -149,7 +151,7 @@
           file-name-directory file-name-nondirectory copy-file rename-file
           make-symbolic-link add-name-to-file set-visited-file-modtime
           verify-visited-file-modtime make-directory-internal
-          make-temp-file-internal file-user-uid file-group-gid
+          make-temp-file-internal make-temp-name file-user-uid file-group-gid
           file-system-info substitute-in-file-name
           find-file-name-handler directory-name-p access-file)
     (only (schemacs diredc)
@@ -449,9 +451,13 @@
           tramp-check-cached-permissions tramp-get-home-directory
           tramp-get-remote-uid tramp-get-remote-gid
           tramp-get-remote-groups
-          *tramp-allow-unsafe-temporary-files*
+          *tramp-allow-unsafe-temporary-files* *tramp-send-command-function*
           tramp-handle-find-backup-file-name
-          tramp-handle-insert-directory)
+          tramp-handle-insert-directory
+          tramp-handle-insert-file-contents tramp-local-host-p
+          tramp-get-remote-tmpdir tramp-make-tramp-temp-name
+          tramp-make-tramp-temp-file tramp-shell-quote-argument
+          tramp-unquote-shell-quote-argument)
 
   (begin
 
@@ -2232,6 +2238,14 @@ Return the string with the replaced variables."
     (define (%tramp-operation-function operation)
       (or (hashq-ref tramp--operation-functions operation)
           (error "Unknown file I/O primitive: ~a" operation)))
+
+    (define *tramp-send-command-function*
+      (make-parameter
+       (lambda (vec command)
+         (error "tramp-send-command is not ported yet"))))
+    ;; ^ `tramp-send-command` is `tramp-sh.el`'s; `insert-file-contents`
+    ;;   uses it for a remote partial read.  The seam signals until the
+    ;;   backend is ported.
 
     (define *tramp-cleanup-connection-function*
       (make-parameter (lambda (vec . rest) #f)))
@@ -5450,12 +5464,221 @@ existing) are returned."
                             (forward-line))
                         (loop)))))))))))
 
+    (define (tramp-handle-insert-file-contents filename . rest)
+      "Like `insert-file-contents' for Tramp files."
+      (let ((visit (if (pair? rest) (car rest) #f))
+            (beg (if (and (pair? rest) (pair? (cdr rest))) (cadr rest) #f))
+            (end (if (and (pair? rest) (pair? (cdr rest))
+                          (pair? (cddr rest)))
+                     (caddr rest) #f))
+            (replace (if (and (pair? rest) (pair? (cdr rest))
+                              (pair? (cddr rest))
+                              (pair? (cdddr rest)))
+                         (cadddr rest) #f)))
+        (barf-if-buffer-read-only)
+        (set! filename (expand-file-name filename))
+        (let ((result #f) (local-copy #f) (remote-copy #f))
+          (with-parsed-tramp-file-name filename #f
+            (dynamic-wind
+              (lambda () #f)
+              (lambda ()
+                (guard (err
+                        (else
+                         ;; The tree has one error type; this is Emacs's
+                         ;; `error' arm.  The `file-error' conversion is
+                         ;; folded into it (see DEPARTURES).
+                         (add-hook *find-file-not-found-functions*
+                                   (lambda () (raise err))
+                                   #f #t)
+                         (raise err)))
+                  (tramp-barf-if-file-missing
+                      v filename
+                    (with-tramp-progress-reporter
+                        v 3 (format-message "Inserting `%s'" filename)
+                      (if (and (tramp-local-host-p v)
+                               (parameterize ((*file-name-handler-alist* '()))
+                                 (file-readable-p localname)))
+                          ;; Short track: if we are on the local host, we
+                          ;; can run directly.
+                          (set! result
+                                (tramp-run-real-handler
+                                 'insert-file-contents
+                                 (list localname visit beg end replace)))
+                          (begin
+                            ;; When we shall insert only a part of the
+                            ;; file, we copy this part.  This works only
+                            ;; for the shell file name handlers.
+                            (when (and (or (%tramp-nonnil? beg)
+                                           (%tramp-nonnil? end))
+                                       (tramp-sh-file-name-handler-p v))
+                              (set! remote-copy
+                                    (tramp-make-tramp-temp-file v))
+                              ((*tramp-send-command-function*)
+                               v
+                               (cond
+                                ((and (%tramp-nonnil? beg)
+                                      (%tramp-nonnil? end))
+                                 (format "dd bs=1 skip=%d if=%s count=%d of=%s"
+                                         beg
+                                         (tramp-shell-quote-argument localname)
+                                         (- end beg) remote-copy))
+                                ((%tramp-nonnil? beg)
+                                 (format "dd bs=1 skip=%d if=%s of=%s"
+                                         beg
+                                         (tramp-shell-quote-argument localname)
+                                         remote-copy))
+                                (else
+                                 (format "dd bs=1 count=%d if=%s of=%s"
+                                         end
+                                         (tramp-shell-quote-argument localname)
+                                         remote-copy))))
+                              (set!tramp-temp-buffer-file-name #f)
+                              (set! beg #f)
+                              (set! end #f))
+
+                            ;; `insert-file-contents-literally' takes care
+                            ;; to avoid calling jka-compr.el and epa.el.
+                            ;; By let-binding `inhibit-file-name-operation',
+                            ;; we propagate that care to the
+                            ;; `file-local-copy' operation.
+                            (set! local-copy
+                                  (parameterize
+                                      ((*inhibit-file-name-operation*
+                                        (if (eq? (*inhibit-file-name-operation*)
+                                                 'insert-file-contents)
+                                            'file-local-copy
+                                            (*inhibit-file-name-operation*))))
+                                    (cond
+                                     ((stringp remote-copy)
+                                      (file-local-copy
+                                       (tramp-make-tramp-file-name
+                                        v remote-copy)))
+                                     ((stringp (tramp-temp-buffer-file-name))
+                                      (copy-file
+                                       filename
+                                       (tramp-temp-buffer-file-name)
+                                       'ok)
+                                      (tramp-temp-buffer-file-name))
+                                     (else (file-local-copy filename)))))
+
+                            ;; When the file is not readable for the owner,
+                            ;; it cannot be inserted, even if it is readable
+                            ;; for the group or for everybody.
+                            (set-file-modes local-copy #o600)
+
+                            (when (and (%tramp-nil? remote-copy)
+                                       (tramp-get-method-parameter
+                                        v 'tramp-copy-keep-tmpfile))
+                              ;; We keep the local file for performance
+                              ;; reasons, useful for "rsync".
+                              (set!tramp-temp-buffer-file-name local-copy))
+
+                            ;; We must ensure that
+                            ;; `file-coding-system-alist' matches
+                            ;; `local-copy'.
+                            (set! result
+                                  (parameterize
+                                      ((*file-coding-system-alist*
+                                        (tramp-find-file-name-coding-system-alist
+                                         filename local-copy)))
+                                    (insert-file-contents
+                                     local-copy visit beg end replace)))))))))
+              (lambda ()
+                ;; Save exit.
+                (when (%tramp-nonnil? visit)
+                  (set!buffer-file-name (current-buffer) filename)
+                  (set!buffer-read-only (current-buffer)
+                                        (not (file-writable-p filename)))
+                  (set-visited-file-modtime)
+                  (set-buffer-modified-p #f))
+                (when (and (stringp local-copy)
+                           (or (%tramp-nonnil? remote-copy)
+                               (%tramp-nil?
+                                (tramp-temp-buffer-file-name))))
+                  (delete-file local-copy))
+                (when (stringp remote-copy)
+                  (delete-file
+                   (tramp-make-tramp-file-name v remote-copy))))))
+          ;; Result.
+          (cons filename (cdr result)))))
+
     ;;------------------------------------------------------------------
     ;; Helpers defined later in tramp.el that the common handlers above
     ;; call (`tramp.el:6682', `:6703', `:6877', `:7035', `:7044',
     ;; `:7054', `:7064').  They are placed here with the common handlers
     ;; until the Utility section is ported.
     ;;--------------------------------------------------------------
+
+    (define (tramp-get-remote-tmpdir vec)
+      "Return directory for temporary files on the remote host identified by VEC."
+      (with-tramp-connection-property (tramp-get-process vec) "remote-tmpdir"
+        (let ((dir (tramp-make-tramp-file-name
+                    vec (tramp-get-method-parameter vec 'tramp-tmpdir "/tmp"))))
+          (or (and (file-directory-p dir) (file-writable-p dir)
+                   (tramp-file-local-name dir))
+              (tramp-error vec 'file-error
+                           "Directory %s not accessible" dir))
+          dir)))
+
+    (define (tramp-make-tramp-temp-name vec)
+      "Generate a temporary file name on the remote host identified by VEC."
+      (make-temp-name
+       (expand-file-name tramp-temp-name-prefix
+                         (tramp-get-remote-tmpdir vec))))
+
+    (define (tramp-make-tramp-temp-file vec)
+      "Create a temporary file on the remote host identified by VEC.
+Return the local name of the temporary file."
+      ;; The Emacs `cl-letf' of tramp-remote-acl-p and friends has no
+      ;; counterpart here: ACL/SELinux handler functions are not ported.
+      (tramp-file-local-name
+       (make-temp-file
+        (expand-file-name tramp-temp-name-prefix
+                          (tramp-get-remote-tmpdir vec)))))
+
+    (define (tramp-unquote-shell-quote-argument s)
+      "Remove quotation prefix \"/:\" from string S, and quote it then for shell."
+      (shell-quote-argument (file-name-unquote s 'top)))
+
+    (define (tramp-shell-quote-argument s)
+      "Similar to `shell-quote-argument', but groks newlines.
+Only works for Bourne-like shells."
+      (let ((result (tramp-unquote-shell-quote-argument s)))
+        (when (and (>= (string-length result) 2)
+                   (string=? (substring result 0 2) "\\~"))
+          (set! result (substring result 1)))
+        (replace-regexp-in-string
+         (rx "\\" (literal (*tramp-rsh-end-of-line*)))
+         (format "'%s'" (*tramp-rsh-end-of-line*))
+         result)))
+
+    (define (tramp-local-host-p vec)
+      "Return t if this points to the local host, nil otherwise.
+This handles also chrooted environments, which are not regarded as
+local."
+      (let ((host (tramp-file-name-host vec))
+            (port (tramp-file-name-port vec)))
+        (and
+         (stringp (*tramp-local-host-regexp*))
+         (stringp host)
+         (string-match-p (*tramp-local-host-regexp*) host)
+         ;; A port is an indication for an ssh tunnel or alike.
+         (%tramp-nil? port)
+         ;; The method shall be applied to one of the shell file name
+         ;; handlers.  `tramp-local-host-p' is also called for "smb" and
+         ;; alike, where it must fail.
+         (tramp-sh-file-name-handler-p vec)
+         ;; Direct actions aren't possible for encrypted directories
+         ;; (tramp-crypt is not ported).
+         ;; The local temp directory must be writable for the other
+         ;; user.
+         (file-writable-p
+          (tramp-make-tramp-file-name
+           vec tramp-compat-temporary-file-directory))
+         ;; On some systems, chown runs only for root.
+         (or (zerop (file-user-uid))
+             (= (tramp-get-remote-uid vec 'integer)
+                tramp-root-id-integer)))))
 
     (define (tramp-equal-remote file1 file2)
       "Check, whether the remote parts of FILE1 and FILE2 are identical.

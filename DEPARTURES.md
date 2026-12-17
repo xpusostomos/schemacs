@@ -43249,3 +43249,42 @@ Tests: `test/fileio-test.scm` 76 (`access-file`), `test/ls-lisp-test.scm`
 28 (the emulation-dependent option defaults), `test/net/tramp-test.scm`
 54 (`*tramp-allow-unsafe-temporary-files*` is a custom option), all
 green with `files-test` 120 and `loadup-test` 16.
+
+# TRAMP insert-file-contents and supporting helpers (2026-12-18)
+
+`tramp.el:4912`-`:5024` is ported as
+`tramp-handle-insert-file-contents` in `schemacs/net/tramp.scm`.  The
+helpers it and the next handlers need are ported in the helper block
+placed with the common handlers (the same placement departure already
+recorded there): `tramp-local-host-p` (`tramp.el:7110`),
+`tramp-get-remote-tmpdir`, `tramp-make-tramp-temp-name`,
+`tramp-make-tramp-temp-file` (`:7148`), `tramp-unquote-shell-quote-
+argument` and `tramp-shell-quote-argument` (`:7481`/`:7510`).
+
+`files.scm` gained `*find-file-not-found-functions*`
+(`files.el:602`), and `tramp.scm` gained the
+`*tramp-send-command-function*` seam (`tramp-sh.el` is not ported).
+
+## Departures
+
+* **Error conditions collapse to one `guard`.**  Emacs's
+  `condition-case` has a `file-error` arm that reports
+  `tramp-error v 'file-missing filename` and an `error` arm that adds
+  a `find-file-not-found-functions` entry before re-signalling.  This
+  tree has one error condition type, so both arms are folded into the
+  `guard`, which adds the entry and re-signals; `tramp-barf-if-file-
+  missing` still reports a genuinely missing file as `file-missing`.
+* `*tramp-send-command-function*` is a signalling seam until
+  `tramp-sh.el` lands; the partial-read branch (`beg`/`end` on a shell
+  backend) reaches it.
+* `tramp-make-tramp-temp-file`'s `cl-letf` over the ACL/SELinux
+  predicate symbols is not carried: those primitives are not ported.
+* `tramp-shell-quote-argument` does not bind `system-type` to
+  `not-windows`: this tree is GNU/Linux only and its
+  `shell-quote-argument` has no Windows branch.
+* `tramp-local-host-p` omits the `tramp-crypt-enabled` test, because
+  tramp-crypt is not ported; `user-uid` is this tree's `file-user-uid`.
+
+Tests: `test/net/tramp-test.scm` 56 adds `tramp-shell-quote-argument`
+comparisons and the seam's signalling check; `files-test` 120,
+`fileio-test` 76 and `loadup-test` 16 remain green.
