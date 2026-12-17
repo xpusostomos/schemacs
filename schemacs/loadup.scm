@@ -283,6 +283,7 @@
         (schemacs net tramp-cache)
         (schemacs net tramp-compat)
         (schemacs net tramp-message)
+        (schemacs net tramp)
         (schemacs net tramp-uu)
         (schemacs net trampver)
         (schemacs newcomment)

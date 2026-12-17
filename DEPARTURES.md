@@ -42485,3 +42485,75 @@ Scheme/Elisp nil departures, all in the process and pipeline paths:
 the headless harness: `ls | cat`, `ls | cat | cat`, `echo hi &`, a
 process with stderr, and `cat /nonexistent` all complete with no
 `*Messages*` errors.
+
+# TRAMP tranche 1: tramp.el's options, syntax and file-name parsing (2026-12-17)
+
+`schemacs/net/tramp.scm` is started: `tramp.el`'s user options and
+variables, the syntax machinery (`tramp-set-syntax`, the syntax
+variables and their builders), the file name format regexp builders, the
+file name struct helpers and the parsing functions through
+`tramp-get-buffer-string`, `tramp-drop-volume-letter` and
+`tramp-format-spec`.  `test/net/tramp-test.scm` (17) pins the measured
+Emacs 31.1 answers for `tramp-tramp-file-p`, `tramp-dissect-file-name`
+(user, host#port, user%domain@[ipv6]#port, empty localname),
+`tramp-make-tramp-file-name`, `tramp-file-local-name`, `tramp-buffer-name`,
+`tramp-completion-make-tramp-file-name`, `tramp-format-spec` and the
+default method/user/host lookups.
+
+## Departures and seams
+
+* Options are starred `define-custom` parameters, read by calling; the
+  plain `defvar`s are plain `define`s.  `tramp-methods` is populated by
+  the method files; only the default marker is added here.
+* `tramp-temp-buffer-file-name` is a buffer-local accessor pair over a
+  parameter default; `permanent-local` is put on the symbol.
+* The `cl-defstruct` `tramp-file-name`, `tramp-null-hop`,
+  `tramp-file-name-unify`/`-equal-p` and their seams,
+  `tramp-current-connection`, `tramp-inhibit-progress-reporter`,
+  `tramp-temp-name-prefix`, the prefix domain/port formats and the user/
+  host helpers live in the lower libraries (`tramp-message`,
+  `tramp-compat`) and are imported/re-exported here; this file installs
+  the real `tramp-file-name-unify`/`-equal-p`, `tramp-get-method-parameter`,
+  `tramp-make-tramp-file-name`, `tramp-file-local-name`,
+  `tramp-tramp-file-p`, `tramp-dissect-file-name`,
+  `tramp-get-connection-buffer`, `tramp-get-buffer-string` and
+  `tramp-get-default-directory` on their seams.
+* `tramp--with-startup` is a list of thunks run at the end of the
+  library; the syntax variables are initialised by the same
+  `tramp-set-syntax` call Emacs runs at the end of tramp.el.
+* `tramp-register-file-name-handlers` and `tramp-cleanup-all-buffers`
+  are seams (no-ops) until the file name handler section and tramp-cmds
+  are ported; `tramp-multi-hop-p` and `tramp-add-hops` are likewise
+  provisional (`tramp-login-args` test; no-op) until the file name
+  handler section.
+* w32 / Android arms are kept with `system-type` (always `gnu/linux`):
+  `tramp-encoding-shell` is `"/bin/sh"`, the command switch `"-c"`, the
+  interactive switch `"-i"`; `tramp-restricted-shell-hosts-alist` is
+  nil; `tramp-local-end-of-line` is "\n"; `tramp-allow-double-percent`
+  is true.  `tramp-chunksize` is nil.
+* `call-with-buffer-local` stands in for the Emacs `let` of
+  `connection-local-variables-alist` in `tramp-dissect-file-name`;
+  `buffer-undo-list` being set to t is `buffer-disable-undo`.
+  `rx`'s `any` takes code points here, so the password colon equivalents
+  list of characters is converted with `char->integer`.
+* `tramp-echoed-echo-mark-regexp`'s `?\b` is the string `"\b"`.
+* The `tramp-fingerprint-prompt-regexp` long English table is copied
+  from Emacs; the `invalid-face`/`info` link metadata is stored only.
+
+## Still to port from tramp.el and friends
+
+The rest of `tramp.el`: the config manipulation functions, the
+completion handlers, the skeleton macros (`with-parsed-tramp-file-name`,
+`tramp-barf-if-file-missing`, `with-tramp-progress-reporter`,
+`with-tramp-timeout`, `with-tramp-suspended-timers` - the timeout pair
+needs `timer.el`'s `with-timeout` primitives, not yet ported), the common
+file name handlers, connection establishment, the action processors and
+utility/compatibility/signal sections.  Then `tramp-sh.el`, the other
+backends, the file-name-handler dispatch wiring in the file primitives,
+`tramp-integration.el` (recentf/ido/ivy/info-look/shortdoc/nil arms),
+`tramp-cmds.el`, and `em-tramp.el`.
+
+Also fixed while running the net suites: `test/net/tramp-cache-test.scm`
+had one paren too many after the saved-file-properties test, which
+closed its outer `parameterize` early and made the whole file fail to
+read (`unexpected ")"` at the final call); it now runs its 35 tests.

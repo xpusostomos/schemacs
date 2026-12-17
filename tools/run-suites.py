@@ -332,6 +332,7 @@ SUITES = [
     'test/progmodes/elisp-mode-test.scm',
     'test/xfaces-test.scm',
     'test/xdg-test.scm',
+    'test/net/tramp-test.scm',
     'test/net/tramp-cache-test.scm',
     'test/net/tramp-uu-test.scm',
     'test/net/tramp-compat-test.scm',

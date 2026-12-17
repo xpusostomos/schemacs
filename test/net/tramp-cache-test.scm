@@ -141,7 +141,7 @@
           (tramp-set-file-property v "/tmp/tc-w" "p" 6)
           (tramp-set-file-property v "/tmp/tc-w" "q" "b"))
         (list (tramp-get-file-property v "/tmp/tc-w" "p")
-              (tramp-get-file-property v "/tmp/tc-w" "q"))))))
+              (tramp-get-file-property v "/tmp/tc-w" "q")))))
 
   ;; Connection properties.
   (let ((v (fresh-vec "ssh" "cachehost2")))

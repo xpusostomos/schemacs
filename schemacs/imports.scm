@@ -195,9 +195,10 @@
     (schemacs mwheel)
     (schemacs net browse-url)
     (schemacs net rfc2104)
+    (schemacs net tramp)
     (schemacs net tramp-cache)
-    (schemacs net tramp-compat)
-    (schemacs net tramp-message)
+    (except (schemacs net tramp-compat)  tramp-temp-name-prefix)
+    (except (schemacs net tramp-message)  tramp-current-connection set!tramp-current-connection *tramp-get-connection-buffer-function* *tramp-get-buffer-string-function* *tramp-file-name-unify-function* *tramp-dissect-file-name-function* *tramp-tramp-file-p-function* *tramp-get-default-directory-function* *tramp-file-name-equal-p-function* make-tramp-file-name tramp-file-name-p tramp-null-hop tramp-file-name-unify tramp-file-name-method tramp-file-name-user tramp-file-name-domain tramp-file-name-host tramp-file-name-port tramp-file-name-localname tramp-file-name-hop copy-tramp-file-name tramp-prefix-domain-format tramp-prefix-port-format tramp-file-name-user-domain tramp-file-name-host-port)
     (schemacs net tramp-uu)
     (schemacs net trampver)
     (schemacs newcomment)
@@ -2020,30 +2021,82 @@
     *tooltip-x-offset*
     *tooltip-y-offset*
     *track-eol*
+    *tramp-add-hops-function*
+    *tramp-antispoof-regexp*
+    *tramp-auto-save-directory*
+    *tramp-backup-directory-alist*
     *tramp-cache-read-persistent-data*
+    *tramp-chunksize*
+    *tramp-cleanup-all-buffers-function*
     *tramp-completion-use-cache*
+    *tramp-connection-min-time-diff*
     *tramp-connection-properties*
+    *tramp-connection-timeout*
+    *tramp-copy-failed-regexp*
     *tramp-current-connection*
     *tramp-debug-buffer-limit*
     *tramp-debug-command-messages*
     *tramp-debug-message-fnh-function*
     *tramp-debug-nesting*
     *tramp-debug-to-file*
+    *tramp-default-host*
+    *tramp-default-host-alist*
+    *tramp-default-method*
+    *tramp-default-method-alist*
+    *tramp-default-proxies-alist*
+    *tramp-default-user*
+    *tramp-default-user-alist*
     *tramp-dissect-file-name-function*
+    *tramp-dont-suspend-timers*
+    *tramp-encoding-command-interactive*
+    *tramp-encoding-command-switch*
+    *tramp-encoding-shell*
     *tramp-error-show-message-timeout*
     *tramp-file-local-name-function*
     *tramp-file-name-equal-p-function*
     *tramp-file-name-unify-function*
+    *tramp-fingerprint-prompt-regexp*
     *tramp-get-buffer-string-function*
     *tramp-get-connection-buffer-function*
     *tramp-get-default-directory-function*
     *tramp-get-method-parameter-function*
+    *tramp-ignored-file-name-regexp*
     *tramp-inhibit-progress-reporter*
+    *tramp-keyboard-interactive-authentication-prompt-regexp*
+    *tramp-local-end-of-line*
+    *tramp-local-host-regexp*
+    *tramp-login-prompt-regexp*
     *tramp-make-tramp-file-name-function*
+    *tramp-multi-hop-p-function*
+    *tramp-operation-not-permitted-regexp*
+    *tramp-otp-password-prompt-regexp*
+    *tramp-password-prompt-not-unique*
+    *tramp-password-prompt-regexp*
     *tramp-persistency-file-name*
+    *tramp-process-alive-regexp*
+    *tramp-process-connection-type*
+    *tramp-propagate-emacsclient-tramp*
+    *tramp-register-file-name-handlers-function*
+    *tramp-remote-path*
+    *tramp-remote-process-environment*
+    *tramp-restricted-shell-hosts-alist*
+    *tramp-rsh-end-of-line*
+    *tramp-save-ad-hoc-proxies*
+    *tramp-security-key-confirm-regexp*
+    *tramp-security-key-confirmed-regexp*
+    *tramp-security-key-pin-regexp*
+    *tramp-security-key-timeout-regexp*
+    *tramp-shell-prompt-pattern*
+    *tramp-show-ad-hoc-proxies*
+    *tramp-syntax*
+    *tramp-terminal-prompt-regexp*
+    *tramp-terminal-type*
     *tramp-trace-functions*
     *tramp-tramp-file-p-function*
     *tramp-verbose*
+    *tramp-wrong-passwd-regexp*
+    *tramp-yesno-prompt-regexp*
+    *tramp-yn-prompt-regexp*
     *transient--max-group-level*
     *transient--pending-group*
     *transient--prefix*
@@ -10533,6 +10586,7 @@
     set!tramp-current-connection
     set!tramp-debug-message-fnh-function
     set!tramp-debug-nesting
+    set!tramp-temp-buffer-file-name
     set!transient-resume-mode-variable!
     set!uniquify-item-dirname
     set!uniquify-item-proposed
@@ -11769,8 +11823,30 @@
     tooltip-timeout-id
     top-level
     track-mouse
+    tramp--with-startup-hooks
+    tramp-add-hops
+    tramp-allow-double-percent
+    tramp-autoload-file-name-regexp
     tramp-backtrace
+    tramp-buffer-name
     tramp-bug-report-address
+    tramp-build-completion-file-name-regexp
+    tramp-build-completion-method-regexp
+    tramp-build-file-name-regexp
+    tramp-build-file-name-structure
+    tramp-build-host-with-port-regexp
+    tramp-build-method-regexp
+    tramp-build-postfix-host-format
+    tramp-build-postfix-host-regexp
+    tramp-build-postfix-ipv6-format
+    tramp-build-postfix-ipv6-regexp
+    tramp-build-postfix-method-format
+    tramp-build-postfix-method-regexp
+    tramp-build-prefix-format
+    tramp-build-prefix-ipv6-format
+    tramp-build-prefix-ipv6-regexp
+    tramp-build-prefix-regexp
+    tramp-build-remote-file-name-spec-regexp
     tramp-cache-data
     tramp-cache-data-changed
     tramp-cache-get-counts
@@ -11789,6 +11865,12 @@
     tramp-compat-make-temp-name
     tramp-compat-password-colon-equivalents
     tramp-compat-temporary-file-directory
+    tramp-completion-file-name-handler-alist
+    tramp-completion-file-name-regexp
+    tramp-completion-function-alist
+    tramp-completion-make-tramp-file-name
+    tramp-completion-method-regexp
+    tramp-completion-method-regexp-alist
     tramp-connection-property-p
     tramp-current-connection
     tramp-debug-buffer-command-completion-p
@@ -11803,10 +11885,22 @@
     tramp-debug-nesting
     tramp-debug-outline-level
     tramp-debug-outline-regexp
+    tramp-default-method-marker
+    tramp-dissect-file-name
+    tramp-dissect-hop-name
+    tramp-domain-regexp
+    tramp-drop-volume-letter
     tramp-dump-connection-properties
+    tramp-echo-mark
+    tramp-echo-mark-marker
+    tramp-echo-mark-marker-length
+    tramp-echoed-echo-mark-regexp
+    tramp-ensure-dissected-file-name
     tramp-error
     tramp-error-with-buffer
+    tramp-file-local-name
     tramp-file-name-domain
+    tramp-file-name-equal-p
     tramp-file-name-hop
     tramp-file-name-host
     tramp-file-name-host-port
@@ -11814,10 +11908,17 @@
     tramp-file-name-method
     tramp-file-name-p
     tramp-file-name-port
+    tramp-file-name-port-or-default
+    tramp-file-name-regexp
+    tramp-file-name-structure
     tramp-file-name-unify
+    tramp-file-name-unquote-localname
     tramp-file-name-user
     tramp-file-name-user-domain
     tramp-file-property-p
+    tramp-find-host
+    tramp-find-method
+    tramp-find-user
     tramp-flush-connection-properties
     tramp-flush-connection-property
     tramp-flush-directory-properties
@@ -11825,37 +11926,106 @@
     tramp-flush-file-properties
     tramp-flush-file-property
     tramp-flush-file-upper-properties
+    tramp-foreign-file-name-handler-alist
+    tramp-format-spec
+    tramp-get-buffer
+    tramp-get-buffer-string
+    tramp-get-connection-buffer
+    tramp-get-connection-local-criteria
+    tramp-get-connection-name
+    tramp-get-connection-process
     tramp-get-connection-property
     tramp-get-debug-buffer
     tramp-get-debug-file-name
+    tramp-get-default-directory
     tramp-get-file-property
     tramp-get-hash-table
+    tramp-get-method-parameter
+    tramp-get-process
+    tramp-get-unique-process-name
+    tramp-host-regexp
+    tramp-host-with-port-regexp
+    tramp-inhibit-progress-reporter
+    tramp-initial-file-name-regexp
     tramp-inside-emacs
+    tramp-ipv6-regexp
     tramp-list-connections
+    tramp-local-host-names
+    tramp-localname-regexp
+    tramp-lookup-syntax
+    tramp-make-tramp-file-name
+    tramp-make-tramp-hop-name
     tramp-message
+    tramp-method-regexp
+    tramp-method-regexp-alist
+    tramp-methods
+    tramp-mode
+    tramp-multi-hop-p
     tramp-null-hop
     tramp-parse-connection-properties
+    tramp-password-save-function
+    tramp-port-regexp
+    tramp-postfix-hop-format
+    tramp-postfix-hop-regexp
+    tramp-postfix-host-format
+    tramp-postfix-host-format-alist
+    tramp-postfix-host-regexp
+    tramp-postfix-ipv6-format
+    tramp-postfix-ipv6-format-alist
+    tramp-postfix-ipv6-regexp
+    tramp-postfix-method-format
+    tramp-postfix-method-format-alist
+    tramp-postfix-method-regexp
+    tramp-postfix-user-format
+    tramp-postfix-user-regexp
     tramp-prefix-domain-format
+    tramp-prefix-domain-regexp
+    tramp-prefix-format
+    tramp-prefix-format-alist
+    tramp-prefix-ipv6-format
+    tramp-prefix-ipv6-format-alist
+    tramp-prefix-ipv6-regexp
     tramp-prefix-port-format
+    tramp-prefix-port-regexp
+    tramp-prefix-regexp
+    tramp-register-file-name-handlers
+    tramp-remote-file-name-spec-regexp
     tramp-repository-branch
     tramp-repository-version
+    tramp-root-id-integer
+    tramp-root-id-string
+    tramp-set-connection-local-variables
+    tramp-set-connection-local-variables-for-buffer
     tramp-set-connection-property
     tramp-set-file-property
+    tramp-set-syntax
     tramp-setup-debug-buffer
+    tramp-string-empty-or-nil-p
     tramp-suppress-remote-file-name-inhibit-cache
+    tramp-syntax-values
+    tramp-system-name
+    tramp-temp-buffer-file-name
+    tramp-temp-buffer-name
     tramp-temp-name-prefix
     tramp-test-message
     tramp-trace-add-package
     tramp-trace-buffer-name
     tramp-trace-functions
+    tramp-tramp-file-p
+    tramp-unknown-id-integer
+    tramp-unknown-id-string
     tramp-unload-hook
+    tramp-unquote-file-local-name
     tramp-user-error
+    tramp-user-regexp
+    tramp-user-with-domain-regexp
     tramp-uu-b64-alphabet
     tramp-uu-b64-char-to-byte
     tramp-uu-b64-char-to-byte-alist
     tramp-uu-byte-to-uu-char
     tramp-uuencode-region
     tramp-version
+    tramp-volume-letter-regexp
     tramp-warning
     tramp-with-demoted-errors
     transient--active-suffixes
