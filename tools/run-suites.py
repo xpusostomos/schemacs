@@ -282,6 +282,7 @@ SUITES = [
     'test/progmodes/cc-vars-test.scm',
     'test/progmodes/cmacexp-test.scm',
     'test/progmodes/compile-test.scm',
+    'test/progmodes/grep-test.scm',
     'test/progmodes/prog-mode-test.scm',
     'test/progmodes/project-test.scm',
     'test/progmodes/scheme-test.scm',

@@ -42924,3 +42924,68 @@ still take precedence, and non-command symbols still resolve through
 Departure remains: a non-command Scheme function is reachable only when it
 is bound in the current module (there is no function obarray); commands
 are globally reachable through the command table.
+
+# Eshell `grep' opened `*compilation*` instead of `*grep*` (2026-12-17)
+
+Emacs's `eshell-grep` (`eshell/em-unix.el:806`) calls
+
+    (eshell-compile command (cons "-n" args)
+                    (when eshell-plain-grep-behavior 'plain)
+                    #'grep-mode)
+
+and `eshell-compile` forwards that mode to `compile`/`compilation-start`.
+`compilation-start` derives `name-of-mode` from it (`"grep"`) and
+`compilation-buffer-name` makes `*grep*`; it also selects `grep-mode`,
+which installs grep's error regexp list, faces, filter and exit message.
+
+`grep.el` was only partially ported here (`grep.scm` had the ignore
+options and `grep-read-files`), so `em-unix.scm` carried a seam
+`*grep-mode-function*` defaulting to `#f`.  `nil` made
+`compilation-start` default to `compilation-mode`, producing the
+`*compilation*` buffer the user saw.
+
+## Fix
+
+* `grep.scm` now ports the grep mode and compilation-integration section
+  of `grep.el` (`:299'-`:1036'`): `grep-mode-map`, the grep variables and
+  faces, `grep-regexp-alist`, `grep-mode-line-matches`,
+  `grep-compilation-transform-finished-rules`, `grep-process-setup`,
+  `grep-exit-message`, `grep-filter`, `grep--heading-filter` and
+  `grep-mode` itself.
+* `em-unix.scm`'s `eshell-grep` passes the symbol `grep-mode` directly,
+  as Emacs's `#'grep-mode` evaluates to that symbol; the
+  `*grep-mode-function*` seam is removed.  `command.scm` carries the
+  `grep-mode` autoload entry so a call before grep is loaded resolves the
+  command.
+* `compile.scm` now reads buffer-local values for the variables a
+  derived compilation mode `setq-local`s (`compilation-error-face`,
+  `compilation-transform-file-match-alist`, `compilation-mode-line-errors`,
+  `compilation-directory-matcher`, `compilation-process-setup-function`,
+  `compilation-disable-input`, `compilation-scroll-output`,
+  `compilation-window-height`, `compilation-exit-message-function`), and
+  runs buffer-local `compilation-filter-hook` entries (`run-hooks` is
+  passed the hook parameter).
+* `grep-mode` is defined with `define-derived-mode` directly (our
+  `define-derived-mode` requires explicit MAP and HOOK names) and sets the
+  compilation-variable aliases its body would otherwise get from
+  `define-compilation-mode` explicitly.
+
+## Remaining departures
+
+The grep *commands* (`grep`, `lgrep`, `rgrep`, `grep-find`, `zrgrep`) and
+`grep-compute-defaults` are still not ported.  `grep-highlight-matches`'s
+default is `auto` rather than `auto-detect`, because auto-detection lives
+in `grep-compute-defaults` and resolves to `auto` on a GNU grep host;
+`grep-process-setup` treats an explicit `auto-detect` the same way rather
+than signalling.  `grep-mode-tool-bar-map` is the compilation bar (same
+four buttons); `grep-mode-font-lock-keywords` is not ported (compilation
+keywords stand in); `grep-edit-mode`, the abbreviation button properties
+and `outline-search-function` for headings are named in the file header.
+
+## Verified
+
+`test/progmodes/grep-test.scm` (new, 5) pins the mode/name and local
+compilation integration; `tools/pty-check.py`'s new `eshell-grep` drives
+Eshell `grep foo a.txt` and asserts `*grep*`, `Grep` and the hit on
+screen.  `em-unix-test` 13, `compile-test` 1348, `project-test` 67,
+`loadup-test` 16 and `eshell-grep` pass.

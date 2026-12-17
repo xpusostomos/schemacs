@@ -27,7 +27,7 @@
               eshell-du-sum-directory eshell/du eshell/occur
               eshell/whoami *man-function* *info-find-node-function*
               *info-directory-function* *info-menu-function*
-              *locate-with-filter-function* *grep-mode-function*))
+              *locate-with-filter-function*))
 
 (test-begin "schemacs_eshell_em_unix")
 

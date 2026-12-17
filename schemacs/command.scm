@@ -1296,6 +1296,11 @@
       ;; - the moment Emacs's autoload fires.
       ;;--------------------------------------------------------------
       '(("c-macro-expand" . (schemacs progmodes cmacexp))
+        ;; `grep.el`'s `;;;###autoload` on `define-compilation-mode
+        ;; grep-mode` (`grep.el:1000`): Eshell's `eshell-grep` passes
+        ;; `grep-mode` to `eshell-compile`, and the command must load
+        ;; the library when it is not yet present.
+        ("grep-mode" . (schemacs progmodes grep))
         ;; `winner.el`'s one `;;;###autoload` cookie (`winner.el:347`):
         ;; `M-x winner-mode` must reach the library before it is loaded.
         ("winner-mode" . (schemacs winner))

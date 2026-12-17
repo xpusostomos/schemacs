@@ -1342,11 +1342,18 @@
     *global-mode-string*
     *goal-column*
     *graft-intervals-function*
+    *grep-error-screen-columns*
     *grep-files-aliases*
     *grep-find-ignored-directories*
     *grep-find-ignored-files*
-    *grep-mode-function*
+    *grep-highlight-matches*
+    *grep-match-regexp*
     *grep-read-files-function*
+    *grep-scroll-output*
+    *grep-search-path*
+    *grep-setup-hook*
+    *grep-use-headings*
+    *grep-window-height*
     *gui--last-selected-text-clipboard*
     *gui--last-selected-text-primary*
     *gui-last-cut-in-clipboard*
@@ -7423,6 +7430,7 @@
     find-not
     find-operation-coding-system
     find-or
+    find-program
     find-prune
     find-to-string
     finish-menu-items
@@ -7785,10 +7793,29 @@
     graft-intervals-into-buffer
     graphicp
     grep--filter-list-by-dir
+    grep--heading-filter
+    grep-compilation-transform-finished-rules
+    grep-context-face
+    grep-error
+    grep-error-face
+    grep-exit-message
     grep-files-history
+    grep-filter
     grep-find-ignored-files
+    grep-first-column
+    grep-hit-face
+    grep-last-buffer
+    grep-match-face
+    grep-mode
+    grep-mode-line-matches
+    grep-mode-map
+    grep-mode-tool-bar-map
+    grep-num-matches-found
+    grep-process-setup
+    grep-program
     grep-read-files
     grep-read-files--default
+    grep-regexp-alist
     grep-regexp-history
     grow-mini-window
     gtkdoc-font-lock-doc-comments
@@ -13368,6 +13395,7 @@
     x-popup-menu
     x-popup-menu-1
     x-show-tip
+    xargs-program
     xdg-cache-home
     xdg-config-dirs
     xdg-config-home

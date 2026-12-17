@@ -7522,8 +7522,47 @@ def check_eshell_redraw():
     return problems
 
 
+def check_eshell_grep():
+    """Eshell's `grep foo file' opens the output in a real *grep* buffer.
+
+    `eshell-grep' passes `grep-mode' to `eshell-compile', as Emacs does;
+    when grep mode was unported the seam was nil, so `compilation-start'
+    defaulted to `compilation-mode' and the buffer was named
+    *compilation*.  The buffer name and mode now match Emacs.
+    """
+    import tempfile
+    root = tempfile.mkdtemp(prefix="pty-grep-")
+    path = os.path.join(root, "a.txt")
+    open(path, "w").write("foo\nbar\n")
+    home = tempfile.mkdtemp(prefix="pty-grep-config-")
+    os.makedirs(os.path.join(home, "schemacs"))
+    open(os.path.join(home, "schemacs", "init.scm"), "w").write(
+        '(import (schemacs startup))\n'
+        '(import (schemacs frame))\n'
+        '(inhibit-startup-screen #t)\n'
+        "(*default-frame-alist* (cons '(menu-bar-lines . 0) (*default-frame-alist*)))\n")
+    M_x = b"\x1bx"
+    drive([], None, settle=1.0, config=home)
+    out = drive([M_x, b"eshell", RET, WAIT(b"$ "),
+                 ("grep foo " + path).encode(), RET,
+                 WAIT(b"Grep finished")],
+                None, settle=2.5, config=home)
+    problems = []
+    screen = screen_of(out)
+    if "*grep*" not in screen:
+        problems.append("the results buffer is not named *grep*: %r" % screen)
+    if "Grep" not in screen:
+        problems.append("the results buffer is not in Grep mode: %r" % screen)
+    if "a.txt:1:foo" not in out:
+        problems.append("the grep hit is not shown: %r" % out[-500:])
+    if "illegal" in out.lower() or "unbound variable" in out.lower():
+        problems.append("Eshell reported an error: %r" % out[-500:])
+    return problems
+
+
 CHECKS = {
     "eshell-redraw": check_eshell_redraw,
+    "eshell-grep": check_eshell_grep,
     "magit": check_magit,
     "smerge": check_smerge,
     "buffer-menu": check_buffer_menu,

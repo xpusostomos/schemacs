@@ -9,14 +9,15 @@
   ;;   * `eshell-mvcpln-template' is a macro taking ARGS and FORCE as
   ;;     explicit trailing arguments (a Scheme macro cannot see the
   ;;     caller's lexical option bindings).
-  ;;   * `eshell/man', `eshell/info', `eshell/locate', `grep-mode' and
+  ;;   * `eshell/man', `eshell/info', `eshell/locate' and
   ;;     `pcmpl-unix-complete-hostname' depend on unported packages
-  ;;     (`man', Info, `locate', grep's mode, pcmpl-unix).  They are
-  ;;     seams: `*man-function*', `*info-find-node-function*',
+  ;;     (`man', Info, `locate', pcmpl-unix).  They are seams:
+  ;;     `*man-function*', `*info-find-node-function*',
   ;;     `*info-directory-function*', `*info-menu-function*',
-  ;;     `*locate-with-filter-function*', `*grep-mode-function*' and
+  ;;     `*locate-with-filter-function*' and
   ;;     `*pcmpl-unix-complete-hostname-function*', signalling until
-  ;;     installed.
+  ;;     installed.  `eshell-grep' passes `grep-mode' (an autoloaded
+  ;;     command) as Emacs's `#'grep-mode' does.
   ;;   * `resize-temp-buffer-window' is not ported; the poor-man's grep
   ;;     leaves it out (named gap).
   ;;   * Symbols naming functions (`rename-file', `copy-file', ...) are
@@ -150,7 +151,7 @@
    eshell/locate eshell/occur
    *man-function* *info-find-node-function* *info-directory-function*
    *info-menu-function* *locate-with-filter-function*
-   *grep-mode-function* *pcmpl-unix-complete-hostname-function*
+   *pcmpl-unix-complete-hostname-function*
    *em-interactive* *em-preview* *em-recursive* *em-verbose*
    *no-dereference* *eshell-warn-dot-directories*)
 
@@ -297,7 +298,6 @@ Otherwise, Emacs will attempt to use rsh to invoke du on the remote machine."
       (make-parameter (lambda (item) (error "Info is not ported"))))
     (define *locate-with-filter-function*
       (make-parameter (lambda (regexp filter) (error "locate is not ported"))))
-    (define *grep-mode-function* (make-parameter #f))
     (define *pcmpl-unix-complete-hostname-function*
       (make-parameter (lambda () (error "pcmpl-unix is not ported"))))
 
@@ -982,7 +982,7 @@ external command."
             (eshell-compile command (cons "-n" args)
                             (when (*eshell-plain-grep-behavior*)
                               'plain)
-                            (*grep-mode-function*)))))
+                            'grep-mode))))
 
     (define (eshell/grep . args)
       "Use Emacs grep facility instead of calling external grep."

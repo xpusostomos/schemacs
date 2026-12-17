@@ -41,10 +41,11 @@
   ;;     no arrow either, so the default path matches.
   ;;   * `define-compilation-mode`'s `compilation-XXX` variable aliasing
   ;;     is `intern-soft`/`boundp` over the obarray.  This tree has no
-  ;;     obarray (the deliberate no-universal-registry rule), and no
-  ;;     derived compilation mode is ported, so the aliasing has nothing
-  ;;     to find; a derived mode's port must name its variables
-  ;;     explicitly or the tree must grow a `boundp` registry first.
+  ;;     obarray (the deliberate no-universal-registry rule); the one
+  ;;     derived compilation mode ported, `grep-mode` (grep.scm), sets
+  ;;     its aliases explicitly in its body instead, and uses
+  ;;     `define-derived-mode` directly because our `define-derived-mode`
+  ;;     takes its map and hook names explicitly.
   ;;   * the w32 arms (`compilation-w32-*`) are not ported.
   ;;
   ;; `compilation-loop' is `%compilation-loop-up'/`-down' here: Emacs's
@@ -182,7 +183,7 @@
     (only (schemacs indentc) window-full-width?)
     (only (schemacs timefns) current-time-string float-time)
     (only (schemacs calendar time-date) format-seconds)
-    (only (schemacs core derived) derived-mode-p)
+    (only (schemacs core derived) derived-mode-p define-derived-mode)
     (only (schemacs core easy-mmode) define-minor-mode)
     (only (schemacs minibuffer) yes-or-no-p read-shell-command format-prompt
           completing-read make<history>)
@@ -287,6 +288,14 @@
    *compilation-context-lines* *compilation-highlight-regexp*)
 
   (begin
+    (define (%compilation-buffer-value symbol default)
+      ;; A `defvar' a derived mode may `setq-local' (`grep-mode` does):
+      ;; the buffer's slot when there is one, else the global default.
+      (let ((b (current-buffer)))
+        (if (and b (local-variable-p symbol b))
+            (buffer-local-value b symbol default)
+            default)))
+
     ;;----------------------------------------------------------------
     ;; The options (`compile.el:45'-`:171').
     ;;----------------------------------------------------------------
@@ -812,7 +821,9 @@ skip anything less than warning or 0 -- don't skip any messages."
       (let ((typ (compilation-type type)))
         (cond ((eqv? typ 1) compilation-warning-face)
               ((eqv? typ 0) compilation-info-face)
-              ((eqv? typ 2) compilation-error-face)
+              ((eqv? typ 2) (%compilation-buffer-value
+                             'compilation-error-face
+                             compilation-error-face))
               (else #f))))
 
     ;;----------------------------------------------------------------
@@ -966,7 +977,9 @@ skip anything less than warning or 0 -- don't skip any messages."
       ;; The `symbol-value' the data's faces go through.
       ;;--------------------------------------------------------------
       (cond ((eq? sym 'compilation-line-face) compilation-line-face)
-            ((eq? sym 'compilation-error-face) compilation-error-face)
+            ((eq? sym 'compilation-error-face)
+             (%compilation-buffer-value 'compilation-error-face
+                                        compilation-error-face))
             ((eq? sym 'compilation-info-face) compilation-info-face)
             ((eq? sym 'compilation-warning-face) compilation-warning-face)
             (else (error "Void variable: ~a" sym))))
@@ -1170,7 +1183,9 @@ skip anything less than warning or 0 -- don't skip any messages."
                               (expand-file-name (car file) (cdr file))
                               (car file)))))
                 (when file-name
-                  (let loop ((rules (*compilation-transform-file-match-alist*)))
+                  (let loop ((rules (%compilation-buffer-value
+                                     'compilation-transform-file-match-alist
+                                     (*compilation-transform-file-match-alist*))))
                     (when (pair? rules)
                       (let* ((rule (car rules))
                              (regexp (car rule))
@@ -1393,16 +1408,19 @@ just char-counts."
       ;; compilation-directory-matcher is the only part that really needs
       ;; to be parsed sequentially.
       (goto-char start)
-      (let loop ()
-        (when (re-search-forward (car compilation-directory-matcher) end #t)
+      (let ((directory-matcher
+             (%compilation-buffer-value 'compilation-directory-matcher
+                                        compilation-directory-matcher)))
+       (let loop ()
+        (when (re-search-forward (car directory-matcher) end #t)
           (compilation--flush-directory-cache (match-beginning 0)
                                               (match-end 0))
           (when compilation-debug
             (font-lock-append-text-property
              (match-beginning 0) (match-end 0)
              'compilation-debug
-             (vector 'directory compilation-directory-matcher)))
-          (let elts ((rest (cdr compilation-directory-matcher)))
+             (vector 'directory directory-matcher)))
+          (let elts ((rest (cdr directory-matcher)))
             (when (pair? rest)
               (let ((elt (car rest)))
                 (add-text-properties (match-beginning (car elt))
@@ -1410,7 +1428,7 @@ just char-counts."
                                      (compilation-directory-properties
                                       (car elt) (cdr elt))))
               (elts (cdr rest))))
-          (loop)))
+          (loop))))
       (compilation-parse-errors start end))
 
     (define (compilation--note-type type)
@@ -1931,7 +1949,7 @@ or nil."
               (if highlight-regexp
                   (set!compilation-highlight-regexp highlight-regexp))
               (if (or (*compilation-auto-jump-to-first-error*)
-                      (eq? (*compilation-scroll-output*) 'first-error))
+                      (eq? (%compilation-buffer-value 'compilation-scroll-output (*compilation-scroll-output*)) 'first-error))
                   (set!compilation-auto-jump-to-next #t))
               (when (= (buffer-size) 0)
                 ;; Output a mode setter, for saving and later reloading
@@ -1971,12 +1989,12 @@ or nil."
               (set-buffer-local-value! (current-buffer) 'revert-buffer-function
                                        compilation-revert-buffer)
               (when (and outwin (not continue)
-                         (not (*compilation-scroll-output*)))
+                         (not (%compilation-buffer-value 'compilation-scroll-output (*compilation-scroll-output*))))
                 (set-window-start outwin (point-min)))
               ;; Position point as the user will see it.
               (let ((desired-visible-point
                      (cond (continue-pos continue-pos)
-                           ((*compilation-scroll-output*) (point-max))
+                           ((%compilation-buffer-value 'compilation-scroll-output (*compilation-scroll-output*)) (point-max))
                            (else (point-min)))))
                 (goto-char desired-visible-point)
                 (when (and outwin (not (eq? outwin (selected-window))))
@@ -1984,8 +2002,10 @@ or nil."
               ;; The setup function is called before
               ;; compilation-set-window-height so it can set the
               ;; compilation-window-height buffer locally.
-              (if compilation-process-setup-function
-                  (compilation-process-setup-function))
+              (let ((setup (%compilation-buffer-value
+                            'compilation-process-setup-function
+                            compilation-process-setup-function)))
+                (if setup (setup)))
               (and outwin (compilation-set-window-height outwin))
               ;; Start the compilation.
               (if #t                   ; `make-process' exists here
@@ -2006,7 +2026,9 @@ or nil."
                     (set-buffer-local-value!
                      (current-buffer) 'mode-line-process
                      '((:propertize ":%s" face compilation-mode-line-run)
-                       compilation-mode-line-errors))
+                       (%compilation-buffer-value
+                        'compilation-mode-line-errors
+                        compilation-mode-line-errors)))
                     (when (*compilation-always-kill*)
                       (set-process-query-on-exit-flag proc #f))
                     (set-process-sentinel proc compilation-sentinel)
@@ -2018,7 +2040,9 @@ or nil."
                     ;; after the initial text, regardless of where the
                     ;; user sees point.
                     (set-marker (process-mark proc) (point-max) outbuf)
-                    (when (*compilation-disable-input*)
+                    (when (%compilation-buffer-value
+                           'compilation-disable-input
+                           (*compilation-disable-input*))
                       (guard (e (else #t))
                         (process-send-eof proc)))
                     (run-hook-with-args (*compilation-start-hook*) proc)
@@ -2031,7 +2055,9 @@ or nil."
                     (set-buffer-local-value!
                      (current-buffer) 'mode-line-process
                      '((:propertize ":run" face compilation-mode-line-run)
-                       compilation-mode-line-errors))
+                       (%compilation-buffer-value
+                        'compilation-mode-line-errors
+                        compilation-mode-line-errors)))
                     (force-mode-line-update)
                     (sit-for 0)          ; Force redisplay
                     (save-excursion
@@ -2042,7 +2068,7 @@ or nil."
                                      (*compilation-filter-start* (point)))
                        (let ((status (call-process shell-file-name #f outbuf
                                                    #f "-c" command)))
-                        (run-hooks (*compilation-filter-hook*))
+                        (run-hooks *compilation-filter-hook*)
                         (cond ((number? status)
                                (compilation-handle-exit
                                 'exit status
@@ -2060,7 +2086,7 @@ or nil."
                     (message "Executing `%s'...done" command)))
               ;; Now finally cd to where the shell started make/grep/...
               (set! thisdir (default-directory))
-              (when (*compilation-scroll-output*)
+              (when (%compilation-buffer-value 'compilation-scroll-output (*compilation-scroll-output*))
                 (goto-char (point-max)))))
           ;; Make it so the next C-x ` will use this buffer.
           (set! next-error-last-buffer outbuf)
@@ -2840,18 +2866,25 @@ This is the value of `next-error-function' in Compilation buffers."
       ;; `compile.el:2677'.
       ;;--------------------------------------------------------------
       (parameterize ((*inhibit-read-only* #t))
-      (let ((status (if compilation-exit-message-function
-                        (compilation-exit-message-function
-                         process-status exit-status msg)
-                        (cons msg exit-status)))
+      (let ((exit-function
+             (%compilation-buffer-value
+              'compilation-exit-message-function
+              compilation-exit-message-function)))
+       (let ((status (if exit-function
+                         (exit-function process-status exit-status msg)
+                         (cons msg exit-status)))
             (omax (point-max))
             (opoint (point))
             (cur-buffer (current-buffer)))
         ;; Record where we put the message, so we can ignore it later on.
         (goto-char omax)
         (compilation-insert-annotation #\newline (mode-name) " " (car status))
-        (if (and (number? (*compilation-window-height*))
-                 (zero? (*compilation-window-height*)))
+        (if (and (number? (%compilation-buffer-value
+                           'compilation-window-height
+                           (*compilation-window-height*)))
+                 (zero? (%compilation-buffer-value
+                         'compilation-window-height
+                         (*compilation-window-height*))))
             (message "%s" (cdr status)))
         (if (bolp) (forward-char -1))
         (compilation-insert-annotation
@@ -2879,12 +2912,13 @@ This is the value of `next-error-function' in Compilation buffers."
                         'face (if (> exit-status 0)
                                   'compilation-mode-line-fail
                                   'compilation-mode-line-exit)))
-          compilation-mode-line-errors))
+          (%compilation-buffer-value 'compilation-mode-line-errors
+                                     compilation-mode-line-errors)))
         ;; Force mode line redisplay soon.
         (force-mode-line-update)
         (if (and opoint (< opoint omax))
             (goto-char opoint))
-        (run-hook-with-args (*compilation-finish-functions*) cur-buffer msg))))
+        (run-hook-with-args (*compilation-finish-functions*) cur-buffer msg)))))
 
     (define (compilation-sentinel proc msg)
       "Sentinel for compilation buffers."
@@ -2956,7 +2990,7 @@ Just inserts the text, handles carriage motion, and runs
                 ;; Update the number of errors in
                 ;; compilation-mode-line-errors
                 (compilation--ensure-parse (point))
-                (run-hooks (*compilation-filter-hook*)))
+                (run-hooks *compilation-filter-hook*))
               (lambda ()
                 (goto-char pos)
                 (narrow-to-region (marker-position min) (marker-position max))
@@ -3065,7 +3099,7 @@ Just inserts the text, handles carriage motion, and runs
       ;; compilation-auto-jump-to-next.
       (set!compilation-auto-jump-to-next
        (or (*compilation-auto-jump-to-first-error*)
-           (eq? (*compilation-scroll-output*) 'first-error))))
+           (eq? (%compilation-buffer-value 'compilation-scroll-output (*compilation-scroll-output*)) 'first-error))))
 
     ;;----------------------------------------------------------------
     ;; The minor mode and the maps (`compile.el:2353'-`:2550',
