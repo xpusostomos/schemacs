@@ -493,8 +493,8 @@ nil, write to `eshell-output-handle'."
 
     (define (%eshell-pipeline-conn-type pip)
       ;; Emacs's pcase over `eshell-in-pipeline-p' (`esh-proc.el:396').
-      (cond ((eq? pip 'first) '(nil . pipe))
-            ((eq? pip 'last) '(pipe . nil))
+      (cond ((eq? pip 'first) (cons #f 'pipe))
+            ((eq? pip 'last) (cons 'pipe #f))
             ((or (eq? pip 't) (eq? pip #t)) 'pipe)
             (else #f)))
 

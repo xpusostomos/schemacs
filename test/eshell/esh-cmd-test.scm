@@ -549,4 +549,31 @@
          (list 'eshell-do-command
                (list 'eshell-named-command "esh-cmd-test-noargs")))))
 
+;;------------------------------------------------------------------
+;; command bookkeeping (nil lists, setter values, tail-process)
+;;------------------------------------------------------------------
+
+(with-temp-buffer
+  (eshell-cmd-initialize)
+  (test-equal "set!eshell-foreground-command returns the new value, as setq"
+    '(form ())
+    (set!eshell-foreground-command (list 'form '())))
+  (test-equal "eshell-tail-process is nil when no command runs"
+    #f
+    (begin
+      (set!eshell-foreground-command #f)
+      (eshell-tail-process)))
+  (test-equal "eshell-add-command returns (background form processes)"
+    '(#f form ())
+    (begin
+      (set!eshell-foreground-command #f)
+      (set!eshell-background-commands #f)
+      (eshell-add-command 'form)))
+  (test-equal "eshell-commands-for-process tolerates nil command lists"
+    '()
+    (begin
+      (set!eshell-foreground-command #f)
+      (set!eshell-background-commands #f)
+      (eshell-commands-for-process 'no-such-process))))
+
 (test-end "schemacs_eshell_esh_cmd")

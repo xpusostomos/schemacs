@@ -652,7 +652,7 @@
       (cond ((eq? sym 'pty) #t)
             ((eq? sym 'pipe) #f)
             ((not sym) (if (*process-connection-type*) #t #f))
-            (else (error "Unknown connection type %s" sym))))
+            (else (error "Unknown connection type: ~a" sym))))
 
     (define (%directory? path)
       (and (access? path 0)

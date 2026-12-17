@@ -464,7 +464,7 @@ This only returns external (non-Lisp) processes."
     (define (eshell-tail-process)
       "Return the currently running process at the tail of any pipeline.
 This only returns external (non-Lisp) processes."
-      (car (last (%cadr (eshell-foreground-command)))))
+      (%car (last (%cadr (eshell-foreground-command)))))
 
     (define-obsolete-function-alias eshell-interactive-process
       eshell-tail-process "29.1")
@@ -513,11 +513,13 @@ nil."
       (let ((background (if (pair? rest) (car rest) #f)))
         (cons (if background 'background #f)
               (if background
-                  (car (push (list form '()) (eshell-background-commands)))
-                  (let ((entry (list form '())))
+                  (let ((new (list form '())))
+                    (set!eshell-background-commands
+                     (cons new (or (eshell-background-commands) '())))
+                    new)
+                  (begin
                     (cl-assert (%nil? (eshell-foreground-command)))
-                    (set!eshell-foreground-command entry)
-                    entry)))))
+                    (set!eshell-foreground-command (list form '())))))))
 
     (define (eshell-remove-command command)
       "Remove COMMAND from our list of known commands.
@@ -540,14 +542,14 @@ returned by `eshell-add-command' (which see).
 Usually, there should only be one element in this list, but it's
 theoretically possible to have more than one associated command
 for a given process."
-      (nconc (if (memq process (%cadr (eshell-foreground-command)))
+      (nconc (if (memq process (or (%cadr (eshell-foreground-command)) '()))
                  (list (cons #f (eshell-foreground-command)))
                  '())
              (seq-keep (lambda (cmd)
-                         (if (memq process (%cadr cmd))
+                         (if (memq process (or (%cadr cmd) '()))
                              (cons 'background cmd)
                              #f))
-                       (eshell-background-commands))))
+                       (or (eshell-background-commands) '()))))
 
     ;;----------------------------------------------------------------
     ;; Command parsing
@@ -1088,7 +1090,9 @@ if none)."
                     (if (pair? rest-pipeline)
                         (list 'eshell-do-pipelines
                               (list 'quote rest-pipeline) #t)
-                        #f))
+                        ;; Emacs's nil: an empty list for `(cons proc
+                        ;; next-procs)', not the false value.
+                        (list 'quote '())))
                    (in-pipeline-form
                     (cond ((not (%non-nil? notfirst))
                            (list 'quote 'first))
@@ -1721,7 +1725,7 @@ have been replaced by constants."
                               (begin
                                 (eshell-manipulate form "inserting ignore form"
                                   (set-car! form 'ignore)
-                                  (set-cdr! form #f))
+                                  (set-cdr! form '()))
                                 (if (seq-some eshell-task-active-p procs)
                                     (throw 'eshell-defer procs)
                                     #f)))
@@ -1887,7 +1891,7 @@ STATUS is its status."
         ;; element is a list of the form (BACKGROUND FORM PROCESSES) (see
         ;; `eshell-add-command').
         (dolist (command (eshell-commands-for-process proc))
-          (unless (seq-some eshell-task-active-p (%nth 2 command))
+          (unless (seq-some eshell-task-active-p (or (%nth 2 command) '()))
             (set-car! (cddr command) #f) ; Clear processes from command.
             (if (and ;; Check STATUS to determine whether we want to resume or
                      ;; abort the command.

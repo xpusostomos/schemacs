@@ -42430,14 +42430,58 @@ without running.  Two Scheme departures in `esh-cmd.scm`:
   `(%car args)` (the file's nil-safe car) now.  This was the throw:
   `eshell-send-input` calls `eshell-invoke-directly-p` to choose the direct
   path, and the error escaped before the command ran.
-- **`eshell-add-command`** returned `(cons background
-  (set!eshell-foreground-command ...))`; the setter answers the unspecified
-  value (not the new list, as Elisp's `setq` does), so the command entry's
-  cdr was not the `(FORM ())` list.  It now builds the entry in a `let`,
-  sets the buffer-local, and returns `(entry)` properly.
+- **`eshell-add-command`** was rewritten to build the entry in a `let` on
+  the theory that `set!eshell-foreground-command` answers the unspecified
+  value.  That was wrong: `set-buffer-local-value!` returns VALUE, so the
+  setter already answers the new value as `setq` does, and the rewrite was
+  an unnecessary departure from Emacs's shape.  It is back to Emacs's
+  `(cons (if background 'background #f) (begin (cl-assert ...)
+  (set!eshell-foreground-command (list form '()))))`; a test now pins the
+  setter's answer.
 
 Regression tests: `test/eshell/esh-cmd-test.scm`'s "invoke-command-directly-p
 accepts a command with no arguments" (79 passes), and
 `test/eshell/eshell-test.scm`'s "interactive pwd with no arguments prints
 and re-prompts" (10 passes), driving `eshell-send-input` in a
 `<test-display>`.
+
+# Eshell pipeline and sentinel fixes (2026-12-17)
+
+Driving interactive Eshell with external commands found four more
+Scheme/Elisp nil departures, all in the process and pipeline paths:
+
+- **`%eshell-pipeline-conn-type` returned `'(nil . pipe)` and `'(pipe .
+  nil)`** - the *symbol* `nil`, not the false value.  `make-process`
+  passed it to `%is-pty-from-symbol`, which signalled "Unknown connection
+  type" for every command in a pipeline (and the message itself carried
+  a literal `%s` because it was written as Elisp's `report_file_error`
+  template).  It is `(cons #f 'pipe)` / `(cons 'pipe #f)` now, and the
+  error text is `~a`.
+- **`%expand-do-pipelines` bound `next-procs` to `#f`** when the pipeline
+  had no remaining piece, so `(cons proc next-procs)` built an improper
+  pair `(proc . #f)` and `remove` walked off it ("Wrong type argument in
+  position 1 (expecting pair): #f").  Emacs's nil there is the empty
+  list; the binding is `(quote ())`.
+- **The "inserting ignore form" step did `(set-cdr! form #f)`** where
+  Emacs's `(setcdr form nil)` leaves a proper one-element list
+  `(ignore)`.  After a deferred pipeline resumed, `%eshell-eval-form`
+  then called `(map ... (cdr form))` over `#f` ("Not a list: #f").
+  It is `(set-cdr! form '())`; no other `set-cdr! ... #f` in esh-cmd
+  builds a list (the others write slot values).
+- **`eshell-tail-process` called `(car (last ...))`**; Scheme's `car`
+  raises on `#f` where Elisp's `(car nil)` is nil, so the sentinel's
+  `(eq proc (eshell-tail-process))` check failed whenever no foreground
+  command was recorded.  It uses `%car` now.
+- **`eshell-commands-for-process` and `eshell-resume-command` fed nil
+  slots to `memq`/`seq-some`**: Emacs's `(memq x nil)` and `(seq-some f
+  nil)` answer nil, Guile's raise.  Both coerce `#f` to `'()` at the
+  slot read; `eshell-add-command`'s background branch likewise conses
+  onto `(or (eshell-background-commands) '())` rather than relying on
+  `push` over an accessor.
+
+`test/eshell/esh-cmd-test.scm` pins the setter's value, the nil
+`eshell-tail-process`, `eshell-add-command`'s entry shape, and
+`eshell-commands-for-process` with nil lists.  Verified interactively in
+the headless harness: `ls | cat`, `ls | cat | cat`, `echo hi &`, a
+process with stderr, and `cat /nonexistent` all complete with no
+`*Messages*` errors.
