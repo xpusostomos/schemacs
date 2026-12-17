@@ -42678,3 +42678,74 @@ Tests: `test/net/tramp-test.scm` 30 (17 previous + 13 for the macros, the
 operation table, the handler with a fake foreign handler, completion-alist
 filtering, environment substitution, file modes, connectable,
 `without-remote-files`, timeout and progress reporter).
+
+# clip_changed is per buffer, not a frame-wide redraw (2026-12-17)
+
+Chris, running a command in Eshell: "in eshell when I type a command the
+whole screen visibly redraws. This doesn't happen in emacs, find out why
+the differencve."
+
+## The departure
+
+`%clip-changed!` (`editfns.scm`) set the tree's global
+`windows-or-buffers-changed?`, and `render!` treats that flag as "the
+frame is garbaged": it cleared the surface and threw away every window's
+current matrix. Every `narrow-to-region`/`widen` therefore repainted the
+whole frame. Eshell's argument parser wraps every command it runs in
+`save-restriction` around `narrow-to-region` (`esh-util.scm`'s
+`eshell-with-temp-command` and `esh-arg.scm`'s
+`eshell-parse-arguments`), so every command cleared and redrew the whole
+screen even though the restriction was restored before redisplay.
+
+GNU Emacs's `clip_changed` is a field on `struct buffer`
+(`buffer.h:705`). `narrow_to_region`/`Fwiden` set it on the buffer
+(`editfns.c:2989`, `:2994`). Before `redisplay_window` decides whether
+its current matrix is up to date, `reconsider_clip_changes`
+(`xdisp.c:17293`) clears the flag when the window's matrix was built
+from the buffer's current `BEGV`/`ZV` - which is exactly a temporary
+narrowing put back before redisplay. When the bounds really differ,
+`current_matrix_up_to_date_p` (`xdisp.c:20589`) is false for windows on
+that buffer, so they rebuild their desired rows and the row diff still
+works; `mark_window_display_accurate_1` then records the matrix's
+`begv`/`zv` and clears `clip_changed` (`xdisp.c:18320`, `:18334-18335`).
+
+The earlier note above ("`clip_changed` is a full repaint") had the
+wrong model: Emacs marks the buffer's windows for redisplay through
+`update_mode_lines`, but it neither clears the frame nor discards every
+window's matrix, and a restriction that has been put back costs nothing.
+
+## The fix
+
+* `<buffer>` has the `clip-changed` field (accessors
+  `buffer-clip-changed`/`set!buffer-clip-changed`); `%clip-changed!` sets
+  that field on the buffer instead of `windows-or-buffers-changed?`.
+* `<window>` records the bounds its matrix was built from in
+  `window-last-begv`/`window-last-zv`, written beside `window-last-start`
+  in `mark-window-display-accurate-1` when accurate, and cleared when
+  marked inaccurate. Accurate marking also clears the buffer's
+  `clip-changed`, as `mark_window_display_accurate_1` does.
+* `reconsider-clip-changes!` (`xdisp.scm`) is the C's condition; it is
+  called at the top of `window-matrix-valid?`. `window-matrix-valid?`
+  also refuses a window while its buffer's `clip-changed` is set, and
+  when the matrix's recorded `begv`/`zv` differ from the buffer's
+  current ones (so a second window on the same narrowed buffer, whose
+  last accurate marking may have been cleared by the first window's
+  redraw, still rebuilds).
+* `render!`'s full-clear branch remains only for a genuinely garbaged
+  frame or a real global `windows-or-buffers-changed?` (faces, resize,
+  etc.); narrowing no longer reaches it.
+
+## Verification
+
+* `test/apps/tty-editor-test.scm`'s `schemacs_ncurses_editor_clip_changed`
+  group (2): a temporary `save-restriction`/`narrow-to-region` leaves
+  `buffer-clip-changed` true and `windows-or-buffers-changed?` false,
+  and the next redisplay clears the buffer flag; a persistent narrowing
+  redraws an already-drawn window from the restriction's text.
+* `tools/pty-check.py`'s `eshell-redraw`: in a real terminal editor,
+  M-x eshell then `ls` RET; neither typing nor the command's output may
+  emit a whole-screen clear (`ESC[2J`), and the output must be on screen.
+  It passes on the fixed tree.
+* The existing `narrow` pty check and the narrowing tests in
+  `tty-editor-test.scm` pass, as do `eshell-test`, `esh-cmd-test`,
+  `buffer-test`, `editfns-test` and `window-test`.

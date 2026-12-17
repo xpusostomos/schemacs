@@ -102,6 +102,7 @@
  ;; keycode would ask the terminal's terminfo, and none is used here).
  (only (schemacs dispnew) current-display key-event->key
        update-mode-lines? set-update-mode-lines!
+       windows-or-buffers-changed?
        lookup-face realize-face face-metrics
        ;; The generic the test below extends, so that its method attaches to
        ;; the display's own and not to a fresh generic of that name.
@@ -135,7 +136,8 @@
        make-overlay overlay-put
        ;; `BVAR (b, mark)` - the slot itself, which is what the mark is
        ;; now that `text-editor-mark`/`set!text-editor-mark` are gone.
-       %mark-marker set-point allocate-buffer set!text-editor-buffer-name buffer-pt set-buffer-modified-p set!buffer-read-only text-editor-undo-list buffer-beg buffer-z buffer-read-only? set!text-editor-file-name)
+       %mark-marker set-point allocate-buffer set!text-editor-buffer-name buffer-pt set-buffer-modified-p set!buffer-read-only text-editor-undo-list buffer-beg buffer-z buffer-read-only? set!text-editor-file-name
+       buffer-clip-changed)
  (only (schemacs buff-menu)
        *Buffer-menu-del-char* Buffer-menu-buffer Buffer-menu-beginning
        Buffer-menu-execute Buffer-menu-redraw! list-buffers-noselect)
@@ -242,7 +244,7 @@
  (only (schemacs editfns)
        buffer-substring-no-properties delete-region goto-char point point-max point-min
        char-after
-       narrow-to-region widen
+       narrow-to-region widen save-restriction
        message
        region-beginning region-end
        text-editor-cursor-column insert buffer-string
@@ -5596,6 +5598,56 @@
           (list (pos-visible-in-window-p 800 w2)))))))
 
 (test-end "schemacs_ncurses_editor_narrow_start")
+
+(test-begin "schemacs_ncurses_editor_clip_changed")
+
+;; **A temporary restriction does not redraw the frame.** GNU Emacs's
+;; `clip_changed` (`buffer.h:705`) is a per-buffer flag:
+;; `reconsider_clip_changes` (`xdisp.c:17293`) clears it when the bounds
+;; are back to what the window's matrix was built from. Eshell's
+;; argument parser wraps every command in `save-restriction` around a
+;; `narrow-to-region`, and setting the global `windows-or-buffers-changed`
+;; here made every command clear the frame and throw away every window's
+;; matrix - the whole screen visibly redrew.
+(test-equal "a temporary restriction does not request a frame redraw"
+  '(#f #f #t #f #f)
+  (with-narrow-frame 40 "aaa\nbbb\nccc\n"
+    (lambda (ed frame)
+      (set-point ed 5)
+      (redisplay-frames!)
+      (let* ((before-flag (windows-or-buffers-changed?))
+             (before-clip (buffer-clip-changed ed)))
+        (save-restriction (narrow-to-region 2 5))
+        (let ((during-clip (buffer-clip-changed ed))
+              (during-flag (windows-or-buffers-changed?)))
+          (redisplay-frames!)
+          (list before-clip before-flag during-clip during-flag
+                (buffer-clip-changed ed)))))))
+
+;; **A real narrowing rebuilds an already-drawn window.** The matrix's
+;; recorded bounds (`window-last-begv`/`-zv`) no longer match the
+;; buffer's restriction, so `window-matrix-valid?` refuses to skip it.
+;; The rows it draws come from the restriction.
+(test-equal "narrowing an already-drawn window redraws it"
+  '(#t "bra" #f)
+  (with-narrow-frame 40 "alpha\nbravo\ncharlie\n"
+    (lambda (ed frame)
+      (set-point ed 8)
+      (redisplay-frames!)
+      (set!test-display-glyphs (current-display) '())
+      (narrow-to-region 7 18)
+      (redisplay-frames!)
+      (let* ((glyphs (test-display-glyphs (current-display)))
+             (text (apply string-append (map car glyphs))))
+        (list (pair? glyphs)
+              (let loop ((i 0))
+                (cond ((> (+ i 3) (string-length text)) #f)
+                      ((string=? (substring text i (+ i 3)) "bra")
+                       "bra")
+                      (else (loop (+ i 1)))))
+              (buffer-clip-changed ed))))))
+
+(test-end "schemacs_ncurses_editor_clip_changed")
 
 ;;------------------------------------------------------------------
 ;; The line-break cache across a narrowing

@@ -149,6 +149,7 @@
    text-editor-text  set!text-editor-text
    buffer-pt  set!buffer-pt
    buffer-begv set!buffer-begv buffer-zv set!buffer-zv
+   buffer-clip-changed set!buffer-clip-changed
    %text-editor-newline-cache  set!%text-editor-newline-cache
    text-editor-undo-list  set!text-editor-undo-list
    text-editor-save-modiff  set!text-editor-save-modiff
@@ -2775,7 +2776,7 @@ Lisp programs may give this variable certain special values:
 
     (define-record-type <buffer>
       (make<buffer>
-       text  newline-cache  %pt  %begv  %zv
+       text  newline-cache  %pt  %begv  %zv  clip-changed
        undo
        save-modiff  modtime  modtime-size  cache-long-scans  read-only  mark
        overlays
@@ -2810,6 +2811,14 @@ Lisp programs may give this variable certain special values:
       ;; what is *outside* is invisible and untouchable, not deleted.
       (%begv      %buffer-begv        set!%buffer-begv)
       (%zv        %buffer-zv          set!%buffer-zv)
+      (clip-changed buffer-clip-changed set!buffer-clip-changed)
+      ;; ^ GNU Emacs's `b->clip_changed' (`buffer.h:705'): set when
+      ;; `narrow-to-region' or `widen' changes this buffer's restrictions,
+      ;; and cleared by the redisplay once the window shows the new
+      ;; bounds. It is a flag on the *buffer*, not a global "redraw
+      ;; everything" - a `save-restriction' that changes the bounds and
+      ;; puts them back before redisplay is therefore a no-op, which is
+      ;; what `reconsider_clip_changes' (`xdisp.c:17293') decides.
       ;; ^ The cursor - GNU Emacs's `BUF_PT (buf)`, which is the field
       ;; `PT` on the buffer (`buffer.h:1078`). It is a `buffer-text`
       ;; *position*: one-based, the convention the class speaks, and
@@ -3006,6 +3015,8 @@ Lisp programs may give this variable certain special values:
          ;; BEGV and ZV: a fresh buffer is not narrowed, so they are the
          ;; text's own BEG and Z (`BEG' is 1 and a fresh Z is 1).
          1 1
+         ;; `clip_changed' starts false (`reset_buffer', `buffer.c:1099').
+         #f
          ;; A newly created buffer records undo information from the
          ;; start, as in GNU Emacs.
          '()

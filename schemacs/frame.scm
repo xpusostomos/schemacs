@@ -391,6 +391,8 @@
    window-last-modified set!window-last-modified
    window-last-overlay-modified set!window-last-overlay-modified
    window-last-start set!window-last-start
+   window-last-begv window-last-zv
+   set!window-last-begv set!window-last-zv
    window-last-width set!window-last-width
    window-last-height set!window-last-height
    window-last-hscroll set!window-last-hscroll
@@ -545,6 +547,7 @@
        hscroll min-hscroll suspend-auto-hscroll? old-point
        prev-buffers next-buffers
        last-buffer last-modified last-overlay-modified last-start
+       last-begv last-zv
        last-width last-height last-hscroll last-point last-mark
        last-mode-line
        parameters
@@ -678,6 +681,14 @@
       (last-overlay-modified window-last-overlay-modified
                              set!window-last-overlay-modified)
       (last-start window-last-start set!window-last-start)
+      ;; The buffer's BEGV and ZV when the matrix was last marked
+      ;; accurate - GNU Emacs's `current_matrix->begv' and `->zv'
+      ;; (`xdisp.c:18334-18335'). The redisplay compares them with the
+      ;; buffer's current bounds to know whether a `clip_changed' flag
+      ;; is a real narrowing change or a `save-restriction' that put the
+      ;; bounds back before the redisplay ran.
+      (last-begv window-last-begv set!window-last-begv)
+      (last-zv window-last-zv set!window-last-zv)
       (last-width window-last-width set!window-last-width)
       (last-height window-last-height set!window-last-height)
       (last-hscroll window-last-hscroll set!window-last-hscroll)
@@ -796,6 +807,7 @@
                     hscroll min-hscroll suspend-auto-hscroll? old-point
                     prev-buffers next-buffers
                     last-buffer last-modified last-overlay-modified last-start
+                    #f #f
                     last-width last-height last-hscroll last-point last-mark
                     last-mode-line parameters last-tab-line
                     change-stamp old-buffer

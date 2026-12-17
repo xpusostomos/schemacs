@@ -2906,6 +2906,7 @@
     buffer-beg
     buffer-begv
     buffer-chars-modified-tick
+    buffer-clip-changed
     buffer-cursor-in-non-selected-windows
     buffer-cursor-type
     buffer-default-directory
@@ -10085,6 +10086,7 @@
     set!buffer-auto-hscroll-mode
     set!buffer-auto-revert-by-notification
     set!buffer-begv
+    set!buffer-clip-changed
     set!buffer-cursor-in-non-selected-windows
     set!buffer-cursor-type
     set!buffer-default-directory
@@ -10630,6 +10632,7 @@
     set!window-cursor-off?
     set!window-frame
     set!window-height
+    set!window-last-begv
     set!window-last-buffer
     set!window-last-height
     set!window-last-hscroll
@@ -10641,6 +10644,7 @@
     set!window-last-start
     set!window-last-tab-line
     set!window-last-width
+    set!window-last-zv
     set!window-left
     set!window-old-body-pixel-height
     set!window-old-body-pixel-width
@@ -13089,6 +13093,7 @@
     window-in-direction
     window-inside-edges
     window-internal?
+    window-last-begv
     window-last-buffer
     window-last-child
     window-last-height
@@ -13101,6 +13106,7 @@
     window-last-start
     window-last-tab-line
     window-last-width
+    window-last-zv
     window-left
     window-left-child
     window-left-column

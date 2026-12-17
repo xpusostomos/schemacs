@@ -97,6 +97,9 @@
           ;; `BEGV' and `ZV' - what `narrow-to-region' sets and
           ;; `point-min'/`point-max' answer.
           buffer-begv set!buffer-begv buffer-zv set!buffer-zv
+          ;; `b->clip_changed' (`buffer.h:705'): the per-buffer flag
+          ;; `narrow-to-region' and `widen' set for the redisplay.
+          set!buffer-clip-changed
           ;; `BEG`/`Z` themselves, for `widen`, `narrow-to-region`'s
           ;; range check and `buffer-size`
           text-editor-text
@@ -113,9 +116,9 @@
           *case-fold-search*)
     (only (schemacs buffer-text)
           buffer-text-base buffer-text-z buffer-text-ref buffer-text-set!)
-    ;; `narrow-to-region` is a redisplay event (`clip_changed`), which is
-    ;; the flag `dispnew.scm` carries.
-    (only (schemacs dispnew) set-windows-or-buffers-changed!)
+    ;; `narrow-to-region` is a redisplay event: it sets the buffer's own
+    ;; `clip_changed` (`(schemacs buffer)`), reconciled per window in
+    ;; `xdisp.scm` - see `%clip-changed!` below.
     (only (schemacs marker)
           build-marker copy-marker markerp marker-position set-marker
           set-marker-insertion-type marker-buffer)
@@ -2324,14 +2327,21 @@ argument.  To gain access to other portions of the buffer, use
     (define-key *default-keymap* (kbd "C-x n w") widen)
 
     (define (%clip-changed! buffer)
-      ;; `current_buffer->clip_changed = 1' (`editfns.c:2989'): "Changing
-      ;; the buffer bounds invalidates any recorded current column" and
-      ;; tells the redisplay that the window's start may no longer be in
-      ;; the accessible portion. This tree computes columns on demand, so
-      ;; what is left is the renderer's "something changed" flag - the
-      ;; same one `force-mode-line-update` sets.
+      ;; GNU Emacs's `current_buffer->clip_changed = 1' (`editfns.c:2989',
+      ;; `:2994', `:3107', `:3124'): "Changing the buffer bounds
+      ;; invalidates any recorded current column" and tells the redisplay
+      ;; that the window's start may no longer be in the accessible
+      ;; portion. It is a flag on the *buffer*, not a global redisplay
+      ;; flag: a narrowing that is undone before the next redisplay (a
+      ;; `save-restriction' around parsing, as Eshell's argument parser
+      ;; does) leaves the bounds they were, and
+      ;; `reconsider_clip_changes' (`xdisp.c:17293') clears the flag
+      ;; without redrawing. What used to be here set
+      ;; `windows-or-buffers-changed?`, which made every such temporary
+      ;; narrowing clear the frame and throw away every window's glyph
+      ;; matrix.
       ;;--------------------------------------------------------------
-      (set-windows-or-buffers-changed! #t))
+      (set!buffer-clip-changed buffer #t))
 
     (define-syntax save-restriction
       ;; GNU Emacs's `save-restriction' (`editfns.c:3150'): "Execute

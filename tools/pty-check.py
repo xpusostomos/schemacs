@@ -7478,7 +7478,52 @@ def check_wildcards():
     return problems
 
 
+def check_eshell_redraw():
+    """Running a command in Eshell does not clear and repaint the frame.
+
+    Eshell's argument parser wraps every command in a `save-restriction'
+    around `narrow-to-region'. That sets the buffer's `clip_changed'
+    (`buffer.h:705`); it is not a request to clear the frame.
+    `reconsider_clip_changes` (`xdisp.c:17293`) sees the bounds are back
+    to what the window's matrix was built from, and the redisplay has
+    nothing to redraw. Setting the global `windows-or-buffers-changed`
+    there cleared the surface and rebuilt every window's matrix on every
+    command.
+    """
+    import tempfile
+    home = tempfile.mkdtemp(prefix="pty-eshell-")
+    os.makedirs(os.path.join(home, "schemacs"))
+    open(os.path.join(home, "schemacs", "init.scm"), "w").write(
+        '(import (schemacs startup))\n'
+        '(inhibit-startup-screen #t)\n')
+    M_x = b"\x1bx"
+    # A throwaway start warms the auto-compile cache: a compile note
+    # arriving inside the measured segments would look like redraw output.
+    drive([], None, settle=1.0, config=home)
+    segs = []
+    out = drive([M_x, b"eshell", RET, WAIT(b"$ "),
+                 b"ls", RET, WAIT(b"Makefile")],
+                None, settle=2.5, segments=segs, config=home)
+    problems = []
+    if len(segs) < 5:
+        return ["the harness recorded %d key segments, not 5" % len(segs)]
+    typed, ran = segs[-2][1], segs[-1][1]
+    clears = ("\x1b[2J", "\x1b[H\x1b[2J")
+    for what, text in (("typing ls", typed), ("the command's output", ran)):
+        if any(c in text for c in clears):
+            problems.append("%s cleared the whole screen: %r"
+                            % (what, text[:200]))
+    screen = screen_of(out)
+    if "Makefile" not in screen:
+        problems.append("the ls command's output is not on the screen: %r"
+                        % screen)
+    if "illegal" in out.lower() or "unbound variable" in out.lower():
+        problems.append("Eshell reported an error: %r" % out[-500:])
+    return problems
+
+
 CHECKS = {
+    "eshell-redraw": check_eshell_redraw,
     "magit": check_magit,
     "smerge": check_smerge,
     "buffer-menu": check_buffer_menu,

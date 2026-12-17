@@ -277,6 +277,8 @@
          window-last-modified set!window-last-modified
          window-last-overlay-modified set!window-last-overlay-modified
          window-last-start set!window-last-start
+         window-last-begv set!window-last-begv
+         window-last-zv set!window-last-zv
          window-last-width set!window-last-width
          window-last-height set!window-last-height
          window-last-hscroll set!window-last-hscroll
@@ -360,6 +362,11 @@
           ;; through the engine facade
           *inhibit-read-only*
           fetch-char buffer-beg buffer-z text-editor-text
+          ;; `BEGV'/`ZV' and `b->clip_changed' (`buffer.h:705'): the
+          ;; narrowing change the redisplay reconciles per window
+          ;; (`reconsider_clip_changes`, `xdisp.c:17293').
+          buffer-begv buffer-zv
+          buffer-clip-changed set!buffer-clip-changed
           ;; `BVAR (b, mark)` - the slot itself, which redisplay reads
           ;; for the buffer it is drawing rather than the current one.
           %mark-marker
@@ -6890,6 +6897,33 @@ buffer size, the line number and the column number."
         ;; frame drew 62.
         (cursor-to! (current-display) #f row-y x0)))
 
+    (define (reconsider-clip-changes! window)
+      ;; GNU Emacs's `reconsider_clip_changes` (`xdisp.c:17293'):
+      ;;
+      ;;   if (b->clip_changed
+      ;;       && w->window_end_valid
+      ;;       && w->current_matrix->buffer == b
+      ;;       && w->current_matrix->zv == BUF_ZV (b)
+      ;;       && w->current_matrix->begv == BUF_BEGV (b))
+      ;;     b->clip_changed = false;
+      ;;
+      ;; What it decides: a narrowing that was undone before redisplay
+      ;; (`save-restriction` around parsing, as Eshell's argument parser
+      ;; does) left the bounds the window's matrix was built from, so
+      ;; there is nothing to redraw and the flag is cleared. Only when
+      ;; the bounds really differ does the window have to be rebuilt.
+      ;;--------------------------------------------------------------
+      (let ((buffer (window-buffer window)))
+        (when (and buffer
+                   (buffer-clip-changed buffer)
+                   (%window-end-valid? window)
+                   (eq? (window-last-buffer window) buffer)
+                   (window-last-begv window)
+                   (window-last-zv window)
+                   (= (window-last-begv window) (buffer-begv buffer))
+                   (= (window-last-zv window) (buffer-zv buffer)))
+          (set!buffer-clip-changed buffer #f))))
+
     (define (window-matrix-valid? window)
       ;; Whether the window's glyph matrices still describe what should be
       ;; on the screen, so that this redisplay can leave them alone.
@@ -6903,9 +6937,21 @@ buffer size, the line number and the column number."
       ;; builds nothing: a `C-n` in the middle of a window costs a cursor
       ;; repaint.
       ;;--------------------------------------------------------------
-      (and (not (windows-or-buffers-changed?))
+      (reconsider-clip-changes! window)
+      (let ((buffer (window-buffer window)))
+        (and (not (windows-or-buffers-changed?))
            (not (frame-garbaged-p (window-frame window)))
            (not (window-outdated? window))
+           ;; `current_matrix_up_to_date_p`'s `!current_buffer->clip_changed'
+           ;; (`xdisp.c:20589'), and the matrix's recorded bounds against
+           ;; the buffer's - so a window showing a buffer another window
+           ;; already redrew for the same narrowing cannot look fresh when
+           ;; its own matrix was built from the old bounds.
+           (or (not buffer) (not (buffer-clip-changed buffer)))
+           (or (not buffer)
+               (and (window-last-begv window)
+                    (= (window-last-begv window) (buffer-begv buffer))
+                    (= (window-last-zv window) (buffer-zv buffer))))
            ;; `w->start`: the same position the rows were built from. The
            ;; marker follows edits, so this only means anything together
            ;; with the ticks above - and `set-window-start!` can move it
@@ -6922,7 +6968,7 @@ buffer size, the line number and the column number."
            ;; `redisplay--update-region-highlight` moving it raises
            ;; `OVERLAY_MODIFF`, which is the `window-outdated?` tick
            ;; compared above.
-           ))
+           )))
 
     (define (mark-window-display-accurate-1 window accurate-p)
       ;; GNU Emacs's `mark_window_display_accurate_1` (`xdisp.c:18304`):
@@ -6943,11 +6989,12 @@ buffer size, the line number and the column number."
       ;; blank until a resize changed the window's size and forced a
       ;; rebuild.
       ;;
-      ;; `w->last_had_star`, `last_point` and the `clip_changed`/
-      ;; `prevent_redisplay_optimizations_p` resets are not carried -
-      ;; nothing here reads them; the tree's fields are the ones
-      ;; `window-matrix-valid?` asks about, and they are recorded here so
-      ;; that there is one place that says what a matrix was built from.
+      ;; `w->last_had_star` and the `prevent_redisplay_optimizations_p`
+      ;; reset are not carried - nothing here reads them. The
+      ;; `clip_changed` reset and the matrix's recorded BEGV/ZV *are*:
+      ;; `b->clip_changed = false`, `current_matrix->begv = BUF_BEGV (b)`
+      ;; and `->zv = BUF_ZV (b)` (`xdisp.c:18320`, `:18334-18335`), which
+      ;; is what `reconsider-clip-changes!` compares against.
       ;;--------------------------------------------------------------
       (let ((buffer (window-buffer window)))
         (set!window-last-modified
@@ -6960,6 +7007,13 @@ buffer size, the line number and the column number."
          window (if (and accurate-p buffer)
                     (buffer-overlay-modified-tick buffer)
                     0))
+        ;; `b->clip_changed = false' (`xdisp.c:18320'): the window now
+        ;; shows the buffer's current restrictions, so the flag has done
+        ;; its job. An inaccurate marking leaves the recorded bounds
+        ;; clear, so `reconsider-clip-changes!' will not trust them.
+        (unless accurate-p
+          (set!window-last-begv window #f)
+          (set!window-last-zv window #f))
         ;; The mode line row goes the same way: a frame whose surface was
         ;; just wiped has no row of ours on the screen, whatever was drawn
         ;; on it before.
@@ -6976,6 +7030,10 @@ buffer size, the line number and the column number."
         (unless accurate-p
           (set!window-last-tab-line window #f))
         (when accurate-p
+          (when buffer
+            (set!buffer-clip-changed buffer #f)
+            (set!window-last-begv window (buffer-begv buffer))
+            (set!window-last-zv window (buffer-zv buffer)))
           (let ((start (%window-start window)))
             (set!window-last-buffer window buffer)
             (set!window-last-start window (and start (marker-position start)))
@@ -7423,16 +7481,15 @@ buffer size, the line number and the column number."
       ;; second redisplay cleared the surface and skipped every window
       ;; whose ticks still matched, and the file only came back when a
       ;; resize changed a window's size and forced a rebuild.
-      ;; **A buffer's restriction moving is a full repaint too.**
-      ;; `narrow_to_region`/`Fwiden` set `clip_changed`
-      ;; (`editfns.c:2989`), and `redisplay_internal` answers it by
-      ;; invalidating every window's matrices and redisplaying the whole
-      ;; frame - which is why the C can skip rows and still be right.
-      ;; This tree sets `windows-or-buffers-changed` there
-      ;; (`%clip-changed!`), and until this test the renderer trusted the
-      ;; row diff and skipped the rows a narrowing kept: the screen was
-      ;; left showing whatever the terminal had, which for `C-x n n` and
-      ;; `C-x n d` was nothing at all after ncurses' own clear.
+      ;; **A buffer's restriction moving is not a full repaint.**
+      ;; `narrow_to_region`/`Fwiden` set the buffer's `clip_changed`
+      ;; (`editfns.c:2989`, `buffer.h:705`); the redisplay reconciles it
+      ;; per window (`reconsider_clip_changes`, `xdisp.c:17293`) and only
+      ;; a window whose matrix was built from other bounds is rebuilt.
+      ;; That is why `%clip-changed!` no longer sets
+      ;; `windows-or-buffers-changed?`: doing so cleared the frame and
+      ;; threw away every matrix for any temporary `save-restriction`,
+      ;; and Eshell's argument parser wraps every command in one.
       (when (or (frame-garbaged-p frame)
                 (windows-or-buffers-changed?))
         ;; **A graphical frame is cleared when it is garbaged.** Emacs can
