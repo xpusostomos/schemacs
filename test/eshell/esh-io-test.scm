@@ -72,7 +72,8 @@
               eshell-target-line-oriented-p
               eshell-output-region-to-target
               eshell-output-object eshell-maybe-output-newline
-              %eshell-symbol-target-value))
+              %eshell-symbol-target-value)
+        (only (schemacs eshell esh-var) eshell/setq))
 
 (test-begin "schemacs_eshell_esh_io")
 
@@ -143,6 +144,15 @@
     (eshell-get-target 'eshell-io-probe-sym 'overwrite)
     (list (%eshell-symbol-target-value 'eshell-io-probe-sym)
           (eshell-output-object-to-target "n" 'eshell-io-probe-sym))))
+
+(test-equal "symbol target shares the variable binding setq writes"
+  (list "abc" "abcd")
+  (begin
+    (eshell/setq "eshell-io-shared-probe" "abc")
+    (let ((before (%eshell-symbol-target-value 'eshell-io-shared-probe)))
+      (eshell-output-object-to-target "d" 'eshell-io-shared-probe)
+      (list before
+            (%eshell-symbol-target-value 'eshell-io-shared-probe)))))
 
 (test-equal "buffer target overwrite, append and insert"
   (list "42foo" 3 "42foo" 6 6 6 6)

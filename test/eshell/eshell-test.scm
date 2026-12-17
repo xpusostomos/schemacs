@@ -74,6 +74,14 @@
         eshell-command-buffer-name-async
         eshell-command-buffer-name-sync))
 
+(test-equal "eshell-command-result setq creates a variable that $name reads"
+  (list '("baz" "bal") '("baz" "bal") 42 42)
+  (list (eshell-command-result
+         "setq schemacs-eshell-command-var (list \"baz\" \"bal\")")
+        (eshell-command-result "echo $schemacs-eshell-command-var")
+        (eshell-command-result "setq schemacs-eshell-command-num 42")
+        (eshell-command-result "echo $schemacs-eshell-command-num")))
+
 (test-equal "eshell-command-result evaluates commands and returns values"
   (list #f 3 '(1 2) '(1 2) "hi" 0)
   (let ((status-result (eshell-command-result "(+ 1 2)" 'eshell-test-status)))

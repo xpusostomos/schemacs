@@ -271,6 +271,19 @@
     (let ((ret (eshell/setq "eshell-inside-emacs" "setq-val")))
       (list ret (eshell-inside-emacs)))))
 
+(test-equal "eshell/setq creates an unbound variable's global binding"
+  (list '("baz" "bal") '("baz" "bal"))
+  (with-temp-buffer
+    (let ((ret (eshell/setq "schemacs-eshell-setq-new-var"
+                            (list "baz" "bal"))))
+      (list ret (eshell-get-variable "schemacs-eshell-setq-new-var")))))
+
+(test-equal "eshell-set-variable on a symbol creates its global binding"
+  (list 42 42)
+  (with-temp-buffer
+    (let ((ret (eshell-set-variable 'schemacs-eshell-set-new-var 42)))
+      (list ret (eshell-get-variable "schemacs-eshell-set-new-var")))))
+
 ;;------------------------------------------------------------------
 ;; variable get/set
 ;;------------------------------------------------------------------

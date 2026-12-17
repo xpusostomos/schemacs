@@ -42822,3 +42822,61 @@ with `case-fold-search` bound to `completion-ignore-case`, and
 `tramp-test` 40, `minibuf-test` 14, `syntax-test` 102, plus `tramp-cache-test`
 35, `tramp-uu-test`, `tramp-message-test`, `trampver-test`,
 `tramp-compat-test`, `minibuffer-test` 35, `files-test`, `dired-mode-test`.
+
+# Eshell `setq` on an undeclared variable (2026-12-17)
+
+In GNU Emacs, `eshell/setq` (`lisp/eshell/esh-var.el:412`) is
+
+    (let ((sym (intern (car args)))
+          (val (cadr args)))
+      (setq last-value (set sym val) ...))
+
+and `eshell-set-variable` on a symbol is `(set name value)`.  `set`
+creates a global symbol binding when the symbol had none, so
+`setq foo (list "baz" "bal")` followed by `$foo` works and returns
+`("baz" "bal")`.
+
+The port's `eshell/setq` called `eshell-eval-variable-set!`, whose
+`%eshell-var-set!` looked only for an evaluator local cell or a
+registered handler and otherwise signalled `Unbound variable: foo`.
+
+## Fix
+
+This tree has no Lisp obarray or `symbol-value`, but `(schemacs data)`
+already keeps `*default-values*` as "GNU Emacs's symbol value cell, as
+much of a tree with no obarray can have"; its `default-value`,
+`default-boundp` and `set-default` are the global variable table.
+
+* `%eshell-var-set!` (`esh-cmd.scm`) falls back to `(set-default symbol
+  value)` when no local cell or registered handler owns the variable,
+  matching `set`'s creation of a global binding.
+* `eshell-eval-variable-bound?` also consults `default-boundp`, so
+  `eshell-get-variable` treats a symbol set this way as a Lisp variable.
+* `%eshell-symbol-target-value` (`esh-io.scm`) and the symbol output
+  target's writes now use the same `default-value`/`set-default` table
+  instead of a private `%eshell-symbol-targets` hash.  In Emacs a symbol
+  redirection target *is* a Lisp variable (`eshell-output-object-to-target`
+  reads and writes `symbol-value`/`set`), so `setq foo "abc"` then
+  `... > #'foo` appends to `"abc"` and `foo` set by a redirection is
+  readable as `$foo`.
+
+## Departure
+
+There is still no general Scheme-level `symbol-value`/`set` over the
+tree's module bindings; an arbitrary symbol set from Eshell can only be
+read back by Eshell (through `$name` / `eshell-get-variable` /
+`%eshell-symbol-target-value`) or by code consulting `(schemacs data)`'s
+global table.  Emacs Lisp code would see it in the same obarray as
+every other variable.  This is the existing no-obarray departure in a
+new place rather than a new divergence in Eshell's own semantics.
+
+## Verified
+
+* `test/eshell/esh-var-test.scm`: `eshell/setq` creates an unbound
+  variable's global binding; `eshell-set-variable` on a symbol creates
+  one.
+* `test/eshell/eshell-test.scm`: the exact command pair
+  `setq NAME (list "baz" "bal")` / `echo $NAME` and the numeric form,
+  all matching Emacs 31.1 (`("baz" "bal")`, `("baz" "bal")`, `42`, `42`).
+* `test/eshell/esh-io-test.scm`: a symbol output target shares the
+  variable binding `setq` writes.

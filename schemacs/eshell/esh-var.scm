@@ -8,7 +8,10 @@
   ;;     where Emacs holds byte-code functions; symbols naming Lisp
   ;;     variables are resolved through esh-cmd's evaluator variable
   ;;     registry (`eshell-eval-variable-value'), since there is no
-  ;;     symbol-value obarray here.
+  ;;     symbol-value obarray here.  An undeclared symbol set by
+  ;;     `eshell/setq` or `eshell-set-variable` gets its global binding
+  ;;     in `(schemacs data)`'s global variable table, Eshell's
+  ;;     stand-in for `(set (intern NAME) VALUE)`.
   ;;   * `process-environment` is a buffer-local slot when
   ;;     `eshell-var-initialize` makes one (written with
   ;;     `set-buffer-local-value!`), falling back to the global

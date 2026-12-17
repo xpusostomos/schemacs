@@ -26,9 +26,10 @@
   ;;     when it runs, the lambdas are built there and the helpers are
   ;;     defined below them, which is fine because the lambdas are not
   ;;     called at declaration time.
-  ;;   * A symbol target is a registry entry here (`%eshell-symbol-targets')
-  ;;     because Scheme has no `symbol-value'/`set' over a symbol.  The
-  ;;     `t' target is `#t' (the tree's Elisp true).
+  ;;   * A symbol target reads and writes the tree's global variable
+  ;;     table (`(schemacs data)''s `default-value'/`set-default', its
+  ;;     stand-in for Emacs's symbol value cell).  The `t' target is
+  ;;     `#t' (the tree's Elisp true).
   ;;   * `eshell-pipe-broken' is a record condition in `esh-util.scm',
   ;;     since the tree has no `define-error'.
   ;;   * `redisplay' is `(schemacs xdisp)'s `redisplay-frames!';
@@ -41,7 +42,7 @@
 
   (import
     (scheme base)
-    (only (guile) catch throw while hashq-ref hashq-set! caddr make-hash-table)
+    (only (guile) catch throw while caddr)
     (only (schemacs custom) define-custom defgroup)
     (only (schemacs core byte-run)
           make-obsolete make-obsolete-variable)
@@ -53,7 +54,7 @@
     (only (schemacs core eieio)
           defclass cl-defgeneric cl-defmethod oref
           eieio-object-p)
-    (only (schemacs data) string-to-number aref aset)
+    (only (schemacs data) string-to-number aref aset default-value set-default)
     (only (schemacs fns)
           concat mapcar %length %assoc nth nconc nreverse identity)
     ;; ^ `%length' because `length' on a string is this tree's
@@ -843,17 +844,17 @@ This returns a marker for that buffer."
                (goto-char (point-max))))
         (point-marker)))
 
-    (define %eshell-symbol-targets (make-hash-table))
-
     (define (%eshell-symbol-target-value symbol)
-      (hashq-ref %eshell-symbol-targets symbol #f))
+      ;; GNU Emacs's `symbol-value' for a symbol output target: the
+      ;; tree's global variable table is the symbol value cell.
+      (default-value symbol))
 
     (cl-defmethod eshell-get-target ((raw-target symbol) &optional mode)
       "Convert a symbol RAW-TARGET into a valid output target using MODE.
 This returns RAW-TARGET, with its value initialized to nil if MODE is
 `overwrite'."
       (when (eq? mode 'overwrite)
-        (hashq-set! %eshell-symbol-targets raw-target #f))
+        (set-default raw-target #f))
       raw-target)
 
     (cl-defmethod eshell-get-target ((raw-target (eql #t)) &optional _mode)
@@ -945,14 +946,14 @@ Returns what was actually sent, or nil if nothing was sent.")
       (let ((value (%eshell-symbol-target-value target)))
         (if (%nil? value)
             (begin
-              (hashq-set! %eshell-symbol-targets target object)
+              (set-default target object)
               object)
             (let ((object (eshell-stringify object)))
               (let ((old (if (string? value)
                              value
                              (eshell-stringify value))))
                 (let ((new (concat old object)))
-                  (hashq-set! %eshell-symbol-targets target new)
+                  (set-default target new)
                   object))))))
 
     (cl-defmethod eshell-output-object-to-target (object (target marker))

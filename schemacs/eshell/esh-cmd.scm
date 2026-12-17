@@ -22,6 +22,11 @@
   ;;     in the registry `(schemacs eshell esh-util)' provides, and
   ;;     functions a generated form calls are registered with
   ;;     `eshell-register-eval-function!' when they are not imported here.
+  ;;   * There is no Lisp obarray for symbol values either.  A global
+  ;;     binding `setq`/`set` makes for an undeclared symbol lives in
+  ;;     `(schemacs data)`'s global variable table (`set-default` /
+  ;;     `default-boundp`), the tree's stand-in for Emacs's symbol value
+  ;;     cell; registered evaluator variables take precedence.
   ;;   * `eshell-complex-commands' is declared in esh-worker (below this
   ;;     library) and re-exported here; `eshell-in-pipeline-p' comes
   ;;     from esh-proc and is re-exported.
@@ -57,7 +62,7 @@
     (only (schemacs core generator)
           iter-defun iter-yield iter-yield-from iter-next
           iter-end-of-sequence? iter-end-of-sequence-value)
-    (only (schemacs data) functionp symbolp)
+    (only (schemacs data) functionp symbolp default-boundp set-default)
     (only (schemacs fns)
           concat mapcar mapcan mapc %length %substring nth nthcdr nreverse nconc
           symbol-name length> identity)
@@ -1263,7 +1268,12 @@ wait for completion in the background for the process(es) to complete."
             (let ((handler (%eshell-var-handler symbol)))
               (if handler
                   ((cdr handler) value)
-                  (error "Unbound variable: ~s" symbol)))))
+                  ;; GNU Emacs's `(set SYMBOL VALUE)' creates the
+                  ;; variable's global binding if it had none.  This
+                  ;; tree has no obarray; `data.scm`'s table is the
+                  ;; symbol value cell `setq` on an undeclared variable
+                  ;; keys.
+                  (set-default symbol value)))))
       value)
 
     (define (eshell-eval-variable-value symbol)
@@ -1280,6 +1290,7 @@ wait for completion in the background for the process(es) to complete."
       ;; variable registry has it, or it names this module's parameter.
       (or (and (%eshell-eval-env-find symbol) #t)
           (and (%eshell-var-handler symbol) #t)
+          (and (default-boundp symbol) #t)
           (and (%eshell-module-variable symbol) #t)))
 
     (define (%eshell-eval-atom form)
