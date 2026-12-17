@@ -42880,3 +42880,25 @@ new place rather than a new divergence in Eshell's own semantics.
   all matching Emacs 31.1 (`("baz" "bal")`, `("baz" "bal")`, `42`, `42`).
 * `test/eshell/esh-io-test.scm`: a symbol output target shares the
   variable binding `setq` writes.
+
+# Eshell `#'name` symbol redirection (2026-12-17)
+
+Emacs's `eshell-lisp-regexp` (`lisp/eshell/esh-cmd.el:711`) matches `(`, a
+backquote, or `#'`; `#'foo` reaches the Lisp reader (`eshell-parse-lisp-argument`,
+`:725`), which reads it as `(function foo)`.  The evaluator evaluates that
+to the symbol `foo`, so `ls > #'foo` redirects output to the variable
+`foo` via `eshell-get-target`'s symbol method.
+
+This tree's `eshell-parse-lisp-argument` reads with Scheme's reader
+(`(schemacs lread)` `read-from-string`), where `#'foo` is syntax quote:
+it reads as `(syntax foo)` and evaluates to a `#<syntax foo>` object,
+which `eshell-get-target` rejected with `Invalid redirection target:
+#<syntax foo>`.  The Scheme equivalent `ls > (quote foo)` already worked,
+but Emacs's standard `#'foo` spelling did not.
+
+`eshell-parse-lisp-argument` now translates a leading `#'` by reading the
+following datum and wrapping it as `(function DATUM)`, matching Emacs's
+reader expansion; the consumed position accounts for the two extra
+characters.  `test/eshell/esh-cmd-test.scm` pins the parsed form and
+point, and `test/eshell/eshell-test.scm` pins `echo hi > #'name` /
+`echo $name` / `>>` appending, all measured on Emacs 31.1.

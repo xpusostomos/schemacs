@@ -39,7 +39,10 @@
   ;;   * `eshell-last-output-end' (esh-mode's) is not used in this
   ;;     library and is not declared.
   ;;   * Reader syntax in `eshell-parse-lisp-argument' is Scheme's
-  ;;     (`read-from-string'), as `eval-expression' is.
+  ;;     (`read-from-string'), as `eval-expression' is.  Exception:
+  ;;     leading `#'' is translated to Emacs's `(function ...)' form,
+  ;;     because Eshell's symbol-redirection target (`ls > #'foo'') is
+  ;;     written that way and Guile's reader reads `#'' as `syntax'.
   ;;--------------------------------------------------------------
 
   (import
@@ -927,6 +930,14 @@ This means an exit code of 0."
                (not (%non-nil? (*eshell-current-quoted*)))
                (looking-at (*eshell-lisp-regexp*)))
           (let* ((here (point))
+                 ;; Emacs's reader expands `#'X' to `(function X)'
+                 ;; (`lread.c'), which the evaluator's `%eshell-result-value'
+                 ;; turns back into the symbol named; Guile's reader reads
+                 ;; `#'X' as `(syntax X)' instead.  Translate the leading
+                 ;; `#'' so Eshell's standard symbol redirect target
+                 ;; (`ls > #'foo') works as in Emacs.
+                 (sharp-quote? (looking-at "#'"))
+                 (read-start (if sharp-quote? (+ here 2) here))
                  (obj
                   (guard (e ((error-object? e)
                              (let ((msg (error-object-message e)))
@@ -936,9 +947,11 @@ This means an exit code of 0."
                                    (raise e)))))
                     (read-from-string
                      (buffer-substring-no-properties
-                      here (point-max))))))
-            (let ((datum (car obj))
-                  (pos (cdr obj)))
+                      read-start (point-max))))))
+            (let ((datum (if sharp-quote?
+                             (list 'function (car obj))
+                             (car obj)))
+                  (pos (+ (cdr obj) (if sharp-quote? 2 0))))
               (goto-char (+ here pos))
               (if (eshell-arg-delimiter)
                   (list 'eshell-lisp-command (list 'quote datum))

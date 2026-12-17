@@ -348,6 +348,14 @@
   (test-equal "parse-lisp-argument leaves point after sexp" 8 (point)))
 
 (with-temp-buffer
+  (insert "#'foo")
+  (goto-char (point-min))
+  (test-equal "parse-lisp-argument reads #'foo as Emacs's function quote" ; Emacs
+    '(eshell-lisp-command (quote (function foo)))
+    (eshell-parse-lisp-argument))
+  (test-equal "parse-lisp-argument leaves point after #'foo" 6 (point)))
+
+(with-temp-buffer
   (insert "echo hi")
   (goto-char (point-min))
   (test-equal "parse-lisp-argument leaves non-lisp alone" #f

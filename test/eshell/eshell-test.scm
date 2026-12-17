@@ -74,6 +74,15 @@
         eshell-command-buffer-name-async
         eshell-command-buffer-name-sync))
 
+(test-equal "eshell-command-result #'name redirects output to a variable"
+  (list #f "hi" #f "hithere")
+  (list (eshell-command-result
+         "echo hi > #'schemacs-eshell-redir-var")
+        (eshell-command-result "echo $schemacs-eshell-redir-var")
+        (eshell-command-result
+         "echo there >> #'schemacs-eshell-redir-var")
+        (eshell-command-result "echo $schemacs-eshell-redir-var")))
+
 (test-equal "eshell-command-result setq creates a variable that $name reads"
   (list '("baz" "bal") '("baz" "bal") 42 42)
   (list (eshell-command-result
