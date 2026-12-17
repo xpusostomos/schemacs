@@ -42902,3 +42902,25 @@ reader expansion; the consumed position accounts for the two extra
 characters.  `test/eshell/esh-cmd-test.scm` pins the parsed form and
 point, and `test/eshell/eshell-test.scm` pins `echo hi > #'name` /
 `echo $name` / `>>` appending, all measured on Emacs 31.1.
+
+# Eshell command names resolve through the command table (2026-12-17)
+
+Typing an Emacs command name in Eshell (`forward-char 2`, `undo`, ...)
+failed with `Unbound variable: forward-char`.  `eshell--find-plain-lisp-command`
+found the symbol through `command-record-named` (and `functionp` agreed it
+was a command), but `eshell-exec-lisp` applied a symbol by evaluating it
+in `(current-module)` (`(apply (eval func-or-form (current-module)) args)`).
+A command defined in a library other than the current module has no
+binding there, whereas in Emacs `apply`/`funcall` looks in the obarray's
+function cell.
+
+`eshell-exec-lisp` now resolves a symbol naming a command through
+`command-record-named` and applies its `command-api` (the function
+definition, not the interactive wrapper); registered `eshell/NAME` aliases
+still take precedence, and non-command symbols still resolve through
+`(current-module)`.  `test/eshell/esh-cmd-test.scm` pins a command call
+(`forward-char 2`) from a test module that does not import `forward-char`.
+
+Departure remains: a non-command Scheme function is reachable only when it
+is bound in the current module (there is no function obarray); commands
+are globally reachable through the command table.

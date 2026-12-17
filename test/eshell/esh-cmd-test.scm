@@ -13,7 +13,8 @@
         (only (schemacs editfns) insert buffer-string point-min point-max goto-char point)
         (only (schemacs fns) nth)
         (only (schemacs eshell esh-util)
-              eshell-register-alias-function! eshell-alias-function-info)
+              eshell-register-alias-function! eshell-alias-function-info
+              eshell-mark-numeric-string)
         (only (schemacs eshell esh-arg)
               eshell-parse-argument-hook)
         (only (schemacs eshell esh-io)
@@ -480,6 +481,16 @@
 
 (test-equal "find plain lisp command finds alias" 'eshell/esh-cmd-test-alias
   (eshell--find-plain-lisp-command "esh-cmd-test-alias"))
+
+(test-equal "plain command resolves a command name through the command table"
+  (list #f 3)
+  (with-temp-buffer
+    (insert "abcde")
+    (goto-char 1)
+    (let ((r (eshell-plain-command
+              "forward-char"
+              (list (eshell-mark-numeric-string "2")))))
+      (list r (point)))))
 
 (test-equal "named alias command prints its result and passes args"
   (list #f "a-b")

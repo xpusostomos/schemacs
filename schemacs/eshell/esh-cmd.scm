@@ -87,7 +87,7 @@
     (only (schemacs lread) read-from-string)
     (only (schemacs minibuf) all-completions)
     (only (schemacs eval) run-hook-wrapped funcall)
-    (only (schemacs command) quit-condition? command-record-named)
+    (only (schemacs command) quit-condition? command-record-named command-api)
     (only (schemacs symbol-props) get put)
     (only (schemacs help-fns) help-fns-function-description-header)
     (only (schemacs eshell esh-util)
@@ -2151,8 +2151,23 @@ case."
                                           func-or-form)))
                               (if info
                                   (apply (car info) args)
-                                  (apply (eval func-or-form (current-module))
-                                         args)))
+                                  ;; Emacs `apply's the symbol's function
+                                  ;; cell.  A command's is `command-api` in
+                                  ;; this tree (the command table, not
+                                  ;; `current-module', is where a command
+                                  ;; name is reachable); other symbols are
+                                  ;; Scheme bindings in the current module.
+                                  (let ((record (command-record-named
+                                                 (symbol->string
+                                                  func-or-form))))
+                                    (if record
+                                        (apply (or (command-api record)
+                                                   (error "Not a function: ~a"
+                                                          func-or-form))
+                                               args)
+                                        (apply (eval func-or-form
+                                                     (current-module))
+                                               args)))))
                             (apply func-or-form args)))))))
             (set! result value)
             (when (%non-nil? value)
