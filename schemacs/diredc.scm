@@ -308,7 +308,10 @@
       ;; the slash itself being not part of the comparison.
       ;;--------------------------------------------------------------
       (and (> (string-length name) file-len)
-           (let loop ((rest (*completion-ignored-extensions*)))
+           ;; Emacs's nil here is either of this tree's two nils:
+           ;; `pcomplete--entries` parameterizes `#f` to disable the
+           ;; list, and `(car #f)` would raise.
+           (let loop ((rest (or (*completion-ignored-extensions*) '())))
              (cond
               ((null? rest) #f)
               ((not (string? (car rest))) (loop (cdr rest)))

@@ -823,8 +823,11 @@ Magic characters are those in `comint-file-name-quote-list'."
       (let ((qlist (comint-file-name-quote-list)))
         (if (not qlist)
             filename
-            (let ((regexp (regexp-opt-charset
-                           (map (lambda (c) (%char-code c)) qlist))))
+            ;; `comint-file-name-quote-list` is a list of this tree's
+            ;; character objects (Eshell and shell supply `#\\x` values),
+            ;; and `regexp-opt-charset` takes characters - `%char-code`
+            ;; here turned them into integers, which `char=?` refuses.
+            (let ((regexp (regexp-opt-charset qlist)))
               (save-match-data
                 (let ((i 0))
                   (let ((m (string-match regexp filename i)))

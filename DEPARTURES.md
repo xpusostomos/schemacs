@@ -42989,3 +42989,74 @@ compilation integration; `tools/pty-check.py`'s new `eshell-grep` drives
 Eshell `grep foo a.txt` and asserts `*grep*`, `Grep` and the hit on
 screen.  `em-unix-test` 13, `compile-test` 1348, `project-test` 67,
 `loadup-test` 16 and `eshell-grep` pass.
+
+# Eshell file completion after earlier arguments (2026-12-17)
+
+`grep foo AGE<TAB>` in Eshell raised
+
+    Wrong type argument: Not a list: ("/home/chris/GIT/schemacs/foo" . #f)
+
+before any completion candidates were generated.  Four small departures
+in the completion path, all nil/spelling mismatches rather than design
+choices:
+
+* **`pcomplete--here` consed onto `#f`.**  Emacs's
+  `(push X pcomplete-seen)` starts from nil and yields a proper list;
+  `pcomplete-seen` starts as `#f` here, so `(cons X #f)` produced a
+  dotted pair and `pcomplete-completions-at-point`'s `map` raised "Not
+  a list".  It conses onto `(or (*pcomplete-seen*) '())` now.
+* **`completion-ignored-extensions` nil in `file-name-completion`.**
+  `pcomplete--entries` binds the option to `#f` to disable the ignore
+  list; `%ignored-extension?` tested `(null? rest)` on `#f` and then
+  called `(car #f)`.  It normalizes `(or (*completion-ignored-extensions*)
+  '())` first, as Emacs's C loop runs over nil as an empty list.
+* **`comint-quote-filename` passed integers to `regexp-opt-charset`.**
+  `comint-file-name-quote-list` holds this tree's character objects, but
+  the port mapped `%char-code` over it before calling
+  `regexp-opt-charset`, which takes characters (`char=?`/`char<?`) -
+  raising `expecting character: 93` the first time a quoting list was
+  active during completion (Eshell sets it on `eshell-mode-hook`).  The
+  map is removed; the variable and `regexp-opt-charset` already agree on
+  character values.
+* `test/eshell/em-cmpl-test.scm` gained a regression row that binds a
+  quoting list and completes `grep foo AGE` to `AGENTS.md`;
+  `tools/pty-check.py`'s `eshell-completion` drives the real keys.
+
+# Startup `/bin/sh: cd: ~/...` errors (2026-12-17)
+
+Starting `bin/se` printed, on stderr, twice:
+
+    /bin/sh: line 1: cd: ~/GIT/schemacs/: No such file or directory
+
+The chain had three links, all matching Emacs rules missed at a seam:
+
+1. **`call-process` (and `process.scm`'s spawn) did not expand an
+   abbreviated `default-directory`.**  GNU Emacs's
+   `get_current_directory` (`callproc.c:158`) calls
+   `expand_and_dir_to_file`, so a `~/...` value (which
+   `locate-dominating-file` legitimately answers) is expanded.  Here
+   `callproc.scm` quoted the value for the shell's `cd` literally and
+   `process.scm` passed it to `chdir`, so the shell looked for a
+   directory named `~`.  Both now expand the directory first, and
+   `process.scm`'s `PWD` entry gets the same expanded path.
+2. **`callproc.scm` still uses `/bin/sh` as its mechanism** (a named
+   departure in its header: `open-input-pipe`/`close-input-pipe`).  This
+   is unchanged by this pass; the directory fix removes the error, and
+   the departure remains the mechanism note in `callproc.scm`.
+3. **The user environment imported TRAMP at every startup**, because
+   `tools/gen-imports.scm` scanned `schemacs/net` and generated imports
+   for `trampver.el` - whose top-level `tramp-repository-branch` and
+   `tramp-repository-version` probes run `git` via `call-process` when
+   loaded.  GNU Emacs does not load TRAMP at startup (`(featurep
+   'trampver)` is nil in `emacs -Q -nw`), so the two `git` probes should
+   not run at startup either.  `tools/gen-imports.scm` now omits the
+   `tramp*` libraries from `(schemacs imports)`; they load when a user
+   imports `(schemacs net tramp...)`, as TRAMP does in Emacs.  This
+   removes the remaining startup process spawns (and their `/bin/sh`
+   calls) without changing the editor's own imports or the back door's
+   explicit-import path.
+
+Tests: `test/callproc-test.scm` pins expansion of `~/` for the shell
+child, `test/eshell/em-cmpl-test.scm` the completion path, and
+`tools/pty-check.py`'s `eshell-completion` completes `AG` to
+`AGENTS.md` in a live terminal editor.

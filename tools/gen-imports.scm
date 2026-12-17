@@ -46,11 +46,20 @@
 ;; `schemacs' (all six directories of it) is the editor, and a user's environment wants
 ;; all of it - `loadup' included, since it holds the library list and the
 ;; environment builder.
+;;
+;; **TRAMP is left out.** GNU Emacs does not load TRAMP at startup:
+;; `trampver.el` computes `tramp-repository-branch` and
+;; `tramp-repository-version` at load time by running `git` through
+;; `call-process`, so importing it eagerly in the user environment made
+;; every editor start spawn a shell and two `git` processes. It is
+;; loaded when the user imports `(schemacs net tramp...)` (or via the
+;; command autoloads), as in Emacs.
 (define (library-file? name)
   (and (string-suffix? ".scm" name)
        (not (string-suffix? "-tests.scm" name))
        (not (string-suffix? "-test.scm" name))
-       (not (string=? name "imports.scm"))))
+       (not (string=? name "imports.scm"))
+       (not (string-prefix? "tramp" name))))
 
 (define (read-all-from path)
   (call-with-input-file path

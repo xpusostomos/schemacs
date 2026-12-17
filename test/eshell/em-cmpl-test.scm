@@ -10,12 +10,13 @@
         (only (schemacs editfns) insert point goto-char point-max buffer-string
               delete-region)
         (only (schemacs files) make-temp-file)
-        (only (schemacs minibuf) all-completions)
+        (only (schemacs minibuf) all-completions try-completion)
         (only (schemacs keymap) keymapp lookup-key)
         (only (schemacs character) kbd)
         (only (schemacs command) command-record-named)
         (only (schemacs pcomplete)
               pcomplete-parse-arguments pcomplete-next-arg
+              pcomplete-completions-at-point
               *pcomplete-args* *pcomplete-stub* *pcomplete-begins*
               *pcomplete-allow-modifications*
               pcomplete-command-name-function pcomplete-file-ignore
@@ -27,6 +28,8 @@
               pcomplete-parse-arguments-function
               pcomplete-command-completion-function
               pcomplete-default-completion-function)
+        (only (schemacs comint)
+              comint-file-name-quote-list set!comint-file-name-quote-list)
         (only (schemacs eshell esh-util)
               set!eshell-path-env-list eshell-register-alias-function!)
         (only (schemacs eshell esh-var) eshell-var-initialize)
@@ -175,7 +178,24 @@
     (chmod (string-append d "mycmd") #o755)
     (let ((q (open-output-file (string-append d "other.txt"))))
       (close-port q))
+    (let ((q (open-output-file (string-append d "AGENTS.md"))))
+      (close-port q))
     d))
+
+(test-equal "file completion after earlier args does not treat pcomplete-seen as a dotted pair"
+  '(("AGENTS.md") "AGENTS.md")
+  (with-temp-buffer
+    (set!buffer-default-directory (current-buffer) *dir*)
+    (eshell-cmpl-initialize)
+    ;; Eshell sets this on `eshell-mode-hook`; set it here too so the
+    ;; requoting arm of `completion-table-with-quoting` runs.
+    (set!comint-file-name-quote-list (list #\\ #\!))
+    (insert "grep foo AGE")
+    (goto-char (point-max))
+    (let* ((data (pcomplete-completions-at-point))
+           (table (list-ref data 2)))
+      (list (all-completions "AGE" table #f)
+            (try-completion "AGE" table #f)))))
 
 (test-equal "eshell--complete-commands-list offers aliases and executables"
   (list #t #t)

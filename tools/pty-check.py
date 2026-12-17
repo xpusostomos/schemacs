@@ -7560,7 +7560,37 @@ def check_eshell_grep():
     return problems
 
 
+def check_eshell_completion():
+    """TAB completing a file argument after earlier Eshell args works.
+
+    `pcomplete--here` pushed each already-typed argument onto
+    `pcomplete-seen` with `(cons X #f)` - a dotted pair here - and
+    `pcomplete-completions-at-point` then mapped over it ("Not a list").
+    `grep foo AG<TAB>` is the reported case: `foo` is recorded as the
+    previous argument and `AG` completes to `AGENTS.md`.
+    """
+    M_x = b"\x1bx"
+    home = tempfile.mkdtemp(prefix="pty-eshell-cmpl-")
+    os.makedirs(os.path.join(home, "schemacs"))
+    open(os.path.join(home, "schemacs", "init.scm"), "w").write(
+        '(import (schemacs startup))\n'
+        '(import (schemacs frame))\n'
+        '(inhibit-startup-screen #t)\n'
+        "(*default-frame-alist* (cons '(menu-bar-lines . 0) (*default-frame-alist*)))\n")
+    out = drive([M_x, b"eshell", RET, WAIT(b"$ "),
+                 b"grep foo AG", TAB, WAIT(b"AGENTS.md")],
+                None, settle=2.0, config=home)
+    problems = []
+    if "Not a list" in out:
+        problems.append("TAB completion raised Not a list: %r" % out[-500:])
+    screen = screen_of(out)
+    if "grep foo AGENTS.md" not in screen:
+        problems.append("TAB did not complete AG to AGENTS.md: %r" % screen)
+    return problems
+
+
 CHECKS = {
+    "eshell-completion": check_eshell_completion,
     "eshell-redraw": check_eshell_redraw,
     "eshell-grep": check_eshell_grep,
     "magit": check_magit,

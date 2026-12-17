@@ -113,8 +113,15 @@
                     ((string? stderr-file)
                      (string-append " 2> " (shell-quote-argument stderr-file)))
                     (else " 2>/dev/null")))
+             ;; GNU Emacs's `get_current_directory` (`callproc.c:158')
+             ;; expands and appends a slash to `default-directory'
+             ;; (`expand_and_dir_to_file`). `locate-dominating-file`
+             ;; abbreviates its answer to `~/...`, and passing that
+             ;; quoted to the shell's `cd` made the shell look for a
+             ;; literal `~' directory.
+             (dir (expand-file-name (default-directory)))
              (cmd (string-append
-                   "cd " (shell-quote-argument (default-directory)) " && "
+                   "cd " (shell-quote-argument dir) " && "
                    ;; The child's environment is `process-environment',
                    ;; as the C builds `envp` from it. The pipe runs the
                    ;; command through a shell, so `env -i` with the
@@ -125,8 +132,7 @@
                    ;; which is what a `setenv` with nil leaves and what
                    ;; `env` does with a bare name.
                    (%join-quoted (append (list "env" "-i")
-                                         (%child-environment
-                                          (default-directory))
+                                         (%child-environment dir)
                                          (list program)
                                          program-args))
                    " < " (if infile

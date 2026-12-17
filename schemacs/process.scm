@@ -120,6 +120,7 @@
     (only (schemacs coding) decode-coding-bytes encode-coding-string
           *coding-system-for-read* *coding-system-for-write*)
     (only (schemacs command) define-command maybe-quit *inhibit-quit*)
+    (only (schemacs fileio) expand-file-name)
     (only (schemacs search) save-match-data)
     (only (schemacs subr) error-message-string split-string)
     ;; `callproc.c`'s two variables, which `start-process-shell-command`
@@ -1348,9 +1349,12 @@
              ;; request runs as a pipe.  Named departure.
              (pty (and pty-in pty-out #t))
              (path (%locate-program program))
-             (cwd (or (buffer-local-value (current-buffer)
-                                          'default-directory #f)
-                      (getcwd)))
+             ;; Emacs's `get_current_directory` expands `~` and
+             ;; appends a slash (`callproc.c:158`).
+             (cwd (expand-file-name
+                   (or (buffer-local-value (current-buffer)
+                                           'default-directory #f)
+                       (getcwd))))
              (argv (%string-array (cons path args)))
              (envp (%string-array (%child-environment cwd))))
         (%install-child-signal!)

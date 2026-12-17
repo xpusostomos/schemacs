@@ -989,11 +989,14 @@ This will modify the current buffer."
                   (unless (eq? paring #t)
                     (let ((arg (pcomplete-arg)))
                       (when (string? arg)
+                        ;; Emacs's `(push X nil)` makes a proper list;
+                        ;; `*pcomplete-seen*` starts as `#f`, so cons
+                        ;; onto `'()` (a `(cons X #f)` is a dotted pair).
                         (*pcomplete-seen*
                          (cons (if paring
                                    (paring arg)
                                    (file-truename arg))
-                               (*pcomplete-seen*)))))))
+                               (or (*pcomplete-seen*) '())))))))
               (pcomplete-next-arg)
               #t)
             (begin

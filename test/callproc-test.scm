@@ -15,10 +15,12 @@
  (only (schemacs callproc)
        process-lines process-lines-ignore-status
        process-lines-handling-status)
- (only (schemacs subr) error-message-string)
+ (only (schemacs subr) error-message-string with-temp-buffer)
  (only (schemacs env)
        *process-environment* getenv with-environment-variables)
- (only (schemacs buffer) default-directory))
+ (only (schemacs buffer) default-directory current-buffer
+       set!buffer-default-directory)
+ (only (schemacs fileio) expand-file-name))
 
 (test-begin "schemacs_callproc")
 
@@ -95,6 +97,17 @@
           (loop (- i 1))
           (substring dir 0 i))))
   (car (process-lines "/bin/sh" "-c" "echo $PWD")))
+
+;; Emacs's `get_current_directory` expands an abbreviated
+;; `default-directory` (`callproc.c:158`): `locate-dominating-file`
+;; answers `~/...`, and the shell's `cd` must not be given a literal `~`.
+(test-equal "an abbreviated default-directory is expanded for the child"
+  (expand-file-name "~/")
+  (with-temp-buffer
+    (set!buffer-default-directory (current-buffer) "~/")
+    (string-append
+     (car (process-lines "/bin/sh" "-c" "pwd"))
+     "/")))
 
 ;; The C hands duplicate entries to `execve` as they are, so a child's
 ;; libc `getenv` answers the first; GNU `env` would keep the last, so
