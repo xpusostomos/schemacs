@@ -651,3 +651,25 @@
   (guard (e (#t #t)) (buffer-line-statistics "no such buffer fns") #f))
 
 (test-end "schemacs_editor_fns_line_statistics")
+
+(test-begin "schemacs_editor_fns_ntake")
+
+(test-equal "ntake keeps the first N elements"
+  '(1 2)
+  (ntake 2 (list 1 2 3)))
+
+(test-equal "ntake modifies the list it was given"
+  '(1 2)
+  (let ((l (list 1 2 3)))
+    (ntake 2 l)
+    l))
+
+(test-equal "zero or negative leaves no elements"
+  '(() ())
+  (list (ntake 0 (list 1 2)) (ntake -1 (list 1 2))))
+
+(test-equal "a count at or past the end keeps the whole list"
+  '((1 2) (1 2))
+  (list (ntake 5 (list 1 2)) (ntake 2 (list 1 2))))
+
+(test-end "schemacs_editor_fns_ntake")

@@ -106,6 +106,7 @@
           nthcdr
           drop
    take
+          ntake
           nth
           elt
           %length
@@ -1125,6 +1126,27 @@
                (if (and (> m 0) (pair? rest))
                    (loop (- m 1) (cdr rest) (cons (car rest) acc))
                    (reverse acc))))
+            (else (error "Wrong type argument: listp, ~s" list))))
+
+    (define (ntake n list)
+      ;; GNU Emacs's `ntake' (`fns.c:1713`): "Modify LIST to keep only
+      ;; the first N elements. If N is zero or negative, return nil. If
+      ;; N is greater or equal to the length of LIST, return LIST
+      ;; unmodified. Otherwise, return LIST after truncating it."
+      ;;--------------------------------------------------------------
+      (cond ((not (integer? n))
+             (error "Wrong type argument: integerp, ~s" n))
+            ((<= n 0) '())
+            ((null? list) '())
+            ((pair? list)
+             (let loop ((m (- n 1)) (tail list))
+               (cond ((and (> m 0) (pair? tail))
+                      (loop (- m 1) (cdr tail)))
+                     ((pair? tail)
+                      (set-cdr! tail '())
+                      list)
+                     ((null? tail) list)
+                     (else (error "Wrong type argument: listp, ~s" list)))))
             (else (error "Wrong type argument: listp, ~s" list))))
 
     (define (nth n list)

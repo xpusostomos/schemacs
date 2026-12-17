@@ -278,6 +278,7 @@
    decoded-time-day decoded-time-month decoded-time-year
    decoded-time-weekday decoded-time-dst decoded-time-zone
    string-empty-p
+   *process-file-side-effects*
    fundamental-mode
    special-mode special-mode-hook special-mode-map
    ;; `casefiddle.c`'s two region commands, defined here because they
@@ -1789,6 +1790,12 @@ This variable has no effect when Transient Mark mode is off."
     (gv-define-simple-setter decoded-time-weekday %set-decoded-time-weekday!)
     (gv-define-simple-setter decoded-time-dst %set-decoded-time-dst!)
     (gv-define-simple-setter decoded-time-zone %set-decoded-time-zone!)
+
+    (define *process-file-side-effects* (make-parameter #t))
+    ;; ^ GNU Emacs's `process-file-side-effects` (`simple.el:5268`):
+    ;; `defvar` whose docstring says "You should only ever change this
+    ;; variable with a let-binding", so it is a parameter here.  TRAMP's
+    ;; `process-file` skeleton tests it before flushing file caches.
 
     (define (string-empty-p string)
       ;; GNU Emacs's `string-empty-p` (`simple.el:11590'): "Check whether

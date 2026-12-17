@@ -73,7 +73,8 @@
        file-in-directory-p file-equal-p copy-directory delete-directory
        locate-user-emacs-file convert-standard-filename with-file-modes
        write-region move-file-to-trash *trash-directory*
-       *delete-by-moving-to-trash* directory-empty-p)
+       *delete-by-moving-to-trash* directory-empty-p
+       *remote-file-name-inhibit-delete-by-moving-to-trash*)
  (rename (only (schemacs files) delete-file)
          (delete-file files-delete-file))
  (only (schemacs diredc) file-name-all-completions file-attributes
@@ -1026,3 +1027,10 @@
           (list #t "clone-other")
           (list (eq? (buffer-base-buffer other) base) (buffer-name other)))))))
 (test-end "schemacs_files_clone_indirect")
+
+(test-begin "schemacs_editor_files_remote_trash_option")
+(test-equal "remote-file-name-inhibit-delete-by-moving-to-trash is a custom option"
+  '(#f #t)
+  (list (*remote-file-name-inhibit-delete-by-moving-to-trash*)
+        (custom-variable-p '*remote-file-name-inhibit-delete-by-moving-to-trash*)))
+(test-end "schemacs_editor_files_remote_trash_option")

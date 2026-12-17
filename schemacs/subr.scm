@@ -171,7 +171,7 @@
    y-or-n-p-use-read-key y-or-n-p-history-variable
    *global-minor-modes* add-minor-mode
    regexp-unmatchable
-   string-prefix-p string-greaterp
+   string-prefix-p string-greaterp string-or-null-p
    make-syntax-table
    string-to-list drop-while all member-if any number-sequence
    minusp plusp zerop forward-whitespace forward-symbol
@@ -286,6 +286,12 @@
       ;; if STRING1 is greater than STRING2 in lexicographic order.
       ;; Case is significant." Symbols use their print names.
       (string-lessp string2 string1))
+
+    (define (string-or-null-p object)
+      ;; GNU Emacs's `string-or-null-p' (`subr.el:4749`): "Return t if
+      ;; OBJECT is a string or nil. Otherwise, return nil."
+      ;;--------------------------------------------------------------
+      (or (string? object) (not object) (null? object)))
 
     (define (string-prefix-p prefix string . rest)
       ;; GNU Emacs's `string-prefix-p' (subr.el:6246): "Return non-nil if

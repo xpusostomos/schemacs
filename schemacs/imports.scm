@@ -1707,6 +1707,7 @@
     *process-connection-type*
     *process-environment*
     *process-event-function*
+    *process-file-side-effects*
     *prog-indentation-context*
     *progress-reporter-message-function*
     *progress-reporter-update-functions*
@@ -1787,6 +1788,7 @@
     *region-beginning-function*
     *region-end-function*
     *remote-file-name-inhibit-cache*
+    *remote-file-name-inhibit-delete-by-moving-to-trash*
     *rename-non-directory-query*
     *rename-regexp-query*
     *rename-uniquely-function*
@@ -8984,6 +8986,7 @@
     note-file-read-only!
     note-mouse-highlight
     nreverse
+    ntake
     nth
     nthcdr
     null-device
@@ -11084,6 +11087,7 @@
     string-lines
     string-match
     string-match-p
+    string-or-null-p
     string-pad
     string-pixel-width
     string-prefix-p

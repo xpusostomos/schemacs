@@ -95,14 +95,16 @@
           concat %length mapcar mapc nth %assq %assoc rassq length>
           %substring substring-no-properties string-equal symbol-name
           string-search delete nreverse hash-table-p hash-table-count
-          make-hash-table mapconcat plist-get)
+          make-hash-table mapconcat plist-get ntake string<
+          identity)
     (only (schemacs subr)
           last ignore-errors error-message-string user-error
           string-prefix-p string-suffix-p replace-regexp-in-string
           with-temp-buffer add-to-list alist-get add-hook copy-tree
           make-progress-reporter progress-reporter-update
-          progress-reporter-done zerop string-replace string-split)
-    (only (schemacs data) natnump string-to-number stringp functionp)
+          progress-reporter-done zerop string-replace string-split
+          string-or-null-p run-hooks)
+    (only (schemacs data) natnump string-to-number stringp functionp symbolp)
     (only (schemacs editfns)
           format format-message message current-message system-name
           user-login-name buffer-string *inhibit-message* propertize
@@ -113,7 +115,8 @@
           buffer-live-p buffer-local-value set-buffer-local-value!
           set!buffer-default-directory call-with-buffer-local
           with-current-buffer default-directory buffer-file-name
-          set!buffer-file-name *case-fold-search*)
+          set!buffer-file-name *case-fold-search*
+          local-variable-p generate-new-buffer)
     (only (schemacs files)
           expand-file-name file-local-name file-name-quote file-name-unquote
           file-name-quoted-p executable-find
@@ -123,7 +126,11 @@
           delete-directory insert-directory insert-file-contents
           find-backup-file-name get-file-buffer copy-directory file-equal-p
           file-in-directory-p file-name-sans-versions make-nearby-temp-file
-          temporary-file-directory insert-file-contents-literally)
+          temporary-file-directory insert-file-contents-literally
+          move-file-to-trash directory-empty-p auto-save-file-name-p
+          null-device *delete-by-moving-to-trash*
+          *remote-file-name-inhibit-delete-by-moving-to-trash*
+          y-or-n-p)
     (only (schemacs fileio)
           *file-name-handler-alist*
           *inhibit-file-name-handlers* *inhibit-file-name-operation*
@@ -136,10 +143,13 @@
           make-symbolic-link add-name-to-file set-visited-file-modtime
           verify-visited-file-modtime make-directory-internal
           make-temp-file-internal file-user-uid file-group-gid
-          file-system-info substitute-in-file-name)
+          file-system-info substitute-in-file-name
+          find-file-name-handler)
     (only (schemacs diredc)
           directory-files directory-files-and-attributes
-          file-name-completion file-name-all-completions file-attributes)
+          file-name-completion file-name-all-completions file-attributes
+          file-attribute-user-id file-attribute-group-id
+          file-attribute-modification-time)
     (only (schemacs files-x)
           hack-connection-local-variables
           hack-connection-local-variables-apply
@@ -154,25 +164,30 @@
     (only (schemacs process) processp get-process get-buffer-process
           process-get process-buffer process-live-p make-process
           start-file-process process-file list-system-processes
-          process-attributes)
+          process-attributes *process-connection-type*)
     (only (schemacs dispnew) noninteractive)
     (only (schemacs simple) buffer-disable-undo string-empty-p
-          *non-essential*)
+          *non-essential* *process-file-side-effects* keyboard-quit)
     (only (schemacs minibuffer) *minibuffer-completing-file-name*
-          *read-file-name-completion-ignore-case*)
+          *read-file-name-completion-ignore-case* yes-or-no-p)
     (only (schemacs minibuf) all-completions try-completion
           *completion-regexp-list*)
     (only (schemacs auth-source) auth-source-search *auth-source-do-cache*
           auth-source-netrc-parse-all)
     (only (schemacs international mule-conf)
           *password-word-equivalents* *password-colon-equivalents*)
-    (only (schemacs coding) *file-coding-system-alist*)
-    (only (schemacs eval) debug-ignored-errors)
+    (only (schemacs coding) *file-coding-system-alist*
+          coding-system-list *last-coding-system-used*)
+    (only (schemacs eval) debug-ignored-errors funcall)
+    (only (schemacs timefns) current-time)
     (only (schemacs xdisp) *message-log-max* file-remote-p)
+    (only (schemacs core warnings) display-warning)
+    (only (schemacs hook-table) register-hook!)
     (only (schemacs net tramp-compat)
           tramp-compat-funcall tramp-compat-password-colon-equivalents
           tramp-temp-name-prefix tramp-unload-hook
-          tramp-compat-temporary-file-directory)
+          tramp-compat-temporary-file-directory
+          tramp-compat-make-temp-file)
     (only (schemacs net tramp-message)
           make-tramp-file-name tramp-file-name-p tramp-null-hop
           tramp-file-name-method tramp-file-name-user tramp-file-name-domain
@@ -200,6 +215,10 @@
           tramp-set-connection-property tramp-flush-connection-property
           with-tramp-saved-connection-properties
           with-tramp-file-property with-tramp-connection-property
+          with-tramp-saved-file-properties
+          tramp-file-property-p tramp-get-file-property
+          tramp-set-file-property tramp-flush-file-properties
+          tramp-flush-directory-properties
           tramp-suppress-remote-file-name-inhibit-cache
           tramp-parse-connection-properties
           tramp-cache-data
@@ -372,7 +391,24 @@
           inhibit-remote-files without-remote-files
           *tramp-call-process-function* *tramp-cleanup-connection-function*
           *tramp-cleanup-all-connections-function*
-          *tramp-list-remote-buffers-function*)
+          *tramp-list-remote-buffers-function*
+          *tramp-tolerate-tilde* *tramp-sh-file-name-handler-p-function*
+          tramp-sh-file-name-handler-p
+          tramp-skeleton-copy-directory
+          tramp-skeleton-delete-directory tramp-skeleton-delete-file
+          tramp-skeleton-directory-files
+          tramp-skeleton-directory-files-and-attributes
+          tramp-skeleton-expand-file-name
+          *tramp-use-file-attributes* tramp-use-file-attributes
+          tramp-skeleton-file-exists-p
+          tramp-skeleton-file-local-copy tramp-skeleton-file-truename
+          tramp-skeleton-make-directory tramp-skeleton-make-process
+          tramp-skeleton-make-symbolic-link tramp-skeleton-process-file
+          *tramp-inhibit-errors-if-setting-file-attributes-fail*
+          tramp-skeleton-set-file-modes-times-uid-gid
+          tramp-skeleton-write-region
+          tramp-handle-file-local-copy-hook
+          tramp-handle-write-region-hook)
 
   (begin
 
@@ -3653,6 +3689,1038 @@ User is always nil."
                          (copy-tree (*file-name-handler-alist*))))
            (tramp-unload-file-name-handlers)
            body ...))))
+
+    ;;------------------------------------------------------------------
+    ;; Skeleton macros for file name handler functions (`tramp.el:3719')
+    ;;
+    ;; These are `defmacro`s in Emacs.  A Scheme macro receives the
+    ;; caller's syntax; the identifiers the backend's BODY has to see
+    ;; (`v', `method', `user', `domain', `host', `port', `localname',
+    ;; `hop' and the macro's own local variables) are created with the
+    ;; caller's lexical context, the same thing `with-parsed-tramp-file-
+    ;; name' does.  Template-introduced names resolve in this library.
+    ;;--------------------------------------------------------------
+
+    (define (%tramp-nonnil? x)
+      ;; Emacs's `(not (null X))': `#f' and `()' are nil; anything else
+      ;; is non-nil.
+      (and x (not (null? x)) #t))
+
+    (define (%tramp-nil? x)
+      ;; Emacs's `(null X)': true for both of this tree's nils.
+      (or (not x) (null? x)))
+
+    (define (%tramp-skel-id ctx name)
+      (datum->syntax ctx name))
+
+    (define (%tramp-skel-ids ctx names)
+      (map (lambda (name) (datum->syntax ctx name)) names))
+
+    (define (%tramp-syntax-list stx)
+      ;; Syntax LIST as a Scheme list of syntax objects.  Guile has
+      ;; `syntax->list' but does not export it from `(guile)'.
+      (let loop ((s stx) (out '()))
+        (syntax-case s ()
+          (() (reverse out))
+          ((a . d) (loop (syntax d) (cons (syntax a) out)))
+          (_ (reverse out)))))
+
+    (define (%tramp-skeleton-parts stx required optional)
+      ;; Split the arguments of a skeleton macro into
+      ;; `(REQUIRED OPTIONAL BODY)'.  Missing optional arguments are the
+      ;; datum `#f', as nil is for Emacs's optional macro parameters.
+      (syntax-case stx ()
+        ((_ . args)
+         (let* ((items (%tramp-syntax-list (syntax args)))
+                (n (+ required optional)))
+           (let loop ((i 0) (rest items) (req '()) (opt '()))
+             (cond
+              ((< i required)
+               (if (pair? rest)
+                   (loop (+ i 1) (cdr rest) (cons (car rest) req) opt)
+                   (error "too few arguments to TRAMP skeleton macro")))
+              ((< i n)
+               (if (pair? rest)
+                   (loop (+ i 1) (cdr rest) req (cons (car rest) opt))
+                   (loop (+ i 1) '() req
+                         (cons (datum->syntax stx #f) opt))))
+              (else
+               (list (reverse req) (reverse opt) rest))))))))
+
+    (define (%tramp-parsed-ids ctx)
+      ;; The identifiers `with-parsed-tramp-file-name` introduces, made
+      ;; with CTX's lexical context (CTX is a caller syntax object).
+      (let ((make (lambda (name) (datum->syntax ctx name))))
+        (list (make 'v) (make 'method) (make 'user) (make 'domain)
+              (make 'host) (make 'port) (make 'localname) (make 'hop))))
+
+    (define (%tramp-parsed-let ids filename-expr body-forms)
+      ;; The `let*` of `with-parsed-tramp-file-name` with nil VAR:
+      ;; IDS are the identifiers from `%tramp-parsed-ids', and
+      ;; FILENAME-EXPR is the file name expression to dissect.
+      (let ((v-id (list-ref ids 0))
+            (method-id (list-ref ids 1))
+            (user-id (list-ref ids 2))
+            (domain-id (list-ref ids 3))
+            (host-id (list-ref ids 4))
+            (port-id (list-ref ids 5))
+            (localname-id (list-ref ids 6))
+            (hop-id (list-ref ids 7)))
+        #`(let* ((#,v-id (tramp-dissect-file-name #,filename-expr))
+                 (#,method-id (tramp-file-name-method #,v-id))
+                 (#,user-id (tramp-file-name-user #,v-id))
+                 (#,domain-id (tramp-file-name-domain #,v-id))
+                 (#,host-id (tramp-file-name-host #,v-id))
+                 (#,port-id (tramp-file-name-port #,v-id))
+                 (#,localname-id (tramp-file-name-localname #,v-id))
+                 (#,hop-id (tramp-file-name-hop #,v-id)))
+            #,@body-forms)))
+
+    (define *tramp-tolerate-tilde* (make-parameter #f))
+    ;; ^ GNU Emacs's `tramp-tolerate-tilde` (`tramp.el:4360'): a defvar
+    ;;   let-bound by backends, so a parameter here.
+
+    (define *tramp-sh-file-name-handler-p-function*
+      (make-parameter (lambda (vec) #f)))
+    ;; ^ `tramp-sh-file-name-handler-p` is `tramp-sh.el:3720`'s; this is
+    ;;   the seam until that library is ported.
+
+    (define (tramp-sh-file-name-handler-p vec)
+      "Whether VEC belongs to a shell-like Tramp backend."
+      ((*tramp-sh-file-name-handler-p-function*) vec))
+
+    (define-syntax tramp-skeleton-copy-directory
+      ;; GNU Emacs's `tramp-skeleton-copy-directory` (`tramp.el:3721').
+      (lambda (stx)
+        (let* ((parts (%tramp-skeleton-parts stx 2 3))
+               (req (car parts)) (body (list-ref parts 2))
+               (directory (list-ref req 0))
+               (newname (list-ref req 1))
+               (ids (%tramp-parsed-ids newname))
+               (v-id (list-ref ids 0))
+               (localname-id (list-ref ids 6)))
+          #`(begin
+              (unless (file-exists-p #,directory)
+                (tramp-error (tramp-dissect-file-name #,directory)
+                             'file-missing #,directory))
+              #,@body
+              (if (tramp-tramp-file-p #,newname)
+                  #,(%tramp-parsed-let
+                     ids #`(expand-file-name #,newname)
+                     (list #`(tramp-flush-file-properties
+                              #,v-id #,localname-id)))
+                  #f)))))
+
+    (define-syntax tramp-skeleton-delete-directory
+      ;; GNU Emacs's `tramp-skeleton-delete-directory` (`tramp.el:3740').
+      (lambda (stx)
+        (let* ((parts (%tramp-skeleton-parts stx 3 0))
+               (req (car parts)) (body (list-ref parts 2))
+               (directory (list-ref req 0))
+               (recursive (list-ref req 1))
+               (trash (list-ref req 2))
+               (ids (%tramp-parsed-ids directory))
+               (v-id (list-ref ids 0))
+               (localname-id (list-ref ids 6)))
+          (%tramp-parsed-let
+           ids #`(expand-file-name #,directory)
+           (list
+            #`(parameterize
+                ((*delete-by-moving-to-trash*
+                  (and (%tramp-nonnil? (*delete-by-moving-to-trash*))
+                       (not (%tramp-nonnil?
+                             (*remote-file-name-inhibit-delete-by-moving-to-trash*))))))
+                (tramp-barf-if-file-missing #,v-id #,directory
+                  (if (and (%tramp-nonnil? (*delete-by-moving-to-trash*))
+                           (%tramp-nonnil? #,trash))
+                      (if (not (or (%tramp-nonnil? #,recursive)
+                                   (directory-empty-p #,directory)))
+                          (tramp-error
+                           #,v-id 'file-error
+                           "Directory is not empty, not moving to trash")
+                          (move-file-to-trash #,directory))
+                      (begin #,@body)))
+                (tramp-flush-directory-properties #,v-id #,localname-id)))))))
+
+    (define-syntax tramp-skeleton-delete-file
+      ;; GNU Emacs's `tramp-skeleton-delete-file` (`tramp.el:3761').
+      (lambda (stx)
+        (let* ((parts (%tramp-skeleton-parts stx 1 1))
+               (req (car parts)) (opt (cadr parts)) (body (list-ref parts 2))
+               (filename (list-ref req 0))
+               (trash (list-ref opt 0))
+               (ids (%tramp-parsed-ids filename))
+               (v-id (list-ref ids 0))
+               (localname-id (list-ref ids 6)))
+          (%tramp-parsed-let
+           ids #`(expand-file-name #,filename)
+           (list
+            #`(parameterize
+                ((*delete-by-moving-to-trash*
+                  (and (%tramp-nonnil? (*delete-by-moving-to-trash*))
+                       (not (%tramp-nonnil?
+                             (*remote-file-name-inhibit-delete-by-moving-to-trash*))))))
+                (ignore-errors
+                  (if (and (%tramp-nonnil? (*delete-by-moving-to-trash*))
+                           (%tramp-nonnil? #,trash))
+                      (move-file-to-trash #,filename)
+                      (begin #,@body)))
+                (tramp-flush-file-properties #,v-id #,localname-id)))))))
+
+    (define-syntax tramp-skeleton-directory-files
+      ;; GNU Emacs's `tramp-skeleton-directory-files` (`tramp.el:3777').
+      (lambda (stx)
+        (let* ((parts (%tramp-skeleton-parts stx 1 4))
+               (req (car parts)) (opt (cadr parts)) (body (list-ref parts 2))
+               (directory (list-ref req 0))
+               (full (list-ref opt 0))
+               (match (list-ref opt 1))
+               (nosort (list-ref opt 2))
+               (count (list-ref opt 3))
+               (ids (%tramp-parsed-ids directory))
+               (v-id (list-ref ids 0))
+               (localname-id (list-ref ids 6)))
+          (%tramp-parsed-let
+           ids #`(expand-file-name #,directory)
+           (list
+            #`(tramp-barf-if-file-missing
+                #,v-id #,directory
+                (if (not (file-directory-p #,directory))
+                    (error "peculiar error")
+                    (begin
+                      (set! #,directory
+                            (file-name-as-directory
+                             (expand-file-name #,directory)))
+                      (parameterize ((*tramp-fnac-add-trailing-slash* #f))
+                        (let* ((temp
+                                (with-tramp-file-property
+                                    #,v-id #,localname-id "directory-files"
+                                  #,@body))
+                               (result '()))
+                          (let loop ((rest temp))
+                            (when (pair? rest)
+                              (let* ((item (directory-file-name (car rest)))
+                                     (keep (or (%tramp-nil? #,match)
+                                               (string-match-p #,match item))))
+                                (when keep
+                                  (set! result
+                                        (cons (if (%tramp-nonnil? #,full)
+                                                  (concat #,directory item)
+                                                  item)
+                                              result)))
+                                (loop (cdr rest)))))
+                          (unless (%tramp-nonnil? #,nosort)
+                            (set! result (sort result string<)))
+                          (when (and (natnump #,count) (> #,count 0))
+                            (set! result (ntake #,count result)))
+                          result))))))))))
+
+    (define-syntax tramp-skeleton-directory-files-and-attributes
+      ;; GNU Emacs's `tramp-skeleton-directory-files-and-attributes`
+      ;; (`tramp.el:3804').
+      (lambda (stx)
+        (let* ((parts (%tramp-skeleton-parts stx 1 5))
+               (req (car parts)) (opt (cadr parts)) (body (list-ref parts 2))
+               (directory (list-ref req 0))
+               (full (list-ref opt 0))
+               (match (list-ref opt 1))
+               (nosort (list-ref opt 2))
+               (id-format (list-ref opt 3))
+               (count (list-ref opt 4))
+               (ids (%tramp-parsed-ids directory))
+               (v-id (list-ref ids 0))
+               (localname-id (list-ref ids 6)))
+          (%tramp-parsed-let
+           ids #`(expand-file-name #,directory)
+           (list
+            #`(tramp-barf-if-file-missing
+                #,v-id #,directory
+                (if (not (file-directory-p #,directory))
+                    (error "peculiar error")
+                    (let* ((temp
+                            (copy-tree
+                             (mapcar
+                              (lambda (x)
+                                (cons
+                                 (car x)
+                                 (tramp-convert-file-attributes
+                                  #,v-id
+                                  (expand-file-name (car x) #,localname-id)
+                                  #,id-format (cdr x))))
+                              (with-tramp-file-property
+                                  #,v-id #,localname-id
+                                  "directory-files-and-attributes"
+                                #,@body))))
+                           (result '()))
+                      (let loop ((rest temp))
+                        (when (pair? rest)
+                          (let ((item (car rest)))
+                            (when (or (%tramp-nil? #,match)
+                                      (string-match-p #,match (car item)))
+                              (when (%tramp-nonnil? #,full)
+                                (set-car! item
+                                          (expand-file-name (car item)
+                                                            #,directory)))
+                              (set! result (cons item result)))
+                            (loop (cdr rest)))))
+                      (unless (%tramp-nonnil? #,nosort)
+                        (set! result
+                              (sort result
+                                    (lambda (x y) (string< (car x) (car y))))))
+                      (when (and (natnump #,count) (> #,count 0))
+                        (set! result (ntake #,count result)))
+                      (or result
+                          (tramp-handle-directory-files-and-attributes
+                           #,directory #,full #,match #,nosort
+                           #,id-format #,count))))))))))
+
+    (define-syntax tramp-skeleton-expand-file-name
+      ;; GNU Emacs's `tramp-skeleton-expand-file-name` (`tramp.el:3847').
+      (lambda (stx)
+        (let* ((parts (%tramp-skeleton-parts stx 1 1))
+               (req (car parts)) (opt (cadr parts)) (body (list-ref parts 2))
+               (name (list-ref req 0))
+               (dir (list-ref opt 0))
+               (ctx name)
+               (name-id (datum->syntax ctx 'name))
+               (dir-id (datum->syntax ctx 'dir))
+               (ids (%tramp-parsed-ids ctx))
+               (v-id (list-ref ids 0))
+               (localname-id (list-ref ids 6)))
+          #`(let ((#,dir-id #,dir)
+                  (#,name-id #,name))
+              ;; If DIR is not given, use `default-directory' or "/".
+              (set! #,dir-id (or #,dir-id (default-directory) "/"))
+              ;; Handle empty NAME.
+              (when (string-empty-p #,name-id)
+                (set! #,name-id "."))
+              ;; On MS Windows, some special file names are not returned
+              ;; properly by `file-name-absolute-p'.  If `tramp-syntax' is
+              ;; `simplified', there could be the false positive "/:".
+              (if (or (and (eq? system-type 'windows-nt)
+                           (string-match-p
+                            (rx bol (or (seq alpha ":")
+                                        (seq (literal (or null-device "")) eol)))
+                            #,name-id))
+                      (and (not (tramp-tramp-file-p #,name-id))
+                           (not (tramp-tramp-file-p #,dir-id))))
+                  (tramp-run-real-handler 'expand-file-name
+                                          (list #,name-id #,dir-id))
+                  ;; Unless NAME is absolute, concat DIR and NAME.
+                  (begin
+                    (unless (file-name-absolute-p #,name-id)
+                      (set! #,name-id
+                            (file-name-concat #,dir-id #,name-id)))
+                    ;; Dissect NAME.
+                    #,(%tramp-parsed-let
+                       ids name-id
+                       (list
+                        #`(if (not (tramp-connectable-p #,v-id))
+                              (tramp-drop-volume-letter
+                               (tramp-run-real-handler
+                                'expand-file-name (list #,name-id)))
+                              (begin
+                                ;; Tilde expansion shall be possible also
+                                ;; for quoted localname.
+                                (when (string-prefix-p
+                                       "~" (file-name-unquote #,localname-id))
+                                  (set! #,localname-id
+                                        (file-name-unquote #,localname-id)))
+                                ;; Use tilde for relative localname.
+                                (when (tramp-sh-file-name-handler-p #,v-id)
+                                  (unless (string-match-p
+                                           (rx bos (any "/~")) #,localname-id)
+                                    (set! #,localname-id
+                                          (concat "~/" #,localname-id))))
+                                ;; This does tilde expansion.
+                                #,@body
+                                ;; Tilde expansion is not possible.
+                                (when (and (not (*tramp-tolerate-tilde*))
+                                           (string-prefix-p
+                                            "~" #,localname-id))
+                                  (tramp-error
+                                   #,v-id 'file-error
+                                   "Cannot expand tilde in file `%s'" #,name-id))
+                                ;; Add leading "/" if needed.
+                                (unless (string-match-p
+                                         (rx bos (any "/~")) #,localname-id)
+                                  (set! #,localname-id
+                                        (concat "/" #,localname-id)))
+                                ;; There might be a double slash.  Remove it.
+                                (let loop ()
+                                  (when (string-match "//" #,localname-id)
+                                    (set! #,localname-id
+                                          (replace-match "/" #t #t #,localname-id))
+                                    (loop)))
+                                ;; Do not keep "/..".
+                                (when (string-match-p
+                                       (rx bos "/" (** 1 2 ".") eos)
+                                       #,localname-id)
+                                  (set! #,localname-id "/"))
+                                ;; Do normal `expand-file-name', unless
+                                ;; there are tilde characters in the name.
+                                (call-with-buffer-local
+                                 'default-directory
+                                 tramp-compat-temporary-file-directory
+                                 (lambda ()
+                                   (tramp-make-tramp-file-name
+                                    #,v-id
+                                    (tramp-drop-volume-letter
+                                     (if (string-prefix-p
+                                          "~" #,localname-id)
+                                         #,localname-id
+                                         (tramp-run-real-handler
+                                          'expand-file-name
+                                          (list #,localname-id)))))))))))))))))
+
+    (define-custom *tramp-use-file-attributes* #t
+      "Whether to use \"file-attributes\" connection property for check.
+This is relevant for read, write, and execute permissions.  On some file
+systems using NFS4_ACL, the permission string as returned from `stat' or
+`ls', is not sufficient to provide more fine-grained information.
+This variable is intended as connection-local variable."
+      :version "30.1"
+      :type 'boolean)
+    ;; ^ GNU Emacs's `tramp-use-file-attributes` (`tramp.el:3914').
+
+    (define (tramp-use-file-attributes vec)
+      "Whether to use \"file-attributes\" file property for check."
+      (and (with-current-buffer (tramp-get-connection-buffer vec)
+             (let ((buf (current-buffer)))
+               (cond ((local-variable-p 'tramp-use-file-attributes buf)
+                      (buffer-local-value buf 'tramp-use-file-attributes #f))
+                     ((local-variable-p '*tramp-use-file-attributes* buf)
+                      (buffer-local-value buf '*tramp-use-file-attributes* #f))
+                     (else (*tramp-use-file-attributes*)))))
+           (tramp-file-property-p
+            vec (tramp-file-name-localname vec) "file-attributes")))
+
+    (define-syntax tramp-skeleton-file-exists-p
+      ;; GNU Emacs's `tramp-skeleton-file-exists-p` (`tramp.el:3932').
+      (lambda (stx)
+        (let* ((parts (%tramp-skeleton-parts stx 1 0))
+               (req (car parts)) (body (list-ref parts 2))
+               (filename (list-ref req 0))
+               (ids (%tramp-parsed-ids filename))
+               (v-id (list-ref ids 0))
+               (localname-id (list-ref ids 6)))
+          #`(or (and (%tramp-nonnil? (*minibuffer-completing-file-name*))
+                     (file-name-absolute-p #,filename)
+                     (tramp-string-empty-or-nil-p
+                      (tramp-file-name-localname
+                       (tramp-dissect-file-name #,filename))))
+                 ;; We don't want to run it when `non-essential' is t, or
+                 ;; there is no connection process yet.
+                 (if (tramp-connectable-p #,filename)
+                     #,(%tramp-parsed-let
+                        ids #`(expand-file-name #,filename)
+                        (list
+                         #`(with-tramp-file-property
+                               #,v-id #,localname-id "file-exists-p"
+                             (cond
+                              ;; Examine `file-attributes' cache to see if
+                              ;; request can be satisfied without remote
+                              ;; operation.
+                              ((let ((p (tramp-file-property-p
+                                         #,v-id #,localname-id
+                                         "file-attributes")))
+                                 (if (not (%tramp-nonnil? p))
+                                     #f
+                                     (let ((fa (tramp-get-file-property
+                                                #,v-id #,localname-id
+                                                "file-attributes")))
+                                       (if (%tramp-nonnil? fa)
+                                           (not (stringp
+                                                 (if (pair? fa) (car fa) #f)))
+                                           #f))))
+                               #f)
+                              ;; Symlink to a non-existing target counts as
+                              ;; nil.  Protect against cyclic symbolic links.
+                              ((file-symlink-p #,filename)
+                               (ignore-errors
+                                 (file-exists-p (file-truename #,filename))))
+                              (else #,@body)))))
+                     #f)))))
+
+    (define-syntax tramp-skeleton-file-local-copy
+      ;; GNU Emacs's `tramp-skeleton-file-local-copy` (`tramp.el:3960').
+      (lambda (stx)
+        (let* ((parts (%tramp-skeleton-parts stx 1 0))
+               (req (car parts)) (body (list-ref parts 2))
+               (filename (list-ref req 0))
+               (ids (%tramp-parsed-ids filename))
+               (v-id (list-ref ids 0)))
+          (%tramp-parsed-let
+           ids #`(file-truename #,filename)
+           (list
+            #`(tramp-barf-if-file-missing
+                #,v-id #,filename
+                (or (let ((tmpfile
+                           (tramp-compat-make-temp-file #,filename)))
+                      #,@body
+                      (run-hooks 'tramp-handle-file-local-copy-hook)
+                      tmpfile)
+                    ;; Trigger the `file-missing' error.
+                    (error "peculiar error"))))))))
+
+    (define-syntax tramp-skeleton-file-truename
+      ;; GNU Emacs's `tramp-skeleton-file-truename` (`tramp.el:3975').
+      (lambda (stx)
+        (let* ((parts (%tramp-skeleton-parts stx 1 0))
+               (req (car parts)) (body (list-ref parts 2))
+               (filename (list-ref req 0))
+               (ids (%tramp-parsed-ids filename))
+               (v-id (list-ref ids 0))
+               (localname-id (list-ref ids 6)))
+          #`(funcall
+             (if (directory-name-p #,filename)
+                 file-name-as-directory identity)
+             (funcall
+              (if (file-name-quoted-p #,filename)
+                  file-name-quote identity)
+              #,(%tramp-parsed-let
+                 ids #`(file-name-unquote (expand-file-name #,filename))
+                 (list
+                  #`(tramp-make-tramp-file-name
+                     #,v-id
+                     (with-tramp-file-property
+                         #,v-id #,localname-id "file-truename"
+                       (let ((result (begin #,@body)))
+                         ;; Detect cycle.
+                         (when (and (file-symlink-p #,filename)
+                                    (string-equal result #,localname-id))
+                           (tramp-error
+                            #,v-id 'file-error
+                            "Apparent cycle of symbolic links for %s"
+                            #,filename))
+                         ;; If the resulting localname looks remote, we
+                         ;; must quote it for security reasons.
+                         (when (tramp-tramp-file-p result)
+                           (set! result (file-name-quote result 'top)))
+                         ;; Remove possible trailing slash.
+                         (directory-file-name result)))))))))))
+
+    (define-syntax tramp-skeleton-make-directory
+      ;; GNU Emacs's `tramp-skeleton-make-directory` (`tramp.el:4005').
+      (lambda (stx)
+        (let* ((parts (%tramp-skeleton-parts stx 1 1))
+               (req (car parts)) (opt (cadr parts)) (body (list-ref parts 2))
+               (dir (list-ref req 0))
+               (parents (list-ref opt 0))
+               (ctx dir)
+               (dir-id (datum->syntax ctx 'dir))
+               (par-id (datum->syntax ctx 'par))
+               (ids (%tramp-parsed-ids ctx))
+               (v-id (list-ref ids 0))
+               (localname-id (list-ref ids 6)))
+          #`(let* ((#,dir-id
+                    (directory-file-name (expand-file-name #,dir)))
+                   (#,par-id (file-name-directory #,dir-id)))
+              #,(%tramp-parsed-let
+                 ids dir-id
+                 (list
+                  #`(begin
+                      (when (and (%tramp-nil? #,parents)
+                                 (file-exists-p #,dir-id))
+                        (tramp-error #,v-id 'file-already-exists #,dir-id))
+                      ;; Make missing directory parts.
+                      (when (%tramp-nonnil? #,parents)
+                        (unless (file-directory-p #,par-id)
+                          (make-directory #,par-id #,parents)))
+                      ;; Just do it.
+                      (if (file-exists-p #,dir-id)
+                          #t
+                          (begin
+                            (tramp-flush-file-properties
+                             #,v-id #,localname-id)
+                            #,@body
+                            #f)))))))))
+
+    (define-syntax tramp-skeleton-make-process
+      ;; GNU Emacs's `tramp-skeleton-make-process` (`tramp.el:4024').
+      (lambda (stx)
+        (let* ((parts (%tramp-skeleton-parts stx 3 0))
+               (req (car parts)) (body (list-ref parts 2))
+               (args (list-ref req 0))
+               (null-command (list-ref req 1))
+               (stderr-file (list-ref req 2))
+               (ctx args)
+               (name-id (datum->syntax ctx 'name))
+               (buffer-id (datum->syntax ctx 'buffer))
+               (command-id (datum->syntax ctx 'command))
+               (coding-id (datum->syntax ctx 'coding))
+               (noquery-id (datum->syntax ctx 'noquery))
+               (connection-type-id (datum->syntax ctx 'connection-type))
+               (filter-id (datum->syntax ctx 'filter))
+               (sentinel-id (datum->syntax ctx 'sentinel))
+               (stderr-id (datum->syntax ctx 'stderr))
+               (orig-command-id (datum->syntax ctx 'orig-command))
+               (ids (%tramp-parsed-ids (datum->syntax ctx 'default-directory)))
+               (v-id (list-ref ids 0)))
+          #`(if (%tramp-nonnil? #,args)
+                #,(%tramp-parsed-let
+                 ids #`(expand-file-name default-directory)
+                 (list
+                  #`(let ((#,name-id (plist-get #,args ':name))
+                           (#,buffer-id (plist-get #,args ':buffer))
+                           (#,command-id (plist-get #,args ':command))
+                           (#,coding-id (plist-get #,args ':coding))
+                           (#,noquery-id (plist-get #,args ':noquery))
+                           (#,connection-type-id
+                            (or (plist-get #,args ':connection-type)
+                                (*process-connection-type*)))
+                           (#,filter-id (plist-get #,args ':filter))
+                           (#,sentinel-id (plist-get #,args ':sentinel))
+                           (#,stderr-id (plist-get #,args ':stderr)))
+                      (unless (stringp #,name-id)
+                        (error "Wrong type argument: stringp, ~s" #,name-id))
+                      (unless (or (bufferp #,buffer-id)
+                                  (string-or-null-p #,buffer-id))
+                        (error "Wrong type argument: bufferp, ~s" #,buffer-id))
+                      (unless (or (pair? #,command-id)
+                                  (and (%tramp-nonnil? #,null-command)
+                                       (%tramp-nil? #,command-id)))
+                        (error "Wrong type argument: consp, ~s" #,command-id))
+                      (for-each
+                       (lambda (arg)
+                         (unless (stringp arg)
+                           (error "Wrong type argument: stringp, ~s" arg)))
+                       (or #,command-id '()))
+                      (unless (or (%tramp-nil? #,coding-id)
+                                  (and (symbolp #,coding-id)
+                                       (memq #,coding-id (coding-system-list)))
+                                  (and (pair? #,coding-id)
+                                       (memq (car #,coding-id)
+                                             (coding-system-list))
+                                       (memq (cdr #,coding-id)
+                                             (coding-system-list))))
+                        (error "Wrong type argument: symbolp, ~s" #,coding-id))
+                      (when (eq? #,connection-type-id #t)
+                        (set! #,connection-type-id 'pty))
+                      (unless (or (and (pair? #,connection-type-id)
+                                       (memq (car #,connection-type-id)
+                                             '(#f pipe pty))
+                                       (memq (cdr #,connection-type-id)
+                                             '(#f pipe pty)))
+                                  (memq #,connection-type-id '(#f pipe pty)))
+                        (error "Wrong type argument: symbolp, ~s"
+                               #,connection-type-id))
+                      (unless (or (%tramp-nil? #,filter-id)
+                                  (eq? #,filter-id #t)
+                                  (functionp #,filter-id))
+                        (error "Wrong type argument: functionp, ~s"
+                               #,filter-id))
+                      (unless (or (%tramp-nil? #,sentinel-id)
+                                  (functionp #,sentinel-id))
+                        (error "Wrong type argument: functionp, ~s"
+                               #,sentinel-id))
+                      (unless (or (%tramp-nil? #,stderr-id)
+                                  (bufferp #,stderr-id)
+                                  (and (%tramp-nonnil? #,stderr-file)
+                                       (stringp #,stderr-id)))
+                        (error "Wrong type argument: bufferp, ~s" #,stderr-id))
+                      (when (and (stringp #,stderr-id)
+                                 (not (tramp-equal-remote
+                                       default-directory #,stderr-id)))
+                        (error "Wrong stderr: ~a" #,stderr-id))
+                      (let ((#,name-id
+                             (tramp-get-unique-process-name #,name-id))
+                            (#,buffer-id
+                             (if (%tramp-nonnil? #,buffer-id)
+                                 (get-buffer-create #,buffer-id)
+                                 ;; BUFFER can be nil.  We use a temporary
+                                 ;; buffer.
+                                 (generate-new-buffer tramp-temp-buffer-name)))
+                            (#,orig-command-id #,command-id))
+                        #,@body))
+                  ))
+                #f))))
+
+    (define-syntax tramp-skeleton-make-symbolic-link
+      ;; GNU Emacs's `tramp-skeleton-make-symbolic-link`
+      ;; (`tramp.el:4084').
+      (lambda (stx)
+        (let* ((parts (%tramp-skeleton-parts stx 2 1))
+               (req (car parts)) (opt (cadr parts)) (body (list-ref parts 2))
+               (target (list-ref req 0))
+               (linkname (list-ref req 1))
+               (ok-if-already-exists (list-ref opt 0))
+               (ids (%tramp-parsed-ids linkname))
+               (v-id (list-ref ids 0))
+               (localname-id (list-ref ids 6)))
+          (%tramp-parsed-let
+           ids #`(expand-file-name #,linkname)
+           (list
+            #`(begin
+                ;; If TARGET is a Tramp name, use just the localname
+                ;; component.  Don't check for a proper method.
+                (parameterize ((*non-essential* #t))
+                  (when (and (tramp-tramp-file-p #,target)
+                             (tramp-file-name-equal-p
+                              #,v-id (tramp-dissect-file-name #,target)))
+                    (set! #,target
+                          (tramp-file-local-name
+                           (expand-file-name #,target))))
+                  ;; There could be a cyclic link.
+                  (tramp-flush-file-properties
+                   #,v-id
+                   (tramp-drop-volume-letter
+                    (expand-file-name
+                     #,target
+                     (tramp-file-local-name default-directory)))))
+                ;; If TARGET is still remote, quote it.
+                (if (tramp-tramp-file-p #,target)
+                    (make-symbolic-link
+                     (file-name-quote #,target 'top)
+                     #,linkname #,ok-if-already-exists)
+                    (begin
+                      ;; Do the 'confirm if exists' thing.
+                      (when (file-exists-p #,linkname)
+                        ;; What to do?
+                        (if (or (%tramp-nil? #,ok-if-already-exists)
+                                (and (number? #,ok-if-already-exists)
+                                     (not (yes-or-no-p
+                                           (format
+                                            "File %s already exists; make it a link anyway?"
+                                            #,localname-id)))))
+                            (tramp-error
+                             #,v-id 'file-already-exists #,localname-id)
+                            (delete-file #,linkname)))
+                      ;; We must also flush the cache of the directory,
+                      ;; because `file-attributes' reads values from there.
+                      (tramp-flush-file-properties #,v-id #,localname-id)
+                      #,@body))))))))
+
+    (define-syntax tramp-skeleton-process-file
+      ;; GNU Emacs's `tramp-skeleton-process-file` (`tramp.el:4129').
+      (lambda (stx)
+        (let* ((parts (%tramp-skeleton-parts stx 1 4))
+               (req (car parts)) (opt (cadr parts)) (body (list-ref parts 2))
+               (_program (list-ref req 0))
+               (infile (list-ref opt 0))
+               (destination (list-ref opt 1))
+               (ctx infile)
+               (command-id (datum->syntax ctx 'command))
+               (input-id (datum->syntax ctx 'input))
+               (tmpinput-id (datum->syntax ctx 'tmpinput))
+               (stderr-id (datum->syntax ctx 'stderr))
+               (tmpstderr-id (datum->syntax ctx 'tmpstderr))
+               (outbuf-id (datum->syntax ctx 'outbuf))
+               (ret-id (datum->syntax ctx 'ret))
+               (ids (%tramp-parsed-ids (datum->syntax ctx 'default-directory)))
+               (v-id (list-ref ids 0)))
+          (%tramp-parsed-let
+           ids #`(expand-file-name default-directory)
+           (list
+            #`(begin
+                ;; The implementation is not complete yet.
+                (when (and (number? #,destination)
+                           (zerop #,destination))
+                  (tramp-error
+                   #,v-id 'remote-file-error
+                   "Implementation does not handle immediate return"))
+                (let ((#,command-id #f) (#,input-id #f) (#,tmpinput-id #f)
+                      (#,stderr-id #f) (#,tmpstderr-id #f)
+                      (#,outbuf-id #f) (#,ret-id #f))
+                  ;; Determine input.
+                  (if (%tramp-nil? #,infile)
+                      (set! #,input-id (tramp-get-remote-null-device #,v-id))
+                      (begin
+                        (set! #,infile
+                              (file-name-unquote (expand-file-name #,infile)))
+                        (if (tramp-equal-remote default-directory #,infile)
+                            ;; INFILE is on the same remote host.
+                            (set! #,input-id
+                                  (tramp-unquote-file-local-name #,infile))
+                            ;; INFILE must be copied to remote host.
+                            (begin
+                              (set! #,input-id
+                                    (tramp-make-tramp-temp-file #,v-id))
+                              (set! #,tmpinput-id
+                                    (tramp-make-tramp-file-name
+                                     #,v-id #,input-id))
+                              (copy-file #,infile #,tmpinput-id #t)))))
+                  ;; Determine output.
+                  (cond
+                   ;; Just a buffer.
+                   ((bufferp #,destination)
+                    (set! #,outbuf-id #,destination))
+                   ;; A buffer name.
+                   ((stringp #,destination)
+                    (set! #,outbuf-id
+                          (get-buffer-create #,destination)))
+                   ;; (REAL-DESTINATION ERROR-DESTINATION)
+                   ((pair? #,destination)
+                    ;; output.
+                    (cond
+                     ((bufferp (car #,destination))
+                      (set! #,outbuf-id (car #,destination)))
+                     ((stringp (car #,destination))
+                      (set! #,outbuf-id
+                            (get-buffer-create (car #,destination))))
+                     ((%tramp-nonnil? (car #,destination))
+                      (set! #,outbuf-id (current-buffer))))
+                    ;; stderr.
+                    (cond
+                     ((stringp (if (pair? (cdr #,destination))
+                                   (car (cdr #,destination)) #f))
+                      (set-car! (cdr #,destination)
+                                (expand-file-name
+                                 (car (cdr #,destination))))
+                      (if (tramp-equal-remote
+                           default-directory (car (cdr #,destination)))
+                          ;; stderr is on the same remote host.
+                          (set! #,stderr-id
+                                (tramp-unquote-file-local-name
+                                 (car (cdr #,destination))))
+                          ;; stderr must be copied to remote host.  The
+                          ;; temporary file will be deleted after execution.
+                          (begin
+                            (set! #,stderr-id
+                                  (tramp-make-tramp-temp-file #,v-id))
+                            (set! #,tmpstderr-id
+                                  (tramp-make-tramp-file-name
+                                   #,v-id #,stderr-id)))))
+                     ;; stderr to be discarded.
+                     ((%tramp-nil?
+                       (if (pair? (cdr #,destination))
+                           (car (cdr #,destination)) #f))
+                      (set! #,stderr-id
+                            (tramp-get-remote-null-device #,v-id)))
+                     ((eq? (if (pair? (cdr #,destination))
+                               (car (cdr #,destination)) #f)
+                           tramp-cache-undefined)
+                      ;; stderr is not implemented.
+                      (tramp-warning #,v-id "%s" "STDERR not supported"))))
+                   ;; t
+                   ((%tramp-nonnil? #,destination)
+                    (set! #,outbuf-id (current-buffer))))
+                  #,@body
+                  ;; Provide error file.
+                  (when #,tmpstderr-id
+                    (rename-file #,tmpstderr-id
+                                 (car (cdr #,destination)) #t))
+                  ;; Cleanup.  We remove all file cache values for the
+                  ;; connection, because the remote process could have
+                  ;; changed them.
+                  (when #,tmpinput-id (delete-file #,tmpinput-id))
+                  (when (*process-file-side-effects*)
+                    (tramp-flush-directory-properties #,v-id "/"))
+                  ;; Return exit status.
+                  (if (equal? #,ret-id -1)
+                      (keyboard-quit)
+                      #,ret-id))))))))
+
+    (define-custom *tramp-inhibit-errors-if-setting-file-attributes-fail* #f
+      "Whether to warn only if `tramp-*-set-file-{modes,times,uid-gid}' fails."
+      :version "30.1"
+      :type 'boolean)
+    ;; ^ GNU Emacs's `tramp-inhibit-errors-if-setting-file-attributes-fail`
+    ;; (`tramp.el:4208').
+
+    (define-syntax tramp-skeleton-set-file-modes-times-uid-gid
+      ;; GNU Emacs's `tramp-skeleton-set-file-modes-times-uid-gid`
+      ;; (`tramp.el:4215').
+      (lambda (stx)
+        (let* ((parts (%tramp-skeleton-parts stx 1 0))
+               (req (car parts)) (body (list-ref parts 2))
+               (filename (list-ref req 0))
+               (ids (%tramp-parsed-ids filename))
+               (v-id (list-ref ids 0))
+               (localname-id (list-ref ids 6)))
+          (%tramp-parsed-let
+           ids #`(expand-file-name #,filename)
+           (list
+            #`(tramp-barf-if-file-missing
+                #,v-id #,filename
+                (if (not (file-exists-p #,filename))
+                    (error "peculiar error")
+                    (begin
+                      (with-tramp-saved-file-properties
+                          #,v-id #,localname-id
+                          '("file-directory-p" "file-exists-p"
+                            "file-symlink-p" "file-truename")
+                        (tramp-flush-file-properties
+                         #,v-id #,localname-id))
+                      (guard (err
+                              (else
+                               (if (*tramp-inhibit-errors-if-setting-file-attributes-fail*)
+                                   (display-warning
+                                    'tramp (error-message-string err))
+                                   (raise err))))
+                        #,@body)))))))))
+
+    (define-syntax tramp-skeleton-write-region
+      ;; GNU Emacs's `tramp-skeleton-write-region` (`tramp.el:4239').
+      ;;
+      ;; The primitive locks (`file-locked-p', `lock-file',
+      ;; `unlock-file') and the extended-attributes pair are not ported
+      ;; yet; the generated code names them as Emacs's does, and they
+      ;; are added with those primitives.
+      (lambda (stx)
+        (let* ((parts (%tramp-skeleton-parts stx 7 0))
+               (req (car parts)) (body (list-ref parts 2))
+               (start (list-ref req 0))
+               (end (list-ref req 1))
+               (filename (list-ref req 2))
+               (append (list-ref req 3))
+               (visit (list-ref req 4))
+               (lockname (list-ref req 5))
+               (mustbenew (list-ref req 6))
+               (ctx filename)
+               (filename-id (datum->syntax ctx 'filename))
+               (lockname-id (datum->syntax ctx 'lockname))
+               (handler-id (datum->syntax ctx 'handler))
+               (coding-system-used-id (datum->syntax ctx 'coding-system-used))
+               (file-locked-id (datum->syntax ctx 'file-locked))
+               (uid-id (datum->syntax ctx 'uid))
+               (gid-id (datum->syntax ctx 'gid))
+               (attributes-id (datum->syntax ctx 'attributes))
+               (curbuf-id (datum->syntax ctx 'curbuf))
+               (need-chown-id (datum->syntax ctx 'need-chown))
+               (ids (%tramp-parsed-ids ctx))
+               (v-id (list-ref ids 0))
+               (localname-id (list-ref ids 6)))
+          #`(let* ((#,filename-id (expand-file-name #,filename))
+                   (#,lockname-id
+                    (file-truename (or #,lockname #,filename-id)))
+                   (#,handler-id
+                    (and (stringp #,visit)
+                         (parameterize
+                             ((*inhibit-file-name-handlers*
+                               (cons tramp-file-name-handler
+                                     (cons 'tramp-crypt-file-name-handler
+                                           (or (*inhibit-file-name-handlers*)
+                                               '()))))
+                              (*inhibit-file-name-operation* 'write-region))
+                           (find-file-name-handler #,visit 'write-region))))
+                   ;; We use this to save the value of
+                   ;; `last-coding-system-used' after writing the tmp file.
+                   (#,coding-system-used-id #f))
+              #,(%tramp-parsed-let
+                 ids filename-id
+                 (list
+                  #`(if #,handler-id
+                        (begin
+                          (tramp-message
+                           #,v-id 5
+                           "Calling handler `%s' for visiting `%s'"
+                           #,handler-id #,visit)
+                          (#,handler-id 'write-region
+                                        #,start #,end #,filename-id #,append
+                                        #,visit #,lockname-id #,mustbenew))
+                        (begin
+                          (when (and (%tramp-nonnil? #,mustbenew)
+                                     (file-exists-p #,filename-id)
+                                     (or (eq? #,mustbenew 'excl)
+                                         (not (y-or-n-p
+                                               (format
+                                                "File %s exists; overwrite anyway?"
+                                                #,filename-id)))))
+                            (tramp-error
+                             #,v-id 'file-already-exists #,filename-id))
+                          (let ((#,file-locked-id
+                                 (eq? (file-locked-p #,lockname-id) #t))
+                                (#,uid-id
+                                 (or (file-attribute-user-id
+                                      (file-attributes #,filename-id 'integer))
+                                     (tramp-get-remote-uid #,v-id 'integer)))
+                                (#,gid-id
+                                 (or (file-attribute-group-id
+                                      (file-attributes #,filename-id 'integer))
+                                     (tramp-get-remote-gid #,v-id 'integer)))
+                                (#,attributes-id
+                                 (file-extended-attributes #,filename-id))
+                                (#,curbuf-id (current-buffer)))
+                            ;; Lock file.
+                            (when (and (not (auto-save-file-name-p
+                                             (file-name-nondirectory
+                                              #,filename-id)))
+                                       (tramp-tramp-file-p #,lockname-id)
+                                       (not #,file-locked-id))
+                              (set! #,file-locked-id #t)
+                              (lock-file #,lockname-id))
+                            ;; The body.
+                            (parameterize ((*last-coding-system-used* #f))
+                              (let ((#,need-chown-id #t))
+                                #,@body
+                                ;; We must also flush the cache of the
+                                ;; directory, because `file-attributes'
+                                ;; reads the values from there.
+                                (tramp-flush-file-properties
+                                 #,v-id #,localname-id)
+                                ;; Set the "file-exists-p" file property,
+                                ;; because it is likely that it is needed
+                                ;; shortly after `write-region'.
+                                (tramp-set-file-property
+                                 #,v-id #,localname-id "file-exists-p" #t)
+                                ;; Set file modification time.
+                                (when (or (eq? #,visit #t)
+                                          (stringp #,visit))
+                                  (let ((file-attr
+                                         (file-attributes
+                                          #,filename-id 'integer)))
+                                    (when (%tramp-nonnil? file-attr)
+                                      (set-visited-file-modtime
+                                       (or (file-attribute-modification-time
+                                            file-attr)
+                                           (current-time)))
+                                      (when (and (= (file-attribute-user-id
+                                                     file-attr)
+                                                    #,uid-id)
+                                                 (= (file-attribute-group-id
+                                                     file-attr)
+                                                    #,gid-id))
+                                        (set! #,need-chown-id #f)))))
+                                ;; Set the ownership.
+                                (when #,need-chown-id
+                                  (tramp-set-file-uid-gid
+                                   #,filename-id #,uid-id #,gid-id))
+                                ;; Set extended attributes.  We ignore
+                                ;; possible errors, because ACL strings or
+                                ;; SELinux contexts could be incompatible.
+                                (when #,attributes-id
+                                  (ignore-errors
+                                    (set-file-extended-attributes
+                                     #,filename-id #,attributes-id)))
+                                ;; Unlock file.
+                                (when #,file-locked-id
+                                  (unlock-file #,lockname-id))
+                                ;; Sanity check.
+                                (unless (equal? #,curbuf-id
+                                                (current-buffer))
+                                  (tramp-error
+                                   #,v-id 'file-error
+                                   "Buffer has changed from `%s' to `%s'"
+                                   #,curbuf-id (current-buffer)))
+                                (when (and (%tramp-nil? noninteractive)
+                                           (or (eq? #,visit #t)
+                                               (string-or-null-p #,visit)))
+                                  (tramp-message
+                                   #,v-id 0 "Wrote %s" #,filename-id))
+                                (run-hooks 'tramp-handle-write-region-hook))))))
+                        ;; Make `last-coding-system-used' have the right
+                        ;; value.
+                        #`(if #,coding-system-used-id
+                            (*last-coding-system-used*
+                             #,coding-system-used-id)
+                            #f)))))))
+
+    (define tramp-handle-file-local-copy-hook (make-parameter '()))
+    ;; ^ GNU Emacs's `tramp-handle-file-local-copy-hook` (`tramp.el:4354').
+    (register-hook! 'tramp-handle-file-local-copy-hook
+                    (lambda (symbol) (tramp-handle-file-local-copy-hook))
+                    (lambda (symbol value)
+                      (tramp-handle-file-local-copy-hook value))
+                    tramp-handle-file-local-copy-hook)
+
+    (define tramp-handle-write-region-hook (make-parameter '()))
+    ;; ^ GNU Emacs's `tramp-handle-write-region-hook` (`tramp.el:4357').
+    (register-hook! 'tramp-handle-write-region-hook
+                    (lambda (symbol) (tramp-handle-write-region-hook))
+                    (lambda (symbol value)
+                      (tramp-handle-write-region-hook value))
+                    tramp-handle-write-region-hook)
 
     ;; The startup hooks run at the very end of the library, as
     ;; `tramp--startup-hook` does in Emacs.

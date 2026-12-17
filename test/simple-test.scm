@@ -30,7 +30,7 @@
        *last-command* current-kill
        next-error previous-error recenter-top-bottom
        next-line previous-line *next-line-add-newlines*
-       special-mode special-mode-hook)
+       special-mode special-mode-hook *process-file-side-effects*)
  (only (schemacs textprop) put-text-property)
  (only (schemacs keyboard) key-binding)
  (only (schemacs subr) kbd add-hook remove-hook)
@@ -355,3 +355,16 @@
             (point)
             (buffer-substring-no-properties 1 (point-max))))))
 (test-end "schemacs_simple_next_line_add_newlines")
+
+(test-begin "schemacs_simple_process_file_side_effects")
+(test-equal "process-file-side-effects defaults to true"
+  #t
+  (*process-file-side-effects*))
+(test-equal "process-file-side-effects can be bound"
+  '(#f #t)
+  (parameterize ((*process-file-side-effects* #f))
+    (list (*process-file-side-effects*)
+          (begin
+            (parameterize ((*process-file-side-effects* #t))
+              (*process-file-side-effects*))))))
+(test-end "schemacs_simple_process_file_side_effects")

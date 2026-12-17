@@ -43060,3 +43060,82 @@ Tests: `test/callproc-test.scm` pins expansion of `~/` for the shell
 child, `test/eshell/em-cmpl-test.scm` the completion path, and
 `tools/pty-check.py`'s `eshell-completion` completes `AG` to
 `AGENTS.md` in a live terminal editor.
+
+# TRAMP skeleton macros (`tramp.el:3719'-`:4357'`) (2026-12-18)
+
+The Skeleton macros section of `tramp.el` and the four small general
+primitives its generated code stands on are ported.
+
+* `schemacs/net/tramp.scm` now has `%tramp-nonnil?`/`%tramp-nil?`,
+  `%tramp-skel-id`/`%tramp-skel-ids`, `%tramp-syntax-list`/
+  `%tramp-skeleton-parts`, `%tramp-parsed-ids`/`%tramp-parsed-let`, the
+  `*tramp-tolerate-tilde*` parameter, the
+  `*tramp-sh-file-name-handler-p-function*` seam and
+  `tramp-sh-file-name-handler-p`, all fifteen `tramp-skeleton-*` macros
+  (`copy-directory' through `write-region'), the
+  `*tramp-use-file-attributes*` option and its reader,
+  `*tramp-inhibit-errors-if-setting-file-attributes-fail*`, and the two
+  hook parameters `tramp-handle-file-local-copy-hook` and
+  `tramp-handle-write-region-hook` registered through the hook table.
+* `schemacs/fns.scm`: `ntake` (`fns.c:1713').
+  `schemacs/subr.scm`: `string-or-null-p` (`subr.el:4749').
+  `schemacs/simple.scm`: `*process-file-side-effects*` (`simple.el:5268',
+  a parameter because callers `let`-bind it).
+  `schemacs/files.scm`: `*remote-file-name-inhibit-delete-by-moving-to-trash*`
+  (`files.el:6933', a `define-custom`).
+
+## Departures in the skeleton port
+
+* **Hygiene is done explicitly.** Emacs's `defmacro`s splice backend
+  forms into templates; Guile's `syntax-case`/`quasisyntax` is hygienic,
+  so the identifiers a backend BODY must see (`v`, `method`, `user`,
+  `domain`, `host`, `port`, `localname`, `hop`, and each macro's local
+  variables) are created with `datum->syntax` using the caller's
+  syntax context, the same mechanism `with-parsed-tramp-file-name`
+  already uses. Template-introduced names resolve in this library.
+  Unlike a raw `syntax-rules` translation, a backend body can therefore
+  refer to `v`/`localname`/`handler`/`coding-system-used` and assign
+  to them.
+* **`when`/`unless` used as values are explicit `if`s**, and every
+  Emacs nil test on a possibly-empty list uses `%tramp-nonnil?`/
+  `%tramp-nil?` (`#f` and `'()` are both nil here). Emacs format
+  strings in `tramp-error`/`tramp-warning`/`format` keep `%s`/`%S`;
+  plain `error` calls use Guile `~a`/`~s`.
+* **`tramp-skeleton-write-region` names four primitives this tree has
+  not ported yet**: `file-locked-p`, `lock-file`, `unlock-file` and
+  `file-extended-attributes`/`set-file-extended-attributes`. They are
+  deliberately left as calls in the generated code, to be supplied by
+  the file-lock/extended-attributes pass; no stub pretends to lock.
+  The same applies to helper functions defined later in `tramp.el`
+  (`tramp-equal-remote`, `tramp-set-file-uid-gid`,
+  `tramp-get-remote-uid`/`-gid`, `tramp-get-remote-null-device`,
+  `tramp-make-tramp-temp-file`, `tramp-convert-file-attributes`,
+  `tramp-handle-directory-files-and-attributes`); they arrive with the
+  Common File Name Handler Functions tranche before any backend uses
+  these macros.
+* `tramp-sh-file-name-handler-p` is a seam over
+  `*tramp-sh-file-name-handler-p-function*` (default `#f`) until
+  `tramp-sh.el` is ported, rather than an unimplemented name.
+* `tramp-tolerate-tilde` is a parameter `*tramp-tolerate-tilde*` because
+  `tramp-skeleton-expand-file-name` and backends let-bind it;
+  `tramp-handle-file-local-copy-hook`/`tramp-handle-write-region-hook`
+  are unstarred hook parameters, following `tramp-unload-hook`.
+* In `tramp-skeleton-write-region`, the dynamic binding of
+  `last-coding-system-used` is `parameterize` of
+  `*last-coding-system-used*`, and the body sees and sets the
+  caller-context variable `coding-system-used` exactly as Emacs's
+  `let*` does. `find-file-name-handler` is called on the handler
+  procedure; the handler invocation is a direct Scheme call because
+  handlers here are procedures, not symbols.
+* `tramp-skeleton-expand-file-name` uses
+  `call-with-buffer-local 'default-directory` where Emacs has a `let`
+  of the buffer-local; `tramp-run-real-handler` receives the operation
+  *symbol* `'expand-file-name`, as every other call in this tree does.
+
+Tests: `test/fns-test.scm` (`ntake`), `test/subr-test.scm`
+(`string-or-null-p`), `test/simple-test.scm`
+(`*process-file-side-effects*`), `test/files-test.scm`
+(`*remote-file-name-inhibit-delete-by-moving-to-trash*`) and
+`test/net/tramp-test.scm` (seams, hooks, and expand-file-name/
+make-process skeleton expansion). A compiled consumer library
+exercising all fifteen macros builds cleanly.

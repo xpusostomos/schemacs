@@ -9,8 +9,10 @@
               set!buffer-default-directory)
         (only (schemacs simple) *non-essential*)
         (only (schemacs fileio) *file-name-handler-alist*)
-        (only (schemacs files) make-temp-file)
+        (only (schemacs files) make-temp-file expand-file-name)
         (only (schemacs subr) with-temp-buffer)
+        (only (schemacs custom) custom-variable-p)
+        (only (schemacs hook-table) hook-name-bound? hook-name-value)
         (only (schemacs diredc) file-name-all-completions)
         (only (schemacs minibuf) *completion-regexp-list*)
         (only (schemacs auth-source) *auth-sources*)
@@ -59,7 +61,12 @@
               tramp-parse-shosts tramp-parse-sconfig
               tramp-parse-shostkeys tramp-parse-sknownhosts
               tramp-parse-putty tramp-parse-netrc
-              tramp-parse-passwd-group tramp-parse-etc-group-group)
+              tramp-parse-passwd-group tramp-parse-etc-group-group
+              *tramp-tolerate-tilde* *tramp-sh-file-name-handler-p-function*
+              tramp-sh-file-name-handler-p
+              tramp-skeleton-expand-file-name tramp-skeleton-make-process
+              *tramp-use-file-attributes* tramp-handle-file-local-copy-hook
+              tramp-handle-write-region-hook)
         (only (schemacs fns) concat nth)
         (only (schemacs format-spec) format-spec-make)
         (only (schemacs editfns) *inhibit-message* user-login-name
@@ -456,5 +463,42 @@
        (tramp-completion-handle-file-name-completion "rh" base)
        (parameterize ((*completion-regexp-list* '("^r")))
          (tramp-completion-handle-file-name-all-completions "" base))))))
+
+  (test-equal "skeleton variables and seams"
+    '(#f #t #f #f #t (#t #t) (() ()))
+    (list (*tramp-tolerate-tilde*)
+          (parameterize ((*tramp-tolerate-tilde* #t))
+            (*tramp-tolerate-tilde*))
+          (*tramp-tolerate-tilde*)
+          (tramp-sh-file-name-handler-p 'x)
+          (parameterize ((*tramp-sh-file-name-handler-p-function*
+                          (lambda (v) #t)))
+            (tramp-sh-file-name-handler-p 'x))
+          (list (custom-variable-p '*tramp-use-file-attributes*)
+                (*tramp-use-file-attributes*))
+          (list (hook-name-value 'tramp-handle-file-local-copy-hook)
+                (hook-name-value 'tramp-handle-write-region-hook))))
+
+  (test-equal "hooks are registered"
+    '(#t #t)
+    (list (hook-name-bound? 'tramp-handle-file-local-copy-hook)
+          (hook-name-bound? 'tramp-handle-write-region-hook)))
+
+  (test-equal "expand-file-name skeleton passes local names through"
+    (list (expand-file-name "foo" "/tmp")
+          (expand-file-name "foo" "/tmp")
+          "/tmp")
+    (with-temp-buffer
+      (list
+       (tramp-skeleton-expand-file-name "foo" "/tmp"
+                                        (set! localname "changed"))
+       (expand-file-name "foo" "/tmp")
+       (tramp-skeleton-expand-file-name "" "/tmp"
+                                        (set! localname "changed")))))
+
+  (test-equal "make-process skeleton answers nil for nil ARGS"
+    #f
+    (let ((args #f))
+      (tramp-skeleton-make-process args #f #f (+ 1 2))))
 
 (test-end "schemacs_net_tramp")

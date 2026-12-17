@@ -409,6 +409,7 @@
    file-size-human-readable-iec
    get-free-disk-space
    *delete-by-moving-to-trash*
+   *remote-file-name-inhibit-delete-by-moving-to-trash*
    *directory-files-no-dot-files-regexp*
    *trash-directory* trash--hexify-table directory-empty-p
    move-file-to-trash
@@ -4211,6 +4212,16 @@ the contents of a directory."
     ;; ^ GNU Emacs's `delete-by-moving-to-trash' (files.el), false by
     ;; default: "Non-nil means `delete-file' and `delete-directory'
     ;; move to the system trash instead of deleting."
+
+    (define-custom *remote-file-name-inhibit-delete-by-moving-to-trash* #f
+      "Whether remote files shall be moved to the Trash.
+This overrules any setting of `delete-by-moving-to-trash'."
+      :version "30.1"
+      :group 'files
+      :type 'boolean)
+    ;; ^ GNU Emacs's `remote-file-name-inhibit-delete-by-moving-to-trash'
+    ;; (`files.el:6933`): read by TRAMP's delete-file and delete-directory
+    ;; skeletons.
 
     (define-command (make-empty-file filename . rest)
       "Create an empty file FILENAME.

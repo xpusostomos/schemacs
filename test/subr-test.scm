@@ -15,7 +15,8 @@
        progress-reporter-text
        *progress-reporter-update-functions*
        *progress-reporter-message-function*
-       delete-consecutive-dups)
+       delete-consecutive-dups
+       string-or-null-p)
  (only (schemacs custom) define-custom)
  (only (schemacs keymap)
        keymap-index keymap-index->events
@@ -666,3 +667,11 @@
         (list done n)))))
 
 (test-end "schemacs_editor_subr_dolist_progress")
+
+(test-begin "schemacs_editor_subr_string_or_null_p")
+
+(test-equal "string-or-null-p accepts strings and both nils only"
+  '(#t #t #t #t #f #f #f)
+  (map string-or-null-p (list "" "x" #f '() 0 'foo 'car)))
+
+(test-end "schemacs_editor_subr_string_or_null_p")
