@@ -285,4 +285,27 @@
     (insert-directory (string-append root "/a.txt") "-l" #f #f)
     (buffer-string)))
 
+(test-begin "schemacs_editor_ls_lisp_options")
+(test-equal "ls-lisp-set-options selects GNU defaults"
+  '(#f #f (links uid gid modes) #t)
+  (parameterize ((*ls-lisp-emulation* #f)
+                 (*ls-lisp-ignore-case* 'old)
+                 (*ls-lisp-dirs-first* 'old)
+                 (*ls-lisp-verbosity* 'old)
+                 (*ls-lisp-use-string-collate* 'old))
+    (ls-lisp-set-options)
+    (list (*ls-lisp-ignore-case*) (*ls-lisp-dirs-first*)
+          (*ls-lisp-verbosity*) (*ls-lisp-use-string-collate*))))
+(test-equal "ls-lisp-set-options selects UNIX defaults"
+  '(#f #f (links uid modes) #f)
+  (parameterize ((*ls-lisp-emulation* 'UNIX)
+                 (*ls-lisp-ignore-case* 'old)
+                 (*ls-lisp-dirs-first* 'old)
+                 (*ls-lisp-verbosity* 'old)
+                 (*ls-lisp-use-string-collate* 'old))
+    (ls-lisp-set-options)
+    (list (*ls-lisp-ignore-case*) (*ls-lisp-dirs-first*)
+          (*ls-lisp-verbosity*) (*ls-lisp-use-string-collate*))))
+(test-end "schemacs_editor_ls_lisp_options")
+
 (test-end "schemacs_editor_ls_lisp")

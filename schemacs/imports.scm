@@ -1268,6 +1268,7 @@
     *filter-buffer-substring-function*
     *find-directory-functions*
     *find-file-hook*
+    *find-file-not-found-functions*
     *find-file-run-dired*
     *find-grep-dired-function*
     *find-library-source-path*
@@ -1521,6 +1522,7 @@
     *log-edit-strip-single-file-name*
     *ls-lisp-block-width*
     *ls-lisp-dirs-first*
+    *ls-lisp-emulation*
     *ls-lisp-format-time-list*
     *ls-lisp-gid-width*
     *ls-lisp-ignore-case*
@@ -2280,6 +2282,7 @@
     abort-recursive-edit
     accept-change-group
     accept-process-output
+    access-file
     access-keymap
     accessible-keymaps
     activate-change-group
@@ -2573,6 +2576,7 @@
     backup-directory-alist
     backup-extract-version
     backup-file-name-p
+    backup-inhibited
     backward-button
     backward-char
     backward-delete-char
@@ -8500,6 +8504,7 @@
     ls-lisp-handle-switches
     ls-lisp-insert-directory
     ls-lisp-sanitize
+    ls-lisp-set-options
     ls-lisp-string-lessp
     ls-lisp-time-index
     ls-lisp-version-lessp
@@ -8519,6 +8524,7 @@
     make-backup-file-name--default-function
     make-backup-file-name-1
     make-backup-file-name-function
+    make-backup-files
     make-bool-vector
     make-buffer-string
     make-button

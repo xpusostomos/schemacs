@@ -74,7 +74,8 @@
               tramp-handle-file-directory-p
               tramp-handle-file-selinux-context
               tramp-handle-file-remote-p
-              tramp-equal-remote tramp-mode-string-to-int)
+              tramp-equal-remote tramp-mode-string-to-int
+              *tramp-allow-unsafe-temporary-files*)
         (only (schemacs fns) concat nth)
         (only (schemacs format-spec) format-spec-make)
         (only (schemacs editfns) *inhibit-message* user-login-name
@@ -544,5 +545,9 @@
   (test-equal "tramp-mode-string-to-int converts ls mode strings"
     '(493 2541)
     (list (tramp-mode-string-to-int "drwxr-xr-x")
-          (tramp-mode-string-to-int "-rwsr-xr-x"))))
+          (tramp-mode-string-to-int "-rwsr-xr-x")))
+  (test-equal "tramp-allow-unsafe-temporary-files is a custom option"
+    '(#f #t)
+    (list (*tramp-allow-unsafe-temporary-files*)
+          (custom-variable-p '*tramp-allow-unsafe-temporary-files*))))
 (test-end "schemacs_net_tramp_common_handlers")

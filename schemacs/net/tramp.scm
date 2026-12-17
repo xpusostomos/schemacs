@@ -111,7 +111,8 @@
           format format-message message current-message system-name
           user-login-name buffer-string *inhibit-message* propertize
           point point-min point-max goto-char eobp forward-line
-          line-end-position buffer-substring)
+          line-end-position line-beginning-position buffer-substring
+          delete-region save-excursion)
     (only (schemacs buffer)
           current-buffer get-buffer get-buffer-create bufferp
           buffer-live-p buffer-local-value set-buffer-local-value!
@@ -134,6 +135,8 @@
           *remote-file-name-inhibit-delete-by-moving-to-trash*
           *remote-file-name-access-timeout*
           directory-abbrev-apply directory-abbrev-make-regexp
+          backup-directory-alist make-backup-files backup-inhibited
+          *ls-lisp-use-insert-directory-program*
           y-or-n-p)
     (only (schemacs fileio)
           *file-name-handler-alist*
@@ -148,7 +151,7 @@
           verify-visited-file-modtime make-directory-internal
           make-temp-file-internal file-user-uid file-group-gid
           file-system-info substitute-in-file-name
-          find-file-name-handler directory-name-p)
+          find-file-name-handler directory-name-p access-file)
     (only (schemacs diredc)
           directory-files directory-files-and-attributes
           file-name-completion file-name-all-completions file-attributes
@@ -164,6 +167,10 @@
     (only (schemacs format-spec) format-spec format-spec-make)
     (only (schemacs symbol-props) get put)
     (only (schemacs env) getenv substitute-env-vars)
+    (only (schemacs textprop) text-property-not-all text-property-any)
+    (only (schemacs ls-lisp) ls-lisp-set-options *ls-lisp-emulation*
+          *ls-lisp-ignore-case* *ls-lisp-dirs-first* *ls-lisp-verbosity*
+          *ls-lisp-use-string-collate*)
     (only (schemacs search) string-match-p string-match match-string
           match-beginning replace-match save-match-data regexp-quote
           re-search-forward)
@@ -441,7 +448,10 @@
           tramp-equal-remote tramp-mode-string-to-int
           tramp-check-cached-permissions tramp-get-home-directory
           tramp-get-remote-uid tramp-get-remote-gid
-          tramp-get-remote-groups)
+          tramp-get-remote-groups
+          *tramp-allow-unsafe-temporary-files*
+          tramp-handle-find-backup-file-name
+          tramp-handle-insert-directory)
 
   (begin
 
@@ -5335,6 +5345,110 @@ existing) are returned."
                    (file-writable-p (file-name-directory filename))))))))
 
 
+
+    (define-custom *tramp-allow-unsafe-temporary-files* #f
+      "Whether root-owned auto-save, backup or lock files can be written to \"/tmp\"."
+      :version "28.1"
+      :type 'boolean)
+    ;; ^ GNU Emacs's `tramp-allow-unsafe-temporary-files`
+    ;; (`tramp.el:4818').
+
+    (define (tramp-handle-find-backup-file-name filename)
+      "Like `find-backup-file-name' for Tramp files."
+      (let ((default-directory (file-name-directory filename)))
+        (if (and (%tramp-nonnil? (make-backup-files)))
+            (with-parsed-tramp-file-name filename #f
+              (let ((result
+                     (parameterize
+                         ((backup-directory-alist
+                           (if (*tramp-backup-directory-alist*)
+                               (mapcar
+                                (lambda (x)
+                                  (cons
+                                   (car x)
+                                   (if (and (stringp (cdr x))
+                                            (file-name-absolute-p (cdr x))
+                                            (not (tramp-tramp-file-p (cdr x))))
+                                       (tramp-make-tramp-file-name v (cdr x))
+                                       (cdr x))))
+                                (*tramp-backup-directory-alist*))
+                               (backup-directory-alist))))
+                       ;; Run plain `find-backup-file-name'.
+                       (tramp-run-real-handler
+                        'find-backup-file-name (list filename)))))
+                ;; Protect against security hole.
+                (when (and (not (*tramp-allow-unsafe-temporary-files*))
+                           (not (%tramp-nonnil? (backup-inhibited)))
+                           (file-in-directory-p
+                            (car result) (temporary-file-directory))
+                           (= (or (file-attribute-user-id
+                                   (file-attributes filename 'integer))
+                                  tramp-unknown-id-integer)
+                              tramp-root-id-integer)
+                           (not (with-tramp-connection-property
+                                    (tramp-get-process v)
+                                    "unsafe-temporary-file"
+                                  (yes-or-no-p
+                                   (concat
+                                    "Backup file on local temporary directory, "
+                                    "do you want to continue?")))))
+                  (tramp-error v 'file-error "Unsafe backup file name"))
+                result))
+            #f)))
+
+    (define (tramp-handle-insert-directory
+             filename switches . rest)
+      "Like `insert-directory' for Tramp files."
+      (let ((wildcard (if (pair? rest) (car rest) #f))
+            (full-directory-p (if (and (pair? rest) (pair? (cdr rest)))
+                                  (cadr rest) #f)))
+        (unless switches (set! switches ""))
+        ;; Mark trailing "/".
+        (when (and (directory-name-p filename)
+                   (not (%tramp-nonnil? full-directory-p)))
+          (set! switches (concat switches "F")))
+        ;; Check, whether directory is accessible.
+        (unless (%tramp-nonnil? wildcard)
+          (access-file filename "Reading directory"))
+        (with-parsed-tramp-file-name (expand-file-name filename) #f
+          (with-tramp-progress-reporter
+              v 0 (format "Opening directory %s" filename)
+            ;; We bind `ls-lisp-emulation' to nil (which is GNU).
+            ;; `ls-lisp-set-options' modifies `ls-lisp-ignore-case',
+            ;; `ls-lisp-dirs-first' and `ls-lisp-verbosity', so we bind them
+            ;; as well.  We don't want to use `insert-directory-program'.
+            (parameterize ((*ls-lisp-emulation* #f)
+                           (*ls-lisp-ignore-case* #f)
+                           (*ls-lisp-dirs-first* #f)
+                           (*ls-lisp-verbosity* #f)
+                           (*ls-lisp-use-insert-directory-program* #f))
+              ;; Set proper options based on `ls-lisp-emulation'.
+              (ls-lisp-set-options)
+              (tramp-run-real-handler
+               'insert-directory
+               (list filename switches wildcard full-directory-p))
+              ;; `ls-lisp' always returns full listings.  We must remove
+              ;; superfluous parts.
+              (unless (string-search "l" switches)
+                (save-excursion
+                  (goto-char (point-min))
+                  (let loop ()
+                    (let ((start
+                           (text-property-not-all
+                            (point) (line-end-position) 'dired-filename #t)))
+                      (when (%tramp-nonnil? start)
+                        (delete-region
+                         start
+                         (or (text-property-any
+                              start (line-end-position) 'dired-filename #t)
+                             (line-end-position)))
+                        (if (= (line-beginning-position) (line-end-position))
+                            ;; Empty line.
+                            (let ((p (point)))
+                              (forward-line)
+                              (delete-region p (point)))
+                            (forward-line))
+                        (loop)))))))))))
 
     ;;------------------------------------------------------------------
     ;; Helpers defined later in tramp.el that the common handlers above

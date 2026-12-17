@@ -97,7 +97,9 @@
    *ls-lisp-gid-width*
    *ls-lisp-size-width*
    *ls-lisp-uid-width*
+   *ls-lisp-emulation*
    *ls-lisp-verbosity*
+   ls-lisp-set-options
    *system-time-locale*
    install-ls-lisp-files!
    ls-lisp--insert-directory
@@ -123,6 +125,55 @@
     ;;----------------------------------------------------------------
     ;; The options
     ;;------------------------------------------------------------------
+
+    (define-custom *ls-lisp-emulation* #f
+      "Platform to emulate: GNU (default), macOS, MS-Windows, UNIX.
+Corresponding value is one of: nil, `MacOS', `MS-Windows', `UNIX'.
+Set this to your preferred value; it need not match the actual platform
+you are using.
+
+This variable does not affect the behavior of ls-lisp directly.
+Rather, it controls the default values for some variables that do:
+`ls-lisp-ignore-case', `ls-lisp-dirs-first', and `ls-lisp-verbosity'.
+
+If you change this variable directly (without using customize)
+after loading `ls-lisp', you should use `ls-lisp-set-options' to
+update the dependent variables."
+      :type '(choice (const :tag "GNU" nil)
+                     (const MacOS)
+                     (const MS-Windows)
+                     (const UNIX))
+      :group 'ls-lisp)
+    ;; ^ GNU Emacs's `ls-lisp-emulation` (`ls-lisp.el:78`).
+
+    (define (ls-lisp-set-options)
+      "Reset the ls-lisp options that depend on `ls-lisp-emulation'."
+      (let ((emulation (*ls-lisp-emulation*)))
+        (cond
+         ((eq? emulation 'MacOS)
+          (*ls-lisp-ignore-case* #t)
+          (*ls-lisp-dirs-first* #f)
+          (*ls-lisp-verbosity* '())
+          (*ls-lisp-use-string-collate* #f))
+         ((eq? emulation 'MS-Windows)
+          (*ls-lisp-ignore-case* #t)
+          (*ls-lisp-dirs-first* #t)
+          (*ls-lisp-verbosity* '(links))
+          (*ls-lisp-use-string-collate* #t))
+         ((eq? emulation 'UNIX)
+          (*ls-lisp-ignore-case* #f)
+          (*ls-lisp-dirs-first* #f)
+          (*ls-lisp-verbosity* '(links uid modes))
+          (*ls-lisp-use-string-collate* #f))
+         (else
+          (*ls-lisp-ignore-case* #f)
+          (*ls-lisp-dirs-first* #f)
+          (*ls-lisp-verbosity* '(links uid gid modes))
+          (*ls-lisp-use-string-collate* #t)))))
+    ;; ^ GNU Emacs's `ls-lisp-set-options` (`ls-lisp.el:70`).  Emacs's
+    ;;   `custom-reevaluate-setting` re-runs each option's standard thunk;
+    ;;   this tree's options have fixed standards, so the GNU/Linux
+    ;;   defaults are selected explicitly here for all four emulations.
 
     (define-custom *ls-lisp-verbosity* '(modes links uid gid)
       "A list of optional file attributes that ls-lisp should display.

@@ -465,6 +465,7 @@
    file-name-sans-versions
    ;; the backup machinery, symbolic modes and directory copying
    version-control dired-kept-versions kept-old-versions kept-new-versions
+   make-backup-files backup-inhibited *find-file-not-found-functions*
    backup-directory-alist copy-directory-create-symlink
    make-backup-file-name-function make-backup-file-name
    make-backup-file-name--default-function make-backup-file-name-1
@@ -7487,6 +7488,36 @@ have fast storage with limited space, such as a RAM disk."
     ;; `make-backup-file-name-1' and `copy-directory' are named as not
     ;; carried rather than faked.
     ;;================================================================
+
+    (define-custom make-backup-files #t
+      "Non-nil means make a backup of a file the first time it is saved.
+This can be done by renaming the file or by copying.
+
+Renaming means that Emacs renames the existing file so that it is a
+backup file, then writes the buffer into a new file.  Any other names
+that the old file had will now refer to the backup file.  The new file
+is owned by you and its group is defaulted.
+
+Copying means that Emacs copies the existing file into the backup
+file, then writes the buffer on top of the existing file.  Any other
+names that the old file had will now refer to the new (edited) file.
+
+The file's owner and group are unchanged.
+
+The choice of renaming or copying is controlled by the variables
+`backup-by-copying', `backup-by-copying-when-linked',
+`backup-by-copying-when-mismatch' and
+`backup-by-copying-when-privileged-mismatch'.  Renaming is the default
+choice.")
+    ;; ^ GNU Emacs's `make-backup-files` (`files.el:96`).
+
+    (define backup-inhibited (make-parameter #f))
+    ;; ^ GNU Emacs's `backup-inhibited` (`files.el:119`): a defvar, so a
+    ;;   dynamic variable and a parameter here.
+
+    (define *find-file-not-found-functions* (make-parameter '()))
+    ;; ^ GNU Emacs's `find-file-not-found-functions` (`files.el:602`):
+    ;;   normal hook run by `find-file-noselect` when a file is missing.
 
     (define-custom version-control #f
       "Control use of version-numbered backup files.

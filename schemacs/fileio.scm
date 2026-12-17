@@ -128,6 +128,7 @@
    file-name-as-directory
    file-name-concat
    file-readable-p
+   access-file
    ;; `locate-file-internal' is `lread.c''s (`:1590'), and so is the
    ;; `openp' it wraps (`:1756'). It lives here because this is the
    ;; library that holds the file primitives it is built from, and
@@ -617,6 +618,22 @@
       ;; which is `access' and nothing else.
       ;;--------------------------------------------------------------
       (access? (expand-file-name filename) R_OK))
+
+    (define (access-file filename string)
+      "Access file FILENAME, and get an error if that does not work.
+The second argument STRING is prepended to the error message.
+If there is no error, returns nil."
+      (let* ((absname (expand-file-name filename))
+             (handler (find-file-name-handler absname 'access-file)))
+        (if handler
+            (handler 'access-file absname string)
+            (if (not (access? absname R_OK))
+                (error "~a: ~a, ~a" string
+                       (if (file-exists-p absname)
+                           "Permission denied"
+                           "No such file or directory")
+                       filename)
+                #f))))
 
     (define (file-executable-p filename)
       ;; GNU Emacs's `file-executable-p' (fileio.c:3022): "Return t if

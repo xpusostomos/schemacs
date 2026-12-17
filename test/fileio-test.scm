@@ -340,4 +340,15 @@
             "hard-a" "hard-b" "n1" "n2" "newer-a" "newer-b" "times"))
 (guard (e (#t #f)) (rmdir lt-root))
 
+(test-begin "fileio_access_file")
+(test-equal "access-file answers nil for a readable file"
+  #f
+  (access-file "/etc/hostname" "Reading"))
+(test-assert "access-file signals for a missing file"
+  (guard (e (#t (let ((m (error-object-message e)))
+                  (and (string? m) #t))))
+    (access-file "/tmp/no-such-access-file-entry" "Reading")
+    #f))
+(test-end "fileio_access_file")
+
 (test-end "fileio")

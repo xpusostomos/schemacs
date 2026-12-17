@@ -43199,3 +43199,53 @@ file-name-as-directory, file-directory-p on an empty localname,
 file-selinux-context, file-remote-p identifications, three
 tramp-mode-string-to-int conversions, tramp-equal-remote's local case)
 and `test/files-test.scm` (120) pins the new option.
+
+# TRAMP backup and insert-directory handlers (2026-12-18)
+
+`tramp.el:4818`-`:4911` is ported in `schemacs/net/tramp.scm`:
+`*tramp-allow-unsafe-temporary-files*`,
+`tramp-handle-find-backup-file-name` and
+`tramp-handle-insert-directory`.  Supporting primitives landed in their
+own libraries:
+
+* `schemacs/files.scm`: `make-backup-files` (`files.el:96`, a bare
+  `define-custom`, kept bare for the Emacs user-option name),
+  `backup-inhibited` (`files.el:119`, a parameter) and
+  `*find-file-not-found-functions*` (`files.el:602`, a parameter).
+* `schemacs/ls-lisp.scm`: `*ls-lisp-emulation*` and
+  `ls-lisp-set-options` (`ls-lisp.el:70`/`:78`).
+* `schemacs/fileio.scm`: `access-file` (`fileio.c:3082`).
+
+## Departures
+
+* `ls-lisp-set-options` sets the four dependent options explicitly
+  for each emulation instead of calling `custom-reevaluate-setting`,
+  because this tree's `define-custom` standards are fixed at
+  declaration.  The GNU defaults it sets match Emacs's.
+* `make-backup-files` and `backup-inhibited` are read directly rather
+  than through `tramp-compat-connection-local-value`, because a Scheme
+  parameter cannot be passed to `connection-local-value`'s fallback
+  thunk as a variable expression.  The connection-local profile lookup
+  for these two options is a named gap.
+* `tramp-handle-find-backup-file-name` reads `(make-backup-files)`
+  without binding `default-directory` around a connection-local
+  lookup; it still uses `file-name-directory` as its default
+  directory locally only for that missing check.
+* `access-file` uses `access?` and selects between
+  `"No such file or directory"` and `"Permission denied"` from
+  `file-exists-p`, rather than `report_file_error`'s errno string;
+  the two common messages match Emacs, unusual errno strings do not.
+* `tramp-handle-insert-directory` calls `(ls-lisp-set-options)`
+  directly instead of the `tramp-compat-funcall` indirection (there is
+  no function obarray).  It parameterizes this tree's starred
+  `*ls-lisp-*` parameters where Emacs binds the bare variables.
+* The trailing-"/" `text-property-not-all` cleanup is ported as
+  Emacs's code.  The tree's `ls-lisp` does not currently put the
+  `dired-filename` text property on file names (ls-lisp.scm's header
+  names this gap), so on a backend using this handler the cleanup
+  would remove non-`"l"` listing lines until that pass lands.
+
+Tests: `test/fileio-test.scm` 76 (`access-file`), `test/ls-lisp-test.scm`
+28 (the emulation-dependent option defaults), `test/net/tramp-test.scm`
+54 (`*tramp-allow-unsafe-temporary-files*` is a custom option), all
+green with `files-test` 120 and `loadup-test` 16.
