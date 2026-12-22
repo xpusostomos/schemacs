@@ -7,11 +7,13 @@
        get-buffer-create set-buffer current-buffer erase-buffer
        set-buffer-local-value!)
  (only (schemacs editfns)
-       insert goto-char point buffer-string)
+       insert delete-region goto-char point buffer-string)
  (only (schemacs textprop) put-text-property)
  (only (schemacs indentc)
        current-column current-line-display-column move-to-column
-       scan-for-column line-display-texts))
+       scan-for-column line-display-texts
+       *line-slices-cache* make-line-slices-cache
+       line-cache-next-generation!))
 
 ;; Unbuffered output, so a run that hangs shows where it got to.
 (setvbuf (current-output-port) 'none)
@@ -231,3 +233,45 @@
               (put-text-property 2 4 'invisible 'foo)
               (line-display-texts ed 1)))
 (test-end "schemacs_editor_indentc_invisible")
+
+;;----------------------------------------------------------------------
+;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23 ninth
+;; pass).** The per-render line-texts/slices cache: results are reused
+;; within a generation, invalidated by edits and a new generation, and
+;; kept separate per buffer.
+(test-begin "schemacs_editor_indentc_line_cache")
+(test-equal "a cache hit returns the same vector within a generation"
+            #t
+            (let ((ed (buffer-of "abcdef")) (cache (make-line-slices-cache)))
+              (parameterize ((*line-slices-cache* cache))
+                (eq? (line-display-texts ed 1) (line-display-texts ed 1)))))
+(test-equal "an edit invalidates the cached line texts"
+            '(#\a #\X #\c #\d #\e #\f)
+            (let ((ed (buffer-of "abcdef")) (cache (make-line-slices-cache)))
+              (parameterize ((*line-slices-cache* cache))
+                (line-display-texts ed 1)
+                (goto-char 2)
+                (delete-region 2 3)
+                (insert "X")
+                (vector->list (line-display-texts ed 1)))))
+(test-equal "the next generation recomputes even after an edit"
+            '(#\a #\Z #\c #\d #\e #\f)
+            (let ((ed (buffer-of "abcdef")) (cache (make-line-slices-cache)))
+              (parameterize ((*line-slices-cache* cache))
+                (line-display-texts ed 1)
+                (goto-char 2)
+                (delete-region 2 3)
+                (insert "Z")
+                (line-cache-next-generation! cache)
+                (vector->list (line-display-texts ed 1)))))
+(test-equal "two buffers do not share a line-texts entry"
+            '(#\a #\b #\c #\d #\e #\f #\x #\y #\z)
+            (let ((ed1 (get-buffer-create "*indentc-tests-1*"))
+                  (ed2 (get-buffer-create "*indentc-tests-2*"))
+                  (cache (make-line-slices-cache)))
+              (set-buffer ed1) (erase-buffer) (insert "abcdef")
+              (set-buffer ed2) (erase-buffer) (insert "xyz")
+              (parameterize ((*line-slices-cache* cache))
+                (append (vector->list (line-display-texts ed1 1))
+                        (vector->list (line-display-texts ed2 1))))))
+(test-end "schemacs_editor_indentc_line_cache")

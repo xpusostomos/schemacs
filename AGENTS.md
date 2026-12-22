@@ -32356,3 +32356,38 @@ Targeted verification on the settled tree: `subr-test` 148, `indentc-test`
 isearch-multiline region-highlight tab-line tab-bar truecolor narrow
 process-output comint compile shell` 16/16. Full suite on the settled
 tree: **314 suites, exit 0**. Full pty battery not run.
+
+## Cached geometry, line cache and colour lookups (2026-12-23, ninth pass)
+
+Continues the redisplay allocation passes. Every change is labelled
+"Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23 ninth pass)"
+at its code site:
+
+- `xdisp.scm`: `render!` no longer allocates a fresh
+  `*line-slices-cache*` hash table per key. One `<line-cache>` record is
+  created with `make-line-slices-cache` and reused; a top-level render
+  advances it with `line-cache-next-generation!`, and a nested render
+  reuses the outer cache.
+- `indentc.scm`: the cache record is a weak `eq?` table of buffers, each
+  holding `#(generation texts-table slices-table)` with the two tables
+  `eqv?`-keyed by line start. Entries store their state fields beside
+  the answer and are compared/updated in place, so no key list is built
+  per lookup; the stored line-texts vector is reused when the line length
+  is unchanged; stale generations clear a buffer's tables lazily.
+  `%compute-window-line-slices` is the one uncached layout; exports
+  `make-line-slices-cache` and `line-cache-next-generation!` added (and
+  `imports.scm` regenerated/compiled).
+- `ui/gtk/pgtk.scm`: `colour->rgb` caches integer/name answers in a hash
+  table; non-default `face-metrics` returns a pair stored on the
+  face-font record instead of consing one per call.
+
+Benchmark `/tmp/alloc-edit.scm` (compiled offscreen Gtk): **~25.15 KB/key
+-> ~21.94 KB/key** (steady after 10 warm keys ~18.8 -> ~18.3 KB/key).
+Targeted suites green: `indentc-test` 23 (four new cache rows), `pgtk-test`
+240, `tty-editor-test` 434, `mode-line-test` 106, `window-test` 51,
+`frame-test` 37, `mouse-test` 92, `scroll-bar-test` 73, `textprop-test` 51,
+`faces-test` 65, `xfaces-test` 19, `loadup-test` 16. Full suite on the
+settled tree: **314 suites, exit 0**; pty subset (imports scratch scroll
+redisplay mode-line-eol cursor-once isearch-multiline region-highlight
+tab-line tab-bar truecolor narrow process-output comint compile shell):
+**16/16**. The full pty battery was not run.

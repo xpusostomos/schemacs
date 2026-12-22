@@ -1080,10 +1080,20 @@
        (filter (lambda (c) (not (char=? c #\space)))
                (string->list (string-downcase name)))))
 
+    (define *colour-rgb-cache* (make-hash-table))
+    ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23 ninth
+    ;; pass).** `colour->rgb` allocated a fresh three-element list (and,
+    ;; for a name, `tty-color-standard-values`' list and a `map` copy) on
+    ;; every call; the cursor and draw paths call it several times a
+    ;; keystroke for the same few colours. The colour table is static, so
+    ;; the answer for a given integer or name is cached.
     (define (colour->rgb value)
       ;; A face colour as three cairo components, or #f when the face
       ;; does not name one. VALUE is a pixel integer, a colour name, or
       ;; the unspecified marker.
+      ;;
+      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+      ;; ninth pass).** Results are cached in `*colour-rgb-cache*`.
       ;;
       ;; A name is looked up in `term/tty-colors.el''s table - the same
       ;; table a terminal uses - rather than parsed here, because that is
@@ -1092,28 +1102,34 @@
       ;; latter gives the *terminal's* rendering of a colour, which maps
       ;; `gray' to the palette's white.
       ;;--------------------------------------------------------------
-      (cond
-       ((integer? value)
-        (list (/ (logand (ash value -16) 255) 255.0)
-              (/ (logand (ash value -8) 255) 255.0)
-              (/ (logand value 255) 255.0)))
-       ((string? value)
-        ;; The name as written, then the name normalised - see
-        ;; `%colour-name'. Without the second try EVERY face realized to
-        ;; the plain token on GTK and none of them drew in colour: the
-        ;; standard specs' `(min-colors 88)' and `(min-colors 16)'
-        ;; branches name "Firebrick", "chocolate1", "DarkOrange" and
-        ;; "dark cyan", while the table's entries are "firebrick",
-        ;; "chocolate1", "darkorange" and "darkcyan". A terminal never
-        ;; met the difference, because its 8-colour branch names
-        ;; "yellow", "red" and "magenta", which are spelled the same
-        ;; either way.
-        (let ((rgb (or (tty-color-standard-values value)
-                       (tty-color-standard-values (%colour-name value)))))
-          (and (list? rgb)
-               (= 3 (length rgb))
-               (map (lambda (c) (/ c 65535.0)) rgb))))
-       (else #f)))
+      (if (or (integer? value) (string? value))
+          (let ((hit (hash-ref *colour-rgb-cache* value #f)))
+            (or hit
+                (let ((res
+                       (cond
+                        ((integer? value)
+                         (list (/ (logand (ash value -16) 255) 255.0)
+                               (/ (logand (ash value -8) 255) 255.0)
+                               (/ (logand value 255) 255.0)))
+                        (else
+                         ;; The name as written, then the name normalised - see
+                         ;; `%colour-name'. Without the second try EVERY face realized to
+                         ;; the plain token on GTK and none of them drew in colour: the
+                         ;; standard specs' `(min-colors 88)' and `(min-colors 16)'
+                         ;; branches name "Firebrick", "chocolate1", "DarkOrange" and
+                         ;; "dark cyan", while the table's entries are "firebrick",
+                         ;; "chocolate1", "darkorange" and "darkcyan". A terminal never
+                         ;; met the difference, because its 8-colour branch names
+                         ;; "yellow", "red" and "magenta", which are spelled the same
+                         ;; either way.
+                         (let ((rgb (or (tty-color-standard-values value)
+                                        (tty-color-standard-values (%colour-name value)))))
+                           (and (list? rgb)
+                                (= 3 (length rgb))
+                                (map (lambda (c) (/ c 65535.0)) rgb)))))))
+                  (when res (hash-set! *colour-rgb-cache* value res))
+                  res)))
+          #f))
 
     (define (realize-face-token attrs)
       ;; ATTRS interned to an integer id, 0 for the plain face.
@@ -3298,7 +3314,12 @@
                     (max 1 (pango-units->pixels
                             (pango-font-metrics-get-underline-thickness
                              metrics))))
-                   (record (vector description ascent descent thickness)))
+                   ;; **Host optimization (not in Emacs; DEPARTURES.md,
+                   ;; 2026-12-23 ninth pass).** The ascent/descent pair
+                   ;; `face-metrics` answers is stored once with the font
+                   ;; record; it was a fresh cons on every call.
+                   (record (vector description ascent descent thickness
+                                   (cons ascent descent))))
               (pango-font-metrics-unref metrics)
               (gobject-unref font)
               (set! *face-font-table*
@@ -3401,7 +3422,7 @@
         (if (or (not request) (equal? request (%frame-font-key)))
             frame-metrics
             (let ((record (%face-font-record request)))
-              (cons (vector-ref record 1) (vector-ref record 2))))))
+              (vector-ref record 4)))))
 
     (define-method (smallest-font-height (d <pgtk-display>))
       ;; `FRAME_SMALLEST_FONT_HEIGHT`: the shortest font this display has

@@ -8619,6 +8619,7 @@
     let-alist--list-to-sexp
     let-alist--remove-dot
     line-beginning-position
+    line-cache-next-generation!
     line-column-mode-menu
     line-display-offsets
     line-display-rows
@@ -8885,6 +8886,7 @@
     make-indirect-buffer
     make-instance
     make-keymap
+    make-line-slices-cache
     make-lisp-time
     make-local-variable
     make-lock-file-name

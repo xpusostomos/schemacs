@@ -36,7 +36,7 @@
     ;; is an exact one - `pgtk.sld''s `pgtk-ensure-surface!' makes
     ;; the same conversion for the same reason.
     (only (guile) delq filter sort string<? inexact->exact format cdddr
-          make-hash-table hashq-set! hashq-ref hashq-remove!
+          make-hash-table hash-clear! hashq-set! hashq-ref hashq-remove!
           make-weak-key-hash-table
           ;; `string-pixel-width` measures the widest line of a string
           ;; that holds newlines, as the C's `buffer-text-pixel-size`
@@ -324,7 +324,7 @@
           *line-measure-function* *line-unit-width-function*
           *line-reserve-width* *line-unit-width*
           *line-reserve-width-function*
-          *line-slices-cache*
+          *line-slices-cache* make-line-slices-cache line-cache-next-generation!
           %call-with-line-measure
           vertical-motion line-next-start %visible-line-start window-start)
     ;; `mode-line-eol-desc' reads the buffer's coding system: its eol
@@ -9498,6 +9498,14 @@ buffer size, the line number and the column number."
                            (grow-mini-window window (- height old))))
                     (not (= old (window-height window))))))))
 
+    (define %render-line-slices-cache (make-line-slices-cache))
+    ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23 ninth
+    ;; pass).** `render!` used to allocate a fresh per-render cache table
+    ;; on every keystroke (~2.1 KB). One cache is reused and given a new
+    ;; generation at the start of a top-level render; a nested render
+    ;; (already inside a render's dynamic extent) reuses the outer cache,
+    ;; whose entries still name the ticks and geometry they were built
+    ;; for and remain correct.
     (define (render! frame)
       ;; Draw every window, then the echo area, then place the terminal
       ;; cursor at the selected window's point. Each window has its own
@@ -9534,7 +9542,13 @@ buffer size, the line number and the column number."
       (parameterize ((current-display (or (frame-output frame)
                                           (current-display)))
                      (*redisplay-in-progress* #t)
-                     (*line-slices-cache* (make-hash-table ':size 128)))
+                     ;; Host optimization (not in Emacs; DEPARTURES.md,
+                     ;; 2026-12-23 ninth pass): reuse and clear one table.
+                     (*line-slices-cache*
+                      (or (*line-slices-cache*)
+                          (begin
+                            (line-cache-next-generation! %render-line-slices-cache)
+                            %render-line-slices-cache))))
       (sync-frame-size! frame)
       (let* ((width (frame-width frame))
              (height (frame-height frame))

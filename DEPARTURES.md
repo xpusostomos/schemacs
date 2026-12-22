@@ -46450,3 +46450,57 @@ Verified targeted: `subr-test` 148, `indentc-test` 19, `pgtk-test` 240,
 33, `simple-test` 46, `textprop-test` 51; pty 16 checks of display and
 process behaviour 16/16. Full suite on the settled tree: **314 suites,
 exit 0**. Full pty battery not run.
+
+## 2026-12-23 (ninth pass) — reused line cache, colour lookup cache and font-metric pair
+
+Host optimizations, each labelled at its definition in the source:
+
+- **`render!` reuses one line cache (`xdisp.scm`, `indentc.scm`).** It
+  allocated a fresh `(make-hash-table ':size 128)` for `*line-slices-cache*`
+  on every keystroke (~2.3 KB). The cache is now a `<line-cache>` record
+  (`make-line-slices-cache`, exported by `(schemacs indentc)`) kept in
+  `%render-line-slices-cache`; a top-level render calls
+  `line-cache-next-generation!` on it, and a nested render reuses the
+  outer cache. One table reused instead of allocated per key.
+- **The line cache keys are fields, not lists (`indentc.scm`).** The old
+  cache built a 9- or 12-element key list on every `line-display-texts` and
+  `%window-line-slices` lookup. The new record holds a weak `eq?` table of
+  buffers, each entry `#(generation texts-table slices-table)` with the
+  two tables `eqv?`-keyed by line start; a stored entry keeps the state
+  fields (modification ticks, BEGV/ZV, geometry, wrap/hscroll/reserve)
+  beside the answer and is compared and updated in place. A buffer's
+  tables are cleared lazily when its generation changes, so entries never
+  cross generations and each buffer's table is bounded by the lines one
+  render touched. `line-display-texts` also reuses its stored text vector
+  when the line length is unchanged. `%compute-window-line-slices` holds
+  the uncached layout once.
+- **`colour->rgb` caches its answer (`ui/gtk/pgtk.scm`).** It allocated a
+  fresh three-element list (and, for a name, the `tty-color-standard-values`
+  list and a `map` copy) on every call; the cursor and drawing paths ask
+  for the same few colours per keystroke. A name or integer now looks up a
+  table; a miss computes and stores it.
+- **Non-default `face-metrics` reuses a pair (`ui/gtk/pgtk.scm`).** The
+  font record carries `(ascent . descent)` at index 4, so `face-metrics`
+  returns that pair instead of consing one on every call. The frame's own
+  pair was already cached in the eighth pass.
+- **Exports:** `make-line-slices-cache` and `line-cache-next-generation!`
+  are exported from `(schemacs indentc)`; `schemacs/imports.scm` was
+  regenerated (278 libraries, 13,324 names) and compiled.
+
+**Benchmark.** `/tmp/alloc-edit.scm` (compiled offscreen Gtk, 100 edits):
+after the eighth pass ~25.15 KB/key -> **~21.94 KB/key** (~0.9-1.0 ms/key,
+load dependent). Measured after ten warm keys the steady average is
+~18.3 KB/key (was ~18.8 KB/key). The savings: reusing the cache table
+~2.39 KB/key, the line-cache field lookup/reuse ~0.75 KB/key, the colour
+lookup cache ~0.08 KB/key.
+
+Verified: `indentc-test` 23 (four new cache rows: hit identity, edit
+invalidation, generation invalidation, per-buffer isolation), `pgtk-test`
+240, `tty-editor-test` 434, `mode-line-test` 106, `window-test` 51,
+`frame-test` 37, `mouse-test` 92, `scroll-bar-test` 73, `textprop-test`
+51, `faces-test` 65, `xfaces-test` 19, `loadup-test` 16. Full suite on
+the settled tree: **314 suites, exit 0**; the 16-check pty subset
+(imports scratch scroll redisplay mode-line-eol cursor-once
+isearch-multiline region-highlight tab-line tab-bar truecolor narrow
+process-output comint compile shell) is **16/16**. The full pty battery
+was not run.
