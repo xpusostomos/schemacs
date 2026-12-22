@@ -32310,3 +32310,49 @@ same termios call the C has at its DONT_REOPEN_PTY location,
 echo test; eight parallel `tramp-test` runs then passed with zero
 failures, and the second full suite is 314 suites, exit 0 (tramp-test
 144, process-test 60).
+
+## Cached geometry, cached line texts, and fewer per-call closures
+## (2026-12-23, eighth pass)
+
+Continues trimming the redisplay's allocations after the optional-argument
+pass. Every change is labelled "Host optimization (not in Emacs;
+DEPARTURES.md, 2026-12-23 eighth pass)" at its site:
+
+- **`ui/gtk/pgtk.scm`**: `pgtk-cell-size` returned a fresh `(WIDTH . HEIGHT)`
+  pair on every call and `face-metrics` a fresh pair for the frame font;
+  both are now immutable pairs cached and refreshed by
+  `pgtk-realize-font!` (the only place the cell/font metrics change). The
+  redisplay asks for them per row and per cursor step.
+- **`xdisp.scm`**: the two internal `define`s in
+  `mark-invisible-current-rows!` (`%mark-invisible-invalidate!`,
+  `%mark-invisible-first-crossing`) and the internal `tag` closure in
+  `%expand-mode-line-string-1` (`%mode-line-tag`) are top-level helpers;
+  they ran for every window on every `update-window!`/expansion and were
+  pure closure allocation.
+- **`subr.scm`**: `run-hook-with-args` has fixed arity clauses for zero,
+  one and two extra arguments (the pre-redisplay hook runs with one
+  window argument per window per redisplay), calling hook functions
+  directly instead of building a rest list and `apply`ing it. It now
+  imports `(scheme case-lambda)`; the rest-only `args` fallback is used
+  because Guile's `case-lambda` rejects dotted formals in a compiled
+  library.
+- **`indentc.scm`**: `line-display-texts` is memoized in the per-render
+  `*line-slices-cache*` table under a key naming buffer, line start, both
+  modification ticks, BEGV/ZV, default text properties and the buffer's
+  invisibility spec. `scroll-to-cursor!`, `display-window!` and the row
+  walks ask for the same line's text vector more than once in one
+  redisplay; each call allocated a fresh vector. Outside a render the
+  cache is `#f` and the wrapper is a plain call.
+
+Benchmark `/tmp/alloc-edit.scm` (compiled offscreen Gtk):
+**28.0 KB/key -> ~25.1 KB/key** (~0.9-1.1 ms/key, load-dependent). The
+day's passes have taken it from 43.9 KB/key to ~25.1 KB/key.
+
+Targeted verification on the settled tree: `subr-test` 148, `indentc-test`
+19, `pgtk-test` 240, `tty-editor-test` 434, `mode-line-test` 106,
+`window-test` 51, `frame-test` 37, `scroll-bar-test` 73, `mouse-test` 92,
+`font-lock-test` 33, `simple-test` 46, `textprop-test` 51; pty
+`imports scratch scroll redisplay mode-line-eol cursor-once
+isearch-multiline region-highlight tab-line tab-bar truecolor narrow
+process-output comint compile shell` 16/16. Full suite on the settled
+tree: **314 suites, exit 0**. Full pty battery not run.

@@ -35,7 +35,7 @@
           ;; `FETCH_CHAR` (`buffer.h`) - the raw read of a named
           ;; buffer. It has no Lisp name, and it was the engine's
           ;; until 2026-10-13.
-          fetch-char buffer-pt buffer-z
+          fetch-char buffer-pt buffer-z buffer-begv buffer-zv
           ;; The line layout below reads the buffer's own
           ;; `truncate-lines' and `word-wrap', and moves point when
           ;; `vertical-motion' has walked.
@@ -469,7 +469,7 @@
               mincol))))
 
 
-    (define (line-display-texts ed line-start)
+        (define (%line-display-texts-1 ed line-start)
       ;; The line beginning at buffer position LINE-START as the vector of
       ;; texts described above, one entry per buffer column. LINE-START is
       ;; an engine position, which is what `get-text-property' takes; the
@@ -615,6 +615,31 @@
                       (else (fetch-char ed p))))
                     (fill (+ p 1))))
                 (loop (- stop line-start)))))))))))
+    (define (line-display-texts ed line-start)
+      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+      ;; eighth pass).** Memoized in the per-render `*line-slices-cache*`
+      ;; table: `scroll-to-cursor!`, `display-window!` and the row walks
+      ;; ask for the same line's texts more than once in one redisplay,
+      ;; and each call allocates the line's full vector. The key names
+      ;; every input the walk reads (buffer, line start, both modification
+      ;; ticks, the accessible bounds, default text properties and the
+      ;; invisibility spec); #f outside a render makes this a plain call.
+      ;;--------------------------------------------------------------
+      (let* ((cache (*line-slices-cache*))
+             (key (and cache
+                       (list 'line-texts ed line-start
+                             (buffer-modified-tick ed)
+                             (buffer-overlay-modified-tick ed)
+                             (buffer-begv ed) (buffer-zv ed)
+                             (*default-text-properties*)
+                             (buffer-local-value ed
+                                                 'buffer-invisibility-spec #t))))
+             (hit (and key (gethash key cache))))
+        (if hit
+            hit
+            (let ((res (%line-display-texts-1 ed line-start)))
+              (when key (puthash key res cache))
+              res))))
     (define (%buffer-line-texts-at-1 window line-start buffer-arg)
       ;; The texts of the line beginning at buffer position LINE-START in
       ;; WINDOW. This is the form everything in this file uses: a walk

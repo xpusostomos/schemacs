@@ -614,6 +614,16 @@
     (define (cell-x x) (* x *cell-width*))
     (define (cell-y y) (* y *cell-height*))
 
+    ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+    ;; eighth pass).** The redisplay asks for the cell and the frame
+    ;; face's metrics many times per keystroke; both were a fresh pair
+    ;; each call. They are immutable pairs refreshed when the font is
+    ;; realized (`pgtk-realize-font!`).
+    (define *cell-size-pair* (cons *cell-width* *cell-height*))
+    (define *frame-metrics-pair*
+      (cons (max 1 *font-ascent*)
+            (max 0 (- *cell-height* *font-ascent*))))
+
     (define (pgtk-cell-size)
       ;; The cell the text is drawn in, as `(WIDTH . HEIGHT)' in pixels -
       ;; the two numbers the redisplay's coordinates are multiplied by.
@@ -621,7 +631,7 @@
       ;; `FRAME_LINE_HEIGHT'); they are the process's here, which the
       ;; section above explains.
       ;;--------------------------------------------------------------
-      (cons *cell-width* *cell-height*))
+      *cell-size-pair*)
 
     ;;----------------------------------------------------------------
     ;; Text, through Pango
@@ -847,6 +857,10 @@
           (set! *cell-width*
                 (max 1 (pango-units->pixels
                         (pango-font-metrics-get-approximate-char-width metrics))))
+          (set! *cell-size-pair* (cons *cell-width* *cell-height*))
+          (set! *frame-metrics-pair*
+                (cons (max 1 *font-ascent*)
+                      (max 0 (- *cell-height* *font-ascent*))))
           (set! *font-underline-thickness*
                 (max 1 (pango-units->pixels
                         (pango-font-metrics-get-underline-thickness metrics))))
@@ -3382,8 +3396,7 @@
       ;; default face, and so is a face that names no font of its own.
       ;; Anything else gets its own font.
       ;;--------------------------------------------------------------
-      (let ((frame-metrics (cons (max 1 *font-ascent*)
-                                 (max 0 (- *cell-height* *font-ascent*))))
+      (let ((frame-metrics *frame-metrics-pair*)
             (request (and face-attrs (%face-font-key face-attrs))))
         (if (or (not request) (equal? request (%frame-font-key)))
             frame-metrics

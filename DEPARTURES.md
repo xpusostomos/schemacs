@@ -46413,3 +46413,40 @@ is 12/12.
   regression is `test/process-test.scm`'s immediate pty echo case; eight
   parallel `tramp-test` runs gave zero failures, and the second full
   suite gave 314 suites, exit 0 (`tramp-test` 144, `process-test` 60).
+
+## 2026-12-23 (eighth pass) — cached geometry and line texts
+
+All are host optimizations, labelled at their definitions in the source:
+
+- **`pgtk-cell-size` / `face-metrics` (`ui/gtk/pgtk.scm`).** They returned
+  fresh cons pairs per call (cell and frame-font ascent/descent); both
+  are now immutable pairs cached and refreshed by `pgtk-realize-font!`.
+  Non-default face metrics still cons per call (the face-font record's
+  values are unchanged).
+- **`mark-invisible-current-rows!` and `%expand-mode-line-string-1`
+  (`xdisp.scm`).** Internal `define` closures (`invalidate-below!`,
+  `first-crossing`, `tag`) moved to top-level helpers
+  (`%mark-invisible-invalidate!`, `%mark-invisible-first-crossing`,
+  `%mode-line-tag`); the first two were allocated on every
+  `update-window!` for every window.
+- **`run-hook-with-args` (`subr.scm`).** Fixed arity clauses for zero,
+  one and two extra args call hook functions directly rather than
+  allocating a rest list and `apply`ing it. Guile 3.0.11's compiler
+  rejects dotted formals in a `case-lambda` clause, so the arbitrary
+  arity fallback is a rest-only `args` clause; `(scheme case-lambda)` is
+  now imported.
+- **`line-display-texts` (`indentc.scm`).** Per-render memoization in
+  `*line-slices-cache*`; key includes buffer, line start, modified and
+  overlay ticks, BEGV/ZV, `*default-text-properties*`, and the buffer's
+  `buffer-invisibility-spec`. This avoids the duplicate full-line vector
+  allocations when `scroll-to-cursor!` and `display-window!` lay out the
+  same cursor line in one redisplay. Outside a render the cache is `#f`.
+- **Benchmark.** `/tmp/alloc-edit.scm` compiled offscreen Gtk fell from
+  ~28.0 KB/key to **~25.1 KB/key** (~0.9-1.1 ms/key, load dependent).
+
+Verified targeted: `subr-test` 148, `indentc-test` 19, `pgtk-test` 240,
+`tty-editor-test` 434, `mode-line-test` 106, `window-test` 51,
+`frame-test` 37, `scroll-bar-test` 73, `mouse-test` 92, `font-lock-test`
+33, `simple-test` 46, `textprop-test` 51; pty 16 checks of display and
+process behaviour 16/16. Full suite on the settled tree: **314 suites,
+exit 0**. Full pty battery not run.

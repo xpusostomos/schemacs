@@ -2946,6 +2946,14 @@ buffer size, the line number and the column number."
                         (text-properties-at position str))))
         (if (null? props) text (apply propertize text props))))
 
+    ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+    ;; eighth pass).** A top-level helper instead of the internal `tag`
+    ;; closure the expander allocated per string element.
+    (define (%mode-line-tag text elt-no)
+      (if elt-no
+          (propertize text 'mode-line-elt-no elt-no)
+          text))
+
     (define (%expand-mode-line-string-1 str window elt-no)
       ;; STR with its `%'-constructs expanded: GNU Emacs's processing of a
       ;; string in a mode line. A `%' followed by digits is a field width, as
@@ -2981,10 +2989,6 @@ buffer size, the line number and the column number."
                 (cond ((>= k n) #f)
                       ((char=? (string-ref str k) #\%) #t)
                       (else (scan (+ k 1)))))))
-    (define (tag text)
-          (if elt-no
-              (propertize text 'mode-line-elt-no elt-no)
-              text))
         (cond
          ((not has-percent?)
           ;; The common literal element has no `%' at all: `propertize'
@@ -3042,7 +3046,8 @@ buffer size, the line number and the column number."
                               (if (< start n)
                                   (cons (mode-line-substring str start n) acc)
                                   acc))))
-                (tag (if (null? pieces) "" (apply concat pieces))))
+                (%mode-line-tag (if (null? pieces) "" (apply concat pieces))
+                                elt-no))
               (let ((c (string-ref str i)))
                 (cond
                  ((and (char=? c #\%) (not width))
@@ -7326,6 +7331,27 @@ buffer size, the line number and the column number."
               (draw-row-margins! window band))
             (loop (+ y cell))))))
 
+    ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+    ;; eighth pass).** Top-level helpers instead of per-call internal
+    ;; `define`s: this runs for every window on every `update-window!`,
+    ;; and two closures per call were pure allocation.
+    (define (%mark-invisible-invalidate! current n from)
+      (let down ((j (+ from 1)))
+        (when (< j n)
+          (let ((c (glyph-matrix-row-ref current j)))
+            (when c (set-glyph-row-enabled! c #f)))
+          (down (+ j 1)))))
+
+    (define (%mark-invisible-first-crossing rows n yb)
+      (let loop ((i 0))
+        (cond ((>= i n) #f)
+              ((let ((r (glyph-matrix-row-ref rows i)))
+                 (and r
+                      (glyph-row-enabled? r)
+                      (>= (+ (glyph-row-y r) (glyph-row-height r)) yb)))
+               i)
+              (else (loop (+ i 1))))))
+
     (define (mark-invisible-current-rows! window current desired)
       ;; GNU Emacs's `update_window` (`dispnew.c:4518`): "Mark all rows
       ;; below the last visible one in the current matrix as invalid.
@@ -7359,29 +7385,12 @@ buffer size, the line number and the column number."
                     (glyph-matrix-height desired))))
         ;; `for (i = vpos + 1; i < current->nrows - 1; ++i)
         ;;    SET_MATRIX_ROW_ENABLED_P (current, i, false)'
-    (define (invalidate-below! from)
-          (let down ((j (+ from 1)))
-            (when (< j n)
-              (let ((c (glyph-matrix-row-ref current j)))
-                (when c (set-glyph-row-enabled! c #f)))
-              (down (+ j 1)))))
-        ;; The row index of the first enabled row in ROWS whose bottom
-        ;; reaches the text area's bottom, or #f.
-    (define (first-crossing rows)
-          (let loop ((i 0))
-            (cond ((>= i n) #f)
-                  ((let ((r (glyph-matrix-row-ref rows i)))
-                     (and r
-                          (glyph-row-enabled? r)
-                          (>= (+ (glyph-row-y r) (glyph-row-height r)) yb)))
-                   i)
-                  (else (loop (+ i 1))))))
-        (let ((crossing (first-crossing desired)))
+        (let ((crossing (%mark-invisible-first-crossing desired n yb)))
           (if crossing
-              (invalidate-below! crossing)
+              (%mark-invisible-invalidate! current n crossing)
               ;; The C's second pass, only `if (!invisible_rows_marked)'.
-              (let ((c (first-crossing current)))
-                (when c (invalidate-below! c)))))))
+              (let ((c (%mark-invisible-first-crossing current n yb)))
+                (when c (%mark-invisible-invalidate! current n c)))))))
 
     (define (scrolling-window-copies! window current desired)
       ;; **Host fast path (not in Emacs; DEPARTURES.md, 2026-12-23

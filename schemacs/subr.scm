@@ -8,6 +8,7 @@
 
   (import
     (except (scheme base) error)
+    (scheme case-lambda)
     ;; `subr.el`'s error handling (and `eval.c`/`print.c`'s condition
     ;; system): `define-error`, `error`, `user-error`, `signal`,
     ;; `condition-case`, `condition-case-unless-debug`, `ignore-error`,
@@ -1482,7 +1483,7 @@ Unless optional argument INPLACE is non-nil, return a new string."
                 (when cell
                   (%hook-depth-global-set! depth-key (remq cell depths)))))))))
 
-    (define (run-hook-with-args hook . args)
+    (define run-hook-with-args
       ;; GNU Emacs's `run-hook-with-args' (`eval.c:2908'): "Run HOOK with
       ;; the specified arguments ARGS. ... Call each function in order
       ;; with arguments ARGS. The final return value is unspecified."
@@ -1493,15 +1494,45 @@ Unless optional argument INPLACE is non-nil, return a new string."
       ;; and no answer is used. HOOK is the list of procedures rather than
       ;; a symbol naming one, for `run-hooks'' reason. A parameter is
       ;; dereferenced first, as `run-hooks' does.
+      ;;
+      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+      ;; eighth pass).** Fixed extra-argument clauses call the hook
+      ;; functions directly instead of allocating a rest list and
+      ;; `apply`ing to it; the pre-redisplay hook runs with one window
+      ;; argument for every window on every redisplay.
       ;;--------------------------------------------------------------
-      (let ((hook (%hook-value hook)))
-        (let loop ((rest (cond ((not hook) '())
-                               ((procedure? hook) (list hook))
-                               (else hook))))
-          (cond ((null? rest) #f)
-                (else
-                 (apply (car rest) args)
-                 (loop (cdr rest)))))))
+      (case-lambda
+       ((hook)
+        (let ((hook (%hook-value hook)))
+          (let loop ((rest (cond ((not hook) '())
+                                 ((procedure? hook) (list hook))
+                                 (else hook))))
+            (cond ((null? rest) #f)
+                  (else ((car rest)) (loop (cdr rest)))))))
+       ((hook arg)
+        (let ((hook (%hook-value hook)))
+          (let loop ((rest (cond ((not hook) '())
+                                 ((procedure? hook) (list hook))
+                                 (else hook))))
+            (cond ((null? rest) #f)
+                  (else ((car rest) arg) (loop (cdr rest)))))))
+       ((hook arg1 arg2)
+        (let ((hook (%hook-value hook)))
+          (let loop ((rest (cond ((not hook) '())
+                                 ((procedure? hook) (list hook))
+                                 (else hook))))
+            (cond ((null? rest) #f)
+                  (else ((car rest) arg1 arg2) (loop (cdr rest)))))))
+       (args
+        (let ((hook (%hook-value (car args)))
+              (extra (cdr args)))
+          (let loop ((rest (cond ((not hook) '())
+                                 ((procedure? hook) (list hook))
+                                 (else hook))))
+            (cond ((null? rest) #f)
+                  (else
+                   (apply (car rest) extra)
+                   (loop (cdr rest)))))))))
 
     (define (run-hook-with-args-until-failure hook . args)
       ;; GNU Emacs's `run-hook-with-args-until-failure' (`eval.c:2908' -
