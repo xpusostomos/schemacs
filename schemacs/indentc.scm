@@ -28,6 +28,7 @@
     ;; customizable (see the declaration below).
     (only (schemacs custom) define-custom)
     (scheme base)
+    (scheme case-lambda)
     (only (schemacs character) char-width)
     
     (only (schemacs buffer) buffer-tab-width current-buffer *current-buffer*
@@ -614,7 +615,7 @@
                       (else (fetch-char ed p))))
                     (fill (+ p 1))))
                 (loop (- stop line-start)))))))))))
-    (define (buffer-line-texts-at window line-start . args)
+    (define (%buffer-line-texts-at-1 window line-start buffer-arg)
       ;; The texts of the line beginning at buffer position LINE-START in
       ;; WINDOW. This is the form everything in this file uses: a walk
       ;; that is stepping through a window's lines has the position
@@ -625,8 +626,16 @@
       ;; given as such** (`vertical-motion` measures a buffer that the
       ;; window need not be showing - Emacs's `tab-line-auto-hscroll` is
       ;; the caller that does). Default: the window's own.
-      (line-display-texts (if (pair? args) (car args) (window-buffer window))
+      (line-display-texts buffer-arg
                           line-start))
+    (define buffer-line-texts-at
+      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+      ;; seventh pass).** Fixed clauses avoid a rest list per call.
+      (case-lambda
+       ((window line-start)
+        (%buffer-line-texts-at-1 window line-start (window-buffer window)))
+       ((window line-start buffer)
+        (%buffer-line-texts-at-1 window line-start buffer))))
 
     (define (buffer-line-texts window line-index)
       ;; The texts of LINE-INDEX's line in WINDOW, or #f when the buffer
@@ -800,7 +809,7 @@
              (= (window-pixel-width window)
                 (window-pixel-width (frame-root-window frame))))))
 
-    (define (window-truncates-lines? window . args)
+    (define (%window-truncates-lines-1 window buffer)
       ;; Whether WINDOW cuts long lines off instead of continuing them:
       ;; the `it->line_wrap' test at the top of GNU Emacs's
       ;; `init_iterator' (`xdisp.c':3414), which asks four things.
@@ -821,8 +830,7 @@
       ;; and it wraps when all four hold, at a word when `word-wrap' is
       ;; set and at the edge otherwise.
       ;;--------------------------------------------------------------
-      (let ((ptw (buffer-local-value (if (pair? args) (car args)
-                                         (window-buffer window))
+      (let ((ptw (buffer-local-value buffer
                                      'truncate-partial-width-windows
                                      (*truncate-partial-width-windows*)))
             (cols (window-width window)))
@@ -830,9 +838,13 @@
             (not (and (or (window-full-width? window)
                           (not ptw)
                           (and (exact-integer? ptw) (<= ptw cols)))
-                      (not (buffer-truncate-lines
-                            (if (pair? args) (car args)
-                                (window-buffer window)))))))))
+                      (not (buffer-truncate-lines buffer)))))))
+    (define window-truncates-lines?
+      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+      ;; seventh pass).** Fixed clauses avoid a rest list per call.
+      (case-lambda
+       ((window) (%window-truncates-lines-1 window (window-buffer window)))
+       ((window buffer) (%window-truncates-lines-1 window buffer))))
 
     (define (string->texts str)
       ;; STR's characters as a texts vector - what `line-display-texts'
@@ -857,7 +869,7 @@
       ;;--------------------------------------------------------------
       (line-texts-rows (string->texts line-string) width wrap? word-wrap?))
 
-    (define (line-texts-rows texts width wrap? word-wrap? . args)
+    (define (%line-texts-rows-1 texts width wrap? word-wrap? have-reserve? reserve-arg)
       ;; The screen rows TEXTS is drawn on, each a `(FIRST . LAST)'
       ;; pair of *buffer* columns. One row when the line is truncated or
       ;; short enough; several when it wraps.
@@ -875,8 +887,8 @@
       ;;--------------------------------------------------------------
       (let* ((unit (*line-unit-width*))
              (len (vector-length texts))
-             (reserve (if (pair? args)
-                          (car args)
+             (reserve (if have-reserve?
+                          reserve-arg
                           (or (*line-reserve-width*) unit)))
              (reserve-width (cond ((number? reserve) reserve)
                                   (reserve (or (*line-reserve-width*) unit))
@@ -911,6 +923,16 @@
                                    (char=? entry #\space))
                               i space)
                           rows))))))))))
+    (define line-texts-rows
+      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+      ;; seventh pass).** Fixed clauses avoid a rest-list allocation for
+      ;; the common four/five argument calls (`%window-line-slices` asks
+      ;; this per wrapped line).
+      (case-lambda
+       ((texts width wrap? word-wrap?)
+        (%line-texts-rows-1 texts width wrap? word-wrap? #f #f))
+       ((texts width wrap? word-wrap? reserve)
+        (%line-texts-rows-1 texts width wrap? word-wrap? #t reserve))))
 
     (define (hscroll-line-slice window texts)
       ;; The `(FIRST . LAST)' buffer columns an hscrolled window shows of
@@ -972,10 +994,16 @@
             (cons start i))
            (else (loop (+ i 1) start))))))
 
-    (define (window-wraps? window . args)
+    (define window-wraps?
       ;; Whether WINDOW lays a long line out over several screen rows.
       ;;--------------------------------------------------------------
-      (not (apply window-truncates-lines? window args)))
+      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+      ;; seventh pass).** Fixed clauses avoid a rest list and the
+      ;; `apply` of the previous implementation.
+      (case-lambda
+       ((window) (not (window-truncates-lines? window)))
+       ((window buffer) (not (window-truncates-lines? window buffer)))
+       ((window buffer . more) (not (window-truncates-lines? window buffer)))))
 
     (define (window-line-rows-at window line-start)
       ;; How many screen rows the line beginning at LINE-START takes in
@@ -1030,7 +1058,7 @@
                              (or (*line-reserve-width*) (*line-unit-width*))
                              0))))))))
 
-    (define (window-line-slices-at window line-start . args)
+    (define (%window-line-slices-at-1 window line-start ed)
       ;; The `(FIRST . LAST)' buffer columns of each screen row the line
       ;; beginning at LINE-START takes in WINDOW - the rows to draw, in
       ;; order.
@@ -1046,12 +1074,20 @@
       ;; then end-of-line" report on a Magit status buffer whose section
       ;; was collapsed.
       ;;--------------------------------------------------------------
-      (let ((ed (if (pair? args) (car args) (window-buffer window))))
+      (let ((ed ed))
         (let ((texts (and (= (%visible-line-start ed line-start) line-start)
-                          (apply buffer-line-texts-at window line-start args))))
+                          (buffer-line-texts-at window line-start ed))))
           (if texts
-              (apply %window-line-slices window texts line-start args)
+              (%window-line-slices window texts line-start ed)
               '()))))
+    (define window-line-slices-at
+      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+      ;; seventh pass).** Fixed clauses avoid a rest list per call.
+      (case-lambda
+       ((window line-start)
+        (%window-line-slices-at-1 window line-start (window-buffer window)))
+       ((window line-start ed)
+        (%window-line-slices-at-1 window line-start ed))))
 
     (define (window-line-slices window line-index)
       ;; `window-line-slices-at' for a caller with a line number and no
@@ -1062,13 +1098,13 @@
             (window-line-slices-at window start)
             '())))
 
-    (define (%window-line-slices window texts line-start . args)
+    (define (%window-line-slices-1 window texts line-start ed)
       ;; `window-line-slices' over texts already in hand. The row walk
       ;; computes them itself, beside the line's buffer position, so that
       ;; a line with a `display' property is walked for it once.
       ;;--------------------------------------------------------------
-      (let* ((ed (if (pair? args) (car args) (window-buffer window)))
-             (wraps? (apply window-wraps? window args))
+      (let* ((ed ed)
+             (wraps? (window-wraps? window ed))
              (word-wrap (buffer-word-wrap ed))
              (reserve (if (zero? (window-right-fringe-width window))
                           (or (*line-reserve-width*) (*line-unit-width*))
@@ -1103,6 +1139,14 @@
                               reserve)))))))
               (when key (puthash key res cache))
               res))))
+    (define %window-line-slices
+      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+      ;; seventh pass).** Fixed clauses avoid a rest list per call.
+      (case-lambda
+       ((window texts line-start)
+        (%window-line-slices-1 window texts line-start (window-buffer window)))
+       ((window texts line-start ed)
+        (%window-line-slices-1 window texts line-start ed))))
 
     (define (rows-above window line-start)
       ;; How many screen rows the lines between WINDOW's top and the line
@@ -1129,7 +1173,7 @@
               ((< column (cdr (car rest))) k)
               (else (loop (cdr rest) (+ k 1))))))
 
-    (define (%row-of-position window line-start column . args)
+    (define (%row-of-position-1 window line-start column ed)
       ;; Which screen row of the line beginning at LINE-START the buffer
       ;; column COLUMN is drawn on.
       ;;
@@ -1140,11 +1184,19 @@
       ;; `rows-row-of-column' answers 0 there, which is where the cursor
       ;; never is at the callers it was written for.
       ;;--------------------------------------------------------------
-      (let loop ((rest (apply window-line-slices-at window line-start args))
+      (let loop ((rest (window-line-slices-at window line-start ed))
                  (k 0))
         (cond ((null? rest) (max 0 (- k 1)))
               ((< column (cdr (car rest))) k)
               (else (loop (cdr rest) (+ k 1))))))
+    (define %row-of-position
+      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+      ;; seventh pass).** Fixed clauses avoid a rest list per call.
+      (case-lambda
+       ((window line-start column)
+        (%row-of-position-1 window line-start column (window-buffer window)))
+       ((window line-start column ed)
+        (%row-of-position-1 window line-start column ed))))
 
     (define (%row-beginning line row-slices k)
       ;; The buffer position of the first character drawn on row K of the

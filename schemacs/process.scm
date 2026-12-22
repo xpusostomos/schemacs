@@ -1295,6 +1295,17 @@
           (let ((master (car (parse-c-struct m (list int)))))
             (fcntl master F_SETFL
                    (logior (fcntl master F_GETFL) O_NONBLOCK))
+            ;; **Host race fix (DEPARTURES.md, 2026-12-23 seventh pass).**
+            ;; `forkpty` returns to the parent before the child has run
+            ;; `%child-setup-tty`, so data sent immediately (as a test or
+            ;; Magit can) is echoed by the line discipline's default
+            ;; ECHO and then again by the child: `dumb\r\ndumb\n`.
+            ;; Emacs closes this with its exec-monitor pipe
+            ;; (`process.c:2369`); applying the same termios to the
+            ;; master here before returning is the C's DONT_REOPEN_PTY
+            ;; location (`process.c:2406`) and gives the parent the
+            ;; configured pty before it can write.
+            (%child-setup-tty master)
             (cons pid master))))))
 
     (define (%spawn-pipe! path cwd argv envp . rest)

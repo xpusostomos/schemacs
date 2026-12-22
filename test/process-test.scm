@@ -220,6 +220,23 @@
   (test-assert "the child's stdin is a terminal"
                (string-contains (buffer-text b) "TTY")))
 
+;; A pty must have its terminal settings applied before `make-process`
+;; returns: sending immediately must not be echoed by the line
+;; discipline as well as by the child (the race is why `tramp-test`'s
+;; terminal action could see `dumb\r\ndumb\n` under load).
+(let* ((b (get-buffer-create "*proc-pty-echo*"))
+       (p (make-process ':name "proc-pty-echo" ':buffer b
+                        ':command '("/bin/cat")
+                        ':connection-type 'pty)))
+  (process-send-string p "echo-test\n")
+  (let loop ((i 0))
+    (accept-process-output p 0.01)
+    (when (and (< i 200) (not (string-contains (buffer-text b) "echo-test\n")))
+      (loop (+ i 1))))
+  (test-equal "a pty child's terminal has echo off before make-process returns"
+              "echo-test\n" (buffer-text b))
+  (delete-process p))
+
 ;; ------------------------------------------------------------------
 ;; `process-file` (`simple.el:5235` in Emacs 32; a named placement
 ;; departure in `process.scm`). Locally it is `call-process` with the

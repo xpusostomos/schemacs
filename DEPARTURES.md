@@ -46352,3 +46352,64 @@ is 12/12.
 - **`tramp-test.scm`'s `tramp-action-terminal` case** waited for `"dumb"`
   although it asserted `"dumb\n"`; under parallel load `buf-text` could
   still hold the partial output. It now waits for `"dumb\n"`.
+
+## 2026-12-23 (seventh pass) — optional arguments as fixed clauses
+
+- **The host optimization.** A procedure ported from Elisp `&optional` as
+  `(define (f required . rest) ...)` allocates a rest-list pair whenever
+  the optional argument is passed. The redisplay, geometry, mode-line and
+  buffer helpers below were converted to `(scheme case-lambda)` with
+  fixed-arity clauses for the common calls and a rest fallback for
+  unusual arities; same answers, same arity errors, no rest-list pair on
+  the hot path. Every new wrapper carries the "Host optimization (not in
+  Emacs; DEPARTURES.md, 2026-12-23 seventh pass)" label.
+- **Compiler trap recorded.** Guile 3.0.11's compiler rejects a
+  zero-argument `case-lambda` clause `(() ...)` (the interpreter accepts
+  it), so functions that accept zero arguments use a rest-only clause
+  (`args ...`) or dotted fallback instead of `()`. All six libraries
+  compiled warning-free (only xdisp's pre-existing non-literal format
+  warning).
+- **What changed.**
+  - `buffer.scm`: `buffer-local-value`, `local-variable-p`, `mode-name`,
+    `buffer-name`, `buffer-modified-tick`, `buffer-chars-modified-tick`,
+    `buffer-modified-p`.
+  - `data.scm`: `default-value` (and the `(scheme case-lambda)` import).
+  - `editfns.scm`: `char-after`, `char-before`, `pos-bol`, `pos-eol`,
+    `line-beginning-position`, `line-end-position`, `buffer-size`,
+    `text-editor-get-start-of-line`, `text-editor-get-end-of-line`.
+  - `frame.scm`: a `%display-of-value` helper behind `%display-of` and
+    `frame-char-height`/`frame-char-width`; `frame-root-window`;
+    `window-pixel-height`/`-width`/`-left`/`-top`, `window-left-column`,
+    `window-top-line`, `window-body-width`, `window-list`,
+    `window-minibuffer-p`.
+  - `indentc.scm`: `buffer-line-texts-at`, `window-truncates-lines?`,
+    `line-texts-rows`, `window-wraps?`, `window-line-slices-at`,
+    `%window-line-slices`, `%row-of-position`.
+  - `xdisp.scm`: `expand-mode-line-string`, `face->attribute`,
+    `%display-line-measure`, `%line-pixel-measure`, `row-metrics`,
+    `line-slice-glyphs`, `clear-end-of-line-row!`, `draw-mode-line!`,
+    `format-mode-line`.
+- **Benchmark.** `/tmp/alloc-edit.scm`, compiled with `-C build`,
+  offscreen Gtk: ~33.4 KB/key after the sixth pass -> **~28.0 KB/key**
+  (~0.97-1.1 ms/key, load-dependent). The savings are spread across
+  `scroll-to-cursor!` (~4.4 KB), `display-window!` (~6.0 KB),
+  `update-window!` (~2.9 KB), and `render-window-mode-line!` (~4.4 KB),
+  with the rest of the render path ~9 KB.
+- **Verification.** Targeted suites all green (buffer 60, data 1,
+  editfns 107, frame 37, indentc 19, window 51, mode-line 106,
+  tty-editor 434, pgtk 240, mouse 92, scroll-bar 73, tab-line 38,
+  tab-bar 56, window-display 38, window-state 65, textprop 51,
+  font-lock 33) and the 12-check display pty subset is 12/12; the full
+  suite and full pty battery are left as reported in the commit.
+
+- **The pty echo race (`process.scm`).** `forkpty` returns in the parent
+  before the child has run `%child-setup-tty`; a test (or Magit) that
+  sends immediately could have its input echoed by the default line
+  discipline (`dumb\r\n`) and then by `cat` (`dumb\n`). Emacs avoids
+  this with the exec-monitor pipe (`process.c:2369`). Here the parent
+  calls `%child-setup-tty` on the master before returning from
+  `%spawn-pty!` - the C's DONT_REOPEN_PTY location (`process.c:2406`) -
+  so the tty is configured before the process can be written. The
+  regression is `test/process-test.scm`'s immediate pty echo case; eight
+  parallel `tramp-test` runs gave zero failures, and the second full
+  suite gave 314 suites, exit 0 (`tramp-test` 144, `process-test` 60).

@@ -32241,3 +32241,72 @@ issues and one pre-existing failure:
 - `test/net/tramp-test.scm`'s terminal-action case waited for `"dumb"`
   but asserted `"dumb\n"`; it now waits for the whole line, removing a
   parallel-load race (seen once in a full-suite run).
+
+## Optional-argument wrappers use case-lambda (2026-12-23, seventh pass)
+
+The sixth pass's cell helpers pointed at another repeated allocation: an
+Emacs `&optional` spelled `(define (f a . args) ...)` makes Guile allocate
+a rest-list pair whenever the optional argument is supplied, even for the
+ordinary one-argument call. The hot redisplay, line-layout, mode-line and
+frame helpers now use `case-lambda` fixed-arity clauses (the same
+behaviour, labelled "Host optimization (not in Emacs; DEPARTURES.md,
+2026-12-23 seventh pass)" at each definition):
+
+- `buffer.scm`: `buffer-local-value`, `local-variable-p`, `mode-name`,
+  `buffer-name`, `buffer-modified-tick`, `buffer-chars-modified-tick`,
+  `buffer-modified-p`.
+- `data.scm`: `default-value`.
+- `editfns.scm`: `char-after`, `char-before`, `pos-bol`, `pos-eol`,
+  `line-beginning-position`, `line-end-position`, `buffer-size`,
+  `text-editor-get-start-of-line`, `text-editor-get-end-of-line`.
+- `frame.scm`: `%display-of-value` helper; `frame-char-height`,
+  `frame-char-width`, `frame-root-window`, `window-pixel-height`/`-width`/
+  `-left`/`-top`, `window-left-column`, `window-top-line`,
+  `window-body-width`, `window-list`, `window-minibuffer-p`.
+- `indentc.scm`: `buffer-line-texts-at`, `window-truncates-lines?`,
+  `line-texts-rows`, `window-wraps?`, `window-line-slices-at`,
+  `%window-line-slices`, `%row-of-position`.
+- `xdisp.scm`: `expand-mode-line-string`, `face->attribute`,
+  `%display-line-measure`, `%line-pixel-measure`, `row-metrics`,
+  `line-slice-glyphs`, `clear-end-of-line-row!`, `draw-mode-line!`,
+  `format-mode-line`.
+
+The compiler note matters: Guile 3.0.11 rejects a zero-argument
+`case-lambda` clause `(() ...)`, so functions that accept no argument use
+a rest-only clause (or a dotted rest fallback for unusual arities) and
+fixed clauses for the common arities; tested under the compiler and
+interpreter. Benchmark `/tmp/alloc-edit.scm` (compiled, offscreen Gtk,
+self-insert at point): **33.4 KB/key -> ~28.0 KB/key** (about 0.97-1.1
+ms/key, load-dependent); parts7 shows the savings spread across scroll,
+display, update and mode-line.
+
+Targeted verification on the settled tree: `buffer-test` 60, `data-test`
+1, `editfns-test` 107, `frame-test` 37, `indentc-test` 19,
+`window-test` 51, `mode-line-test` 106, `tty-editor-test` 434,
+`pgtk-test` 240, `mouse-test` 92, `scroll-bar-test` 73,
+`tab-line-test` 38, `tab-bar-test` 56, `window-display-test` 38,
+`window-state-test` 65, `textprop-test` 51, `font-lock-test` 33, and pty
+`imports scratch scroll redisplay mode-line-eol cursor-once
+isearch-multiline region-highlight tab-line tab-bar truecolor narrow`
+12/12. `loadup-tests` is green; `imports.scm` did not change. On the settled
+tree the full suite is **314 suites, exit 0** (with `process-test` 60 and
+`tramp-test` 144 after the pty race note below); targeted pty checks are
+12/12 for the display subset and 6/6 for the process set (`process-output`,
+`comint`, `compile`, `shell`, `imports`, `scratch`). The full pty
+battery was not run.
+
+### The pty echo race in the first full run (same day)
+
+The first seventh-pass full battery had one failure, `tramp-test`'s
+terminal action under parallel load: it saw `"dumb\r\ndumb\n"` instead
+of `"dumb\n"`.  That was a real primitive race, not a test timing issue:
+`forkpty` returns to the parent before the child runs `%child-setup-tty`,
+so input sent immediately is echoed by the line discipline (with ONLCR's
+`\r\n`) and then by `cat` as well.  Emacs closes the window with its
+exec-monitor pipe (`process.c:2369`); `process.scm` now applies
+`%child-setup-tty` to the master in the parent before returning (the
+same termios call the C has at its DONT_REOPEN_PTY location,
+`process.c:2406`).  `test/process-test.scm` gained the immediate pty
+echo test; eight parallel `tramp-test` runs then passed with zero
+failures, and the second full suite is 314 suites, exit 0 (tramp-test
+144, process-test 60).

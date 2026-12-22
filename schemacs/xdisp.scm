@@ -22,6 +22,7 @@
 
   (import
     (scheme base)
+    (scheme case-lambda)
     (scheme char)
     ;; `display' is not in `(scheme base)' - it is `(scheme write)'s - and
     ;; `caddr' is `(scheme cxr)'s. The mode line's evaluator uses both, and
@@ -2945,7 +2946,7 @@ buffer size, the line number and the column number."
                         (text-properties-at position str))))
         (if (null? props) text (apply propertize text props))))
 
-    (define (expand-mode-line-string str window . rest)
+    (define (%expand-mode-line-string-1 str window elt-no)
       ;; STR with its `%'-constructs expanded: GNU Emacs's processing of a
       ;; string in a mode line. A `%' followed by digits is a field width, as
       ;; in `%12b'; a `%' followed by anything else is a construct. A `%' at
@@ -2973,14 +2974,14 @@ buffer size, the line number and the column number."
       ;; (measured on Emacs 31.1: `(format-mode-line '("%z" "%1*" "%1+"))`
       ;; is `#("UUU--" 0 3 (mode-line-elt-no 2) 3 4 (mode-line-elt-no 3)
       ;; 4 5 (mode-line-elt-no 4))`).
-      (let* ((elt-no (and (pair? rest) (car rest)))
+      (let* ((elt-no elt-no)
              (n (string-length str))
              (has-percent?
               (let scan ((k 0))
                 (cond ((>= k n) #f)
                       ((char=? (string-ref str k) #\%) #t)
                       (else (scan (+ k 1)))))))
-        (define (tag text)
+    (define (tag text)
           (if elt-no
               (propertize text 'mode-line-elt-no elt-no)
               text))
@@ -3102,6 +3103,12 @@ buffer size, the line number and the column number."
                                 (cons text acc))))))
                  (else
                   (loop (+ i 1) pct width start acc))))))))))
+    (define expand-mode-line-string
+      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+      ;; seventh pass).** Fixed clauses avoid a rest list per string.
+      (case-lambda
+       ((str window) (%expand-mode-line-string-1 str window #f))
+       ((str window elt-no) (%expand-mode-line-string-1 str window elt-no))))
 
     ;; `global-mode-string` is a *parameter*, not a `define-custom`, so
     ;; the registry is what lets a construct name it (see
@@ -3168,13 +3175,13 @@ buffer size, the line number and the column number."
                      (reader (get starred 'custom-reader)))
                 (if reader (reader starred) #f)))))))
 
-    (define (format-mode-line format . args)
+    (define (%format-mode-line-1 format window)
       ;; GNU Emacs's `format-mode-line': the mode line FORMAT produces for a
       ;; window, WINDOW being the second argument or the selected window.
       ;; A construct is a string, list, symbol, or nil; `:eval' holds a
       ;; zero-argument procedure in place of an Emacs Lisp form.
       ;;--------------------------------------------------------------
-      (let ((window (if (pair? args) (car args) (selected-window))))
+      (let ((window window))
         (parameterize ((*mode-line-window* window))
           ;; **Emacs's `mode_line_elt_no`** (`xdisp.c:13934`),
           ;; incremented on *entry* to `display_mode_element`
@@ -3268,6 +3275,14 @@ buffer size, the line number and the column number."
                 (process (car construct)))
                (else (apply concat (map process construct)))))
              (else ""))))))))
+    (define format-mode-line
+      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+      ;; seventh pass).** Fixed one/two-argument clauses avoid a rest list
+      ;; for the tab line, tab bar and mode line call sites.
+      (case-lambda
+       ((format) (%format-mode-line-1 format (selected-window)))
+       ((format window) (%format-mode-line-1 format window))
+       ((format window . more) (%format-mode-line-1 format window))))
 
     (define (window-mode-line-format window)
       ;; GNU Emacs's `display_mode_lines` choice of template
@@ -3515,7 +3530,7 @@ buffer size, the line number and the column number."
               (list-ref (car entries) 4))
              (else (find (cdr entries)))))))))
 
-    (define (face->attribute face-name . args)
+    (define (%face->attribute-1 face-name base)
       ;; The display's drawing token for a *named* face: GNU Emacs's
       ;; `face_at_buffer_position' where the face is known by name, which
       ;; is what the mode line and the echo area need. The realized
@@ -3531,7 +3546,7 @@ buffer size, the line number and the column number."
       ;; `display_mode_element` calls `face_at_string_position` with the
       ;; mode line's face as the base).
       ;;--------------------------------------------------------------
-      (let* ((base (if (pair? args) (car args) 'default))
+      (let* ((base base)
              ;; **The base starts from the *default* face's attributes**,
              ;; which is Emacs's `realize_named_face` (`xfaces.c:6590`):
              ;; it calls `get_lface_attributes_no_remap` for `default`,
@@ -3577,6 +3592,12 @@ buffer size, the line number and the column number."
             (lookup-face (current-display)
                          (%cached-face-merge face-name base base-attrs
                                              default-base)))))
+    (define face->attribute
+      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+      ;; seventh pass).** Fixed clauses avoid a rest list per face.
+      (case-lambda
+       ((face-name) (%face->attribute-1 face-name 'default))
+       ((face-name base) (%face->attribute-1 face-name base))))
 
     (define (face-change-limit ed position limit)
       ;; The next position at or after POSITION where the face can differ,
@@ -3684,8 +3705,7 @@ buffer size, the line number and the column number."
                                     attrs)
                               acc))))))))
 
-    (define (%display-line-measure display ed line-start texts
-                                   . precomputed-runs)
+    (define (%display-line-measure-1 display ed line-start texts has-runs? runs-arg)
       ;; The per-column measure of TEXTS in DISPLAY - the body of
       ;; `%line-pixel-measure` once the display is known. It is split out
       ;; because `string-pixel-width` measures a temp buffer with the
@@ -3694,8 +3714,8 @@ buffer size, the line number and the column number."
       ;;--------------------------------------------------------------
       (let* ((len (vector-length texts))
              (unit (car (display-cell-size display)))
-             (runs (if (pair? precomputed-runs)
-                       (car precomputed-runs)
+             (runs (if has-runs?
+                       runs-arg
                        ;; The run walk reads the buffer's overlays, and a
                        ;; test (or a benchmark) can lay a line out with no
                        ;; current buffer at all. The line is ED's, so ED is
@@ -3758,8 +3778,16 @@ buffer size, the line number and the column number."
                                                         (quotient col unit))))))
                             (vector-set! cache i w)
                             w)))))))))
+    (define %display-line-measure
+      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+      ;; seventh pass).** Fixed clauses avoid a rest list per measurement.
+      (case-lambda
+       ((display ed line-start texts)
+        (%display-line-measure-1 display ed line-start texts #f #f))
+       ((display ed line-start texts runs)
+        (%display-line-measure-1 display ed line-start texts #t runs))))
 
-    (define (%line-pixel-measure window ed line-start texts . precomputed-runs)
+    (define (%line-pixel-measure-1 window ed line-start texts has-runs? runs-arg)
       ;; The advance of each column of TEXTS, in the display's own
       ;; horizontal units - the face font's `text_extents` on Gtk, the
       ;; character cells on a terminal (`face-text-width`). Answers
@@ -3781,8 +3809,17 @@ buffer size, the line number and the column number."
                          (current-display))))
         (if (not display)
             #f
-            (apply %display-line-measure display ed line-start texts
-                   precomputed-runs))))
+            (if has-runs?
+                (%display-line-measure display ed line-start texts runs-arg)
+                (%display-line-measure display ed line-start texts)))))
+    (define %line-pixel-measure
+      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+      ;; seventh pass).** Fixed clauses avoid a rest list per line.
+      (case-lambda
+       ((window ed line-start texts)
+        (%line-pixel-measure-1 window ed line-start texts #f #f))
+       ((window ed line-start texts runs)
+        (%line-pixel-measure-1 window ed line-start texts #t runs))))
 
     (define (%display-line-texts-width display ed line-start texts)
       ;; The whole line's width in DISPLAY's units, with each character
@@ -3893,7 +3930,7 @@ buffer size, the line number and the column number."
                         (loop (+ c 1)))))
                   v)))))
 
-    (define (row-metrics ed slice-start len last? . rest)
+    (define (%row-metrics-1 ed slice-start len last? runs-arg)
       ;; The ascent and height of one screen row, in pixels: Emacs's
       ;; `compute_line_metrics` (`xdisp.c:24077`), which accumulates
       ;;
@@ -3936,8 +3973,8 @@ buffer size, the line number and the column number."
                          (attrs-at-buffer-position ed (+ slice-start len)))))
                (newline-m (and newline-attrs
                                (face-metrics display newline-attrs))))
-          (let loop ((runs (if (and (pair? rest) (car rest))
-                               (car rest)
+          (let loop ((runs (if runs-arg
+                               runs-arg
                                (line-face-runs ed slice-start len)))
                      (ascent 0)
                      (descent 0))
@@ -3959,6 +3996,13 @@ buffer size, the line number and the column number."
                        (a (max ascent (car m)))
                        (d (max descent (cdr m))))
                   (loop (cdr runs) a d)))))))
+    (define row-metrics
+      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+      ;; seventh pass).** Fixed clauses avoid a rest list per row.
+      (case-lambda
+       ((ed slice-start len last?) (%row-metrics-1 ed slice-start len last? #f))
+       ((ed slice-start len last? runs)
+        (%row-metrics-1 ed slice-start len last? runs))))
 
     (define (line-display-width line-string)
       ;; The width of LINE-STRING in screen cells: the sum of its
@@ -5515,7 +5559,7 @@ buffer size, the line number and the column number."
                         (+ total (face-text-width display
                                                   (caddr run) chunk))))))))
 
-    (define (line-slice-glyphs texts from to x0 line-start pool width . rest)
+    (define (%line-slice-glyphs-1 texts from to x0 line-start pool width runs-arg)
       ;; The `<glyph>`s of one screen row: the slice [FROM, TO) of the
       ;; line's TEXTS, started at cell X0.
       ;;
@@ -5581,8 +5625,8 @@ buffer size, the line number and the column number."
              ;; `display` string stands for the column it starts on, and
              ;; a run is in buffer columns, so the two line up: glyph I
              ;; is character FROM+I.
-             (runs (if (and (pair? rest) (car rest))
-                       (car rest)
+             (runs (if runs-arg
+                       runs-arg
                        (line-face-runs (current-buffer)
                                        (+ line-start from) (- to from))))
              (display (current-display))
@@ -5618,6 +5662,14 @@ buffer size, the line number and the column number."
                                              glyph-type-char #f 0))))
               (loop (+ i 1) (+ col w) rs))))
         (cons vec n)))
+    (define line-slice-glyphs
+      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+      ;; seventh pass).** Fixed clauses avoid a rest list per row.
+      (case-lambda
+       ((texts from to x0 line-start pool width)
+        (%line-slice-glyphs-1 texts from to x0 line-start pool width #f))
+       ((texts from to x0 line-start pool width runs)
+        (%line-slice-glyphs-1 texts from to x0 line-start pool width runs))))
 
     (define (%fringe-display-at text i)
       ;; The `(left-fringe BITMAP [FACE])' / `(right-fringe ...)' display
@@ -7307,7 +7359,7 @@ buffer size, the line number and the column number."
                     (glyph-matrix-height desired))))
         ;; `for (i = vpos + 1; i < current->nrows - 1; ++i)
         ;;    SET_MATRIX_ROW_ENABLED_P (current, i, false)'
-        (define (invalidate-below! from)
+    (define (invalidate-below! from)
           (let down ((j (+ from 1)))
             (when (< j n)
               (let ((c (glyph-matrix-row-ref current j)))
@@ -7315,7 +7367,7 @@ buffer size, the line number and the column number."
               (down (+ j 1)))))
         ;; The row index of the first enabled row in ROWS whose bottom
         ;; reaches the text area's bottom, or #f.
-        (define (first-crossing rows)
+    (define (first-crossing rows)
           (let loop ((i 0))
             (cond ((>= i n) #f)
                   ((let ((r (glyph-matrix-row-ref rows i)))
@@ -7980,7 +8032,7 @@ buffer size, the line number and the column number."
         ;; continued line and at the start of the row that continues it.
         (draw-row-fringes! window row)))
 
-    (define (clear-end-of-line-row! display window index y x width token . args)
+    (define (%clear-end-of-line-row!-1 display window index y x width token metrics)
       ;; Blank [X, X+WIDTH) - in display units - of the row at pixel Y:
       ;; GNU Emacs's `clear_end_of_line (w, row, area, x)`, whose backend
       ;; takes the row's y from `row` and the width from `window_box_width
@@ -7989,14 +8041,22 @@ buffer size, the line number and the column number."
       ;; `write-run!` does.
       ;;--------------------------------------------------------------
       (when (> width 0)
-        (let* ((metrics (if (pair? args) (car args) (face-metrics display #f)))
-               (metrics metrics))
+        (let* ((metrics metrics))
           (clear-end-of-line! display window
                               (make-glyph-row (vector) 0 x y width
                                               (car metrics)
                                               (+ (car metrics) (cdr metrics))
                                               x x #f)
                               'text x width token))))
+    (define clear-end-of-line-row!
+      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+      ;; seventh pass).** Fixed clauses avoid a rest list per row.
+      (case-lambda
+       ((display window index y x width token)
+        (%clear-end-of-line-row!-1 display window index y x width token
+                                   (face-metrics display #f)))
+       ((display window index y x width token metrics)
+        (%clear-end-of-line-row!-1 display window index y x width token metrics))))
 
     (define (fill-row-pixel-remainder! window y face)
       ;; The frame's last *partial* cell of WINDOW's row at pixel Y:
@@ -8275,7 +8335,7 @@ buffer size, the line number and the column number."
                             (cons (list s e face) acc))))
               (loop (cdr rest) e acc)))))))
 
-    (define (draw-mode-line! line base row-y x0 . rest)
+    (define (%draw-mode-line!-1 line base row-y x0 mouse-arg)
       ;; DRAW LINE at X0 in BASE, one `write-glyphs!` per run of equal
       ;; `face` text property, merged onto BASE - GNU Emacs's
       ;; `display_mode_element` drawing each run with
@@ -8298,7 +8358,7 @@ buffer size, the line number and the column number."
       ;; of text is therefore split where the hover begins and ends, and
       ;; each piece is drawn as its own run.
       ;;--------------------------------------------------------------
-      (let* ((mouse (and (pair? rest) (car rest)))
+      (let* ((mouse mouse-arg)
              (m-beg (and mouse (car mouse)))
              (m-end (and mouse (cadr mouse)))
              (m-value (and mouse (caddr mouse)))
@@ -8425,6 +8485,12 @@ buffer size, the line number and the column number."
         ;; `write_row` there as well. Measured, without it a 23-row
         ;; frame drew 62.
         (cursor-to! (current-display) #f row-y x0)))
+    (define draw-mode-line!
+      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+      ;; seventh pass).** Fixed clauses avoid a rest list per drawn line.
+      (case-lambda
+       ((line base row-y x0) (%draw-mode-line!-1 line base row-y x0 #f))
+       ((line base row-y x0 mouse) (%draw-mode-line!-1 line base row-y x0 mouse))))
 
     (define (reconsider-clip-changes! window)
       ;; GNU Emacs's `reconsider_clip_changes` (`xdisp.c:17293'):

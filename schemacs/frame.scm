@@ -900,7 +900,7 @@
       ;;--------------------------------------------------------------
       (and (window-type? window) (window-buffer window) #t))
 
-    (define (window-list . args)
+    (define (%window-list-1 frame minibuf)
       ;; The frame's windows that show a buffer, in the order they are
       ;; arranged on the screen: GNU Emacs's `(window-list frame minibuf)'.
       ;; The tree's internal windows are not among them - nothing can be
@@ -916,11 +916,10 @@
       ;; what keeps `posn-at-x-y` from answering the echo row when
       ;; nothing is being prompted there.
       ;;--------------------------------------------------------------
-      (let* ((frame (or (if (pair? args) (car args) #f) (*current-frame*)))
+      (let* ((frame (or frame (*current-frame*)))
              ;; ^ Emacs's `window-list' normalizes FRAME, so an explicit
              ;; nil is the selected frame - `winner.el' calls
              ;; `(window-list nil 0)'.
-             (minibuf (if (and (pair? args) (pair? (cdr args))) (cadr args) #f))
              (all (let walk ((windows (if frame (frame-windows frame) '())))
                     (cond ((null? windows) '())
                           ((window-internal? (car windows))
@@ -940,8 +939,17 @@
                 all))
            ;; any other value: never include it
            (else all)))))
+    (define window-list
+      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+      ;; seventh pass).** Fixed clauses avoid a rest list per call; the
+      ;; one-argument form is the hot one (window-right-border?).
+      (case-lambda
+       ((frame) (%window-list-1 frame #f))
+       ((frame minibuf) (%window-list-1 frame minibuf))
+       (args (%window-list-1 (and (pair? args) (car args))
+                             (and (pair? args) (pair? (cdr args)) (cadr args))))))
 
-    (define (window-minibuffer-p . args)
+    (define (%window-minibuffer-p-1 window)
       ;; GNU Emacs's `window-minibuffer-p' (`window.c:8083'): "Return t
       ;; if WINDOW is a minibuffer window." WINDOW is optional and
       ;; defaults to the selected one, as the C's `decode_live_window'
@@ -949,10 +957,16 @@
       ;; argument. The frame has exactly one minibuffer window, and it
       ;; is `FRAME_MINIBUF_WINDOW`.
       ;;--------------------------------------------------------------
-      (let ((window (if (pair? args) (car args) (selected-window))))
+      (let ((window window))
         (and (window-type? window)
              (let ((frame (window-frame window)))
                (and frame (eq? window (frame-minibuffer-window frame)))))))
+    (define window-minibuffer-p
+      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+      ;; seventh pass).** Fixed one-argument clause avoids a rest list.
+      (case-lambda
+       ((window) (%window-minibuffer-p-1 window))
+       (args (%window-minibuffer-p-1 (if (pair? args) (car args) (selected-window))))))
 
     (define (minibuffer-window-active-p window)
       ;; GNU Emacs's `minibuffer-window-active-p' (`window.c:...`): whether
@@ -1868,7 +1882,7 @@
             sum
             (loop (cdr rest) (+ sum (window-scroll-bar-cols (car rest)))))))
 
-    (define (window-body-width . args)
+    (define (%window-body-width-1 window)
       ;; The columns of the window available to text: GNU Emacs's
       ;; `window-body-width' (`window.c:1095'): `window_box_width' for
       ;; the text area, divided by the frame's column width. The box
@@ -1880,11 +1894,17 @@
       ;; the column count (em-ls passes it); this tree's unit is a cell
       ;; anyway.
       ;;--------------------------------------------------------------
-      (let ((window (if (and (pair? args) (car args))
-                        (car args)
-                        (selected-window))))
+      (let ((window (if window window (selected-window))))
         (quotient (window-box-width window)
                   (window-cell-width window))))
+    (define window-body-width
+      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+      ;; seventh pass).** Fixed clauses avoid a rest list per call.
+      (case-lambda
+       ((window) (%window-body-width-1 window))
+       ((window pixelwise) (%window-body-width-1 window))
+       ((window pixelwise remap) (%window-body-width-1 window))
+       (args (%window-body-width-1 (and (pair? args) (car args))))))
 
     (define (window-edges window)
       ;; The window's rectangle as (LEFT TOP RIGHT BOTTOM), Emacs's
@@ -3939,6 +3959,17 @@ This is currently supported only on xterm."
                             (current-display))))
                  (and d (display-selections-supported? d))))))
 
+    (define (%display-of-value thing)
+      ;; The display an optional DISPLAY-or-FRAME argument names, as a
+      ;; value rather than an argument list (the case-lambda helpers below
+      ;; pass the value directly, avoiding a rest list per call).
+      ;;--------------------------------------------------------------
+      (cond ((not thing) (or (and (*current-frame*)
+                                  (frame-output (*current-frame*)))
+                             (current-display)))
+            ((frame? thing) (frame-output thing))
+            (else thing)))
+
     (define (%display-of args)
       ;; The display an optional DISPLAY-or-FRAME argument names: the
       ;; frame's own output when it is a frame, the display itself when it
@@ -3947,31 +3978,39 @@ This is currently supported only on xterm."
       ;; nil argument.
       ;;--------------------------------------------------------------
       (let ((thing (and (pair? args) (car args))))
-        (cond ((not thing) (or (and (*current-frame*)
-                                    (frame-output (*current-frame*)))
-                               (current-display)))
-              ((frame? thing) (frame-output thing))
-              (else thing))))
+        (%display-of-value thing)))
 
-    (define (frame-char-height . args)
+    (define (%frame-char-height-1 frame)
       ;; GNU Emacs's `frame-char-height' (`frame.c:4345'): "Height in
       ;; pixels of a line in the font in frame FRAME. If FRAME is omitted
       ;; or nil, the selected frame is used. For a terminal frame, the
       ;; value is always 1."
       ;;--------------------------------------------------------------
-      (let ((display (%display-of args)))
+      (let ((display (%display-of-value frame)))
         (if display
             (cdr (display-cell-size display))
             1)))
+    (define frame-char-height
+      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+      ;; seventh pass).** Fixed one-argument clause avoids a rest list.
+      (case-lambda
+       ((frame) (%frame-char-height-1 frame))
+       (args (%frame-char-height-1 (and (pair? args) (car args))))))
 
-    (define (frame-char-width . args)
+    (define (%frame-char-width-1 frame)
       ;; GNU Emacs's `frame-char-width' (`frame.c:4363'): the same
       ;; question across a line rather than down one.
       ;;--------------------------------------------------------------
-      (let ((display (%display-of args)))
+      (let ((display (%display-of-value frame)))
         (if display
             (car (display-cell-size display))
             1)))
+    (define frame-char-width
+      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+      ;; seventh pass).** Fixed one-argument clause avoids a rest list.
+      (case-lambda
+       ((frame) (%frame-char-width-1 frame))
+       (args (%frame-char-width-1 (and (pair? args) (car args))))))
 
     (define (display-pixel-height . args)
       ;; GNU Emacs's `display-pixel-height' (`frame.el:2817'): "Return the
@@ -5698,7 +5737,7 @@ first (leftmost) menu-bar item; you can select other items by typing
             window
             (error "Not a live window: ~a" window))))
 
-    (define (frame-root-window . args)
+    (define (%frame-root-window-1 thing)
       ;; GNU Emacs's `frame-root-window` (`frame.c`): "Return the root
       ;; window of FRAME-OR-WINDOW. If omitted, it defaults to the
       ;; selected frame. If FRAME-OR-WINDOW is a window, the root window
@@ -5712,12 +5751,18 @@ first (leftmost) menu-bar item; you can select other items by typing
       ;; (`window.el:5415'). Taking only a frame made that call raise
       ;; "Wrong type argument: #<window ...>" instead.
       ;;--------------------------------------------------------------
-      (let* ((thing (%opt args 0))
+      (let* ((thing thing)
              (frame (cond ((not thing) (*current-frame*))
                           ((window-type? thing)
                            (window-frame thing))
                           (else thing))))
         (and frame (car (frame-windows frame)))))
+    (define frame-root-window
+      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+      ;; seventh pass).** Fixed one-argument clause avoids a rest list.
+      (case-lambda
+       ((thing) (%frame-root-window-1 thing))
+       (args (%frame-root-window-1 (%opt args 0)))))
 
     (define (frame-first-window . args)
       ;; GNU Emacs's `frame-first-window` (`window.c:390'): "Return the
@@ -5837,42 +5882,66 @@ first (leftmost) menu-bar item; you can select other items by typing
       ;;--------------------------------------------------------------
       (window-width (%decode-valid-window (%opt args 0))))
 
-    (define (window-pixel-height . args)
+    (define window-pixel-height
       ;; GNU Emacs's `window-pixel-height` (`window.c:821`): "Return the
       ;; height of window WINDOW in pixels" - `w->pixel_height`. Stored
       ;; on the window now, because the resize engine can leave it not a
       ;; whole multiple of the frame's line height; a window made by the
       ;; cell-based constructor derives it from `window-height'.
       ;;--------------------------------------------------------------
-      (window-pixel-height-of (%decode-valid-window (%opt args 0))))
+      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+      ;; seventh pass).** Fixed one-argument clause avoids a rest list.
+      (case-lambda
+       ((window) (window-pixel-height-of (%decode-valid-window window)))
+       (args (window-pixel-height-of (%decode-valid-window (%opt args 0))))))
 
-    (define (window-pixel-width . args)
+    (define window-pixel-width
       ;; GNU Emacs's `window-pixel-width` (`window.c:808`).
       ;;--------------------------------------------------------------
-      (window-pixel-width-of (%decode-valid-window (%opt args 0))))
+      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+      ;; seventh pass).** Fixed one-argument clause avoids a rest list.
+      (case-lambda
+       ((window) (window-pixel-width-of (%decode-valid-window window)))
+       (args (window-pixel-width-of (%decode-valid-window (%opt args 0))))))
 
-    (define (window-pixel-left . args)
+    (define window-pixel-left
       ;; GNU Emacs's `window-pixel-left` (`window.c:1001`): the pixel
       ;; column of the window's left edge.
       ;;--------------------------------------------------------------
-      (window-pixel-left-of (%decode-valid-window (%opt args 0))))
+      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+      ;; seventh pass).** Fixed one-argument clause avoids a rest list.
+      (case-lambda
+       ((window) (window-pixel-left-of (%decode-valid-window window)))
+       (args (window-pixel-left-of (%decode-valid-window (%opt args 0))))))
 
-    (define (window-pixel-top . args)
+    (define window-pixel-top
       ;; GNU Emacs's `window-pixel-top` (`window.c:1009`).
       ;;--------------------------------------------------------------
-      (window-pixel-top-of (%decode-valid-window (%opt args 0))))
+      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+      ;; seventh pass).** Fixed one-argument clause avoids a rest list.
+      (case-lambda
+       ((window) (window-pixel-top-of (%decode-valid-window window)))
+       (args (window-pixel-top-of (%decode-valid-window (%opt args 0))))))
 
-    (define (window-left-column . args)
+    (define window-left-column
       ;; GNU Emacs's `window-left-column` (`window.c`): the column of the
       ;; window's left edge. The tree's `window-left` is this.
       ;;--------------------------------------------------------------
-      (window-left (%decode-valid-window (%opt args 0))))
+      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+      ;; seventh pass).** Fixed one-argument clause avoids a rest list.
+      (case-lambda
+       ((window) (window-left (%decode-valid-window window)))
+       (args (window-left (%decode-valid-window (%opt args 0))))))
 
-    (define (window-top-line . args)
+    (define window-top-line
       ;; GNU Emacs's `window-top-line` (`window.c`): the row of the
       ;; window's top edge. The tree's `window-top` is this.
       ;;--------------------------------------------------------------
-      (window-top (%decode-valid-window (%opt args 0))))
+      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+      ;; seventh pass).** Fixed one-argument clause avoids a rest list.
+      (case-lambda
+       ((window) (window-top (%decode-valid-window window)))
+       (args (window-top (%decode-valid-window (%opt args 0))))))
 
     (define (window-size . args)
       ;; GNU Emacs's `window-size` (`window.el:1506`): "Return the height
