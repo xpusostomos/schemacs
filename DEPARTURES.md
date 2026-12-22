@@ -46504,3 +46504,49 @@ the settled tree: **314 suites, exit 0**; the 16-check pty subset
 isearch-multiline region-highlight tab-line tab-bar truecolor narrow
 process-output comint compile shell) is **16/16**. The full pty battery
 was not run.
+
+## 2026-12-23 (tenth pass) — mode-line element, face-run and tag allocation cuts
+
+Host optimizations, each labelled at its definition in the source:
+
+- **Single-construct property merge (`xdisp.scm`,
+  `%expand-mode-line-string-1`).** When a `%` field needs no padding the
+  construct's properties and `mode-line-elt-no` are applied in one
+  `propertize`; the old code propertized the constructed text and then
+  propertized the result again just to tag it (two string and interval
+  copies). The padded branch still applies properties before padding and
+  tags the padded field, as before.
+- **Minor-mode accumulator (`mode-line-minor-modes`).** Only active,
+  non-empty lighters are consed and `""` is returned directly when there
+  are none, avoiding `concat` over a list of empty strings and reversing
+  built strings.
+- **Constant mule-info construct (`mode-line-mule-info`).** The two-element
+  list and its propertized `"%z"` were rebuilt on every call although every
+  part is constant; `mode-line-mule-info-value` is built once and returned.
+- **Mode-name button cache (`mode-line-mode-name`).** The propertized mode
+  name (`mouse-face`, `help-echo`, `local-map`) is cached by the mode-name
+  string in `%mode-line-mode-name-cache`; non-string mode names take the
+  old path.
+- **Line-number closure removal (`mode-line-line-number`).** Removed the
+  per-call `nlines-from-start` closure; the three count sites call
+  `%count-lines` directly.
+- **Direct interval walk for face runs (`%mode-line-face-runs`).** Replaced
+  `text-property-list` + `reverse` + a second reversed run-list build with
+  a forward walk from `(find-interval root 0)` through `next-interval`,
+  coalescing adjacent runs with the same `face`. Starting at the tree root
+  instead of `find-interval` visits a balanced tree's middle node first and
+  corrupted the run positions; the hover-box test caught it. The walk also
+  merges gaps and equal faces as the old character walk did.
+
+**Measurements.** `%mode-line-face-runs` ~4,089 -> ~418 B/call;
+`draw-mode-line!` ~10,757 -> ~2,240 B/call on the draw probe; `/tmp/alloc-cn.scm`
+(line movement) ~53.3 -> ~44.7 KB/key after the walk (mode-line-disabled
+baseline ~11.5 KB/key); `/tmp/alloc-edit.scm` ~21.9 -> ~21.7 KB/key
+(steady ~18.2 KB/key after warm keys).
+
+Verified targeted: `mode-line-test` 106, `indentc-test` 23, `faces-test`
+65, `textprop-test` 51, `pgtk-test` 240, `tty-editor-test` 434,
+`mouse-test` 92, `tab-line-test` 38, `tab-bar-test` 56, `window-test` 51,
+`window-state-test` 65, `loadup-test` 16.
+Full suite battery on the settled tree: **314 suites, exit 0**.
+The full pty battery was not run.

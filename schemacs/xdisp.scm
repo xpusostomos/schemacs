@@ -36,7 +36,8 @@
     ;; is an exact one - `pgtk.sld''s `pgtk-ensure-surface!' makes
     ;; the same conversion for the same reason.
     (only (guile) delq filter sort string<? inexact->exact format cdddr
-          make-hash-table hash-clear! hashq-set! hashq-ref hashq-remove!
+          make-hash-table hash-clear! hash-ref hash-set!
+          hashq-set! hashq-ref hashq-remove!
           make-weak-key-hash-table
           ;; `string-pixel-width` measures the widest line of a string
           ;; that holds newlines, as the C's `buffer-text-pixel-size`
@@ -92,7 +93,8 @@
     ;; `intervals.scm`'s - it must live below `search.scm`, which
     ;; calls it and cannot import `editfns.scm` (2026-10-13).
     (only (schemacs intervals) make-buffer-string get string-intervals
-          textget *default-text-properties* buffer-intervals)
+          find-interval textget *default-text-properties* buffer-intervals
+          interval-position interval-length interval-plist next-interval)
     ;; `symbol-value`'s fallback for a minor mode's variable.
     (only (schemacs data) default-value default-boundp)
     
@@ -2120,6 +2122,7 @@ buffer size, the line number and the column number."
                             mode-line-eol-desc-cache))
                 new)))))
 
+    (define %mode-line-mode-name-cache (make-hash-table))
     (define (mode-line-mode-name)
       ;; GNU Emacs's `mode-line-modes'' first element: the buffer's
       ;; `mode-name' between the delimiters `mode-line-modes-delimiters'
@@ -2154,10 +2157,26 @@ buffer size, the line number and the column number."
             ;; mouse-face mode-line-highlight local-map
             ;; mode-line-major-mode-keymap)` (`:601-611`).
             (concat "("
-                    (propertize (mode-name (window-buffer window))
-                                'mouse-face 'mode-line-highlight
-                                'help-echo mode-line-major-mode-help-echo
-                                'local-map mode-line-major-mode-keymap)
+                    (let ((name (mode-name (window-buffer window))))
+                      ;; **Host optimization (not in Emacs; DEPARTURES.md,
+                      ;; 2026-12-23 tenth pass).** The mode name is a
+                      ;; string that changes only on a mode switch; its
+                      ;; propertized button string is cached by name.
+                      (if (string? name)
+                          (let ((hit (hash-ref %mode-line-mode-name-cache name #f)))
+                            (or hit
+                                (let ((s (propertize
+                                          name
+                                          'mouse-face 'mode-line-highlight
+                                          'help-echo mode-line-major-mode-help-echo
+                                          'local-map mode-line-major-mode-keymap)))
+                                  (hash-set! %mode-line-mode-name-cache name s)
+                                  s)))
+                          (propertize
+                           name
+                           'mouse-face 'mode-line-highlight
+                           'help-echo mode-line-major-mode-help-echo
+                           'local-map mode-line-major-mode-keymap)))
                     ;; GNU Emacs's `mode-line-modes` puts `'("" mode-line-process)`
                     ;; here (`bindings.el:609'), between the mode name and
                     ;; `%n`: the value is itself a mode-line construct,
@@ -2276,12 +2295,17 @@ buffer size, the line number and the column number."
               ;; `concat`, not `string-append`: the per-lighter
               ;; properties below would be dropped by the latter (the
               ;; `%1*` rule again).
-              (apply concat
+              ;; **Host optimization (not in Emacs; DEPARTURES.md,
+              ;; 2026-12-23 tenth pass).** Only non-empty lighters go in
+              ;; the accumulator; with none active, return the empty
+              ;; string directly instead of concatenating a list of
+              ;; empty pieces.
+              (let ((pieces
                      (let loop ((entries (*minor-mode-alist*))
                                 (index 0)
                                 (acc '()))
                        (if (null? entries)
-                           (reverse acc)
+                           acc
                            (let* ((entry (car entries))
                                   (lighter
                                    (if (minor-mode-variable-true? buffer (car entry))
@@ -2291,17 +2315,20 @@ buffer size, the line number and the column number."
                                        "")))
                              (loop (cdr entries)
                                    (+ index 1)
-                                   (cons (if (string=? lighter "")
-                                             ""
-                                             (propertize
+                                   (if (string=? lighter "")
+                                       acc
+                                       (cons (propertize
                                               lighter
                                               'mouse-face 'mode-line-highlight
                                               'help-echo
                                               mode-line-minor-mode-help-echo
                                               'local-map
                                               mode-line-minor-mode-keymap
-                                              'mode-line-lighter index))
-                                         acc))))))))))
+                                              'mode-line-lighter index)
+                                             acc))))))))
+                (if (null? pieces)
+                    ""
+                    (apply concat (reverse pieces))))))))
 
     (define (mode-line-front-space)
       ;; GNU Emacs's `mode-line-front-space' (`bindings.el:185'): "Mode
@@ -2334,6 +2361,12 @@ buffer size, the line number and the column number."
       ;; 'mode-line-highlight 'local-map mode-line-coding-system-map)`.
       ;; `expand-mode-line-string` copies a literal run's properties and
       ;; the `%z` construct's text inherits them, as `%1*` does.
+      mode-line-mule-info-value)
+    (define mode-line-mule-info-value
+      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+      ;; tenth pass).** Emacs's construct rebuilds this two-element list
+      ;; (and propertizes `"%z"`) on every call. Every part of it is
+      ;; constant, so it is built once and the returned list reused.
       (list (propertize "%z"
                         'help-echo mode-line-mule-info-help-echo
                         'mouse-face 'mode-line-highlight
@@ -2568,13 +2601,16 @@ buffer size, the line number and the column number."
                    (linepos (if use-cache base-pos (buffer-beg ed)))
                    (nlines (%count-lines ed linepos startpos))
                    (topline (+ nlines line)))
-              (let ((nlines-from-start
-                     (lambda () (%count-lines ed startpos (window-point window)))))
+              ;; **Host optimization (not in Emacs; DEPARTURES.md,
+              ;; 2026-12-23 tenth pass).** The line-number calculation was
+              ;; a per-call closure `nlines-from-start`; call `%count-lines`
+              ;; directly at the three sites instead of allocating it.
+              (let ()
                 (cond
                  ((= startpos (buffer-beg ed))
                   (set!%window-base-line-number window topline)
                   (set!%window-base-line-pos window (buffer-beg ed))
-                  (+ topline (nlines-from-start)))
+                  (+ topline (%count-lines ed startpos (window-point window))))
                  ;; "too close" to the window, too far from it, or never
                  ;; set: re-base it
                  ((or (< nlines (+ height 25))
@@ -2603,8 +2639,8 @@ buffer size, the line number and the column number."
                           (set!%window-base-line-number
                            window (- topline (car got)))
                           (set!%window-base-line-pos window (cdr got))
-                          (+ topline (nlines-from-start))))))
-                 (else (+ topline (nlines-from-start)))))))))
+                          (+ topline (%count-lines ed startpos (window-point window)))))))
+                 (else (+ topline (%count-lines ed startpos (window-point window))))))))))
 
     (define (decode-mode-spec-coding cs eol-flag)
       ;; GNU Emacs's `decode_mode_spec_coding' (`xdisp.c:29334'): the
@@ -3027,18 +3063,31 @@ buffer size, the line number and the column number."
             ;; gives it (`xdisp.c:29080`).
             (let* ((width (car shape))
                    (text (mode-line-construct (cdr shape) window))
-                   (props (text-properties-at 0 str))
-                   ;; The construct's properties (face, mouse-face, keymap)
-                   ;; go on the constructed text only; `pad-mode-line-field'
-                   ;; appends bare spaces, and the element number alone is
-                   ;; added across both, as `store_mode_line_string' does.
-                   (text (if (pair? props)
-                             (apply propertize text props)
-                             text))
-                   (padded (pad-mode-line-field text width)))
-              (if elt-no
-                  (propertize padded 'mode-line-elt-no elt-no)
-                  padded))))
+                   (props (text-properties-at 0 str)))
+              ;; **Host optimization (not in Emacs; DEPARTURES.md,
+              ;; 2026-12-23 tenth pass).** When the field needs no padding
+              ;; (the common `%1*`/`%1+`/`%z` shapes), tag the text and
+              ;; apply its properties in one `propertize` instead of two
+              ;; successive copies of the string and its interval tree.
+              (if (<= width (string-length text))
+                  (let ((merged (if elt-no
+                                    (append props
+                                            (list 'mode-line-elt-no elt-no))
+                                    props)))
+                    (if (pair? merged)
+                        (apply propertize text merged)
+                        text))
+                  ;; The construct's properties (face, mouse-face, keymap)
+                  ;; go on the constructed text only; `pad-mode-line-field`
+                  ;; appends bare spaces, and the element number alone is
+                  ;; added across both, as `store_mode_line_string` does.
+                  (let* ((text (if (pair? props)
+                                   (apply propertize text props)
+                                   text))
+                         (padded (pad-mode-line-field text width)))
+                    (if elt-no
+                        (propertize padded 'mode-line-elt-no elt-no)
+                        padded))))))
          (else
         (let loop ((i 0) (pct #f) (width #f) (start 0) (acc '()))
           (if (>= i n)
@@ -8311,38 +8360,40 @@ buffer size, the line number and the column number."
 
     (define (%mode-line-face-runs line)
       ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
-      ;; second pass).** `line` as runs of `(FROM TO FACE)` - what
-      ;; `draw-mode-line!` needs. The walk is `text-property-list` over
-      ;; the string's intervals rather than two `get-text-property` calls
-      ;; per character: each of those coerces its position and walks the
-      ;; interval tree (~240 B a call), which cost ~30 KB per drawn mode
-      ;; line for a 46-character line. Gaps with no properties and runs
-      ;; whose effective `face' is equal are merged so the runs are the
-      ;; same maximal face runs the character walk produced.
+      ;; tenth pass).** `line` as runs of `(FROM TO FACE)` - what
+      ;; `draw-mode-line!` needs. The walk is a direct forward walk of the
+      ;; string's interval tree, merging adjacent runs of the same face.
+      ;; It used to call `text-property-list` (which built a triple list
+      ;; per interval in reverse and then reversed it), `reverse` it and
+      ;; build the runs through a second reversed list - ~4 KB for an
+      ;; 80-column mode line of 16 intervals. Gaps with no properties and
+      ;; runs whose effective `face` is equal are merged so the runs are
+      ;; the same maximal face runs the character walk produced.
       ;;--------------------------------------------------------------
       (let* ((len (string-length line))
-             (runs (reverse (text-property-list line 0 len #f))))
-        (let loop ((rest runs) (pos 0) (acc '()))
-          (cond
-           ((not (pair? rest))
-            (let ((acc (if (< pos len)
-                           (cons (list pos len #f) acc)
-                           acc)))
-              (reverse acc)))
-           (else
-            (let* ((item (car rest))
-                   (s (car item))
-                   (e (min len (cadr item)))
-                   (face (textget (caddr item) 'face))
-                   (acc (if (> s pos)
-                            (cons (list pos s #f) acc)
-                            acc))
-                   (acc (if (and (pair? acc)
-                                 (eq? (caddr (car acc)) face))
-                            (let ((prev (car acc)))
-                              (cons (list (car prev) e face) (cdr acc)))
-                            (cons (list s e face) acc))))
-              (loop (cdr rest) e acc)))))))
+             (root (string-intervals line)))
+        (if (or (not root) (<= len 0))
+            (if (> len 0) (list (list 0 len #f)) '())
+            (let loop ((i (find-interval root 0)) (pos 0) (acc '()))
+              (if (or (not i) (>= pos len))
+                  (let ((acc (if (< pos len)
+                                 (cons (list pos len #f) acc)
+                                 acc)))
+                    (reverse acc))
+                  (let* ((i-pos (max pos (interval-position i)))
+                         (i-end (min len (+ (interval-position i)
+                                            (interval-length i))))
+                         (face (textget (interval-plist i) 'face))
+                         (acc (if (> i-pos pos)
+                                  (cons (list pos i-pos #f) acc)
+                                  acc))
+                         (acc (if (and (pair? acc)
+                                       (eq? (caddr (car acc)) face))
+                                  (let ((prev (car acc)))
+                                    (set-car! (cdr prev) i-end)
+                                    acc)
+                                  (cons (list i-pos i-end face) acc))))
+                    (loop (next-interval i) i-end acc)))))))
 
     (define (%draw-mode-line!-1 line base row-y x0 mouse-arg)
       ;; DRAW LINE at X0 in BASE, one `write-glyphs!` per run of equal

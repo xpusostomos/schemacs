@@ -32391,3 +32391,36 @@ settled tree: **314 suites, exit 0**; pty subset (imports scratch scroll
 redisplay mode-line-eol cursor-once isearch-multiline region-highlight
 tab-line tab-bar truecolor narrow process-output comint compile shell):
 **16/16**. The full pty battery was not run.
+
+## Mode-line allocation pass (2026-12-23, tenth pass)
+
+Continues the redisplay allocation passes. Every change is labelled
+"Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23 tenth pass)"
+at its site:
+
+- `xdisp.scm`: `%expand-mode-line-string-1`'s unpadded single-construct
+  branch merges the construct's properties and `mode-line-elt-no` into one
+  `propertize` (two copies of the string and its interval tree became
+  one); `mode-line-minor-modes` only accumulates non-empty lighters and
+  returns `""` when none are active; `mode-line-mule-info` returns a
+  prebuilt constant list (`mode-line-mule-info-value`); `mode-line-mode-name`
+  caches its propertized button string by mode-name string
+  (`%mode-line-mode-name-cache`); `mode-line-line-number` calls
+  `%count-lines` directly instead of allocating a per-call closure.
+- `xdisp.scm`: `%mode-line-face-runs` is a direct forward interval-tree
+  walk (`find-interval` then `next-interval`, coalescing equal faces) rather
+  than `text-property-list` followed by two reversed list builds. On the
+  mode-line draw probe `%mode-line-face-runs` fell from ~4,089 to ~418
+  B/call and `draw-mode-line!` from ~10,757 to ~2,240 B/call.
+
+Measured during the pass: `/tmp/alloc-cn.scm` (line movement) fell from
+~53.3 KB/key to ~44.7 KB/key after the face-run walk (mode-line-disabled
+baseline ~11.5 KB/key); `/tmp/alloc-edit.scm` is ~21.7 KB/key (~18.2
+steady after warm keys).
+
+Targeted suites green on the settled tree: `mode-line-test` 106,
+`indentc-test` 23, `faces-test` 65, `textprop-test` 51, `pgtk-test` 240,
+`tty-editor-test` 434, `mouse-test` 92, `tab-line-test` 38, `tab-bar-test`
+56, `window-test` 51, `window-state-test` 65, `loadup-test` 16.
+Full suite battery on the settled tree: **314 suites, exit 0**.
+The full pty battery was not run.
