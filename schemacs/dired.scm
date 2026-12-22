@@ -38,15 +38,17 @@
   ;; copy/rename/symlink/hardlink and their regexp variants,
   ;; create-directory/create-empty-file, upcase/downcase, the whole
   ;; subdirectory machinery, print, compress, `dired-show-file-type`,
-  ;; `dired-clean-directory` (Mark Old Backups) and `dired-do-open`.
+  ;; `dired-clean-directory` (Mark Old Backups), `dired-do-open` and the
+  ;; search/replace cluster (the fileloop searches/replaces and the xref
+  ;; directory searches, less the multi-isearch commands).
   ;; `dired-copy-filename-as-kill` (`w`) and the dir-locals call
   ;; (`hack-dir-local-variables-non-file-buffer`) are `dired.el`'s.
   ;;
   ;; Not ported yet, and named rather than faked:
   ;;
   ;;   * **the rest of `dired-aux.el`**: byte-compile/load (there is no
-  ;;     byte compiler here), the search/replace cluster (it waits on
-  ;;     multi-isearch and xref) and the diff family (`dired-diff`,
+  ;;     byte compiler here), the multi-isearch commands (`M-s a`, which
+  ;;     wait on multi-isearch) and the diff family (`dired-diff`,
   ;;     `dired-backup-diff`, `dired-compare-directories`, which wait on
   ;;     diff.el and a diff-mode). The menus carry what is still missing
   ;;     item by item, in the comments beside each `easy-menu-define`.
@@ -108,7 +110,7 @@
           file-name-as-directory
           file-name-directory file-name-nondirectory
           file-name-directory-part file-name-nondirectory-part
-          file-readable-p)
+          file-readable-p find-file-name-handler)
     (only (schemacs files)
           abbreviate-file-name create-file-buffer get-free-disk-space
           find-file-noselect
@@ -3856,6 +3858,8 @@ for SWITCHES."
         (bind! "H" 'dired-do-hardlink)
         (bind! "Y" 'dired-do-relsymlink)
         (bind! "P" 'dired-do-print)
+        (bind! "A" 'dired-do-find-regexp)
+        (bind! "Q" 'dired-do-find-regexp-and-replace)
         (bind! "Z" 'dired-do-compress)
         (bind! "c" 'dired-do-compress-to)
         (bind! "w" dired-copy-filename-as-kill)
@@ -4322,10 +4326,14 @@ buffers and removed in WDired buffers."
         #("Change Group..." dired-do-chgrp
          :help "Change the group of marked files")
         #("Change Owner..." dired-do-chown
-         :help "Change the owner of marked files")))
-    ;; ^ Less Byte-compile and Load (dired-aux.el's remaining commands,
-    ;; not ported), the search and replace cluster, epa-dired and the
-    ;; image-dired commands. Emacs's `:visible` on the
+         :help "Change the owner of marked files")
+        #("Search Files..." dired-do-find-regexp
+         :help "Search marked files for matches of regexp")
+        #("Query Replace in Files..." dired-do-find-regexp-and-replace
+         :help "Replace regexp matches in marked files")))
+    ;; ^ Less Byte-compile and Load and the two Isearch Files commands
+    ;; (dired-aux.el's remaining commands, not ported), epa-dired and
+    ;; the image-dired commands. Emacs's `:visible` on the
     ;; group/owner items is
     ;; `(not (memq system-type '(ms-dos windows-nt)))`; there is no
     ;; system-type here and this tree runs on GNU/Linux, so both are
@@ -5182,10 +5190,13 @@ Any other value means to ask for each directory."
     (define (dired-uncache dir)
       "Remove directory DIR from any directory cache."
       ;; GNU Emacs's `dired-uncache` (`dired.el:2415`): only the
-      ;; file-name-handler arm; with no handler registered it does
-      ;; nothing. There is no directory cache in this tree to drop.
+      ;; file-name-handler arm; locally there is no directory cache in
+      ;; this tree to drop.
       ;;--------------------------------------------------------------
-      #f)
+      (let ((handler (find-file-name-handler dir 'dired-uncache)))
+        (if handler
+            (handler 'dired-uncache dir)
+            #f)))
 
     (define (dired-post-do-command)
       "Disable `dired-click-to-select-mode' if enabled..

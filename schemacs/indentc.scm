@@ -39,6 +39,7 @@
           ;; `truncate-lines' and `word-wrap', and moves point when
           ;; `vertical-motion' has walked.
           buffer-beg buffer-truncate-lines buffer-word-wrap set-point
+          buffer-modified-tick buffer-overlay-modified-tick
           buffer-local-value set-buffer-local-value!)
     (only (schemacs editfns)
           delete-region forward-line goto-char insert-char point
@@ -63,7 +64,7 @@
           char-display-glyph char-display-width display-text-width)
     ;; `%count-lines' is `xdisp.c:29903`'s and is `fns.c`'s here; the row
     ;; walk uses it for the `%l` cache's arithmetic.
-    (only (schemacs fns) %count-lines)
+    (only (schemacs fns) %count-lines make-hash-table gethash puthash)
     (only (schemacs textprop)
           get-text-property get-char-property text-prop-means-invisible
           next-single-property-change next-single-char-property-change
@@ -103,6 +104,7 @@
    *line-text-measure* *line-unit-width*
    *line-measure-function* *line-unit-width-function*
    *line-reserve-width* *line-reserve-width-function*
+   *line-slices-cache*
    %call-with-line-measure
    )
 
@@ -121,6 +123,15 @@
     ;; on a terminal. The row's right edge and its truncation marker are
     ;; one cell wide whatever the faces on the row are.
 
+    (define *line-slices-cache* (make-parameter #f))
+    ;; ^ `#f`, or a hash table for the duration of one frame's redisplay
+    ;; (`render!` binds it). `scroll-to-cursor!` lays the cursor's line out
+    ;; to ask which screen row point is on (`%row-of-position`), and
+    ;; `display-window!` then lays the same line out again to build its
+    ;; slices; both calls happen with the buffer unchanged. Memoizing
+    ;; `%window-line-slices` by (buffer, line start, modification ticks,
+    ;; window geometry) answers the second from the first. A host
+    ;; optimization; the key names every input the slice walk reads.
     (define *line-measure-function* (make-parameter #f))
     ;; ^ `(lambda (ed line-start texts) measure-or-#f)`, installed by
     ;; the display layer (`xdisp.scm`). It is the seam that lets the
@@ -481,10 +492,23 @@
       ;; shows - Emacs's `set_buffer_internal` does the same around a
       ;; window's display (`display_mode_lines` and the row loop).
       (parameterize ((*current-buffer* ed))
-       (let ((line-end (text-editor-get-end-of-line ed line-start)))
-        (let loop ((i 0) (acc '()))
-          (if (>= (+ line-start i) line-end)
-              (list->vector (reverse acc))
+       (let* ((line-end (text-editor-get-end-of-line ed line-start))
+              (line-len (- line-end line-start)))
+        (if (<= line-len 0)
+            ;; A start past this restriction's end (a window on a
+            ;; narrowed buffer still carrying its old start): the old
+            ;; list walk's first test was true at once and answered the
+            ;; empty vector; `make-vector` on the negative difference
+            ;; raised instead.
+            (vector)
+            (let ((vec (make-vector line-len #f)))
+        ;; Fill the vector in place. The walk used to cons one cell per
+        ;; character and reverse the list into this vector; a line laid
+        ;; out by the redisplay is 60-100 cells, and the pair cells plus
+        ;; the reverse were ~1.5 KB of a row's build.
+        (let loop ((i 0))
+          (if (>= i line-len)
+              vec
               (let* ((pos (+ line-start i))
                      (prop (get-text-property pos 'display ed))
                      ;; **`invisible` text is zero columns wide.**
@@ -526,7 +550,7 @@
                        ((string? prop) prop)
                        ;; `(left-fringe BITMAP [FACE])' and its right
                        ;; twin: `handle_single_display_spec'
-                       ;; (`xdisp.c:6378') advances the iterator across
+                       ;; (`xdisp.c:6378`) advances the iterator across
                        ;; the covered text and produces no character
                        ;; glyph - the bitmap is a FRINGE_BITMAP glyph for
                        ;; the row's fringe, which `build-row!` puts on the
@@ -546,33 +570,28 @@
                        ((= invisible 1) "")
                        ((= invisible 2) (if ellipsis "..." ""))
                        (else (fetch-char ed pos)))))
-                (loop (- stop line-start)
-                      (let fill ((p pos) (acc acc))
-                        (if (>= p stop)
-                            acc
-                            (fill (+ p 1)
-                                  (cons
-                                   (if (= p pos)
-                                       text
-                                       ;; The rest of the run: the same
-                                       ;; answer, so only the character
-                                       ;; itself is read here.
-                                       (cond
-                                        ((string? prop) prop)
-                                        ((and (pair? prop)
-                                              (memq (car prop)
-                                                    '(left-fringe
-                                                      right-fringe)))
-                                         "")
-                                        ((and (pair? prop)
-                                              (pair? (car prop))
-                                              (eq? (car (car prop)) 'margin))
-                                         "")
-                                        ((= invisible 1) "")
-                                        ((= invisible 2) "")
-                                        (else (fetch-char ed p))))
-                                   acc)))))))))))
-
+                (vector-set! vec i text)
+                (let fill ((p (+ pos 1)))
+                  (when (< p stop)
+                    (vector-set!
+                     vec (- p line-start)
+                     ;; The rest of the run: the same answer, so only
+                     ;; the character itself is read here.
+                     (cond
+                      ((string? prop) prop)
+                      ((and (pair? prop)
+                            (memq (car prop)
+                                  '(left-fringe right-fringe)))
+                       "")
+                      ((and (pair? prop)
+                            (pair? (car prop))
+                            (eq? (car (car prop)) 'margin))
+                       "")
+                      ((= invisible 1) "")
+                      ((= invisible 2) "")
+                      (else (fetch-char ed p))))
+                    (fill (+ p 1))))
+                (loop (- stop line-start))))))))))
     (define (buffer-line-texts-at window line-start . args)
       ;; The texts of the line beginning at buffer position LINE-START in
       ;; WINDOW. This is the form everything in this file uses: a walk
@@ -1026,24 +1045,42 @@
       ;; computes them itself, beside the line's buffer position, so that
       ;; a line with a `display' property is walked for it once.
       ;;--------------------------------------------------------------
-      (%call-with-line-measure
-       window (if (pair? args) (car args) (window-buffer window))
-       line-start texts
-       (lambda ()
-         (cond ((and (not (window-wraps? window))
-                     (> (%window-hscroll window) 0))
-                (list (hscroll-line-slice window texts)))
-               (else
-                (line-texts-rows
-                 texts
-                 (window-box-width window)
-                 (apply window-wraps? window args)
-                 (buffer-word-wrap
-                  (if (pair? args) (car args)
-                      (window-buffer window)))
-                 (if (zero? (window-right-fringe-width window))
-                     (or (*line-reserve-width*) (*line-unit-width*))
-                     0)))))))
+      (let* ((ed (if (pair? args) (car args) (window-buffer window)))
+             (wraps? (apply window-wraps? window args))
+             (word-wrap (buffer-word-wrap ed))
+             (reserve (if (zero? (window-right-fringe-width window))
+                          (or (*line-reserve-width*) (*line-unit-width*))
+                          0))
+             (cache (*line-slices-cache*))
+             (key (and cache
+                       (list ed line-start
+                             (buffer-modified-tick ed)
+                             (buffer-overlay-modified-tick ed)
+                             (window-box-width window)
+                             (window-left-fringe-width window)
+                             (window-right-fringe-width window)
+                             wraps? word-wrap
+                             (%window-hscroll window)
+                             reserve)))
+             (hit (and key (gethash key cache))))
+        (if hit
+            hit
+            (let ((res
+                   (%call-with-line-measure
+                    window ed line-start texts
+                    (lambda ()
+                      (cond ((and (not wraps?)
+                                  (> (%window-hscroll window) 0))
+                             (list (hscroll-line-slice window texts)))
+                            (else
+                             (line-texts-rows
+                              texts
+                              (window-box-width window)
+                              wraps?
+                              word-wrap
+                              reserve)))))))
+              (when key (puthash key res cache))
+              res))))
 
     (define (rows-above window line-start)
       ;; How many screen rows the lines between WINDOW's top and the line

@@ -7,17 +7,31 @@
   ;; elisp-layer; it grows as the things that need it arrive.
 
   (import
-    (scheme base)
+    (except (scheme base) error)
+    ;; `subr.el`'s error handling (and `eval.c`/`print.c`'s condition
+    ;; system): `define-error`, `error`, `user-error`, `signal`,
+    ;; `condition-case`, `condition-case-unless-debug`, `ignore-error`,
+    ;; `error-message-string`.  `(schemacs errors)` is a leaf below this
+    ;; library; this library re-exports its public names.
+    (only (schemacs errors)
+          error user-error signal define-error
+          error-type-p error--p error-type error-has-type-p error-slot-value
+          error-message-string
+          condition-case condition-case-unless-debug
+          ignore-errors ignore-error
+          *error-print-function* *error-princ-function*
+          *error-format-message-function*
+          *condition-case-debugger-function*
+          *substitute-command-keys-function*)
+    ;; print.c's Emacs printer, installed on `(schemacs errors)`'s print
+    ;; seams below.  `(schemacs print)` imports only buffer/insdel/marker,
+    ;; none of which imports this library, so there is no cycle.
+    (only (schemacs print) print-object-to-string princ-to-string)
     ;; `history-length' and `history-delete-duplicates' are `minibuf.c''s
     ;; variables, and `add-to-history' reads them for the maximum length
     ;; when the caller does not give one.
     (only (schemacs minibuf)
           *history-delete-duplicates* *history-length*)
-    ;; `ignore-errors` must not catch a quit - Emacs's `condition-case`
-    ;; never does - so it re-raises one through `quit-condition?`, the
-    ;; condition type `command.scm` defines. That library imports only
-    ;; `intervals`, so this is not a cycle.
-    (only (schemacs command) quit-condition?)
     ;; `delete' is Guile's - R7RS has no list `delete' - and `logand' is
     ;; `key-parse''s control-character folding.
     ;; `logior' and `lognot' are the event model's bit arithmetic, beside
@@ -26,15 +40,15 @@
     (only (guile) delete filter string-contains format catch string-index hashv-ref
           getenv gensym
           caddr cdddr cadddr cddddr make-hash-table hash-ref hash-set!
-          parameter?)
+          parameter?
+          syntax-case syntax quasisyntax unsyntax datum->syntax
+          syntax->datum)
     ;; `push` is `subr.el`'s own macro and lives in `syntax-macros` here.
     (only (schemacs core syntax-macros) dolist push)
     (only (schemacs symbol-props) get)
     (only (schemacs hook-table)
           hook-name-bound? hook-name-value hook-name-parameter
           hook-name-setter set-hook-name-value!)
-    ;; a condition that is not an error object is read through these
-    (only (ice-9 exceptions) exception-message)
     ;; `char-downcase' is `event-basic-type''s.
     (scheme char)
     ;; `string-prefix-p' compares with `compare-strings', which is
@@ -89,7 +103,7 @@
     (only (schemacs chartab)
           make-char-table set-char-table-parent)
     (only (schemacs syntax)
-          standard-syntax-table scan-error? scan-error-string
+          standard-syntax-table
           skip-syntax-backward skip-chars-backward)
     ;; The progress reporters' clock: `float-time` and `time-less-p` are
     ;; `timefns.c`'s, and that library imports nothing of the editor.
@@ -100,7 +114,6 @@
           ;; `match-string`.
           match-string
           replace-match match-data--translate save-match-data
-          search-failed? search-failed-error
           re-search-forward re-search-backward)
     (only (schemacs insdel) *inhibit-modification-hooks*)
     ;; `natnump` is `data.c`'s and `forward-symbol` takes it from there.
@@ -137,20 +150,31 @@
           ;; the buffer here, one library up - the same edge
           ;; `*run-hooks-function*` comes down.
           buffer-local-value local-variable-p set-buffer-local-value!
+          kill-local-variable
           hook-value)
     )
 
   (export
-   user-error error-type-p
-   assoc-delete-all assq-delete-all delq remq remove copy-tree last
+   error user-error signal define-error
+   error-type-p error--p error-type error-has-type-p error-slot-value
+   error-message-string
+   condition-case condition-case-unless-debug
+   ignore-errors ignore-error
+   *error-format-message-function*
+   *error-print-function* *error-princ-function*
+   *substitute-command-keys-function*
+   *condition-case-debugger-function*
+   assoc-delete-all assq-delete-all rassq-delete-all delq remq remove
+   copy-tree last
    delete-dups delete-consecutive-dups butlast nbutlast car-safe cdr-safe
    add-to-history add-to-list booleanp
    ;; string/list helpers `subr.el`'s, for the external packages and
    ;; anything else written in Emacs's idiom
    split-string string-split replace-regexp-in-string subst-char-in-string
+   search-forward-regexp search-backward-regexp
    shell-quote-argument
    string-trim string-trim-left string-trim-right
-   intern intern-soft error-message-string
+   intern intern-soft
    merge-ordered-lists
    with-temp-buffer
    ;; `subr.el`'s keymap half: `define-key-after' places a binding in a
@@ -216,7 +240,6 @@
    *user-emacs-directory*
    delay-mode-hooks
    ignore
-   ignore-errors
    flatten-tree
    run-hooks
    run-mode-hooks
@@ -226,6 +249,7 @@
    apply-partially
    kbd
    set-local purecopy
+   buffer-local-set-state buffer-local-restore-state
    with-silent-modifications
    nthcdr
    ;; `nth' and the `posn-' cluster - see the note on them below.
@@ -252,6 +276,73 @@
       (make-local-variable variable)
       (set-buffer-local-value! (current-buffer) variable value)
       value)
+
+    (define (%syntax-list stx)
+      ;; A syntax object that is a proper list, as a list of syntax
+      ;; objects (Guile does not export syntax->list from `(guile)`).
+      (let loop ((s stx) (out '()))
+        (syntax-case s ()
+          (() (reverse out))
+          ((a . d) (loop (syntax d) (cons (syntax a) out)))
+          (_ (reverse out)))))
+
+    (define (%buffer-local-set-state--get vars)
+      ;; GNU Emacs's `buffer-local-set-state--get' (`subr.el:242'): record
+      ;; each variable's local binding state.  A variable here is a
+      ;; symbol-keyed buffer slot; `local-variable-p' says whether the
+      ;; slot exists and `buffer-local-value' reads it.
+      ;;--------------------------------------------------------------
+      (map (lambda (var)
+             (list var
+                   (local-variable-p var)
+                   (buffer-local-value (current-buffer) var #f)))
+           vars))
+
+    (define-syntax %blss-var-list
+      (syntax-rules ()
+        ((_) '())
+        ((_ variable value rest ...)
+         (cons 'variable (%blss-var-list rest ...)))))
+
+    (define-syntax %blss-set!
+      (syntax-rules ()
+        ((_) #f)
+        ((_ variable value rest ...)
+         (begin
+           (set-buffer-local-value! (current-buffer) 'variable value)
+           (%blss-set! rest ...)))))
+
+    (define-syntax buffer-local-set-state
+      ;; GNU Emacs's `buffer-local-set-state' (`subr.el:225'): "Like
+      ;; `setq-local', but allow restoring the previous state of locals
+      ;; later. This macro returns an object that can be passed to
+      ;; `buffer-local-restore-state'."
+      ;;
+      ;; Arguments are flat VARIABLE VALUE pairs as in Emacs.  The old
+      ;; state of every variable is recorded before any is set, and the
+      ;; values are evaluated one at a time in order, as `setq-local' does.
+      ;;--------------------------------------------------------------
+      (syntax-rules ()
+        ((_ variable value rest ...)
+         (let ((states (%buffer-local-set-state--get
+                        (%blss-var-list variable value rest ...))))
+           (%blss-set! variable value rest ...)
+           states))))
+
+    (define (buffer-local-restore-state states)
+      ;; GNU Emacs's `buffer-local-restore-state' (`subr.el:253'):
+      ;; "Restore values of buffer-local variables recorded in STATES."
+      ;;--------------------------------------------------------------
+      (for-each
+       (lambda (entry)
+         (let ((variable (car entry))
+               (local (cadr entry))
+               (value (caddr entry)))
+           (if local
+               (set-buffer-local-value! (current-buffer) variable value)
+               (kill-local-variable variable))))
+       states)
+      #f)
 
     (define purecopy identity)
     ;; ^ GNU Emacs's `purecopy` (`subr.el:2251', Emacs 31.1):
@@ -670,6 +761,12 @@ Unless optional argument INPLACE is non-nil, return a new string."
     ;; self-assignment: the alias is never reassigned, and marking it
     ;; mutable made every compiled client warn "possibly unbound".
 
+    (define search-forward-regexp re-search-forward)
+    (define search-backward-regexp re-search-backward)
+    ;; ^ `(defalias 'search-forward-regexp (symbol-function
+    ;; 're-search-forward))' and its backward twin (`subr.el:2270').
+    ;; Plain aliases, as `string-split' above.
+
     (define (replace-regexp-in-string regexp rep string . args)
       ;; GNU Emacs's `replace-regexp-in-string` (`subr.el`): "Replace all
       ;; matches for REGEXP with REP in STRING." REP is a replacement
@@ -913,58 +1010,6 @@ Unless optional argument INPLACE is non-nil, return a new string."
             ;; being the nil it started from.
             (if (pair? lists) (car lists) '())
             (append (reverse result) (car lists)))))
-
-    (define (error-type-p symbol)
-      ;; GNU Emacs's `error-type-p' (`subr.el:576'): "Return non-nil if
-      ;; SYMBOL is a condition type." The C's `get symbol 'error-conditions'`.
-      ;;--------------------------------------------------------------
-      (get symbol 'error-conditions))
-
-    (define (user-error fmt . args)
-      ;; GNU Emacs's `user-error' (`subr.el'): "Signal an error of type
-      ;; `user-error'." This tree has one condition type for errors, so
-      ;; the condition is `error''s; the echo-area text is the same, and
-      ;; nothing here catches the two apart.
-      ;;--------------------------------------------------------------
-      (if (null? args) (error fmt) (apply error fmt args)))
-
-    (define (error-message-string err)
-      ;; GNU Emacs's `error-message-string` (`print.c:1037`): "Return a
-      ;; string describing an error." A Guile condition carries a *format
-      ;; template* and its values in the irritants, so the two are put
-      ;; back together here the way `schemacs/main.scm`'s
-      ;; `condition-text` and the command loop's reporter do it.
-      ;;--------------------------------------------------------------
-      (let ((message (catch #t
-                       (lambda () (%condition-message err))
-                       (lambda a #f)))
-            (irritants (catch #t
-                         (lambda () (error-object-irritants err))
-                         (lambda a '()))))
-        (cond
-         ;; `(quit)' is an error symbol whose `error-conditions' message
-         ;; is "Quit" (`keyboard.c:13227`); this tree's quit is the
-         ;; `<quit-condition>` record, and the debugger's `*Backtrace*'
-         ;; header and `debug-ignored-errors` both ask for its text.
-         ((quit-condition? err) "Quit")
-         ;; `xsignal3 (Qscan_error, ...)' - `syntax.scm''s record; its
-         ;; message is already the rendered text.
-         ((scan-error? err) (scan-error-string err))
-         ;; `xsignal1 (Qsearch_failed, ...)' - `search.scm`'s record.
-         ((search-failed? err) (search-failed-error err))
-         ((not (string? message)) (format #f "~a" err))
-         ((and (pair? irritants) (string-index message #\~))
-          (catch #t
-            (lambda () (apply format #f message irritants))
-            (lambda a message)))
-         (else message))))
-
-    (define (%condition-message err)
-      ;; `error-object-message` when the condition is an error object,
-      ;; and `exception-message` otherwise - the two Guile spellings.
-      (if (error-object? err)
-          (error-object-message err)
-          (exception-message err)))
 
     (define-syntax with-temp-buffer
       ;; GNU Emacs's `with-temp-buffer` (`subr.el`): "Create a temporary
@@ -2028,25 +2073,6 @@ Unless optional argument INPLACE is non-nil, return a new string."
       ;;--------------------------------------------------------------
       #f)
 
-    (define-syntax ignore-errors
-      ;; GNU Emacs's `ignore-errors' (`subr.el:453'): "Execute BODY, and
-      ;; return true if an error occurs." It is `(condition-case nil
-      ;; (progn BODY) (error nil))' - a catch of *errors* only, so a
-      ;; quit is not caught (Emacs's `condition-case` never catches a
-      ;; `quit`), and the answer on failure is nil.
-      ;;
-      ;; `window--display-buffer`'s function-valued `window-height` arm
-      ;; is the first caller: `(ignore-errors (funcall size window))` is
-      ;; how a resize callback that signals is made harmless, as
-      ;; `fit-window-to-buffer` is allowed to be on a window it cannot
-      ;; resize.
-      ;;--------------------------------------------------------------
-      (syntax-rules ()
-        ((_ body ...)
-         (guard (condition ((quit-condition? condition) (raise condition))
-                           (else #f))
-           body ...))))
-
     (define (flatten-tree tree)
       ;; GNU Emacs's `flatten-tree' (`subr.el:6198`): "Return a
       ;; \"flattened\" copy of TREE. In other words, return a list of the
@@ -2145,6 +2171,33 @@ Unless optional argument INPLACE is non-nil, return a new string."
       ;; with the test `eq'.
       ;;--------------------------------------------------------------
       (assoc-delete-all key alist eq?))
+
+    (define (rassq-delete-all value alist)
+      ;; GNU Emacs's `rassq-delete-all' (`subr.el:1091'): "Delete from
+      ;; ALIST all elements whose cdr is `eq' to VALUE. Return the
+      ;; modified alist. Elements of ALIST that are not conses are
+      ;; ignored." The C's destructive walk: skip leading matches,
+      ;; then unlink each match by `set-cdr!'.
+      ;;--------------------------------------------------------------
+      (let ((alist (let skip ((rest alist))
+                     (if (and (pair? rest)
+                              (pair? (car rest))
+                              (eq? (cdr (car rest)) value))
+                         (skip (cdr rest))
+                         rest))))
+        (when (pair? alist)
+          (let splice ((tail alist))
+            (let ((next (cdr tail)))
+              ;; Emacs's `(while (setq tail-cdr (cdr tail)))`: nil
+              ;; stops the walk, and a non-cons element is ignored.
+              (when (pair? next)
+                (if (and (pair? (car next))
+                         (eq? (cdr (car next)) value))
+                    (begin
+                      (set-cdr! tail (cdr next))
+                      (splice tail))
+                    (splice next))))))
+        alist))
 
     (define (minusp number)
       ;; GNU Emacs's `minusp' (`subr.el:643'): "Return t if NUMBER is
@@ -3177,5 +3230,11 @@ which is higher than \"1alpha\"."
     ;; `define-keymap` (`keymap.scm`) asks this library for
     ;; `suppress-keymap` when a keymap is built with `:suppress`.
     (*suppress-keymap-function* suppress-keymap)
+
+    ;; `(schemacs errors)`' print seams: print.c's Emacs printer for
+    ;; error messages.  The error format seam is installed by
+    ;; `(schemacs editfns)` as it loads (`format-message` is there).
+    (*error-print-function* print-object-to-string)
+    (*error-princ-function* princ-to-string)
 
     ))

@@ -7,7 +7,7 @@
        event-convert-list event-symbol-elements with-silent-modifications
        define-key-after keymap-canonicalize
        add-hook remove-hook run-hooks
-       assoc-delete-all assq-delete-all alist-get
+       assoc-delete-all assq-delete-all rassq-delete-all alist-get
        string-lines ensure-list
        dolist-with-progress-reporter
        make-progress-reporter progress-reporter-update
@@ -16,7 +16,8 @@
        *progress-reporter-update-functions*
        *progress-reporter-message-function*
        delete-consecutive-dups
-       string-or-null-p)
+       string-or-null-p
+       buffer-local-set-state buffer-local-restore-state)
  (only (schemacs custom) define-custom)
  (only (schemacs keymap)
        keymap-index keymap-index->events
@@ -30,7 +31,8 @@
  (only (schemacs buffer)
        allocate-buffer buffer-modified-p set-buffer set-buffer-modified-p
        set!buffer-read-only current-buffer kill-all-local-variables
-       local-variable-p buffer-local-value hook-value)
+       local-variable-p buffer-local-value hook-value *current-buffer*
+       set-buffer-local-value!)
  (only (schemacs editfns) insert)
  (only (schemacs textprop) get-text-property put-text-property))
 
@@ -404,6 +406,15 @@
 (test-equal '((name . "x") tab)
   (assq-delete-all 'wc '((name . "x") tab (wc . 1))))
 
+;; `rassq-delete-all` (`subr.el:1091`): delete every element whose cdr is
+;; `eq` to VALUE, ignoring non-cons elements.
+(test-equal '((b . 1) atom (d . 2))
+  (rassq-delete-all '- '((a . -) (b . 1) (c . -) atom (d . 2))))
+(test-equal '()
+  (rassq-delete-all 'x '((a . x) (b . x))))
+(test-equal '((a . 1) (b . 2))
+  (rassq-delete-all 'x '((a . 1) (b . 2))))
+
 ;; **`alist-get` takes the missing alist.** Emacs's `(assq KEY nil)` is
 ;; nil; here an unset `defvar` is `#f` as well as `'()`, and the raw
 ;; `assq` raises on `#f` - measured while a transient prefix was being
@@ -675,3 +686,38 @@
   (map string-or-null-p (list "" "x" #f '() 0 'foo 'car)))
 
 (test-end "schemacs_editor_subr_string_or_null_p")
+
+;;------------------------------------------------------------------
+;; `buffer-local-set-state' / `buffer-local-restore-state'
+;; (`subr.el:225', `:253') - the buffer-local slots here are keyed by
+;; variable symbols.
+;;------------------------------------------------------------------
+(test-begin "schemacs_editor_subr_buffer_local_set_state")
+
+(let ((b (allocate-buffer)))
+  (parameterize ((*current-buffer* b))
+    (set-buffer-local-value! b 'first 1)
+    (let ((order '()))
+      (let ((states (buffer-local-set-state
+                     first (begin (set! order (cons 'first order)) 2)
+                     second (begin (set! order (cons 'second order)) 3))))
+        (test-equal "values are evaluated in order, after the state is captured"
+          (list 2 3 #t #t 'second 'first)
+          (append (list (buffer-local-value b 'first #f)
+                        (buffer-local-value b 'second #f)
+                        (local-variable-p 'first b)
+                        (local-variable-p 'second b))
+                  order))
+        (buffer-local-restore-state states)))
+    (test-equal "restore puts back an existing local and kills a new one"
+      '(1 #f #t #f)
+      (list (buffer-local-value b 'first #f)
+            (buffer-local-value b 'second #f)
+            (local-variable-p 'first b)
+            (local-variable-p 'second b)))
+    (let ((states (buffer-local-set-state temporary 3)))
+      (test-equal "a fresh variable is local inside" #t (local-variable-p 'temporary b))
+      (buffer-local-restore-state states))
+    (test-equal "and is killed on restore" #f (local-variable-p 'temporary b))))
+
+(test-end "schemacs_editor_subr_buffer_local_set_state")

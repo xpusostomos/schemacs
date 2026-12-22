@@ -27,11 +27,11 @@
        set!buffer-default-directory default-directory buffer-local-value
        set-buffer-local-value! buffer-list)
  (only (schemacs editfns)
-       buffer-string propertize point-min goto-char forward-line)
+       buffer-string propertize point-min goto-char forward-line point)
  (only (schemacs files)
        make-temp-file make-directory delete-file delete-directory
        find-file-noselect find-file save-some-buffers-root kill-buffer
-       file-exists-p)
+       get-file-buffer file-exists-p)
  (only (schemacs callproc) call-process)
  (only (schemacs character) kbd)
  (only (schemacs keymap) make-sparse-keymap define-key)
@@ -42,7 +42,8 @@
  (only (schemacs minibuf) all-completions)
  (only (schemacs textprop) get-text-property)
  (only (schemacs subr) user-error string-prefix-p error-message-string)
- (only (schemacs fns) mapcar sort line-number-at-pos)
+ (only (schemacs fns) mapcar sort line-number-at-pos string<)
+ (only (schemacs core generator) iter-next iter-end-of-sequence?)
  (only (schemacs vc vc) *vc-directory-exclusion-list*)
  (only (schemacs progmodes project)
        project-current project-root project-roots project-external-roots
@@ -74,12 +75,8 @@
        project-find-file project-find-file-in project-find-dir project-dired
        project-find-regexp project-or-external-find-regexp
        project--find-regexp-in-files project--read-regexp
-       *project--xref-show-xrefs-function*
-       *project--xref-matches-in-files-function*
-       *project--fileloop-initialize-search-function*
-       *project--fileloop-initialize-replace-function*
-       *project--fileloop-continue-function*
        project-search project-query-replace-regexp project--files-safe
+       project-eshell
        project-find-matching-file-or-directory
        project-change-to-matching-directory project-find-matching-buffer
        *project-find-matching-buffer-function*
@@ -106,6 +103,9 @@
        *project-mode-line* project-mode-line-format
        project-mode-line-format-construct project-mode-line-map
        project-save-some-buffers project-prefixed-buffer-name)
+ (only (schemacs progmodes xref)
+       *xref-show-xrefs-function* xref-item-summary xref-item-location
+       xref-location-group xref-location-line xref-match-length)
  (only (schemacs tab-line) tab-line-tabs-buffer-group-by-project)
  (only (schemacs dired) dired-noselect dired-goto-file
        dired-copy-filename-as-kill)
@@ -121,6 +121,7 @@
 (define %repo (string-append %root "repo/"))
 (define %p1 (string-append %root "p1/"))
 (define %p2 (string-append %root "p2/"))
+(define %qr (string-append %root "qr/"))
 
 (define (sh . args)
   (apply call-process "git" #f #f #f args))
@@ -141,11 +142,19 @@
 (write-file-text (string-append %p1 "f.txt") "one\ntwo\nthree\n")
 (write-file-text (string-append %p1 "only-p1.txt") "p1\n")
 (write-file-text (string-append %p2 "f.txt") "un\ndeux\ntrois\n")
+(make-directory %qr #t)
+(write-file-text (string-append %qr "a.txt") "bbb\n")
+(write-file-text (string-append %qr "b.txt") "bbb bbb\n")
 (sh "-C" %repo "init" "-q")
 (sh "-C" %repo "config" "user.email" "t@example.com")
 (sh "-C" %repo "config" "user.name" "Test")
 (sh "-C" %repo "add" ".gitignore" "a.txt" "sub/b.txt")
 (sh "-C" %repo "commit" "-qm" "init")
+(sh "-C" %qr "init" "-q")
+(sh "-C" %qr "config" "user.email" "t@example.com")
+(sh "-C" %qr "config" "user.name" "Test")
+(sh "-C" %qr "add" "a.txt" "b.txt")
+(sh "-C" %qr "commit" "-qm" "init")
 (make-directory (string-append %p1 "sub/") #t)
 (make-directory (string-append %p2 "sub/") #t)
 
@@ -420,25 +429,25 @@
 
 (in-repo
  (lambda ()
-   (let ((seen-files #f) (seen-shown #f))
+   (let ((seen #f))
      (parameterize
-         ((*project--xref-show-xrefs-function*
+         ((*xref-show-xrefs-function*
            (lambda (fetcher alist)
-             (set! seen-shown (fetcher))
-             'shown))
-          (*project--xref-matches-in-files-function*
-           (lambda (regexp files)
-             (set! seen-files (list regexp files))
-             (list 'xref))))
-       (script "a" #\return)
+             (set! seen (list (fetcher) alist))
+             'shown)))
+       (script "bbb" #\return)
        (call-interactively project-find-regexp)
-       (test-equal "project-find-regexp lists relative files and calls xref"
-         (list "a"
-               '("untracked.txt" ".gitignore" "a.txt" "sub/b.txt")
-               '(xref)
-               'xref)
-         (list (car seen-files) (cadr seen-files)
-               seen-shown (car seen-shown)))
+       (test-equal "project-find-regexp finds matches through xref-matches-in-files"
+         (list 'shown
+               (list (list (string-append %repo "a.txt") 2 "bbb" 3)
+                     (list (string-append %repo "sub/b.txt") 1 "bbb" 3)))
+         (list 'shown
+               (map (lambda (x)
+                      (list (xref-location-group (xref-item-location x))
+                            (xref-location-line (xref-item-location x))
+                            (xref-item-summary x)
+                            (xref-match-length x)))
+                    (car seen))))
        (test-equal "project--find-regexp-in-files errors on no files"
          "Empty file list"
          (guard-error-message
@@ -449,37 +458,80 @@
      (guard-error-message
       (lambda ()
         (parameterize
-            ((*project--xref-show-xrefs-function*
-              (lambda (fetcher alist) (fetcher)))
-             (*project--xref-matches-in-files-function*
-              (lambda (regexp files) '())))
+            ((*xref-show-xrefs-function*
+              (lambda (fetcher alist) (fetcher))))
           (project-find-regexp "zzz")))))))
 
 (in-repo
  (lambda ()
-   (test-equal "project-or-external-find-regexp passes absolute files to xref"
-     (list (list (string-append %repo "untracked.txt")
-                 (string-append %repo ".gitignore")
-                 (string-append %repo "a.txt")
+   (test-equal "project-or-external-find-regexp searches the project roots through xref"
+     (list 'shown
+           (list (string-append %repo "a.txt")
                  (string-append %repo "sub/b.txt")))
-     (let ((files-seen #f))
+     (let ((groups #f))
        (parameterize
-           ((*project--xref-show-xrefs-function*
-             (lambda (fetcher alist) (fetcher)))
-            (*project--xref-matches-in-files-function*
-             (lambda (regexp files) (set! files-seen files) (list 'xref))))
-         (project-or-external-find-regexp "a")
-         (list files-seen))))))
+           ((*xref-show-xrefs-function*
+             (lambda (fetcher alist)
+               (set! groups
+                     (sort (map (lambda (x)
+                                  (xref-location-group
+                                   (xref-item-location x)))
+                                (fetcher))
+                           string<))
+               'shown)))
+         (project-or-external-find-regexp "bbb")
+         (list 'shown groups))))))
 
 (in-repo
  (lambda ()
-   (test-equal "the fileloop commands and files-safe are named gaps"
-     '("fileloop is not ported" "fileloop is not ported"
-       "generator is not ported")
-     (list (guard-error-message (lambda () (project-search "a")))
-           (guard-error-message
-            (lambda () (project-query-replace-regexp "a" "b")))
-           (guard-error-message (lambda () (project--files-safe)))))))
+   (let ((it (project--files-safe)) (files '()))
+     (let loop ()
+       (guard (e ((iter-end-of-sequence? e) #f)
+                 (else (raise e)))
+         (set! files (cons (iter-next it) files))
+         (loop)))
+     (test-equal "project--files-safe iterates the project's regular files"
+       (list (string-append %repo "untracked.txt")
+             (string-append %repo ".gitignore")
+             (string-append %repo "a.txt")
+             (string-append %repo "sub/b.txt"))
+       (reverse files)))
+   (project-search "bbb")
+   (test-equal "project-search stops at the first matching project file"
+     (list (string-append %repo "a.txt") 8 2)
+     (list (buffer-file-name (current-buffer)) (point)
+           (line-number-at-pos)))
+   (test-equal "project-search does not modify the buffer"
+     "aaa\nbbb\nccc\n"
+     (buffer-string))))
+
+(in-buffer-with-dir
+ %qr
+ (lambda ()
+   (script #\Y)
+   (test-equal "project-query-replace-regexp replaces across files and stops at the end"
+     "All files processed"
+     (guard (e (else (error-message-string e)))
+       (project-query-replace-regexp "bbb" "XXX")
+       'done))
+   (test-equal "project-query-replace-regexp edits every matching buffer"
+     '("XXX\n" "XXX XXX\n")
+     (list (with-current-buffer
+               (get-file-buffer (string-append %qr "a.txt"))
+             (buffer-string))
+           (with-current-buffer
+               (get-file-buffer (string-append %qr "b.txt"))
+             (buffer-string))))))
+
+(in-repo
+ (lambda ()
+   (let ((buf (project-eshell)))
+     (test-equal "project-eshell starts eshell in the project root"
+       (list "*repo-eshell*" %repo 'eshell-mode)
+       (list (buffer-name buf)
+             (buffer-local-value buf 'default-directory)
+             (buffer-local-value buf 'major-mode)))
+     (kill-buffer buf))))
 
 (in-repo
  (lambda ()

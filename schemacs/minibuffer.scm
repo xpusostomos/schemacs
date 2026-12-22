@@ -525,6 +525,7 @@ read-number-history
    ;; display/window layer
    shell-command async-shell-command shell-command-on-region
    display-message-or-buffer max-mini-window-lines
+   shell-command-save-pos-or-erase
    shell-command-sentinel shell-command-set-point-after-cmd
    shell-command--same-buffer-confirm
    *shell-command-dont-erase-buffer* *async-shell-command-buffer*
@@ -6610,9 +6611,7 @@ The asynchronous and separate-output-buffer arms are
       (let ((output-buffer (and (pair? rest) (car rest)))
             (error-buffer (and (pair? rest) (pair? (cdr rest)) (cadr rest))))
       ;; "Look for a handler in case default-directory is a remote file
-      ;; name."  No file-name handler is registered in this tree
-      ;; (`find-file-name-handler` answers nil for everything), and the
-      ;; branch is written as the C writes it.
+      ;; name."
       (let ((handler (find-file-name-handler (directory-file-name (default-directory))
                                              'shell-command)))
         (if handler

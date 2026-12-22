@@ -37,7 +37,10 @@
 
 (test-equal "the Compare menu lists Emacs's items in its order"
   '("Two Files..." "Two Buffers..." "Three Files..." "Three Buffers..."
-    "--" "File with Revision..." "--" "Ediff Miscellanea")
+    "--" "File with Revision..."
+    "--" "Regions Word-by-word..." "Regions Line-by-line..."
+    "--" "Windows Word-by-word..." "Windows Line-by-line..."
+    "--" "Ediff Miscellanea")
   (item-labels menu-bar-ediff-menu))
 
 (test-equal "the Merge menu lists Emacs's items in its order"

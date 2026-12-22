@@ -13,7 +13,10 @@
  (schemacs casefiddle)
  (schemacs simple)
  (schemacs replace)
- (only (schemacs isearch) *search-upper-case*)
+ (only (schemacs isearch) *search-upper-case* *isearch-filter-predicate*
+       search-invisible)
+ (only (schemacs textprop) put-text-property)
+ (only (schemacs marker) markerp marker-position)
  ;; `kbd', so the two erase keys are spelled as the map binds them.
  (only (schemacs subr) kbd)
  (prefix (schemacs keymap) km:)
@@ -265,5 +268,50 @@
        (set-buffer (get-buffer-create "*rrc-tests*"))
        (let ((ret (replace-buffer-contents src)))
          (list ret (buffer-string)))))))
+
+;; ------------------------------------------------------------------
+;; the skip clauses (`query-replace-skip-read-only`, the filter and
+;; invisible text), and the stack/multi-buffer return value
+
+(test-equal "perform-replace skips matches refused by isearch-filter-predicate"
+  "aaa X"
+  (in-buffer
+   (lambda ()
+     (insert "aaa aaa")
+     (goto-char (point-min))
+     (parameterize ((*isearch-filter-predicate*
+                     (lambda (beg end)
+                       (> (if (markerp beg) (marker-position beg) beg) 1))))
+       (perform-replace "aaa" "X" #f #f #f))
+     (buffer-substring (point-min) (point-max)))))
+
+(test-equal "query-replace-skip-read-only leaves a read-only match unchanged"
+  "aaa"
+  (in-buffer
+   (lambda ()
+     (insert "aaa")
+     (put-text-property 1 4 'read-only #t)
+     (goto-char (point-min))
+     (parameterize ((*query-replace-skip-read-only* #t))
+       (perform-replace "aaa" "X" #f #f #f))
+     (buffer-substring (point-min) (point-max)))))
+
+(test-equal "invisible matches are skipped when search-invisible is nil"
+  (list "aaa" "X")
+  (in-buffer
+   (lambda ()
+     (insert "aaa")
+     (put-text-property 1 4 'invisible #t)
+     (goto-char (point-min))
+     (parameterize ((search-invisible #f))
+       (perform-replace "aaa" "X" #f #f #f))
+     (let ((skipped (buffer-substring (point-min) (point-max))))
+       (erase-buffer)
+       (insert "aaa")
+       (put-text-property 1 4 'invisible #t)
+       (goto-char (point-min))
+       (parameterize ((search-invisible #t))
+         (perform-replace "aaa" "X" #f #f #f))
+       (list skipped (buffer-substring (point-min) (point-max)))))))
 
 (test-end)

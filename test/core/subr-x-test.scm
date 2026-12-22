@@ -5,7 +5,8 @@
 (import
  (scheme base)
  (only (srfi 64) test-assert test-equal test-begin test-end)
- (only (schemacs core subr-x) string-pad string-truncate-left hash-table-keys)
+ (only (schemacs core subr-x) string-pad string-truncate-left
+       string-remove-prefix hash-table-keys)
  (only (schemacs fns) make-hash-table puthash))
 
 (test-begin "schemacs_core_subr_x")
@@ -46,6 +47,14 @@
   "...f"
   (string-truncate-left "abcdef" 3))
 
+
+;; `string-remove-prefix' (`subr-x.el:137'), measured on Emacs 31.1
+(test-equal "string-remove-prefix removes a present prefix"
+  "bar" (string-remove-prefix "foo" "foobar"))
+(test-equal "string-remove-prefix leaves a string without the prefix"
+  "foo" (string-remove-prefix "bar" "foo"))
+(test-equal "string-remove-prefix of the whole string answers empty"
+  "" (string-remove-prefix "foo" "foo"))
 
 (test-equal "hash-table-keys returns the keys in a list"
   '(#t #t #t)

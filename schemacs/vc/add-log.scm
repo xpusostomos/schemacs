@@ -128,6 +128,7 @@
   (export
    change-log-default-name set!change-log-default-name
    *change-log-mode-hook* *add-log-current-defun-function*
+   add-log-current-defun-function set!add-log-current-defun-function
    *add-log-full-name* *add-log-mailing-address* *add-log-time-format*
    *add-log-keep-changes-together* *add-log-always-start-new-record*
    add-log-buffer-file-name-function *add-log-file-name-function*
@@ -183,6 +184,14 @@ It is called by `add-log-current-defun' with no argument, and
 should return the function's name as a string, or nil if point is
 outside a function."
       :type '(choice (const nil) function))
+    ;; Emacs makes it buffer-local in every mode (`setq-local`), so the
+    ;; parameter is the default and the accessor pair carries the slot.
+    (define (add-log-current-defun-function)
+      (buffer-local-value (current-buffer) 'add-log-current-defun-function
+                          (*add-log-current-defun-function*)))
+    (define (set!add-log-current-defun-function value)
+      (set-buffer-local-value! (current-buffer)
+                               'add-log-current-defun-function value))
 
     (define-custom *add-log-full-name* #f
       "Full name of user, for inclusion in ChangeLog daily headers.
@@ -976,8 +985,8 @@ Runs `change-log-mode-hook'.
       ;; GNU Emacs's `add-log-current-defun' (`add-log.el:1220').
       (guard (e (#t #f))
         (save-excursion
-          (if (*add-log-current-defun-function*)
-              ((*add-log-current-defun-function*))
+          (if (add-log-current-defun-function)
+              ((add-log-current-defun-function))
               ;; If all else fails, try heuristics
               (let ((case-fold-search #f)
                     (result #f))

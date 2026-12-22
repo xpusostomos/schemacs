@@ -155,6 +155,7 @@
     (only (schemacs buffer-text)
           buffer-text-base buffer-text-z
           buffer-text-beg-unchanged set!buffer-text-beg-unchanged
+          %buf-compute-unchanged!
           buffer-text-modiff set!buffer-text-chars-modiff
           buffer-text-substring buffer-text-delete!
           buffer-text-insert! buffer-text-insert-code-points!)
@@ -168,6 +169,9 @@
           ;; `ZV` grows and shrinks with the text (`insdel.c:935`, `:1597`).
           buffer-begv buffer-zv set!buffer-begv set!buffer-zv
           barf-if-buffer-read-only text-editor-text text-editor-undo-list
+          buffer-file-name buffer-base-buffer buffer-modified-tick
+          text-editor-save-modiff *inhibit-modification-hooks*
+          *lock-file-function*
           %text-editor-newline-cache
           ;; `Ferase_buffer` (`buffer.c`) empties a buffer by calling
           ;; `del_range`, which is this library's - so the seam it reaches
@@ -260,14 +264,9 @@
     ;; position of the Emacs-named layer is. `font-lock-mode` hangs its
     ;; incremental fontification on this.
 
-    (define *inhibit-modification-hooks* (make-parameter #f))
-    ;; ^ GNU Emacs's `inhibit-modification-hooks` (`insdel.c:2575`): "If
-    ;; non-nil, don't run `before-change-functions' or
-    ;; `after-change-functions'." A DEFVAR_BOOL that Elisp `let`-binds -
-    ;; `with-silent-modifications` is the main one - so a parameter. The
-    ;; C tests it in two places: `prepare_to_modify_buffer_1` returns
-    ;; before `signal_before_change` (`:2167`) and `signal_after_change`
-    ;; returns at its first line (`:2387`).
+    ;; `*inhibit-modification-hooks*` is defined in `buffer.scm` (the lower
+    ;; library) and imported/re-exported here, as `buffer.c` and `insdel.c`
+    ;; share it.
 
     (define *before-change-functions* (make-parameter '()))
     ;; ^ GNU Emacs's `before-change-functions`: "List of functions to call
@@ -293,8 +292,17 @@
       ;; arguments out from under the ones that follow; with one hook list
       ;; and no overlays the args are read once, here.
       ;;--------------------------------------------------------------
-      (for-each (lambda (f) (f start end))
-                (hook-value *before-change-functions*)))
+      ;; **The C binds `inhibit_modification_hooks` around the hooks**
+      ;; (`insdel.c:2325`): a hook may write text properties, and those
+      ;; writes would otherwise re-enter `prepare_to_modify_buffer_1` and
+      ;; run `before-change-functions` again, recursing for ever. (cc-mode's
+      ;; `c-before-change` writes `syntax-table` and `c-fl-syn-tab`
+      ;; properties through `c-save-buffer-state` in most places, but not
+      ;; around everything it calls; the binding is the C's and applies to
+      ;; the whole hook invocation.)
+      (parameterize ((*inhibit-modification-hooks* #t))
+        (for-each (lambda (f) (f start end))
+                  (hook-value *before-change-functions*))))
 
     (define (signal-after-change charpos lendel lenins)
       ;; GNU Emacs's `signal_after_change` (`insdel.c:2381`): run
@@ -344,13 +352,11 @@
       (let ((text (text-editor-text buffer))
             (beg (buffer-text-base (text-editor-text buffer)))
             (z (buffer-text-z (text-editor-text buffer))))
-        ;; Nothing before the change is known to be unchanged any more -
-        ;; the C's `if (GPT - BEG < BEG_UNCHANGED) BEG_UNCHANGED = GPT -
-        ;; BEG` (`insdel.c:1608'). The `%l` cache reads this to decide
-        ;; whether the line number it remembers is still true.
-        (let ((prefix (- start beg)))
-          (when (< prefix (buffer-text-beg-unchanged text))
-            (set!buffer-text-beg-unchanged text prefix)))
+        ;; `BEG_UNCHANGED`/`END_UNCHANGED` are not touched here: the C's
+        ;; `invalidate_buffer_caches` only invalidates region caches, while
+        ;; the unchanged bounds are computed by `BUF_COMPUTE_UNCHANGED`
+        ;; when the change itself is made (gap moves in `buffer-text', and
+        ;; `modify-text`/`modify-text-properties`/`modify-overlay`).
         (let ((cache (%text-editor-newline-cache buffer)))
           (when cache
             (invalidate-region-cache cache beg z
@@ -401,6 +407,14 @@
       ;; own "Mark set" would otherwise deactivate the region it was
       ;; written for.
       (unless (*inhibit-modification-hooks*)
+        ;; For indirect buffers, use the base buffer to check clashes.
+        (let* ((cur (current-buffer))
+               (base (or (buffer-base-buffer cur) cur))
+               (fn (buffer-file-name base)))
+          (when (and fn
+                     (>= (text-editor-save-modiff cur)
+                         (buffer-modified-tick cur)))
+            ((*lock-file-function*) fn)))
         (signal-before-change start end)
         ;; The C's last line is `Fset (Qdeactivate_mark, Qt)' - "Buffer
         ;; modifications store t in this variable", and it is a
@@ -860,14 +874,14 @@
       ;; (`insert_1_both`). Keeping the two apart is what stops a change
       ;; raising the counter twice.
       ;;
-      ;; **Not carried**: `BUF_COMPUTE_UNCHANGED` (this tree keeps
-      ;; `beg_unchanged` but not its sibling `end_unchanged`, whose only
-      ;; readers are a redisplay that recomputes - and
-      ;; `invalidate-buffer-caches` has already shrunk `beg_unchanged` for
-      ;; this same range) and `bset_point_before_scroll`, which is the
+      ;; **Not carried**: `bset_point_before_scroll`, which is the
       ;; redisplay's own bookkeeping.
       ;;--------------------------------------------------------------
       (prepare-to-modify-buffer start end)
+      ;; `BUF_COMPUTE_UNCHANGED (current_buffer, start - 1, end)`
+      ;; (`insdel.c:2088`), before the counter is raised.
+      (%buf-compute-unchanged! (text-editor-text (current-buffer))
+                               (- start 1) end)
       (record-first-change)
       (let ((text (text-editor-text (current-buffer))))
         (%text-editor-incr-modiff! (current-buffer) (- end start))
@@ -904,9 +918,10 @@
       ;; and one character out is the guard.
       ;;
       ;; **Not carried**: `check_markers` (an `ENABLE_CHECKING`-only walk),
-      ;; the byte lengths and anchors, `BUF_COMPUTE_UNCHANGED`, and
-      ;; `treesit_record_change`, which the C's own comment says is the
-      ;; caller's.
+      ;; the byte lengths and anchors, and `treesit_record_change`, which
+      ;; the C's own comment says is the caller's. `BUF_COMPUTE_UNCHANGED`
+      ;; is done by the store's delete/insert below, as the C's gap moves
+      ;; and explicit checks do.
       ;;--------------------------------------------------------------
       (let* ((buffer (current-buffer))
              (text (text-editor-text buffer))

@@ -37,7 +37,16 @@
     (only (scheme write) display)
     ;; `char-width' is `character.c''s, and `*tab-width*' is defined there
     ;; too because `CHARACTER_WIDTH' reads it - see the note above.
-    (only (schemacs character) *tab-width* char-width))
+    (only (schemacs character) *tab-width* char-width)
+    ;; GNU Emacs's display tables (`disp-table.el'): a char-table with
+    ;; purpose `display-table' and eighteen extra slots.
+    (only (schemacs chartab)
+          make-char-table char-table-p
+          char-table-extra-slot set-char-table-extra-slot
+          set-char-table-range)
+    (only (schemacs symbol-props) get put)
+    (only (schemacs faces) face-list face-id)
+    (only (guile) ash logand logior))
 
   (export
    *tab-width*
@@ -48,7 +57,13 @@
    expand-line-display
    expand-line-glyphs
    line-display-offsets
-   )
+   ;; `disp-table.el': display tables and glyph codes
+   make-display-table
+   display-table-slot set-display-table-slot
+   make-glyph-code glyph-char glyph-face
+   *standard-display-table*
+   standard-display-unicode-special-glyphs
+   standard-display-ascii standard-display-default)
 
   (begin
 
@@ -200,4 +215,156 @@
             (let ((ch (string-ref text i)))
               (loop (+ i 1) (+ end (char-display-width ch end)))))))
 
+
+    ;;----------------------------------------------------------------
+    ;; Display tables and glyph codes (`disp-table.el')
+    ;;----------------------------------------------------------------
+    ;;
+    ;; A display table is a char-table (`make-char-table') whose purpose
+    ;; is `display-table'; the purpose symbol carries the extra-slot
+    ;; count in its `char-table-extra-slots' property, as in Emacs.  The
+    ;; slot names below are the C table's eighteen slots in order.
+    (put 'display-table 'char-table-extra-slots 18)
+
+    (define (make-display-table)
+      ;; GNU Emacs's `make-display-table' (`disp-table.el:34'): "Return a
+      ;; new, empty display table."
+      ;;--------------------------------------------------------------
+      (make-char-table 'display-table #f))
+
+    (put 'truncation 'display-table-slot 0)
+    (put 'wrap 'display-table-slot 1)
+    (put 'escape 'display-table-slot 2)
+    (put 'control 'display-table-slot 3)
+    (put 'selective-display 'display-table-slot 4)
+    (put 'vertical-border 'display-table-slot 5)
+    (put 'box-vertical 'display-table-slot 6)
+    (put 'box-horizontal 'display-table-slot 7)
+    (put 'box-down-right 'display-table-slot 8)
+    (put 'box-down-left 'display-table-slot 9)
+    (put 'box-up-right 'display-table-slot 10)
+    (put 'box-up-left 'display-table-slot 11)
+    (put 'box-double-vertical 'display-table-slot 12)
+    (put 'box-double-horizontal 'display-table-slot 13)
+    (put 'box-double-down-right 'display-table-slot 14)
+    (put 'box-double-down-left 'display-table-slot 15)
+    (put 'box-double-up-right 'display-table-slot 16)
+    (put 'box-double-up-left 'display-table-slot 17)
+
+    (define (%display-table-slot-number slot)
+      (if (number? slot)
+          slot
+          (or (get slot 'display-table-slot)
+              (error "Invalid display-table slot name: ~a" slot))))
+
+    (define (display-table-slot display-table slot)
+      ;; GNU Emacs's `display-table-slot' (`disp-table.el:65'): "Return
+      ;; the value of the extra slot in DISPLAY-TABLE named SLOT."
+      ;;--------------------------------------------------------------
+      (char-table-extra-slot display-table
+                             (%display-table-slot-number slot)))
+
+    (define (set-display-table-slot display-table slot value)
+      ;; GNU Emacs's `set-display-table-slot' (`disp-table.el:84'): "Set
+      ;; the value of the extra slot in DISPLAY-TABLE named SLOT to
+      ;; VALUE."
+      ;;--------------------------------------------------------------
+      (set-char-table-extra-slot display-table
+                                 (%display-table-slot-number slot)
+                                 value))
+
+    (define (make-glyph-code char . rest)
+      ;; GNU Emacs's `make-glyph-code' (`disp-table.el:284'): "Return a
+      ;; glyph code representing char CHAR with face FACE."  Emacs's
+      ;; comment: "we have 32 - 3(LSB) - 1(SIGN) - 22(CHAR) = 6 bits for
+      ;; face id" - a larger face id cannot be packed and is kept as a
+      ;; cons, which `glyph-char' and `glyph-face' understand as Emacs's
+      ;; do.
+      ;;--------------------------------------------------------------
+      (let ((face (if (pair? rest) (car rest) #f)))
+        (if (not face)
+            (if (char? char) (char->integer char) char)
+            (let ((fid (face-id face))
+                  (code (if (char? char) (char->integer char) char)))
+              (if (< fid 64)
+                  (logior code (ash fid 22))
+                  (cons code fid))))))
+
+    (define (glyph-char glyph)
+      ;; GNU Emacs's `glyph-char' (`disp-table.el:322'): "Return the
+      ;; character of glyph code GLYPH."
+      ;;--------------------------------------------------------------
+      (if (pair? glyph)
+          (car glyph)
+          (logand glyph #x3fffff)))
+
+    (define (glyph-face glyph)
+      ;; GNU Emacs's `glyph-face' (`disp-table.el:329'): "Return the face
+      ;; of glyph code GLYPH, or nil if glyph has default face."
+      ;;--------------------------------------------------------------
+      (let ((face-id-number (if (pair? glyph) (cdr glyph) (ash glyph -22))))
+        (and (> face-id-number 0)
+             (let loop ((faces (face-list)))
+               (cond ((null? faces) #f)
+                     ((= (face-id (car faces)) face-id-number)
+                      (car faces))
+                     (else (loop (cdr faces))))))))
+
+    (define *standard-display-table* (make-parameter #f))
+    ;; ^ GNU Emacs's `standard-display-table' (`xdisp.c`), the table
+    ;; used for every buffer that has no `buffer-display-table' of its
+    ;; own.  It is named `*standard-display-table*' because dynamically
+    ;; bound variables carry stars in this tree; `editfns.scm` imports
+    ;; and re-exports it, and hideshow parameterizes it.
+
+    (define (standard-display-unicode-special-glyphs)
+      ;; GNU Emacs's `standard-display-unicode-special-glyphs'
+      ;; (`disp-table.el:178'): display the box-drawing glyphs using
+      ;; Unicode characters.
+      ;;--------------------------------------------------------------
+      (let ((table (or (*standard-display-table*)
+                       (make-display-table))))
+        (unless (*standard-display-table*)
+          (*standard-display-table* table))
+        (set-display-table-slot table 'vertical-border (make-glyph-code #x2502))
+        (set-display-table-slot table 'box-vertical (make-glyph-code #x2502))
+        (set-display-table-slot table 'box-horizontal (make-glyph-code #x2500))
+        (set-display-table-slot table 'box-down-right (make-glyph-code #x250c))
+        (set-display-table-slot table 'box-down-left (make-glyph-code #x2510))
+        (set-display-table-slot table 'box-up-right (make-glyph-code #x2514))
+        (set-display-table-slot table 'box-up-left (make-glyph-code #x2518))
+        (set-display-table-slot table 'box-double-vertical (make-glyph-code #x2551))
+        (set-display-table-slot table 'box-double-horizontal (make-glyph-code #x2550))
+        (set-display-table-slot table 'box-double-down-right (make-glyph-code #x2554))
+        (set-display-table-slot table 'box-double-down-left (make-glyph-code #x2557))
+        (set-display-table-slot table 'box-double-up-right (make-glyph-code #x255a))
+        (set-display-table-slot table 'box-double-up-left (make-glyph-code #x255d))))
+
+    (define (standard-display-ascii c s)
+      ;; GNU Emacs's `standard-display-ascii' (`disp-table.el:235'):
+      ;; "Display character C using printable string S."
+      ;;--------------------------------------------------------------
+      (let ((table (or (*standard-display-table*)
+                       (make-display-table))))
+        (unless (*standard-display-table*)
+          (*standard-display-table* table))
+        (set-char-table-range table
+                              (if (char? c) (char->integer c) c)
+                              (list->vector (map char->integer (string->list s))))))
+
+    (define (standard-display-default l h)
+      ;; GNU Emacs's `standard-display-default' (`disp-table.el:219'):
+      ;; "Display characters in the range L to H using the default
+      ;; notation."
+      ;;--------------------------------------------------------------
+      (let ((table (or (*standard-display-table*)
+                       (make-display-table))))
+        (unless (*standard-display-table*)
+          (*standard-display-table* table))
+        (let loop ((i (if (char? l) (char->integer l) l))
+                   (limit (if (char? h) (char->integer h) h)))
+          (when (<= i limit)
+            (when (and (>= i #x20) (<= i #x3fffff))
+              (set-char-table-range table i #f))
+            (loop (+ i 1) limit)))))
     ))

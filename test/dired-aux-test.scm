@@ -7,20 +7,23 @@
  (only (oop goops) make)
  (only (srfi 64) test-assert test-equal test-begin test-end)
  (only (srfi srfi-13) string-prefix?)
- (only (schemacs search) string-match match-beginning match-end)
+ (only (schemacs search) string-match match-beginning match-end search-forward)
  (only (schemacs dispnew) current-display)
  (only (schemacs test-display) <test-display> set!test-display-script)
  (only (schemacs frame) new-frame *current-frame* *current-buffer*)
+ (only (schemacs subr) error-message-string)
  (only (schemacs command) call-interactively)
  (only (schemacs buffer) get-buffer-create set-buffer with-current-buffer
-       %kill-buffer buffer-file-name)
+       %kill-buffer buffer-file-name current-buffer)
  (only (schemacs editfns)
-       buffer-substring eobp forward-line goto-char line-end-position
-       point point-min save-excursion char-after *message-function*)
+       buffer-string buffer-substring eobp forward-line goto-char
+       line-end-position point point-min save-excursion char-after
+       *message-function*)
  (only (schemacs simple) beginning-of-line end-of-line)
  (only (schemacs fileio) file-modes set-file-times file-exists-p
-       file-directory-p file-symlink-p)
- (only (schemacs files) delete-directory find-file-noselect expand-file-name)
+       file-directory-p file-symlink-p file-name-nondirectory)
+ (only (schemacs files) delete-directory find-file-noselect expand-file-name
+       get-file-buffer)
  (only (schemacs diredc) file-attributes file-attribute-modification-time
        directory-files)
  (only (schemacs indentc) current-column)
@@ -53,6 +56,8 @@
        dired-do-symlink dired-do-hardlink dired-do-relsymlink
        dired-upcase dired-downcase dired-do-rename-regexp
        dired-do-copy-regexp
+       dired-do-search dired-do-query-replace-regexp
+       dired-do-find-regexp dired-do-find-regexp-and-replace
        *vc-responsible-backend-function*))
 
 ;; `dired-aux.el`'s machinery, before its commands: the `*`/`?`
@@ -692,3 +697,101 @@
       msg)))
 
 (test-end "schemacs_editor_dired_aux")
+
+;; ------------------------------------------------------------------
+;; Searching among marked files (`dired-aux.el:3881'-`:4044')
+;; ------------------------------------------------------------------
+(test-begin "schemacs_editor_dired_aux_search")
+(define search-root "/tmp/schemacs-dired-aux-search-tests")
+
+(define (aux-path-search name) (string-append search-root "/" name))
+
+(define (search-fixture!)
+  (for-each (lambda (name)
+              (let ((b (get-file-buffer (aux-path-search name))))
+                (when b (%kill-buffer b))))
+            '("a.txt" "b.txt"))
+  (guard (e (#t #f)) (delete-directory search-root #t))
+  (mkdir search-root)
+  (call-with-output-file (string-append search-root "/a.txt")
+    (lambda (p) (display "alpha foo beta\n" p)))
+  (call-with-output-file (string-append search-root "/b.txt")
+    (lambda (p) (display "foo gamma\n" p))))
+
+(define (search-listing)
+  (for-each %kill-buffer (dired-buffers-for-dir search-root))
+  (let ((b (dired-noselect (string-append search-root "/"))))
+    (set-buffer b)
+    b))
+
+(test-equal "dired-do-search finds the first match in the file under point"
+  '("a.txt" 10)
+  (begin
+    (search-fixture!)
+    (with-current-buffer (search-listing)
+      (goto-char (point-min))
+      (let loop ()
+        (unless (equal? (dired-get-filename 'no-dir #t) "a.txt")
+          (forward-line 1) (loop)))
+      (dired-do-search "foo")
+      (list (file-name-nondirectory (buffer-file-name (current-buffer)))
+            (point)))))
+
+(test-equal "dired-do-find-regexp shows the matches in an *xref* buffer"
+  #t
+  (begin
+    (search-fixture!)
+    (with-current-buffer (search-listing)
+      (goto-char (point-min))
+      (let loop ()
+        (unless (equal? (dired-get-filename 'no-dir #t) "a.txt")
+          (forward-line 1) (loop)))
+      (let ((xb (dired-do-find-regexp "foo")))
+        (with-current-buffer xb
+          (let ((text (buffer-string)))
+            (and (search-forward "alpha foo beta" #f #t) #t)))))))
+
+(test-equal "dired-do-query-replace-regexp replaces across marked files"
+  '(("alpha baz beta\n" "baz gamma\n") "All files processed")
+  (begin
+    (search-fixture!)
+    (with-current-buffer (search-listing)
+      (goto-char (point-min))
+      (let loop ()
+        (unless (equal? (dired-get-filename 'no-dir #t) "a.txt")
+          (forward-line 1) (loop)))
+      (call-interactively 'dired-mark)
+      (goto-char (point-min))
+      (let loop ()
+        (unless (equal? (dired-get-filename 'no-dir #t) "b.txt")
+          (forward-line 1) (loop)))
+      (call-interactively 'dired-mark)
+      (set!test-display-script aux-display (list 89)) ; Y (automatic-all)
+      (let ((msg #f))
+        (guard (e (else (set! msg (error-message-string e))))
+          (dired-do-query-replace-regexp "foo" "baz" #f))
+        (list (list (with-current-buffer (get-file-buffer (aux-path-search "a.txt"))
+                      (buffer-string))
+                    (with-current-buffer (get-file-buffer (aux-path-search "b.txt"))
+                      (buffer-string)))
+              msg))))
+  )
+
+(test-equal "dired-do-find-regexp-and-replace uses xref query-replace"
+  #t
+  (begin
+    (search-fixture!)
+    (with-current-buffer (search-listing)
+      (goto-char (point-min))
+      (let loop ()
+        (unless (equal? (dired-get-filename 'no-dir #t) "a.txt")
+          (forward-line 1) (loop)))
+      (set!test-display-script aux-display (map char->integer (string->list "yy")))
+      (dired-do-find-regexp-and-replace "foo" "qux")
+      (and (equal? (with-current-buffer (get-file-buffer (aux-path-search "a.txt"))
+                     (buffer-string))
+                   "alpha qux beta\n")
+           #t))))
+
+(guard (e (#t #f)) (delete-directory search-root #t))
+(test-end "schemacs_editor_dired_aux_search")

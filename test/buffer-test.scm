@@ -1,6 +1,7 @@
 (import
  (only (schemacs buffer) allocate-buffer)
  (only (schemacs editfns) insert delete-region narrow-to-region widen goto-char buffer-string)
+ (only (schemacs simple) set-mark mark)
  ;; `make-overlay`'s ends "may be integers or markers" (`buffer.c:3650`),
  ;; and the wrong-buffer check is `marker.c`'s.
  (only (schemacs marker) make-marker set-marker marker-buffer marker-position)
@@ -696,3 +697,42 @@
            #t
            (> kill-hook-ran 0)))))))
 (test-end "schemacs_editor_buffer_indirect_inhibit")
+
+
+;; `clone_per_buffer_values` (`buffer.c:727'): cloning copies the
+;; `local_flags` and every per-buffer object - the mark is rebuilt for
+;; the clone, not shared, and the buffer-local variables are copied
+;; rather than shared with the base.
+(test-begin "schemacs_editor_buffer_indirect_clone")
+(with-buffers
+ (lambda ()
+   (let ((base (get-buffer-create "*clone-base*")))
+     (with-current-buffer base
+       (insert "abcdef")
+       (goto-char 1)
+       (set-mark 4)
+       (set!buffer-read-only base #t)
+       (set-buffer-local-value! base 'my-var 10))
+     (let ((ind (make-indirect-buffer base "clone-ind" #t)))
+       (test-equal "a clone copies the mark, read-only flag and buffer-locals"
+         '(4 #t 10)
+         (with-current-buffer ind
+           (list (mark #t) (buffer-read-only? ind)
+                 (buffer-local-value ind 'my-var #f))))
+       (with-current-buffer ind
+         (set!buffer-read-only ind #f)
+         (set-buffer-local-value! ind 'my-var 20))
+       (test-equal "changing the clone leaves the base's read-only flag and locals alone"
+         '(#t 10 #f 20)
+         (list (buffer-read-only? base)
+               (buffer-local-value base 'my-var #f)
+               (buffer-read-only? ind)
+               (buffer-local-value ind 'my-var #f)))
+       ;; The clone's mark is its own marker: moving it does not move the
+       ;; base's.
+       (with-current-buffer ind (set-mark 2))
+       (test-equal "the clone's mark is independent of the base's"
+         '(4 2)
+         (list (with-current-buffer base (mark #t))
+               (with-current-buffer ind (mark #t))))))))
+(test-end "schemacs_editor_buffer_indirect_clone")

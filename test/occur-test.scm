@@ -10,22 +10,27 @@
 
 (import (scheme base)
         (only (srfi 64) test-assert test-equal test-begin test-end)
+        (only (oop goops) make)
+        (only (schemacs test-display) <test-display>)
+        (only (schemacs dispnew) current-display)
         (only (schemacs custom) custom-variable-p)
         (only (schemacs buffer)
               current-buffer with-current-buffer
               get-buffer get-buffer-create %kill-buffer erase-buffer
               buffer-read-only? buffer-name major-mode
-              *current-buffer*)
+              *current-buffer* *inhibit-read-only* hook-value)
         (only (schemacs frame) *current-frame* new-frame)
         (only (schemacs editfns)
               insert buffer-string char-after point goto-char
-              point-min forward-line)
+              point-min forward-line delete-region)
         (only (schemacs simple)
               *next-error-highlight* *next-error-highlight-no-select*
               next-error-no-select previous-error-no-select
               recenter-current-error)
         (only (schemacs replace)
-              occur occur-1 occur-mode occur-mode-goto-occurrence
+              occur occur-1 occur-mode occur-edit-mode occur-edit-mode-map
+              occur-cease-edit
+              occur-after-change-function occur-mode-goto-occurrence
               occur-next occur-prev occur-rename-buffer occur-mode-map
               occur--targets-start occur-mode--find-occurrences
               occur-revert-arguments isearch-occur occur-mode-hook
@@ -39,11 +44,17 @@
         (only (schemacs command) current-prefix-arg
               command-procedure command-record-of)
         (only (schemacs subr) split-string kbd)
-        (only (schemacs keymap) lookup-key)
+        (only (schemacs insdel) *after-change-functions*)
+        (only (schemacs search) search-forward)
+        (only (schemacs keymap) lookup-key keymap-parent)
+        (only (schemacs textmodes text-mode) text-mode-map)
         (only (schemacs frame) window-point)
         (only (schemacs window) get-buffer-window))
 
 (test-begin "schemacs_editor_occur")
+
+(define *display* (make <test-display>))
+(current-display *display*)
 
 ;;--------------------------------------------------------------------
 ;; The fixture
@@ -310,6 +321,43 @@
   (custom-variable-p 'occur-mode-hook))
 
 (test-end "schemacs_editor_occur_hook")
+
+(test-begin "schemacs_editor_occur_edit")
+(in-source "alpha\nbeta\ngamma\n"
+           (lambda ()
+             (occur "beta" #f #f)
+             (let ((ob (get-buffer "*Occur*")))
+               (with-current-buffer ob
+                 (occur-edit-mode)
+                 (test-equal "occur-edit-mode is active and writable"
+                   '(occur-edit-mode #f)
+                   (list (major-mode) (buffer-read-only? (current-buffer))))
+                 (test-equal "the prefix is still read-only"
+                   #t (get-text-property 1 'read-only))
+                 (test-equal "occur-edit-mode-map inherits text-mode-map"
+                   text-mode-map
+                   (keymap-parent occur-edit-mode-map))
+                 (test-equal "occur-after-change-function is a local hook"
+                   #t
+                   (and (memq occur-after-change-function
+                              (hook-value *after-change-functions*))
+                        #t))
+                 ;; Edit "beta" -> "BETA" in the occurrence line.
+                 (goto-char (point-min))
+                 (search-forward ":beta")
+                 (let ((pos (- (point) 4)))
+                   (delete-region pos (+ pos 4))
+                   (goto-char pos)
+                   (insert "BETA"))
+                 (test-equal "the source buffer line is updated"
+                   "alpha\nBETA\ngamma\n"
+                   (with-current-buffer (get-buffer " *temp*")
+                     (buffer-string)))
+                 (occur-cease-edit)
+                 (test-equal "occur-cease-edit returns to occur-mode"
+                   '(occur-mode #t)
+                   (list (major-mode) (buffer-read-only? (current-buffer))))))))
+(test-end "schemacs_editor_occur_edit")
 
 (test-begin "schemacs_editor_occur_next_error_keys")
 

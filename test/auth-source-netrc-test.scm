@@ -220,8 +220,11 @@
   (auth-source-remember spec (list (list ':host "cached")))
   (test-equal #t (auth-source-remembered-p spec))
   (test-equal '((:host "cached")) (auth-source-recall spec))
-  (test-assert "forget removes the entry" (auth-source-forget spec))
-  (test-equal #f (auth-source-remembered-p spec)))
+  ;; Emacs's `password-cache-remove` returns `remhash`'s nil; the
+  ;; return value is not a forgotten flag (measured on Emacs 31.1).
+  (test-equal "forget returns nil" #f (auth-source-forget spec))
+  (test-equal "forget removes the entry" #f
+    (auth-source-remembered-p spec)))
 
 ;; `forget+' matches a partial spec against what was stored.
 (let ((spec (list ':host "host9" ':max 1)))

@@ -5,10 +5,14 @@
        stat:mtimensec)
  (schemacs fileio)
  (only (schemacs files) make-temp-file)
+ (only (schemacs diredc)
+       file-attributes directory-files directory-files-and-attributes
+       file-name-completion file-name-all-completions)
  ;; The visited-file time is recorded on a *buffer*, so the tests below
  ;; need one to record it on.
  (only (schemacs buffer)
-       allocate-buffer with-current-buffer set!buffer-file-name)
+       allocate-buffer with-current-buffer set!buffer-file-name
+       default-directory set!buffer-default-directory)
  (only (srfi 64) test-assert test-equal test-begin test-end)
  )
 
@@ -350,5 +354,165 @@
     (access-file "/tmp/no-such-access-file-entry" "Reading")
     #f))
 (test-end "fileio_access_file")
+
+(test-begin "fileio_expand_default_tilde")
+(test-equal "expand-file-name expands a ~ in the default directory (Emacs)"
+  (string-append (getenv "HOME") "/foo")
+  (expand-file-name "foo" "~/"))
+(test-equal "expand-file-name expands ~/x/ in the default directory (Emacs)"
+  (string-append (getenv "HOME") "/x/foo")
+  (expand-file-name "foo" "~/x/"))
+(test-end "fileio_expand_default_tilde")
+
+(test-begin "fileio_acl")
+(let ((f (make-temp-file "fileio-acl-")))
+  (test-equal "file-acl answers the textual ACL ending with a newline"
+    #t
+    (let ((acl (file-acl f)))
+      (and (string? acl)
+           (string=? (substring acl (- (string-length acl) 1)) "\n"))))
+  (test-equal "set-file-acl round-trips the ACL" #t
+    (set-file-acl f (file-acl f)))
+  (test-equal "set-file-acl with nil answers nil" #f
+    (set-file-acl f #f))
+  (test-equal "file-selinux-context without SELinux is four nils"
+    (list #f #f #f #f) (file-selinux-context f))
+  (delete-file f))
+(test-end "fileio_acl")
+
+
+;; ------------------------------------------------------------------
+;; file name handler dispatch
+;;
+;; Every primitive in fileio.c and dired.c calls
+;; `find_file_name_handler' before doing anything. These tests register a
+;; handler for `/mock:' names and check the operation and arguments it is
+;; given, and that its answer is passed through.
+
+(test-begin "fileio_handlers")
+(let* ((calls '())
+       (handler
+        (lambda (op . args)
+          (set! calls (cons (cons op args) calls))
+          (case op
+            ((expand-file-name)
+             (let ((n (if (pair? args) (car args) "")))
+               (if (string? n) n "")))
+            ((file-name-directory) "/mock:dir/")
+            ((file-name-nondirectory) "bar")
+            ((file-name-as-directory) "/mock:foo/bar/")
+            ((directory-file-name) "/mock:foo/bar")
+            ((file-attributes) (list 'attrs))
+            ((directory-files) '("x"))
+            ((directory-files-and-attributes) '(("x" . attrs)))
+            ((file-name-completion) "comp")
+            ((file-name-all-completions) '("comp"))
+            ((file-system-info) '(1 2 3))
+            ((file-modes) #o644)
+            ((file-symlink-p) "/target")
+            ((file-exists-p) 'exists)
+            ((file-user-uid) 1000)
+            ((file-group-gid) 1001)
+            ((file-readable-p) 'readable)
+            ((file-executable-p) 'executable)
+            ((file-writable-p) 'writable)
+            ((file-directory-p) 'directory)
+            ((file-regular-p) 'regular)
+            ((file-accessible-directory-p) 'accessible)
+            ((file-newer-than-file-p) 'newer)
+            ((copy-file) 'copied)
+            ((rename-file) 'renamed)
+            ((make-symbolic-link) 'linked)
+            ((add-name-to-file) 'hardlinked)
+            ((set-file-modes) 'modes-set)
+            ((set-file-times) 'times-set)
+            (else (list op args)))))
+       (last-call (lambda (op)
+                    (let loop ((rest calls))
+                      (cond ((null? rest) #f)
+                            ((eq? (caar rest) op) (car rest))
+                            (else (loop (cdr rest))))))))
+  (parameterize ((*file-name-handler-alist*
+                 (list (cons "\\`/mock:" handler))))
+    (test-equal "the file predicates call the handler and return its answer"
+      '(exists readable executable writable directory regular accessible)
+      (list (file-exists-p "/mock:foo/bar")
+            (file-readable-p "/mock:foo/bar")
+            (file-executable-p "/mock:foo/bar")
+            (file-writable-p "/mock:foo/bar")
+            (file-directory-p "/mock:foo/bar")
+            (file-regular-p "/mock:foo/bar")
+            (file-accessible-directory-p "/mock:foo/bar")))
+    (test-equal "the name functions dispatch and accept the handler's string"
+      '("/mock:dir/" "bar" "/mock:foo/bar/" "/mock:foo/bar")
+      (list (file-name-directory "/mock:foo/bar")
+            (file-name-nondirectory "/mock:foo/bar")
+            (file-name-as-directory "/mock:foo/bar")
+            (directory-file-name "/mock:foo/bar")))
+    (test-equal "file-attributes passes id-format only when non-nil"
+      '((attrs) (file-attributes "/mock:foo/bar"))
+      (list (file-attributes "/mock:foo/bar")
+            (last-call 'file-attributes)))
+    (test-equal "file-attributes with an explicit id-format"
+      '((attrs) (file-attributes "/mock:foo/bar" integer))
+      (list (file-attributes "/mock:foo/bar" 'integer)
+            (last-call 'file-attributes)))
+    (test-equal "directory-files passes all five arguments"
+      '(directory-files "/mock:dir" #f #f #f #f)
+      (begin (directory-files "/mock:dir")
+             (last-call 'directory-files)))
+    (test-equal "file-name-completion dispatches on the expanded directory"
+      '(file-name-completion "foo" "/mock:dir/" #f)
+      (begin (file-name-completion "foo" "/mock:dir/")
+             (last-call 'file-name-completion)))
+    (test-equal "file-name-all-completions dispatches on the directory"
+      '(file-name-all-completions "foo" "/mock:dir/")
+      (begin (file-name-all-completions "foo" "/mock:dir/")
+             (last-call 'file-name-all-completions)))
+    (test-equal "file-system-info dispatches and validates a list result"
+      '(1 2 3)
+      (file-system-info "/mock:fs"))
+    (test-equal "file-modes and file-symlink-p dispatch"
+      '(#o644 "/target")
+      (list (file-modes "/mock:a") (file-symlink-p "/mock:a")))
+    (test-equal "copy-file passes the expanded names and all options"
+      '(copied (copy-file "/mock:a" "/mock:b" #f #f #f #f))
+      (list (copy-file "/mock:a" "/mock:b")
+            (last-call 'copy-file)))
+    (test-equal "rename-file passes the expanded names"
+      '(renamed (rename-file "/mock:a" "/mock:b" #f))
+      (list (rename-file "/mock:a" "/mock:b")
+            (last-call 'rename-file)))
+    (test-equal "make-symbolic-link and add-name-to-file dispatch"
+      '(linked hardlinked)
+      (list (make-symbolic-link "/target" "/mock:a")
+            (add-name-to-file "/mock:a" "/mock:b")))
+    (test-equal "set-file-modes and set-file-times dispatch with their flags"
+      '(modes-set times-set)
+      (list (set-file-modes "/mock:a" #o644)
+            (set-file-times "/mock:a" 0)))
+    (test-equal "file-newer-than-file-p dispatches with both expanded names"
+      '(newer (file-newer-than-file-p "/mock:a" "/mock:b"))
+      (begin (file-newer-than-file-p "/mock:a" "/mock:b")
+             (list 'newer (last-call 'file-newer-than-file-p))))
+    (test-equal "expand-file-name dispatches on NAME with DEFAULT"
+      '("/mock:a/b" (expand-file-name "/mock:a/b" "/tmp/"))
+      (list (expand-file-name "/mock:a/b" "/tmp/")
+            (last-call 'expand-file-name)))
+    (test-equal "expand-file-name dispatches on a relative NAME's DEFAULT directory"
+      '("rel" (expand-file-name "rel" "/mock:dir/"))
+      (list (expand-file-name "rel" "/mock:dir/")
+            (last-call 'expand-file-name)))
+    (test-equal "expand-file-name dispatches on the canonical result"
+      '("/mock:foo" "/mock:foo")
+      (let ((result (expand-file-name "/tmp/../mock:foo")))
+        (list result (cadr (last-call 'expand-file-name)))))
+    (test-equal "file-user-uid and file-group-gid ask the handler on default-directory"
+      '(1000 1001)
+      (let ((b (allocate-buffer)))
+        (with-current-buffer b
+          (set!buffer-default-directory b "/mock:dir/")
+          (list (file-user-uid) (file-group-gid)))))))
+(test-end "fileio_handlers")
 
 (test-end "fileio")

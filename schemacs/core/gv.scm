@@ -65,7 +65,7 @@
 
   (export incf decf setf
           gv-get gv-setter gv-define-simple-setter gv-define-expander
-          %gv-get %gv-user %gv-user? %gv-user-tag
+          %gv-get %gv-emit %gv-user %gv-user? %gv-user-tag
           %gv-get-value %gv-set! %gv-assq
           %gv-register-simple-setter! %gv-register-expander!)
 

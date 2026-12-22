@@ -17,10 +17,14 @@
   ;;     `vc-default-ignore-completion-table` (vc.el);
   ;;   * `vc-dir` as a signalling stub (vc-dir.el is not ported).
   ;;
-  ;; `vc-backend` is a partial implementation over the property store;
-  ;; `vc-registered`, the commands, the merge/edit machinery and the
-  ;; rest of the dispatcher are named gaps. The backend bits for Git
-  ;; and Mercurial live in their mirrored files beside this one.
+  ;; `vc-registered` and `vc-backend` follow `vc-hooks.el`.  The unported
+  ;; backend files (RCS, CVS, SVN, SCCS, SRC, Bzr) and Hg have no
+  ;; `vc-BACKEND-registered` here; `vc-default-registered` answers nil
+  ;; (its `vc-BACKEND-master-templates` arm is not carried), so they are
+  ;; reported unregistered.  Git's `vc-git-registered` is in `vc-git.scm`.
+  ;; The commands, the merge/edit machinery and the rest of the
+  ;; dispatcher are named gaps.  The backend bits for Git and Mercurial
+  ;; live in their mirrored files beside this one.
   ;;
   ;; **The obarray stand-in.** Emacs resolves a backend function by
   ;; interning a name like `vc-git-root`; here a backend registers its
@@ -49,7 +53,9 @@
     (only (schemacs search) string-match)
     (only (schemacs fns) mapcar identity sort)
     (only (schemacs process) process-file)
-    (only (schemacs fileio) file-name-as-directory file-directory-p))
+    (only (schemacs fileio) file-name-as-directory file-directory-p
+          file-name-directory find-file-name-handler)
+    (only (schemacs data) stringp))
 
   (export
    *vc-handled-backends* *vc-ignore-dir-regexp* *vc-directory-exclusion-list*
@@ -57,8 +63,8 @@
    vc-find-root vc-make-backend-sym
    register-vc-backend-function! register-vc-default-function!
    vc-find-backend-function vc-call-backend
-   vc-backend vc-responsible-backend
-   vc-default-responsible-p vc-default-ignore-completion-table
+   vc-registered vc-backend vc-responsible-backend
+   vc-default-registered vc-default-responsible-p vc-default-ignore-completion-table
    vc--read-lines vc-do-command vc-dir)
 
   (begin
@@ -168,14 +174,64 @@ An empty list disables VC altogether."
       ;; named departure of this partial port.
       (locate-dominating-file file witness))
 
+    (define (vc-registered file)
+      "Return non-nil if FILE is registered in a version control system.
+
+This function performs the check each time it is called.  To rely
+on the result of a previous call, use `vc-backend` instead.  If the
+file was previously registered under a certain backend, then that
+backend is tried first."
+      (let ((dir (file-name-directory file)))
+        (cond
+         ((and dir (string-match (*vc-ignore-dir-regexp*) dir))
+          #f)
+         (else
+          (let ((handler (find-file-name-handler file 'vc-registered)))
+            (if handler
+                (handler 'vc-registered file)
+                (let ((backend (vc-file-getprop file 'vc-backend)))
+                  (let ((backends (if (or (not backend)
+                                          (null? backend)
+                                          (eq? backend 'none))
+                                      (*vc-handled-backends*)
+                                      (cons backend (*vc-handled-backends*)))))
+                    (let loop ((bs backends))
+                      (cond
+                       ((null? bs)
+                        (vc-file-setprop file 'vc-backend 'none)
+                        #f)
+                       ((vc-call-backend (car bs) 'registered file)
+                        (vc-file-setprop file 'vc-backend (car bs))
+                        #t)
+                       (else (loop (cdr bs)))))))))))))
+
     (define (vc-backend file-or-list)
-      "Return the version control type of FILE-OR-LIST, nil if not registered."
-      ;; A partial implementation over the per-file property store: the
-      ;; backend `vc-registered` would find is not probed (that function
-      ;; is not ported).
-      (let ((file (if (pair? file-or-list) (car file-or-list) file-or-list)))
-        (let ((b (vc-file-getprop file 'vc-backend)))
-          (and b (not (eq? b 'none)) b))))
+      "Return the version control type of FILE-OR-LIST, nil if it's not registered.
+If the argument is a list, the files must all have the same back end.
+
+This function returns cached information.  To query the VCS regarding
+whether FILE-OR-LIST is registered or unregistered, use `vc-registered`."
+      (cond
+       ((stringp file-or-list)
+        (let ((property (vc-file-getprop file-or-list 'vc-backend)))
+          ;; Note that internally, Emacs remembers unregistered files by
+          ;; setting the property to `none'.
+          (cond
+           ((eq? property 'none) #f)
+           (property property)
+           ;; vc-registered sets the vc-backend property
+           (else (and (vc-registered file-or-list)
+                      (vc-file-getprop file-or-list 'vc-backend))))))
+       ((pair? file-or-list)
+        (vc-backend (car file-or-list)))
+       (else #f)))
+
+    (define (vc-default-registered _backend _file)
+      "Check if FILE is registered in BACKEND using `vc-BACKEND-master-templates`."
+      ;; The master-template variables and `vc-check-master-templates`
+      ;; are not carried (the unported backends define them); nothing is
+      ;; registered under a master template here.
+      #f)
 
     (define (vc-responsible-backend file . rest)
       "Return the name of a backend system that is responsible for FILE.
@@ -262,6 +318,7 @@ The default is to return nil always."
       ;; `vc-dir.el` is not ported.
       (error "vc-dir is not ported"))
 
+    (register-vc-default-function! 'registered vc-default-registered)
     (register-vc-default-function! 'responsible-p vc-default-responsible-p)
     (register-vc-default-function! 'ignore-completion-table
                                    vc-default-ignore-completion-table)

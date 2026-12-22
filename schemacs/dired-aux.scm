@@ -28,9 +28,13 @@
   ;;   * `dired-do-print` (`:628'), over `lpr.el` (ported as
   ;;     `schemacs/lpr.scm`).
   ;;
+  ;;   * the search/replace cluster (`dired-aux.el:3881'-`:4044'): the
+  ;;     `fileloop'-based searches and the `xref' directory searches.
+  ;;
   ;; **Not yet ported** (each waits on the named piece; DEPARTURES.md's
-  ;; "dired-aux foundation" section has the inventory): compress,
-  ;; byte-compile/load, the search/replace cluster and the diff family.
+  ;; "dired-aux foundation" section has the inventory): byte-compile/load
+  ;; (no byte compiler), the multi-isearch commands (multi-isearch is not
+  ;; ported) and the diff family.
   ;;
   ;; The Windows/DOS arms of `dired-shell-stuff-it` are not carried
   ;; (`system-type` is not a variable here), and neither is the
@@ -85,7 +89,7 @@
           read-string yes-or-no-p minibuffer-with-setup-hook assoc-string
           dired-query
           shell-command format-prompt make<history> read-shell-command)
-    (only (schemacs replace) read-regexp)
+    (only (schemacs replace) read-regexp query-replace-read-args)
     (only (schemacs help) substitute-command-keys)
     (only (schemacs editfns)
           format format-message message ngettext
@@ -110,14 +114,14 @@
           replace-regexp-in-string error-message-string user-error
           with-silent-modifications with-temp-buffer ignore-errors)
     (only (schemacs core byte-run) make-obsolete)
-    (only (schemacs core syntax-macros) when-e)
+    (only (schemacs core syntax-macros) when-e dolist)
     (only (schemacs core seq) seq-filter seq-reduce seq-every-p seq-find)
     ;; the compression rules' search (`dired-aux.el:1710', `:1695')
     (only (schemacs core cl-seq) cl-find-if)
     ;; `dired-do-compress-to`'s `%i`/`%o` substitution (`format-spec.el`)
     (only (schemacs format-spec) format-spec)
     (only (schemacs fns)
-          concat delete identity mapconcat mapcan nconc nreverse nth nthcdr
+          concat delete identity mapconcat mapcan mapcar nconc nreverse nth nthcdr
           string-equal string-lessp string-search substring-no-properties
           symbol-name)
     (only (schemacs print) prin1-to-string)
@@ -132,6 +136,7 @@
           get-buffer-create get-buffer current-buffer erase-buffer set-buffer
           with-current-buffer default-directory *inhibit-read-only*
           *case-fold-search* buffer-list buffer-file-name buffer-modified-p
+          buffer-read-only?
           set-buffer-modified-p rename-buffer major-mode
           restore-buffer-modified-p set!buffer-default-directory
           call-with-buffer-local)
@@ -176,8 +181,18 @@
     (only (schemacs casefiddle) upcase downcase capitalize)
     (only (schemacs command) define-command current-prefix-arg
           prefix-numeric-value quit-condition? uarg->integer)
-    (only (schemacs custom) define-custom)
+    (only (schemacs custom) define-custom custom--standard-value)
     (only (schemacs process) process-file)
+    (only (schemacs fileloop)
+          fileloop-initialize-search fileloop-continue
+          fileloop-initialize-replace)
+    (only (schemacs progmodes project) project--files-in-directory)
+    (only (schemacs progmodes grep)
+          grep-find-ignored-files rgrep-find-ignored-directories)
+    (only (schemacs progmodes xref)
+          xref-matches-in-files xref-show-xrefs
+          xref-query-replace-in-results *xref-show-xrefs-function*
+          *xref-auto-jump-to-first-xref*)
     (only (schemacs callproc) shell-file-name shell-command-switch
           call-process)
     (only (schemacs mouse) mouse-event-p mouse-set-point)
@@ -201,6 +216,8 @@
    dired-mark-confirm dired-map-over-marks-check dired-do-compress
    ;; the `file' command (`dired-aux.el:4046'-`:4061')
    dired-nondirectory-p dired-show-file-type
+   dired-do-search dired-do-query-replace-regexp
+   dired-do-find-regexp dired-do-find-regexp-and-replace
    dired-mark-prefix dired-mark-postfix dired-mark-separator
    dired-shell-stuff-it dired-run-shell-command
    dired-check-process dired-shell-command
@@ -4072,6 +4089,144 @@ Use \\[dired-hide-subdir] to (un)hide a particular subdirectory."
                  (dired--hide start end))
                (set! pos (cdr subdir))) ; "prev dir gets current dir"
              (dired-subdir-alist))))))
+
+    ;;----------------------------------------------------------------
+    ;; Searching in tags style among marked files (`dired-aux.el:3881')
+    ;;----------------------------------------------------------------
+
+    ;; `dired-do-isearch` and `dired-do-isearch-regexp` (`dired-aux.el:3881')
+    ;; are not carried: they call `multi-isearch-files` / `-regexp`, which
+    ;; wait on `multi-isearch.el` (unported).
+
+    (define-command (dired-do-search regexp)
+      "Search through all marked files for a match for REGEXP.
+If no files are marked, search through the file under point.
+
+Stops when a match is found.
+
+To continue searching for next match, use command \\[fileloop-continue]."
+      ;; GNU Emacs's `dired-do-search' (`dired-aux.el:3901').
+      ;;--------------------------------------------------------------
+      (interactive "sSearch marked files (regexp): ")
+      (fileloop-initialize-search
+       regexp
+       (dired-get-marked-files #f #f dired-nondirectory-p)
+       'default)
+      (dired-post-do-command)
+      (fileloop-continue))
+
+    (define-command (dired-do-query-replace-regexp from to . rest)
+      "Do `query-replace-regexp' of FROM with TO, on all marked files.
+As each match is found, the user must type a character saying
+what to do with it.  Type SPC or `y' to replace the match,
+DEL or `n' to skip and go to the next match.  For more directions,
+type \\[help-command] at that time.
+
+Third arg DELIMITED (prefix arg) means replace only word-delimited matches.
+If you exit the query-replace loop (\\[keyboard-quit], RET or q), you can
+resume the query replace with the command \\[fileloop-continue]."
+      ;; GNU Emacs's `dired-do-query-replace-regexp' (`dired-aux.el:3917').
+      ;;--------------------------------------------------------------
+      (interactive
+       (let ((common
+              (query-replace-read-args
+               "Query replace regexp in marked files" #t #t #t)))
+         (list (nth 0 common) (nth 1 common) (nth 2 common))))
+      (let ((delimited (and (pair? rest) (car rest))))
+        (dolist (file (dired-get-marked-files #f #f
+                                              dired-nondirectory-p #f #t))
+          (let ((buffer (get-file-buffer file)))
+            (if (and buffer (with-current-buffer buffer
+                              (buffer-read-only? (current-buffer))))
+                (error "File `~a' is visited read-only" file))))
+        (dired-post-do-command)
+        (fileloop-initialize-replace
+         from to (dired-get-marked-files #f #f dired-nondirectory-p)
+         (if (equal? from (downcase from)) #f 'default)
+         delimited)
+        (fileloop-continue)))
+
+    ;; `dired-do-replace-regexp-as-diff` (`dired-aux.el:3942') is not
+    ;; carried: it calls `multi-file-replace-regexp-as-diff`, which waits
+    ;; on `misearch.el` (unported).
+
+    (define-command (dired-do-find-regexp regexp)
+      "Find all matches for REGEXP in all marked files.
+
+If no files are marked, use the file under point.
+
+For any marked directory, all of its files are searched recursively.
+However, files matching `grep-find-ignored-files' and subdirectories
+matching `grep-find-ignored-directories' are skipped in the marked
+directories.
+
+REGEXP should use constructs supported by your local `grep' command."
+      ;; GNU Emacs's `dired-do-find-regexp' (`dired-aux.el:3965').
+      ;;--------------------------------------------------------------
+      (interactive "sSearch marked files (regexp): ")
+      (let* ((marks (dired-get-marked-files #f #f #f #f #t))
+             (ignores (nconc (mapcar
+                              file-name-as-directory
+                              (rgrep-find-ignored-directories
+                               (default-directory)))
+                             (grep-find-ignored-files
+                              (default-directory))))
+             (fetcher
+              (lambda ()
+                (let ((files '())
+                      (xrefs #f))
+                  (for-each
+                   (lambda (mark)
+                     (if (file-directory-p mark)
+                         (set! files
+                               (nconc (project--files-in-directory
+                                       mark ignores "*")
+                                      files))
+                         (set! files (cons mark files))))
+                   (reverse marks))
+                  (message "Searching...")
+                  (set! xrefs (xref-matches-in-files regexp files))
+                  (unless xrefs
+                    (user-error "No matches for: ~a" regexp))
+                  (message "Searching...done")
+                  xrefs))))
+        (dired-post-do-command)
+        (xref-show-xrefs fetcher #f)))
+
+    (define-command (dired-do-find-regexp-and-replace from to)
+      "Replace matches of FROM with TO, in all marked files.
+
+As each match is found, the user must type a character saying
+what to do with it.  Type SPC or `y' to replace the match,
+DEL or `n' to skip and go to the next match.  For more directions,
+type \\[help-command] at that time.
+
+If no files are marked, use the file under point.
+
+For any marked directory, matches in all of its files are replaced,
+recursively.  However, files matching `grep-find-ignored-files'
+and subdirectories matching `grep-find-ignored-directories' are skipped
+in the marked directories.
+
+REGEXP should use constructs supported by your local `grep' command.
+
+Also see `query-replace' for user options that affect how this
+function works."
+      ;; GNU Emacs's `dired-do-find-regexp-and-replace' (`dired-aux.el:4008').
+      ;;--------------------------------------------------------------
+      (interactive
+       (let ((common
+              (query-replace-read-args
+               "Query replace regexp in marked files" #t #t #t)))
+         (list (nth 0 common) (nth 1 common))))
+      (let ((xref-buffer
+             (parameterize
+                 ((*xref-show-xrefs-function*
+                   (custom--standard-value '*xref-show-xrefs-function*))
+                  (*xref-auto-jump-to-first-xref* #f))
+               (dired-do-find-regexp from))))
+        (with-current-buffer xref-buffer
+          (xref-query-replace-in-results from to))))
 
     (define (dired-nondirectory-p file)
       ;; `dired-aux.el:4046'.

@@ -42,7 +42,9 @@
     (only (schemacs editfns) point point-min point-max goto-char
           save-excursion message format propertize buffer-size)
     (only (schemacs simple) count-lines *this-command*)
-    (only (schemacs keyboard) sit-for)
+    (only (schemacs keyboard) sit-for read--potential-mouse-event)
+    (only (schemacs mouse) mouse-event-p)
+    (only (schemacs dispnew) beep)
     (only (schemacs frame) selected-frame select-frame frame-live-p
           frame-visible-p make-frame delete-frame raise-frame
           make-frame-visible iconify-frame modify-frame-parameters
@@ -65,7 +67,7 @@
           set!mode-line-format *mode-line-format*)
     (only (schemacs startup) system-type)
     (only (schemacs fns) nth concat %length)
-    (only (schemacs subr) user-error run-hooks)
+    (only (schemacs subr) user-error run-hooks event-start posn-window)
     (only (schemacs eval) funcall)
     (only (schemacs search) string-match)
     (only (schemacs data) /=)
@@ -234,10 +236,23 @@
           (thunk))))
 
     (define (ediff-get-window-by-clicking _wind _prev-wind wind-number)
-      ;; The C reads mouse events here; `read--potential-mouse-event` is
-      ;; not ported. Named gap: the interactive window picker is not
-      ;; carried (nothing in the default setups calls it).
-      (error "ediff-get-window-by-clicking is not carried (no mouse event reader)"))
+      ;; GNU Emacs's `ediff-get-window-by-clicking' (`ediff-wind.el:267'):
+      ;; wait for a mouse click, ignoring a non-mouse event, then answer
+      ;; the window clicked in. The `read--potential-mouse-event' calls
+      ;; are this tree's `keyboard.scm' reader; the discard after the
+      ;; loop is Emacs's (it discards the matching button-release).
+      ;;--------------------------------------------------------------
+      (let ((event #f))
+        (message
+         "Select windows by clicking.  Please click on Window %d " wind-number)
+        (while-e (let ((e (read--potential-mouse-event)))
+                   (set! event e)
+                   (not (mouse-event-p e)))
+          (if (sit-for 1) ; if sequence of events, wait till the final word
+              (beep 1))
+          (message "Please click on Window %d " wind-number))
+        (read--potential-mouse-event) ; discard event
+        (posn-window (event-start event))))
 
     (define (ediff-select-lowest-window)
       ;; Select the lowest window on the frame.

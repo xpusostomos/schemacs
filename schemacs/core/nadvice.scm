@@ -35,13 +35,20 @@
 
   (import (scheme base)
           (only (guile)
-                assq current-module datum->syntax module-name module-uses
+                assq current-module datum->syntax gensym module-name module-uses
                 module-variable
                 procedure-property quasisyntax resolve-module
                 set-procedure-property! syntax syntax->datum syntax-case unsyntax
                 unsyntax-splicing
                 variable-ref variable-set! make-hash-table hashq-ref hashq-set!
-                hashq-remove! hashq))
+                hashq-remove! hashq)
+          ;; Generalized-variable places for `add-function' and
+          ;; `remove-function' (`nadvice.el:376`, `:409' through
+          ;; `gv-ref'). The emitted code names `%gv-get-value' and
+          ;; `%gv-set!' resolved in this library's module, hence the
+          ;; import; `gv-get' and `%gv-emit' run at expansion time.
+          (only (schemacs core gv)
+                gv-get %gv-emit %gv-user %gv-get-value %gv-set!))
 
   (export advice-add advice-remove add-function remove-function
           define-advice
@@ -373,48 +380,118 @@
                        (advice--remove-function (variable-ref cell) function))
         #f))
 
+    (define (%advice-how-expression how)
+      ;; HOW is a keyword in Elisp and self-evaluates there; in Scheme an
+      ;; unquoted `:around' is an unbound variable.  Accept both the
+      ;; quoted spelling (`':around') and the bare keyword the Emacs
+      ;; sources and the tree's callers write.
+      (if (symbol? how) (list 'quote how) how))
+
+    (define (%add-function-expansion stx how place function props)
+      ;; The expansion of `add-function' (`nadvice.el:376`), with the
+      ;; four arguments as syntax objects.  It is a procedure called from
+      ;; the macro so that the three-argument spelling does not recurse
+      ;; through a template (which would lose the caller's lexical
+      ;; context for the place's variables).
+      (let* ((place-datum (syntax->datum place))
+             (name (if (pair? place-datum) (cadr place-datum) place-datum))
+             (modname (module-name (current-module))))
+        (when (and (pair? place-datum) (eq? (car place-datum) 'local))
+          (error "add-function: `(local ...)' places are not carried"))
+        (if (and (pair? place-datum)
+                 (not (eq? (car place-datum) 'var)))
+            ;; A generalized place: `gv-get' builds the getter and
+            ;; setter; the getter is read into OLD, the adviced chain is
+            ;; computed, and the setter writes it back.
+            (let ((old (gensym "advice-old")))
+              (%gv-emit
+               stx (syntax add-function)
+               (gv-get
+                place-datum
+                (lambda (getter setter)
+                  (list
+                   'let
+                   (list (list old getter))
+                   (setter
+                    (list 'advice--add-function
+                          (%gv-user (%advice-how-expression (syntax->datum how)))
+                          old
+                          (%gv-user (syntax->datum function))
+                          (%gv-user (syntax->datum props)))))))))
+            ;; `(var NAME)' and a bare identifier are module variables.
+            (%gv-emit
+             stx (syntax add-function)
+             (list 'advice--add-function-place
+                   (list 'quote modname)
+                   (list 'quote name)
+                   (%gv-user (%advice-how-expression (syntax->datum how)))
+                   (%gv-user (syntax->datum function))
+                   (%gv-user (syntax->datum props)))))))
+
     (define-syntax add-function
       ;; `nadvice.el:376': "Add FUNCTION to the PLACE."
       ;;
-      ;; The places carried are `(var NAME)' and a bare identifier,
-      ;; both plain module variables; `(local NAME)' is a signalling
-      ;; gap (see the header).
+      ;; The places carried are `(var NAME)' and a bare identifier, both
+      ;; plain module variables, and any generalized variable the
+      ;; `(schemacs core gv)' table knows (e.g. `(process-sentinel proc)',
+      ;; which `tramp-handle-shell-command' advises) - `nadvice.el:376'
+      ;; goes through `gv-ref' for exactly the same reason.  `(local
+      ;; NAME)' is a signalling gap (see the header).
       (lambda (stx)
         (syntax-case stx ()
           ((_ how place function)
-           ;; Re-expand with PROPS as #f (a recursion by name would call
-           ;; the transformer instead of emitting a form for psyntax).
-           #`(add-function #,(syntax how) #,(syntax place)
-                           #,(syntax function) #,(datum->syntax stx #f)))
+           (%add-function-expansion
+            stx (syntax how) (syntax place) (syntax function)
+            (datum->syntax stx #f)))
           ((_ how place function props)
-           (let* ((place-datum (syntax->datum #'place))
-                  (name (if (pair? place-datum) (cadr place-datum) place-datum))
-                  (modname (module-name (current-module))))
-             (when (and (pair? place-datum) (eq? (car place-datum) 'local))
-               (error "add-function: `(local ...)' places are not carried"))
-             #`(advice--add-function-place
-                (quote #,(datum->syntax stx modname))
-                (quote #,(datum->syntax stx name))
-                (quote #,(syntax how)) #,(syntax function) #,(syntax props)))))))
+           (%add-function-expansion
+            stx (syntax how) (syntax place) (syntax function)
+            (syntax props))))))
+
+    (define (%remove-function-expansion stx place function)
+      ;; The expansion of `remove-function' (`nadvice.el:409`).
+      (let* ((place-datum (syntax->datum place))
+             (name (if (pair? place-datum) (cadr place-datum) place-datum))
+             (modname (module-name (current-module))))
+        (when (and (pair? place-datum) (eq? (car place-datum) 'local))
+          (error "remove-function: `(local ...)' places are not carried"))
+        (if (and (pair? place-datum)
+                 (not (eq? (car place-datum) 'var)))
+            (let ((old (gensym "advice-old"))
+                  (new (gensym "advice-new")))
+              (%gv-emit
+               stx (syntax remove-function)
+               (gv-get
+                place-datum
+                (lambda (getter setter)
+                  (list
+                   'let
+                   (list (list old getter))
+                   (list
+                    'let
+                    (list
+                     (list new
+                           (list 'advice--remove-function old
+                                 (%gv-user (syntax->datum function)))))
+                    (list 'if (list 'eq? new old)
+                          #f
+                          (setter new))))))))
+            (%gv-emit
+             stx (syntax remove-function)
+             (list 'advice--remove-function-place
+                   (list 'quote modname)
+                   (list 'quote name)
+                   (%gv-user (syntax->datum function)))))))
 
     (define-syntax remove-function
       ;; `nadvice.el:409': "Remove the FUNCTION piece of advice from
-      ;; PLACE."
+      ;; PLACE." Places are the same as `add-function`'s.
       (lambda (stx)
         (syntax-case stx ()
           ((_ place function)
-           (let* ((place-datum (syntax->datum #'place))
-                  (name (if (pair? place-datum) (cadr place-datum) place-datum))
-                  (modname (module-name (current-module))))
-             (when (and (pair? place-datum) (eq? (car place-datum) 'local))
-               (error "remove-function: `(local ...)' places are not carried"))
-             #`(advice--remove-function-place
-                (quote #,(datum->syntax stx modname))
-                (quote #,(datum->syntax stx name))
-                #,(syntax function)))))))
+           (%remove-function-expansion
+            stx (syntax place) (syntax function))))))
 
-    ;;----------------------------------------------------------------
-    ;; `define-advice' - `nadvice.el:590'
     ;;----------------------------------------------------------------
 
     (define-syntax define-advice

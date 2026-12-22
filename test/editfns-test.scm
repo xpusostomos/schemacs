@@ -9,10 +9,14 @@
        set-buffer-local-value! buffer-local-value
        *case-fold-search*)
  (only (schemacs frame) *current-frame* new-frame)
+ (only (guile) getuid geteuid getgid getegid getgrgid group:name)
  (only (schemacs editfns)
+       user-uid user-real-uid group-gid group-real-gid group-name
        *inhibit-field-text-motion* *inhibit-message* *text-quoting-style*
        buffer-string char-before constrain-to-field field-beginning field-end
        format format-message get-pos-property point-max point-min
+       current-message with-temp-message *message-function*
+       *current-message-function*
        forward-line goto-char insert insert-and-inherit insert-buffer-substring
        line-beginning-position line-end-position line-number-at-pos message
        point propertize reverse-region
@@ -355,6 +359,21 @@
         (insert-buffer-substring src 2 3)
         (list whole (buffer-string))))))
 
+(test-equal "insert-buffer-substring accepts marker endpoints and a buffer name"
+  '("bc" "bc")
+  (let ((src (get-buffer-create "*editfns-tests-src2*")))
+    (set-buffer src) (erase-buffer) (insert "abcdef")
+    (let ((ms (make-marker)) (me (make-marker)))
+      (set-marker ms 2 src)
+      (set-marker me 4 src)
+      (let ((dst (get-buffer-create "*editfns-tests-dst2*")))
+        (set-buffer dst) (erase-buffer)
+        (insert-buffer-substring src ms me)
+        (let ((first (buffer-string)))
+          (erase-buffer)
+          (insert-buffer-substring (buffer-name src) 2 4)
+          (list first (buffer-string)))))))
+
 ;; ------------------------------------------------------------------
 ;; `insert' and `insert-and-inherit': the one difference between them
 ;;
@@ -534,6 +553,28 @@
       (messages-erase!)
       (parameterize ((*inhibit-message* #t)) (message "hidden"))
       (messages-text))))
+
+;; `with-temp-message' displays its message for the body and restores
+;; the previous one afterwards; the body's value is returned.
+(test-equal '("outer" ("temp" "temp") "outer")
+  (with-text "x"
+    (lambda ()
+      (let ((current "outer"))
+        (parameterize ((*message-function*
+                        (lambda (text) (set! current text)))
+                       (*current-message-function* (lambda () current))
+                       (*message-log-max* #f))
+          (list (current-message)
+                (with-temp-message "temp"
+                  (list current (current-message)))
+                (current-message)))))))
+
+(test-equal 42
+  (with-text "x"
+    (lambda ()
+      (parameterize ((*message-log-max* #f)
+                     (*inhibit-message* #t))
+        (with-temp-message "temp" 42)))))
 
 ;;--------------------------------------------------------------------
 ;; Fields: `editfns.c`'s `find_field` and the motion it constrains
@@ -1083,3 +1124,18 @@
       (list (base64url-encode-region (point-min) (point-max) #t)
             (buffer-string)))))
 (test-end "schemacs_editor_editfns_base64")
+
+(test-begin "schemacs_editor_editfns_identity")
+(test-equal "user-uid is the effective uid, user-real-uid the real one"
+  (list (geteuid) (getuid))
+  (list (user-uid) (user-real-uid)))
+(test-equal "group-gid is the effective gid, group-real-gid the real one"
+  (list (getegid) (getgid))
+  (list (group-gid) (group-real-gid)))
+(test-equal "group-name looks up a gid and rejects bad arguments"
+  (list (group:name (getgrgid 0)) #f "Invalid GID specification")
+  (list (group-name 0)
+        (group-name 999999999)
+        (guard (e (#t (error-message-string e)))
+          (group-name "x") #f)))
+(test-end "schemacs_editor_editfns_identity")

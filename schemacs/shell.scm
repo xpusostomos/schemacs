@@ -140,7 +140,7 @@
         (only (schemacs core easy-mmode) define-minor-mode))
 
   (export
-   shell-dumb-shell-regexp shell-prompt-pattern shell-completion-fignore
+   shell-dumb-shell-regexp *shell-prompt-pattern* shell-completion-fignore
    shell-delimiter-argument-list shell-file-name-chars
    shell-file-name-quote-list shell-dynamic-complete-functions
    shell-command-regexp shell-command-separator-regexp

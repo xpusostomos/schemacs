@@ -49,11 +49,13 @@
     (only (schemacs data) natnump)
     ;; `string-suffix-p` is `subr.el`'s; `subr.scm` imports neither this
     ;; library nor anything that imports it, so this is not a cycle.
-    (only (schemacs subr) string-suffix-p string-trim replace-regexp-in-string)
+    (only (schemacs subr) string-prefix-p string-suffix-p string-trim
+          replace-regexp-in-string)
     (only (schemacs search) string-match-p)
     (only (schemacs fns) %substring mapconcat maphash))
 
-  (export string-limit string-pad string-join string-remove-suffix
+  (export string-limit string-pad string-join string-remove-prefix
+          string-remove-suffix
           string-clean-whitespace string-chop-newline string-truncate-left
           string-blank-p hash-table-keys
           when-let* if-let* and-let* thread-first thread-last)
@@ -308,6 +310,13 @@ characters; nil stands for the empty string."
 The following characters count as whitespace here: space, tab, newline and
 carriage return."
       (string-match-p "\\`[ \t\n\r]*\\'" string))
+
+    (define (string-remove-prefix prefix string)
+      "Remove PREFIX from STRING if present."
+      ;; `subr-x.el:137', a `defsubst`. `%substring` keeps the properties.
+      (if (string-prefix-p prefix string)
+          (%substring string (string-length prefix))
+          string))
 
     (define (string-remove-suffix suffix string)
       "If STRING ends with SUFFIX, remove that suffix.

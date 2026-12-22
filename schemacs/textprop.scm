@@ -67,7 +67,8 @@
     (only (schemacs undo) record-first-change)
     (only (schemacs marker) markerp marker-position)
     (only (schemacs buffer) %text-editor-incr-modiff!
-          buffer-beg buffer-z)
+          buffer-beg buffer-z text-editor-text)
+    (only (schemacs buffer-text) %buf-compute-unchanged!)
     ;; `install-intervals-set-text-properties!' is the seam back *up*
     ;; into this library - see the end of the file.
     (only (schemacs fns) install-fns-textprop!)
@@ -556,17 +557,19 @@
       ;; was. Without it, undoing back past a property change went too far.
       ;;
       ;; **Not carried**, each named where Emacs has it:
-      ;; `BUF_COMPUTE_UNCHANGED` (this tree keeps `beg_unchanged` but not
-      ;; its sibling `end_unchanged`, whose only readers are a redisplay
-      ;; that recomputes), `bset_point_before_scroll` (the redisplay's own
-      ;; bookkeeping), and the `first_time` half of the call's guard
-      ;; (`:1231`) - the C runs this once per outermost property write and
-      ;; this runs it on every recursive one, which raises the counter more
-      ;; than Emacs does and changes nothing else.
+      ;; `bset_point_before_scroll` (the redisplay's own bookkeeping), and
+      ;; the `first_time` half of the call's guard (`:1231`) - the C runs
+      ;; this once per outermost property write and this runs it on every
+      ;; recursive one, which raises the counter more than Emacs does and
+      ;; changes nothing else.
       ;;--------------------------------------------------------------
       (with-current-buffer object
         (parameterize ((*in-property-change-p* #t))
           (prepare-to-modify-buffer-1 start end))
+        ;; `BUF_COMPUTE_UNCHANGED (buf, b - 1, e)` (`textprop.c:87`),
+        ;; before the counter is raised.
+        (%buf-compute-unchanged! (text-editor-text (current-buffer))
+                                 (- start 1) end)
         (record-first-change)
         (%text-editor-incr-modiff! (current-buffer) 0)))
 

@@ -54,7 +54,9 @@
     ;; `tty-color-alist` and `color-name-rgb-alist` are what
     ;; `defined-colors` answers with.
     (only (schemacs term tty-colors)
-          tty-color-translate tty-color-alist *color-name-rgb-alist*)
+          tty-color-translate tty-color-alist tty-color-values
+          tty-color-standard-values tty-color-canonicalize
+          *color-name-rgb-alist*)
     ;; `(display-graphic-p FRAME)` and the default frame, for
     ;; `defined-colors` - `frame.scm` is above this library.
     (only (schemacs frame) display-graphic-p selected-frame)
@@ -87,6 +89,7 @@
    *tty-slant-table*
    *tty-weight-table*
    defined-colors
+   color-values
    )
 
   (begin
@@ -440,6 +443,34 @@
         (if (display-graphic-p frame)
             (map car *color-name-rgb-alist*)
             (map car (tty-color-alist frame)))))
+
+
+    (define (color-values color . args)
+      ;; GNU Emacs's `color-values' (`faces.el:1941'): "Return a
+      ;; description of the color named COLOR on frame FRAME", as a list
+      ;; of three integers 0..65535, or nil when FRAME cannot display it.
+      ;;
+      ;; Emacs's home for this is `faces.el' and its graphic arm asks the
+      ;; X server (`xw-color-values').  This tree has no X client, so the
+      ;; graphic arm answers from `tty-colors'' X11 name table - the same
+      ;; substitution `defined-colors' above makes - after canonicalising
+      ;; the name the way X name matching does (case-insensitive, blanks
+      ;; ignored).  On a terminal it is `tty-color-values', which already
+      ;; canonicalises and falls back to the terminal's approximation.
+      ;;--------------------------------------------------------------
+      (let ((frame (if (and (pair? args) (car args))
+                       (car args)
+                       (selected-frame))))
+        (cond
+         ((member color '(unspecified "unspecified-fg" "unspecified-bg"))
+          #f)
+         ((display-graphic-p frame)
+          (and (string? color)
+               (or (tty-color-standard-values color)
+                   (tty-color-standard-values
+                    (tty-color-canonicalize color)))))
+         (else
+          (tty-color-values color frame)))))
 
 
     ;;----------------------------------------------------------------

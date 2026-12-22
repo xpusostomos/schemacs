@@ -11,6 +11,7 @@
        detect-eol bytes-have-null? adjust-coding-eol-type
        decode-eol encode-eol coding-system?
        detect-coding-bytes detect-coding-system
+       detect-coding-region detect-coding-string decode-coding-region
        find-operation-coding-system *file-coding-system-alist*
        coding-system-bom check-coding-system coding-system-eol-type
        coding-system-doc-string coding-system-aliases coding-system-list
@@ -21,7 +22,11 @@
  (rnrs io ports)
  (only (schemacs character)
        char-byte8? byte8-to-char char-to-byte8 char-to-byte-safe
-       unibyte-to-char *max-5-byte-char*))
+       unibyte-to-char *max-5-byte-char*)
+ (only (schemacs buffer) get-buffer-create with-current-buffer erase-buffer)
+ (only (schemacs editfns) insert goto-char point-min point-max point buffer-string)
+ (only (schemacs subr) with-temp-buffer)
+ (only (schemacs insdel) insert-from-string))
 
 (setvbuf (current-output-port) 'none)
 
@@ -796,3 +801,87 @@
           (else (loop (cdr n))))))
 
 (test-end "schemacs_editor_coding_aliases")
+
+(test-begin "schemacs_editor_coding_regions")
+
+(test-equal "detect-coding-region leaves an ASCII region with no break unsettled"
+  '(undecided (undecided))
+  (list (with-temp-buffer
+          (insert "abc")
+          (detect-coding-region 1 4 #t))
+        (with-temp-buffer
+          (insert "abc")
+          (detect-coding-region 1 4 #f))))
+
+(test-equal "detect-coding-region settles the line end from the region"
+  '((undecided-unix (undecided-unix))
+    (undecided-dos (undecided-dos)))
+  (list (list (with-temp-buffer
+                (insert "abc\n")
+                (detect-coding-region 1 5 #t))
+              (with-temp-buffer
+                (insert "abc\n")
+                (detect-coding-region 1 5 #f)))
+        (list (with-temp-buffer
+                (insert "abc\r\n")
+                (detect-coding-region 1 6 #t))
+              (with-temp-buffer
+                (insert "abc\r\n")
+                (detect-coding-region 1 6 #f)))))
+
+(test-equal "detect-coding-region detects UTF-8 characters"
+  '(utf-8-unix (utf-8-unix))
+  (list (with-temp-buffer
+          (insert "café\n")
+          (detect-coding-region 1 (point-max) #t))
+        (with-temp-buffer
+          (insert "café\n")
+          (detect-coding-region 1 (point-max) #f))))
+
+(test-equal "detect-coding-string is the string door to the same detector"
+  '((undecided-unix) undecided-unix)
+  (list (detect-coding-string "abc\n")
+        (detect-coding-string "abc\n" #t)))
+
+(test-equal "decode-coding-region decodes byte characters and returns the length"
+  '(3 4 "AéB")
+  (with-temp-buffer
+    (insert-from-string (list 65 #x3FFFC3 #x3FFFA9 66))
+    (let ((n (decode-coding-region 1 5 'utf-8)))
+      (list n (point) (buffer-string)))))
+
+(test-equal "decode-coding-region with destination t returns the decoded text"
+  '(65 233 66)
+  (with-temp-buffer
+    (insert-from-string (list 65 #x3FFFC3 #x3FFFA9 66))
+    (u32vector->list (decode-coding-region 1 5 'utf-8 #t))))
+
+(test-equal "decode-coding-region inserts into a destination buffer without moving its point"
+  '("XAéBY" 2)
+  (let ((dst (get-buffer-create "*coding-region-dst*")))
+    (with-current-buffer dst
+      (erase-buffer)
+      (insert "XY")
+      (goto-char 2))
+    (with-temp-buffer
+      (insert-from-string (list 65 #x3FFFC3 #x3FFFA9 66))
+      (decode-coding-region 1 5 'utf-8 dst))
+    (with-current-buffer dst
+      (let ((text (buffer-string)) (pt (point)))
+        (list text pt)))))
+
+(test-equal "decode-coding-region converts the coding system's line ends"
+  '(3 "a\nb")
+  (with-temp-buffer
+    (insert-from-string (list 97 13 10 98))
+    (let ((n (decode-coding-region 1 5 'utf-8-dos)))
+      (list n (buffer-string)))))
+
+(test-equal "decode-coding-region detects the line end for a base coding system"
+  "a\nb"
+  (with-temp-buffer
+    (insert-from-string (list 97 13 10 98))
+    (decode-coding-region 1 5 'utf-8)
+    (buffer-string)))
+
+(test-end "schemacs_editor_coding_regions")

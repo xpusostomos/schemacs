@@ -133,6 +133,8 @@
     ;; `search.c`'s function (this file's) and `replace_range`, below, is
     ;; what calls it.
     (only (schemacs insdel) *update-search-regs-function* replace-range)
+    (only (schemacs errors) signal %condition-object? %condition-symbol
+          %condition-data)
     )
 
   (export
@@ -1317,13 +1319,23 @@
     ;; `(condition-case nil ... (search-failed nil))' cannot distinguish
     ;; a failed search from an invalid regexp.
     (define-record-type <search-failed>
-      (make-search-failed string) search-failed?
-      (string search-failed-string))
+      (make-search-failed string) %search-failed-record?
+      (string %search-failed-record-string))
+
+    (define (search-failed? object)
+      (or (%search-failed-record? object)
+          (and (%condition-object? object)
+               (eq? (%condition-symbol object) 'search-failed))))
+
+    (define (search-failed-string err)
+      (if (%search-failed-record? err)
+          (%search-failed-record-string err)
+          (car (%condition-data err))))
 
     (define (%search-failed! string)
       ;; What the C's `xsignal1 (Qsearch_failed, STRING)' signals.
       ;;--------------------------------------------------------------
-      (raise (make-search-failed string)))
+      (signal 'search-failed (list string)))
 
     (define (search-failed-error err)
       ;; What `error-message-string' renders for a failed search -

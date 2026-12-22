@@ -151,4 +151,8 @@
               (set! apropos-pattern-quoted (regexp-quote pattern))
               (set! apropos-all-words-regexp pattern)
               (set! apropos-pattern pattern)
-              (set! apropos-regexp pattern)))))))
+              (set! apropos-regexp pattern)))
+        ;; Emacs's `(setq apropos-regexp ...)' is the function's value,
+        ;; which `xref-apropos-regexp' relies on; `set!' answers the
+        ;; unspecified value here.
+        apropos-regexp))))

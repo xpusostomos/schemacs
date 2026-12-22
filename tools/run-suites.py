@@ -109,7 +109,9 @@ SUITES = [
     'test/eshell/em-unix-test.scm',
     'test/eshell/em-xtra-test.scm',
     'test/eshell/em-term-test.scm',
+    'test/eshell/em-tramp-test.scm',
     'test/eshell/em-cmpl-test.scm',
+    'test/core/errors-test.scm',
     'test/core/eval-test.scm',
     'test/core/lisp-mode-test.scm',
     'test/core/lisp-test.scm',
@@ -150,12 +152,15 @@ SUITES = [
     'test/env-test.scm',
     'test/external-clash-test.scm',
     'test/external/omarchy/omarchy-test.scm',
+    'test/color-test.scm',
     'test/face-remap-test.scm',
     'test/faces-test.scm',
     'test/hl-line-test.scm',
     'test/isearch-test.scm',
     'test/fileio-test.scm',
     'test/files-test.scm',
+    'test/fileloop-test.scm',
+    'test/filelock-test.scm',
     'test/vc/ediff-diff-test.scm',
     'test/vc/ediff-help-test.scm',
     'test/vc/ediff-wind-test.scm',
@@ -168,6 +173,7 @@ SUITES = [
     'test/vc/ediff-hook-test.scm',
     'test/vc/diff-test.scm',
     'test/vc/add-log-test.scm',
+    'test/vc/vc-test.scm',
     'test/vc/smerge-mode-test.scm',
     'test/vc/ediff-test.scm',
     'test/vc/log-edit-test.scm',
@@ -285,8 +291,10 @@ SUITES = [
     'test/progmodes/grep-test.scm',
     'test/progmodes/prog-mode-test.scm',
     'test/progmodes/project-test.scm',
+    'test/progmodes/xref-test.scm',
     'test/progmodes/scheme-test.scm',
     'test/progmodes/subword-test.scm',
+    'test/progmodes/hideshow-test.scm',
     'test/region-cache-test.scm',
     'test/repl-client-test.scm',
     'test/reveal-test.scm',
@@ -303,6 +311,7 @@ SUITES = [
     'test/tab-bar-test.scm',
     'test/tab-line-test.scm',
     'test/tabify-test.scm',
+    'test/textmodes/string-edit-test.scm',
     'test/textmodes/fill-test.scm',
     'test/textmodes/paragraphs-test.scm',
     'test/textprop-test.scm',
@@ -331,9 +340,11 @@ SUITES = [
     'test/winner-test.scm',
     'test/print-test.scm',
     'test/progmodes/elisp-mode-test.scm',
+    'test/pulse-test.scm',
     'test/xfaces-test.scm',
     'test/xdg-test.scm',
     'test/net/tramp-test.scm',
+    'test/net/tramp-sh-test.scm',
     'test/net/tramp-cache-test.scm',
     'test/net/tramp-uu-test.scm',
     'test/net/tramp-compat-test.scm',
@@ -425,11 +436,10 @@ def run(path):
 
 def report(p, result):
     """Print one suite's line, and answer 1 when it did not pass."""
-    try:
-        passes, failures, finished, out = result
-    except subprocess.TimeoutExpired:
+    if isinstance(result, subprocess.TimeoutExpired):
         print('%-44s TIMED OUT' % os.path.basename(p))
         return 1
+    passes, failures, finished, out = result
     name = os.path.basename(p)
     if passes == 0:
         # not a pass: the suite never ran
@@ -502,7 +512,11 @@ def main():
     bad = 0
     if jobs == 1:
         for p in paths:
-            bad += report(p, run(p))
+            try:
+                result = run(p)
+            except subprocess.TimeoutExpired as e:
+                result = e
+            bad += report(p, result)
         if full_run:
             not_ported_report()
         return 1 if bad else 0
@@ -513,7 +527,11 @@ def main():
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         futures = [pool.submit(run, p) for p in paths]
         for p, future in zip(paths, futures):
-            bad += report(p, future.result())
+            try:
+                result = future.result()
+            except subprocess.TimeoutExpired as e:
+                result = e
+            bad += report(p, result)
     if full_run:
         not_ported_report()
     return 1 if bad else 0

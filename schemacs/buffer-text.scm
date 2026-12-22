@@ -74,6 +74,11 @@
    buffer-text-to-code-points
    buffer-text-clear!
    buffer-text-beg-unchanged  set!buffer-text-beg-unchanged
+   buffer-text-end-unchanged  set!buffer-text-end-unchanged
+   buffer-text-unchanged-modiff  set!buffer-text-unchanged-modiff
+   buffer-text-overlay-unchanged-modiff
+   set!buffer-text-overlay-unchanged-modiff
+   %buf-compute-unchanged!
    buffer-text-markers set!buffer-text-markers
    buffer-text-intervals set!buffer-text-intervals
    buffer-text-modiff  buffer-text-chars-modiff buffer-text-overlay-modiff
@@ -88,7 +93,9 @@
     (define *gap-bytes-min* 20)     ;; buffer.h:210
 
     (define-record-type <buffer-text-type>
-      (make<buffer-text> base store gpt z gap-size beg-unchanged
+      (make<buffer-text> base store gpt z gap-size
+                        beg-unchanged end-unchanged
+                        unchanged-modiff overlay-unchanged-modiff
                         modiff chars-modiff overlay-modiff
                         markers intervals)
       buffer-text-type?
@@ -107,6 +114,12 @@
       ;; ^ The number of unused elements - Emacs's `GAP_SIZE'.
       (beg-unchanged buffer-text-beg-unchanged
                      set!buffer-text-beg-unchanged)
+      (end-unchanged buffer-text-end-unchanged
+                     set!buffer-text-end-unchanged)
+      (unchanged-modiff buffer-text-unchanged-modiff
+                        set!buffer-text-unchanged-modiff)
+      (overlay-unchanged-modiff buffer-text-overlay-unchanged-modiff
+                                set!buffer-text-overlay-unchanged-modiff)
       (markers buffer-text-markers set!buffer-text-markers)
       ;; ^ GNU Emacs's `struct buffer_text''s marker chain
       ;; (`buffer.h:142`: `BUF_MARKERS (buf) == buf->text->markers').
@@ -210,7 +223,8 @@
         ;; `modiff' and `chars_modiff' both start at 1, not 0: that is
         ;; what Emacs reports for a buffer that has just been made
         ;; (`(buffer-modified-tick)' on a fresh buffer is 1).
-        (make<buffer-text> base (make-typed-array 'u32 0 size) base base size 0
+        (make<buffer-text> base (make-typed-array 'u32 0 size) base base size
+                           0 0 1 1
                            1 1 1
                            (make-weak-key-hash-table) #f)
         )))
@@ -286,6 +300,36 @@
     ;; downwards; both are one `%array-copy-range!`, which gets the
     ;; overlap right in either direction.
 
+    (define (%buf-compute-unchanged! bt start end)
+      ;; GNU Emacs's `BUF_COMPUTE_UNCHANGED` (`buffer.h:1007`):
+      ;; "Compute how many characters at the top and bottom of BUF are
+      ;; unchanged when the range START..END is modified. This
+      ;; computation must be done each time BUF is modified."
+      ;;
+      ;; `START' and `END' are `base'-based buffer positions in the
+      ;; *text's* coordinates (`BEG' is the base, not `BEGV'), as the
+      ;; C's are. While the two remembered modification counters still
+      ;; match the current ones, nothing has changed since the last
+      ;; redisplay finished, so the region START..END is the only change
+      ;; and the two counts are set to it. Otherwise they shrink to the
+      ;; smaller of the old value and this change's distance from the
+      ;; respective end - the minimum over every change since then.
+      ;;--------------------------------------------------------------
+      (let ((beg (buffer-text-base bt))
+            (z (buffer-text-z bt)))
+        (if (and (= (buffer-text-unchanged-modiff bt)
+                    (buffer-text-modiff bt))
+                 (= (buffer-text-overlay-unchanged-modiff bt)
+                    (buffer-text-overlay-modiff bt)))
+            (begin
+              (set!buffer-text-beg-unchanged bt (- start beg))
+              (set!buffer-text-end-unchanged bt (- z end)))
+            (begin
+              (when (< (- z end) (buffer-text-end-unchanged bt))
+                (set!buffer-text-end-unchanged bt (- z end)))
+              (when (< (- start beg) (buffer-text-beg-unchanged bt))
+                (set!buffer-text-beg-unchanged bt (- start beg)))))))
+
     (define (%move-gap! bt pos)
       (let*((base  (buffer-text-base bt))
             (store (buffer-text-store bt))
@@ -293,6 +337,14 @@
             (gap   (buffer-text-gap-size bt))
             (pos-i (%index bt pos))
             )
+        ;; `move_gap_both` moves through `gap_left`/`gap_right`
+        ;; (`insdel.c:107`, `:179`), and both begin with
+        ;; `BUF_COMPUTE_UNCHANGED (current_buffer, charpos, GPT)` so the
+        ;; gap move itself counts as a change between CHARPOS and the old
+        ;; gap position. A gap already at POS is not moved and does not
+        ;; compute.
+        (unless (= pos-i gpt-i)
+          (%buf-compute-unchanged! bt pos (buffer-text-gpt bt)))
         (cond
          ((= pos-i gpt-i) (values))
          ((< pos-i gpt-i)
@@ -444,6 +496,12 @@
             (set!buffer-text-gpt bt (+ (buffer-text-gpt bt) n))
             (set!buffer-text-z bt (+ (buffer-text-z bt) n))
             (set!buffer-text-gap-size bt (- (buffer-text-gap-size bt) n))
+            ;; "The insert may have been in the unchanged region, so
+            ;; check again." (`insdel.c:945`).
+            (when (< (- (buffer-text-z bt) (buffer-text-gpt bt))
+                     (buffer-text-end-unchanged bt))
+              (set!buffer-text-end-unchanged
+               bt (- (buffer-text-z bt) (buffer-text-gpt bt))))
             )))))
 
     (define (buffer-text-insert-code-points! bt pos points)
@@ -476,6 +534,10 @@
             (set!buffer-text-gpt bt (+ (buffer-text-gpt bt) n))
             (set!buffer-text-z bt (+ (buffer-text-z bt) n))
             (set!buffer-text-gap-size bt (- (buffer-text-gap-size bt) n))
+            (when (< (- (buffer-text-z bt) (buffer-text-gpt bt))
+                     (buffer-text-end-unchanged bt))
+              (set!buffer-text-end-unchanged
+               bt (- (buffer-text-z bt) (buffer-text-gpt bt))))
             )))))
 
     (define (buffer-text-delete! bt from to)
@@ -493,6 +555,16 @@
           (%move-gap! bt from)
           (set!buffer-text-gap-size bt (+ (buffer-text-gap-size bt) n))
           (set!buffer-text-z bt (- (buffer-text-z bt) n))
+          ;; `del_range_2` (`insdel.c:1607`): after deleting, the gap is
+          ;; at FROM; shrink both bounds as the C does.
+          (when (< (- (buffer-text-gpt bt) (buffer-text-base bt))
+                   (buffer-text-beg-unchanged bt))
+            (set!buffer-text-beg-unchanged
+             bt (- (buffer-text-gpt bt) (buffer-text-base bt))))
+          (when (< (- (buffer-text-z bt) (buffer-text-gpt bt))
+                   (buffer-text-end-unchanged bt))
+            (set!buffer-text-end-unchanged
+             bt (- (buffer-text-z bt) (buffer-text-gpt bt))))
           ))))
 
     (define (buffer-text-clear! bt)

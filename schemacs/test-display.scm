@@ -68,13 +68,14 @@
     ;; the one the row builder would give.
     (only (schemacs disp-table) display-text-width)
     (only (schemacs glyph)
-          glyph-char glyph-face-id glyph-pixel-width glyph-row-y)
+          %glyph-char glyph-face-id glyph-pixel-width glyph-row-y)
     (only (schemacs dispnew)
           <display>
           clear-frame-area! clear-end-of-line! ensure-surface!
           column-width
           delete-frame-display! glyphs->text
           display-cell-size display-color-cells display-set-size!
+          *mouse-event-keys*
           face-metrics face-text-width
           draw-window-cursor! erase-window-cursor! flush-display!
           ;; The generic the `terminal-cursor` slot below records, so
@@ -222,7 +223,7 @@
                             (if (>= j end)
                                 (reverse acc)
                                 (build (+ j 1)
-                                       (cons (glyph-char
+                                       (cons (%glyph-char
                                               (vector-ref glyphs j))
                                              acc)))))
                    (cells (let sum ((j i) (n 0))
@@ -323,7 +324,13 @@
       ;; header: the terminal's keycode *table* is deliberately not here,
       ;; but this one step is not the table.
       ;;--------------------------------------------------------------
-      (if (char? ev) (char->integer ev) ev))
+      (cond ((char? ev) (char->integer ev))
+            ;; A mouse event is a list whose head is the key symbol
+            ;; (`(down-mouse-1 POSN)'), and `key-event->key' answers the
+            ;; key - the same arm the Gtk display has.
+            ((and (pair? ev) (memq (car ev) *mouse-event-keys*))
+             (car ev))
+            (else ev)))
 
     (define %face-tokens (make-hash-table))
     (define %next-face-token 0)

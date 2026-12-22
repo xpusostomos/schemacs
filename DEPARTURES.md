@@ -43288,3 +43288,2787 @@ argument` and `tramp-shell-quote-argument` (`:7481`/`:7510`).
 Tests: `test/net/tramp-test.scm` 56 adds `tramp-shell-quote-argument`
 comparisons and the seam's signalling check; `files-test` 120,
 `fileio-test` 76 and `loadup-test` 16 remain green.
+
+# Emacs error handling: `(schemacs errors)` (2026-12-18)
+
+GNU Emacs's condition system is ported in a new leaf library,
+`schemacs/errors.scm`: `eval.c`'s `signal` / `signal_or_quit` /
+`find_handler_clause` / `condition-case`, `subr.el`'s `define-error`,
+`error`, `user-error`, `error-type-p`, `error--p`, `error-type`,
+`error-has-type-p`, `error-slot-value`, `condition-case-unless-debug`,
+`ignore-errors`, `ignore-error`, and `print.c`'s `error-message-string` /
+`print_error_message`.
+
+## Faithful to both Guile and Emacs
+
+Guile's exception system is the transport.  A signal is a composed
+Guile exception (`(ice-9 exceptions)`) carrying:
+
+  * an `&emacs-condition` component with the Emacs condition symbol and
+    its data list - the Emacs error descriptor `(ERROR-SYMBOL . DATA)`
+    `condition-case`, `error-type-p`, `error--p`, `error-has-type-p`
+    and `error-message-string` read;
+  * a `&message` component with the rendered message;
+  * a `&irritants` component with the Emacs data list.
+
+So the same object is simultaneously:
+
+  * a Guile exception object for `raise`, `guard`,
+    `with-exception-handler`, `error-object?`, `error-object-message`,
+    `error-object-irritants` and `exception?`;
+  * an Emacs condition object for `condition-case`, condition
+    hierarchy lookup through the `error-conditions` symbol property, and
+    `error-message-string`.
+
+Plain Guile errors raised by not-yet-migrated `(error "~a" x)` call sites
+are classified as Emacs's `error` with the rendered message when they
+reach `condition-case` or `error-message-string`; the old record
+conditions (`<scan-error>`, `<search-failed>`, `<file-already-exists>`,
+`<quit-condition>`, `<eshell-pipe-broken>`, etc.) are recognized by
+their record type name for the same compatibility window.
+
+## Integration
+
+* `subr.scm` imports and re-exports the public names from
+  `(schemacs errors)`; it installs print.c's `print-object-to-string` and
+  `princ-to-string` on the error printer seams.
+* `editfns.scm` installs `format-message` on
+  `*error-format-message-function*`.
+* `command.scm`'s `signal-quit` now signals the Emacs `quit` condition;
+  `quit-condition?` recognizes both the condition object and the old
+  `<quit-condition>` record.
+* `syntax.scm`, `search.scm` and `fileio.scm` signal their Emacs
+  conditions (`scan-error`, `search-failed`, `file-error`,
+  `file-already-exists`) through `signal`, while their predicates and
+  accessors accept both the condition object and the old record.
+* `keyboard.scm`'s `command-error-default-function` renders through
+  `error-message-string`.
+* `eval.scm`'s `%debug-conditions` reads the condition descriptor and
+  registry instead of the message table, and installs the
+  `condition-case-unless-debug` debugger hook.
+* `help.scm` installs `substitute-command-keys` on print.c's seam.
+* `eshell/esh-util.scm`'s `eshell-condition-case` is now
+  `condition-case-unless-debug` behind `eshell-handle-errors`, as in
+  `esh-util.el:178`.
+* `net/tramp-message.scm`'s `tramp-error` now calls
+  `(signal signal (list msg))`, as `tramp-message.el:389` does, instead of
+  collapsing every condition into `error`.  `tramp.scm`'s
+  `tramp-barf-if-file-missing` and `tramp-handle-insert-file-contents`
+  are real `condition-case`s again, with the `file-error` and `error`
+  arms separated as in `tramp.el:4912` - the earlier single-`guard`
+  departure is closed.
+
+## Departures
+
+* `condition-case` expands to Guile `guard`; handler bodies run after
+  unwinding, as Emacs's do.  The condition object is not an evaluator
+  stack; `signal` does not maintain `Vsignaling_function`, and
+  `signal-hook-function` is not called from `signal` (TRAMP's local
+  binding of it is a no-op).
+* `signal`'s omitted-DATA form re-signals a descriptor pair; a
+  non-symbol / unregistered condition signals the same `"Invalid error
+  symbol"` error descriptor Emacs uses.
+* `errors`' `error` and `user-error` use `format-message` through the
+  seam when loaded; before `editfns.scm` loads they use a small `%`
+  fallback.  For compatibility with the tree's older `(error "~a" ...)`
+  strings they also interpret Guile `~` directives when the format
+  string contains `~` and no `%`.
+* The whole tree's existing `(scheme base)` `(error ...)` call sites are
+  not mechanically rewritten in this pass; they remain Guile errors and
+  are bridged into `error` by `condition-case` and `error-message-string`.
+  Conditions that need a subtype (`file-error`, `file-missing`,
+  `user-error`, custom `define-error` types) use `signal` or the
+  converted primitives.
+* The old record condition constructors remain exported where existing
+  code/tests use them; predicates and condition-case accept both forms.
+
+Tests: `test/core/errors-test.scm` (35), Emacs-measured for the registry,
+`define-error`, signalling, handlers, `:success`, `condition-case-
+unless-debug`, `error-message-string`, Guile `guard`/`error-object?`
+interoperability and plain Guile errors; registered in
+`tools/run-suites.py`.
+
+# TRAMP process attributes, and the `read (current-buffer)` helper (2026-12-18)
+
+`tramp-ps-time`, `tramp-process-attributes-ps-args`,
+`tramp-process-attributes-ps-format`, `tramp-get-process-attributes` and
+`tramp-handle-list-system-processes` are ported (`tramp.el:5025`-`:5168`)
+in `schemacs/net/tramp.scm`, in Emacs's order.  Shared primitives added for
+them:
+
+* `(schemacs subr)` gained `rassq-delete-all` (`subr.el:1091`) and the
+  `search-forward-regexp`/`search-backward-regexp` aliases
+  (`subr.el:2270`), which the source uses.
+* `tramp.scm` imports `string-join` (from `core/subr-x`), `dolist`/`push`
+  (`core/syntax-macros`), `string-trim`/`rassq-delete-all`,
+  `buffer-substring-no-properties` and `read-from-string`.
+
+## Departures
+
+* **`(read (current-buffer))` is `%tramp-read-from-buffer`**: the reader is
+  Scheme's `read-from-string`, applied to the text from point to
+  `line-end-position` (the ps fields are single-line tokens; using
+  `point-max` for every one of ~500 lines is quadratic - measured as an
+  apparent hang).  Emacs reads directly from the buffer and can parse a
+  multi-line datum; the shipped formats never need one.
+* **`(fboundp (cdr elt))`** is a small registry
+  `%tramp-process-attribute-functions` mapping the one function the shipped
+  formats name, `tramp-ps-time`, to its procedure.  There is no function
+  obarray here; a custom format naming another Lisp function would not be
+  resolved.
+* `dolist`/`push` used here are the tree's macros; `push` on the lexical
+  `res`/`result` is a `set!`, as the tree's definition expands.
+* `tramp-get-process-attributes` calls the local `process-file`; the
+  file-name-handler dispatch for `process-file` is not wired in
+  `process.scm` yet, so this runs local `ps` (correct for a local
+  connection / tests) and cannot run a remote command until that dispatch
+  is ported.  `tramp-handle-list-system-processes` is therefore exported
+  and unit-tested only through its helper, not end-to-end.
+* `tramp-handle-load` (`tramp.el:5294`) is not ported yet: there is no
+  Emacs-compatible `load` primitive in this tree (Guile's `load` loads
+  Scheme source, not the Emacs Lisp loader this tree does not have).  Its
+  body stays in the named-gap list until `load` exists.
+
+Tests: `test/net/tramp-test.scm` gained the
+`schemacs_net_tramp_process_attributes` group (ps time, args, format,
+and this process's attributes from the real `ps`); `test/subr-test.scm`
+gained `rassq-delete-all` rows.
+
+# TRAMP multi-hop plumbing: `tramp-multi-hop-p`, `tramp-add-hops`,
+# `tramp-compute-multi-hops`, `tramp-expand-args` (2026-12-18)
+
+The next unblocked TRAMP tranche (`tramp.el:5318`-`:5490`) is ported in
+`schemacs/net/tramp.scm`, in Emacs's source order after the process-
+attribute functions.  It adds `tramp-multi-hop-p-hook`,
+`tramp-multi-hop-p`, `tramp-add-hops`, `tramp-compute-multi-hops`,
+`tramp-extra-expand-args` and `tramp-expand-args`; the two earlier seam
+wrappers `*tramp-multi-hop-p-function*` and `*tramp-add-hops-function*`
+are retired from the export list.
+
+## The pre-existing lookup bug this fixed
+
+`tramp-dissect-file-name` validated a method with
+
+    (%assq method tramp-methods)
+
+where `tramp-methods` is keyed by *method strings*.  `assq` is `eq?` and
+two equal strings are not `eq?`, so the new method was "Method `...' is
+not known" for every method unless the caller passed NODEFAULT.  Emacs
+uses `assoc` (`tramp.el:1901`), and the check is `%assoc` now.  This was
+latent while `tramp-methods` held only the default-method marker; the
+multi-hop tests are the first to use a real method table.
+
+## Departures
+
+* **`(eval FORM t)` is `%tramp-eval-form`**: the alist entries in
+  `tramp-default-proxies-alist` may be regexp strings or Lisp forms.
+  The tree's evaluator is Scheme's, in the current module; strings,
+  characters, numbers and booleans are passed through without evaluation
+  and other values go to `eval` in `(current-module)`.
+* **`signal-hook-function`** in `tramp-add-hops`'s `let` is not bound:
+  the tree's error system does not call it (`errors.scm`'s header), and
+  binding an unused symbol would be worse than naming it here.  The
+  `changed` flag is the only binding carried.
+* **`customize-save-variable`** is imported directly from `cus-edit`
+  rather than autoloaded; the option's symbol is
+  `*tramp-default-proxies-alist*` (the tree's star convention), while
+  Emacs saves the unstarred name.
+* **`tramp-sh-file-name-handler-p`** remains the seam
+  `*tramp-sh-file-name-handler-p-function*` (default `#f`) until
+  `tramp-sh.el` is ported.  `tramp-multi-hop-p` and
+  `tramp-compute-multi-hops` call the seam as Emacs calls the function;
+  tests install it with `parameterize`.
+* `tramp-extra-expand-args` is a plain `define` with default `#f`, as
+  Emacs declares it with `defvar` (connection-local values live in the
+  connection buffer's slot and are read with `buffer-local-value`);
+  `tramp-get-connection-buffer` creates the connection buffer on first
+  `tramp-expand-args` call, so a caller setting a connection-local value
+  must do so on that buffer (as in Emacs).
+* **`same` / `take` / `eval` imports**: `tramp-expand-args` uses `take`
+  from `(schemacs fns)`, `flatten-tree`/`split-string` from `subr`,
+  `run-hook-with-args-until-success` from `subr`, and `eval` from
+  `(guile)`.
+
+Tests: `test/net/tramp-test.scm` gained the
+`schemacs_net_tramp_multi_hop` group (14 assertions: the hook registry
+and both arms of `tramp-multi-hop-p`, `tramp-add-hops` both arms
+including the ad-hoc property and cleanup call, the two success and
+three error paths of `tramp-compute-multi-hops` with Emacs-measured
+results, and `tramp-expand-args`' nested list, string, empty-item and
+connection-local extra-spec behaviour).  `test/net/tramp-test.scm` is
+75 passes in its four groups (44 + 13 + 4 + 14).
+
+# TRAMP process helpers: post-process-creation, direct async, memory-info and
+# process-attributes (2026-12-18)
+
+The next tranche of `tramp.el:5492`-`:5780` is ported in
+`schemacs/net/tramp.scm`: `tramp-post-process-creation`,
+`tramp-direct-async-process`, `tramp-direct-async-process-p`,
+`tramp-handle-make-symbolic-link`, `tramp-handle-memory-info` and
+`tramp-handle-process-attributes`, plus the two `tramp-cmds.el` helpers
+`tramp-taint-remote-process-buffer` and
+`tramp-delete-tainted-remote-process-buffer-function` with their list
+variable (placed in tramp.scm until `tramp-cmds.el` is ported).
+
+## Shared fix: `call-process`'s one-element destination pair
+
+Emacs's `(REAL-BUFFER STDERR-FILE)` destination can be the list `(t)`
+(meaning real buffer `t`, stderr nil).  `callproc.scm` read its second
+element with `(cadr destination)`, which raises on a one-element list in
+Scheme where Elisp's `(cadr '(t))` is nil.  `tramp-handle-memory-info`
+uses `'(t)` in every `process-file` call and exposed it; the pair's
+second element is now `#f` when absent (`callproc.c:1081`).
+
+## Departures
+
+* `tramp-post-process-creation` puts the procedure `ignore` on the
+  process property, where Emacs stores the symbol `ignore` (there is no
+  function obarray here).
+* `tramp-handle-process-attributes` uses
+  `call-with-current-continuation` for Emacs's `catch`/`throw`, which
+  this tree does not import from `(scheme base)`.
+* `tramp-direct-async-process-p` uses the `tramp-compat-connection-local-
+  p`/`-value` macros over `files-x`'s conditions; the
+  `tramp-direct-async-process` variable is a plain define so it can be a
+  connection-local variable's default.
+* `tramp-handle-memory-info` and `tramp-handle-process-attributes` call
+  the local `process-file` / `tramp-get-process-attributes`, as
+  `process-file` has no file-name-handler dispatch yet (recorded in the
+  process-attributes section above); the handler bodies are ported whole
+  and testable locally.
+* `tramp-tainted-remote-process-buffers` is an ordinary list; the
+  kill-buffer-hook cleanup `tramp-cmds.el` installs is not wired until
+  that library lands.
+
+Tests: `test/net/tramp-test.scm` gained the
+`schemacs_net_tramp_process_handlers` group (6 assertions, total 81 in
+the file) and `test/callproc-test.scm` gained the one-element-pair row
+(15 passes).
+
+# TRAMP shell, modtime and file-notify handlers, and `add-function` places (2026-12-18)
+
+`tramp.el:5781`-`:6128` is ported in `schemacs/net/tramp.scm`:
+`tramp-handle-shell-command`, `tramp-handle-start-file-process`,
+`tramp-handle-substitute-in-file-name`, the `tramp-time-dont-know` /
+`tramp-time-doesnt-exist` / `tramp-defined-time` group,
+`tramp-handle-set-visited-file-modtime`,
+`tramp-handle-verify-visited-file-modtime`, `tramp-time-diff` (placed with
+those handlers until the Utility section lands), `tramp-stat-marker`,
+`tramp-stat-quoted-marker`, `tramp-gio-events`,
+`tramp-handle-file-notify-add-watch`, `tramp-handle-file-notify-valid-p`,
+`tramp-file-notify-process-sentinel` and `tramp-directory-watched`.  Also
+added: the Emacs startup registration `(tramp--with-startup
+tramp-register-file-name-handlers)`.
+
+## Shared primitives this needed
+
+* **Old-style time forms**: `lisp-time-arguments` in `timefns.scm` treated
+  every proper list as the four-element `(HIGH LOW USEC PSEC)` form and
+  raised in `caddr` on the two-element `(A B)` form that
+  `tramp-time-dont-know` (`(0 0 0 1000)`) and `tramp-time-doesnt-exist`
+  (`(-1 65535)`) use.  It now handles `(A B)`, `(A B C)`, `(A B . C)` and
+  `(A B C D)` as `timefns.c:1015` does (measured: `(float-time '(-1 65535))`
+  is `-1.0`, `(float-time '(0 65536))` is `65536.0`).
+* **`add-function` and `remove-function` generalized places** (nadvice.scm):
+  the tree's nadvice only knew variable places; `tramp-handle-shell-command`
+  advises `(process-sentinel p)` and `(process-filter p)` as Emacs does
+  through `gv-ref`.  The macros now go through `(schemacs core gv)'s `gv-get`
+  and `%gv-emit` for any pair place other than `(local ...)`/`(var ...)`.
+  `process.scm` registers `process-filter`/`process-sentinel` with
+  `gv-define-simple-setter` (`gv.el:419`).
+  * Both macros were refactored onto helper procedures called with the
+    syntax objects, because the old three-argument clause re-expanded
+    through a template (`#`(add-function #,(syntax how) ...)`), which lost
+    the caller's lexical context for local variables in the place and
+    function arguments (a local `box` came out as an unbound module
+    variable).  The helper takes `(datum->syntax stx #f)` for the missing
+    PROPS.
+  * `add-function` accepts HOW both quoted (`':around`, the tree's
+    spelling) and bare (`:around`, as Emacs sources write it), since the
+    bare keyword is an unbound variable in Scheme.
+  * The emitted `%gv-get-value`/`%gv-set!`/`advice--*` identifiers resolve in
+    nadvice's module; the caller's subexpressions are emitted with the
+    call-site context through `%gv-user`.
+* **`fileio.scm` handler dispatch**: `substitute-in-file-name`,
+  `set-visited-file-modtime` and `verify-visited-file-modtime` now ask
+  `find-file-name-handler` at the C's points (`fileio.c:2080`, `:6231`,
+  `:6158`; `substitute-in-file-name` validates that the handler answered a
+  string and signals "Invalid handler in `file-name-handler-alist'" as the
+  C does).  The common handlers themselves are only reachable through a
+  backend's foreign handler once `tramp-sh.el` is ported; the tests here
+  install a small handler alist for `file-remote-p`.
+* **`async-shell-command-mode`** is a plain variable in `simple.scm`
+  (`simple.el:4624`), holding the symbol `shell-command-mode`; the
+  shell-command handler resolves it through `%mode-function` (the command
+  table) instead of Elisp's `funcall` over the obarray.
+* `minibuffer.scm` exports `shell-command-save-pos-or-erase`; `simple.scm`
+  exports `async-shell-command-mode`.  (The tree's own `shell-command--async`
+  in `minibuffer.scm` still leaves the output buffer's mode alone - the
+  pre-existing named gap; the variable now exists for it.)
+
+## Departures and named gaps
+
+* `tramp-handle-shell-command`'s async branch uses
+  `*shell-command-process-filter-function*` (installed by comint) rather
+  than importing comint; when the seam is unset the process keeps its
+  default inserting filter.  `async-shell-command-mode` is resolved through
+  `%mode-function`, so a mode not loaded (e.g. in a batch test without
+  `(schemacs shell)`) leaves the buffer's mode alone.
+* The error-file arm of `tramp-handle-shell-command` is carried, and the
+  `:after` advice on `(process-sentinel p)` relies on the new nadvice gv
+  place support; it is untested end-to-end because producing `error-file`
+  needs `tramp-make-tramp-temp-file` and a working remote file handler.
+* `tramp-time-diff` is placed beside the modtime handlers instead of at
+  `tramp.el:7475`; `tramp-handle-set-visited-file-modtime`'s message uses
+  Guile's `~a` where Emacs writes `%s` (rendered text matches the measured
+  Emacs 31.1 answer).
+* **Still unported in tramp.el**: `tramp-local-environment-variable-p` and
+  `tramp-handle-make-process` (`tramp.el:5551`-`:5694`, blocked on the
+  `tramp-sh`/`tramp-adb` seams `tramp-get-remote-path`,
+  `tramp-ssh-or-plink-options`, `tramp-get-remote-pipe-buf`,
+  `tramp-adb-file-name-p`, `tramp-histfile-override`);
+  `tramp-handle-write-region` (`tramp.el:6041`, blocked on the file-locking
+  and extended-attribute primitives `tramp-skeleton-write-region` names);
+  `tramp-handle-file-notify-rm-watch` (`tramp.el:6092`, waits on
+  `tramp-accept-process-output` in the Utility section); and the
+  `tramp-process-action-*`/connection-establishment cluster.
+* `tramp-register-file-name-handlers` is now called at load, as Emacs's
+  `tramp--with-startup` does, but no `tramp-sh-file-name-handler-alist` or
+  autoload handler is registered yet - remote file operations through the
+  primitives await `tramp-sh.el`.
+
+Tests: `test/net/tramp-test.scm` gained
+`schemacs_net_tramp_shell_and_modtime` (15 assertions: substitute-in-file-name
+including `//` and quoted names, the time constants/diff, set/verify
+visited-file-modtime, start-file-process, synchronous and asynchronous
+shell-command output, the file-notify handlers and directory-watched);
+`test/core/nadvice-test.scm` gained the generalized-place rows (21 total) and
+`test/timefns-test.scm` the old-style time rows (34 total).  The affected
+suites pass: timefns 34, nadvice 21, gv 12, process 45, process-network 22,
+fileio 76, simple 46, minibuffer 35, loadup 16, tramp 96.
+
+# TRAMP connection actions and process utilities (2026-12-18)
+
+Ported `tramp.el:6130`-`:6702`: the connection-establishment action
+functions (ignore-message, login, password, otp-password, fingerprint,
+succeed, permission-denied, yesno, yn, terminal, show-message,
+confirm-message, show-and-confirm-message, process-alive, out-of-band),
+`tramp-process-one-action`, `tramp-process-actions`,
+`with-tramp-locked-connection`, `tramp-accept-process-output`,
+`tramp-search-regexp`, `tramp-check-for-regexp`, `tramp-wait-for-regexp`,
+`tramp-send-string`, `tramp-process-sentinel`, `tramp-get-inode`,
+`tramp-get-device`, and the early-placed password helpers
+`tramp-read-passwd`, `tramp-read-passwd-without-cache` and
+`tramp-clear-passwd`.  `tramp-handle-file-notify-rm-watch` now also
+unblocks, since `tramp-accept-process-output` is in.
+
+## Departures and representation notes
+
+* **Action names go through a registry, not an obarray.**
+  `tramp-process-one-action`'s ACTIONS list holds action symbols in
+  Emacs and `funcall` resolves them through the function cell.  Here the
+  action procedures are registered under their Emacs names in
+  `%tramp-action-functions` by `tramp-register-action-function!` (an
+  extra exported procedure, not an Emacs name) at load; a procedure in
+  the list also works.
+* **Pattern symbols are `define-custom` parameters in this tree**, so a
+  bare Emacs symbol such as `tramp-login-prompt-regexp` is resolved
+  through the `custom-reader` property, trying the symbol itself and then
+  its `*...*` spelling.  `tramp-process-action-regexp` is the one
+  dynamic variable read directly (as the `*tramp-process-action-regexp*`
+  parameter).  A plain `defvar` used as a pattern symbol has no Scheme
+  `symbol-value` to read and would signal `Void variable`.
+* `tramp-use-fingerprint` is the starred `define-custom`
+  `*tramp-use-fingerprint*`, read by calling.
+* `tramp-action-login` reads through `*read-string-function*` instead of
+  importing `read-string`, since `(scheme base)` exports Guile's
+  `read-string` and shadows the minibuffer's.  Same prompt and answer.
+* `with-tramp-timeout` and `with-tramp-suspended-timers` keep Emacs's
+  shapes.  Note that Emacs 31.1's `with-tramp-suspended-timers` really
+  loses a pending `with-timeout` timer (measured: `with-timeout` around
+  `with-tramp-suspended-timers` leaves `timer-list` empty), so a
+  `with-tramp-timeout` timeout with a live process inside
+  `tramp-accept-process-output` does not fire in either editor; float
+  SECONDS are also ignored by `with-tramp-timeout`'s `natnump` test, as
+  in Emacs (`natnump` rejects floats).  The error branch is reachable
+  when an action throws a non-ok result.
+* `tramp-read-passwd` reads a buffer-local `auth-sources` value through
+  this tree's two spellings (the buffer slot `auth-sources` or
+  `*auth-sources*`) and falls back to the `*auth-sources*` parameter.
+  `tramp-read-passwd` / `tramp-clear-passwd` are placed with the actions
+  that call them, before the rest of the Utility section; they are
+  documented as defined later (`tramp.el:7387`) in the source.
+* `tramp-action-show-message` and
+  `tramp-action-show-and-confirm-message` bind the echo/message
+  parameters the way Emacs's `let` does; `tramp-action-otp-password`'s
+  prompt, `tramp-action-password`'s
+  `tramp-password-prompt-not-unique` branch and the secure-password
+  `process-send-string` calls follow the C.
+* `tramp-get-inode` / `tramp-get-device` use the tree's
+  `with-tramp-file-property` / `with-tramp-connection-property` macros
+  and the plain `tramp-inodes` / `tramp-devices` counters, as Emacs's
+  `setq` does.  `tramp-get-device` with no connection process caches
+  under the nil key, matching the cache's local-machine special case.
+* `tramp-process-sentinel`'s prompt lookup on a dead process goes through
+  `tramp-get-connection-property`, whose dead-auxiliary-process rule
+  (`tramp-cache.el:415`) also ignores a dead process in Emacs; that is
+  inherited behaviour, not a new departure.
+* `tramp-handle-file-notify-rm-watch` uses `processp` and
+  `tramp-error` to report `"Not a valid descriptor %S"`; `%S` on this
+  tree's #f prints `#f` where Elisp's nil prints `nil`, the standing
+  data-model difference.
+
+## Primitives added or fixed on the way
+
+* **`with-temp-message`** (`subr.el:5438`) in `editfns.scm`, a placement
+  departure: it calls `message` and `current-message`, and `subr.scm` is
+  below editfns.  It is a `syntax-rules` macro over `dynamic-wind`; its
+  pattern variable is `msg`, not `message`, because a template
+  identifier matching a pattern variable would shadow the `message`
+  procedure.  (The first version did and expanded to `("abc" "%s" ...)`.)
+* **`redisplay`** (`dispnew.c:7020`) in `xdisp.scm`, exported: FORCE is
+  ignored, it answers nil while `executing-kbd-macro` and otherwise calls
+  `redisplay-frames!` and answers t.  `swallow_events` has no counterpart.
+* **`sit-for`** (`subr.el:3839`) now checks `(input-pending-p t)` first -
+  which runs ripe timers and returns nil immediately when input is
+  pending - and only then redisplays and handles SECONDS zero.  The old
+  version redisplayed first even with pending input and never ran
+  timers.  It returns `nodisp` when NODISP is non-nil and SECONDS is
+  non-positive, as `(or nodisp (redisplay))` does.
+* **`process.scm`'s minimum (`waiting = 'minimum`) pass** now calls
+  `timer-check!` when JUST-WAIT-PROC is not negative, matching
+  `wait_reading_process_output`'s unconditional `timer_check`
+  (`process.c:5516`).  Without it a zero-timeout
+  `accept-process-output` never fired timers; `tramp-accept-process-output`
+  and `tramp-wait-for-regexp` rely on that.
+* **`password-cache-remove`** returns `#f` after `hash-remove!`, matching
+  Emacs's `remhash` (which returns nil); `tramp-clear-passwd` returns
+  `auth-source-forget`'s value.
+
+## Still named / not carried in this tranche
+
+* `tramp.el`'s Utility section remains partly unported: the definitions
+  `tramp-file-mode-type-map`, `tramp-file-mode-from-int`,
+  `tramp-file-mode-permissions`, `tramp-set-file-uid-gid`,
+  `tramp-get-local-uid` / `-gid` / `-locale`,
+  `tramp-convert-file-attributes`, `tramp-read-id-output`,
+  `tramp-delete-temp-file-function`,
+  `tramp-handle-make-auto-save-file-name`, `tramp-subst-strs-in-string`,
+  `tramp-handle-temporary-file-directory`,
+  `tramp-handle-make-nearby-temp-file`, the compatibility macro
+  `with-tramp-local-environment` and the process wrappers
+  (`tramp-start-process`, `tramp-call-process`,
+  `tramp-call-process-region`, `tramp-process-lines`,
+  `tramp-process-running-p`).  `tramp-set-file-uid-gid` and
+  `tramp-convert-file-attributes` are referenced by earlier skeleton
+  macros and will be unbound until this part lands.  The later
+  `tramp-handle-write-region`, `tramp-local-environment-variable-p` /
+  `tramp-handle-make-process` are blocked as before.
+* `tramp-action-show-and-confirm-message` is ported but not driven
+  end-to-end by the suite (it needs a matching security-key response);
+  the other actions are covered.
+
+Tests: `test/net/tramp-test.scm` gained
+`schemacs_net_tramp_actions` (25 assertions: action dispatch and
+registry, pattern symbols, ANSI stripping, process-actions success and
+all five error branches, echo removal, search, wait, send-string chunks,
+sentinel, locked connection, accept-process-output, inode/device,
+password helpers, process-alive, out-of-band, show-message,
+file-notify-rm-watch); `test/editfns-test.scm` the `with-temp-message`
+rows; `test/core/timer-test.scm` `sit-for 0` firing a timer;
+`test/process-test.scm` a timer firing during zero-timeout
+`accept-process-output`.  Affected suites: editfns 103, timer 29,
+process 46, tramp 121, loadup 16.
+
+# TRAMP utility section (2026-12-18)
+
+The rest of GNU Emacs's `tramp.el` Utility section (`tramp.el:6660-7256`)
+is ported: the file-mode helpers (`tramp-file-mode-type-map`,
+`tramp-file-mode-permissions`, `tramp-file-mode-from-int`), ownership
+and local identity (`tramp-set-file-uid-gid`, `tramp-get-local-uid`,
+`tramp-get-local-gid`, `tramp-get-local-locale`),
+`tramp-convert-file-attributes` (as a procedure; Emacs has a macro),
+`tramp-read-id-output`, `tramp-delete-temp-file-function` and its
+`kill-buffer-hook`/`tramp-unload-hook` wiring,
+`tramp-subst-strs-in-string`, `tramp-handle-temporary-file-directory`,
+`tramp-handle-make-nearby-temp-file`, `with-tramp-local-environment`,
+the local process wrappers (`tramp-start-process`,
+`tramp-call-process`, `tramp-call-process-region`,
+`tramp-process-lines`, `tramp-process-running-p`), `tramp-get-remote-null-device`,
+`tramp-local-environment-variable-p`, and
+`tramp-handle-make-auto-save-file-name` (with `files.el`'s
+`make-auto-save-file-name`, `files--transform-file-name`,
+`*auto-save-default*` and `*auto-save-file-name-transforms*` in
+`files.scm`).
+
+Departures and gaps:
+
+* **`with-tramp-local-environment`** binds `default-directory` through
+  `call-with-buffer-local` and `temporary-file-directory` /
+  `process-environment` through `parameterize`.  The three connection-
+  local defaults it also `let`-binds in Emacs - `path-separator`,
+  `null-device`, `exec-suffixes` - are plain globals here and cannot be
+  dynamically rebound; they keep their default values, which is what the
+  Emacs macro binds them to on a local process anyway.
+* **`tramp-initial-end-of-output`** (`"#$ "`, `tramp-sh.el:95`) is
+  declared in `tramp.scm` with a placement note until `tramp-sh.scm`
+  lands; `with-tramp-local-environment` reads it.
+* **`tramp-convert-file-attributes`** is a procedure rather than a macro,
+  and `decode-coding-string`'s `u32vector` is converted back to a string
+  through `code-point->char`.  The `cl-letf` suppression of ACL/SELinux
+  handlers in `tramp-make-tramp-temp-file` has no counterpart (those
+  handlers are not ported).
+* **`tramp-call-process`** replaces the temporary
+  `*tramp-call-process-function*` seam in the completion parsers.
+  `tramp-call-process-region` translates `t` as a buffer to the current
+  buffer before its own `with-temp-buffer`, as Emacs does.
+* **Shared primitives fixed / added**:
+  - `data.scm`: `numberp` (`data.c:598`) added for
+    `tramp-convert-file-attributes`.
+  - `fns.scm`: `secure-hash-algorithms` (`fns.c:6099`) added as the
+    algorithm list; `secure-hash` itself is not ported, so a transform
+    with a hash UNIQUIFY signals ("secure-hash is not ported") rather
+    than guessing.  The default auto-save transform uses UNIQUIFY t.
+  - `files.scm`: `make-auto-save-file-name` and
+    `files--transform-file-name` ported with `*auto-save-default*` and
+    `*auto-save-file-name-transforms*`; the MS-DOS/Windows branches are
+    dead here (`system-type` is not imported), and `tramp-handle-make-auto-save-file-name`
+    runs the local naming function in a temporary buffer because
+    `buffer-file-name` is a buffer field here rather than a dynamically
+    bindable symbol.
+  - `editfns.scm`: `user-uid` now returns `geteuid` (`editfns.c:1159`);
+    added `user-real-uid`, `group-name`, `group-gid`, `group-real-gid`
+    (`editfns.c:1175-1205`) with Guile's `getegid`/`getgid`/`getgrgid`.
+  - `fns.scm`: `compare-strings` now clamps too-large positive ENDs
+    against the string length and supports negative START/END as
+    `fstring.c`/`validate_subarray` does; without the clamp
+    `tramp-process-running-p` raised on every process name shorter than
+    15 characters.
+  - `test/auth-source-netrc-test.scm`: its `auth-source-forget` test
+    asserted the return value truthy, which passed only because Guile's
+    `hash-remove!` returns the removed pair; Emacs `password-cache-remove`
+    (`remhash`) returns nil, so the test now checks the entry is gone.
+* **Still not ported in `tramp.el`** (written before the next section
+  below): at that point the lock-file handlers, `tramp-handle-write-region`
+  and `tramp-handle-make-process` were missing; the next section
+  records them as landed, leaving `tramp-handle-load`,
+  `tramp-interrupt-process`/`tramp-signal-process` (need process.c
+  `interrupt-process-functions`/`signal-process-functions` hook
+  dispatch), and `tramp-unload-tramp` (no `unload-feature`).
+
+Tests: `test/net/tramp-test.scm` gained the
+`schemacs_net_tramp_utility` group (19 assertions, including the
+auto-save handler); `test/editfns-test.scm` and `test/fns-test.scm`
+gained the identity and compare-strings rows; `test/files-test.scm`
+gained the auto-save name rows (4 assertions).
+
+# TRAMP lock-file handlers, filelock.c, userlock.el, and extended attributes
+# (2026-12-19)
+
+This pass closed the next missing section of `lisp/net/tramp.el`
+(`tramp-handle-make-process` was already added earlier): the lock-file
+handlers (`tramp-get-lock-file`, `tramp-get-lock-pid`,
+`tramp-handle-file-locked-p`, `tramp-handle-lock-file`,
+`tramp-handle-make-lock-file-name`, `tramp-handle-unlock-file`) and
+`tramp-handle-write-region`, with the primitives underneath.
+
+## New libraries
+
+* **`schemacs/filelock.scm`** (`src/filelock.c`): `*create-lockfiles*`
+  plus the buffer-local `create-lockfiles`/`set!create-lockfiles` pair,
+  `lock-file`, `unlock-file`, `lock-buffer`, `unlock-buffer`,
+  `file-locked-p`, the lock format USER@HOST.PID[:BOOT], stale-lock
+  removal, `ask-user-about-lock` dispatch, and the `buffer`/`insdel`
+  seams (`*lock-file-function*`, `*unlock-file-function*`) that make
+  first access to a file and `set-buffer-modified-p` lock/unlock as
+  Emacs's C does.
+  Departures: `make-lock-file-name`'s Lisp callback comes through
+  `*make-lock-file-name-function*` (installed by `files.scm`;
+  default is Emacs's no-transform rule); `get-truename-buffer` and
+  `buffer-file-truename` are seams in `files.scm` because this tree has
+  no per-buffer `buffer-file-truename` field (computed with
+  `file-truename` from `buffer-file-name`); the Lisp callbacks
+  `ask-user-about-lock` / `ask-user-about-supersession-threat` /
+  `userlock--handle-unlock-error` arrive through parameters installed by
+  `userlock.scm`; `rename_lock_file` uses `link` + `rename-file`
+  rather than `renameat2(RENAME_NOREPLACE)`; `%get-boot-sec` calls
+  `clock_gettime(CLOCK_BOOTTIME)` through `(system foreign)`.
+* **`schemacs/userlock.scm`** (`lisp/userlock.el`): `ask-user-about-lock`,
+  `ask-user-about-supersession-threat`, their help screens,
+  `userlock--check-content-unchanged`, `userlock--handle-unlock-error`.
+  Departures: `buffer-backed-up` is written through the generic
+  buffer-local slot table rather than a dedicated buffer field;
+  `buffer-file-truename` is read through the seam above; the prompt
+  strings adapt Emacs's `?C-h`/`?C-g` characters to Scheme chars.
+* **Shared primitives**: `file-acl`/`set-file-acl` with libacl through
+  FFI, and `file-selinux-context`/`set-file-selinux-context` (this
+  system has no libselinux, matching Emacs's build without it: four
+  nils), in `fileio.scm`; `file-extended-attributes` /
+  `set-file-extended-attributes` in `files.scm`;
+  `make-lock-file-name`, `get-truename-buffer`, `*lock-file-name-transforms*`,
+  `*remote-file-name-inhibit-locks*`, `lock-file-mode` and the
+  filelock seam installations in `files.scm`; `*inhibit-modification-hooks*`
+  moved to `buffer.scm` (it is shared by `buffer.c`'s
+  `restore-buffer-modified-p` and `insdel.c`'s
+  `prepare-to-modify-buffer-1`, and re-exported by `insdel.scm`).
+  `set-visited-file-name` locks the new file and unlocks the old as
+  `files.el` does; `primitive-undo` calls `unlock-buffer`;
+  `set-buffer-modified-p` and `prepare-to-modify-buffer-1` call the
+  filelock seams.
+* **`schemacs/net/tramp.scm`**: all six lock handlers and
+  `tramp-handle-write-region` added in `tramp.el` order, with
+  `tramp-lock-pid` as a buffer-local accessor pair; operations
+  `lock-file`, `unlock-file`, `file-locked-p`, `make-lock-file-name`,
+  `file-acl`, `set-file-acl`, `file-selinux-context` and
+  `set-file-selinux-context` registered in the operation table;
+  `tramp-handle-write-region` uses `parameterize` for
+  `*create-lockfiles*` where the C `let`-binds `create-lockfiles`.
+  `tramp-handle-load` remains unported because this tree has no Emacs
+  `load` primitive (`unload-feature`/`tramp-unload-tramp` remain the
+  same gap).
+
+## Process signal hooks and TRAMP remote signals (same pass)
+
+* `schemacs/process.scm`: `internal-default-interrupt-process`,
+  `internal-default-signal-process`, `*interrupt-process-functions*`,
+  `*signal-process-functions*` and the hook-table registrations for
+  `interrupt-process-functions` / `signal-process-functions`;
+  `interrupt-process` and `signal-process` now run the hook lists and
+  stop at the first non-nil answer (`process.c:7273`, `:7447`).
+  `signal-process`'s default keeps the C's string/process/number
+  resolution and signal-name abbreviation lookup.  The named hook
+  parameters are starred here, with the unstarred names registered in
+  the hook table.
+* `schemacs/net/tramp.scm`: `tramp-interrupt-process`,
+  `tramp-signal-process`, their `interrupt-process-functions` /
+  `signal-process-functions` hook registrations and
+  `tramp-unload-hook` removers, plus the
+  `*tramp-send-command-and-check-function*` seam (default signals until
+  `tramp-sh.scm` is ported) and `tramp-send-command-and-check` wrapper.
+
+Tests added: `test/process-test.scm` (3 hook-dispatch assertions) and
+`test/net/tramp-test.scm` (the remote signal command through the seam).
+
+Tests: `test/filelock-test.scm` (19 assertions, new, registered in the
+runner); `test/fileio-test.scm` ACL/SELinux group (4);
+`test/net/tramp-test.scm` lock regexp/options rows (2).
+
+## TRAMP `tramp-sh.el`, first tranche (2026-12-19)
+
+* **`schemacs/net/tramp-sh.scm`** (new, mirrors
+  `lisp/net/tramp-sh.el`) carries the file's first part in file order:
+  - `tramp-default-remote-shell`, the options
+    `*tramp-inline-compress-start-size*` (4096),
+    `*tramp-copy-size-limit*` (10240),
+    `*tramp-use-connection-share*`, `*tramp-use-scp-direct-remote-copying*`
+    and `*tramp-sh-extra-args*`, plus `tramp-end-of-output`,
+    `tramp-end-of-heredoc`, the auto-detection variables
+    (`tramp-ssh-controlmaster-options`, `tramp-ssh-setenv-term`,
+    `tramp-scp-strict-file-name-checking`,
+    `tramp-scp-force-scp-protocol`), `tramp-default-copy-file-name`
+    and the obsolete alias `tramp-use-ssh-controlmaster-options`;
+  - the 18 default method entries added to `tramp-methods` (`rcp`,
+    `remcp`, `scp`, `scpx`, `rsync`, `rsh`, `remsh`, `ssh`, `sshx`,
+    `telnet`, `su`, `sg`, `sudo`, `doas`, `plink`, `plinkx`, `pscp`,
+    `psftp`), the two default-user entries and the local-root default
+    method, all in Emacs's source order (the startup forms run at
+    load);
+  - the six completion-function alists and their
+    `tramp-set-completion-function` registrations, the seven optional
+    method enablers (`tramp-enable-nc-method`, `-surs-`, `-sudors-`,
+    `-run0-`, `-ksu-`, `-krlogin-`, `-fcp-`), `*tramp-sh-extra-args*`
+    and the two action tables (`tramp-actions-before-shell`,
+    `tramp-actions-copy-out-of-band`).
+  * **Placement departures**: `tramp-histfile-override` (as
+    `*tramp-histfile-override*`) and `tramp-initial-end-of-output` are
+    defined in `tramp.scm` (because `tramp.el` reads them before
+    `tramp-sh` loads) and are imported and re-exported here; the tree's
+    convention stars every defcustom parameter, so Emacs's bare option
+    names carry stars.  `define-obsolete-variable-alias` is placed
+    after its target parameter because the alias shares the parameter
+    object.
+  * **`tramp--with-startup`** (`tramp.scm`) now records
+    `tramp--startup-done` after running the queued hooks and executes a
+    thunk immediately when called later, so `tramp-sh`'s startup forms
+    run on load as Emacs's hook does when its `;;;###tramp-autoload`
+    forms are loaded.  `set!tramp-methods` is exported from
+    `tramp.scm` for the cross-library table mutation Emacs spells
+    `(add-to-list 'tramp-methods ...)`; `tramp-default-user-alist` and
+    `tramp-default-method-alist` are parameters and use `add-to-list`
+    directly.
+  * **`tramp-set-completion-function`** tested `(when r ...)` on the
+    filtered list; in Scheme `'()` is true, so a method with no valid
+    completion entries got an empty `("method")` entry, while Emacs
+    (where nil is false) adds nothing.  Fixed to `(pair? r)`.
+  * **`expand-file-name`** (`fileio.scm`) now expands `~`/`~user` in
+    its DEFAULT-DIRECTORY argument as Emacs's `Fexpand_file_name` does
+    (`(expand-file-name "foo" "~/")` -> `$HOME/foo`); the missing
+    expansion made `tramp-sh`'s `~/.ssh/known_hosts` entries literal
+    `~` paths.
+  * The same tranche carries all 28 remote shell/perl/awk/stat script
+    constants (`tramp-uudecode` through `tramp-bundle-read-file-names`,
+    their values verified byte for byte against Emacs 31.1) and
+    `tramp-sh-file-name-handler-alist` (81 Emacs-measured entries, as
+    symbol pairs; the handler functions themselves are in later
+    tranches, so the alist is not registered as a backend yet).
+  * Emacs's bare `(defvar vc-bzr-program vc-git-program
+    vc-hg-program)` declarations are omitted: those options belong to
+    the VC backend libraries (as starred parameters here) and defining
+    plain variables under the bare names would shadow the backend
+    customization story; `vc-bzr` is not ported.
+
+  * A follow-up slice adds the option/quoting helpers
+    (`tramp-get-sh-extra-args`, `tramp-ssh-option-exists-p`,
+    `tramp-plink-option-exists-p`, `tramp-ssh-or-plink-options`,
+    `tramp-ssh-setenv-term`, `tramp-scp-strict-file-name-checking`,
+    `tramp-scp-force-scp-protocol`, `tramp-shell-case-fold`,
+    `tramp-make-copy-file-name`, `tramp-check-remote-uname`) and the
+    three inline coding/compress command tables
+    (`tramp-local-coding-commands`, `tramp-remote-coding-commands`,
+    `tramp-inline-compress-commands`) from later in `tramp-sh.el`
+    (placed together as a dependency slice; `tramp-scp-direct-remote-copying`
+    waits for `tramp-send-command` and is not yet ported).
+    **Lisp-2 collisions**: the variables `tramp-ssh-setenv-term`,
+    `tramp-scp-strict-file-name-checking` and
+    `tramp-scp-force-scp-protocol` share their Emacs names with the
+    functions of the same names, so the variables are
+    `tramp-ssh-setenv-term-value`,
+    `tramp-scp-strict-file-name-checking-value` and
+    `tramp-scp-force-scp-protocol-value` here.  `tramp-shell-case-fold`
+    keeps Emacs's parameter name `string` and therefore constructs its
+    answer with `make-string`/`list->string` rather than the shadowed
+    `string` constructor.
+  * The **send-command stack** is in (`tramp-send-command`,
+    `tramp-wait-for-output`, `tramp-send-command-and-check`,
+    `tramp-barf-unless-okay`, `tramp-send-command-and-read`) with
+    `tramp-sh--read-from-buffer` standing in for Emacs's
+    `(read (current-buffer))` (the Scheme reader, as in `tramp.scm`).
+    The optional argument lists are rest arguments; `tramp-maybe-open-connection`
+    is currently a signalling placeholder (its real body belongs to the
+    connection-setup tranche) and `tramp-wait-for-output` uses
+    `parameterize` for `*inhibit-read-only*`.  The
+    `signal-hook-function` binding inside `tramp-send-command-and-read`
+    is not carried (no such variable here).
+
+Tests: `test/net/tramp-sh-test.scm` (new, 72 assertions: options,
+method table exact entries and order, enablers, completion-function
+empty/duplicate rules, extra args and actions, all measured against
+Emacs 31.1 where the environment permits; script constants, handler
+alist, shell option helpers and coding command tables) is registered
+in `tools/run-suites.py`; `test/fileio-test.scm` gained the
+`fileio_expand_default_tilde` group (2).  Affected suites:
+`tramp-sh-test` 72, `tramp-test` 144, `loadup-test` 16,
+`fileio-test` 82, `files-test` 124, `dired-mode-test` 83,
+`files-x-test` 17, `startup-test` 19.  The full suite and pty batteries
+were not run in this pass.
+
+## TRAMP `tramp-sh.el`, connection machinery (2026-12-19)
+
+* **`schemacs/net/tramp-sh.scm`** gains `tramp-sh.el:3994`-`:6300` (the
+  missing connection machinery and the remote getters, with the
+  already-ported helper slice left in place):
+  - `tramp-sunos-unames`, `tramp-bsd-unames`,
+    `tramp-sh--quoting-style-options`;
+  - `tramp-expand-script`, `tramp-maybe-send-script`,
+    `tramp-run-test`, `tramp-find-executable`,
+    `tramp-set-remote-path`, `tramp-find-file-exists-command`,
+    `tramp-open-shell`, `tramp-find-shell`,
+    `tramp-barf-if-no-shell-prompt`, `tramp-config-check`,
+    `tramp-open-connection-setup-interactive-shell`;
+  - `tramp-find-inline-encoding`,
+    `tramp-call-local-coding-command`,
+    `tramp-find-inline-compress`, `tramp-scp-direct-remote-copying`,
+    `tramp-timeout-session`, and the real
+    `tramp-maybe-open-connection` (the signalling placeholder is gone);
+  - `tramp-method-out-of-band-p`, the bundle reader, and all remote
+    command getters (`tramp-get-remote-path`, `-arg-max`, `-pipe-buf`,
+    `-locale`, `tramp-get-ls-command`, `tramp-get-ls-command-with`,
+    `tramp-get-test-command`, `tramp-get-test-nt-command`,
+    `tramp-get-file-exists-command`, `tramp-get-remote-ln`,
+    `tramp-get-remote-perl`, `tramp-get-remote-stat`,
+    `tramp-get-remote-readlink`, `tramp-get-remote-touch`,
+    `tramp-get-remote-df`, `tramp-get-remote-gio-monitor`,
+    `tramp-get-remote-inotifywait`, `tramp-remote-inotifywait-with-P`,
+    `tramp-get-remote-id`, `tramp-get-remote-python`,
+    `tramp-get-remote-busybox`, `tramp-get-remote-awk`,
+    `tramp-get-remote-hexdump`, `tramp-get-remote-od`,
+    `tramp-get-remote-chmod-h`, `tramp-get-remote-mknod-or-mkfifo`,
+    `tramp-get-remote-dev-tty`, `tramp-get-inline-compress`,
+    `tramp-get-inline-coding`);
+  - the seams `tramp.scm` declared for the shell backend are installed
+    as this library loads: `*tramp-get-remote-path-function*`,
+    `*tramp-get-remote-pipe-buf-function*`,
+    `*tramp-ssh-or-plink-options-function*`,
+    `*tramp-send-command-function*`,
+    `*tramp-send-command-and-check-function*`.
+
+  **Departures and gaps:**
+  * `tramp-bundle-read-file-names` is both a script constant and a
+    function in Emacs (Lisp-2); the function is
+    `%tramp-bundle-read-file-names` here.
+  * Emacs reads script constants stored as symbols with
+    `symbol-value` in `tramp-find-inline-encoding` and
+    `tramp-get-inline-coding`; there is no symbol-value for library
+    variables here, so `%tramp-sh-script-alist` /
+    `%tramp-sh-script-value` maps the 28 script symbols to their values.
+  * Emacs `funcall`s local coding function symbols
+    (`base64-encode-region`, `tramp-uuencode-region`, ...);
+    `%tramp-sh-local-coding-procedure` resolves them to procedures and
+    `tramp-get-inline-coding` returns a procedure.  Emacs's lambda
+    forms returned for a function-with-compression are Scheme closures
+    here.  `uudecode-decode-region` is not ported, so selecting the
+    `uu` local coding function signals that named gap.
+  * `tramp-maybe-open-connection` omits Emacs's `let` bindings of
+    `process-adaptive-read-buffering` and `process-coding-system-alist`
+    (neither variable has a counterpart here); `coding-system-for-read`
+    and `process-connection-type` are `parameterize`d parameters.
+  * `tramp-cleanup-connection` and `tramp-list-remote-buffers` are
+    tramp-cmds' (not ported) and are called through
+    `*tramp-cleanup-connection-function*` and
+    `*tramp-list-remote-buffers-function*`; the latter's default `#f`
+    is coerced to `'()` in `tramp-timeout-session`.  `auto-revert-active-p`
+    is imported directly instead of via `tramp-compat-funcall`.
+  * `tramp-sh-file-name-handler-p` is still a seam (`tramp.scm`) until
+    the handler tranche defines it; the handler functions and the
+    handler dispatch wiring are the remaining `tramp-sh.el` work.
+  * `tramp-send-command-and-read`'s `signal-hook-function` binding and
+    the open-time uname/config-check reset path are carried in shape;
+    the reset path needs a live connection and is not exercised by unit
+    tests.
+
+* **Shared primitive fixes:**
+  - `string-remove-prefix` was missing from `schemacs/core/subr-x.scm`
+    (used by `tramp-open-connection-setup-interactive-shell`); ported
+    from `subr-x.el:137` (`%substring` keeps properties).
+  - `schemacs/shell.scm` exported the unbound bare name
+    `shell-prompt-pattern` while defining the parameter
+    `*shell-prompt-pattern*`; the export is now the starred parameter
+    (nothing imported the bare name except generated `imports.scm`),
+    and `imports.scm` is regenerated (271 libraries, 12,860 names).
+
+Tests: `test/net/tramp-sh-test.scm` is 101 assertions (the new
+`schemacs_net_tramp_sh_connection_helpers` group covers script
+expansion, `tramp-run-test`, local coding command construction, the
+getters with stubbed remote output, locale/ls/perl/awk/df selection,
+`tramp-method-out-of-band-p` and the five installed seams; 29 new
+assertions).  `test/core/subr-x-test.scm` adds three
+`string-remove-prefix` rows (13).  Targeted suites on the settled
+tree: tramp-sh 101, tramp-test 144, loadup 16, shell 12, subr-x 13.
+The full suite and pty batteries were not run in this pass.
+
+## TRAMP `tramp-sh.el`, first file-handler chunk (2026-12-19)
+
+* **`schemacs/net/tramp-sh.scm`** gains the first handler slice
+  (`tramp-sh.el:1344`-`:2067`), in Emacs's order:
+  - `tramp-sh-handle-make-symbolic-link`, `tramp-sh-handle-file-truename`,
+    `tramp-sh-handle-file-exists-p`, `tramp-sh-handle-file-attributes`,
+    `tramp-do-file-attributes-with-ls` / `-with-perl` / `-with-stat`,
+    `tramp-sh-handle-set-visited-file-modtime`,
+    `tramp-sh-handle-verify-visited-file-modtime`,
+    `tramp-sh-handle-set-file-modes`, `tramp-sh-handle-set-file-times`,
+    `tramp-sh-handle-get-home-directory`,
+    `tramp-sh-handle-get-remote-uid` / `-gid` / `-groups`,
+    `tramp-sh-handle-set-file-uid-gid`, `tramp-remote-selinux-p`,
+    `tramp-sh-handle-file-selinux-context` / `-set-file-selinux-context`,
+    `tramp-remote-acl-p`, `tramp-sh-handle-file-acl` /
+    `-set-file-acl`, `tramp-sh-handle-file-executable-p` /
+    `-readable-p` / `-directory-p` / `-writable-p` /
+    `-ownership-preserved-p`, the
+    `tramp-sh-handle-directory-files-and-attributes` pair of parser
+    helpers, `tramp-sh-handle-file-name-all-completions`, and
+    `tramp-sh-handle-add-name-to-file`.
+
+  **Departure added in this pass:** `tramp-sh--read-from-buffer` now
+  translates the remote scripts' Elisp `nil`/`t` tokens to `#f`/`#t`
+  recursively (`%tramp-sh-emacs-datum`), and treats a `nil` tail as the
+  empty list; Scheme's reader would otherwise return symbols (truthy for
+  `nil`, and a symbol for `t`), which breaks every handler that parses
+  an attribute list or tests a script's boolean.  The reader is still
+  Scheme's for the rest, as `tramp-send-command-and-read`'s header says.
+
+  **Named gaps / notes:**
+  * `tramp-sh-handle-set-visited-file-modtime` keeps Emacs's source
+    shape, including its `buffer-substring` call without an explicit
+    `with-current-buffer` (the verify handler does wrap it) - copied as
+    written rather than corrected.
+  * `tramp-sh-handle-add-name-to-file` uses `yes-or-no-p` from the
+    minibuffer; `file-exists-p`/`delete-file` there are the normal
+    dispatchers (the handler registration is a later tranche).
+  * `tramp-sh-handle-file-attributes` parameterizes
+    `*last-coding-system-used*` for Emacs's local `let` binding of
+    `last-coding-system-used`.
+  * `tramp-do-file-attributes-with-ls` reads each datum with
+    `tramp-sh--read-from-buffer` (now `nil`/`t`-translating); the rest of
+    the handler set (`copy-file`, `copy-directory`, `rename-file`, the
+    direct/out-of-band copy machinery, `make-directory`, `delete-file`,
+    `delete-directory`, `insert-directory`, `expand-file-name`,
+    `make-process`/`process-file`, `exec-path`, `file-local-copy`,
+    `write-region`, `vc-registered`, `file-notify-*`, `file-system-info`,
+    `tramp-sh-file-name-handler`, `tramp-sh-file-name-handler-p`,
+    `tramp-vc-file-name-handler`) remains unported.
+
+Tests: `test/net/tramp-sh-test.scm` is **120 assertions**; the new
+`schemacs_net_tramp_sh_handlers` group adds 19: `file-exists-p` and
+`file-directory-p` command construction, the two-line `ls` attribute
+parser (with the Elisp `nil`/`t` reader translation), `file-attributes`
+wiring, the readlink `file-truename` branch, `get-home-directory`, the
+`id` output parser for string/integer uid, executable/readable fallbacks,
+directory-listing parser results, and the reader's `nil`/`t` mapping.
+Targeted: `tramp-sh-test` 120, `tramp-test` 144, `loadup` 16; touched
+libraries compile clean.  Full suite and pty batteries were not run.
+
+## TRAMP tramp-sh.el, handler dispatch, copy/rename, process-file and
+## write-region (2026-12-20)
+
+This tranche filled in most of `tramp-sh.el`'s file-handler surface on
+top of the connection machinery:
+
+- **Handler dispatch** (`tramp-sh-file-name-handler`,
+  `tramp-sh-file-name-handler-p`): the alist symbols are resolved
+  through `(schemacs net tramp-sh)` or `(schemacs net tramp)` because
+  this tree has no function obarray; a handler symbol that is not
+  defined signals "tramp-sh handler `...' is not ported" rather than an
+  obscure module error.  The backend alist is registered with
+  `tramp-register-backend-file-name-handler-alist!`, the foreign
+  handler with `tramp-register-foreign-file-name-handler` using
+  `identity` and the `append` option, and the seam
+  `*tramp-sh-file-name-handler-p-function*` is installed.  Found and
+  fixed a pre-existing `tramp.scm` bug: a local named `append` shadowed
+  the procedure in `tramp-register-foreign-file-name-handler` when a
+  `'append` argument was passed ("Wrong type to apply: append").
+- **Handlers added**: `tramp-sh-handle-copy-file`, `-copy-directory`,
+  `-rename-file`, `tramp-do-copy-or-rename-file`,
+  `-via-buffer`, `-directly`, `-out-of-band`, `-exec-path`,
+  `-file-local-copy`, `-file-system-info`, `-write-region`,
+  `tramp-sh-get-signal-strings`, `-process-file`.  Each follows
+  `tramp-sh.el`'s order/body, with Emacs `let` bindings of parameters
+  written as `parameterize` or `call-with-buffer-local`.
+- **Shared primitives**:
+  - `files.scm` gained `*large-file-warning-threshold*`,
+    `files--ask-user-about-large-file-help-text`,
+    `files--ask-user-about-large-file`, `abort-if-file-too-large`, and
+    `*file-precious-flag*`.
+  - `simple.scm` gained `*process-file-return-signal-string*`.
+  - `editfns.scm`'s `buffer-size` now takes Emacs's optional BUFFER
+    argument (`editfns.c:855`); `tramp-sh-handle-file-local-copy`
+    exposed the missing arity.
+  - `tramp-sh-get-signal-strings` uses `shell-command-to-string`,
+    `string-split` and `string-join`; `tramp-do-copy-or-rename-file-*`
+    use `file-attribute-size`, `file-extended-attributes`,
+    `copy-directory-create-symlink`, `create-lockfiles`,
+    `*temporary-file-directory*` and the file lock primitives.
+- **Named departures / gaps** (still open): `insert-directory`,
+  `vc-registered`, `file-notify-add-watch`, and `make-process` are not
+  ported yet; the file primitives themselves are not yet wired to
+  `find-file-name-handler` for all operations, so a handler invoked
+  directly relies on the handler alist and real local primitives (the
+  tests stub remote calls).  `tramp-do-copy-or-rename-file-via-buffer`
+  does not carry `set-buffer-multibyte` or `jka-compr-inhibit`
+  (there are no unibyte buffers here); `write-region`'s lock/chown
+  path calls the handler-level `tramp-set-file-uid-gid` only once
+  the file primitive dispatch is wired in real sessions.
+- **Tests**: `test/net/tramp-sh-test.scm` is **140** assertions (new
+  dispatch, copy/rename cluster, exec-path, file-system-info,
+  process-file, file-local-copy and write-region cases); affected
+  suites green: `tramp-test` 144, `editfns-test` 106, `files-test`
+  124, `simple-test` 46, `loadup-test` 16, `fileio-test` 82.
+  `imports.scm` regenerated (271 libraries, 12864 names) and
+  compiled.
+
+## TRAMP tramp-sh.el: make-process and pipe-stty option (2026-12-20)
+
+`tramp-sh-handle-make-process` is now ported whole on the existing
+`tramp-skeleton-make-process`, with the remote shell, stderr buffer/pipe,
+heredoc splitting, delayed environment, connection properties, process
+sentinel/filter, remote pid and stderr cleanup paths.  The option
+`tramp-pipe-stty-settings` is `*tramp-pipe-stty-settings*` as a
+`define-custom`.  Named departures in this port: the local
+`buffer-undo-list` binding is omitted (this tree has no Lisp variable),
+`tramp-current-connection` is saved and restored with
+`dynamic-wind` rather than `let`, `tramp-direct-async-process-p` is
+called with the same argument shape as the Emacs source, and the
+`make-process` keyword plist is quoted in Scheme (`':name`, ...).
+Shared exports added: `clear-visited-file-modtime` from `files.scm`.
+Tests: existing tramp-sh 140, tramp 144, files 124 and loadup 16 all
+pass; `imports.scm` regenerated and compiled.
+
+## TRAMP tramp-sh.el: tramp-vc-file-name-handler (2026-12-20)
+
+Added `tramp-vc-file-name-handler` and
+`*tramp-vc-registered-file-names*` (the Emacs `defvar` is a parameter
+because the future `tramp-sh-handle-vc-registered` `let`-binds it).
+The handler follows `tramp-sh.el:3732` and `add-to-list ... append` is
+written with `member`/`append` against the parameter.  The
+`vc-registered` handler itself still waits on a `vc-registered` from
+`vc.scm`; `test/net/tramp-sh-test.scm` gains one row (141 passes).
+`imports.scm` regenerated and compiled.
+
+## TRAMP tramp-sh.el: file-notify handler and filters (2026-12-20)
+
+Ported `tramp-sh-handle-file-notify-add-watch`,
+`tramp-sh-gio-monitor-process-filter` and
+`tramp-sh-inotifywait-process-filter` (inotifywait and gio-monitor
+branches, process setup, sentinel/filter, event matching).  Supporting
+changes: `fboundp` in `data.scm`; `filenotify.scm` now accepts Emacs's
+list-shaped `(file-notify EVENT CALLBACK)` objects as `file-notify-p`
+and accessors, and binds `[file-notify]` in `*special-event-map*` to
+`file-notify-handle-event`.  `tramp-compat-funcall` uses the
+`lookup-key` fallback (this tree's `fboundp` does not see plain
+functions, so `insert-special-event` is not defined yet); the fallback
+passes the event list directly to the handler, whose callback slot is
+the procedure `file-notify-callback` rather than the symbol.  The
+tramp-sh tests remain green (141), filenotify 12, data 1, loadup 16;
+`imports.scm` regenerated (271 libraries, 12866 names) and compiled.
+
+## TRAMP tramp-sh.el: `tramp-sh-handle-insert-directory`, and coding-region primitives (2026-12-20)
+
+`tramp-sh-handle-insert-directory` (`tramp-sh.el:2709`) is ported.  It
+follows Emacs's branches: the `ls-lisp-use-insert-directory-program`
+delegation to `tramp-handle-insert-directory`, the `--dired` capability
+probe and the coreutils 9.5 `-l` implicit-rule check, quoting-style and
+`-d` switch assembly, wildcard splitting, the full-directory and
+`cd`/`ls -ld` commands, the listing insertion and markers, `--dired`
+position parsing and property setting, trailing `//` line removal,
+ANSI stripping, coding detection/decoding, and the relative-name
+rewrite for a non-full listing.  Named departures:
+
+- **No unibyte toggle.**  GNU Emacs enters `set-buffer-multibyte nil`
+  so `--dired` byte positions are buffer positions; this tree has no
+  unibyte strings/buffers (AGENTS.md), so `%tramp-sh-byte-positions`
+  maps each 0-based byte offset to an absolute character position using
+  UTF-8 byte lengths.  A byte8 character is counted as one byte (the
+  same length it contributes in Emacs's unibyte conversion), and byte
+  offsets landing inside a character map to the following position
+  (ls emits only character boundaries in valid output).
+- **`read (current-buffer)` is `read-from-string`** over the buffer
+  text, with point advanced by the reader's final index.
+- **No `file-name-coding-system` or `default-file-name-coding-system`**:
+  this tree does not carry them (see `dired.scm` / `server.scm`), so the
+  coding choice is `(or (*coding-system-for-read*) 'undecided)`.
+- **`enable-multibyte-characters` is always true** (no unibyte
+  buffers); that conjunct of Emacs's decode guard is omitted.
+Shared primitives added in `(schemacs coding)` for this handler:
+`detect-coding-region` and `detect-coding-string` (`coding.c:9037`,
+`:9072`) and `decode-coding-region` (`coding.c:9538`).  The detector
+converts a region's code points to Emacs's internal UTF-8 byte form and
+calls the existing statistical detector; the public
+`detect-coding-system` now applies Emacs's closing EOL fixup (preserving
+`none` as the base name when no line break exists, and returning a
+single coding-system symbol under HIGHEST).  `decode-coding-region`
+settles an unnamed EOL from the bytes and decodes through
+`decode-coding-bytes`; DESTINATION `t` answers a `u32vector` of code
+points, as `decode-coding-string` does, and a destination buffer gets
+the decoded text inserted at its point without moving that point.  For
+a nil destination the region is replaced and point is adjusted to
+Emacs's observed rule (start stays at the start, a point at/past the end
+shifts by the length delta, a point inside clamps to the start).
+`decode_coding_region`'s input on a multibyte buffer is the internal byte
+sequence, which is why the code-point store is converted to that form
+before decoding.  The tests pin Emacs 31.1's measured values in
+`test/coding-test.scm`; `tramp-sh-test.scm` has 147 assertions including
+an ASCII `--dired` listing and a UTF-8 name through the decode pass, and
+the delegation row.  `tramp-sh-handle-vc-registered` is the one handler
+still waiting (on `vc-registered` in `vc.scm`).
+
+## TRAMP handler dispatch across the file primitives (2026-12-20)
+
+The TRAMP file-name handlers were previously only reachable by calling
+them directly; most of the C/Lisp file primitives did not consult
+`find-file-name-handler`.  This pass wires the handler checks into the
+primitive layer, keeping the C/Lisp branch order and argument shapes:
+
+- `schemacs/fileio.scm`: `expand-file-name` (on NAME, on
+  DEFAULT-DIRECTORY, and on the canonical result, as `fileio.c:1058`,
+  `:1120`, `:1174`, `:1757` do), `file-system-info`, `file-writable-p`,
+  `check-file-access` (`file-exists-p`, `file-readable-p`,
+  `file-executable-p`), `access-file`, `file-symlink-p`,
+  `file-directory-p`, `file-accessible-directory-p`, `file-regular-p`,
+  `file-modes`, `set-file-modes`, `file-name-as-directory`,
+  `directory-file-name`, `rename-file`, `copy-file`,
+  `make-symbolic-link`, `add-name-to-file`, `set-file-times`,
+  `file-newer-than-file-p`, `file-name-nondirectory`,
+  `file-name-directory`, `file-user-uid`/`file-group-gid` (effective
+  uid/gid, handler on `default-directory`), and existing
+  `substitute-in-file-name`, `file-name-case-insensitive-p`.
+- `schemacs/diredc.scm`: `file-attributes`, `file-name-completion`,
+  `file-name-all-completions`, `directory-files`,
+  `directory-files-and-attributes`.
+- `schemacs/files.scm`: `exec-path`, `file-name-sans-versions`,
+  `file-ownership-preserved-p` (new primitive), `make-temp-file`'s
+  magic-name arm through `files--make-magic-temp-file` (new), besides
+  the already wired `file-truename`, `file-equal-p`,
+  `file-in-directory-p`, `delete-file`, `delete-directory`,
+  `find-backup-file-name`, `copy-directory`, `insert-file-contents`,
+  `write-region`, `file-local-copy`, `make-nearby-temp-file`,
+  `temporary-file-directory`, `make-auto-save-file-name`.
+- `schemacs/dired.scm`: `dired-uncache`.
+- `schemacs/process.scm`: `make-process` when `:file-handler` is
+  non-nil (the C `make-process` check), `process-file` (normalizing the
+  three optional positional arguments), `start-file-process`,
+  `list-system-processes`, `process-attributes`.
+- Existing `filelock.scm`, `filenotify.scm`, `file-name-quote`,
+  `file-remote-p`, `shell-command`, `expand-file-name` result paths,
+  and `tramp-sh-handle-insert-directory` were already handler-aware or
+  are wired here.
+
+Named departures / remaining gaps:
+
+- Emacs's `operations` symbol property on handlers is not modelled:
+  handlers here are procedures, and every matching handler is asked for
+  every operation.  TRAMP's generic handler falls back to its real
+  handler for operations its backend does not implement.
+- `process-file`'s local (non-handler) arm does not carry
+  `file-local-copy` of INFILE nor the temporary stderr file (files.scm is
+  above process.scm); its handler arm is complete.
+- `file-ownership-preserved-p` keeps the Linux branch; the Windows
+  Administrator/544 and BSD group arms are dead on this platform (the
+  startup library owning `system-type` imports files.scm).
+- `tramp-sh-handle-vc-registered` remains unported (waits on
+  `vc-registered` in `vc.scm`); `tramp-handle-load` remains unported
+  (`load` is not ported).  `executable-find`'s remote arm, `files--splice-dirname-file`'s
+  handler comparison, and `exec-path`'s handler arm are carried.
+- Direct-handler tests that now recurse through file primitives were
+  isolated: `tramp-completion-handle-file-name-nondirectory` and
+  `tramp-handle-make-lock-file-name` temporarily install an `ssh` method
+  because `file-name-directory`/`file-name-nondirectory` now dispatch;
+  `tramp-sh-handle-file-exists-p` and `tramp-sh-handle-file-truename`
+  unit tests bind `*file-name-handler-alist*` empty so their partial
+  stubs stay local rather than invoking the full remote handler chain.
+
+Tests: `test/fileio-test.scm` 100 (handler table group extended),
+`test/files-test.scm` + handler dispatch group, `test/process-test.scm`
++ handler dispatch group, `test/dired-mode-test.scm` + `dired-uncache`
+group; affected suites `fileio`, `files`, `process`,
+`process-network`, `dired-mode`, `dired-aux`, `coding`, `loadup`,
+`tramp-sh` (148) and `tramp` pass on fresh caches.
+
+## TRAMP VC handler: `vc-registered` and `tramp-sh-handle-vc-registered` (2026-12-20)
+
+- **`(schemacs vc vc)`**: `vc-registered` (`vc-hooks.el:389`) ported:
+  the ignored-directory test, the `find-file-name-handler` dispatch for
+  `vc-registered`, the backend loop (previously registered backend first,
+  then `*vc-handled-backends*`) and the `vc-backend` property set to the
+  backend or `none`.  `vc-backend` (`vc-hooks.el:429`) now probes through
+  `vc-registered` when no property is cached, and handles a list and nil
+  as Emacs's does.  `vc-default-registered` is present and registered as
+  the default `registered` method, but its `vc-BACKEND-master-templates`
+  / `vc-check-master-templates` arm is not carried (no backend template
+  variables or `symbol-value`); it answers nil.  The unported backends
+  (RCS, CVS, SVN, SCCS, SRC, Bzr) and Hg (whose `vc-hg-registered` needs
+  `vc-state`) therefore report unregistered.  The Android `/contents`
+  arm is omitted (`system-type` is `gnu/linux`).
+- **`(schemacs vc vc-git)`**: `vc-git-registered` (`vc-git.el:292`) ported
+  with the `executable-find` availability check, `with-demoted-errors`,
+  `ls-files -c -z` and the deleted-file `ls-tree HEAD` fallback, and the
+  NUL-terminated name comparison.  `process-file-side-effects` is not
+  carried; `default-directory` is bound with `call-with-buffer-local`.
+- **`(schemacs files)`**: `*revert-buffer-in-progress*` (`files.el:7223`)
+  as a parameter, bound by the `revert-buffer` command.  The Emacs 31
+  obsolete alias `revert-buffer-in-progress-p` is not created (the
+  starred parameter is the variable).  `(schemacs autorevert)` now binds
+  it around `vc-refresh-state` where Emacs binds `revert-buffer-in-progress`
+  (it had used `auto-revert-buffer-in-progress` there, and via `let`).
+- **`(schemacs net tramp-sh)`**: `tramp-sh-handle-vc-registered`
+  (`tramp-sh.el:3643`) ported whole: the two passes, the first with
+  `*file-name-handler-alist*` bound to the one-entry
+  `(tramp-file-name-regexp . tramp-vc-file-name-handler)` list and
+  `*inhibit-file-name-operation*` `vc-registered` plus the handler in the
+  inhibit list so the handler is suppressed for the `vc-registered` call
+  itself and active for the inner file checks; the bundle read; the
+  second pass reducing Bzr (not ported) and Git/Hg when
+  `tramp-find-executable` finds no remote program, with
+  `*remote-file-name-inhibit-cache*` #f and both tramp and vc handlers
+  inhibited for the operation.  `vc-registered` is registered in
+  tramp's operation-function table (the Scheme substitute for passing
+  the function object to `tramp-run-real-handler`).  `process-file-side-effects`
+  is not carried.  The previous "not yet ported" note in the 2026-12-20
+  dispatch section is superseded.
+
+Tests: `test/vc/vc-test.scm` (new, 7) checks `vc-git-registered`,
+`vc-registered`/`vc-backend` cache and handler dispatch;
+`test/net/tramp-sh-test.scm`'s `schemacs_net_tramp_sh_vc_registered`
+group (6) checks the no-backends arm, first-pass environment and
+localname collection, bundle arguments, second-pass backend reduction
+and restoration.  `schemacs/imports.scm` regenerated (271 libraries,
+12874 names) and compiled.
+
+## Eshell's `em-tramp` (2026-12-20)
+
+`(schemacs eshell em-tramp)` is `lisp/eshell/em-tramp.el` whole:
+`eshell-tramp-initialize`, `eshell/su`, `eshell--method-wrap-directory`,
+`eshell/sudo` and `eshell/doas`, and the three `eshell-no-numeric-conversions`
+properties.  Named departures:
+
+- `tramp-default-host` is the starred parameter `*tramp-default-host*` in
+  `(schemacs net tramp)` and is read by calling it.
+- `eshell-complete-host-reference` is imported from `(schemacs eshell
+  em-unix)` and added to `*pcomplete-try-first-hook*` as the procedure,
+  where Emacs adds the symbol `eshell-complete-host-reference` and relies
+  on the function obarray when the hook runs.
+- `eshell/su`, `eshell/sudo` and `eshell/doas` are registered in
+  `(schemacs eshell esh-util)`'s alias-function registry under
+  `eshell-tramp` (this tree's stand-in for Emacs's `eshell/NAME`
+  obarray lookup).
+- `(substring prefix 0 -1)` is `%substring` (Emacs's negative-end
+  substring).
+- The generated `(let ((default-directory DIR)) (eshell-named-command
+  'CMD 'ARGS))` form is built as data as Emacs's backquote does, with
+  `default-directory` interpreted by esh-cmd's evaluator variable
+  registry.
+
+Wired into `loadup.scm` and `tools/run-suites.py`; `schemacs/imports.scm`
+regenerated (272 libraries, 12,879 names) and compiled.
+`test/eshell/em-tramp-test.scm` (new, 7) pins the initialize hook and
+complex-command list, the alias registrations, `eshell--method-wrap-directory`
+for the local and explicit-user cases, and the forms thrown by
+`eshell/su`, `eshell/sudo` and `eshell/doas` (Emacs 31.1's shapes
+measured first).
+
+## `insert-file-contents` with VISIT, and the autorevert lock failure (2026-12-20)
+
+`fileio.c:4904` runs `prepare_to_modify_buffer` only when `NILP (visit)`;
+a VISIT does no before-change hooks, no file locking and no deactivate-mark
+(the caches are still invalidated), and after-change is signalled only
+when REPLACE is non-nil (`fileio.c:5151`).  `schemacs/files.scm`'s
+`insert-file-contents` now wraps the VISIT path's erase/insert in
+`*inhibit-modification-hooks*` and manually calls `signal-after-change`
+for the REPLACE (revert) case with the C's `(point-min 0 inserted)` shape.
+Without that, `revert-buffer`'s insert tried to lock the buffer's file and
+asked `ask-user-about-supersession-threat` (unbound when `userlock` is
+not loaded), so auto-revert's guarded `revert-buffer` silently did
+nothing.
+
+`test/autorevert-test.scm` also had its "modified buffer is not reverted"
+step write the file first and insert afterwards - the reverse of the
+intent, and the order that trips the lock supersession check in an
+interactive Emacs too; the insert now comes first, then the external
+write.  `test/autorevert-test.scm` is back to 23 passes; `files-test` and
+`editfns-test` remain green.
+
+## Change-hook recursion, `sit-for`, the mouse loop, and `string-edit`
+## (2026-12-20)
+
+This pass closed the remaining battery failures and added `string-edit.el`:
+
+- **`signal-before-change` now binds `*inhibit-modification-hooks*` #t**
+  around the hooks, as `insdel.c:2325` does.  Text-property writes run
+  `prepare-to-modify-buffer-1` and so `before-change-functions`; without
+  the C's binding a hook that writes properties (`c-before-change` does,
+  through `c-save-buffer-state` in most but not every place) re-entered
+  itself for ever.  This is what made `cc-mode-test`'s before-change group
+  spin (and time the suite out): the hook saw a property change at 1,
+  called itself with `(1 1)`, and recurred.  The C binding is the whole
+  fix; `cc-mode-test` now runs in ~20 s interpreted.
+- **`sit-for` follows `subr.el:3839`**: pending input (`input-pending-p t`)
+  answers nil immediately *without* redisplay; the `seconds <= 0` arm is
+  `(or nodisp (redisplay))` with `redisplay`'s t answer.  The old port
+  always redisplayed first and answered t for zero; that hid the mouse
+  drag tests' assumed redisplay (the command loop redisplays after a
+  command, which a test's direct `dispatch-key` does not).  `mouse-test`'s
+  `event!` now redisplays like the command loop after dispatching.
+- **`mouse-scroll-subr` repeats on `sit-for`'s value** (which is the value
+  of Emacs's `while` condition: nil when input is pending, t when the
+  delay elapsed) and stops at the end of the buffer; the port's previous
+  unconditionally-recursing form spun at the end.
+- **`scroll-to-cursor!` leaves `w->force_start` set when a forced start is
+  at Z on a nonempty buffer**, as the C's failed `try_window` does
+  (`xdisp.c:20796`, `:21614`).  Clearing it made the next redisplay treat
+  the start-at-Z as an unjustified start and recentre half a screen back,
+  breaking the held-drag-to-end assertion.  The non-force start-at-Z path
+  (process output) is unchanged.
+- **`call-process`'s child environment is built with a hash of seen names**
+  in `(schemacs env)` (the C's `add_env` does an O(n^2) scan; the same
+  first-definition-wins semantics, including lone names, in O(n)), and
+  `callproc.scm` quotes shell words with a single-pass single-quoter
+  rather than `shell-quote-argument`'s regexp per environment entry.  This
+  is internal mechanism only (the produced shell words are the same
+  arguments); it took an interpreted `call-process` with ~200 environment
+  entries from ~0.8 s to ~20 ms and fixed the full battery's timeout on
+  `magit-stash-test`.
+- **`tools/run-suites.py`'s timeout report** checks `isinstance(result,
+  subprocess.TimeoutExpired)` instead of trying to unpack it (the previous
+  catch was around the unpack itself and crashed the whole run on a
+  timeout); `test/lpr-test.scm`'s `user-error` expectation is the
+  formatted-condition shape the new `(schemacs errors)` gives (measured on
+  Emacs 31.1: `(user-error "Spooling...done")`), and
+  `test/external/groovy-modes/grails-mode-test.scm`'s fixture now creates
+  missing files even when a leftover `/tmp/grails-mode-test` directory
+  exists.
+- **`schemacs/textmodes/string-edit.scm`** is `lisp/textmodes/string-edit.el`
+  whole: `string-edit`, `string-edit-mode`, `string-edit-minor-mode`,
+  `string-edit-done`/`-abort`, `read-string-from-buffer` and the
+  `string-edit-prompt` face.  Scheme convention: keyword arguments are
+  quoted symbols (`':abort-callback`, `':major-mode-sym`, `':read`); the
+  abort callback in `read-string-from-buffer` uses `exit-recursive-edit`
+  (the tree's continuation mechanism; `recursive-edit` signals the string
+  it receives, giving Emacs's "Aborted edit"); the header line is stored in
+  the buffer's `header-line-format` slot and is not drawn (no header-line
+  row in this renderer).  The three `defvar`+`setq-local` fields are
+  buffer slots read through `buffer-local-value` (no global variables).
+  `transient-read-string-from-buffer` now calls `string-edit` as Emacs's
+  does.  Tests: `test/textmodes/string-edit-test.scm` (33).
+
+## `hideshow.el`, and the display-table / buffer-local primitives under it
+## (2026-12-20)
+
+`(schemacs progmodes hideshow)` is `lisp/progmodes/hideshow.el` ported in
+the file's order: faces/options/icons/bitmaps, keymaps and menu, the
+`hs-block-start-regexp`/`hs-c-start-regexp`/`hs-forward-sexp-function`
+variable family, the block and comment API, the hide/show/cycle/toggle
+commands, `hs-indentation-mode` and `hs-minor-mode`.  `hideshow` is in
+`loadup.scm`; the command autoload table carries `hs-minor-mode`,
+`hs-indentation-mode` and `turn-off-hideshow`.  Tests:
+`test/progmodes/hideshow-test.scm` (63); every expected overlay range, kind
+and display string was measured with Emacs 31.1 on the same fixture.
+
+Primitives that had to land first:
+
+- **`disp-table.scm` gained the actual display-table half of
+  `disp-table.el`**: `make-display-table` (a char-table with purpose
+  `display-table`, extra-slot property 18), the 18 slot names,
+  `display-table-slot`, `set-display-table-slot`, `make-glyph-code`,
+  `glyph-char`, `glyph-face`, `standard-display-unicode-special-glyphs`,
+  `standard-display-ascii`, `standard-display-default`.  The display-table
+  `glyph-char` is Emacs's and owns the name; the renderer's own `<glyph>`
+  record accessor in `glyph.scm` was renamed `%glyph-char` (a named
+  departure: `glyph.scm` is this tree's internal cell struct, not Emacs's
+  `struct glyph`, and the loadup clash census caught the collision).
+  `*standard-display-table*` moved from `editfns.scm` to `disp-table.scm`
+  (with `editfns` importing and re-exporting it), and `default-to-grave-
+  quoting-style` still sees it.
+- **`(schemacs faces)` gained `face-id`** (`faces.el:286`): id 0 for
+  `default`, a stable positive id recorded on the face's `face-id` symbol
+  property for the rest (Emacs keeps it in the C face table).  A face id
+  too wide for glyph packing stays a cons, as in `make-glyph-code`.
+- **`(schemacs subr)` gained `buffer-local-set-state` and
+  `buffer-local-restore-state`** (`subr.el:225`, `:253`), flat
+  VARIABLE VALUE pairs as Emacs writes them, over the tree's symbol-keyed
+  buffer slots.  It records every variable's local binding state before
+  setting any and evaluates values left to right; restore puts a local
+  value back or kills a newly-local slot.
+- **`buffer.scm` gained buffer-local accessors**
+  `buffer-left-margin-width` / `buffer-right-margin-width` /
+  `buffer-fringes-outside-margins` (and setters) for the DEFVAR_PER_BUFFER
+  variables `hideshow` sets.  `frame.scm` still reads window parameters for
+  `window-fringes`; the buffer-local `fringes-outside-margins` value is
+  read by hideshow only through the slot (named gap: the window query is
+  not wired to it).
+- **`simple.scm` gained `line-move-ignore-invisible`** (`simple.el:7840`,
+  a `define-custom` `*line-move-ignore-invisible*`, default #t) and
+  `line-move-1` now skips invisible whole lines when it is non-nil: the
+  forward and backward loops skip lines whose start is invisible, matching
+  Emacs's `next-line`/`previous-line` over a hidden hideshow block.  The
+  port's `line-move-1` remains simpler than the C's (no
+  `selective-display`, fields, intangibility or vertical-motion retry);
+  named departure in the source.  `line-move-visual`'s path already skips
+  invisible rows through `vertical-motion`.
+- **`progress-reporter-echo-area`'s default message function** in
+  `editfns.scm` now passes the reporter's finished text through
+  `(message "%s" text)`, because hideshow's `hs-hide-all` reports "61%" and
+  Emacs's `message` treats an unescaped `%` in a format string as a
+  directive (measured: Emacs itself signals the same if called directly).
+  The reporter tests still see the completed text.
+
+Named departures in hideshow itself:
+
+- **Overlay `modification-hooks`/`insert-in-front-hooks`/
+  `insert-behind-hooks` are stored, but this engine does not invoke them**:
+  editing text inside a hidden block does not automatically discard its
+  overlay as Emacs does.  `hs--discard-overlay-before-changes` is ported
+  and placed on the overlay; invoking overlay modification hooks when the
+  engine changes text is a primitive pass of its own (named).
+- **Indicators**: the fringe/margin drawing path is carried; on a
+  terminal `hs-minor-mode` switches the indicator type to margin and
+  adjusts `left-margin-width`, and a test with the headless display sees
+  the indicator overlays and their removal.  The margin string/fringe
+  bitmap is not verified pixel-for-pixel; the display-table ellipsis is.
+- **`hs-special-modes-alist` is a plain variable** (Emacs `defvar`,
+  deprecated); the old variable aliases are accessor pairs over the same
+  buffer slots because `define-obsolete-variable-alias` in this tree
+  shares parameter objects and these are buffer-locals.
+- **`hs-hide-all-non-comment-function`** is an accessor pair over a buffer
+  slot (so commentary's `setq-local` example works) rather than a global
+  `defvar` with buffer-local half.
+- **`hs--filter-function`'s menu filter** and the menu items work through
+  this tree's keymap/menu data (the filter value is a procedure); the
+  display of the popup itself is the front end's.
+- `hs-life-goes-on` is a Scheme macro (`save-match-data`/`save-excursion`
+  take body forms; `case-fold-search` is a `parameterize`), and the
+  obsolete functions/aliases are written with the tree's
+  `make-obsolete`/`define-obsolete-function-alias`.
+- **Display-table carrier strings** in Emacs are glyph vectors; this tree
+  has no glyph-vector display-table renderer.  `hs--get-ellipsis` reads the
+  slot and converts its glyphs with `glyph-char`/`glyph-face` as Emacs does,
+  which is enough for hideshow's ellipsis (the default empty table yields
+  the Unicode ellipsis, with the `hs-ellipsis` face when no glyph face is
+  set).
+
+Not carried from `disp-table.el`: `standard-display-8bit` and the
+terminal-escape helpers `standard-display-g1`/`-graphic`/`-underline`/
+`create-glyph`/`standard-display-european`/`standard-display-by-
+replacement-char` (they need the terminal escape/glyph table and unibyte
+display path), and `describe-display-table`/`describe-current-display-
+table` (the former's `describe-vector` walk exists, but `window-display-
+table`/`buffer-display-table` and the help rendering are not carried).
+`make-glyph-code` packs the face id in Emacs's six bits (`< 64`) and uses
+a `(CHAR . FACE-ID)` cons for larger ids, as `disp-table.el:288` does.
+
+# fileloop.el, and project.el's remaining wiring (2026-12-20)
+
+`project.el`'s fileloop/iterator and eshell seams were still stubs after
+those dependencies landed; this pass closes them and ports `fileloop.el`
+whole.
+
+## `schemacs/fileloop.scm` (NEW, `lisp/fileloop.el` whole)
+
+- Ported in Emacs's order: `fileloop--list-to-iterator`,
+  `fileloop-initialize`, `fileloop-next-file`, `fileloop-continue`,
+  `fileloop-initialize-search`, `fileloop--case-fold` and
+  `fileloop-initialize-replace`, with the `fileloop-revert-buffers`
+  `define-custom` (`*fileloop-revert-buffers*`).
+- **Generator condition adaptation**: `fileloop--list-to-iterator` is an
+  `iter-defun` on `(schemacs core generator)`. `fileloop-next-file`'s
+  Emacs `(condition-case nil (iter-next ...) (iter-end-of-sequence nil))`
+  catches the generator's record condition with
+  `(guard (e ((iter-end-of-sequence? e) #f) (else (raise e))) ...)`.
+- **Named departure**: `switch-to-buffer-preserve-window-point` is not a
+  variable in this tree's `switch-to-buffer`, so the Emacs `let` binding
+  it around the switch in `fileloop-continue` is omitted. The
+  `default-directory`/buffer switching, temp `*next-file*` visit, revert
+  prompt, `file-missing`/`file-error` warning path and `delay-warning`
+  are ported.
+- `fileloop--list-to-iterator` tests `(pair? list)` rather than a bare
+  Scheme list value (`'()` would be true and pop past the end).
+- New primitives it uses: `*baud-rate*` in `dispnew.scm` (cus-start's
+  `baud-rate` custom; default 19200 as the pgtk front end sets; the tty
+  baud-rate probe `init_baud_rate` is not ported), `*search-slow-speed*`
+  and `*search-slow-window-lines*` in `isearch.scm` (the isearch.el
+  defcustoms), and `*multi-query-replace-map*` in `replace.scm`.
+
+## `replace.scm`: multi-buffer query replacement
+
+- `*multi-query-replace-map*` (`replace.el:2843`) is a child of
+  `*query-replace-map*` with `Y -> automatic-all`, `N -> exit-current`.
+- `perform-replace` now carries Emacs's two multi-buffer pieces:
+  the start-of-call check of the last input event through
+  `lookup-key map (vector last-input-event) t` (`keyboard.scm` installs
+  `*last-input-event-function*`), which sets `query-flag` nil and
+  `multi-buffer` t when the previous answer was `automatic-all`; and the
+  `automatic-all` / `exit-current` branches, setting `multi-buffer` and
+  returning it as the C does.
+- **Match-data clobber found by the port**: `isearch-lazy-highlight-update`
+  ran string searches with the match data not saved, and
+  `perform-replace` calls `replace-highlight` between `set-match-data`
+  and `match-substitute-replacement`; the 0-based string match data then
+  reached `make-buffer-string` as buffer positions (a negative index).
+  Emacs wraps its lazy loop in `save-match-data` (`isearch.el:4338`); the
+  port does too. The project query-replace test is the regression.
+
+## `project.scm` wiring and remaining gaps
+
+- `project--files-safe` is the real `iter-defun` again (yielding regular
+  files from `(project-files (project-current t))`).
+- `project-search` and `project-query-replace-regexp` call
+  `fileloop-initialize-search`/`-replace` and `fileloop-continue`
+  directly; the invented `*project--fileloop-*-function*` seams are gone.
+- `project-eshell` calls `eshell` directly under the project root with
+  `*eshell-buffer-name*` parameterized to `(project-prefixed-buffer-name
+  "eshell")`; the `*project--eshell-function*` seam is gone.
+- Added the missing `defgroup project` and `defgroup project-vc` forms.
+- The header's stale "grep/fileloop/generator/eshell unported" claims are
+  updated. Remaining named project.el gaps: partial `vc`/`vc-git`/`vc-hg`,
+  xref seams (`xref-show-xrefs`/`xref-matches-in-files` not ported;
+  both are in and wired as of 2026-12-20 - see the xref section at the
+  end of this file), `project-list-buffers-ibuffer` (ibuffer), and
+  `tags-table-list` (etags).
+
+Tests: `test/fileloop-test.scm` (8, new and registered);
+`test/progmodes/project-test.scm` (72, with generator/fileloop/eshell
+rows, including multi-file query replacement measured on Emacs 31.1).
+
+# xref.el's match collection and the *xref* buffer (2026-12-20)
+
+The partial `schemacs/progmodes/xref.scm` (previously only
+`xref--find-ignores-arguments` with invented project seams) is now the
+tranche `project.el`'s `project-find-regexp` and
+`project-or-external-find-regexp` need: the location and item types and
+generics, `xref-matches-in-files` with its parse/sort/convert pipeline,
+`xref--find-ignores-arguments`, the history functions and the *xref*
+buffer (`xref--show-xref-buffer`, `xref--show-xrefs`, the mode and its
+navigation commands). `project.scm` now calls `xref-matches-in-files`
+and `xref-show-xrefs` directly and installs the project API into xref's
+seam parameters at the end of its library.
+
+## What landed
+
+- **`schemacs/progmodes/xref.scm`**: locations as EIEIO classes
+  (`xref-file-location`, `xref-buffer-location`, `xref-bogus-location`),
+  `xref-item`/`xref-match-item`, the generic dispatch (`xref-location-marker`,
+  `xref-location-group`, `xref-location-line`, `xref-match-length`,
+  `xref-backend-*`), `xref--alistify`, `xref--search-property`,
+  the options and hooks, history (`xref-push-marker-stack`,
+  `xref-go-back`/`-forward`, `xref-global-history`,
+  `xref-window-local-history`), `xref-show-xrefs`/`xref--show-xrefs`/
+  `xref--show-defs`, the *xref* buffer mode/map and its commands,
+  `xref--revert-buffer`, `xref--apply-truncation`, `xref--insert-xrefs`,
+  `xref--analyze`, `xref-matches-in-files` and its helpers
+  (`xref--parse-hits`, `--sort-hits`, `--process-file-region`,
+  `--regexp-to-extended`, `--regexp-syntax-dependent-p`,
+  `--convert-hits`, `--collect-matches`, `--collect-matches-1`,
+  `--find-file-buffer`), and `xref--find-ignores-arguments`.
+- **`schemacs/progmodes/grep.scm`**: `grep-expand-template` (`grep.el:1214`)
+  was added with the `<C> <D> <F> <N> <X> <R>` substitutions; the regexp
+  options obey `case-fold-search` + `isearch-no-upper-case-p` and
+  `grep-highlight-matches`, and `null-device` is the tree's variable.
+- **`schemacs/core/rx.scm`**: `rx--parse-any` and
+  `rx--normalize-char-pattern` accept Scheme character objects as the
+  character literals Emacs's rx receives as fixnums (a `#\b` in an `in`
+  form previously reached the `any` arm as a symbol/character mismatch).
+- **`schemacs/progmodes/project.scm`**: removed the invented
+  `*project--xref-show-xrefs-function*`/`-matches-in-files-` seams;
+  `project-find-regexp` and `project-or-external-find-regexp` call
+  `xref-show-xrefs`, and `project--find-regexp-in-files` calls
+  `xref-matches-in-files`; the six xref project seam parameters are
+  installed at the end of the library.
+
+## Departures, all named in the header
+
+- `xref--history` is a plain variable (set, never let-bound); the
+  `defvar-local` state of the xref buffer is a parameter plus a
+  buffer-local accessor pair; `*xref--last-file-buffer*`,
+  `*xref--hits-remote-id*` and `*xref--hits-file-prefix*` are dynamic
+  parameters as Emacs let-binds them.
+- `xref--show-xref-buffer` sets `default-directory` directly instead of
+  Emacs's zero-delay timer; `xref--show-common-initialize` uses
+  `buffer-disable-undo` because `buffer-undo-list` is not a variable
+  here; the mode is a real `define-derived-mode` over `special-mode`
+  (its map/hook are supplied explicitly, as this tree's macro requires).
+- `xref--show-pos-in-buf`'s two local display action functions are
+  registered with `(schemacs window)`'s action registry at load;
+  `display-buffer` otherwise has no symbol-to-function way to find them.
+- `xref-after-jump-hook`'s standard is `(lambda () (recenter #f))`
+  because this tree's `recenter` takes its ARG required; the pulse
+  highlight is not carried, and `xref-after-return-hook` is empty.
+- `xref--regexp-syntax-dependent-p` declares its rx character literals
+  as Scheme characters; `xref--alistify` compares group keys with
+  `equal?` (Emacs uses an `equal` hash table).
+- `xref--show-location`'s and `xref--revert-buffer`'s `user-error`
+  handlers use `condition-case` with the real condition type; the
+  tree's `error-has-type-p` is for error records, not for the Guile
+  compound exceptions a `guard` catches.
+
+Not carried (list in the file header): the `xref-find-*` commands and
+the backend-independent prompting helpers, `xref-matches-in-directory`,
+the etags default backend, `xref-mouse-mode`/`xref-edit-mode`, the
+bottom/completing-read definitions displays, `xref-query-replace-in-results`
+(and its private `xref--outdated-p`/`xref--buf-pairs-iterator`/
+`xref--query-replace-1`), `xref-revert-buffer`/`-restore-point`,
+xref's imenu/add-log mode wiring, and the pulse highlight.
+
+## Tests
+
+`test/progmodes/xref-test.scm` (30, new and registered): the location
+and item types, marker placement, the regexp and ignores helpers
+(Emacs-measured), `xref-matches-in-files` on multi-match and
+multi-space fixtures (summaries, columns, lengths, xref-match face),
+and the *xref* buffer through a `<test-display>` (mode, read-only,
+grouping/line numbering, text properties, match count, navigation,
+goto, show-xrefs/history). `test/progmodes/project-test.scm` was
+updated to the real xref and now has 72 passes; `grep-test` 5, `rx-test`
+61, `loadup-test` 16.
+
+# xref commands, and two shared fixes they found (2026-12-20)
+
+The command surface of xref.el is now ported in
+`schemacs/progmodes/xref.scm`: `xref-read-identifier`, the
+`xref-find-definitions` family, `xref-find-references`,
+`xref-find-by-kind`, `xref-find-apropos`, the mouse commands,
+`xref-mouse-mode`/`global-xref-mouse-mode`, and the key bindings.
+
+## What landed
+
+- `xref--prompt-p`, `xref-read-identifier`, `xref--create-fetcher`,
+  `xref--find-xrefs`, `xref--find-definitions`, `xref--not-found-error`,
+  `xref-find-definitions`, `-other-window`, `-other-frame`,
+  `xref--read-kind`, `xref-find-by-kind`, `xref-find-references`,
+  `xref-find-definitions-at-mouse`, `xref-find-references-at-mouse`,
+  `xref-mouse-mode-map`, `xref-mouse-mode`,
+  `global-xref-mouse-mode`, `xref-find-apropos`, `xref-apropos-regexp`,
+  the histories `xref--read-identifier-history`/`-read-pattern-history`,
+  and the backend generics are exported.
+- Bindings are flat in `*default-keymap*`: `M-.`, `M-,`, `C-M-,`,
+  `M-?`, `C-M-.`, `M-g .` and `M-g M-.`, `C-x 4 .`, `C-x 5 .` (the tree
+  has no `esc-map`/`goto-map`/`ctl-x-4-map` objects).
+
+## Departures and fixes
+
+- **Function obarray**: `xref--create-fetcher` dispatches
+  `definitions`/`references`/`apropos`/`xrefs-by-kind` with a `case`
+  instead of `intern`-ing `xref-backend-NAME`.
+  `xref--prompt-p` resolves `*this-command*` (a procedure or command
+  record here, a symbol in Emacs) through `%xref-command-symbol` before
+  comparing with `xref-prompt-for-identifier`.
+- **`xref-find-apropos`** omits the pre-28 `version<` branch (this tree
+  is Emacs 31) and calls the backend with the pattern directly.
+- **Not carried**: `xref-find-references-and-replace`,
+  `xref-query-replace-in-results` (with its private iterator/outdated
+  helpers, blocked on `isearch-filter-predicate` and
+  `replace-re-search-function`), `xref-matches-in-directory`, the
+  etags backend, edit mode, alternate display functions and pulse.
+- **`schemacs/core/rmc.scm`** omitted Emacs's rebinding of
+  `this-command` and `real-this-command` around the minibuffer read
+  (`rmc.el:352`). The recursive command loop inside
+  `read-from-minibuffer` overwrote `*this-command*`, which made
+  `xref-find-by-kind` prompt for an identifier after reading the kind
+  (its prompt was inside the same interactive expression). It is a
+  `parameterize` around the read now, and the new test pins it.
+- **`schemacs/apropos.scm`**: `apropos-parse-pattern` answered the
+  unspecified value because its body ends in `set!`; Emacs's ends in
+  `setq` and returns the regexp, which `xref-apropos-regexp` relies on.
+  It now returns `apropos-regexp`.
+
+## Tests
+
+`test/progmodes/xref-test.scm` is 50 (the new commands group exercises
+a fake eql-specialized backend through the real command loop with a
+`<test-display>`, including interactive `xref-find-by-kind` and
+`xref-find-apropos`, mouse commands, key bindings, the mouse minor
+mode, and the rmc `this-command` restoration). `test/apropos-test.scm`
+is 8 with the return-value row. Targeted suites: project 72, grep 5,
+files 128, novice 7, loadup 16.
+
+
+# Handoff - xref query-replace, its display alternatives and replace's skips
+# (2026-12-21)
+
+The remaining xref.el work besides the etags backend and edit mode is in:
+`xref-query-replace-in-results` (and its iterator, outdated check and
+`xref--query-replace-1`), `xref-find-references-and-replace`,
+`xref-show-definitions-buffer-at-bottom`, `xref-show-definitions-completing-read`,
+`xref-select-and-show-xref`, the `xref-revert-buffer` alias and the xref
+mode's imenu/add-log hooks.  The prerequisites landed in `replace.scm`,
+`isearch.scm`, `keyboard.scm`, `add-log.scm` and `which-func.scm`.
+
+## What landed
+
+- **`replace.scm`**:
+  - `*replace-search-function*` and `*replace-re-search-function*` are
+    parameters (Emacs defvars xref `let`-binds); `replace-search` calls the
+    matching custom function with `(SEARCH-STRING LIMIT t)` when set, exactly
+    as Emacs's `replace-search` does (it does not pass backward to the custom
+    function).
+  - `*query-replace-skip-read-only*` is a `define-custom` parameter, and
+    `perform-replace`'s three skip clauses (read-only property,
+    `isearch-filter-predicate`, and invisible text via
+    `search-invisible`/`isearch-range-invisible`) are carried.  The end message
+    includes Emacs's `" (skipped N read-only, M invisible, K filtered out)"`
+    suffix; `replace-dehighlight` calls `isearch-clean-overlays`.
+  - `query-replace-read-from-default` and
+    `query-replace-read-from-regexp-default` became parameters (dynamic
+    defvars), read by calling; xref and project parameterize them.
+  - **Return value / stack placement corrected to Emacs:** a natural end of
+    the search no longer clears `keep-going` (it only stops the loop), and
+    the stack is pushed/reset only in the interactive `query` path, with
+    `replaced-this` capturing the query response.  This makes `perform-replace`
+    return the stack to multi-buffer callers (`xref--query-replace-1` and
+    `fileloop`) as Emacs does, while an automatic replacement returns nil.
+  - Departures still standing: `replace-regexp-function`, lax-whitespace and
+    char-fold search are not carried; `query-replace-show-preview` is absent;
+    the two display strings in the stack (`search-string-replaced` /
+    `next-replacement-replaced`) are not filled in the port's query loop.
+- **`isearch.scm`**:
+  - `*isearch-filter-predicate*` parameter plus the buffer-local accessor pair
+    `isearch-filter-predicate`/`set!isearch-filter-predicate` (a mode's
+    `setq-local` writes the slot keyed by the unstarred name; magit-mode
+    already does so).
+  - `isearch-search-core` now carries Emacs's filter retry loop: a refused
+    match is retried from its end (or one character on for an empty match).
+  - `isearch-lazy-highlight-update` filters matches through the predicate.
+  - `isearch-range-invisible`/`isearch-filter-visible` coerce marker
+    arguments (match-data passes markers; Scheme comparisons reject them).
+- **`keyboard.scm`**: added `*last-input-event*`, set in `read-key-event` to
+  the decoded Lisp event (raw mouse event lists preserved; terminal raw
+  strings and Gtk packed integers become the event via `key-event->key`), and
+  installed `*last-input-event-function*` to return it.  Previously the seam
+  returned `*last-read-event*` (terminal: a string like `"\r"`), so
+  `perform-replace`'s `(lookup-key map (vector last-input-event) t)` raised
+  "a key is a sequence of events" after a prompt on tty.
+- **`vc/add-log.scm`, `progmodes/which-func.scm`**: `add-log-current-defun-function`
+  is now a parameter plus buffer-local accessor pair
+  (`add-log-current-defun-function`/`set!add-log-current-defun-function`);
+  which-func and add-log read through it, so mode-local setters and the xref
+  buffer's `setq-local` take effect.
+- **`xref.scm`**:
+  - `xref--outdated-p`, `xref--buf-pairs-iterator`, `xref--query-replace-1`,
+    `xref-query-replace-in-results` (bound to `r` in
+    `xref--xref-buffer-mode-map`), `xref-find-references-and-replace`.
+  - `xref-show-definitions-buffer-at-bottom` (uses the already-ported
+    `display-buffer-in-direction` + `fit-window-to-buffer`),
+    `xref-show-definitions-completing-read` with
+    `xref--completing-read-group`, obsolete aliases `xref--show-defs-buffer-at-bottom`,
+    `xref--show-defs-minibuffer`, `xref--mouse-2`; `xref-select-and-show-xref`
+    is a `define-command` (its `(interactive "e")` needs the command macro);
+    `xref-revert-buffer` aliases `revert-buffer`.
+  - xref mode installs `imenu-prev-index-position-function`,
+    `imenu-extract-index-name-function` and
+    `add-log-current-defun-function`; `xref--add-log-current-defun` is added
+    and uses the project seam `%xref-project-current` / `%xref-project-root`.
+  - `xref--query-replace-1` uses `parameterize` for
+    `*query-replace-lazy-highlight*`, `*isearch-filter-predicate*` (markers
+    coerced by `%xref-position`) and `*replace-re-search-function*`; the
+    custom search function loops over the pair list and uses
+    `re-search-forward` with the pair's marker as bound and NOERROR passed.
+  - `xref--buf-pairs-iterator` returns `#f` when exhausted (not the
+    unspecified value, which is true in Scheme) and action keywords are the
+    quoted symbols `':next` / `':cleanup`.
+  - Not carried still: `xref-matches-in-directory`/the find+grep template,
+    `xref-references-in-directory`, `xref-etags-mode`, xref edit mode
+    (blocked on `occur-edit-mode`/`occur-after-change-function`),
+    `xref-revert-buffer-restore-point` (`revert-buffer-restore-functions` is
+    unported), the etags backend and pulse highlight.  `xref--add-log-current-defun`
+    calls the project seam installed by project.scm, so a session without
+    project loaded will signal as xref's other project calls do.
+
+## Tests and verification
+
+- `test/progmodes/xref-test.scm` 62 (query-replace fixture with two buffers
+  and match items, iterator cleanup, stale summary, completing-read default
+  pick, at-bottom transient mode, alias, group helper, mode imenu/add-log
+  wiring; every behavioral expectation measured on Emacs 31.1 first).
+- `test/replace-test.scm` 26 (filter skip, skip-read-only, invisible skip
+  with `search-invisible` nil vs t).
+- `test/isearch-test.scm` 11 (filter retry loop: first match refused, second
+  found; buffer-local predicate accessor).
+- `test/fileloop-test.scm` 9: its second replace case expected
+  `fileloop-continue` to return after `!` without an error; measured on
+  Emacs 31.1 `fileloop-continue` raises "All files processed" after
+  replacing the sole file (the perform-replace return is the stack), so the
+  test now expects that message and still asserts the file content.
+- Targeted suites green: project 72, add-log 4, which-func 8, xref 62,
+  replace 26, isearch 11, fileloop 9, tty-editor 432, mouse 92,
+  window-display 38, loadup 16.
+- Full suite battery was run before the test/fileloop expectation fix: all
+  suites passed except that fileloop ABORTED; fileloop then passed alone
+  after the expectation fix.  Targeted pty checks `imports scratch
+  query-replace query-replace-quit query-replace-prompt
+  query-replace-pair-default replace-string isearch-ring isearch-regexp`
+  pass 9/9 after the keyboard `*last-input-event*` fix (before it, the five
+  query/replace checks failed on "a key is a sequence of events").
+- `schemacs/imports.scm` regenerated (275 libraries, 13184 names) and
+  compiled.
+
+# xref edit mode, revert restore hooks, and Occur Edit (2026-12-21, later)
+
+## What landed
+
+- **`schemacs/replace.scm`**: the Occur Edit mode half of `replace.el`
+  (`occur-edit-mode-map`, `occur-edit-mode-hook`, `occur-edit-mode`,
+  `occur-cease-edit`, `occur-after-change-function`, and the `e`,
+  `C-c C-c`, `C-o` map bindings).  `occur-edit-mode-map`'s Emacs parent
+  is `text-mode-map`; replace.scm cannot import text-mode.scm (files
+  imports replace), so `*occur-edit-mode-map-parent*` is a parameter
+  installed by `text-mode.scm` as it loads, applied in the mode body.
+  When text-mode has not loaded, the body falls back to an empty
+  `make-sparse-keymap` rather than leaving `define-derived-mode`'s
+  occur-mode-map parent (Emacs's text-mode-map is empty here apart from
+  its menu).
+- **`schemacs/files.scm`**: `revert-buffer-restore-functions` as the
+  parameter `*revert-buffer-restore-functions*`,
+  `revert-buffer-restore-read-only`, and the run/reverse-run wiring in
+  `revert-buffer` (`files.el:7232`, `:7307`).
+- **`schemacs/progmodes/xref.scm`**: `xref-edit--prepare-buffer-done` as
+  a buffer-local accessor pair, `xref-edit--prepare-buffer`,
+  `xref-edit-mode-map`/`xref-edit-mode-hook`/`xref-edit-mode`,
+  `xref-change-to-xref-edit-mode`, `xref-edit-save-changes`,
+  `xref-edit--before-change-function`, the `e` binding, and the existing
+  `xref-revert-buffer-restore-point` wired into
+  `xref--xref-buffer-mode`; `xref--revert-buffer` resets
+  `xref-edit--prepare-buffer-done` before reverting.
+
+## Departures
+
+- **`xref-edit--prepare-buffer` and `xref-edit--before-change-function`
+  use `with-silent-modifications`** instead of Emacs's literal
+  `(let ((inhibit-read-only t) (buffer-undo-list t)) ...)`.  This tree
+  has no `buffer-undo-list` let-binding; `with-silent-modifications`
+  restores the undo list and modified flag, binds `inhibit-read-only`,
+  and also binds `inhibit-modification-hooks` (which prevents the
+  before-change property writer from recursively invoking itself).
+  Emacs's `buffer-undo-list t` suppresses undo recording only; the
+  observable resulting buffer state is the same.
+- **`xref-edit-mode-hook` is a parameter** (as the tree's dynamic
+  variables are), because `run-mode-hooks` and `add-hook` read a hook's
+  value through a parameter; Emacs's plain `defvar` cannot be mutated
+  buffer-locally here.
+- **`xref-edit-mode`'s `e` key is bound after the command definition**
+  (at the end of the edit-mode section) because a Scheme keymap stores a
+  command's procedure, not its symbol; Emacs binds it inside the map
+  definition and resolves the symbol later.
+- **`revert-buffer-restore-read-only` tests `local-variable-p`** for
+  `read-only-mode--state` where Emacs tests `(boundp
+  'read-only-mode--state)`; the slot is created by `read-only-mode`,
+  and a present false value is still restored.
+- **`occur-edit-mode-map`'s `C-c C-f` (`next-error-follow-minor-mode`)
+  and `[menu-bar occur]` entry are not carried**, and
+  `occur-mode-map`'s `c` (`clone-buffer`), for the unported packages /
+  primitive named in replace.scm.
+
+## Bug fixed on the way
+
+- `occur-after-change-function`'s shrink-wrapping called Guile's
+  `substring` with the Emacs `(substring text prefix-len nil)` /
+  negative-end idiom.  It now uses `(schemacs fns)`'s `%substring`
+  (Emacs substring semantics, including nil end and negative indices),
+  matching `replace.el:1773`.  With a prefix-only match, the old code
+  raised `(substring "" 0 #f)`.
+- Both `revert-buffer-restore-read-only` and
+  `xref-revert-buffer-restore-point` answered a `when`'s unspecified
+  value when there was nothing to restore; `revert-buffer` calls every
+  non-nil result as a thunk, so an empty state caused "Wrong type to
+  apply".  Both now answer `#f` explicitly (`if ... #f`), matching
+  Emacs's nil.
+
+## Tests
+
+- `test/files-test.scm`: new `schemacs_editor_files_revert_restore` group
+  (restorer ordering, text revert, read-only flag and state preserved).
+- `test/occur-test.scm`: new `schemacs_editor_occur_edit` group (mode
+  switch, prefix read-only, local after-change hook, source line update,
+  `occur-cease-edit` back to read-only occur-mode); the suite now sets a
+  `<test-display>` for the display path.
+- `test/progmodes/xref-test.scm`: new `schemacs_progmodes_xref_edit`
+  group (e binding, mode switch and writability, prepared group/prefix
+  properties, editing a summary updates the source buffer's line,
+  occur-target property, save-changes back to xref mode, revert restores
+  point via the restore-hook).
+- Targeted runner results: files-test 134, replace-test 26, occur-test
+  28, xref-test 74, loadup-test 16.  `schemacs/imports.scm` regenerated
+  (275 libraries, 13201 names) and compiled; `gen-imports --check`
+  clean.
+
+# Grep defaults, xref directory searches, and Dired's search cluster
+# (2026-12-21)
+
+## What landed
+
+- **`schemacs/progmodes/grep.scm`**: the option defaults and
+  `grep-compute-defaults` that `xref-matches-in-directory` needs:
+  `*grep-command*`, `*grep-command-position*`, `*grep-template*`,
+  `*grep-use-null-device*`, `*grep-use-null-filename-separator*`,
+  `*grep-find-command*`, `*grep-find-template*`, `*grep-find-use-xargs*`,
+  `grep-quoting-style`, `grep-host-defaults-alist`, `grep-apply-setting`,
+  `grep-probe`, `grep-hello-file`, `grep-compute-defaults`,
+  `rgrep-find-ignored-directories`, and `*find-name-arg*`.
+  `*grep-highlight-matches*` is back to Emacs's `auto-detect` default and
+  `grep-process-setup` calls `grep-compute-defaults` as Emacs's does.
+  `find-program` is now actually defined (its export had been an
+  unbound name) and `grep-expand-template` passes `grep-quoting-style`
+  to `shell-quote-argument` for `<R>`.
+- **`schemacs/progmodes/xref.scm`**: `xref--rgrep-command`,
+  `xref-references-in-directory-grep`,
+  `xref-references-in-directory-semantic` (signals: semantic is not
+  ported), `xref-references-in-directory`,
+  `*xref-references-in-directory-function*`, `xref-matches-in-directory`,
+  and the obsolete aliases `xref-collect-references` and
+  `xref-collect-matches`.
+- **`schemacs/dired-aux.scm`**: the search/replace cluster
+  (`dired-aux.el:3881'-`:4044'): `dired-do-search`,
+  `dired-do-query-replace-regexp`, `dired-do-find-regexp` and
+  `dired-do-find-regexp-and-replace`; `schemacs/dired.scm` binds `A` and
+  `Q`, adds the two Operate-menu items, and `command.scm` carries the
+  four `%command-autoloads` entries.
+
+## Departures
+
+- **`*find-name-arg*` lives in grep.scm** as a placement departure:
+  `find-name-arg` is `find-dired.el`'s defcustom, find-dired.el is not
+  ported, and `xref--rgrep-command` is its reader.
+- **`grep-hello-file`'s local arm uses a temporary file** with a
+  "Copyright" line rather than `(expand-file-name "HELLO"
+  data-directory)`: this tree has no `data-directory` and ships no HELLO.
+  The remote branch uses `make-temp-file` as Emacs does; the Android
+  branch is not carried (`system-type` is GNU/Linux here).
+- **`grep-compute-defaults` omits the Solaris `grep` re-probe and the
+  Windows quoting arms**, for the same reason (`system-configuration`
+  and `system-type` are not variables in this tree).
+- **`xref-references-in-directory-semantic` signals** that
+  `semantic/symref` is not ported, and
+  `*xref-references-in-directory-function*` defaults to
+  `xref-references-in-directory-grep` where Emacs defaults to semantic.
+- **`grep-compute-defaults` uses `%assq` for the host alists**:
+  `grep-host-defaults-alist` entries have a non-cons `#f` (Emacs nil)
+  as their first element when the local defaults are recorded, and
+  Guile's `assq` refuses a non-pair element where Emacs's skips it.
+  `grep-apply-setting` also normalises the starred parameter symbol
+  `*grep-command*` to the unstarred key `grep-command`.
+- **`dired-do-find-regexp-and-replace` calls `custom--standard-value`**
+  for `*xref-show-xrefs-function*` (the standard value is a procedure
+  in this tree, not an expression for `eval`), as the closest analogue
+  of Emacs's `(custom--standard-value 'xref-show-xrefs-function)`.
+
+## Tests
+
+- `test/progmodes/grep-test.scm` 10 (+5): `grep-probe`'s status
+  comparison, `grep-hello-file`, `*find-name-arg*`,
+  `rgrep-find-ignored-directories` filtering and `grep-compute-defaults`'
+  answers on this host.  The computed command/template strings match
+  Emacs 31.1's own `grep-compute-defaults` values on this machine.
+- `test/progmodes/xref-test.scm` 79 (+5): `xref-matches-in-directory`
+  (all files, ignores, symbol delimiter), the default grep references
+  function, and `xref-references-in-directory-grep`.
+- `test/dired-aux-test.scm` 47 (+4): `dired-do-search`,
+  `dired-do-find-regexp`, `dired-do-query-replace-regexp` with `Y`
+  (`automatic-all`) across marked files, and
+  `dired-do-find-regexp-and-replace`; `test/dired-mode-test.scm` 85
+  (the Operate menu's two new items and the full bar names now that the
+  project import loads `menu-bar`).
+- `test/loadup-test.scm` 16, `test/progmodes/project-test.scm` 72,
+  `test/net/tramp-sh-test.scm` 154, `test/external/magit/magit-dired-test.scm`
+  2, `test/shell-test.scm` 12.
+- `schemacs/imports.scm` regenerated (275 libraries, 13226 names) and
+  compiled; `gen-imports --check` clean.
+
+# color.el, pulse.el, and xref's pulse highlight (2026-12-21)
+
+The last named xref departure - `xref-pulse-momentarily` was a stub
+returning #f and `xref-after-return-hook`/`xref-after-jump-hook` omitted
+it - is closed.  Bottom-up:
+
+## What landed
+
+- **`schemacs/core/float-sup.scm`** (new, mirrors `lisp/emacs-lisp/
+  float-sup.el`): `float-pi`, `pi`, `float-e`, `degrees-to-radians`,
+  `radians-to-degrees`.  The two conversion names are procedures here:
+  Emacs is a Lisp-2 and defines each as a `defconst` factor plus a
+  same-named macro; Scheme cannot bind one name as both, so the procedure
+  performs the multiplication and the factors are private.  `pi` gets
+  `make-obsolete-variable` as in Emacs; `internal-make-var-non-special`
+  and the `provide` are not carried.
+- **`schemacs/color.scm`** (new, mirrors `lisp/color.el` whole):
+  `color-name-to-rgb`, `color-rgb-to-hex`, `color-complement`,
+  `color-blend`, `color-gradient`, `color-hue-to-rgb`,
+  `color-hsl-to-rgb`, `color-complement-hex`, `color-rgb-to-hsv`,
+  `color-rgb-to-hsl`, the sRGB/XYZ/Lab/xyY/LCh conversions, the CIEDE2000
+  distance, the Oklab four, `color-clamp` and the saturate/desaturate/
+  lighten/darken helpers.  `color-cie-ε`/`color-cie-κ` are spelled
+  `color-cie-epsilon`/`color-cie-kappa` and the local `L*a*b*` names are
+  ASCII; formulas and numbers are Emacs's (rounded to millionths in the
+  tests).
+- **`schemacs/xfaces.scm`**: `color-values` (`faces.el:1941`'s function,
+  placed here like `defined-colors`).  Terminal arm is `tty-color-values`;
+  the graphic arm answers from `tty-colors`' X11 name table, after
+  `tty-color-canonicalize` (case and blanks), because there is no X/Gdk
+  colour query here - the same substituted table `defined-colors` uses.
+- **`schemacs/faces.scm`**: `face-extend-p` and the programmatic bodies
+  of `set-face-background`, `set-face-foreground`, `set-face-underline`,
+  `set-face-inverse-video` and `set-face-extend` (pulse needs background,
+  extend and `face-extend-p`).  Their interactive specs are not carried:
+  they call `read-face-and-attribute`, which needs help-fns' face reader.
+- **`schemacs/pulse.scm`** (new, mirrors `lisp/pulse.el` whole):
+  `pulse-available-p`, `*pulse-flag*`, the two faces, `*pulse-iterations*`,
+  `*pulse-delay*`, the momentary overlay state, `pulse-reset-face`,
+  `pulse-momentary-highlight-overlay`, `pulse-tick`,
+  `pulse-momentary-unhighlight`, `pulse-momentary-highlight-one-line`,
+  `pulse-momentary-highlight-region`, `pulse-command-advice-flag`,
+  `pulse-line-hook-function`, `*pulse-face-duration*` and `pulse-faces`.
+  Dynamic options are starred parameters read by calling; the transient
+  globals are plain definitions as in Emacs.
+- **`schemacs/progmodes/xref.scm`**: `xref-pulse-momentarily` is Emacs's
+  body (`xref.el:635`), and both `*xref-after-jump-hook*` and
+  `*xref-after-return-hook*` have Emacs's defaults with it.  The pulse
+  library is loaded on demand through `resolve-module` inside the
+  function - Emacs's autoload - rather than imported at the top of xref,
+  so loading xref does not load pulse before a frame exists.  `resolve-
+  module`/`module-ref` added to its `(guile)` import and
+  `back-to-indentation` to its imports; `*xref-current-item*` is declared
+  before the hooks (a small placement departure, since Emacs declares the
+  variable after the function that uses it) and exported so user code can
+  see it.
+
+## Named departures
+
+- **`pulse-flag`'s default is evaluated when pulse loads**, as in Emacs;
+  because this tree's `(schemacs imports)` imports all editor libraries
+  during the boot before a user's init file or theme is read, the
+  default is `(pulse-available-p)` on the initial default face (false in
+  a batch session and when the default face has no background, as measured
+  on Emacs batch).  On a session whose frame has a default background at
+  load it is true.  If pulse is loaded later (custom `imports.scm`, or
+  directly), it sees the frame's colours.  `pulse-momentary-highlight-
+  overlay` also re-checks `pulse-available-p` at call time, so the
+  unchanging-highlight fallback is used wherever there is no colour.
+- `degrees-to-radians`/`radians-to-degrees` are procedures, not Emacs's
+  constant+macro pair (see above).
+- `xfaces`' graphic `color-values` uses the X11 name table rather than an
+  X server / Gdk parse (no X client in this tree); numeric `#RGB`/`rgb:`/
+  `rgbi:` forms are parsed by `tty-colors`' `color-values-from-color-spec`
+  and match Emacs.
+- The convenience face setters are plain functions without their
+  interactive specs; `read-face-and-attribute` and its help-fns reader
+  are not ported.
+
+## Tests
+
+- `test/color-test.scm` (new, 27): `color-values` terminal and graphic
+  branches, `color-name-to-rgb`, hex, complements, blending, gradients,
+  HSV/HSL, XYZ, Lab, xyY, LCh, CIEDE2000 reference pair, Oklab, clamp and
+  the saturation/lightness helpers - every number Emacs 31.1's, compared
+  in millionths where floats are involved.
+- `test/pulse-test.scm` (new, 12): availability and option defaults,
+  `pulse-reset-face` with the start face and an explicit face, the
+  unchanging fallback (flag nil and never, original face/priority/hook
+  restore), the pulsing path and `pulse-tick`, one-line highlighting,
+  `pulse-line-hook-function`, and `pulse-faces` both immediate and
+  timer-deferred.
+- `test/progmodes/xref-test.scm` 80 (+1): both default hooks include
+  `xref-pulse-momentarily`.
+- `test/faces-test.scm` 65, `test/xfaces-test.scm` 19,
+  `test/face-remap-test.scm` 22, `test/custom-test.scm` 50,
+  `test/transient-test.scm` 160, `test/apps/tty-editor-test.scm` 432,
+  `test/loadup-test.scm` 16.
+- `schemacs/imports.scm` regenerated (278 libraries, 13296 names) and
+  compiled; `gen-imports --check` clean.  pty `imports scratch` 2/2.
+
+
+# Ediff region/window comparisons, and make-indirect-buffer's clone state
+# (2026-12-21)
+
+The last named Ediff gap is closed: `ediff-regions-wordwise`,
+`ediff-regions-linewise`, `ediff-windows-wordwise`, `ediff-windows-linewise`
+and `ediff-regions-internal` are ported in `schemacs/vc/ediff.scm` (in
+Emacs's `ediff.el:912'-`:1131'` order, before the Merge section), with
+`ediff-clone-buffer-for-region-comparison`,
+`ediff-clone-buffer-for-window-comparison`,
+`ediff-clone-buffer-for-current-diff-comparison`,
+`ediff-make-cloned-buffer`, `ediff-buffer-type`,
+`ediff-inferior-compare-regions`, `ediff-format-bindings-of` and the
+`*ediff-regions-internal-function*` seam in `ediff-util.scm`.
+
+## Departures and fixes
+
+- **`exit-recursive-edit` is a `define-command` now** (it was a
+  `case-lambda`), so `where-is-internal` and the command table see it
+  as Emacs's command does; `C-M-c` and `C-]` are bound globally in
+  `keyboard.scm` (they cannot be in `simple.scm` because simple is
+  below keyboard's key dispatch), matching Emacs's `simple.el` bindings.
+  `read-char-exclusive` is ported in `keyboard.scm` (`keyboard.c:11324`;
+  non-character events ignored; optional prompt and seconds timeout).
+- **`shrink-window-if-larger-than-buffer`** is in `xdisp.scm` (a
+  placement departure: it sits beside `fit-window-to-buffer`, which it
+  calls; the C is `window.c`).
+- **`insert-buffer-substring`** now coerces marker endpoints and
+  accepts a buffer name string as well as a buffer object (the C's
+  `validate_region`/`fix_position` arms); ediff's
+  `ediff-copy-to-buffer` passes the region's markers.
+- **`make-indirect-buffer`'s CLONE arm was missing `clone_per_buffer_values`'s
+  per-buffer fields.** It copied no mark (so a clone's mark was nil and
+  `ediff-clone-buffer-for-region-comparison`'s `(or (mark) (push-mark))`
+  produced an empty region and zero differences), no
+  `buffer-read-only` flag, and shared the base's buffer-local slot
+  alist object (later slot edits were independent only because
+  `set-buffer-local-value!` replaces the table entry, but the alist
+  itself was shared). It now copies a fresh alist, the read-only flag,
+  and rebuilds the mark marker in the clone (or leaves it unset when
+  the base's is), as `buffer.c:727'-`:758'` does. Regression rows are
+  in `test/buffer-test.scm` (`schemacs_editor_buffer_indirect_clone`).
+- **`ediff-diff.scm`'s local `begin` variables were renamed `beg`**
+  in `ediff-set-diff-overlays-in-one-buffer` and
+  `ediff-set-fine-overlays-in-one-buffer`: in a Lisp-1 a lexical
+  variable named `begin` shadows Scheme's `begin` syntax, so the
+  `(begin ...)` blocks in those loops became calls to the integer
+  position (`Wrong type to apply: 1`). The algorithm and order are
+  unchanged; this is the Lisp-1 spelling departure.
+- **Seam placement**: `ediff-regions-internal` lives in `ediff.scm`
+  (its Emacs home), which is above `ediff-util`; `ediff-inferior-compare-regions`
+  reaches it through `*ediff-regions-internal-function*`, the same way
+  `ediff-ptch` is reached through parameters. The seam is installed by
+  `ediff.scm` as it loads.
+- **`ediff-format-bindings-of`** uses this tree's `where-is-internal` and
+  `key-description`; the fallback string is `M-x FUNC-DEF` (the C's
+  `(format "M-x %s" func-def)`), where a procedure's printed form is
+  the object rather than a symbol name - the message text is the same
+  when Emacs names a symbol.
+- **`ediff-get-window-by-clicking` is ported** on Emacs's
+  `read--potential-mouse-event`, now in `keyboard.scm` (placement: `subr.el`'s
+  function, but `subr.scm` is below the reader and cannot call
+  `read-key-event`); it answers the display's raw event from
+  `*last-read-event*`. Still not carried: `ediff-submit-report` waits on
+  `reporter.el`; the VC revision internals remain the earlier stubs.
+- **Magit's indirect-buffer arm is enabled**: `magit-ediff--find-file`
+  now calls `make-indirect-buffer` with CLONE `t` when
+  `magit-ediff-use-indirect-buffers` is set, instead of signalling.
+- `ediff-hook.scm`'s Compare menu now carries the four region/window
+  items and their separators in Emacs's source order; the test's order
+  expectation is updated.
+
+Tests: `test/vc/ediff-test.scm` grew five rows (direct internal word/line,
+scripted interactive wordwise/linewise through `C-M-c`, and the window
+comparison on a fresh frame); `test/vc/ediff-wind-test.scm` 10 (the
+scripted mouse picker, with `test-display`'s `key-event->key` now giving a
+mouse event list its head symbol as the Gtk display does);
+`test/vc/ediff-hook-test.scm` 5; `test/buffer-test.scm` 60;
+`test/editfns-test.scm` 107; `test/external/magit/magit-ediff-test.scm` 9;
+`test/apps/tty-editor-test.scm` gained the `read-char-exclusive` group.
+`imports.scm` regenerated (278 libraries, 13306 names) and compiled.
+
+# 2026-12-21 - the Gtk wheel's latency: direct FFI for events, timers and the scroll bar
+
+`mwheel.el` already scrolled on Gtk, but very slowly.  The cause was
+guile-gi crossings (each a GOOPS generic dispatch plus foreign call,
+measured in the millisecond range) in three per-notch paths, not the
+Scheme scroll command itself.
+
+## What was crossing
+
+- The `scroll-event` handler called four guile-gi event getters per Gdk
+  event: `event:get-state`, `event:get-scroll-direction`,
+  `event:get-coords` (through `pgtk-posn-for`, even for smooth deltas
+  below one line), and `event:get-scroll-deltas`.  A touchpad can send
+  dozens of smooth sub-line reports per gesture.
+- `mwheel-scroll`'s click inhibition does `cancel-timer` +
+  `run-with-timer`, which reschedules the timer module's wake twice per
+  notch; `pgtk-arm-timer!` used guile-gi's `source-remove?` and
+  `timeout-add`.  A timed read deadline used `timeout-add` too.
+- A scroll bar thumb change called guile-gi's `range:set-value`; a
+  `statprof` sample put it at ~45% of the redisplay (~10 ms) for a
+  wheel notch.
+- The same guile-gi event getters were also on the key path
+  (`pgtk-event-keysym`, `pgtk-encode-event`) and every motion event
+  (`pgtk-event-pixel`).
+
+## What landed
+
+- **Gdk event accessors are direct GDK C calls** (`pgtk.scm`):
+  `gdk_event_get_state`, `gdk_event_get_coords`,
+  `gdk_event_get_button`, `gdk_event_get_keyval`,
+  `gdk_event_get_scroll_direction` and `gdk_event_get_scroll_deltas`,
+  resolved through `dynamic-func` on `libgdk-3.so.0` and called on
+  `(slot-ref e 'value)` - the `GdkEvent *` held by the `<GBoxed>` event
+  proxy - into one 16-byte scratch bytevector.  `pgtk-wheel-event` now
+  computes state and position only when it actually makes an event, so
+  a sub-line smooth delta costs only the direction/delta reads.
+  `pgtk-encode-event` packs the raw numeric GDK modifier mask; the old
+  `modifier-type->number` wrapper call is gone.  This also fixes wheel
+  modifiers: `modifier-bits` had been receiving a wrapper where it
+  tested `integer?`, so wheel state was silently dropped.
+- **Gtk timers and the read deadline use GLib FFI**
+  (`g_timeout_add_full` / `g_source_remove`, with permanent
+  `procedure->pointer` callbacks) instead of guile-gi's
+  `timeout-add`/`source-remove?`.  The callbacks stay alive in module
+  variables and clear their source id before invoking the Scheme thunk,
+  which may re-arm.  The existing one-active-timer semantics are
+  unchanged.
+- **`gtk_range_set_value` is called through FFI** for the scroll bar
+  thumb (no guile-gi crossing on a value change).  The `range:set-value`
+  import is left only because other code still uses the guile-gi
+  wrappers; `event:get-*`, `timeout-add` and `source-remove?` are
+  removed from the import list.
+- **Mouse button handlers reuse the pixel coordinate** they already
+  read for a click, instead of calling `gdk_event_get_coords` three
+  times per press/release.
+
+## Departures and measurements
+
+- Reading `<GBoxed>`'s `value` slot and calling the documented GDK
+  accessors through FFI is the Scheme-side equivalent of Emacs's
+  `pgtkterm.c` reading `event->scroll.*`/`event->key.*` directly.  The
+  scratch buffer is reused because Gtk delivers events on its main
+  thread one at a time; a nested handler would need its own buffer.
+- On the broadway test display, after the change a synthetic discrete
+  scroll event moved the window (start 1 -> 3), a synthetic smooth
+  1.0-line event moved it and a 0.1 x 10 sequence accumulated to the
+  floating-point sum below 1.0 (no emit, as in Emacs's double
+  accumulator); a synthetic `a` key inserted and `C-a` moved point to
+  line start, and a synthetic left click at pixel (50,100) moved point
+  and ran `mouse-set-point`, all with the direct FFI accessors.
+- Earlier profiling numbers with the FFI timer and
+  `gtk_range_set_value` already in place: the wheel command ~0.6 ms and
+  the redisplay ~5.5 ms per notch under broadway, where the remaining
+  redisplay cost is the Scheme row rebuild (the known incremental
+  redraw gap).  The remaining Gtk cost is bounded by Gdk/GLib calls in
+  the renderer, not by per-event guile-gi wrappers.
+- Tests: `test/ui/gtk/pgtk-test.scm` 234 passed,
+  `test/core/timer-test.scm` 29 passed; `tools/pty-check.py imports
+  scratch` 2/2.
+
+# 2026-12-21 - cursor-screen-position with point above the window
+
+Running `bin/se -w` and using the scroll bar could crash the Gtk editor
+with `xdisp.scm:4503 ... vector-ref: Argument 2 out of range:
+-533881`.
+
+## Cause
+
+`scroll-bar-drag-1` is Emacs's body (`scroll-bar.el:253`): it wraps its
+`goto-char`/`vertical-motion`/`set-window-start` in `save-excursion`, so
+dragging the thumb moves the window past point **without moving point**.
+`cursor-screen-position` then computed
+
+    column = pt - layout-start
+
+with `layout-start` equal to `window-start` above `pt`, giving a negative
+column, and indexed `offsets` at that negative value.  Emacs's redisplay
+takes the cursor position from the glyph matrix and simply has no cursor
+when point is not in the visible region; this helper's own docstring says
+it answers #f when the point is scrolled out of view.
+
+## Fix
+
+`schemacs/xdisp.scm`'s `cursor-screen-position` now returns `#f` at once
+when `(window-point window)` is less than `(window-start window)`.
+Regression test added in `test/apps/tty-editor-test.scm`'s
+`schemacs_ncurses_editor_cursor_position` group (`tty-editor-test` is
+434 passed; `pgtk-test` 234; `timer-test` 29).  Verified live on a Gtk
+editor under broadway: a scroll-bar thumb jump (`part 'handle`) and a
+programmatic `set-window-start!` past point leave the editor alive and
+`cursor-screen-position` answers `#f`.
+
+# 2026-12-21 - scrolling latency: one Pango layout per run, and face-width caching
+
+After the crash fix the user reported scrolling still "super laggy and
+slow" (and the Gtk editor reached ~108% CPU during a scroll burst).
+Profiling a repeated scroll + redisplay in AGENTS.md on broadway
+identified three hot costs; all are in the rendering path, not in
+`scroll-up` or event dispatch.
+
+## What changed
+
+- **One Pango layout per face run** (`pgtk.scm`'s `%pgtk-write-run`,
+  new `pgtk-show-text-run!`). It previously called `pgtk-show-text!`
+  once **per glyph** - 78 layouts per row for an 80-column row - each
+  setting the font description, setting the text, updating the layout,
+  moving, and showing. The run's glyph strings are now joined and drawn
+  in one layout when the shaped width equals the run width; if the
+  shaped width differs (proportional/kerning text), it falls back to the
+  per-glyph loop so the cell grid stays exact. This reduced
+  `update-window!` (~2.6 -> ~1.5 ms), `render-window-mode-line!`
+  (~1.9 -> ~1.0 ms) and `render-window-tab-line!` (~1.1 -> ~0.65 ms) on
+  a 6-row broadway window.
+- **Face width/font-key caches** (`pgtk.scm`). `%face-font-key` is now
+  cached by the attrs object identity (the merged plist is the same
+  object for the whole face run), `%frame-font-key` is cached and reset
+  by `%reset-face-font-cache!`, and `%face-text-width` uses the interned
+  symbol `'frame` in its cache key instead of allocating a frame-key list
+  and running `equal?` on every glyph. Microbenchmark: 10,000
+  `%face-text-width` calls 15.9 -> 3.6 ms; 10,000 `%face-font-key` calls
+  9.5 -> 1.8 ms; 100 `line-slice-glyphs` calls 11.3 -> 1.1 ms.
+- **`row-metrics` uses the attrs already in `line-face-runs`' run**
+  (`xdisp.scm`) instead of calling `attrs-at-buffer-position` a second
+  time per run (the merge was `attributes-set`/`attribute-value` work
+  visible in the profile). `display-window!` for a 6-row window went
+  from ~2.3 to ~1.4 ms.
+- The Gdk event/timer FFI changes from the previous section remain in
+  place; together they take a scroll+redisplay in a 1.67 MB buffer on
+  broadway from ~21-28 ms to ~6-7 ms total (including the ~1 ms
+  `scroll-up` command).
+
+## Departures
+
+- Pango whole-run drawing is guarded by an exact width check against the
+  row's per-glyph advances; when Pango's total shaped advance differs,
+  the old per-glyph loop runs. The check allocates two small `int`
+  c-structs per run; this is the same non-Emacs layout-measurement path
+  as before, now paid once per run.
+- `%face-font-key`'s identity cache assumes face attrs plists are
+  immutable (they are built fresh by `merge-face-vectors`/`attrs-at-buffer-position`
+  and never mutated).
+- Tests: `pgtk-test` 234, `tty-editor-test` 434, `timer-test` 29;
+  pty `imports scratch scroll` 3/3.
+
+# 2026-12-21 - Emacs's `scrolling_window` and the `scroll_run_hook` copy
+
+The redisplay now finds vertically shifted rows and copies their pixels
+instead of drawing every row again, the way GNU Emacs does.
+
+- `(schemacs glyph)` gained `row-content-equal?`, the C's `row_equal_p`
+  (`dispnew.c:1272`) without the y comparison; `row-equal?` is that plus
+  `(= y y)`, which is the combined test `matrix-diff-rows` uses. The C
+  keeps the two apart because `scrolling_window` relies on rows equal in
+  content but at different y being reusable.
+- `(schemacs dispnew)` has the generic `scroll-window-bits!`, the
+  `scroll_run_hook` hole (`dispextern.h:3094`): `(display x from-y to-y
+  width height)`. The default answers `#f`; the Gtk method is
+  `pgtk_scroll_run`/`pgtk_copy_bits` (`pgtkterm.c:3138`, `:3103`): copy
+  through a temporary cairo image surface, paint the destination with
+  `CAIRO_OPERATOR_SOURCE`, so overlapping bands are safe. It works in
+  device pixels with the context scale cancelled, as `pgtk-present!`
+  does.
+- `xdisp.scm`'s `scrolling-window-copies!` ports `scrolling_window`
+  (`dispnew.c:5277`): skip equal rows at top and bottom, hash rows with
+  use counts, take rows unique to both matrices as anchors, extend runs
+  backwards and forwards, insert by height descending, move largest
+  first, truncate/invalidate overlapping runs, and return the destination
+  desired-vpos list. `update-window!` calls it before clearing/drawing,
+  removes copied rows from the diff, and falls back to drawing every
+  desired row if a copy answers `#f`. The vertical clip is
+  `pgtk_scroll_run`'s box clip (top/bottom of the text area), and the copy
+  runs before the clears so it reads the unmodified surface.
+
+## Departures
+
+- **The terminal has no scroll-copy method.** `term.scm`'s display
+  answers the default `#f`, so scrolling_window is skipped there and the
+  terminal draws moved rows as before. Emacs's tty backend has no pixel
+  band to copy; the terminal's redraw is cheap enough and this is named
+  rather than faked.
+- `scrolling-window-copies!` runs only when `window-system-display?`;
+  a display without a surface (the offscreen `<pgtk-display>` test
+  frames) also falls back to full redraw when `scroll-window-bits!`
+  answers `#f`.
+- Not carried: `stipple_p` (there are no stipple faces here),
+  `no_scrolling_p` (no matrix flag), and the C's
+  `redraw_fringe_bitmaps_p = fringe_bitmap_periodic_p` assignment for
+  copied rows (a copied row's fringe pixels come with the row; a row
+  that needs redrawing has `row_match?` false because the flag is part
+  of `row-content-equal?`).
+- `row-match?` compares ascent and height as well as content, because
+  the copied band is the row's height and the pixel copy must match.
+
+Test: `pgtk-test.scm`'s `schemacs_pgtk_scroll_copy` uses a
+`<scroll-recording-display>` to assert `scroll-window-bits!` was called
+and that the scrolled screenshot's pixels equal those of a fresh frame at
+the same window start; `pgtk-test` 236, `tty-editor-test` 434.
+
+# 2026-12-21 - scrolling row reuse (`try_window_reusing_current_matrix`)
+
+The scroll cost was `display-window!` rebuilding every visible row even when
+the buffer was unchanged and only the window start moved. GNU Emacs handles
+that with **`try_window_reusing_current_matrix`** (`xdisp.c:21796`), not
+`try_window_id` (which is for text edits with the window start unchanged);
+that row-reuse path is now ported for the common line-aligned scroll.
+
+- **`glyph.scm`**: `copy-glyph-row!` is `copy_row_except_pointers`
+  (`dispnew.c`) plus a copy of the row's glyph storage. The glyph records
+  themselves are copied too: `build-row!` passes a row's old glyph vector
+  as a pool and `%reset-glyph!` writes into those records, so sharing them
+  between a current and a reused row corrupts the current matrix on the
+  next line build (measured: repeated `L024`/`L025` lines in the scrolled
+  screen before the deep copy).
+- **`xdisp.scm`**: `display-window!` builds a reuse table of enabled,
+  text-displaying current-matrix rows whose first slice starts a line
+  (`continuation-line?` false), keyed by buffer start position. The guard
+  requires the GUI display, no `windows/buffers changed`, no garbaged
+  frame, not the minibuffer, `window-outdated?` false, no clip change, the
+  same buffer, last BEGV/ZV/body width/height/hscroll, and a changed
+  window start whose old first row is enabled at the box top.
+  `window-reusable-line-rows` takes a current row run whose continuation
+  rows chain by `glyph-row-start`/`end` and whose height fits the desired
+  matrix/text box, excluding a last line without a successor.
+  `window-reuse-line!` copies those rows at the new y positions and sets
+  `window-end-pos`/`-vpos`/`-valid?` from the next line start.
+  `display-window!` uses the reused rows in place of laying that line out,
+  and only the newly exposed rows at the top or bottom are built by the
+  normal `build-row!`/`build-blank-row!` path. The desired matrix is then
+  handed to `update-window!`, whose `scrolling_window`/`scroll-window-bits!`
+  copy handles the pixels as before.
+
+## Departures from the C
+
+- Emacs mutates the current matrix in place (rotate/shift + `scroll_run_hook`);
+  this renderer populates the desired matrix with the reused rows and lets
+  the existing matrix diff/scroll copy move the pixels. The result on screen
+  and the row state are the same; the copy is done one phase later in
+  `update_window`.
+- Reuse is line-at-a-time and requires complete rows of a line (a wrapped
+  line's row run is chained by row start/end) and line-aligned starts; a
+  mid-line start, a partially visible bottom line, a line ending at Z
+  without a newline, or a stale/flag-touched window falls back to the
+  normal builder rather than implementing Emacs's `init_to_row_start`/
+  `init_to_row_end` partial-row cases.
+- Only GUI frames reuse (matching Emacs's `!FRAME_WINDOW_P` refusal in this
+  function); the terminal keeps its previous redraw path.
+- `copy-glyph-row!` deep-copies glyph records because this renderer's
+  `build-row!` reuses glyph record objects as a per-row pool; the C's row
+  copy / rotation moves glyph storage without that aliasing problem.
+
+Measured in the isolated broadway test editor on `/tmp/testscroll.txt`:
+`display-window!` per one-line scroll 4.1 ms -> ~0.8 ms; scroll+redisplay
+~12.7 ms -> ~7.4 ms (redisplay ~5.4 ms, of which mode line ~1.4 ms,
+update-window ~1.3 ms). Load varies the numbers; the removed per-line row
+build is the stable part.
+
+Tests: `pgtk-test.scm`'s `schemacs_pgtk_scroll_copy` now performs eight
+consecutive one-line scrolls, asserts `scroll-window-bits!` ran and compares
+the final screenshot byte-for-byte with a fresh frame at the same start (so
+both the pixel copy and the recovered glyph-record corruption are covered);
+`pgtk-test` 236, `tty-editor-test` 434.
+
+## 2026-12-21 — `try_window_id`: edit-time row reuse
+
+GNU Emacs's `try_window_id` (`xdisp.c:22603`) reuses the rows above and
+below an edit instead of rebuilding the whole window. Ported on top of the
+scroll-reuse path, adapted to this renderer's desired/current split.
+
+- **Buffer-text bookkeeping.** `<buffer-text>` gained `end-unchanged`,
+  `unchanged-modiff` and `overlay-unchanged-modiff` (`buffer.h:271-283`)
+  beside `beg-unchanged`, initialised as `reset_buffer` does (0, 0, 1, 1).
+  `%buf-compute-unchanged!` is `BUF_COMPUTE_UNCHANGED` (`buffer.h:1007`).
+  It runs from `buffer-text`'s `%move-gap!` (as `gap_left`/`gap_right`
+  do), from insert/delete's post-change clamps, from `modify-text`
+  (`insdel.c:2088`), `modify-text-properties` (`textprop.c:87`) and
+  `modify-overlay` (`buffer.c:3710`). `invalidate-buffer-caches` no longer
+  shrinks `beg_unchanged` - the C's does not; the genuine shrink points
+  do. `mark-window-display-accurate-1` sets all four fields as
+  `xdisp.c:18328-18331` does.
+- **`try-window-id-plan`** refuses unless the window is edited since its
+  last display (`buffer-modified-tick > window-last-modified`), overlays
+  are unchanged, narrowing hasn't changed, width/height/hscroll/start are
+  the same, `window-end-valid` is true, word-wrap is off, start is at a
+  line beginning, first row starts at `window-start`, and the window-end
+  row doesn't end in strings. It computes `first-changed`/`last-changed`
+  from the unchanged bounds (with the C's `BUF_COMPUTE_UNCHANGED` clamp
+  written back), `find-last-unchanged-at-beg-row`, and
+  `find-first-unchanged-at-end-row`, then answers
+  `#(TOP-COUNT START-ROW START-Y START-LINE STOP-POS BOTTOM-INDEX
+  BOTTOM-Y DELTA)` or `#f`.
+- **`display-window!`** copies the unchanged top rows into the desired
+  matrix (deep `copy-glyph-row!`), builds only the changed middle from
+  `start-row`/`start-y`/`start-line`, and at `stop-pos` calls
+  `try-window-id-reuse-bottom!` to copy the unchanged bottom rows shifted
+  by `dy` pixels and `dvpos` rows with start/end adjusted by `delta`.
+  `update-window!` then skips the identical top rows, draws the changed
+  middle, and copies the shifted bottom pixels through its existing
+  `scrolling-window-bits!` run (or draws them on the terminal, where no
+  pixel copy exists).
+- **`row-end-charpos`** reproduces `MATRIX_ROW_END_CHARPOS` without
+  reading the current buffer: a row's stored `end` is the newline position
+  for a complete line, while Emacs records the position after consuming
+  it. `build-row!` now sets `ends-at-zv` properly on text rows (when a
+  complete row reaches `ZV` without a newline inside it) instead of always
+  `#f`; `row-end-charpos` adds one only for non-continued, non-truncated,
+  non-`ends-at-zv` rows.
+- **Accurate marking after all windows/frames.** `render!` now marks the
+  windows it rebuilt accurate only after every window of the frame has
+  been redisplayed; `redisplay-frames!` defers the body windows across
+  all frames and marks them at the end (`xdisp.c:18038`'s "after all
+  windows have been redisplayed", because the mark resets buffer flags
+  needed by the next window's redisplay). The minibuffer window is still
+  marked while the echo buffer is installed, since its buffer is restored
+  right after. And `mark-window-display-accurate-1` resets the buffer's
+  unchanged bookkeeping only when no window in `*frame-list*` still shows
+  the buffer behind that modification - a departure forced by the fact
+  that a direct `render!` (isearch, replace, minibuffer prompts) redraws
+  one frame, while Emacs propagates the redisplay flag to every window on
+  the buffer (`propagate_buffer_redisplay`).
+- **Changes below the window**: if the reused top rows fill the window,
+  `window_end_pos` is adjusted by `Znew - Zold` (the C's "changes below
+  the window" shortcut, `xdisp.c:22822`), not recomputed from rows.
+- **Guile 3.0.11 -O2 miscompile workaround.** Passing `edit-plan` as a
+  loop argument (`ep`) instead of closing over it avoids a segfault in
+  the compiled recursive `let loop` of `display-window!` - adding one
+  more captured local to that huge closure made the compiled code crash
+  on entry. `xdisp.scm` stays at the default optimization level; the
+  workaround is in the code and must be kept if that loop is edited.
+  (With the plan call disabled the old full rebuild measured 9.85 ms/key
+  on the benchmark below; with reuse 4.12 ms/key.)
+
+### Departures
+
+- The top reusable row is restricted to a complete, unwrapped,
+  untruncated line (not `continued?`, not `continuation-line?`), so a
+  window whose start is mid-line or whose edit region starts inside a
+  wrapped line falls back to the full rebuild. Emacs's `init_to_row_end`
+  handles starting mid-line; this renderer rebuilds from whole buffer
+  lines.
+- Bottom reuse requires `dy >= 0` and `dvpos >= 0`. When an edit makes the
+  changed region shorter (`dy < 0`), the loop keeps building normally from
+  `stop-pos` rather than copying the bottom up and displaying extra tail
+  rows as Emacs's `dy < 0` branch does.
+- The two early shortcuts of `try_window_id` for changes wholly before the
+  window start (stealth fontification) and wholly below the window end are
+  not separate paths; changes before `window-start` give up (the start
+  marker moves anyway), and changes below the window are handled by the
+  top-only `window_end_pos` adjustment above. `exact_window_width_line_p`
+  is not carried in the unchanged-row test; `truncated_on_right` and
+  `continued`/`continuation-line` flags cover the cases this renderer
+  produces.
+- Emacs mutates the current matrix in place (rotate/shift); here the
+  desired matrix is populated with reused rows and the existing diff and
+  scroll copy do the screen work.
+- `ends-at-zv` on text rows now reflects reaching `ZV` at build time;
+  `blank rows` still set it `#t`. Nothing outside `try_window_id` read it
+  before.
+
+Tests: `pgtk-test.scm` gained `schemacs_pgtk_edit_reuse` (two inserts at
+the same point: screen equals a fresh render, and the reused bottom row's
+`start` is shifted by the two inserted characters, row 20 = 423) and
+`schemacs_pgtk_edit_reuse_shapes` (splitting a line and joining two lines,
+screens equal fresh renders); `pgtk-test` 240, `tty-editor-test` 434.
+The pty checks `scratch`, `imports`, `scroll`, `overwrite`,
+`isearch-ring`, `region-highlight` pass; the full pty battery was not run.
+
+# 2026-12-21 — the keystroke after `try_window_id`: cursor, scroll and allocation
+
+Follow-up measurements after edit-time row reuse showed ~4.12 ms and
+~545 KB allocated per self-insert keystroke in the offscreen GTK
+benchmark. This pass removes three per-key costs that had nothing to do
+with line layout:
+
+- **`cursor-row-position` (`xdisp.scm`)** takes the cursor's row and x
+  from the window's current glyph matrix (Emacs's
+  `set_cursor_from_row`, `xdisp.c:18634`) instead of laying the line out
+  again. Each glyph row here is one glyph per buffer column, so the
+  cursor's glyph index is `pt - row->start` and its pixel x is the sum
+  of preceding glyphs' advances. It returns `#f` (falling back to the
+  layout walk in `cursor-screen-position`) for overlay-string rows,
+  truncated rows, hscroll, or point not on an enabled text row.
+- **`scroll-to-cursor!`'s current-matrix lookup**: `current-matrix-row-start-index`
+  finds the cursor line in the current matrix and counts rows above it
+  with `%row-of-position` instead of laying out every line from the
+  window start. The guard requires the same last buffer/width/height and
+  either an unmodified buffer or `first-changed >= cursor-start`, so it
+  is used only when the old rows above the cursor are still valid. With
+  this and the cursor fast path: **4.12 -> ~3.0 ms/key**.
+- **`copy-glyph-row!` reuses its destination's glyph vector/records**
+  instead of allocating a `<glyph>` per cell each time a row is copied.
+  **~545 -> ~443 KB/key.**
+- **`row-overlay-strings`** was calling `overlay-strings-at` (and
+  `overlays-in` + sort) for *every character* of every row, even with no
+  overlay strings anywhere. It now checks `buffer-has-overlays?` and
+  makes one `overlays-in` query over the row's range, looking for a
+  non-empty `before-string` or `after-string`; if there is none it
+  returns `#f`. When one exists the old per-column walk is used
+  unchanged, so ordering/invisibility semantics are untouched.
+  **~443 -> ~371 KB/key** (measured on a 500-line, 100-insert
+  benchmark: 2.64 ms/key, 371 KB/key).
+- `<glyph-row>` gained `has-overlay-strings` (set by `build-row!`,
+  copied by `copy-glyph-row!`, compared by `row-content-equal?`, reset
+  by `clear-glyph-matrix-row`/`build-blank-row!`) so
+  `cursor-row-position` knows whether glyph indices equal buffer
+  columns without inspecting the glyphs.
+
+Departures: `cursor-row-position` follows Emacs's idea of taking the
+cursor geometry from built glyphs but does not require the matrix flag
+(`window-matrix-valid?`) itself; the callers fall back if no matching
+row is found. `row-overlay-strings`'s all-or-nothing query returns `#f`
+when no before/after string exists in the row range; this is equivalent
+because `overlay-strings-at` never emits a non-empty entry without one.
+`buffer-has-overlays?` was newly exported from `(schemacs buffer)` (it
+already existed there); `imports.scm` was regenerated.
+
+Tests: `pgtk-test` 240 and `tty-editor-test` 434 pass on the settled
+tree; the benchmark script is `/tmp/alloc-edit.scm`.
+
+# 2026-12-22 — the dead cursor fast path, the gap scan and the line cache
+
+This pass found that a width-unit mismatch had disabled the cursor/scroll
+fast path on every GUI frame, and then reduced per-key allocation further.
+Measured on the same compiled offscreen GTK benchmark (`/tmp/alloc-edit.scm`,
+500 lines, 100 self-inserts): **2.4 ms/key and 350 KB -> 1.74 ms/key and
+236 KB**.
+
+- **The guard compared columns with pixels.** `scroll-to-cursor!`'s
+  row-index fast path required `(= (window-last-width window)
+  (window-box-width window))`. `window-last-width` is recorded by
+  `mark-window-display-accurate-1` as `(window-body-width window)` - a
+  column count - while `window-box-width` is in the display's units:
+  **pixels** on Gtk (720 against 80 in the benchmark). The test was
+  always false on Gtk (and true on a terminal, where one column is one
+  unit), so every edited-buffer redisplay walked from the window start and
+  laid out the cursor line through `%row-of-position`. It compares
+  `(window-body-width window)` now. This is a port bug, not a departure:
+  the same guard in `window-matrix-valid?` and in `try-window-id-plan`
+  already used `window-body-width`.
+- **`%count-lines` (`fns.scm`) scans the store in two contiguous ranges**
+  instead of calling `buffer-text-ref` (with its gap test) per character.
+  That mirrors `display_count_lines`'s `memchr` up to the gap ceiling and
+  move past the gap; the line-number cache counts from `base_line_pos` to
+  the window start on every redisplay when the mode line shows `%l`.
+  New gap-crossing test in `test/fns-test.scm`.
+- **`*line-slices-cache*` (`indentc.scm`)**: a per-render hash table bound
+  by `render!` and consulted by `%window-line-slices`. `scroll-to-cursor!`
+  lays the cursor line out for `%row-of-position`; `display-window!` then
+  asks for the same line's slices in the same (unchanged) buffer. The cache
+  key includes the buffer, line start, modification and overlay ticks,
+  box/fringe widths, wrap/word-wrap flags, hscroll and reserve, so every
+  input the slice walk reads is named. A host optimization; exported from
+  `indentc` (and `imports.scm` regenerated).
+- **`%face-text-width` (Gtk)** keeps the frame font's cache in its own
+  table keyed by text alone rather than allocating `(TEXT . 'frame)` and
+  hashing a pair per glyph; non-frame fonts keep the `(KEY . TEXT)` table.
+  A cache-miss helper `%face-text-width-measure` avoids duplicating the
+  measurement code.
+- **`expand-mode-line-string`** fast path for a literal string with no
+  `%`: one `propertize` (or `mode-line-substring`) instead of substring +
+  concat + propertize copies. **`mode-line-substring`** returns a plain
+  `substring` when the string has no interval tree, skipping the interval
+  range validation and property-list round trip. Both are host
+  optimizations preserving the returned properties. The default mode line
+  in the benchmark spent ~87 KB per key in formatting and padding.
+
+Departures: `*line-slices-cache*` is ours (Emacs has no such cache; the
+redisplay's iterator measures on demand). No observable behaviour changes
+were intended; the width-guard fix restores the intended fast path.
+
+# 2026-12-22 — mode-line allocation and interval caching (second pass)
+
+Continues the per-key allocation reduction on the same offscreen GTK
+benchmark (500 lines, 100 self-inserts): **154 KB/key, ~1.6 ms/key**
+(load-dependent timing; allocation counts are stable).  The mode line is
+the largest remaining share; these are host optimizations with no
+intended observable change, except the corrected `face->attribute` base.
+
+- **`mode-line-eol-desc-cache`** (`xdisp.scm`) is GNU Emacs's cache from
+  `bindings.el:99-123`: a list of `(EOL MNEMONIC . DESC)` entries, with
+  the whole cache cleared when an existing eol entry's mnemonic changes
+  and a fresh propertized descriptor built otherwise.  Building the
+  `help-echo` string and propertizing the descriptor cost ~9 KB on every
+  redisplay of the default mode line.
+- **`expand-mode-line-string`'s one-construct fast path**: a format string
+  that is a single `%[N]C` construct (e.g. `%z`, `%1*`, `%12b`) is
+  formatted without the general walk.  Its format-string properties go on
+  the constructed text only; field padding carries only
+  `mode-line-elt-no` (the `store_mode_line_string` rule), so `%12b`'s
+  hover run ends at the name.
+- **`propertize`** (`editfns.scm`) constructs the root interval directly
+  for a fresh string or a single whole-string interval (the shapes the
+  mode line produces), merging the new properties into the copied plist
+  instead of going through `add-text-properties`' range validation and
+  split/merge machinery; multi-run trees still use the general path.
+- **`concat`** (`fns.scm`) copies a single propertized piece's interval
+  tree whole only when the result has the same length as that piece (so
+  the tree covers the whole result string); otherwise it uses the
+  existing per-piece property loop.  (A first version copied a
+  prefix-only tree onto a longer padded result; an interval tree must
+  cover the string's length, and the redisplay's equality check found
+  the broken tree.)
+- **`find-interval`/`balance-possible-root-interval`** (`intervals.scm`):
+  when balancing leaves the root in place, skip re-storing the owner
+  weak vector and tree pointer (they only change on a rotation).  This
+  removes the weak-vector allocation per property lookup.
+- **`compare-string-intervals`** short-cuts no-intervals and
+  single-interval strings by comparing their roots directly instead of
+  running `find_interval`/`next_interval`'s general walk; the general
+  walk is unchanged for multi-interval strings.
+- **`face->attribute`** fast path for `default` onto `default` returns
+  the base computed as `(merge-face-ref 'default (face-attributes-empty)
+  (list 'default))`, not the raw `face-realized-attributes` plist.
+  **Correction**: the raw plist carries an `unspecified` entry for every
+  attribute and produces a different realized token from the one rows
+  get; the first version of this optimization used the raw plist and
+  broke the region-face token comparison in `tty-editor-test`.  The
+  optimization keeps the exact base expression and skips only the
+  redundant second merge; the fallback `merge-face-vectors` path is
+  unchanged.
+
+Verified on the settled tree: `fns-test` 96, `editfns-test` 107,
+`textprop-test` 51, `mode-line-test` 98, `pgtk-test` 240,
+`tty-editor-test` 434, `minibuffer-test` 35, `faces-test` 65,
+`xfaces-test` 19, `indentc-test` 19, `tab-bar-test` 56,
+`tab-line-test` 38, `loadup-test` 16, and `tools/pty-check.py imports
+scratch` 2/2.  The full suite and full pty batteries were not run in
+this pass.
+
+# 2026-12-23 — mode-line formatting, interval walks and fragment drawing
+
+Continuing the per-key allocation work: the offscreen GTK benchmark
+(`/tmp/alloc-edit.scm`, 500 lines, 100 self-inserts) is now **~131 KB/key,
+~1.58 ms/key**.  The redisplay parts breakdown (`/tmp/parts7.scm`) is
+insert 1.4 KB, scroll 16.1 KB, display-window 33.1 KB, update 18.1 KB,
+mode line 41.4 KB, cursor 0.65 KB.
+
+- **`format #f "~2d%"` in the percentage constructs** cost ~4.8 KB per
+  call - Guile's `(ice-9 format)` builds a parser and string port
+  every time - and `%p` formats on every mode line that is neither
+  Top nor All.  `format-mode-line-percent2` builds the C's
+  `sprintf("%2d%%")` with `string-append` and `number->string`; `%o`,
+  `%p`, `%P` and `%q` use it (or `number->string` for the unpadded
+  `%d%%` forms).  `%p` dropped 5.4 KB -> 0.8 KB.
+- **`%c`/`%C`** now call `scan-for-column` at the window's point rather
+  than building the whole line's `line-display-texts` vector and then
+  `line-texts-column`; the C uses `current_column()` (`xdisp.c:29555`).
+  The line-start/column precomputation in `mode-line-construct` moved
+  out of the common `let*` entirely (it had been computed for every
+  construct).
+- **`mode-line-symbol-value`** interns `*name*` lazily and caches the
+  starred symbol: the string and symbol were rebuilt for every
+  construct resolution even when the plain symbol had a local/default
+  binding; `line-number-mode` resolution dropped ~427 B -> ~237 B.
+- **`draw-mode-line!`** caches the base face merge and each face's
+  attributes/box/token across a line's runs.  The old per-run
+  `face->attribute` calls rebuilt the ~3.5 KB realized-attribute lists
+  for every plain run.
+- **`write-run!`** reuses one scratch glyph vector and row per process
+  (the three backends - Gtk, terminal, test display - only read them
+  synchronously), and caches one-character glyph strings below 256.
+  Building fresh `<glyph>` records and per-character strings for a
+  mode line was ~21 KB per drawn mode line; `draw-mode-line!` dropped
+  ~69 KB -> ~40 KB in the parts probe.  A host optimization: Emacs
+  writes into reused glyph matrix storage.
+- **Interval walks without per-call closures.** `find-interval`,
+  `balance-an-interval`, `next-interval` and `intervals-equal-1` used
+  named `let`s whose closure allocation cost ~80-160 bytes per
+  lookup; the redisplay calls property lookup per character and
+  `equal-including-properties` per mode line.  The loops became
+  top-level helpers/self-recursion.  `find-interval` 160 B -> 96 B,
+  a four-property equality check 608 B -> 305 B, and the mode-line
+  equality check 7.8 KB -> 3.0 KB.  The bulk of the gain was fewer
+  closures in property lookups during formatting and drawing (mode
+  line string 42 KB -> 33 KB, pad 6.1 KB -> 4.1 KB, draw 69 KB ->
+  40 KB).
+- **`copy-intervals-with-tail`** (`intervals.scm`, exported) lets
+  `concat` copy a single propertized prefix's tree and append a default
+  interval for a plain suffix, so `mode-line-pad`'s padded string has a
+  tree covering its whole length without the general per-piece property
+  walk (4.1 KB vs 6.2 KB).  `imports.scm` regenerated (278 libraries,
+  13,321 names) and compiled.
+
+**Bug caught by the textprop suite**: `find-interval` must evaluate
+`(interval-start-pos tree)` *before* `balance-possible-root-interval`
+mutates the tree; putting both in one call left Guile free to balance
+first, after which the old root has an interval in `up` and
+`interval-start-pos` answered 0 instead of the buffer's 1.  Fixed by
+binding `relative` in a `let` first.  The `tab-line` abort seen in the
+same run was the same bad start position on the `*tab-line-hscroll*`
+buffer tree.
+
+Verified: 13 targeted suites (`fns`, `editfns`, `textprop`,
+`mode-line`, `pgtk`, `tty-editor`, `minibuffer`, `faces`, `xfaces`,
+`indentc`, `tab-bar`, `tab-line`, `loadup`) pass, and pty checks
+`imports`, `scratch`, `cursor-once`, `scroll`, `tab-bar` are 5/5.  The
+full suite and full pty batteries were not run in this pass.
+
+## 2026-12-23 — one-element list fast path in `format-mode-line`
+
+`format-mode-line` processed a one-element list (`("%12b")`, `("%1@")`, a
+constructor returning a single string) through `apply concat` of the
+mapped result, copying the freshly built propertized string's whole
+interval tree for a one-piece concatenation.  A one-element list now
+returns `(process (car construct))` directly; the string is fresh from
+this format walk and is not mutated by the callers (`mode-line-pad`
+copies it when padding).  The mode-line string dropped 33.2 KB ->
+31.0 KB per key and the alloc-edit benchmark to **~128 KB/key,
+~1.53 ms/key** (`render-window-mode-line` 42.2 -> 38.0 KB).  The 13
+targeted suites and pty `imports scratch cursor-once scroll` 4/4 pass.
+
+## 2026-12-23 — face runs shared per row, and `line-display-texts` filled in place
+
+The offscreen GTK benchmark is now **~116 KB/key, ~1.27 ms/key** (from
+~128 KB at the previous pass).  Parts (`/tmp/parts7.scm`): insert 1.1 KB,
+scroll 12.4 KB, display-window 25.1 KB, update 18.8 KB, mode line 39.0 KB,
+cursor 0.6 KB.
+
+- **`line-face-runs` is computed once per screen row.**  `row-metrics`
+  and `line-slice-glyphs` each called it separately on the same slice, so
+  every rebuilt row walked the face runs twice.  Both take optional
+  precomputed runs, and `display-window!` supplies the runs it computes
+  from the slice to `row-metrics` and `build-row!` (which passes them to
+  `line-slice-glyphs`).  display-window 32.7 KB -> 25.1 KB, scroll
+  16.5 KB -> 12.4 KB (it uses the same line layout), total ~8 KB/key
+  saved.
+- **`line-display-texts`** (`indentc.scm`) now fills a vector directly
+  with `vector-set!` instead of consing one cell per column, reversing
+  the list and converting it to a vector.  **A start past the
+  restriction's end returns the empty vector**, as the old loop's first
+  test did - the new `make-vector (- line-end line-start)` raised
+  "Value out of range" with a negative length when a window on a
+  narrowed buffer still carried its old start (caught by
+  `tty-editor-test`'s "narrowing brings every window on the buffer to
+  the text").  insert/scroll/display-window allocations all fell
+  further (line-display-texts is called by each layout).
+
+Verified: 14 targeted suites (`fns`, `editfns`, `textprop`,
+`mode-line`, `pgtk`, `tty-editor` 434, `minibuffer`, `faces`, `xfaces`,
+`indentc`, `tab-bar`, `tab-line`, `loadup`, `mouse`) pass; pty `imports
+scratch cursor-once scroll` 4/4; `gen-imports --check` up to date.  Full
+batteries not run.

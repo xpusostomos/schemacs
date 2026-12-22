@@ -28,7 +28,7 @@
     (scheme base)
     (scheme char)
     (only (guile) environ syntax syntax-case)
-    (only (schemacs fns) string-search concat)
+    (only (schemacs fns) string-search concat make-hash-table gethash puthash)
     (only (schemacs search)
           match-beginning match-end match-string replace-match string-match
           string-match-p regexp-quote)
@@ -318,18 +318,23 @@ is \"DISPLAY\", it searches the `initial-environment' list."
         (if eq (substring entry 0 eq) entry)))
 
     (define (%child-environment dir)
+      ;; `add_env`'s duplicate check is quadratic in the C too, but the
+      ;; C's inner loop runs in machine code; the same scan interpreted
+      ;; here cost most of a second per `call-process` with ~200
+      ;; variables.  A hash of the names kept answers the same
+      ;; question: an entry with `=' is dropped when any earlier kept
+      ;; entry (a lone name included) has the same name, while a lone
+      ;; name is always kept and removed by the final pass.
       (let* ((has-pwd (getenv-internal "PWD" initial-environment))
+             (seen (make-hash-table))
              (out '()))
         (define (add! entry)
           (let ((name (%env-name entry)))
-            (if (and (string-search "=" entry)
-                     (let loop ((l out))
-                       (and (pair? l)
-                            (if (string=? (%env-name (car l)) name)
-                                #t
-                                (loop (cdr l))))))
+            (if (and (string-search "=" entry) (gethash name seen))
                 #f
-                (set! out (cons entry out)))))
+                (begin
+                  (puthash name #t seen)
+                  (set! out (cons entry out))))))
         (when has-pwd
           (add! (string-append "PWD=" (%pwd-value dir))))
         (let loop ((env (*process-environment*)))

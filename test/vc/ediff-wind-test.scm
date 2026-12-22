@@ -15,7 +15,8 @@
        ediff-make-wide-control-buffer-id ediff-frame-has-dedicated-windows
        ediff-window-ok-for-display ediff-select-lowest-window
        ediff-get-visible-buffer-window ediff-setup-windows-plain
-       ediff-setup-windows-default ediff-window-setup-function)
+       ediff-setup-windows-default ediff-window-setup-function
+       ediff-get-window-by-clicking)
  (only (schemacs vc ediff-init)
        ediff-control-buffer-suffix set!ediff-control-buffer-suffix
        ediff-current-difference set!ediff-current-difference
@@ -30,7 +31,11 @@
  (only (schemacs fns) string-search)
  (only (schemacs faces) *window-system*)
  (only (schemacs editfns) insert)
- (only (schemacs textprop) get-text-property))
+ (only (schemacs textprop) get-text-property)
+ (only (schemacs dispnew) current-display)
+ (only (schemacs test-display) <test-display> test-display-script
+       set!test-display-script)
+ (only (oop goops) make))
 
 (define %buffer (allocate-buffer))
 (define %frame (new-frame %buffer 24 80))
@@ -122,5 +127,22 @@
 (test-equal "the setup option's standard is the default dispatcher"
   #t
   (eq? (ediff-window-setup-function) ediff-setup-windows-default))
+
+;; `ediff-get-window-by-clicking` (`ediff-wind.el:267'): ignores a
+;; non-mouse event, takes the click's window, and discards the release.
+(define %click-display (make <test-display>))
+(current-display %click-display)
+(define %click-frame
+  (new-frame (get-buffer-create "*ediff-click*") 24 80))
+(parameterize ((*current-frame* %click-frame)
+               (*frame-list* (list %click-frame))
+               (*echo-area-buffer* #f))
+  (let* ((w (selected-window))
+         (click (list 'down-mouse-1 (list w 1 (cons 1 1) 0)))
+         (release (list 'mouse-1 (list w 1 (cons 1 1) 0))))
+    (set!test-display-script
+     %click-display (list 'a click release))
+    (test-assert "ediff-get-window-by-clicking returns the clicked window"
+      (eq? (ediff-get-window-by-clicking #f #f 1) w))))
 
 (test-end "schemacs_vc_ediff_wind")

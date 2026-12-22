@@ -51,8 +51,8 @@
     ;; the whole of `copy-sequence''s string arm - the C calls
     ;; `copy_intervals' and `set_string_intervals' there
     (only (schemacs intervals)
-          compare-string-intervals copy-intervals set-interval-object!
-          set!string-intervals string-intervals)
+          compare-string-intervals copy-intervals copy-intervals-with-tail
+          set-interval-object! set!string-intervals string-intervals)
     ;; `line-number-at-pos' is a DEFUN of this file and reads the buffer
     ;; through `point' (`PT') and the bounds, and its POSITION argument
     ;; may be a marker - the C's `MARKERP (position)' branch - so the
@@ -63,7 +63,8 @@
     ;; the characters themselves - `count_lines' is a walk over them, as
     ;; the C's `display_count_lines' is a walk over the buffer's bytes.
     (only (schemacs buffer-text)
-          buffer-text-ref buffer-text-base buffer-text-z buffer-text-for-each)
+          buffer-text-ref buffer-text-base buffer-text-z buffer-text-for-each
+          buffer-text-store buffer-text-gpt buffer-text-gap-size)
     (only (schemacs marker) marker-position markerp)
     ;; `copy-sequence`'s bool-vector arm - the C's `Fcopy_sequence`
     ;; copies one, and `copy-category-table` (category.c) copies the
@@ -78,7 +79,7 @@
     ;; gnulib's `lib/filevercmp.c'.
     (only (schemacs filevercmp) %filevercmp)
     (only (guile) LC_COLLATE LC_CTYPE logxor lognot logand logior ash
-          inexact->exact sin caddr cadddr hash-for-each
+          inexact->exact sin caddr cadddr hash-for-each u32vector-ref
           ;; The hash-table API below. `make-hash-table' and `sort' are
           ;; renamed because the Lisp-facing functions defined here keep
           ;; Emacs's names; the rest are called directly.
@@ -118,6 +119,7 @@
           mapc
           mapcan
           %substring substring-no-properties
+          secure-hash-algorithms
           md5
           buffer-hash
           buffer-line-statistics
@@ -158,15 +160,34 @@
       ;; The C walks the two ranges together, and when one runs out
       ;; first the shorter is the lesser at that position - which is
       ;; what makes "abc" sort before "abcd".
+      ;;
+      ;; **The ends are silently clamped, not validated.**  `Fcompare_strings`
+      ;; (`fns.c:390-395`) brings too-large positive END values into range
+      ;; before `validate_subarray`; without it a caller comparing a short
+      ;; process name with `(compare-strings comm 0 15 process-name 0 15)`
+      ;; - `tramp-process-running-p` - raised `Args out of range`.
+      ;; Negative START/END count from the end, like `substring`.
       ;;--------------------------------------------------------------
-      (let ((ignore-case (if (pair? args) (car args) #f))
-            ;; Emacs's docstring: "A value of nil for START1 or START2
-            ;; means to use the beginning of the string" - `s-ends-with?'
-            ;; is the caller that passes them as nil.
-            (start1 (if start1 start1 0))
-            (start2 (if start2 start2 0))
-            (end1 (if end1 end1 (string-length string1)))
-            (end2 (if end2 end2 (string-length string2))))
+      (let* ((ignore-case (if (pair? args) (car args) #f))
+             (len1 (string-length string1))
+             (len2 (string-length string2))
+             ;; Emacs's docstring: "A value of nil for START1 or START2
+             ;; means to use the beginning of the string" - `s-ends-with?'
+             ;; is the caller that passes them as nil.
+             (start1 (if (or (not start1) (null? start1)) 0 start1))
+             (start2 (if (or (not start2) (null? start2)) 0 start2))
+             (end1 (if (or (not end1) (null? end1)) len1 end1))
+             (end2 (if (or (not end2) (null? end2)) len2 end2)))
+        (when (and (integer? end1) (> end1 len1)) (set! end1 len1))
+        (when (and (integer? end2) (> end2 len2)) (set! end2 len2))
+        (when (< start1 0) (set! start1 (+ len1 start1)))
+        (when (< end1 0) (set! end1 (+ len1 end1)))
+        (when (< start2 0) (set! start2 (+ len2 start2)))
+        (when (< end2 0) (set! end2 (+ len2 end2)))
+        (unless (and (<= 0 start1 len1) (<= 0 end1 len1) (<= start1 end1))
+          (error "Args out of range" string1 start1 end1))
+        (unless (and (<= 0 start2 len2) (<= 0 end2 len2) (<= start2 end2))
+          (error "Args out of range" string2 start2 end2))
         (let loop ((i start1) (j start2) (n 0))
           (cond
            ((or (>= i end1) (>= j end2))
@@ -176,8 +197,8 @@
            (else
             (let* ((c1 (string-ref string1 i))
                    (c2 (string-ref string2 j))
-                   (c1 (if ignore-case (char-downcase c1) c1))
-                   (c2 (if ignore-case (char-downcase c2) c2)))
+                   (c1 (if ignore-case (char-upcase c1) c1))
+                   (c2 (if ignore-case (char-upcase c2) c2)))
               (cond
                ((char=? c1 c2) (loop (+ 1 i) (+ 1 j) (+ 1 n)))
                ((char<? c1 c2) (- (+ n 1)))
@@ -204,6 +225,13 @@
     (define (install-fns-textprop! text-property-list add-text-properties-from-list)
       (set! %text-property-list text-property-list)
       (set! %add-text-properties-from-list add-text-properties-from-list))
+
+    (define (secure-hash-algorithms)
+      "Return a list of all the supported `secure-hash' algorithms."
+      ;; GNU Emacs's `secure-hash-algorithms` (`fns.c:6099').
+      ;; `secure-hash` itself is not ported; this returns the C's list.
+      '(md5 sha1 sha224 sha256 sha384 sha512
+        sha3_224 sha3_256 sha3_384 sha3_512))
 
     ;;----------------------------------------------------------------
     ;; `md5' (`fns.c:6381')
@@ -724,12 +752,41 @@
       ;; The answers are identical. `selective-display', the C's other
       ;; branch (where a `\r' also ends a line), is not ported.
       ;;--------------------------------------------------------------
-      (let ((text (text-editor-text ed)))
-        (let loop ((pos from) (n 0))
+      ;; **The gap is stepped over, not walked through.** Emacs's
+      ;; `display_count_lines' scans with `memchr` up to `BUFFER_CEILING_OF`
+      ;; and recomputes the address on the other side of the gap; the
+      ;; analogous loop here reads the store directly in two contiguous
+      ;; ranges instead of calling `buffer-text-ref` (and its gap test)
+      ;; for every character. That call was 6% of the profile on a
+      ;; keystroke, because the mode line's `%l` counts from its cached
+      ;; base line to the window start on every redisplay.
+      (let* ((text (text-editor-text ed))
+             (base (buffer-text-base text))
+             (store (buffer-text-store text))
+             (gpt-idx (- (buffer-text-gpt text) base))
+             (gap (buffer-text-gap-size text))
+             (start (- from base))
+             (end (- to base)))
+        (let loop ((i start) (n 0))
           (cond
-           ((>= pos to) n)
-           ((= (buffer-text-ref text pos) #x0a) (loop (+ pos 1) (+ n 1)))
-           (else (loop (+ pos 1) n))))))
+           ((>= i end) n)
+           ((< i gpt-idx)
+            (let ((stop (min end gpt-idx)))
+              (let scan ((k i) (n n))
+                (if (>= k stop)
+                    (loop stop n)
+                    (scan (+ k 1)
+                          (if (= (u32vector-ref store k) #x0a)
+                              (+ n 1)
+                              n))))))
+           (else
+            (let scan ((k i) (n n))
+              (if (>= k end)
+                  n
+                  (scan (+ k 1)
+                        (if (= (u32vector-ref store (+ k gap)) #x0a)
+                            (+ n 1)
+                            n)))))))))
 
     (define (line-number-at-pos . args)
       ;; GNU Emacs's `line-number-at-pos' (`fns.c:6688'), a DEFUN of this
@@ -826,16 +883,50 @@
           ;; Only a piece that carries properties is copied - the C's
           ;; `textprops' array holds only those - and each is copied at
           ;; the offset it went in at, which is what DELTA is.
-          (let loop ((pieces pieces) (to 0))
-            (if (null? pieces)
-                result
-                (let ((piece (car pieces)))
-                  (if (string-intervals piece)
-                      (%add-text-properties-from-list
-                       result
-                       (%text-property-list piece 0 (string-length piece) #f)
-                       to))
-                  (loop (cdr pieces) (+ to (string-length piece)))))))))
+          ;;
+          ;; **The one-piece-at-offset-zero case copies the tree whole**,
+          ;; which is `concat`'s usual shape when padding a propertized
+          ;; string (`mode-line-pad` appends plain spaces to the mode line
+          ;; string). The general loop below walks every interval run and
+          ;; adds it to RESULT separately; copying the tree preserves the
+          ;; same runs and is what `intervals.c`'s `copy_intervals` does.
+          ;; Only a tree with no properties at all - a single default
+          ;; interval - is answered #f by `copy-intervals`, and then there
+          ;; is nothing to copy.
+          (let ((count 0) (first-offset #f) (first-piece #f))
+            (let scan ((ps pieces) (to 0))
+              (when (pair? ps)
+                (let ((piece (car ps)))
+                  (when (string-intervals piece)
+                    (set! count (+ count 1))
+                    (when (not first-piece)
+                      (set! first-piece piece)
+                      (set! first-offset to)))
+                  (scan (cdr ps) (+ to (string-length piece))))))
+            (if (and (= count 1) (= first-offset 0))
+                (let* ((piece-length (string-length first-piece))
+                       (tail (- (string-length result) piece-length))
+                       (tree (if (> tail 0)
+                                 (copy-intervals-with-tail
+                                  (string-intervals first-piece)
+                                  0 piece-length tail)
+                                 (copy-intervals (string-intervals first-piece)
+                                                 0 piece-length))))
+                  (when tree
+                    (set-interval-object! tree result)
+                    (set!string-intervals result tree))
+                  result)
+                (let loop ((pieces pieces) (to 0))
+                  (if (null? pieces)
+                      result
+                      (let ((piece (car pieces)))
+                        (if (string-intervals piece)
+                            (%add-text-properties-from-list
+                             result
+                             (%text-property-list piece 0
+                                                  (string-length piece) #f)
+                             to))
+                        (loop (cdr pieces) (+ to (string-length piece)))))))))))
 
     (define (vconcat . sequences)
       ;; GNU Emacs's `vconcat` (`fns.c:750`), which is `concat_to_vector`

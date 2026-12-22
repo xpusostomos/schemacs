@@ -3,23 +3,30 @@
   ;;
   ;; Ported: the ignore options and histories, `grep-files-aliases`,
   ;; `grep--filter-list-by-dir`, `grep-find-ignored-files`,
-  ;; `grep-read-files--default`, `grep-read-files`; and the grep mode
-  ;; and compilation integration - `grep-mode`, `grep-mode-map`,
+  ;; `rgrep-find-ignored-directories`, `grep-read-files--default`,
+  ;; `grep-read-files`; the grep option defaults and
+  ;; `grep-compute-defaults` (`grep-apply-setting`, `grep-probe`,
+  ;; `grep-hello-file`, `grep-command`/`grep-template`/the find
+  ;; template/`grep-highlight-matches`); and the grep mode and
+  ;; compilation integration - `grep-mode`, `grep-mode-map`,
   ;; `grep-process-setup`, `grep-exit-message`, `grep-filter`,
   ;; `grep--heading-filter`, the grep faces/variables and the regexp
   ;; table - so Eshell's `grep` opens a real `*grep*` buffer.
   ;;
   ;; **Not ported**: the grep commands (`grep`, `lgrep`, `rgrep`,
-  ;; `grep-find`, `zrgrep`), `grep-compute-defaults` and the
-  ;; `grep-command`/`grep-template` defaults, `grep-edit-mode`,
+  ;; `grep-find`, `zrgrep`), `grep-edit-mode`,
   ;; `grep-mode-tool-bar-map` (the compilation bar stands in),
   ;; `grep-mode-font-lock-keywords` (the compilation keywords stand in),
   ;; `grep-find-abbreviate-properties`/`grep-find-toggle-abbreviation`
   ;; and the `outline-search-function` integration of headings.
-  ;; `grep-highlight-matches`'s default is `auto` (the value the
-  ;; unported `grep-compute-defaults` computes here) rather than
-  ;; `auto-detect`.  `project-find-regexp` only calls `grep-read-files`;
-  ;; it is reached through the seam in `project.scm` until xref.el lands.
+  ;;
+  ;; **Named departures**: `find-name-arg` is `find-dired.el`'s
+  ;; defcustom and lives here as `*find-name-arg*` because find-dired.el
+  ;; is not ported; `grep-hello-file`'s local arm uses a temporary file
+  ;; with a "Copyright" line instead of `data-directory'/HELLO (this
+  ;; tree has no `data-directory'); the Solaris `grep` probe and the
+  ;; Windows quoting arms are absent (`system-configuration` and
+  ;; `system-type` are GNU/Linux constants here).
   ;;
   ;; **Representation departures**: the two history variables are
   ;; `<history>` records rather than lists, as every history is here;
@@ -29,25 +36,29 @@
 
   (import
     (scheme base)
-    (only (guile) cdddr cadddr)
+    (only (guile) cdddr cadddr caddr cddddr string-join)
     (only (schemacs custom) define-custom defgroup)
-    (only (schemacs core syntax-macros) prog1)
+    (only (schemacs core syntax-macros) prog1 dolist)
     (only (schemacs diredc) *completion-ignored-extensions*)
     (only (schemacs vc vc) *vc-directory-exclusion-list*)
     (only (schemacs files)
           *file-name-at-point-functions* wildcard-to-regexp
-          file-name-extension)
-    (only (schemacs fileio) file-name-nondirectory file-directory-p)
+          file-name-extension null-device file-local-name
+          make-temp-file write-region delete-file expand-file-name
+          temporary-file-directory file-exists-p)
+    (only (schemacs fileio) file-name-nondirectory file-directory-p
+          file-name-as-directory)
     (only (schemacs buffer)
           major-mode buffer-file-name buffer-name current-buffer
           set-buffer-local-value! local-variable-p buffer-local-value
-          buffer-modified-p)
+          buffer-modified-p *case-fold-search* default-directory)
     (only (schemacs symbol-props) get)
     (only (schemacs character) kbd)
     (only (schemacs keymap) make-sparse-keymap define-key set-keymap-parent)
     (only (schemacs subr) run-hook-with-args-until-success split-string
           string-replace replace-regexp-in-string delete-dups delq
-          add-hook run-hooks regexp-unmatchable)
+          add-hook run-hooks regexp-unmatchable shell-quote-argument
+          with-temp-buffer ignore-errors)
     (only (schemacs editfns)
           format point point-min point-max goto-char eobp forward-line
           line-end-position buffer-substring-no-properties insert
@@ -55,10 +66,11 @@
           char-after point-min-marker pos-bol)
     (only (schemacs marker) copy-marker move-marker marker-position)
     (only (schemacs search) string-match string-match-p re-search-forward
-          looking-at replace-match match-string match-beginning match-end)
+          looking-at replace-match match-string match-beginning match-end
+          regexp-quote)
     (only (schemacs textprop) text-property-any next-single-property-change
           get-text-property put-text-property)
-    (only (schemacs fns) mapconcat mapcar concat)
+    (only (schemacs fns) mapconcat mapcar concat delete %assq)
     (only (schemacs env) setenv)
     (only (schemacs simple)
           scroll-up-command scroll-down-command
@@ -83,10 +95,20 @@
           *compilation-transform-file-match-alist*)
     (only (schemacs minibuffer)
           make<history> history-entries completing-read format-prompt
-          completion-table-merge completion-file-name-table))
+          completion-table-merge completion-file-name-table
+          *read-file-name-completion-ignore-case*)
+    (only (schemacs xdisp) file-remote-p)
+    (only (schemacs process) process-file process-file-shell-command)
+    (only (schemacs isearch) isearch-no-upper-case-p))
 
   (export
    *grep-find-ignored-directories* *grep-find-ignored-files*
+   *grep-command* *grep-command-position* *grep-template*
+   *grep-use-null-device* *grep-use-null-filename-separator*
+   *grep-find-command* *grep-find-template* *grep-find-use-xargs*
+   grep-quoting-style grep-host-defaults-alist
+   *find-name-arg* grep-apply-setting grep-probe grep-hello-file
+   grep-compute-defaults rgrep-find-ignored-directories
    *grep-files-aliases* grep-regexp-history grep-files-history
    *grep-read-files-function* grep-read-files--default grep-read-files
    grep--filter-list-by-dir grep-find-ignored-files
@@ -98,7 +120,7 @@
    grep-context-face grep-num-matches-found grep-mode-line-matches
    grep-compilation-transform-finished-rules grep-mode-map
    grep-mode-tool-bar-map grep-mode grep-process-setup grep-exit-message
-   grep-filter grep--heading-filter)
+   grep-filter grep--heading-filter grep-expand-template)
 
   (begin
 
@@ -139,6 +161,199 @@
       :type '(choice (repeat :tag "Ignored file" string)
                      (const :tag "No ignored files" nil))
       :group 'grep)
+
+    ;;------------------------------------------------------------------
+    ;; Grep option defaults and `grep-compute-defaults' (`grep.el:120'-
+    ;; `:235', `:699'-`:951').  These are what `xref-matches-in-directory'
+    ;; needs from grep.el; the grep commands themselves remain unported.
+    ;;------------------------------------------------------------------
+
+    (define-custom *find-name-arg*
+      (if (*read-file-name-completion-ignore-case*) "-iname" "-name")
+      "Argument used to specify file name pattern.
+If `read-file-name-completion-ignore-case' is non-nil, -iname is used so that
+find also ignores case.  Otherwise, -name is used."
+      :type 'string :group 'find-dired :version "22.2")
+    ;; ^ A placement departure: `find-name-arg' is `find-dired.el`'s
+    ;; defcustom, and find-dired.el is not ported; xref--rgrep-command is
+    ;; its first reader here.
+
+    (define grep-host-defaults-alist '())
+    ;; ^ GNU Emacs's `grep-host-defaults-alist' (`grep.el:39'): "Default
+    ;; values depending on target host."
+
+    (define grep-quoting-style #f)
+    ;; ^ GNU Emacs's `grep-quoting-style' (`grep.el:231'): "Whether to
+    ;; use POSIX-like shell argument quoting."
+
+    (define (grep--setting-key symbol)
+      (let* ((name (symbol->string symbol))
+             (n (string-length name)))
+        (if (and (> n 2)
+                 (char=? (string-ref name 0) #\*)
+                 (char=? (string-ref name (- n 1)) #\*))
+            (string->symbol (substring name 1 (- n 1)))
+            symbol)))
+
+    (define (grep--option-value symbol)
+      (case (grep--setting-key symbol)
+        ((grep-command) (*grep-command*))
+        ((grep-template) (*grep-template*))
+        ((grep-use-null-device) (*grep-use-null-device*))
+        ((grep-find-command) (*grep-find-command*))
+        ((grep-find-template) (*grep-find-template*))
+        ((grep-use-null-filename-separator)
+         (*grep-use-null-filename-separator*))
+        ((grep-find-use-xargs) (*grep-find-use-xargs*))
+        ((grep-highlight-matches) (*grep-highlight-matches*))
+        ((grep-quoting-style) grep-quoting-style)
+        (else (error "Not a grep setting: ~a" symbol))))
+
+    (define (grep--option-set! symbol value)
+      (case (grep--setting-key symbol)
+        ((grep-command) (*grep-command* value))
+        ((grep-template) (*grep-template* value))
+        ((grep-use-null-device) (*grep-use-null-device* value))
+        ((grep-find-command) (*grep-find-command* value))
+        ((grep-find-template) (*grep-find-template* value))
+        ((grep-use-null-filename-separator)
+         (*grep-use-null-filename-separator* value))
+        ((grep-find-use-xargs) (*grep-find-use-xargs* value))
+        ((grep-highlight-matches) (*grep-highlight-matches* value))
+        ((grep-quoting-style) (set! grep-quoting-style value))
+        (else (error "Not a grep setting: ~a" symbol)))
+      value)
+
+    (define (grep-apply-setting symbol value)
+      "Set SYMBOL to VALUE, and update `grep-host-defaults-alist'.
+SYMBOL should be one of `grep-command', `grep-template',
+`grep-use-null-device', `grep-find-command', `grep-find-template',
+`grep-find-use-xargs', `grep-use-null-filename-separator',
+`grep-highlight-matches', or `grep-quoting-style'."
+      (when (pair? grep-host-defaults-alist)
+        (let* ((key (grep--setting-key symbol))
+               (host-id
+                (string->symbol (or (file-remote-p (default-directory))
+                                    "localhost")))
+               (host-defaults (%assq host-id grep-host-defaults-alist))
+               (defaults (%assq #f grep-host-defaults-alist)))
+          (when (pair? host-defaults)
+            (let ((cell (%assq key (cdr host-defaults))))
+              (when (pair? cell) (set-car! (cdr cell) value))))
+          (when (pair? defaults)
+            (let ((cell (%assq key (cdr defaults))))
+              (when (pair? cell) (set-car! (cdr cell) value))))))
+      (grep--option-set! symbol value)
+      value)
+
+    (define-custom *grep-command* #f
+      "The default grep command for \\[grep].
+If the grep program used supports an option to always include file names
+in its output (such as the `-H' option to GNU grep), it's a good idea to
+include it when specifying `grep-command'.
+
+In interactive usage, the actual value of this variable is set up
+by `grep-compute-defaults'; to change the default value, use
+\\[customize] or call the function `grep-apply-setting'.
+
+Also see `grep-command-position'."
+      :type '(choice string (const :tag "Not Set" nil))
+      :set grep-apply-setting)
+
+    (define-custom *grep-command-position* #f
+      "Where to put point when prompting for a grep command.
+This controls the placement of point in the minibuffer when Emacs
+prompts for the grep command.  If nil, put point at the end of
+the suggested command.  If non-nil, this should be the one-based
+position in the minibuffer where to place point."
+      :type '(choice (const :tag "At the end" nil) natnum))
+
+    (define-custom *grep-template* #f
+      "The default command to run for \\[lgrep].
+The following place holders should be present in the string:
+ <C> - place to put the options like -i and --color.
+ <F> - file names and wildcards to search.
+ <X> - file names and wildcards to exclude.
+ <R> - the regular expression searched for.
+ <N> - place to insert `null-device'.
+
+In interactive usage, the actual value of this variable is set up
+by `grep-compute-defaults'; to change the default value, use
+\\[customize] or call the function `grep-apply-setting'."
+      :type '(choice string (const :tag "Not Set" nil))
+      :set grep-apply-setting :version "22.1")
+
+    (define-custom *grep-use-null-device* 'auto-detect
+      "If t, append the value of `null-device' to `grep' commands.
+This is done to ensure that the output of grep includes the filename of
+any match in the case where only a single file is searched, and is not
+necessary if the grep program used supports the `-H' option.
+
+In interactive usage, the actual value of this variable is set up
+by `grep-compute-defaults'; to change the default value, use
+\\[customize] or call the function `grep-apply-setting'."
+      :type '(choice (const :tag "Do Not Append Null Device" nil)
+                     (const :tag "Append Null Device" t)
+                     (other :tag "Not Set" auto-detect))
+      :set grep-apply-setting)
+
+    (define-custom *grep-use-null-filename-separator* 'auto-detect
+      "If non-nil, use `grep's `--null' option.
+This is done to disambiguate file names in `grep's output."
+      :version "26.1"
+      :type '(choice (const :tag "Do Not Use `--null'" nil)
+                     (const :tag "Use `--null'" t)
+                     (other :tag "Not Set" auto-detect))
+      :set grep-apply-setting)
+
+    (define-custom *grep-find-command* #f
+      "The default find command for \\[grep-find].
+In interactive usage, the actual value of this variable is set up
+by `grep-compute-defaults'; to change the default value, use
+\\[customize] or call the function `grep-apply-setting'.
+
+This variable can either be a string, or a cons of the
+form (COMMAND . POSITION).  In the latter case, COMMAND will be
+used as the default command, and point will be placed at POSITION
+for easier editing."
+      :type '(choice string (cons string integer)
+                     (const :tag "Not Set" nil))
+      :set grep-apply-setting)
+
+    (define-custom *grep-find-template* #f
+      "The default command to run for \\[rgrep].
+The following place holders should be present in the string:
+ <D> - base directory for find
+ <X> - find options to restrict or expand the directory list
+ <F> - find options to limit the files matched
+ <C> - place to put the grep options like -i and --color
+ <R> - the regular expression searched for.
+In interactive usage, the actual value of this variable is set up
+by `grep-compute-defaults'; to change the default value, use
+\\[customize] or call the function `grep-apply-setting'."
+      :type '(choice string (const :tag "Not Set" nil))
+      :set grep-apply-setting :version "22.1")
+
+    (define-custom *grep-find-use-xargs* #f
+      "How to invoke find and grep.
+If `exec', use `find -exec {} ;'.
+If `exec-plus' use `find -exec {} +'.
+If `gnu', use `find -print0' and `xargs -0'.
+If `gnu-sort', use `find -print0', `sort -z' and `xargs -0'.
+Any other value means to use `find -print' and `xargs'.
+
+This variable's value takes effect when `grep-compute-defaults' is called."
+      :type '(choice (const :tag "find -exec {} ;" exec)
+                     (const :tag "find -exec {} +" exec-plus)
+                     (const :tag "find -print0 | xargs -0" gnu)
+                     (const :tag "find -print0 | sort -z | xargs -0'" gnu-sort)
+                     string
+                     (const :tag "Not Set" nil))
+      :set grep-apply-setting :version "27.1")
+
+    (define (rgrep-find-ignored-directories dir)
+      "Return the list of ignored directories applicable to DIR."
+      (grep--filter-list-by-dir (*grep-find-ignored-directories*) dir))
 
     (define grep-regexp-history (make<history> '()))
     (define grep-files-history (make<history> '()))
@@ -254,11 +469,7 @@ REGEXP is used as a string in the prompt."
       :type '(choice (const :tag "Default" nil) integer)
       :version "22.1" :group 'grep)
 
-    (define-custom *grep-highlight-matches* 'auto
-      ;; GNU Emacs's default is `auto-detect', which `grep-process-setup'
-      ;; resolves through `grep-compute-defaults'.  That function waits on
-      ;; the unported grep commands; on this system its probe settles on
-      ;; `auto', which is the value used here (a departure in DEPARTURES.md).
+    (define-custom *grep-highlight-matches* 'auto-detect
       "Use special markers to highlight grep matches."
       :type '(choice (const :tag "Do not highlight matches with grep markers" nil)
                      (const :tag "Highlight matches with grep markers" t)
@@ -390,6 +601,7 @@ See `compilation-error-screen-columns'."
         ("^Grep[/a-zA-Z]* \\(exited abnormally\\|interrupt\\|killed\\|terminated\\)\\(?:.*with code \\([0-9]+\\)\\)?.*" . #f)))
 
     (define grep-program "grep")
+    (define find-program "find")
     (define xargs-program "xargs")
 
     (define-custom *grep-find-abbreviate* #t
@@ -399,9 +611,7 @@ See `compilation-error-screen-columns'."
     (define (grep-process-setup)
       "Setup compilation variables and buffer for `grep'."
       (when (eq? (*grep-highlight-matches*) 'auto-detect)
-        ;; `grep-compute-defaults' is not ported; its result on a GNU grep
-        ;; host is `auto'.  See the option's definition above.
-        (*grep-highlight-matches* 'auto))
+        (grep-compute-defaults))
       (unless (or (eq? (*grep-highlight-matches*) 'auto-detect)
                   (not (*grep-highlight-matches*))
                   (not (font-lock-mode-on?)))
@@ -543,5 +753,289 @@ This function is called from `compilation-filter-hook'."
       (when (*grep-use-headings*)
         (add-hook *compilation-filter-hook* grep--heading-filter 80 #t))
       (add-hook *compilation-filter-hook* grep-filter #f #t))
+
+    ;;----------------------------------------------------------------
+    ;; `grep-expand-template' - `grep.el:1227'
+    ;;----------------------------------------------------------------
+
+    (define (grep-probe command args . rest)
+      ;; GNU Emacs's `grep-probe' (`grep.el:699').
+      ;;--------------------------------------------------------------
+      (let ((func (if (pair? rest) (car rest) #f))
+            (result (if (and (pair? rest) (pair? (cdr rest)))
+                        (cadr rest)
+                        0)))
+        (equal? (guard (e (#t #f))
+                  (apply (or func process-file) command args))
+                (or result 0))))
+
+    (define %grep-hello-file-cache #f)
+
+    (define (grep-hello-file)
+      ;; GNU Emacs's `grep-hello-file' (`grep.el:706').  Emacs's local arm
+      ;; uses `HELLO' in `data-directory'; this tree has no `data-directory'
+      ;; or HELLO file, so the local arm creates a temporary file with the
+      ;; same "Copyright" line (a named departure in DEPARTURES.md).
+      ;;--------------------------------------------------------------
+      (cond ((file-remote-p (default-directory))
+             (let ((file-name (make-temp-file
+                               (file-name-as-directory
+                                (temporary-file-directory)))))
+               (when (file-remote-p file-name)
+                 (with-temp-buffer
+                   (write-region "Copyright\n" #f file-name)))
+               file-name))
+            (else
+             (unless (and %grep-hello-file-cache
+                          (file-exists-p %grep-hello-file-cache))
+               (set! %grep-hello-file-cache
+                     (make-temp-file "grep-hello")))
+             (with-temp-buffer
+               (write-region "Copyright\n" #f %grep-hello-file-cache))
+             %grep-hello-file-cache)))
+
+    (define (grep-compute-defaults)
+      "Compute the defaults for the `grep' command.
+The value depends on `grep-command', `grep-template',
+`grep-use-null-device', `grep-find-command', `grep-find-template',
+`grep-use-null-filename-separator', `grep-find-use-xargs',
+`grep-highlight-matches', and `grep-quoting-style'."
+      ;; GNU Emacs's `grep-compute-defaults' (`grep.el:730').
+      ;;--------------------------------------------------------------
+      (unless (pair? grep-host-defaults-alist)
+        (set! grep-host-defaults-alist
+              (cons (cons #f
+                          (list (list 'grep-command (*grep-command*))
+                                (list 'grep-template (*grep-template*))
+                                (list 'grep-use-null-device
+                                      (*grep-use-null-device*))
+                                (list 'grep-find-command
+                                      (*grep-find-command*))
+                                (list 'grep-find-template
+                                      (*grep-find-template*))
+                                (list 'grep-use-null-filename-separator
+                                      (*grep-use-null-filename-separator*))
+                                (list 'grep-find-use-xargs
+                                      (*grep-find-use-xargs*))
+                                (list 'grep-highlight-matches
+                                      (*grep-highlight-matches*))
+                                (list 'grep-quoting-style
+                                      grep-quoting-style)))
+                    '())))
+      (let* ((remote (file-remote-p (default-directory)))
+             (host-id (string->symbol (or remote "localhost")))
+             (host-defaults (%assq host-id grep-host-defaults-alist))
+             (defaults (%assq #f grep-host-defaults-alist))
+             (quot-braces (shell-quote-argument "{}"))
+             (quot-scolon (shell-quote-argument ";"))
+             (quot-xargs-program xargs-program))
+        (dolist (setting '(grep-command grep-template
+                           grep-use-null-device grep-find-command
+                           grep-use-null-filename-separator
+                           grep-find-template grep-find-use-xargs
+                           grep-highlight-matches))
+          (grep--option-set!
+           setting
+           (cadr (or (%assq setting host-defaults)
+                     (%assq setting defaults)))))
+        ;; The Solaris /usr/bin/grep arm is not carried: this tree has no
+        ;; `system-configuration' and runs on GNU/Linux.
+        (unless (or (not (*grep-use-null-device*))
+                    (eq? (*grep-use-null-device*) #t))
+          (*grep-use-null-device*
+           (with-temp-buffer
+             (let ((hello-file (grep-hello-file)))
+               (prog1
+                   (not
+                    (and (if (*grep-command*)
+                             (grep-probe
+                              (*grep-command*)
+                              (list #f #t #f "^Copyright"
+                                    (file-local-name hello-file))
+                              process-file-shell-command)
+                             (grep-probe
+                              grep-program
+                              (list #f #t #f "-nH" "^Copyright"
+                                    (file-local-name hello-file))))
+                         (begin
+                           (goto-char (point-min))
+                           (looking-at
+                            (concat (regexp-quote (file-local-name hello-file))
+                                    ":[0-9]+:Copyright")))))
+                 (when (file-remote-p hello-file)
+                   (delete-file hello-file)))))))
+        (when (eq? (*grep-use-null-filename-separator*) 'auto-detect)
+          (*grep-use-null-filename-separator*
+           (with-temp-buffer
+             (let ((hello-file (grep-hello-file)))
+               (prog1
+                   (let ((args (list "--null" "-ne" "^Copyright"
+                                     (file-local-name hello-file))))
+                     (if (*grep-use-null-device*)
+                         (set! args (append args (list null-device)))
+                         (set! args (cons "-H" args)))
+                     (and (grep-probe grep-program
+                                      (cons #f (cons #t (cons #f args))))
+                          (begin
+                            (goto-char (point-min))
+                            (looking-at
+                             (concat (regexp-quote (file-local-name hello-file))
+                                     "\0[0-9]+:Copyright")))))
+                 (when (file-remote-p hello-file)
+                   (delete-file hello-file)))))))
+        (when (eq? (*grep-highlight-matches*) 'auto-detect)
+          (*grep-highlight-matches*
+           (with-temp-buffer
+             (grep-probe grep-program (list #f #t #f "--help"))
+             (goto-char (point-min))
+             (and (let ((*case-fold-search* #f))
+                    (re-search-forward "--color[^a-z]" #f #t))
+                  'auto))))
+        (unless (and (*grep-command*) (*grep-find-command*)
+                     (*grep-template*) (*grep-find-template*))
+          (let ((grep-options
+                 (string-append
+                  (if (*grep-use-null-device*) "-n" "-nH")
+                  (if (*grep-use-null-filename-separator*) " --null" "")
+                  (if (grep-probe grep-program
+                                  (list #f #f #f "-e" "foo" null-device)
+                                  #f 1)
+                      " -e"
+                      ""))))
+            (unless (*grep-command*)
+              (*grep-command*
+               (format "%s %s %s "
+                         grep-program
+                         (or (and (*grep-highlight-matches*)
+                                  (grep-probe
+                                   grep-program
+                                   (list #f #f #f "--color" "x" null-device)
+                                   #f 1)
+                                  (if (eq? (*grep-highlight-matches*) 'always)
+                                      "--color=always" "--color=auto"))
+                             "")
+                         grep-options)))
+            (unless (*grep-template*)
+              (*grep-template*
+               (format "%s <X> <C> %s <R> <F>"
+                         grep-program grep-options)))
+            (unless (*grep-find-use-xargs*)
+              (*grep-find-use-xargs*
+               (cond
+                ((and (grep-probe find-program
+                                   (list #f #f #f null-device "-print0"))
+                      (grep-probe xargs-program
+                                  (list #f #f #f "-0" "echo")))
+                 'gnu)
+                ((grep-probe find-program
+                             (list #f #f #f null-device "-exec" "echo"
+                                   "{}" "+"))
+                 'exec-plus)
+                (else 'exec))))
+            (unless (*grep-find-command*)
+              (*grep-find-command*
+               (cond
+                ((eq? (*grep-find-use-xargs*) 'gnu)
+                 (format "%s . -type f -print0 | %s -0 %s"
+                           find-program quot-xargs-program (*grep-command*)))
+                ((eq? (*grep-find-use-xargs*) 'gnu-sort)
+                 (format "%s . -type f -print0 | sort -z | %s -0 %s"
+                           find-program quot-xargs-program (*grep-command*)))
+                ((memq (*grep-find-use-xargs*) '(exec exec-plus))
+                 (let ((cmd0 (format "%s . -type f -exec %s"
+                                       find-program (*grep-command*)))
+                       (null (if (*grep-use-null-device*)
+                                 (format "%s " null-device)
+                                 "")))
+                   (cons
+                    (if (eq? (*grep-find-use-xargs*) 'exec-plus)
+                        (format "%s %s%s +" cmd0 null quot-braces)
+                        (format "%s %s %s%s"
+                                  cmd0 quot-braces null quot-scolon))
+                    (+ 1 (string-length cmd0)))))
+                (else
+                 (format "%s . -type f -print | %s %s"
+                           find-program quot-xargs-program
+                           (*grep-command*))))))
+            (unless (*grep-find-template*)
+              (*grep-find-template*
+               (let ((gcmd (format "%s <C> %s <R>"
+                                     grep-program grep-options))
+                     (null (if (*grep-use-null-device*)
+                               (format "%s " null-device)
+                               "")))
+                 (cond
+                  ((eq? (*grep-find-use-xargs*) 'gnu)
+                   (format "%s -H <D> <X> -type f <F> -print0 | %s -0 %s"
+                             find-program quot-xargs-program gcmd))
+                  ((eq? (*grep-find-use-xargs*) 'gnu-sort)
+                   (format "%s -H <D> <X> -type f <F> -print0 | sort -z | %s -0 %s"
+                             find-program quot-xargs-program gcmd))
+                  ((eq? (*grep-find-use-xargs*) 'exec)
+                   (format "%s -H <D> <X> -type f <F> -exec %s %s %s%s"
+                             find-program gcmd quot-braces null quot-scolon))
+                  ((eq? (*grep-find-use-xargs*) 'exec-plus)
+                   (format "%s -H <D> <X> -type f <F> -exec %s %s%s +"
+                             find-program gcmd null quot-braces))
+                  (else
+                   (format "%s -H <D> <X> -type f <F> -print | %s %s"
+                             find-program quot-xargs-program gcmd))))))
+            (set! grep-quoting-style (and remote 'posix))))
+        (set! grep-host-defaults-alist
+              (delete (%assq host-id grep-host-defaults-alist)
+                      grep-host-defaults-alist))
+        (set! grep-host-defaults-alist
+              (cons (cons host-id
+                          (list (list 'grep-command (*grep-command*))
+                                (list 'grep-template (*grep-template*))
+                                (list 'grep-use-null-device
+                                      (*grep-use-null-device*))
+                                (list 'grep-find-command
+                                      (*grep-find-command*))
+                                (list 'grep-find-template
+                                      (*grep-find-template*))
+                                (list 'grep-use-null-filename-separator
+                                      (*grep-use-null-filename-separator*))
+                                (list 'grep-find-use-xargs
+                                      (*grep-find-use-xargs*))
+                                (list 'grep-highlight-matches
+                                      (*grep-highlight-matches*))
+                                (list 'grep-quoting-style
+                                      grep-quoting-style)))
+                    grep-host-defaults-alist))))
+
+    (define (grep-expand-template template . args)
+      "Expand grep COMMAND string replacing <C>, <D>, <F>, <R>, and <X>."
+      (let* ((regexp (if (pair? args) (car args) #f))
+             (files (if (and (pair? args) (pair? (cdr args))) (cadr args) #f))
+             (dir (if (and (pair? args) (pair? (cdr args)) (pair? (cddr args)))
+                      (caddr args) #f))
+             (excl (if (and (pair? args) (pair? (cdr args)) (pair? (cddr args))
+                            (pair? (cdddr args)))
+                       (cadddr args) #f))
+             (more-opts (if (and (pair? args) (pair? (cdr args))
+                                 (pair? (cddr args)) (pair? (cdddr args))
+                                 (pair? (cddddr args)))
+                            (car (cddddr args)) #f))
+             (opts
+              (let ((opts (or more-opts '())))
+                (when (and (*case-fold-search*) (isearch-no-upper-case-p regexp #t))
+                  (set! opts (cons "-i" opts)))
+                (cond
+                 ((eq? (*grep-highlight-matches*) 'always)
+                  (set! opts (cons "--color=always" opts)))
+                 ((eq? (*grep-highlight-matches*) 'auto)
+                  (set! opts (cons "--color=auto" opts))))
+                opts))
+             (subst
+              (lambda (key replacement)
+                (set! template (string-replace key replacement template)))))
+        (subst "<C>" (string-join (map (lambda (x) (if (string? x) x (format "%s" x))) opts) " "))
+        (subst "<D>" (if dir dir "."))
+        (subst "<F>" (if files files ""))
+        (subst "<N>" null-device)
+        (subst "<X>" (if excl excl ""))
+        (subst "<R>" (shell-quote-argument (if regexp regexp "") grep-quoting-style))
+        template))
 
     ))

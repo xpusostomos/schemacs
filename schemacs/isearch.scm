@@ -80,9 +80,10 @@
     ;; The search ring's strings carry their case folding as a text
     ;; property - Emacs's `isearch-string-propertize' - so `propertize'
     ;; (editfns.c) and the two readers are isearch.el's own dependencies.
-    (only (schemacs editfns) propertize goto-char save-excursion point)
+    (only (schemacs editfns) propertize goto-char save-excursion point eobp bobp)
     (only (schemacs textprop) get-text-property text-properties-at
           text-property-not-all invisible-p next-single-property-change)
+    (only (schemacs marker) markerp marker-position)
     ;; `search-ring-max' is a defcustom, and `define-custom' is how this
     ;; tree declares one.
     (only (schemacs custom) define-custom)
@@ -173,7 +174,8 @@
     )
 
   (export
-   *search-upper-case* isearch-no-upper-case-p search-default-mode
+   *search-upper-case* *search-slow-speed* *search-slow-window-lines*
+   isearch-no-upper-case-p search-default-mode
    *search-case-fold?* *search-pattern* isearch isearch-backward
    isearch-forward isearch-message isearch-pop-state isearch-pop-to-success
    isearch-repeat isearch-search! isearch-word-at-point
@@ -199,6 +201,8 @@
    ;; means to a search - the opened overlays, and the range test
    ;; magit-section and `isearch-filter-visible` ask.
    isearch-range-invisible isearch-filter-visible
+   *isearch-filter-predicate* isearch-filter-predicate
+   set!isearch-filter-predicate
    isearch-clean-overlays isearch-open-necessary-overlays
    isearch-open-overlay-temporary isearch-close-unnecessary-overlays
    isearch-intersects-p isearch-opened-overlays isearch-hidden
@@ -500,8 +504,9 @@
       ;; with the current search string." HERE is the point to restore
       ;; on failure - Emacs takes it from the top state
       ;; (`isearch--state-point`), which is where the search stood before
-      ;; this attempt. The `isearch-filter-predicate` retry loop is not
-      ;; carried: there is no filter predicate in this tree.
+      ;; this attempt. A match the filter predicate refuses is retried
+      ;; from the match's end (or one character on for an empty match),
+      ;; as the C's `retry` loop does (`isearch.el:3743-3759`).
       ;;--------------------------------------------------------------
       (set! isearch-error #f)
       ;; The search functions read the current buffer (`re-search-forward`
@@ -518,8 +523,24 @@
                           (set! isearch-error (isearch-error-message ex))
                           (goto-char here)
                           #f))
-                   (isearch-search-string direction isearch-string #f #t
-                                          lax fold))))
+                   (let retry ()
+                     (let ((res
+                            (isearch-search-string direction isearch-string
+                                                   #f #t lax fold)))
+                       (cond
+                        ((not res) #f)
+                        (((isearch-filter-predicate) (match-beginning 0)
+                                                    (match-end 0))
+                         res)
+                        ((= (match-beginning 0) (match-end 0))
+                         (if (if (eq? direction 'forward) (eobp) (bobp))
+                             #f
+                             (begin
+                               (goto-char (+ (point)
+                                             (if (eq? direction 'forward)
+                                                 1 -1)))
+                               (retry))))
+                        (else (retry))))))))
             (set! isearch-just-started #f)
             (set! isearch-success (and found #t))
             (if found
@@ -656,6 +677,19 @@ whenever point is in one of them."
       :type '(choice (const :tag "Match hidden text" #t)
                      (const :tag "Open overlays" open)
                      (const :tag "Don't match hidden text" #f)))
+
+    (define-custom *search-slow-window-lines* 1
+      "Number of lines in slow search display windows.
+These are the short windows used during incremental search on slow terminals.
+Negative means put the slow search window at the top (normally it's at bottom)
+and the value is minus the number of lines."
+      :type 'integer)
+
+    (define-custom *search-slow-speed* 1200
+      "Highest terminal speed at which to use \"slow\" style incremental search.
+This is the style where a one-line window is created to show the line
+that the search has reached."
+      :type 'integer)
 
     (define-custom *search-upper-case*
       ;; GNU Emacs's `search-upper-case' (isearch.el): "If non-nil, an
@@ -963,29 +997,32 @@ If this is nil, extra highlighting can be \"manually\" removed with
       ;; keystroke on an 800KB file, which is what "isearch has become
       ;; super slow" was. One copy for the pass is the whole of it.
       ;;--------------------------------------------------------------
-      (lazy-highlight-cleanup #t)
-      (when (and (*isearch-lazy-highlight*)
-                 (< 0 (string-length pattern))
-                 (eq? (window-buffer window) ed))
-        (let* ((limit (min (window-end window) (buffer-z ed)))
-               (start (min (window-start window) limit))
-               (text (make-buffer-string ed start limit))
-               (end (string-length text)))
-          (let loop ((at 0))
-            (let ((found (isearch-lazy-highlight-search
-                          text search-regexp at case-fold?)))
-              ;; a match running past the end of the window is not one of
-              ;; the window's matches, which is what a bounded search means
-              (if (not found)
-                  #f
-                  (let ((mbeg (match-beginning 0))
-                        (mend (match-end 0)))
-                    (when (<= mend end)
-                      (isearch-lazy-highlight-match (+ start mbeg)
-                                                    (+ start mend))
-                      ;; an empty match must not make the pass loop on one
-                      ;; position (Emacs advances past it the same way)
-                      (loop (if (= mbeg mend) (+ mend 1) mend))))))))))
+      (save-match-data
+        (lazy-highlight-cleanup #t)
+        (when (and (*isearch-lazy-highlight*)
+                   (< 0 (string-length pattern))
+                   (eq? (window-buffer window) ed))
+          (let* ((limit (min (window-end window) (buffer-z ed)))
+                 (start (min (window-start window) limit))
+                 (text (make-buffer-string ed start limit))
+                 (end (string-length text)))
+            (let loop ((at 0))
+              (let ((found (isearch-lazy-highlight-search
+                            text search-regexp at case-fold?)))
+                ;; a match running past the end of the window is not one of
+                ;; the window's matches, which is what a bounded search means
+                (if (not found)
+                    #f
+                    (let ((mbeg (match-beginning 0))
+                          (mend (match-end 0)))
+                      (when (<= mend end)
+                        (when ((isearch-filter-predicate) (+ start mbeg)
+                                                          (+ start mend))
+                          (isearch-lazy-highlight-match (+ start mbeg)
+                                                        (+ start mend)))
+                        ;; an empty match must not make the pass loop on one
+                        ;; position (Emacs advances past it the same way)
+                        (loop (if (= mbeg mend) (+ mend 1) mend)))))))))))
 
     (define (isearch-no-upper-case-p string regexp-flag)
       ;; GNU Emacs's `isearch-no-upper-case-p' (isearch.el:3945):
@@ -2205,8 +2242,14 @@ With a prefix argument, do a regular string search instead."
                                      (overlay-get ov 'isearch-invisible))
                         (overlay-put ov 'isearch-invisible #f)))))))))
 
+    (define (%isearch-position pos)
+      ;; Emacs's arithmetic accepts markers; Scheme's does not.
+      (if (markerp pos) (marker-position pos) pos))
+
     (define (isearch-range-invisible beg end)
       "Return t if all the text from BEG to END is invisible."
+      (set! beg (%isearch-position beg))
+      (set! end (%isearch-position end))
       (when-e (not (= beg end))
         ;; Check that invisibility runs up to END.
         (save-excursion
@@ -2274,7 +2317,21 @@ With a prefix argument, do a regular string search instead."
     If `search-invisible' is t, which allows Isearch matches inside
     invisible text, this function will always return non-nil, regardless
     of what `isearch-range-invisible' says."
+      (set! beg (%isearch-position beg))
+      (set! end (%isearch-position end))
       (and (not (text-property-not-all beg end 'inhibit-isearch #f))
            (or (eq? (search-invisible) #t)
                (not (isearch-range-invisible beg end)))))
+
+    ;; GNU Emacs's `isearch-filter-predicate` (`isearch.el:233`):
+    ;; "Function to test for text properties in the search area."  A
+    ;; normal variable Emacs modes `setq-local` (`magit-mode` does), so
+    ;; the parameter is the global value and the accessor pair carries
+    ;; the buffer-local slot.
+    (define *isearch-filter-predicate* (make-parameter isearch-filter-visible))
+    (define (isearch-filter-predicate)
+      (buffer-local-value (current-buffer) 'isearch-filter-predicate
+                          (*isearch-filter-predicate*)))
+    (define (set!isearch-filter-predicate value)
+      (set-buffer-local-value! (current-buffer) 'isearch-filter-predicate value))
     ))

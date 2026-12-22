@@ -87,8 +87,9 @@
     (only (schemacs editfns) point point-min point-max goto-char message
           format format-message buffer-substring char-after save-excursion
           narrow-to-region widen bolp insert delete-region buffer-size
-          insert-buffer-substring)
-    (only (schemacs cmds) backward-char forward-char)
+          insert-buffer-substring region-beginning region-end eobp)
+    (only (schemacs cmds) backward-char forward-char beginning-of-line
+          end-of-line)
     (only (schemacs syntax) skip-chars-forward syntax-table)
     (only (schemacs search) string-match match-beginning match-end
           search-backward)
@@ -111,14 +112,20 @@
           buffer-modified-p buffer-name set!buffer-read-only
           find-buffer-visiting kill-local-variable buffer-base-buffer
           bury-buffer set-buffer-modified-p buffer-file-name buffer-list
-          bufferp)
+          bufferp make-indirect-buffer generate-new-buffer-name
+          mark-active set!mark-active)
     (only (schemacs coding) *coding-system-for-write*)
     (only (schemacs subr) user-error delq remq run-hooks error-message-string
-          ignore-errors add-hook remove-hook ensure-list)
+          ignore-errors add-hook remove-hook ensure-list with-temp-buffer)
+    (only (schemacs core byte-run) define-obsolete-function-alias)
+    (only (schemacs core rmc) read-multiple-choice)
+    (only (schemacs casefiddle) capitalize)
+    (only (schemacs character) char-to-string)
     (only (schemacs vc ediff-init)
           ediff-protected-variables ediff-msg-buffer ediff-error-buffer
           ediff-custom-diff-buffer set!ediff-custom-diff-buffer
           ediff-kill-buffer-carefully ediff-temp-indirect-buffer
+          set!ediff-temp-indirect-buffer
           ediff-diff-buffer ediff-custom-diff-buffer ediff-fine-diff-buffer
           ediff-tmp-buffer ediff-debug-buffer
           ediff-difference-vector-Ancestor set!ediff-difference-vector-Ancestor
@@ -217,20 +224,24 @@
           *ediff-make-bullet-proof-overlay-function*)
     (only (schemacs simple) *this-command*)
     (only (schemacs simple) *this-command* *last-command* count-lines
-          *next-screen-context-lines* deactivate-mark buffer-disable-undo)
+          *next-screen-context-lines* deactivate-mark buffer-disable-undo
+          mark push-mark set-mark)
     (only (schemacs symbol-props) put)
-    (only (schemacs keymap) define-key make-sparse-keymap)
+    (only (schemacs keymap) define-key make-sparse-keymap
+          key-description)
     (only (schemacs subr) kbd)
     (only (schemacs subr) suppress-keymap)
     (only (schemacs command) define-command prefix-numeric-value
-          call-interactively current-prefix-arg *last-command-event*)
+          call-interactively current-prefix-arg *last-command-event*
+          quit-condition?)
     (only (schemacs window) with-selected-window save-selected-window
           scroll-left scroll-right switch-to-buffer save-window-excursion
           delete-window split-window-vertically split-window-horizontally
-          balance-windows delete-other-windows)
+          balance-windows delete-other-windows pop-to-buffer
+          pop-up-windows)
     (only (schemacs buffer) save-current-buffer)
     (only (schemacs xdisp) window-end pos-visible-in-window-p
-          fit-window-to-buffer)
+          fit-window-to-buffer shrink-window-if-larger-than-buffer)
     (only (schemacs buffer) major-mode set!major-mode mode-name set!mode-name
           kill-all-local-variables use-local-map)
     (only (schemacs frame) window-height window-width)
@@ -246,7 +257,10 @@
           raise-frame window-frame window-dedicated-p
           set-window-dedicated-p frame-root-window window-combined-p
           window-total-height)
-    (only (schemacs keyboard) this-command-keys sit-for key-binding)
+    (only (schemacs keyboard) this-command-keys sit-for key-binding
+          where-is-internal read-char-exclusive recursive-edit
+          *overriding-local-map*)
+    (only (schemacs fns) mapconcat)
     (only (schemacs xdisp) mode-line-format set!mode-line-format)
     (only (schemacs dispnew) ding)
     (only (schemacs help) with-output-to-temp-buffer substitute-command-keys)
@@ -275,7 +289,8 @@
           ediff-prefer-iconified-control-frame ediff-multiframe
           ediff-window-setup-function ediff-setup-windows-plain
           ediff-setup-windows-multiframe set!ediff-window-B
-          ediff-get-visible-buffer-window)
+          ediff-get-visible-buffer-window ediff-select-lowest-window
+          ediff-get-window-by-clicking)
     (only (schemacs vc ediff-help) ediff-use-long-help-message
           ediff-help-for-quick-help ediff-set-help-message
           ediff-indent-help-message ediff-set-help-overlays
@@ -348,6 +363,7 @@
           ediff-clone-buffer-for-region-comparison
           ediff-clone-buffer-for-window-comparison
           ediff-clone-buffer-for-current-diff-comparison ediff-submit-report
+          *ediff-regions-internal-function*
           *ediff-version-function*
           ediff-make-bullet-proof-overlay ediff-read-file-name
           ediff-make-temp-file ediff-unique-buffer-name)
@@ -3602,7 +3618,7 @@
         (ediff-quit-hook (list ediff-cleanup-mess)))
 
     ;; Saving and showing the diff output, the other-buffer chooser, and
-    ;; the region/window comparison's named gaps
+    ;; the region/window comparison helpers
     ;; (`ediff-util.el:3191'-`:3340', `:3688'-`:3800', `:3814')
 
     (define-command (ediff-save-buffer arg)
@@ -3629,21 +3645,79 @@
           (let ((window-min-height 2))
             (save-buffer)))))
 
-    (define (ediff-make-cloned-buffer buff region-name)
-      ;; **Named gap**: `make-indirect-buffer` (buffer.c) is not ported -
-      ;; an indirect buffer would have to share this tree's buffer-text
-      ;; while keeping its own point, and that is a primitive of its own.
-      (error "make-indirect-buffer is not ported: cannot clone buffer ~s"
-             (if (string? buff) buff (buffer-name buff))))
+    ;; `ediff-regions-internal` is `ediff.el`'s (`ediff.el:1082'), which
+    ;; is above this library; `ediff-inferior-compare-regions` below
+    ;; calls it through this seam, the same way `ediff-ptch` is reached
+    ;; through parameters.  Ediff.scm installs the real function as it
+    ;; loads.
+    (define *ediff-regions-internal-function*
+      (make-parameter
+       (lambda rest
+         (error "ediff-regions-internal is not available: (schemacs vc ediff) is not loaded"))))
 
     (define (ediff-clone-buffer-for-region-comparison buff region-name)
-      (ediff-make-cloned-buffer buff region-name))
+      ;; GNU Emacs's `ediff-clone-buffer-for-region-comparison`
+      ;; (`ediff-util.el:3222'): clone BUFF, show the clone and a
+      ;; help buffer below it, then enter a recursive edit so the user
+      ;; can mark a region.
+      ;;--------------------------------------------------------------
+      (save-window-excursion
+        (parameterize ((pop-up-windows #t))
+          (let* ((cloned-buff (ediff-make-cloned-buffer buff region-name))
+                 (wind #f)
+                 (other-wind #f)
+                 (msg-buf #f))
+            (ediff-with-current-buffer
+                cloned-buff
+              (lambda () (set!ediff-temp-indirect-buffer #t)))
+            (pop-to-buffer cloned-buff)
+            (set! wind (ediff-get-visible-buffer-window cloned-buff))
+            (when (window-live-p wind)
+              (select-window wind)
+              (delete-other-windows))
+            (or (mark) (push-mark))
+            ;; Emacs stores the symbol `'ediff-util' in `mark-active',
+            ;; not t; the raw slot keeps that value.
+            (set-buffer-local-value! (current-buffer)
+                                     'mark-active 'ediff-util)
+            (set-buffer-local-value! (current-buffer)
+                                     'transient-mark-mode #t)
+            (split-window-vertically)
+            (ediff-select-lowest-window)
+            (set! other-wind (selected-window))
+            (with-temp-buffer
+              (erase-buffer)
+              (insert
+               (format "\n   *******  Mark a region in buffer %s (or confirm the existing one)  *******\n"
+                       (buffer-name cloned-buff)))
+              (insert
+               (ediff-with-current-buffer
+                   buff
+                 (lambda ()
+                   (format "\n\t      When done, type %s       Use %s to abort\n    "
+                           (ediff-format-bindings-of 'exit-recursive-edit)
+                           (ediff-format-bindings-of 'abort-recursive-edit)))))
+              (goto-char (point-min))
+              (set! msg-buf (current-buffer))
+              (set-window-buffer! other-wind msg-buf)
+              (shrink-window-if-larger-than-buffer)
+              (if (window-live-p wind) (select-window wind))
+              (guard (e ((quit-condition? e)
+                         (ediff-kill-buffer-carefully cloned-buff)))
+                (recursive-edit)))
+            cloned-buff))))
 
     (define (ediff-clone-buffer-for-window-comparison buff wind region-name)
-      (ediff-make-cloned-buffer buff region-name))
-
-    (define (ediff-clone-buffer-for-current-diff-comparison buff reg-name)
-      (ediff-make-cloned-buffer buff reg-name))
+      ;; GNU Emacs's `ediff-clone-buffer-for-window-comparison'
+      ;; (`ediff-util.el:3266').
+      ;;--------------------------------------------------------------
+      (let ((cloned-buff (ediff-make-cloned-buffer buff region-name)))
+        (ediff-with-current-buffer
+            cloned-buff
+          (lambda () (set!ediff-temp-indirect-buffer #t)))
+        (when (window-live-p wind)
+          (set-window-buffer! wind cloned-buff))
+        cloned-buff))
 
     (define (ediff-buffer-type buffer)
       (cond ((eq? buffer (ediff-buffer-A)) 'A)
@@ -3651,6 +3725,36 @@
             ((eq? buffer (ediff-buffer-C)) 'C)
             ((eq? buffer (ediff-ancestor-buffer)) 'Ancestor)
             (else #f)))
+
+    (define (ediff-clone-buffer-for-current-diff-comparison buff reg-name)
+      ;; GNU Emacs's `ediff-clone-buffer-for-current-diff-comparison'
+      ;; (`ediff-util.el:3282'): clone BUFF and set its region to the
+      ;; current difference.
+      ;;--------------------------------------------------------------
+      (let* ((cloned-buff (ediff-make-cloned-buffer buff reg-name))
+             (buf-type (ediff-buffer-type buff))
+             (reg-start (ediff-get-diff-posn buf-type 'beg))
+             (reg-end (ediff-get-diff-posn buf-type 'end)))
+        (ediff-with-current-buffer
+            cloned-buff
+          (lambda ()
+            ;; set region to be the current diff region
+            (goto-char reg-start)
+            (set-mark reg-end)
+            (set!ediff-temp-indirect-buffer #t)))
+        cloned-buff))
+
+    (define (ediff-make-cloned-buffer buff region-name)
+      ;; GNU Emacs's `ediff-make-cloned-buffer' (`ediff-util.el:3295').
+      ;;--------------------------------------------------------------
+      (make-indirect-buffer
+       buff (generate-new-buffer-name
+             (concat (if (string? buff) buff (buffer-name buff))
+                     region-name))
+       'clone))
+
+    (define-obsolete-function-alias ediff-make-indirect-buffer
+      make-indirect-buffer "27.1")
 
     ;; This function operates only from an ediff control buffer
     (define (ediff-compute-custom-diffs-maybe)
@@ -3717,6 +3821,143 @@
           (ediff-reset-mouse (ediff-control-frame)))
       (if (window-live-p (ediff-control-window))
           (select-window (ediff-control-window))))
+
+    (define-command (ediff-inferior-compare-regions)
+      "Compare regions in an active Ediff session.
+Like `ediff-regions-linewise' but is called from under an active Ediff session
+on the files that belong to that session.
+
+After quitting the session invoked via this function, type C-l to the parent
+Ediff Control Panel to restore highlighting."
+      ;; GNU Emacs's `ediff-inferior-compare-regions'
+      ;; (`ediff-util.el:3376').
+      ;;--------------------------------------------------------------
+      (interactive '())
+      (let ((answer "")
+            (possibilities (list #\A #\B #\C))
+            (use-current-diff-p #f)
+            (begA #f) (begB #f) (endA #f) (endB #f) (bufA #f) (bufB #f))
+        (if (ediff-valid-difference-p (ediff-current-difference))
+            (begin
+              (ediff-set-fine-diff-properties (ediff-current-difference) #t)
+              (ediff-unhighlight-diff)))
+        (ediff-paint-background-regions 'unhighlight)
+
+        (cond ((ediff-merge-job)
+               ;; ask which buffer to compare to the merge buffer
+               (set! answer (read-multiple-choice
+                             "Which buffer to compare?"
+                             '((#\a "A") (#\b "B"))))
+               (if (eq? (car answer) #\a)
+                   (set! bufA (ediff-buffer-A))
+                   (set! bufA (ediff-buffer-B)))
+               (set! bufB
+                     (if (and (ediff-ancestor-buffer)
+                              (y-or-n-p
+                               (format "Compare %s against ancestor buffer?"
+                                       (cadr answer))))
+                         (ediff-ancestor-buffer)
+                         (ediff-buffer-C))))
+              ((ediff-3way-comparison-job)
+               ;; ask which two buffers to compare
+               (let loop ()
+                 (unless (memv answer possibilities)
+                   (unless (equal? answer "")
+                     (ding 1)
+                     (message "Valid values are %s"
+                              (mapconcat char-to-string possibilities
+                                         " or "))
+                     (sit-for 2))
+                   (message "Enter the 1st buffer you want to compare (%s): "
+                            (mapconcat char-to-string possibilities " or "))
+                   (set! answer (capitalize (read-char-exclusive)))
+                   (loop)))
+               (set! possibilities (delq answer possibilities))
+               (set! bufA (ediff-get-buffer (ediff-char-to-buftype answer)))
+               (set! answer "")        ; silence error msg
+               (let loop ()
+                 (unless (memv answer possibilities)
+                   (unless (equal? answer "")
+                     (ding 1)
+                     (message "Valid values are %s"
+                              (mapconcat char-to-string possibilities
+                                         " or "))
+                     (sit-for 2))
+                   (message "Enter the 2nd buffer you want to compare (%s): "
+                            (mapconcat char-to-string possibilities "/"))
+                   (set! answer (capitalize (read-char-exclusive)))
+                   (loop)))
+               (set! possibilities (delq answer possibilities))
+               (set! bufB (ediff-get-buffer (ediff-char-to-buftype answer))))
+              (else                    ; 2way comparison
+               (set! bufA (ediff-buffer-A))
+               (set! bufB (ediff-buffer-B))
+               (set! possibilities '())))
+
+        (if (and (ediff-valid-difference-p (ediff-current-difference))
+                 (y-or-n-p "Compare currently highlighted difference regions? "))
+            (set! use-current-diff-p #t))
+
+        (set! bufA
+              (if use-current-diff-p
+                  (ediff-clone-buffer-for-current-diff-comparison
+                   bufA "-Region.A-")
+                  (ediff-clone-buffer-for-region-comparison bufA "-Region.A-")))
+        (ediff-with-current-buffer
+            bufA
+          (lambda ()
+            (set! begA (region-beginning))
+            (set! endA (region-end))
+            (goto-char begA)
+            (beginning-of-line)
+            (set! begA (point))
+            (goto-char endA)
+            (end-of-line)
+            (or (eobp) (forward-char)) ; include the newline char
+            (set! endA (point))))
+
+        (set! bufB
+              (if use-current-diff-p
+                  (ediff-clone-buffer-for-current-diff-comparison
+                   bufB "-Region.B-")
+                  (ediff-clone-buffer-for-region-comparison bufB "-Region.B-")))
+        (ediff-with-current-buffer
+            bufB
+          (lambda ()
+            (set! begB (region-beginning))
+            (set! endB (region-end))
+            (goto-char begB)
+            (beginning-of-line)
+            (set! begB (point))
+            (goto-char endB)
+            (end-of-line)
+            (or (eobp) (forward-char)) ; include the newline char
+            (set! endB (point))))
+
+        ((*ediff-regions-internal-function*)
+         bufA begA endA bufB begB endB
+         #f                             ; setup-hook
+         (if use-current-diff-p         ; job name
+             'ediff-regions-wordwise
+             'ediff-regions-linewise)
+         (if use-current-diff-p         ; word mode, if diffing current diff
+             'word-mode
+             #f)
+         ;; setup param to pass to ediff-setup
+         (list (cons 'ediff-split-window-function
+                     (ediff-split-window-function))))))
+
+    (define (ediff-format-bindings-of func-def)
+      ;; GNU Emacs's `ediff-format-bindings-of' (`ediff-util.el:4073'):
+      ;; "Make a readable representation of the invocation sequence for
+      ;; FUNC-DEF. It would either be a key or M-x something."
+      ;;--------------------------------------------------------------
+      (let ((desc (car (where-is-internal func-def
+                                          (*overriding-local-map*)
+                                          #f #f))))
+        (if desc
+            (key-description desc)
+            (format "M-x %s" func-def))))
 
     ;; If current buffer is a Buffer-menu buffer, then take the selected
     ;; buffers and append the buffer at the cursor to the end. This list

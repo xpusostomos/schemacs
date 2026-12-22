@@ -24,6 +24,7 @@
     ;; `message` is what the progress reporters display through
     ;; (`subr.scm` is below this library and cannot call it).
     (only (schemacs subr) *progress-reporter-message-function* user-error)
+    (only (schemacs errors) *error-format-message-function*)
     (only (schemacs core syntax-macros) while-e)
     ;; The printer `%s' and `%S' substitute - print.c's `princ-to-string'
     ;; and `prin1-to-string'. `print.scm' is below this library and does
@@ -53,9 +54,10 @@
           ;; the two bit vectors `replace-region-contents` records its
           ;; edits in (`set_bit`/`bit_is_set`, `editfns.c:2222`)
           logior logand ash
-          ;; `user-login-name`'s passwd lookup (`editfns.c:92`, `:1139`).
-          getenv getuid geteuid getpid getpwuid getpwnam
-          passwd:name passwd:uid passwd:gecos
+          ;; `user-login-name`'s passwd lookup (`editfns.c:92`, `:1139`)
+          ;; and the uid/gid primitives (`editfns.c:1159-1205`).
+          getenv getuid geteuid getgid getegid getpid getpwuid getpwnam
+          getgrgid passwd:name passwd:uid passwd:gecos group:name
           ;; `system-name` (`editfns.c:1130`).
           gethostname)
     (only (schemacs buffer) bufferp buffer-name current-buffer set-buffer
@@ -125,7 +127,9 @@
     ;; `make-buffer-string` is `editfns.c:1561`'s and is
     ;; `intervals.scm`'s - it must live below `search.scm`, which
     ;; calls it and cannot import `editfns.scm` (2026-10-13).
-    (only (schemacs intervals) make-buffer-string get put)
+    (only (schemacs intervals) make-buffer-string get put
+          create-root-interval set!interval-plist string-intervals
+          interval-only? interval-position interval-length interval-plist)
     
     ;; The scans `bol', `eol' and the line arithmetic below are built on -
     ;; `find_newline`, `scan_newline_from_point` and
@@ -139,6 +143,7 @@
     ;; through it.
     (only (schemacs casetab) case-canon-table)
     (only (schemacs chartab) char-table-translate)
+    (only (schemacs disp-table) *standard-display-table*)
     (only (schemacs data) /=)
     (only (schemacs buffer) get-buffer)
     (only (schemacs search)
@@ -267,7 +272,8 @@ point-marker
    buffer-size
    insert-char
    buffer-string with-output-to-string *standard-output*
-   user-login-name user-uid user-full-name emacs-pid system-name
+   user-login-name user-uid user-real-uid group-name group-gid
+   group-real-gid user-full-name emacs-pid system-name
    buffer-substring-no-properties
    compare-buffer-substrings
    propertize
@@ -321,6 +327,7 @@ point-marker
    default-to-grave-quoting-style
    current-message
    with-demoted-errors
+   with-temp-message
    format
    format-message
    ngettext
@@ -332,18 +339,30 @@ point-marker
   (begin
 
     (define (insert-buffer-substring buffer . rest)
-      ;; GNU Emacs's `insert-buffer-substring' (editfns.c): "Insert
+      ;; GNU Emacs's `insert-buffer-substring' (editfns.c:1710): "Insert
       ;; before point the contents of BUFFER." START and END are
       ;; one-based positions of the Emacs-named layer, and END is
-      ;; exclusive, as in `buffer-substring'.
+      ;; exclusive, as in `buffer-substring'.  The C's `fix_position'
+      ;; coerces markers, and the range is swapped when inverted and
+      ;; validated against BUFFER's BEGV/ZV.
       ;;--------------------------------------------------------------
-      (let* ((start (if (pair? rest) (car rest) #f))
+      (let* ((b (cond ((bufferp buffer) buffer)
+                      ((string? buffer) (get-buffer buffer))
+                      (else buffer)))
+             (start (if (pair? rest) (car rest) #f))
              (end (if (and (pair? rest) (pair? (cdr rest))) (cadr rest) #f))
-             (text (make-buffer-string
-                    buffer
-                    (or start (buffer-beg buffer))
-                    (or end (buffer-z buffer)))))
-        (insert text)))
+             (fix (lambda (x) (if (markerp x) (marker-position x) x)))
+             (start (if (or (not start) (null? start))
+                         (buffer-beg b)
+                         (fix start)))
+             (end (if (or (not end) (null? end))
+                      (buffer-z b)
+                      (fix end)))
+             (beg (min start end))
+             (end (max start end)))
+        (unless (and (<= (buffer-beg b) beg) (<= end (buffer-z b)))
+          (error "Args out of range: ~a, ~a, ~a" buffer start end))
+        (insert (make-buffer-string b beg end))))
 
     (define (insert-into-buffer buffer . rest)
       "Insert the contents of the current buffer into BUFFER.
@@ -1245,11 +1264,55 @@ Point in BUFFER will be placed after the inserted text."
       ;; that already had properties keeps them, and then
       ;; `add_text_properties' over the whole of it.
       ;;--------------------------------------------------------------
+      ;; **The common shape is a whole-string property add.** A fresh
+      ;; string has no interval tree, and a propertized string almost
+      ;; always has one interval spanning all of it. In both cases the
+      ;; answer is one root interval whose plist is the old plist with
+      ;; the new properties merged in; building that directly avoids the
+      ;; range validation and split/merge machinery of
+      ;; `add-text-properties`, which the mode line hit dozens of times
+      ;; per redisplay (~640 bytes a call before this path).
+      ;;--------------------------------------------------------------
       (if (odd? (length properties))
           (error "Wrong number of arguments" 'propertize))
-      (let ((result (copy-sequence string)))
-        (add-text-properties 0 (string-length result) properties result)
-        result))
+      (let* ((len (string-length string))
+             (src (string-intervals string))
+             (simple-src
+              (and src
+                   (interval-only? src)
+                   (= (interval-position src) 0)
+                   (= (interval-length src) len))))
+        (if (or (= len 0) (null? properties) (and src (not simple-src)))
+            ;; Empty text has no interval to carry properties (the C's
+            ;; zero-length range), no properties means a plain copy, and a
+            ;; multi-run tree goes through the general splitting path.
+            (let ((result (copy-sequence string)))
+              (if (and (> len 0) (pair? properties))
+                  (add-text-properties 0 len properties result))
+              result)
+            (let* ((result (string-copy string))
+                   (root (create-root-interval result))
+                   (plist (if simple-src
+                              (list-copy (interval-plist src))
+                              '())))
+              (let loop ((tail properties) (plist plist))
+                (if (not (and (pair? tail) (pair? (cdr tail))))
+                    (set!interval-plist root plist)
+                    (let ((sym (car tail))
+                          (val (cadr tail)))
+                      (let find ((mine plist))
+                        (cond
+                         ((not (and (pair? mine) (pair? (cdr mine))))
+                          (loop (cddr tail)
+                                (cons sym (cons val plist))))
+                         ((not (eq? (car mine) sym))
+                          (find (cddr mine)))
+                         ((eq? (cadr mine) val)
+                          (loop (cddr tail) plist))
+                         (else
+                          (set-car! (cdr mine) val)
+                          (loop (cddr tail) plist)))))))
+              result))))
 
     (define (insert-char character count . rest)
       ;; GNU Emacs's `insert-char' (editfns.c): "Insert COUNT copies of
@@ -1612,16 +1675,17 @@ Point in BUFFER will be placed after the inserted text."
                         (set!text-editor-undo-list buffer saved-undo))
                     #f)))))))
 
-    (define (buffer-size)
-      ;; GNU Emacs's `buffer-size' (editfns.c): "Return the number of
-      ;; characters in the current buffer. In the presence of multibyte
-      ;; characters, this is not the same as the size of the buffer in
-      ;; bytes. Narrowing is in effect, this returns the size of the
-      ;; accessible portion." - `Z - BEG`, **not** `ZV - BEGV`: the whole
-      ;; text, narrowing or not.
+    (define (buffer-size . rest)
+      ;; GNU Emacs's `buffer-size' (editfns.c:855): "Return the number of
+      ;; characters in the current buffer. If BUFFER is not nil, return
+      ;; the number of characters in that buffer instead. This does not
+      ;; take narrowing into account."
       ;;--------------------------------------------------------------
-      (let ((text (text-editor-text (current-buffer))))
-        (- (buffer-text-z text) (buffer-text-base text))))
+      (let ((buffer (if (pair? rest) (car rest) #f)))
+        (let ((text (if buffer
+                        (text-editor-text buffer)
+                        (text-editor-text (current-buffer)))))
+          (- (buffer-text-z text) (buffer-text-base text)))))
 
     (define (buffer-narrowed-p)
       ;; GNU Emacs's `buffer-narrowed-p` (`subr.el:4566', a `defsubst`):
@@ -1657,9 +1721,42 @@ Point in BUFFER will be placed after the inserted text."
 
     (define (user-uid)
       ;; GNU Emacs's `user-uid' (`editfns.c:1159'): "Return the effective
-      ;; uid of the user logged in, as an integer. On system which do
-      ;; not support this function, always return 0."
+      ;; uid of Emacs, as an integer."  The C calls `geteuid`; the port
+      ;; called `getuid` (the real uid) until 2026-12-18.
+      (geteuid))
+
+    (define (user-real-uid)
+      ;; GNU Emacs's `user-real-uid' (`editfns.c:1166'): "Return the real
+      ;; uid of Emacs, as an integer."
       (getuid))
+
+    (define (group-name gid)
+      ;; GNU Emacs's `group-name' (`editfns.c:1175'): "Return the name of
+      ;; the group whose numeric group ID is GID.  The argument GID
+      ;; should be an integer or a float.  Return nil if a group with
+      ;; such GID does not exists or is not known."
+      ;;
+      ;; A cons GID is a bignum representation in Emacs; Scheme's
+      ;; integers are unbounded, so a cons can only be malformed here.
+      (if (not (or (number? gid) (pair? gid)))
+          (error "Invalid GID specification"))
+      (let* ((id (cond ((pair? gid) (car gid)) (else gid)))
+             (id (if (inexact? id) (inexact->exact id) id)))
+        ;; Guile's `getgrgid` signals a system-error when the gid does not
+        ;; exist; Emacs's C `getgrgid` answers NULL and `group-name` nil.
+        (guard (e (else #f))
+          (let ((gr (getgrgid id)))
+            (and gr (group:name gr))))))
+
+    (define (group-gid)
+      ;; GNU Emacs's `group-gid' (`editfns.c:1193'): "Return the effective
+      ;; gid of Emacs, as an integer."
+      (getegid))
+
+    (define (group-real-gid)
+      ;; GNU Emacs's `group-real-gid' (`editfns.c:1200'): "Return the
+      ;; real gid of Emacs, as an integer."
+      (getgid))
 
     (define (emacs-pid)
       ;; GNU Emacs's `emacs-pid' (`editfns.c:1292'): "Return the process
@@ -2501,13 +2598,10 @@ argument.  To gain access to other portions of the buffer, use
     ;; curve", which `text-quoting-style' below resolves through
     ;; `default-to-grave-quoting-style'.
 
-    (define *standard-display-table* (make-parameter #f))
-    ;; ^ GNU Emacs's `standard-display-table' (C, xdisp.c), which is nil
-    ;; by default and which `default-to-grave-quoting-style' asks whether
-    ;; `‘' has been made to display as a `\`'. Nothing in this tree sets
-    ;; it, so the answer is what the C gives when the table is not a
-    ;; display table: curve - the same style `emacs -Q' answers in a
-    ;; UTF-8 terminal or a window frame.
+    ;; `*standard-display-table*' is `disp-table.scm`'s now (the C
+    ;; variable and the table's constructors live together), imported and
+    ;; re-exported so the names every existing importer uses still come
+    ;; from here. `default-to-grave-quoting-style' below reads it.
 
     (define *inhibit-message* (make-parameter #f))
     ;; ^ GNU Emacs's `inhibit-message': "Non-nil means `message' should
@@ -3154,7 +3248,11 @@ argument.  To gain access to other portions of the buffer, use
 
     ;; `make-progress-reporter` reports through this: its echo-area
     ;; half is `subr.el`'s and this library is the one with `message`.
-    (*progress-reporter-message-function* message)
+    (*progress-reporter-message-function*
+     (lambda (text) (message "%s" text)))
+    ;; ^ The reporter hands this a finished string that may itself contain
+    ;; a percent sign ("50%"): formatted through "%s" so a literal `%' is
+    ;; not read as a directive.
 
     (define-syntax with-demoted-errors
       ;; GNU Emacs's `with-demoted-errors' (`subr.el:5582'): "Run BODY
@@ -3180,6 +3278,39 @@ argument.  To gain access to other portions of the buffer, use
          (guard (err ((quit-condition? err) (raise err))
                      (else (message format err) #f))
            body ...))))
+
+    (define-syntax with-temp-message
+      ;; GNU Emacs's `with-temp-message' (`subr.el:5438`): "Display
+      ;; MESSAGE temporarily if non-nil while BODY is evaluated. The
+      ;; original message is restored to the echo area after BODY has
+      ;; finished. ... If MESSAGE is nil, the echo area and message log
+      ;; buffer are unchanged. Use a MESSAGE of "" to temporarily clear
+      ;; the echo area."
+      ;;
+      ;; **Placement departure**: Emacs defines this in `subr.el`, but
+      ;; it calls `message` and `current-message`, which are
+      ;; `editfns.c`'s and live here; `subr.scm` is below this library.
+      ;; The macro's identifiers resolve in this library, so a caller
+      ;; needs nothing imported. The C's `unwind-protect` is the
+      ;; tree's `dynamic-wind`; a clean-up that runs does not change
+      ;; the body's value, which is what `dynamic-wind` returns.
+      ;;--------------------------------------------------------------
+      (syntax-rules ()
+        ((_ msg body ...)
+         (let ((temp-message msg)
+               (saved-message #f))
+           (dynamic-wind
+             (lambda () #f)
+             (lambda ()
+               (when temp-message
+                 (set! saved-message (current-message))
+                 (message "%s" temp-message))
+               body ...)
+             (lambda ()
+               (and temp-message
+                    (if saved-message
+                        (message "%s" saved-message)
+                        (message #f)))))))))
 
     (define (message-clear)
       ;; The `message1 (0)' arm of `Fmessage' (editfns.c:3229): take any
@@ -3236,6 +3367,7 @@ argument.  To gain access to other portions of the buffer, use
     ;; seams - the way `*barf-if-buffer-read-only-function*` arrives from
     ;; `keyboard.scm`. Both functions are the C's own, defined above.
     (*format-message-function* format-message)
+    (*error-format-message-function* format-message)
     (*message-clear-function* message-clear)
     ;; ^ `callint.c:492`'s `message1_nolog (0)`, the echo clear the `c'
     ;; code does straight after reading its character. `message-clear` is

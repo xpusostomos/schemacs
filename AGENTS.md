@@ -31551,3 +31551,560 @@ the empty `(cddr named)` (now `%car`), and `eshell-add-command` used the
 result of `set!eshell-foreground-command` as the command entry (setters
 return the unspecified value here; it now builds the entry in a `let`).
 Tests added in esh-cmd-test (79) and eshell-test (10).
+
+# Handoff - xref.el's match collection and the *xref* buffer (2026-12-20)
+
+The partial `schemacs/progmodes/xref.scm` (previously just
+`xref--find-ignores-arguments`) is now the tranche `project.el` calls:
+the location/item types and generics, history, the *xref* buffer and
+mode, the grep-based match pipeline, `xref-matches-in-files` and the
+`xref--find-ignores-arguments` helper.
+
+- `project.scm` calls `xref-matches-in-files`/`xref-show-xrefs` directly
+  and installs the six project seam parameters at the end of its library
+  (`*xref--project-current-function*` etc.); the old invented
+  `*project--xref-*` seams are gone.
+- `grep-expand-template` was ported into `grep.scm` for xref's
+  `<C>/<D>/<F>/<R>` templates; `rx--parse-any` now accepts Scheme
+  character literals in `in`/`any`.
+- `DEPARTURES.md`'s section "xref.el's match collection and the *xref*
+  buffer" has the full departure list and the exact measured points
+  (EIEIO location classes, buffer-local accessor pairs, action-registry
+  registration, recenter wrapper, condition-case for user-error).
+- Not carried: xref-find-* commands/backend prompting, matches-in-directory,
+  etags backend, mouse/edit modes, alternate definition display modes,
+  query-replace-in-results and pulse highlight — listed in xref.scm's
+  header.
+- Tests: `test/progmodes/xref-test.scm` (30, new); project-test 72;
+  grep 5; rx 61. Full suite battery: **312 suites, exit 0**; pty
+  `imports scratch`: **2/2**. The full pty battery was not run.
+
+Next: `xref`'s remaining commands need an xref backend (etags/elisp/xref
+etc not ported); `project-find-regexp` and `project-or-external-find-regexp`
+now work end-to-end through the real xref buffer.
+
+# Handoff - xref commands and two primitive fixes (2026-12-20, later)
+
+The xref command surface is in `schemacs/progmodes/xref.scm`:
+`xref-read-identifier`, `xref-find-definitions` (+ other-window/frame),
+`xref-find-references`, `xref-find-by-kind`, `xref-find-apropos`,
+the mouse commands, `xref-mouse-mode`/`global-xref-mouse-mode` and the
+flat `*default-keymap*` bindings (`M-.`, `M-,`, `C-M-,`, `M-?`,
+`C-M-.`, `M-g .`/`M-g M-.`, `C-x 4 .`, `C-x 5 .`). Backend generics are
+exported now. Not carried: `xref-find-references-and-replace`,
+`xref-query-replace-in-results` (needs replace.scm re-search/filter
+variables), matches-in-directory and etags.
+
+Two shared fixes fell out of the tests:
+- `rmc.scm`'s `read-multiple-choice--from-minibuffer` now parameterizes
+  `*this-command*` and `*real-this-command*` around its read, as
+  `rmc.el:352` does; without it the recursive minibuffer loop clobbered
+  `this-command`, making `xref-find-by-kind` prompt for an identifier
+  after reading the kind.
+- `apropos.scm`'s `apropos-parse-pattern` returns `apropos-regexp`
+  (Emacs's final `setq` value); the tree's `set!` returned unspecified,
+  breaking `xref-apropos-regexp`.
+
+Tests: xref-test 50, apropos-test 8, project-test 72, files 128,
+novice 7, loadup 16; imports.scm regenerated (275 libraries, 13163
+names) and compiled; xref.scm/rmc.scm/apropos.scm compile warning-free.
+
+
+# Handoff - xref query-replace and its replace/isearch prerequisites (2026-12-21)
+
+The remaining non-etags xref features are in: `xref-query-replace-in-results`
++ `xref--buf-pairs-iterator`/`xref--outdated-p`/`xref--query-replace-1`,
+`xref-find-references-and-replace`, `xref-show-definitions-buffer-at-bottom`,
+`xref-show-definitions-completing-read` (`xref--completing-read-group`),
+`xref-select-and-show-xref`, `xref-revert-buffer` alias, and the xref mode's
+imenu/add-log hook wiring.  DEPARTURES.md's 2026-12-21 section has every
+detail; the points to carry forward:
+
+- **`replace.scm` now has the skip clauses and custom search functions**:
+  `*replace-search-function*`/`*replace-re-search-function*` parameters,
+  `*query-replace-skip-read-only*` custom, filter/read-only/invisible skips
+  in `perform-replace`, skipped suffix in the end message, and
+  `isearch-clean-overlays` in `replace-dehighlight`.  `perform-replace`'s
+  natural end no longer clears `keep-going`; stack push/reset happens only
+  in the interactive branch, matching Emacs's return value for multi-buffer
+  callers.  `query-replace-read-from-default` and
+  `query-replace-read-from-regexp-default` are parameters now.
+- **`isearch.scm`**: `*isearch-filter-predicate*` parameter + buffer-local
+  accessor pair, filter retry loop in `isearch-search-core`, filter in lazy
+  highlighting, and marker coercion in `isearch-range-invisible` /
+  `isearch-filter-visible`.
+- **`keyboard.scm`**: new `*last-input-event*` parameter (decoded Lisp
+  event; raw mouse lists preserved) installed as `*last-input-event-function*`
+  instead of raw `*last-read-event*`.  Without it, tty `last-input-event`
+  was a string like `"\r"` and `perform-replace`'s
+  `(lookup-key map (vector last-input-event) t)` raised "a key is a sequence
+  of events" after a prompt.  On Gtk/tty the raw value is converted via
+  `key-event->key`, so it is not decoded twice on unread events.
+- **`add-log-current-defun-function`** is parameter + buffer-local accessor
+  pair (`add-log.scm`), read by `add-log` and `which-func`; xref mode writes
+  it through the setter.  `imports.scm` regenerated (275 libraries, 13184
+  names) and compiled.
+- **`fileloop-test.scm`**'s second replace case was expecting no error after
+  `!`; Emacs 31.1 measured raises "All files processed" after replacing the
+  lone file, so the test now guards and asserts both.
+- The full suite battery was run before that test expectation fix: everything
+  passed except fileloop ABORTED; fileloop alone passes now (9).  Targeted
+  pty checks (9) pass after the keyboard fix; full pty battery still owed.
+
+Remaining in xref: `xref-matches-in-directory`, `xref-references-in-directory`,
+etags backend, edit mode (blocked on occur-edit), restore-point
+(`revert-buffer-restore-functions`) and pulse.
+
+# Handoff - xref edit mode, revert restore hooks, and Occur Edit (2026-12-21)
+
+The non-etags xref feature set is now complete except for
+`xref-matches-in-directory`, `xref-references-in-directory`, the etags
+backend and pulse.  What landed in the last tranche:
+
+- `replace.scm`: Occur Edit mode (`occur-edit-mode`,
+  `occur-cease-edit`, `occur-after-change-function`, map/hook) and its
+  map bindings. `text-mode.scm` installs `*occur-edit-mode-map-parent*`
+  so `occur-edit-mode-map` inherits `text-mode-map` without an import
+  cycle. `occur-after-change-function` uses `%substring` because Guile's
+  `substring` does not accept Emacs's nil/negative end.
+- `files.scm`: `*revert-buffer-restore-functions*` and
+  `revert-buffer-restore-read-only`, run around `revert-buffer`; both
+  restore functions return `#f` (not a `when` unspecified value) when
+  there is nothing to restore.
+- `xref.scm`: `xref-edit-mode` and the whole edit path
+  (`xref-edit--prepare-buffer`, `xref-change-to-xref-edit-mode`,
+  `xref-edit-save-changes`, `xref-edit--before-change-function`,
+  `xref-edit--prepare-buffer-done`), the `e` binding, and
+  `xref-revert-buffer-restore-point` wired to the revert hook;
+  `xref--revert-buffer` resets the prepare flag.
+
+Tests: files-test 134, replace-test 26, occur-test 28, xref-test 74,
+loadup-test 16 via the runner; `schemacs/imports.scm` regenerated
+(275 libraries, 13201 names) and compiled.  Full suite battery: 312
+suites, exit 0; pty `imports scratch` 2/2.  A running editor keeps the
+code it started with; `make -j8 all && make install-local` refreshes the
+installed `se`.
+
+# Handoff - grep defaults, xref directory searches, Dired's search cluster
+# (2026-12-21)
+
+The remaining xref directory searches and Dired's search commands are
+in.
+
+- **`grep.scm`** now has `grep-compute-defaults`, `grep-probe`,
+  `grep-hello-file`, `grep-apply-setting`, `rgrep-find-ignored-directories`
+  and the option defaults (`*grep-command*`, `*grep-template*`,
+  `*grep-use-null-device*`, `*grep-use-null-filename-separator*`,
+  `*grep-find-command*`, `*grep-find-template*`, `*grep-find-use-xargs*`,
+  `grep-quoting-style`, `grep-host-defaults-alist`, `*find-name-arg*`).
+  `*grep-highlight-matches*` defaults to `auto-detect` and
+  `grep-process-setup` computes defaults.  The computed options match
+  Emacs 31.1's own on this machine.  `find-program` is now defined.
+- **`xref.scm`** has `xref-matches-in-directory`, `xref--rgrep-command`,
+  `xref-references-in-directory(-grep)`, the
+  `*xref-references-in-directory-function*` option (defaults to the grep
+  implementation because semantic is not ported) and the obsolete
+  `xref-collect-*` aliases.
+- **`dired-aux.scm`** has `dired-do-search`,
+  `dired-do-query-replace-regexp`, `dired-do-find-regexp` and
+  `dired-do-find-regexp-and-replace`; `dired.scm` binds `A`/`Q` and the
+  Operate menu has the two items; `command.scm` has their autoloads.
+  Still not carried: byte-compile/load, the multi-isearch commands
+  (`M-s a`), the diff family.
+
+Targeted suites carried on the settled tree: grep-test 10, xref-test 79,
+project-test 72, dired-mode-test 85, dired-aux-test 47, loadup-test 16,
+tramp-sh-test 154, magit-dired-test 2, shell-test 12.  `imports.scm`
+regenerated (275 libraries, 13226 names) and compiled.
+
+# Handoff - color.el, pulse.el, and xref's pulse highlight (2026-12-21)
+
+The last named xref departure is closed: `xref-pulse-momentarily` now
+does Emacs's pulse highlight and both hook defaults name it.
+
+What landed:
+
+- `schemacs/core/float-sup.scm` - `float-pi`, `pi` (obsolete),
+  `float-e`; `degrees-to-radians`/`radians-to-degrees` are procedures
+  here because Scheme cannot have Emacs's same-named defconst+macro pair.
+- `schemacs/color.scm` - `color.el` whole (all colour spaces, CIEDE2000,
+  Oklab, saturate/lighten helpers); Greek constants spelled
+  `color-cie-epsilon`/`color-cie-kappa`.
+- `schemacs/xfaces.scm` - `color-values` (graphic branch answers from
+  the X11 name table, terminal branch `tty-color-values`).
+- `schemacs/faces.scm` - `face-extend-p` and the programmatic bodies of
+  `set-face-background`/`-foreground`/`-underline`/`-inverse-video`/
+  `-extend` (interactive specs not carried).
+- `schemacs/pulse.scm` - `pulse.el` whole; options starred
+  `define-custom` parameters; `pulse-faces`, `pulse-tick`, one-line and
+  region highlighting.
+- `schemacs/progmodes/xref.scm` - `xref-pulse-momentarily` is Emacs's
+  body and loads `(schemacs pulse)` on demand with `resolve-module`;
+  both after-jump and after-return hooks have Emacs's defaults;
+  `*xref-current-item*` is declared before the hooks and exported.
+
+Tests: `test/color-test.scm` 27 and `test/pulse-test.scm` 12 (both in
+the runner), `xref-test.scm` 80, faces 65, xfaces 19, face-remap 22,
+custom 50, transient 160, tty-editor 432, loadup 16; compiled touched
+libraries and `imports.scm` (278 libraries, 13296 names); pty
+`imports scratch` 2/2.  Named departures (pulse-flag load-time default,
+graphic color-values table, procedure degree conversions, setter
+interactive specs) are in DEPARTURES.md's section of this date.
+
+
+# Handoff - Ediff region/window comparisons, and clone state (2026-12-21)
+
+The last named Ediff gap is closed. `schemacs/vc/ediff.scm` has
+`ediff-regions-wordwise`, `ediff-regions-linewise`, `ediff-windows-wordwise`,
+`ediff-windows-linewise`, `ediff-windows` and `ediff-regions-internal`;
+`ediff-util.scm` has the three clone-buffer-for-* functions,
+`ediff-make-cloned-buffer`, `ediff-buffer-type`, `ediff-inferior-compare-regions`,
+`ediff-format-bindings-of` and the `*ediff-regions-internal-function*` seam
+(installed by ediff.scm at load). The Compare menu in `ediff-hook.scm` has the
+four new items and separators; `magit-ediff--find-file` now really creates an
+indirect buffer when `magit-ediff-use-indirect-buffers` is set.
+
+## Before touching it
+
+- **`exit-recursive-edit` is a `define-command`** and `C-M-c` / `C-]` are bound
+  in `keyboard.scm` (not simple.scm: simple is below keyboard's dispatch).
+  `read-char-exclusive` is ported in `keyboard.scm`.
+- **`shrink-window-if-larger-than-buffer`** is in `xdisp.scm` beside
+  `fit-window-to-buffer`.
+- **`insert-buffer-substring` coerces markers and accepts a buffer name string.**
+- **`make-indirect-buffer`'s CLONE arm was fixed**: it now copies the mark
+  marker (or leaves it unset), copies `buffer-read-only`, and copies the
+  buffer-local slot alist instead of sharing it. Without that, cloned Ediff
+  region buffers lost their mark and compared empty regions (`0` differences).
+- **Lisp-1 shadowing**: two locals named `begin` in `ediff-diff.scm` were
+  renamed `beg` - a lexical `begin` shadows Scheme's `begin` syntax and
+  `(begin ...)` became applying the integer position (`Wrong type to apply: 1`).
+  Look for Emacs locals named `begin`, `if`, `list`, `when`, `cond`, `case` in
+  any further port.
+- Use a frame created **after** `(current-display display)` when a test calls
+  `ediff-windows` / `window-end`; a frame made while `(current-display)` is #f
+  has no display and `window-system-display? #f` raises.
+- The region commands' scripted tests drive `recursive-edit` by scripting
+  `(vector-ref (kbd "C-M-c") 0)` twice (one per cloned buffer).
+
+## Still open
+
+`ediff-submit-report` (reporter.el), the VC revision internals as before.
+`ediff-get-window-by-clicking` is in, on `read--potential-mouse-event`
+(`keyboard.scm`).
+
+# Handoff - the Gtk wheel's latency, and direct FFI for events/timers (2026-12-21)
+
+`scroll wheel` works on Gtk but was milliseconds per event because the
+event path crossed guile-gi repeatedly and timer/scroll-bar calls crossed
+too. Fixed in `schemacs/ui/gtk/pgtk.scm`; DEPARTURES.md's section of this
+date has the measurements and exact calls.
+
+- **Events**: `pgtk-wheel-event`, `pgtk-event-pixel`,
+  `pgtk-event-state`, `pgtk-event-keysym`, `pgtk-event-button`,
+  `pgtk-event-scroll-direction`/`-deltas` now call the GDK C getters
+  directly (`dynamic-func` on `libgdk-3.so.0`) using the event proxy's
+  `(slot-ref e 'value)` pointer and a reusable 16-byte scratch buffer.
+  `pgtk-wheel-event` computes state/posn only when it emits an event.
+  `pgtk-encode-event` packs the numeric GDK state directly (this also
+  fixes wheel modifiers, which had been read as zero).
+- **Timers**: `pgtk-arm-timer!` and `pgtk-wait!`'s read deadline use
+  GLib FFI `g_timeout_add_full`/`g_source_remove` with
+  `procedure->pointer` callbacks, not `timeout-add`/`source-remove?`.
+  `pgtk-set-scroll-bar-thumb` uses FFI `gtk_range_set_value`.
+- **Mouse**: press/release handlers reuse one `pgtk-event-pixel` result
+  instead of reading coordinates repeatedly.
+- Verified: `pgtk-test` 234, `timer-test` 29, pty `imports scratch` 2/2;
+  synthetic GdkEventScroll (discrete and smooth), key `a`/`C-a` and a
+  left click through broadway all worked with the FFI getters.
+- **A running editor keeps its old code**, and the installed `se` is a
+  snapshot: restart, and `make -j8 all && make install-local` if using
+  that `se`, before judging the wheel.  The remaining per-wheel cost is
+  the Scheme redisplay's row rebuild (incremental redraw is still the
+  named gap).
+
+# Handoff - cursor-screen-position with point above the window (2026-12-21)
+
+`bin/se -w` crashed after a scroll-bar drag in `cursor-screen-position`:
+`vector-ref: Argument 2 out of range: -533881`.  `scroll-bar-drag-1`
+saves the excursion (as Emacs's does), so the window moves past point
+while point stays behind; `column = pt - layout-start` went negative and
+indexed `offsets`.  `cursor-screen-position` now returns `#f` when point
+is before `window-start`, as its docstring already promised.  Regression
+in `tty-editor-test.scm`'s cursor group (tty-editor-test 434,
+pgtk-test 234, timer-test 29); live broadway scroll-bar handle event no
+longer crashes.
+
+# Handoff - scroll latency: Pango per-run and face caching (2026-12-21)
+
+After the cursor fix, scrolling in AGENTS.md was still laggy. Profiling
+found the hot path was drawing, not `scroll-up`:
+- `%pgtk-write-run` drew one Pango layout **per glyph**. It now joins the
+  run and calls `pgtk-show-text-run!` once when the shaped width equals
+  the run width, falling back per glyph if it differs.
+- `%face-font-key`/`%frame-font-key` were rebuilt per glyph; cached by
+  attrs object identity and reset with the font cache. `%face-text-width`
+  uses `'frame` as the default key instead of allocating/equal?-ing a
+  frame-key list.
+- `row-metrics` reuses the attrs from `line-face-runs` instead of calling
+  `attrs-at-buffer-position` a second time per run.
+Measured on a 6-row broadway window over AGENTS.md: scroll+redisplay
+~21-28 ms -> ~6-7 ms; display-window ~2.3 -> ~1.4 ms, update-window
+~2.6 -> ~1.5 ms, mode-line ~1.9 -> ~1.0 ms, tab-line ~1.1 -> ~0.65 ms.
+Tests: pgtk-test 234, tty-editor-test 434, timer-test 29, pty `imports
+scratch scroll` 3/3. Restart `bin/se` to pick up the changes.
+
+# Handoff - scroll-copy: Emacs's `scrolling_window` and `scroll_run_hook`
+# (2026-12-21)
+
+After the Pango/face-cache pass, the remaining Emacs mechanism for a
+whole-line scroll was ported: when a redisplay has rows that only moved
+vertically, `scrolling_window` (`dispnew.c:5277`) finds runs and the
+backend's `scroll_run_hook` copies the pixel band instead of redrawing
+each row.
+
+What landed:
+- `glyph.scm`: `row-content-equal?` is Emacs's `row_equal_p` (no y);
+  `row-equal?` adds the y test the diff wants.
+- `dispnew.scm`: generic `scroll-window-bits!` (X FROM-Y TO-Y WIDTH
+  HEIGHT), default `#f`.
+- `pgtk.scm`: its method is `pgtk_scroll_run`/`pgtk_copy_bits` over the
+  cairo surface (temporary image surface, `CAIRO_OPERATOR_SOURCE`,
+  device pixels, scale-cancelled).
+- `xdisp.scm`: `scrolling-window-copies!` ports `scrolling_window`;
+  `update-window!` calls it before drawing and filters copied rows from
+  the diff, falling back to a full row draw if a copy fails.
+- `pgtk-test.scm` +1 group (`schemacs_pgtk_scroll_copy`, 236 passes)
+  records the generic call through a `<scroll-recording-display>` and
+  compares the scrolled screenshot with a fresh render byte for byte;
+  `tty-editor-test` 434 passes.
+
+Named departures: the terminal has no scroll-copy method (falls back to
+drawing rows); stipple/no_scrolling_p are not carried; the C's fringe
+redraw flag assignment for copied rows is not carried (the flag is part
+of the content equality). Full notes in DEPARTURES.md's 2026-12-21
+section. A running editor keeps its old code; restart and, if using the
+installed `se`, `make -j8 all && make install-local`.
+
+# Handoff - scroll row reuse, the Emacs scrolling path (2026-12-21)
+
+The scrolling optimization is in: `display-window!` now reuses the current
+matrix's rows for unchanged lines whose window start moved, rather than
+building every visible line again. The Emacs function for this is
+**`try_window_reusing_current_matrix`** (`xdisp.c:21796`);
+
+`try_window_id` is for edits with the start unchanged, and is not the
+scrolling path.
+
+What landed:
+- `glyph.scm`: `copy-glyph-row!` (`copy_row_except_pointers` plus a deep
+  copy of the glyph records). The glyph records must be copied because
+  `build-row!` reuses a row's glyph vector as a pool and mutates the
+  records in `%reset-glyph!`; sharing them corrupted current rows after a
+  later bottom-row build.
+- `xdisp.scm`: `window-reusable-line-rows` and `window-reuse-line!`, and
+  `display-window!`'s reuse-table guard + per-line reuse branch. Reused
+  rows are written into the desired matrix at the new y positions with
+  `window-end-*` updated; new top/bottom lines are built as before.
+  `update-window!`'s existing scrolling copy moves the pixels.
+- Reuse is conservative (GUI only, unchanged buffer/flags/no outdated window,
+  same width/height/hscroll, line-aligned complete row runs that fit the
+  box and have a successor); anything else falls back to the old builder.
+  Named departures: desired-matrix reuse instead of in-place current-matrix
+  rotation; no partial/mid-line `init_to_row_start` cases; terminals do not
+  reuse.
+- Test `pgtk-test.scm`'s `schemacs_pgtk_scroll_copy` now scrolls eight
+  consecutive lines, asserts the pixel copy call and compares against a
+  fresh frame; `pgtk-test` 236 and `tty-editor-test` 434 pass.
+- Measured in the test editor: `display-window!` ~4.1 -> ~0.8 ms per scroll;
+  scroll+redisplay ~12.7 -> ~7.4 ms (the rest is mode line/update-window
+  and command overhead). Full notes in DEPARTURES.md's 2026-12-21 section.
+
+## Handoff — `try_window_id`, edit-time row reuse (2026-12-21)
+
+Implemented the edit-time half of Emacs's redisplay optimization after the
+scroll-reuse work: rows above and below an edit are reused, only changed
+middle lines laid out.
+
+- **Buffer-text fields added**: `end-unchanged`, `unchanged-modiff`,
+  `overlay-unchanged-modiff` (constructor changed — clear
+  `~/.cache/guile/ccache`). `%buf-compute-unchanged!` (`buffer.h:1007`)
+  runs on gap moves, insert/delete clamps, `modify-text`,
+  `modify-text-properties`, `modify-overlay`; `invalidate-buffer-caches`
+  no longer shrinks `beg_unchanged` itself.
+  `mark-window-display-accurate-1` resets all four fields, but only when
+  no window in `*frame-list*` still shows the buffer at an older tick.
+- **`xdisp.scm`**: `row-end-charpos` (uses new `ends-at-zv` set correctly
+  for text rows in `build-row!`), `find-last-unchanged-at-beg-row`,
+  `find-first-unchanged-at-end-row`, `try-window-id-plan`,
+  `try-window-id-reuse-bottom!`; `display-window!` copies top reused rows,
+  builds the middle from `start-row`/`start-line`, stops at `stop-pos` and
+  copies bottom rows shifted by `dy`/`dvpos`, with positions shifted by
+  `delta`. `update-window!`'s existing diff/scroll-copy does the pixels.
+  Changes below the window adjust `window_end_pos` when top rows fill it.
+- **Accurate-mark deferral**: `render!` marks rebuilt windows at the end of
+  its window loop; `redisplay-frames!` defers body windows across all
+  frames and marks them after the frame loop (minibuffer window still
+  marked before its echo buffer is restored). This keeps a second window
+  or frame on the same buffer from losing the changed-range bookkeeping.
+- **Guile 3.0.11 -O2 workaround**: `display-window!`'s recursive `let loop`
+  takes the edit plan as an argument `ep` rather than closing over
+  `edit-plan`; capturing one more local in that huge closure made compiled
+  code segfault on entry. Keep `ep` if editing the loop. Compiled `xdisp`
+  was verified via `build/` (`guile --no-auto-compile -L . -L "$SITE" -C build`).
+- **Measured** (compiled, pgtk offscreen, 500 lines, 100 self-inserts):
+  full rebuild 9.85 ms/key -> 4.12 ms/key with edit reuse.
+- **Tests**: pgtk 240 (3 new), tty-editor 434, buffer-text 64, buffer 60,
+  textprop 51, editfns 107, display suites (window 51, window-state 65,
+  window-config 9, window-display 38, scroll-bar 73, mode-line 98,
+  mouse 92, syntax 102, font-lock 33); pty `scratch`, `imports`, `scroll`,
+  `overwrite`, `isearch-ring`, `region-highlight` pass. Full pty battery
+  not run.
+- **Named departures** (DEPARTURES.md same-date section): top reuse only
+  complete unwrapped lines; bottom reuse only `dy>=0` (shorter edits fall
+  back to rebuilding from stop-pos); no separate before-window/below-window
+  shortcuts (below-window handled by top-only `window_end_pos` adjustment);
+  `exact_window_width_line_p` not carried; desired-matrix reuse rather
+  than in-place current rotation.
+- Stale note from the scroll section: `try_window_reusing_current_matrix`
+  reuse was GUI-only; this edit-time path works on terminal frames too
+  (bottom pixel copy falls back to row drawing there).
+
+
+## The keystroke after `try_window_id`: cursor, scroll and allocation (2026-12-21, later)
+
+After edit-time reuse, a self-insert was ~4.12 ms and ~545 KB in the
+offscreen GTK benchmark. This pass cut it to ~2.6-3.0 ms and ~371 KB:
+
+- **`cursor-row-position`** (`xdisp.scm`, modelled on
+  `set_cursor_from_row`, `xdisp.c:18634`): reads the cursor row/x from
+  the current glyph matrix instead of re-laying out the line. Rows with
+  overlay strings/truncation/hscroll return #f and fall back to the old
+  layout walk in `cursor-screen-position`.
+- **`current-matrix-row-start-index`** + `%row-of-position` in
+  `scroll-to-cursor!`: counts rows above the cursor from the current
+  matrix when the window geometry matches and the buffer is unmodified or
+  the unchanged region covers the cursor start. With both: ~3.0 ms/key.
+- **`copy-glyph-row!`** now reuses its destination glyph vector/records
+  when the destination already has enough slots, copying fields in
+  place; reduces ~545 -> ~443 KB/key.
+- **`row-overlay-strings`** fast path: checks `buffer-has-overlays?` and
+  scans the row range once for any non-empty before/after string; returns
+  #f when none, avoiding per-character `overlay-strings-at`. Where there
+  is one, the original walk is unchanged. ~443 -> ~371 KB/key.
+- **`<glyph-row>` gained `has-overlay-strings`** (set in `build-row!`,
+  reset in `build-blank-row!`/`clear-glyph-matrix-row`, copied and
+  compared) so the cursor fast path knows glyph index == buffer column.
+- `buffer-has-overlays?` is exported from `(schemacs buffer)`; run
+  `tools/gen-imports.scm` and recompile `imports.scm` after this.
+
+Verified: pgtk-test 240, tty-editor-test 434; compiled with
+`-C build` for the benchmark. Running editors keep old code; reinstall
+`se` to see it. Full pty battery still owed.
+
+
+## The dead cursor fast path, the gap scan and the line cache (2026-12-22)
+
+Following the allocation pass, a width-unit mismatch was found to have
+disabled the GUI cursor fast path entirely: `scroll-to-cursor!` compared
+`window-last-width` (columns, as `mark-window-display-accurate-1` records
+`window-body-width`) with `window-box-width` (pixels on Gtk), so every
+edited-buffer redisplay fell back to laying out the cursor line from the
+window start. It compares `window-body-width` now. Benchmark went from
+**2.4 ms/350 KB to 1.74 ms/236 KB per key** (compiled, offscreen GTK).
+
+Also in this pass:
+- `%count-lines` (`fns.scm`) reads the store in two contiguous ranges
+  around the gap instead of `buffer-text-ref` per character (mirrors
+  `display_count_lines`'s `memchr`); gap-crossing test added to
+  `test/fns-test.scm`.
+- `*line-slices-cache*` (exported from `indentc.scm`) is a per-render hash
+  table bound by `render!`; `%window-line-slices` keys entries by buffer,
+  line start, modification/overlay ticks, geometry, wrap/hscroll/reserve.
+  `scroll-to-cursor!` and `display-window!` share one line layout per key.
+- Gtk `%face-text-width` has a separate frame-font cache keyed by text
+  alone (no `(TEXT . 'frame)` pair per glyph).
+- `expand-mode-line-string` bypasses substring/concat/propertize chains
+  for literal strings without `%`; `mode-line-substring` skips the
+  interval-property round trip for strings with no interval tree.
+- `schemacs/imports.scm` regenerated for `*line-slices-cache*`.
+
+Verified: fns/mode-line/pgtk/tty suites and pty `imports scratch`. Running
+editors keep old code; reinstall `se` to see it.
+
+# The mode-line allocation pass (2026-12-22, second pass)
+
+Continuing from the 236 KB/key baseline: `mode-line-eol-desc-cache`,
+single-construct `expand-mode-line-string`, direct-root `propertize`,
+whole-tree `concat` (only when lengths match), balanced-root no-op in
+`find-interval`, single-interval `compare-string-intervals`, and the
+`face->attribute` default/default fast path bring the offscreen GTK
+benchmark to **~150-154 KB/key** (~1.6 ms/key, timing load-dependent).
+`DEPARTURES.md`'s second 2026-12-22 section has the details.
+
+Two corrections worth remembering:
+- an interval tree cannot be copied onto a longer result string as a
+  prefix (concat's plain suffix left the tree short and `equal-including-
+  properties` on tab bars crashed); only copy when the result length
+  equals the piece length;
+- `face->attribute`'s base must start from `(merge-face-ref 'default
+  (face-attributes-empty) (list 'default))`, not raw
+  `face-realized-attributes`: the raw plist carries `unspecified`
+  entries and realizes to a different token from row faces.
+
+Verified: the 13 targeted suites (fns, editfns, textprop, mode-line,
+pgtk, tty-editor, minibuffer, faces, xfaces, indentc, tab-bar, tab-line,
+loadup) pass and pty `imports scratch` 2/2; the full batteries were not
+run.
+
+# Mode-line formatting, interval walks and fragment drawing (2026-12-23)
+
+The offscreen GTK benchmark is now **~131 KB/key, ~1.58 ms/key** from
+~154 KB (and ~236 KB before this run).  `DEPARTURES.md`'s third
+2026-12-22/23 section has the full account; the main changes:
+
+- no `format #f` in `%o/%p/%P/%q`: Guile's `(ice-9 format)` allocated
+  ~4.8 KB per call; `format-mode-line-percent2` builds the C's padded
+  percent with `string-append`;
+- `%c/%C` use `scan-for-column` at the window point, not the whole
+  `line-display-texts` vector;
+- lazy/cached starred symbol lookup in `mode-line-symbol-value`;
+- per-line face attrs/box/token cache in `draw-mode-line!`;
+- `write-run!` reuses a scratch glyph vector/row and cached 1-char
+  strings (backends consume them synchronously);
+- `find-interval`/`balance-an-interval`/`next-interval`/
+  `intervals-equal-1` are closure-free (large gain across property
+  lookups);
+- `copy-intervals-with-tail` for `concat`'s propertized-prefix +
+  plain-suffix case (`mode-line-pad`).
+
+`find-interval` now reads `interval-start-pos` before
+`balance-possible-root-interval` in separate `let` bindings - Guile's
+argument evaluation order otherwise balanced first and used the old
+root's lost object, giving the wrong line start (caught by
+`textprop-test` and `tab-line-test`).
+
+Verified: the 13 targeted suites above and pty `imports scratch
+cursor-once scroll tab-bar` 5/5; full batteries remain owed.
+
+## `format-mode-line` one-element fast path (2026-12-23)
+
+A one-element format list returns its processed element directly instead
+of `apply concat` over a one-element list (which copied the fresh
+string's interval tree).  Benchmark now **~128 KB/key, ~1.53 ms/key**;
+13 targeted suites and pty `imports scratch cursor-once scroll` pass.
+
+## Face runs once per row, and line-display-texts in place (2026-12-23)
+
+- `display-window!` computes `line-face-runs` once per slice and passes
+  it (optional args) to `row-metrics` and `build-row!` ->
+  `line-slice-glyphs`, which previously each called the walk separately.
+- `line-display-texts` fills a vector directly instead of consing and
+  reversing; a `line-start` past the restriction returns the empty
+  vector (the old loop's first test), which avoids `make-vector` on a
+  negative length for a window still carrying its old start under a
+  narrowing.
+
+Offscreen GTK benchmark: **~116 KB/key, ~1.27 ms/key** (was ~128 KB).
+14 targeted suites and pty `imports scratch cursor-once scroll` 4/4
+pass; full batteries not run.

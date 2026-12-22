@@ -60,7 +60,7 @@
     ;; `array-set!' takes the *value before the index*, which is the
     ;; opposite of `vector-set!'. `put-u8' / `get-u8' and the three port
     ;; settings are Guile's too.
-    (only (guile) array-length array-ref array-set! catch logand logior lognot list-head
+    (only (guile) array-length array-ref array-set! ash catch logand logior lognot list-head
           make-hash-table hashq-set! hashq-ref hash-map->list
           make-typed-array
           ;; the two conversions `decode-coding-string' and
@@ -75,6 +75,16 @@
     ;; `find-operation-coding-system' matches a file name against the
     ;; alist's regexps, which is the same engine `string-match' reads.
     (only (schemacs search) string-match)
+    ;; `detect-coding-region' and `decode-coding-region' need buffer access.
+    ;; These imports sit below this library in Emacs's own graph
+    ;; (`coding.c' calls into editfns/insdel), and none of them imports
+    ;; coding, so there is no cycle here.
+    (only (schemacs buffer) bufferp current-buffer text-editor-text
+          validate-region with-current-buffer)
+    (only (schemacs buffer-text) buffer-text-ref)
+    (only (schemacs editfns) buffer-substring-no-properties delete-region insert
+          point point-min point-max goto-char save-excursion)
+    (only (schemacs insdel) insert-from-string)
     )
 
   (export
@@ -105,9 +115,11 @@
    *file-coding-system-alist* find-operation-coding-system
    ;; Which coding system a file's bytes are in
    detect-coding-bytes detect-coding-system
+   detect-coding-region detect-coding-string
    *coding-category-priority* *coding-categories-bound*
    ;; Converting
    decode-coding-string encode-coding-string
+   decode-coding-region
    ;; The byte-stream form (`decode_coding' over a file's or a
    ;; process's bytes) - `coding.c' has one decoder, and both callers
    ;; use it.
@@ -1091,10 +1103,20 @@
       ;; every other byte, and it needs the coding system's byte order,
       ;; which is what `detect_coding' decided just above it.
       ;;--------------------------------------------------------------
+      (%eol-seen->eol-type (%detect-eol-raw bytes)))
+
+    (define (%detect-eol-raw bytes)
+      ;; The C's `detect_eol' answer before `adjust_coding_eol_type': one
+      ;; of the symbols `'none', `'lf', `'crlf' or `'cr'. `detect-eol'
+      ;; above maps the no-break case to `'unix' for its callers, while
+      ;; `detect-coding-system' must keep `'none' distinct: Emacs answers
+      ;; `(utf-8)' rather than `(utf-8-unix)' for a region with no line
+      ;; break.
+      ;;--------------------------------------------------------------
       (let ((n (bytevector-length bytes)))
         (let loop ((i 0) (total 0) (seen 'none))
           (if (or (>= i n) (= total *max-eol-check-count*))
-              (%eol-seen->eol-type seen)
+              seen
               (let ((b (bytevector-u8-ref bytes i)))
                 (cond
                  ((and (= b 13) (< (+ i 1) n)
@@ -1907,13 +1929,44 @@
                                  info null-byte-found)
                                 (walk (cdr ps)))))))))))))))))
 
+    (define (%settle-detected-coding found highest bytes)
+      ;; The C's closing eol-fixup in `detect_coding_system', including
+      ;; HIGHEST's final `CONSP (val) ? XCAR (val) : nil'. `found' is the
+      ;; tree detector's answer: #f for undecided, otherwise a list of
+      ;; base names.
+      ;;--------------------------------------------------------------
+      (let* ((names (or found (list 'undecided)))
+             (null-byte? (bytes-have-null? bytes))
+             (eol-seen (if null-byte? 'lf (%detect-eol-raw bytes)))
+             (eol-type (case eol-seen
+                         ((lf) 'unix)
+                         ((crlf) 'dos)
+                         ((cr) 'mac)
+                         (else 'none)))
+             (settled
+              (map (lambda (name)
+                     (let* ((record (%coding-of name))
+                            (et (coding-system-eol-type-of record)))
+                       (cond
+                        ;; A variant or fixed-eol coding system has no
+                        ;; vector to choose from.
+                        ((symbol? et) name)
+                        ((number? et) name)
+                        ((eq? eol-type 'none) name)
+                        (else
+                         (or (coding-system-change-eol-conversion name eol-type)
+                             name)))))
+                   names)))
+        (if highest (car settled) settled)))
+
     (define (detect-coding-system bytes highest)
       ;; The public door: GNU Emacs's `detect_coding_system', which
       ;; `detect-coding-region' and `detect-coding-string' call. It is the
       ;; *last block* - the whole region is here at once - which is what
       ;; `detect_coding_system' sets `CODING_MODE_LAST_BLOCK' to say.
       ;;--------------------------------------------------------------
-      (%detect-coding-system bytes highest #t))
+      (%settle-detected-coding
+       (%detect-coding-system bytes highest #t) highest bytes))
 
     (define (detect-coding-bytes bytes highest)
       ;; The read path's detector: GNU Emacs's `detect_coding', which
@@ -1939,6 +1992,154 @@
         (and found
              (map (lambda (name) (or (adjust-coding-eol-type name eol) name))
                   found))))
+
+    ;;------------------------------------------------------------------
+    ;; Coding regions and strings (`detect-coding-region',
+    ;; `detect-coding-string', `decode-coding-region')
+    ;;------------------------------------------------------------------
+
+    (define (%coding-nonnil? value)
+      (and value (not (null? value))))
+
+    (define (%code-point-byte-length cp)
+      (cond ((char-byte8? cp) 1)
+            ((< cp #x80) 1)
+            ((< cp #x800) 2)
+            ((< cp #x10000) 3)
+            (else 4)))
+
+    (define (%buffer-region-internal-bytes beg end)
+      ;; The region's characters in Emacs's multibyte internal-byte
+      ;; representation. A byte8 character is one raw byte; any other
+      ;; character is UTF-8. Emacs's `detect-coding-region' and
+      ;; `decode-coding-region' pass exactly this byte sequence to the C
+      ;; coding machinery (`CHAR_TO_BYTE' / `BYTE_POS_ADDR').
+      ;;--------------------------------------------------------------
+      (let* ((ed (current-buffer))
+             (bt (text-editor-text ed)))
+        (let loop ((pos beg) (total 0))
+          (if (>= pos end)
+              (let ((out (make-bytevector total 0)))
+                (let fill ((pos beg) (i 0))
+                  (if (>= pos end)
+                      out
+                      (let ((cp (buffer-text-ref bt pos)))
+                        (cond
+                         ((char-byte8? cp)
+                          (bytevector-u8-set! out i (char-to-byte8 cp))
+                          (fill (+ pos 1) (+ i 1)))
+                         ((< cp #x80)
+                          (bytevector-u8-set! out i cp)
+                          (fill (+ pos 1) (+ i 1)))
+                         ((< cp #x800)
+                          (bytevector-u8-set! out i (logior #xC0 (ash cp -6)))
+                          (bytevector-u8-set! out (+ i 1)
+                                               (logior #x80 (logand cp #x3F)))
+                          (fill (+ pos 1) (+ i 2)))
+                         ((< cp #x10000)
+                          (bytevector-u8-set! out i (logior #xE0 (ash cp -12)))
+                          (bytevector-u8-set! out (+ i 1)
+                                               (logior #x80 (logand (ash cp -6) #x3F)))
+                          (bytevector-u8-set! out (+ i 2)
+                                               (logior #x80 (logand cp #x3F)))
+                          (fill (+ pos 1) (+ i 3)))
+                         (else
+                          (bytevector-u8-set! out i (logior #xF0 (ash cp -18)))
+                          (bytevector-u8-set! out (+ i 1)
+                                               (logior #x80 (logand (ash cp -12) #x3F)))
+                          (bytevector-u8-set! out (+ i 2)
+                                               (logior #x80 (logand (ash cp -6) #x3F)))
+                          (bytevector-u8-set! out (+ i 3)
+                                               (logior #x80 (logand cp #x3F)))
+                          (fill (+ pos 1) (+ i 4))))))))
+              (loop (+ pos 1)
+                    (+ total
+                       (%code-point-byte-length (buffer-text-ref bt pos))))))))
+
+    (define (detect-coding-region start end . rest)
+      ;; GNU Emacs's `detect-coding-region' (`coding.c:9037'): "Detect
+      ;; coding system of the text in the region between START and END.
+      ;; Return a list of possible coding systems ordered by priority."
+      ;; With HIGHEST it answers the first coding system, or nil. Emacs
+      ;; reads the region's internal bytes; this tree's buffer is code
+      ;; points, so `%buffer-region-internal-bytes' supplies the same
+      ;; byte sequence.
+      ;;--------------------------------------------------------------
+      (let ((highest (and (pair? rest) (%coding-nonnil? (car rest)))))
+        (let-values (((beg end) (validate-region start end)))
+          (detect-coding-system
+           (%buffer-region-internal-bytes beg end) highest))))
+
+    (define (detect-coding-string string . rest)
+      ;; GNU Emacs's `detect-coding-string' (`coding.c:9072').  A Scheme
+      ;; string is multibyte here; its UTF-8 bytes are the internal bytes
+      ;; of an Emacs multibyte string for characters up to #x10FFFF.
+      ;;--------------------------------------------------------------
+      (unless (string? string)
+        (error "Wrong type argument: stringp, ~a" string))
+      (let ((highest (and (pair? rest) (%coding-nonnil? (car rest)))))
+        (detect-coding-system (string->utf8 string) highest)))
+
+    (define (decode-coding-region start end coding-system . rest)
+      ;; GNU Emacs's `decode-coding-region' (`coding.c:9538'). START and
+      ;; END are buffer positions; CODING-SYSTEM nil means
+      ;; `no-conversion'. DESTINATION nil replaces the region, a buffer
+      ;; inserts at its point without moving it, and t returns the
+      ;; decoded text.
+      ;;
+      ;; Two named departures: DESTINATION t answers a `u32vector' of
+      ;; code points, as `decode-coding-string' does (a Scheme string
+      ;; cannot hold byte characters); and the input bytes are the
+      ;; buffer's characters re-encoded to Emacs's internal byte form,
+      ;; since the buffer stores code points (see
+      ;; `%buffer-region-internal-bytes').
+      ;;--------------------------------------------------------------
+      (let ((destination (if (pair? rest) (car rest) #f)))
+        (let-values (((beg end) (validate-region start end)))
+          (let* ((coding (if (or (not coding-system) (null? coding-system))
+                             'no-conversion
+                             (check-coding-system coding-system)))
+                 (bytes (%buffer-region-internal-bytes beg end))
+                 (eol-seen (%detect-eol-raw bytes))
+                 (actual
+                  (if (coding-system-eol-type coding)
+                      coding
+                      (if (eq? eol-seen 'none)
+                          coding
+                          (or (coding-system-change-eol-conversion
+                               coding
+                               (case eol-seen
+                                 ((lf) 'unix)
+                                 ((crlf) 'dos)
+                                 ((cr) 'mac)
+                                 (else 'unix)))
+                              coding))))
+                 (decoded (decode-coding-bytes bytes actual))
+                 (produced (length decoded)))
+            (*last-coding-system-used* actual)
+            (cond
+             ((eq? destination #t)
+              (list->u32vector decoded))
+             ((bufferp destination)
+              (with-current-buffer destination
+                (save-excursion
+                  (insert-from-string decoded)))
+              produced)
+             (else
+              (let ((opoint (point)))
+                (delete-region beg end)
+                (goto-char beg)
+                (insert-from-string decoded)
+                ;; Emacs's `replace_range' point adjustment: a point at
+                ;; the region start stays there; one at or past the end
+                ;; shifts with the replacement; one inside clamps to the
+                ;; start.
+                (cond ((= opoint beg) (goto-char beg))
+                      ((>= opoint end)
+                       (goto-char (+ beg produced (- opoint end))))
+                      ((> opoint beg) (goto-char beg))
+                      (else (goto-char opoint)))
+                produced)))))))
 
     ;;------------------------------------------------------------------
     ;; Choosing a coding system by the *file name*

@@ -22,7 +22,8 @@
     (only (schemacs buffer) current-buffer set-buffer-local-value!)
     (only (schemacs syntax) modify-syntax-entry)
     (only (schemacs subr) make-syntax-table)
-    (only (schemacs files) *mode-require-final-newline*))
+    (only (schemacs files) *mode-require-final-newline*)
+    (only (schemacs replace) *occur-edit-mode-map-parent*))
 
   (export text-mode text-mode-map text-mode-hook text-mode-syntax-table
           text-mode-hook-identify
@@ -54,6 +55,10 @@
         st))
 
     (define text-mode-map (km:keymap '*text-mode-map*))
+    ;; `occur-edit-mode-map` inherits text-mode-map in Emacs; replace.scm
+    ;; cannot import this library (files -> replace would cycle), so it
+    ;; reaches the map through its seam.
+    (*occur-edit-mode-map-parent* text-mode-map)
 
     (define (text-mode-hook-identify)
       ;; GNU Emacs's `text-mode-hook-identify' (text-mode.el:196): "Mark

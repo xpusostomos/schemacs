@@ -41,9 +41,14 @@
     ;; The pointer procedures are `(system foreign)''s; `dynamic-link'
     ;; and `dynamic-func' are core bindings, which an R7RS library
     ;; reaches through `(guile)' - as `frame.sld''s SIGTSTP does.
-    (only (system foreign) pointer->procedure string->pointer pointer->string
-          pointer->bytevector null-pointer? make-pointer pointer-address int void double
-          unsigned-int make-c-struct parse-c-struct %null-pointer)
+    (only (system foreign) pointer->procedure procedure->pointer string->pointer
+          pointer->string pointer->bytevector bytevector->pointer
+          null-pointer? make-pointer pointer-address int void double
+          unsigned-int uint32 make-c-struct parse-c-struct %null-pointer)
+    ;; Native accessors for the FFI out-parameter scratch buffer the GDK
+    ;; event getters write into (see `pgtk-gdk-event-get-state`).
+    (only (rnrs bytevectors) bytevector-u32-native-ref
+          bytevector-ieee-double-native-ref)
     (only (guile) dynamic-link dynamic-func assq-ref filter
           u32vector->list current-error-port simple-format exit logand
           make-hash-table hash-ref hash-set! hash-clear!)
@@ -96,26 +101,15 @@
           window:set-cursor
           container:add
           connect set-prgname set-program-class idle-add
-          source-remove? timeout-add
           ;; The main loop the read waits in. Gtk drives it; see
           ;; `pgtk-wait!'.
           main-loop:new main-loop:run main-loop:quit
           ;; Running Gtk's own main loop, which is what stage 2 of the
           ;; front-end work is: the loop is Gtk's, not ours.
           main main-quit
-          modifier-type->number widget:get-allocated-width
+          widget:get-allocated-width
           widget:get-allocated-height widget:get-preferred-width
-          event:get-state event:get-keyval keyval-to-unicode
-          ;; where a button event happened - `pgtk-event-cell' -
-          ;; which was used there without being imported, so the
-          ;; first click raised inside the signal handler, where
-          ;; Gtk swallows it: a click that did nothing at all.
-          event:get-coords
-          ;; *which* button - `pgtk-event-button'. Without it every
-          ;; press was `down-mouse-1', so a right-click on the tab
-          ;; bar could not reach its context menu.
-          event:get-button
-          event:get-scroll-direction event:get-scroll-deltas
+          keyval-to-unicode
           ;;----------------------------------------------------------------
           ;; The menu bar's widgets - gtkutil.c's `create_menus',
           ;; `make_menu_item` and `make_widget_for_menu_item`.
@@ -213,6 +207,7 @@
     (only (schemacs dispnew)
           menu-show
           <display> *mouse-event-keys* clear-frame-area! clear-end-of-line!
+          scroll-window-bits!
           draw-fringe! fill-frame-remainder!
           fringe-draw-x fringe-draw-y fringe-draw-wd fringe-draw-h
           fringe-draw-bits fringe-draw-bitmap-width fringe-draw-row-offset
@@ -283,7 +278,7 @@
     ;; A glyph and a glyph row, which `write-glyphs!` now reads: the
     ;; pixel y is the row's, and each glyph carries its own face.
     (only (schemacs glyph)
-          glyph-char glyph-face-id glyph-pixel-width glyph-row-y
+          %glyph-char glyph-face-id glyph-pixel-width glyph-row-y
           glyph-row-ascent glyph-row-height)
     ;; The Lisp half of a *read* of a selection this process owns:
     ;; `pgtk-get-local-selection' looks the requested target up in
@@ -1008,6 +1003,39 @@
                                            *pango-scale*)))
         (pango-cairo-show-layout cairo-t layout)))
 
+    (define (pgtk-show-text-run! d text x baseline description expected-width)
+      ;; Draw a whole run as one Pango layout when its shaped advance equals
+      ;; EXPECTED-WIDTH - the sum of the per-glyph advances the row was laid
+      ;; out with. Monospace text (the ordinary case) matches exactly; if
+      ;; shaping/kerning would move any glyph, answer #f so the caller draws
+      ;; the run a glyph at a time as before. One layout per face run instead
+      ;; of one per character is the difference between a redisplay that
+      ;; spends most of its time in Pango and one that doesn't.  The layout
+      ;; is shared and left with this run's text/description, like
+      ;; `pgtk-show-text!`.
+      ;;--------------------------------------------------------------
+      (let* ((cr (pgtk-cr d))
+             (cairo-t (cairo-context->pointer cr))
+             (layout (pgtk-ensure-layout! d))
+             (face-font (and (pair? description) (car description)))
+             (width-ptr (make-c-struct (list int) (list 0)))
+             (height-ptr (make-c-struct (list int) (list 0))))
+        (unless *font-description* (pgtk-ensure-font!))
+        (pango-layout-set-font-description layout
+                                           (or face-font *font-description*))
+        (pango-layout-set-text layout (string->pointer text "UTF-8") -1)
+        (pango-layout-get-size layout width-ptr height-ptr)
+        (if (not (= (pango-units->pixels
+                     (car (parse-c-struct width-ptr (list int))))
+                    expected-width))
+            #f
+            (begin
+              (pango-cairo-update-layout cairo-t layout)
+              (cairo-move-to cr x (- baseline (/ (pango-layout-get-baseline layout)
+                                                 *pango-scale*)))
+              (pango-cairo-show-layout cairo-t layout)
+              #t))))
+
     ;;----------------------------------------------------------------
     ;; Faces
     ;;
@@ -1507,9 +1535,41 @@
     ;; returned. It is built for nesting now so that it does not have to
     ;; be rebuilt when that changes.
 
-    (define *timer-source* #f)
-    ;; ^ The one-shot Gtk source armed for the next timer, or #f when none
-    ;; is. See `pgtk-arm-timer!'.
+    ;; **Timers are armed with GLib FFI, not guile-gi.** guile-gi's
+    ;; `timeout-add`/`source-remove?` cost ~3.5 ms a crossing, and the
+    ;; timer module reschedules whenever the timer lists change - twice a
+    ;; wheel notch (`mwheel-scroll` cancels and re-adds its click-inhibit
+    ;; timer), and once per read with a deadline. `procedure->pointer`
+    ;; gives a permanent Scheme callback (a foreign closure) and
+    ;; `g_timeout_add_full` / `g_source_remove` are direct C calls
+    ;; (~microseconds). The Scheme callback stays alive here, and the
+    ;; timer fires on Gtk's main thread as before.
+    ;;--------------------------------------------------------------
+    (define pgtk-timer-glib (dynamic-link "libglib-2.0.so.0"))
+    (define pgtk-g-timeout-add-full
+      (pointer->procedure uint32
+                          (dynamic-func "g_timeout_add_full" pgtk-timer-glib)
+                          (list int uint32 '* '* '*)))
+    (define pgtk-g-source-remove
+      (pointer->procedure int
+                          (dynamic-func "g_source_remove" pgtk-timer-glib)
+                          (list uint32)))
+
+    (define *timer-source* 0) ; the guint id of the pending source, or 0
+    (define *timer-thunk* #f)
+
+    (define %timer-ffi-callback
+      ;; The GSourceFunc for the timer module's wake. Returning 0
+      ;; (`G_SOURCE_REMOVE`) removes the source after one shot.
+      ;;--------------------------------------------------------------
+      (procedure->pointer int
+                          (lambda (data)
+                            (set! *timer-source* 0)
+                            (let ((thunk *timer-thunk*))
+                              (set! *timer-thunk* #f)
+                              (when thunk (thunk)))
+                            0)
+                          (list '*)))
 
     (define (pgtk-arm-timer! ms thunk)
       ;; Call THUNK in MS milliseconds, from Gtk's main loop, or cancel an
@@ -1519,24 +1579,31 @@
       ;; (`(schemacs core timer)''s `*timer-wake*') once Gtk owns the
       ;; main loop - with no read to arm there is otherwise nothing to
       ;; make an idle editor fire a timer.
-      ;;
-      ;; One at a time on purpose: the timer module reschedules whenever
-      ;; the lists change, and a source per change would leave a trail of
-      ;; them. The callback clears the slot before running THUNK, because
-      ;; THUNK almost always reschedules.
       ;;--------------------------------------------------------------
-      (when *timer-source*
-        (source-remove? *timer-source*)
-        (set! *timer-source* #f))
-      (when ms
-        (set! *timer-source*
-              (timeout-add 0 (max 1 ms)
-                           (lambda (data)
-                             (set! *timer-source* #f)
-                             (thunk)
-                             ;; one shot: Gtk drops the source
-                             #f)
-                           #f))))
+      (unless (= *timer-source* 0)
+        (pgtk-g-source-remove *timer-source*)
+        (set! *timer-source* 0))
+      (if ms
+          (begin
+            (set! *timer-thunk* thunk)
+            (set! *timer-source*
+                  (pgtk-g-timeout-add-full
+                   0 (inexact->exact (max 1 ms))
+                   %timer-ffi-callback %null-pointer %null-pointer)))
+          (set! *timer-thunk* #f)))
+
+    (define *read-deadline-source* 0)
+    (define *read-deadline-action* #f)
+    (define %read-deadline-ffi-callback
+      ;; `pgtk-wait!`'s deadline as a GSourceFunc, one shot.
+      ;;--------------------------------------------------------------
+      (procedure->pointer int
+                          (lambda (data)
+                            (set! *read-deadline-source* 0)
+                            (let ((action *read-deadline-action*))
+                              (when action (action)))
+                            0)
+                          (list '*)))
 
     (define (pgtk-main-loop)
       ;; The loop the outermost wait runs in, made on first use. A
@@ -1891,20 +1958,67 @@
             #xffe5 #xffe6   ; Caps_Lock, Shift_Lock
             #xff7f #xfe03)) ; Num_Lock, ISO_Level3_Shift
 
+    ;;----------------------------------------------------------------
+    ;; The Gdk event accessors through GDK's own C functions.
+    ;;
+    ;; **Every guile-gi crossing costs milliseconds.** A scroll event
+    ;; used four of them (`event:get-state`, `-scroll-direction`,
+    ;; `-coords`, `-scroll-deltas`) on every smooth delta the touchpad
+    ;; sends, even when the delta is below one line and no event is
+    ;; made; a wheel notch took tens of milliseconds before the command
+    ;; ran. These are the same `gdk_event_get_*` functions
+    ;; (`gdkevents.h`) called directly on the event's `value` pointer
+    ;; (`<GBoxed>`'s slot - the `GdkEvent *`) into one reusable
+    ;; scratch buffer, at FFI cost. Gtk delivers events on its main
+    ;; thread one at a time, so one scratch is enough.
+    ;;----------------------------------------------------------------
+    (define pgtk-event-gdk-lib (dynamic-link "libgdk-3.so.0"))
+
+    (define (pgtk-event-gdk-fn name ret args)
+      (pointer->procedure ret (dynamic-func name pgtk-event-gdk-lib) args))
+
+    (define pgtk-gdk-event-get-state
+      (pgtk-event-gdk-fn "gdk_event_get_state" int (list '* '*)))
+    (define pgtk-gdk-event-get-coords
+      (pgtk-event-gdk-fn "gdk_event_get_coords" int (list '* '* '*)))
+    (define pgtk-gdk-event-get-button
+      (pgtk-event-gdk-fn "gdk_event_get_button" int (list '* '*)))
+    (define pgtk-gdk-event-get-keyval
+      (pgtk-event-gdk-fn "gdk_event_get_keyval" int (list '* '*)))
+    (define pgtk-gdk-event-get-scroll-direction
+      (pgtk-event-gdk-fn "gdk_event_get_scroll_direction" int (list '* '*)))
+    (define pgtk-gdk-event-get-scroll-deltas
+      (pgtk-event-gdk-fn "gdk_event_get_scroll_deltas" int (list '* '* '*)))
+
+    (define %pgtk-event-scratch (make-bytevector 16 0))
+    (define %pgtk-event-scratch-0 (bytevector->pointer %pgtk-event-scratch))
+    (define %pgtk-event-scratch-8 (bytevector->pointer %pgtk-event-scratch 8))
+
+    (define (pgtk-event-pointer e)
+      (slot-ref e 'value))
+
+    (define (pgtk-event-state e)
+      (if (= 0 (pgtk-gdk-event-get-state (pgtk-event-pointer e)
+                                         %pgtk-event-scratch-0))
+          0
+          (bytevector-u32-native-ref %pgtk-event-scratch 0)))
+
     (define (pgtk-event-keysym e)
       ;; The keysym of a Gdk key event.
       ;;--------------------------------------------------------------
-      (let*-values (((_ keysym) (event:get-keyval e)))
-        keysym))
+      (if (= 0 (pgtk-gdk-event-get-keyval (pgtk-event-pointer e)
+                                          %pgtk-event-scratch-0))
+          0
+          (bytevector-u32-native-ref %pgtk-event-scratch 0)))
 
     (define (pgtk-event-button e)
       ;; Which button a Gdk button event is: 1 left, 2 middle, 3
-      ;; right. `gdk_event_get_button' answers TWO values - whether it
-      ;; worked, then the number - the same out-parameter shape
-      ;; `event:get-coords' has.
+      ;; right.
       ;;--------------------------------------------------------------
-      (let*-values (((_ok button) (event:get-button e)))
-        button))
+      (if (= 0 (pgtk-gdk-event-get-button (pgtk-event-pointer e)
+                                          %pgtk-event-scratch-0))
+          0
+          (bytevector-u32-native-ref %pgtk-event-scratch 0)))
 
     (define (pgtk-mouse-button-symbol kind button)
       ;; The event symbol a button N makes: GNU Emacs's
@@ -1938,8 +2052,14 @@
       ;; This is the coordinate the click-or-drag comparison uses, as
       ;; GNU Emacs's `event->x' does (`keyboard.c:6663').
       ;;--------------------------------------------------------------
-      (let*-values (((_ok x y) (event:get-coords e)))
-        (cons (inexact->exact (round x)) (inexact->exact (round y)))))
+      (if (= 0 (pgtk-gdk-event-get-coords (pgtk-event-pointer e)
+                                          %pgtk-event-scratch-0
+                                          %pgtk-event-scratch-8))
+          (cons 0 0)
+          (let ((x (bytevector-ieee-double-native-ref %pgtk-event-scratch 0))
+                (y (bytevector-ieee-double-native-ref %pgtk-event-scratch 8)))
+            (cons (inexact->exact (round x))
+                  (inexact->exact (round y))))))
 
     (define (pgtk-event-cell e)
       ;; The same, as the CELL the frame's windows are measured in - what
@@ -1950,7 +2070,7 @@
         (cons (quotient (car pixel) *cell-width*)
               (quotient (cdr pixel) *cell-height*))))
 
-    (define (pgtk-mouse-event from e symbol)
+    (define (pgtk-mouse-event from e symbol . maybe-pixel)
       ;; A Gtk button event as the *mouse event* GNU Emacs makes of one:
       ;;
       ;;   (SYMBOL (WINDOW POS-OR-AREA (X . Y) TIMESTAMP))
@@ -1967,19 +2087,40 @@
       (let ((f (or (pgtk-frame-for from) (*current-frame*))))
         (when (and f (not (eq? f (*current-frame*))))
           (select-frame f))
-        (list symbol (pgtk-posn-for from e))))
+        (list symbol (apply pgtk-posn-for from e maybe-pixel))))
 
-    (define (pgtk-posn-for from e)
+    (define (pgtk-posn-for from e . maybe-pixel)
       ;; The *position list* a Gdk event makes:
       ;;
       ;;   (WINDOW AREA-OR-POS (X . Y) TIMESTAMP)
       ;;
       ;; which `subr.sld''s `posn-' accessors walk and `(interactive
-      ;; "e")' hands to a command.
+      ;; "e")' hands to a command. A caller that already has the event's
+      ;; pixel coordinate passes it to avoid asking Gdk again.
       ;;--------------------------------------------------------------
       (let* ((f (or (pgtk-frame-for from) (*current-frame*)))
-             (pixel (pgtk-event-pixel e)))
+             (pixel (or (and (pair? maybe-pixel) (car maybe-pixel))
+                        (pgtk-event-pixel e))))
         (posn-at-x-y (car pixel) (cdr pixel) f)))
+
+    (define (pgtk-event-scroll-direction e)
+      ;; The discrete scroll direction, or #f for a smooth event.
+      ;;--------------------------------------------------------------
+      (if (= 0 (pgtk-gdk-event-get-scroll-direction
+                (pgtk-event-pointer e) %pgtk-event-scratch-0))
+          #f
+          (bytevector-u32-native-ref %pgtk-event-scratch 0)))
+
+    (define (pgtk-event-scroll-deltas e)
+      ;; The smooth scroll deltas, or `#f 0.0 0.0'.
+      ;;--------------------------------------------------------------
+      (if (= 0 (pgtk-gdk-event-get-scroll-deltas
+                (pgtk-event-pointer e)
+                %pgtk-event-scratch-0 %pgtk-event-scratch-8))
+          (values #f 0.0 0.0)
+          (values #t
+                  (bytevector-ieee-double-native-ref %pgtk-event-scratch 0)
+                  (bytevector-ieee-double-native-ref %pgtk-event-scratch 8))))
 
     (define (pgtk-wheel-event d e)
       ;; A Gtk scroll event as GNU Emacs's wheel event
@@ -1989,48 +2130,54 @@
       ;; what Wayland and a touchpad send - is accumulated and emitted
       ;; only when it reaches a whole line, which is Emacs's
       ;; `mwheel_coalesce_scroll_events' with `y_per_line' 1.
+      ;;
+      ;; The state and the position are read only when an event is
+      ;; actually made: a smooth delta below one line is dropped here,
+      ;; and computing its posn (a `posn-at-x-y` row walk) on every
+      ;; touchpad report was pure waste.
       ;;--------------------------------------------------------------
-      (let* ((bits (modifier-bits (event:get-state e)))
-             (posn (pgtk-posn-for d e))
-             (mk (lambda (base) (apply-modifiers bits base))))
-        (let*-values (((ok dir) (event:get-scroll-direction e)))
-          (if ok
-              (let ((n (if (integer? dir) dir (slot-ref dir 'value))))
-                (cond ((= n 0) (list (mk 'wheel-up) posn))
-                      ((= n 1) (list (mk 'wheel-down) posn))
-                      ((= n 2) (list (mk 'wheel-left) posn))
-                      ((= n 3) (list (mk 'wheel-right) posn))
-                      (else #f)))
-              (let*-values (((ok2 dx dy) (event:get-scroll-deltas e)))
-                (if (not ok2)
-                    #f
-                    (let* ((ax (+ (pgtk-scroll-acc-x d) dx))
-                           (ay (+ (pgtk-scroll-acc-y d) dy)))
-                      (cond
-                       ((>= ay 1.0)
-                        (let ((n (inexact->exact (truncate ay))))
-                          (set! (pgtk-scroll-acc-y d) (- ay n))
-                          (set! (pgtk-scroll-acc-x d) ax)
-                          (list (mk 'wheel-down) posn 1 n)))
-                       ((<= ay -1.0)
-                        (let ((n (inexact->exact (truncate (- ay)))))
-                          (set! (pgtk-scroll-acc-y d) (+ ay n))
-                          (set! (pgtk-scroll-acc-x d) ax)
-                          (list (mk 'wheel-up) posn 1 n)))
-                       ((>= ax 1.0)
-                        (let ((n (inexact->exact (truncate ax))))
-                          (set! (pgtk-scroll-acc-x d) (- ax n))
-                          (set! (pgtk-scroll-acc-y d) ay)
-                          (list (mk 'wheel-left) posn 1 n)))
-                       ((<= ax -1.0)
-                        (let ((n (inexact->exact (truncate (- ax)))))
-                          (set! (pgtk-scroll-acc-x d) (+ ax n))
-                          (set! (pgtk-scroll-acc-y d) ay)
-                          (list (mk 'wheel-right) posn 1 n)))
-                       (else
+      (define (emit base . extra)
+        ;; Build `(SYMBOL POSN . EXTRA)` with this event's modifiers.
+        (let ((bits (modifier-bits (pgtk-event-state e)))
+              (posn (pgtk-posn-for d e)))
+          (append (list (apply-modifiers bits base) posn) extra)))
+      (let ((dir (pgtk-event-scroll-direction e)))
+        (if dir
+            (cond ((= dir 0) (emit 'wheel-up))
+                  ((= dir 1) (emit 'wheel-down))
+                  ((= dir 2) (emit 'wheel-left))
+                  ((= dir 3) (emit 'wheel-right))
+                  (else #f))
+            (let*-values (((ok2 dx dy) (pgtk-event-scroll-deltas e)))
+              (if (not ok2)
+                  #f
+                  (let* ((ax (+ (pgtk-scroll-acc-x d) dx))
+                         (ay (+ (pgtk-scroll-acc-y d) dy)))
+                    (cond
+                     ((>= ay 1.0)
+                      (let ((n (inexact->exact (truncate ay))))
+                        (set! (pgtk-scroll-acc-y d) (- ay n))
                         (set! (pgtk-scroll-acc-x d) ax)
+                        (emit 'wheel-down 1 n)))
+                     ((<= ay -1.0)
+                      (let ((n (inexact->exact (truncate (- ay)))))
+                        (set! (pgtk-scroll-acc-y d) (+ ay n))
+                        (set! (pgtk-scroll-acc-x d) ax)
+                        (emit 'wheel-up 1 n)))
+                     ((>= ax 1.0)
+                      (let ((n (inexact->exact (truncate ax))))
+                        (set! (pgtk-scroll-acc-x d) (- ax n))
                         (set! (pgtk-scroll-acc-y d) ay)
-                        #f)))))))))
+                        (emit 'wheel-left 1 n)))
+                     ((<= ax -1.0)
+                      (let ((n (inexact->exact (truncate (- ax)))))
+                        (set! (pgtk-scroll-acc-x d) (+ ax n))
+                        (set! (pgtk-scroll-acc-y d) ay)
+                        (emit 'wheel-right 1 n)))
+                     (else
+                      (set! (pgtk-scroll-acc-x d) ax)
+                      (set! (pgtk-scroll-acc-y d) ay)
+                      #f))))))))
 
     (define (pgtk-key-item d e)
       ;; What a key press is queued as: the event *decoded now*, in the
@@ -2071,14 +2218,13 @@
       ;; folds the modifiers into the byte; its keypad codes are the same
       ;; idea (a terminal key that is not a character).
       ;;--------------------------------------------------------------
-      ;; `event:get-state' and `event:get-keyval' are the Gdk accessors
-      ;; whose C forms take an out-parameter, so each answers TWO values:
-      ;; whether it worked, then the value. Taking the first alone yields
-      ;; the success flag, which is a boolean - hence `let*-values'.
+      ;; The state and keysym come straight from GDK's C getters (see
+      ;; `pgtk-gdk-event-get-state'); the state is the modifier bitmask
+      ;; itself, packed into the high bits for `pgtk-decode-event'.
       ;;--------------------------------------------------------------
-      (let*-values (((_ state) (event:get-state e))
-                    ((_ keysym) (event:get-keyval e)))
-        (+ keysym (ash (modifier-type->number state) 32))))
+      (let ((state (pgtk-event-state e))
+            (keysym (pgtk-event-keysym e)))
+        (+ keysym (ash state 32))))
 
     (define (pgtk-decode-event code)
       ;; The `(MODIFIER-STATE . KEYSYM)' a code encodes.
@@ -2398,13 +2544,16 @@
       ;; and a `let' binding's init is evaluated in the *enclosing* scope,
       ;; where `nested?' does not exist yet.
       (let* ((source (and (>= timeout 0)
-                         (timeout-add
-                          0 timeout
-                          (lambda (data)
-                            (poll-repl!)
-                            (pgtk-enqueue! d 'pgtk-deadline)
-                            #t)
-                          #f)))
+                         (begin
+                           (set! *read-deadline-action*
+                                 (lambda ()
+                                   (poll-repl!)
+                                   (pgtk-enqueue! d 'pgtk-deadline)))
+                           (set! *read-deadline-source*
+                                 (pgtk-g-timeout-add-full
+                                  0 (inexact->exact (max 1 timeout))
+                                  %read-deadline-ffi-callback
+                                  %null-pointer %null-pointer)))))
             ;; The outermost wait of *ours* runs the remembered loop, so
             ;; that a keystroke does not pay for making one; a wait inside
             ;; another needs a loop of its own, because GLib will not run
@@ -2425,7 +2574,11 @@
            ;; to stand here was this bug's first instance; it is only
            ;; reached by a read nested inside a command (an isearch's
            ;; key, a nested prompt), which is why it survived so long.
-           (when source (source-remove? source))))))
+           (when source
+             (set! *read-deadline-action* #f)
+             (unless (= *read-deadline-source* 0)
+               (pgtk-g-source-remove *read-deadline-source*)
+               (set! *read-deadline-source* 0)))))))
 
     (define (pgtk-read-event d timeout)
       ;; Read one input event, TIMEOUT milliseconds allowed - a negative
@@ -3012,19 +3165,10 @@
                   (pango-font-map-get-resolution (pango-font-map-default)))))
          (else *font-pixel-size*))))
 
-    (define (%face-font-key attrs)
-      ;; ATTRS as the Pango request it names:
-      ;; `(FAMILY WEIGHT STYLE STRETCH PIXELS)`, or #f when the face
-      ;; names no font attribute at all.
-      ;;
-      ;; **#f is the frame's font**, and it is not the same thing as a
-      ;; request that happens to equal the frame's today: a face that
-      ;; says nothing about fonts must follow the frame when the frame's
-      ;; font changes, and a cached request would pin it to the size it
-      ;; was realized at. Emacs's realized face keeps a `struct font *`
-      ;; and re-realizes when the frame's font changes; this is the
-      ;; equivalent statement in the key.
-      ;;--------------------------------------------------------------
+    (define %face-font-key-cache-attrs (list 'none))
+    (define %face-font-key-cache-value #f)
+
+    (define (%compute-face-font-key attrs)
       (let ((family (%face-attr-value attrs ':family))
             (height (%face-attr-value attrs ':height))
             (weight (%face-attr-value attrs ':weight))
@@ -3049,9 +3193,41 @@
                    (stretch (%table-value *pango-stretch-table* width 4)))
               (list family weight style stretch (%face-font-pixels attrs))))))
 
+    (define (%face-font-key attrs)
+      ;; ATTRS as the Pango request it names:
+      ;; `(FAMILY WEIGHT STYLE STRETCH PIXELS)`, or #f when the face
+      ;; names no font attribute at all.
+      ;;
+      ;; **#f is the frame's font**, and it is not the same thing as a
+      ;; request that happens to equal the frame's today: a face that
+      ;; says nothing about fonts must follow the frame when the frame's
+      ;; font changes, and a cached request would pin it to the size it
+      ;; was realized at. Emacs's realized face keeps a `struct font *`
+      ;; and re-realizes when the frame's font changes; this is the
+      ;; equivalent statement in the key.
+      ;;
+      ;; **Cached by the ATTRS object.** A row layout asks for the width
+      ;; of every character in each face run; ATTRS is the same merged
+      ;; plist object for the whole run, so the six attribute scans and
+      ;; list allocation happen once per run rather than once per cell.
+      ;;--------------------------------------------------------------
+      (if (eq? attrs %face-font-key-cache-attrs)
+          %face-font-key-cache-value
+          (let ((key (%compute-face-font-key attrs)))
+            (set! %face-font-key-cache-attrs attrs)
+            (set! %face-font-key-cache-value key)
+            key)))
+
+    (define %frame-font-key-cache #f)
+
     (define (%frame-font-key)
       ;; The request `pgtk-realize-font!` opened the frame's font with.
-      (list *font-family* 400 0 4 *font-pixel-size*))
+      ;; Cached because `%face-text-width` asks for it on every glyph to
+      ;; recognize the default face's identity token (0).
+      (or %frame-font-key-cache
+          (let ((key (list *font-family* 400 0 4 *font-pixel-size*)))
+            (set! %frame-font-key-cache key)
+            key)))
 
     (define *face-font-table* '())
     ;; ^ `((KEY . #(DESCRIPTION ASCENT DESCENT UNDERLINE-THICKNESS)) ...)`,
@@ -3109,10 +3285,17 @@
               record))))
 
     (define *face-text-width-cache* (make-hash-table))
-    ;; ^ `(TEXT . FONT-KEY) -> WIDTH`, cleared when the frame's font
-    ;; changes. `TEXT` repeats constantly across redisplays; measuring it
-    ;; in Pango every time would be the per-character cost the plan's
-    ;; method note warns about.
+    ;; ^ `(FONT-KEY . TEXT) -> WIDTH` for a face with its own font,
+    ;; cleared when the frame's font changes. `TEXT` repeats constantly
+    ;; across redisplays; measuring it in Pango every time would be the
+    ;; per-character cost the plan's method note warns about.
+    ;;
+    ;; The frame's own font - the overwhelmingly common case, every
+    ;; default-face glyph - has its own table keyed by TEXT alone. The
+    ;; shared table's key would otherwise be a fresh `(TEXT . 'frame)`
+    ;; pair and a pair hash on every glyph, which the profile showed as
+    ;; a material share of `%face-text-width`'s self time.
+    (define *frame-face-text-width-cache* (make-hash-table))
 
     (define *measure-layout* #f)
     ;; ^ One layout for measuring, separate from any display's drawing
@@ -3132,29 +3315,40 @@
         (pango-layout-get-size layout width-ptr height-ptr)
         (pango-units->pixels (car (parse-c-struct width-ptr (list int))))))
 
+    (define (%face-text-width-measure key text)
+      ;; KEY is the resolved font key, #f for the frame's font. Measure
+      ;; TEXT in that font now (the cache missed).
+      (let* ((layout (%measure-layout))
+             (description
+              (if key
+                  (vector-ref (%face-font-record key) 0)
+                  (begin
+                    (unless *font-description* (pgtk-ensure-font!))
+                    *font-description*))))
+        (pango-layout-set-font-description layout description)
+        (pango-layout-set-text layout
+                               (string->pointer text "UTF-8") -1)
+        (%layout-width-pixels layout)))
+
     (define (%face-text-width attrs text)
       (if (or (not (string? text)) (= 0 (string-length text)))
           0
           (let* ((request (if attrs (%face-font-key attrs) #f))
                  (key (if (and request (equal? request (%frame-font-key)))
                           #f
-                          request))
-                 (cache-key (cons text (or key (%frame-font-key))))
-                 (found (hash-ref *face-text-width-cache* cache-key)))
-            (or found
-                (let* ((layout (%measure-layout))
-                       (description
-                        (if key
-                            (vector-ref (%face-font-record key) 0)
-                            (begin
-                              (unless *font-description* (pgtk-ensure-font!))
-                              *font-description*))))
-                  (pango-layout-set-font-description layout description)
-                  (pango-layout-set-text layout
-                                         (string->pointer text "UTF-8") -1)
-                  (let ((width (%layout-width-pixels layout)))
-                    (hash-set! *face-text-width-cache* cache-key width)
-                    width))))))
+                          request)))
+            (if (not key)
+                (let ((found (hash-ref *frame-face-text-width-cache* text)))
+                  (or found
+                      (let ((width (%face-text-width-measure #f text)))
+                        (hash-set! *frame-face-text-width-cache* text width)
+                        width)))
+                (let* ((cache-key (cons key text))
+                       (found (hash-ref *face-text-width-cache* cache-key)))
+                  (or found
+                      (let ((width (%face-text-width-measure key text)))
+                        (hash-set! *face-text-width-cache* cache-key width)
+                        width)))))))
 
     (define (%reset-face-font-cache!)
       ;; The frame's font changed: every cached description was opened at
@@ -3166,7 +3360,11 @@
                   (pango-font-description-free (vector-ref (cdr entry) 0)))
                 *face-font-table*)
       (set! *face-font-table* '())
-      (hash-clear! *face-text-width-cache*))
+      (set! %frame-font-key-cache #f)
+      (set! %face-font-key-cache-attrs (list 'none))
+      (set! %face-font-key-cache-value #f)
+      (hash-clear! *face-text-width-cache*)
+      (hash-clear! *frame-face-text-width-cache*))
 
     (define-method (face-metrics (d <pgtk-display>) face-attrs)
       ;; The ascent and descent of FACE-ATTRS in pixels - Emacs's
@@ -3533,6 +3731,50 @@
     (define-method (update-window-begin! (d <pgtk-display>)) #t)
     (define-method (update-window-end! (d <pgtk-display>)) #t)
 
+    (define-method (scroll-window-bits! (d <pgtk-display>)
+                                        x from-y to-y width height)
+      ;; GNU Emacs's `pgtk_scroll_run` (`pgtkterm.c:3138`) and
+      ;; `pgtk_copy_bits` (`:3103`), which the redisplay calls as
+      ;; `scroll_run_hook` (`dispnew.c:5567`) after `scrolling_window` has
+      ;; found rows already drawn that only moved vertically. Emacs copies
+      ;; through a temporary similar surface so the copy is safe when the
+      ;; two bands overlap, then paints the destination with
+      ;; CAIRO_OPERATOR_SOURCE; both are kept, with temporary surfaces
+      ;; made by `cairo-image-surface-create` because that is this
+      ;; backend's surface type.
+      ;;
+      ;; The redisplay's coordinates are logical pixels, and the surface
+      ;; and its context are scaled to device pixels by `pgtk-scale` - the
+      ;; same rule as `pgtk-present!` - so the copy cancels the context's
+      ;; scale and works in device pixels.
+      ;;--------------------------------------------------------------
+      (let* ((surface (pgtk-surface d))
+             (scale (max 1 (pgtk-scale d)))
+             (sx (inexact->exact (round (* x scale))))
+             (sfy (inexact->exact (round (* from-y scale))))
+             (sty (inexact->exact (round (* to-y scale))))
+             (sw (max 1 (inexact->exact (round (* width scale)))))
+             (sh (max 1 (inexact->exact (round (* height scale))))))
+        (and surface (> height 0) (> width 0)
+             (let ((tmp (cairo-image-surface-create 'argb32 sw sh)))
+               (let ((tcr (cairo-create tmp)))
+                 (cairo-set-source-surface tcr surface (- sx) (- sfy))
+                 (cairo-rectangle tcr 0 0 sw sh)
+                 (cairo-clip tcr)
+                 (cairo-paint tcr)
+                 (cairo-destroy tcr))
+               (let ((cr (pgtk-cr d)))
+                 (cairo-save cr)
+                 (cairo-scale cr (/ 1.0 scale) (/ 1.0 scale))
+                 (cairo-set-source-surface cr tmp sx sty)
+                 (cairo-set-operator cr 'source)
+                 (cairo-rectangle cr sx sty sw sh)
+                 (cairo-clip cr)
+                 (cairo-paint cr)
+                 (cairo-restore cr))
+               (cairo-surface-destroy tmp)
+               #t))))
+
     (define (text-cells text)
       ;; How many cells TEXT occupies in this editor's model: the sum of
       ;; its characters' widths.
@@ -3645,10 +3887,21 @@
                  cr (or foreground
                         (colour->rgb (face-attribute 'default ':foreground))
                         (list 0.0 0.0 0.0)))
-          (let loop ((ps glyphs) (px x))
-            (when (pair? ps)
-              (pgtk-show-text! d (caar ps) px baseline description)
-              (loop (cdr ps) (+ px (cdar ps)))))
+          ;; **One Pango layout per run when the advances agree.** The run
+          ;; is already one face and the glyphs are adjacent; joining them
+          ;; and measuring the shaped result against RUN-WIDTH keeps the
+          ;; cell grid exact (proportional/kerning text falls back to the
+          ;; per-glyph loop below). This is what made scrolling in a large
+          ;; buffer spend its drawing time in one pango-layout call per
+          ;; character.
+          (let ((joined (apply string-append (map car glyphs))))
+            (unless (and (> (string-length joined) 1)
+                         (pgtk-show-text-run! d joined x baseline
+                                              description run-width))
+              (let loop ((ps glyphs) (px x))
+                (when (pair? ps)
+                  (pgtk-show-text! d (caar ps) px baseline description)
+                  (loop (cdr ps) (+ px (cdar ps)))))))
           ;; **The underline**, drawn by the same helper the filled
           ;; cursor uses for the glyph under it.
           (%pgtk-draw-underline cr x y run-width ascent height descent
@@ -3796,7 +4049,7 @@
                                 (if (or (>= j end) (>= n room))
                                     (reverse acc)
                                     (let* ((gj (vector-ref glyphs j))
-                                           (s (glyph-char gj))
+                                           (s (%glyph-char gj))
                                            (w (glyph-pixel-width gj)))
                                       ;; a zero-width glyph - a combining
                                       ;; mark - joins the previous
@@ -4759,13 +5012,15 @@
                    ;; the Gdk event it came from - that is `pgtk-key-item`'s
                    ;; own note - and a mouse item built at drain time would
                    ;; read coordinates from a freed event.
-                   (set! (pgtk-press-pixel d) (pgtk-event-pixel e))
-                   (set! (pgtk-press-posn d) (pgtk-posn-for d e))
-                   (pgtk-enqueue! d (cons 'event-item
-                                          (pgtk-mouse-event
-                                           d e
-                                           (pgtk-mouse-button-symbol
-                                            'down (pgtk-event-button e)))))
+                   (let ((pixel (pgtk-event-pixel e)))
+                     (set! (pgtk-press-pixel d) pixel)
+                     (set! (pgtk-press-posn d) (pgtk-posn-for d e pixel))
+                     (pgtk-enqueue! d (cons 'event-item
+                                            (pgtk-mouse-event
+                                             d e
+                                             (pgtk-mouse-button-symbol
+                                              'down (pgtk-event-button e))
+                                             pixel))))
                    #t))
         (connect area (make <signal> #:name "button-release-event")
                  (lambda (w e)
@@ -4815,11 +5070,12 @@
                                     (list (pgtk-mouse-button-symbol
                                            'drag (pgtk-event-button e))
                                           press-posn
-                                          (pgtk-posn-for d e))
+                                          (pgtk-posn-for d e release))
                                     (pgtk-mouse-event
                                      d e
                                      (pgtk-mouse-button-symbol
-                                      'click (pgtk-event-button e))))))))
+                                      'click (pgtk-event-button e))
+                                     release))))))
                      #t)))
         ;; The pointer moving: GNU Emacs's `motion_notify_event'
         ;; (`pgtkterm.c:5943'). **It does not make a `mouse-movement'
@@ -6795,6 +7051,18 @@
                                         (dynamic-link "libgtk-3.so.0"))
                           (list '* '* '* '*)))
 
+    (define pgtk-gtk-range-set-value
+      ;; `gtk_range_set_value (GtkRange *, gdouble)` through the FFI.
+      ;; guile-gi's `range:set-value` crossed its generic and cost ~10 ms
+      ;; a call during a scroll (statprof: 45% of a wheel notch's
+      ;; redisplay): the thumb changes value every time the window
+      ;; scrolls, so it ran on every wheel event.
+      ;;--------------------------------------------------------------
+      (pointer->procedure void
+                          (dynamic-func "gtk_range_set_value"
+                                        (dynamic-link "libgtk-3.so.0"))
+                          (list '* double)))
+
     (define (pgtk-widget-style-int widget name)
       ;; One integer style property of WIDGET: the
       ;; `gtk_widget_style_get` call `update_theme_scrollbar_width`
@@ -7104,7 +7372,8 @@
                 (when (or changed (not (= old-value value)))
                   (set! pgtk-ignore-scrollbar #t)
                   (unless (= old-value value)
-                    (range:set-value widget value))
+                    (pgtk-gtk-range-set-value
+                     (pgtk-widget-pointer widget) (inexact value)))
                   (set! pgtk-ignore-scrollbar #f))
                 ;; **The store is what the widget now holds, not what was
                 ;; computed.** The C's nested conditions mean a size change

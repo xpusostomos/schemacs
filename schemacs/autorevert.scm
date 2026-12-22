@@ -46,6 +46,7 @@
     (only (schemacs files)
           revert-buffer buffer-stale--default-function *buffer-stale-function*
           buffer-stale-function buffer-auto-revert-by-notification
+          *revert-buffer-in-progress*
           *mounted-file-systems* insert-file-contents
           *find-file-hook* *after-set-visited-file-name-hook*
           *before-revert-hook* *after-revert-hook* *before-save-hook*
@@ -922,7 +923,7 @@ This is an internal function used by Auto-Revert Mode."
         ;; want to reset the mode for VC, so we do it manually.
         (when (and (not (auto-revert-tail-mode-variable))
                    (or revert (*auto-revert-check-vc-info*)))
-          (let ((*auto-revert-buffer-in-progress* #t))
+          (parameterize ((*revert-buffer-in-progress* #t))
             (when (*vc-refresh-state-function*)
               ((*vc-refresh-state-function*)))))))
 

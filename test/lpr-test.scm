@@ -123,13 +123,10 @@
       captured)))
 
 ;; `user-error` *signals* rather than calling `message`, so the
-;; assertion is on the condition. Measured on Emacs, the rendered text
-;; is "Spooling...done" - the template with "" for the switch string,
-;; "" for the 0-line arm and "" for the empty spool text. This tree's
-;; one error type keeps the template and irritants (the command loop's
-;; reporter renders them), so the check is on those.
+;; assertion is on the condition. Measured on Emacs 31.1, the condition's
+;; data is the formatted message: `(user-error "Spooling...done")`.
 (test-equal "a failing printer reports through user-error"
-  (list "Spooling%s...done%s%s" '("" "" ""))
+  (list "Spooling...done" '("Spooling...done"))
   (with-lpr-buffer "abc\n"
     (lambda (b)
       (parameterize ((lpr-command "false"))

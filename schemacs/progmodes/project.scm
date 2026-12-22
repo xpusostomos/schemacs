@@ -2,21 +2,15 @@
   ;; GNU Emacs's `lisp/progmodes/project.el' (version 0.12.0), ported in
   ;; the file's order.
   ;;
-  ;; **Named seams and gaps** (the full VC subsystem, xref, grep and
-  ;; fileloop/generator are separate libraries, each unported in whole):
+  ;; **Named seams and gaps**:
   ;;
   ;;   * `vc', `vc-git' and `vc-hg' are partial ports that provide the
   ;;     minimal backend interface this file's VC-aware project uses
   ;;     (see `(schemacs vc vc)`'s header);
-  ;;   * `xref-show-xrefs' and `xref-matches-in-files' are reached through
-  ;;     `*project--xref-show-xrefs-function*` and
-  ;;     `*project--xref-matches-in-files-function*`; xref.el is not
-  ;;     ported beyond the pure `xref--find-ignores-arguments`;
-  ;;   * `project-search` and `project-query-replace-regexp` wait on
-  ;;     `generator.el` and `fileloop.el`; `project--files-safe` signals,
-  ;;     and the two commands are their own named gaps;
-  ;;   * `project-eshell` signals through `*project--eshell-function*`
-  ;;     (eshell.el is not ported);
+  ;;   * xref.el is this tree's partial port (see `(schemacs progmodes
+  ;;     xref)`'s header); the project API functions that xref calls back
+  ;;     into are installed into its seam parameters at the end of this
+  ;;     library, breaking the project/xref import cycle;
   ;;   * `project-list-buffers-ibuffer` signals (ibuffer is not ported);
   ;;   * `tags-table-list` is `etags.el`'s and not ported, so
   ;;     `project-vc-external-roots-function`'s default has no tags
@@ -40,7 +34,7 @@
     (scheme char)
     (only (guile) caddr cdddr cadddr cddddr eval-when
           hash-ref hash-set! hash-for-each)
-    (only (schemacs custom) define-custom custom--getter)
+    (only (schemacs custom) define-custom defgroup custom--getter)
     (only (schemacs core eieio)
           cl-defgeneric cl-defmethod register-eieio-context-reader!)
     (only (schemacs core seq) seq-filter seq-some seq-every-p seq-find)
@@ -56,7 +50,12 @@
     (only (schemacs character) characterp)
     (only (schemacs casefiddle) downcase)
     (only (schemacs print) *print-length* *print-level*)
-    (only (schemacs core syntax-macros) unwind-protect while-e)
+    (only (schemacs core syntax-macros) unwind-protect while-e dolist)
+    (only (schemacs core generator) iter-defun iter-yield)
+    (only (schemacs fileloop)
+          fileloop-initialize-search fileloop-initialize-replace
+          fileloop-continue)
+    (only (schemacs eshell eshell) eshell *eshell-buffer-name*)
     (only (schemacs fns)
           mapcar mapcan mapconcat concat nth nthcdr rassoc %length identity
           string-search symbol-name nconc sort line-number-at-pos
@@ -124,7 +123,8 @@
           confirm-nonexistent-file-or-buffer yes-or-no-p
           define-completion-category shell-command async-shell-command
           execute-extended-command)
-    (only (schemacs replace) read-regexp query-replace-read-args)
+    (only (schemacs replace) read-regexp query-replace-read-args
+          *query-replace-read-from-regexp-default*)
     (only (schemacs command)
           define-command current-prefix-arg call-interactively
           called-interactively? prefix-numeric-value)
@@ -161,7 +161,14 @@
     (only (schemacs vc vc-hg) vc-hg-command)
     (only (schemacs progmodes grep)
           grep-find-ignored-files grep-read-files grep-regexp-history)
-    (only (schemacs progmodes xref) xref--find-ignores-arguments)
+    (only (schemacs progmodes xref)
+          xref--find-ignores-arguments xref-matches-in-files xref-show-xrefs
+          *xref--project-current-function*
+          *xref--project-root-function*
+          *xref--project-roots-function*
+          *xref--project-combine-directories-function*
+          *xref--project-external-roots-function*
+          *xref--project-ignores-function*)
     (only (schemacs find-cmd) *find-program*)
     (only (schemacs process) process-file-shell-command)
     (only (schemacs env) *process-environment*)
@@ -209,13 +216,9 @@
    project-other-window-command project-other-frame-command
    project-other-tab-command
    project--other-place-command project--other-place-prefix
-   *project--xref-show-xrefs-function* *project--xref-matches-in-files-function*
    project-find-regexp project-or-external-find-regexp
    project--find-regexp-in-files project--read-regexp
    project-regexp-history-variable
-   *project--fileloop-initialize-search-function*
-   *project--fileloop-initialize-replace-function*
-   *project--fileloop-continue-function*
    project-find-file project-root-find-file project-or-external-find-file
    project-find-file-in project--find-default-from
    *project-read-file-name-function* *project-file-history-behavior*
@@ -225,7 +228,7 @@
    *project-find-matching-buffer-function* project-find-matching-file-or-directory
    project-change-to-matching-directory project-find-matching-buffer
    project-find-dir project-dired project-vc-dir project-customize-dirlocals
-   *project--eshell-function* project-shell project-eshell
+   project-shell project-eshell
    project-async-shell-command project-shell-command
    project--files-safe project-search project-query-replace-regexp
    project-prefixed-buffer-name *project-compilation-buffer-name-function*
@@ -259,6 +262,11 @@
    project-mode-line-format-construct)
 
   (begin
+
+    (defgroup project ()
+      "Operations on the current project."
+      :version "28.1"
+      :group 'tools)
 
     (define-obsolete-variable-alias
       'project-current-inhibit-prompt
@@ -461,6 +469,11 @@
     ;;----------------------------------------------------------------
     ;; VC-aware project backend - `project.el`'s `project-vc` group
     ;;----------------------------------------------------------------
+
+    (defgroup project-vc ()
+      "VC-aware project implementation."
+      :version "25.1"
+      :group 'project)
 
     (define-custom *project-vc-ignores* '()
       "List of patterns to add to `project-ignores'.
@@ -1022,12 +1035,6 @@ The following commands are available:
     ;; Seams for the unported packages the regexp/file commands use.
     ;;----------------------------------------------------------------
 
-    (define *project--xref-show-xrefs-function* (make-parameter #f))
-    (define *project--xref-matches-in-files-function* (make-parameter #f))
-    (define *project--fileloop-initialize-search-function* (make-parameter #f))
-    (define *project--fileloop-initialize-replace-function* (make-parameter #f))
-    (define *project--fileloop-continue-function* (make-parameter #f))
-
     (define (project--history-record hist)
       (cond ((history? hist) hist)
             ((eq? hist 'grep-regexp-history) grep-regexp-history)
@@ -1038,13 +1045,10 @@ The following commands are available:
     (define (project--find-regexp-in-files regexp files)
       (unless (pair? files)
         (user-error "Empty file list"))
-      (let ((fn (*project--xref-matches-in-files-function*)))
-        (unless fn
-          (error "xref-matches-in-files is not ported"))
-        (let ((xrefs (fn regexp files)))
-          (if (or (not xrefs) (null? xrefs))
-              (user-error "No matches for: ~a" regexp)
-              xrefs))))
+      (let ((xrefs (xref-matches-in-files regexp files)))
+        (if (or (not xrefs) (null? xrefs))
+            (user-error "No matches for: ~a" regexp)
+            xrefs)))
 
     (define project-regexp-history-variable 'grep-regexp-history)
     (set! project-regexp-history-variable project-regexp-history-variable)
@@ -1079,12 +1083,10 @@ requires quoting, e.g. `\\[quoted-insert]<space>'."
                             (current-buffer) 'default-directory
                             (file-name-as-directory dir))
                            (project--files-in-directory
-                            dir #f (grep-read-files regexp))))))
-                  (fn (*project--xref-show-xrefs-function*)))
-             (unless fn
-               (error "xref-show-xrefs is not ported"))
-             (fn (apply-partially project--find-regexp-in-files regexp files)
-                 #f))))))
+                            dir #f (grep-read-files regexp)))))))
+             (xref-show-xrefs
+              (apply-partially project--find-regexp-in-files regexp files)
+              #f))))))
 
     (define (project--dir-ignores project dir)
       (let ((root (project-root project)))
@@ -1104,12 +1106,10 @@ requires quoting, e.g. `\\[quoted-insert]<space>'."
         (call-with-buffer-local
          'default-directory root
          (lambda ()
-           (let ((files (project-files pr (cons root (project-external-roots pr))))
-                 (fn (*project--xref-show-xrefs-function*)))
-             (unless fn
-               (error "xref-show-xrefs is not ported"))
-             (fn (apply-partially project--find-regexp-in-files regexp files)
-                 #f))))))
+           (let ((files (project-files pr (cons root (project-external-roots pr)))))
+             (xref-show-xrefs
+              (apply-partially project--find-regexp-in-files regexp files)
+              #f))))))
 
     (define (project--find-default-from filename project)
       "Ensure FILENAME is in PROJECT.
@@ -1511,8 +1511,6 @@ create it if it doesn't already exist."
                    (shell shell-buffer))
                (shell shell-buffer-name))))))
 
-    (define *project--eshell-function* (make-parameter #f))
-
     (define-command (project-eshell)
       "Start Eshell in the current project's root directory.
 If a buffer already exists for running Eshell in the project's root,
@@ -1522,15 +1520,13 @@ if one already exists.
 With numeric prefix arg, switch to the session with that number, or
 create it if it doesn't already exist."
       (interactive)
-      (let ((fn (*project--eshell-function*)))
-        (if fn
-            (let ((root (project-root (project-current #t))))
-              (call-with-buffer-local
-               'default-directory root
-               (lambda ()
-                 (fn (project-prefixed-buffer-name "eshell")
-                     (current-prefix-arg)))))
-            (error "eshell is not ported"))))
+      (let ((root (project-root (project-current #t))))
+        (call-with-buffer-local
+         'default-directory root
+         (lambda ()
+           (parameterize ((*eshell-buffer-name*
+                           (project-prefixed-buffer-name "eshell")))
+             (eshell (current-prefix-arg)))))))
 
     (define-command (project-async-shell-command)
       "Run `async-shell-command' in the current project's root directory."
@@ -1548,8 +1544,10 @@ create it if it doesn't already exist."
          'default-directory root
          (lambda () (call-interactively shell-command)))))
 
-    (define (project--files-safe)
-      (error "generator is not ported"))
+    (iter-defun project--files-safe ()
+      (dolist (file (project-files (project-current #t)))
+        (when (file-regular-p file)
+          (iter-yield file))))
 
     (define-command (project-search regexp)
       "Search for REGEXP in all the files of the project.
@@ -1557,25 +1555,25 @@ Stops when a match is found.
 To continue searching for the next match, use the
 command \\[fileloop-continue]."
       (interactive "sSearch (regexp): ")
-      (let ((init (*project--fileloop-initialize-search-function*))
-            (cont (*project--fileloop-continue-function*)))
-        (unless (and init cont) (error "fileloop is not ported"))
-        (init regexp (project--files-safe) 'default)
-        (cont)))
+      (fileloop-initialize-search
+       regexp
+       (project--files-safe)
+       'default)
+      (fileloop-continue))
 
     (define-command (project-query-replace-regexp from to)
       "Query-replace REGEXP in all the files of the project."
       (interactive
-       (let ((query-replace-read-from-regexp-default #f))
+       (parameterize ((*query-replace-read-from-regexp-default* #f))
          (let* ((args (query-replace-read-args "Query replace (regexp)" #t #t))
                 (from (car args))
                 (to (cadr args)))
            (list from to))))
-      (let ((init (*project--fileloop-initialize-replace-function*))
-            (cont (*project--fileloop-continue-function*)))
-        (unless (and init cont) (error "fileloop is not ported"))
-        (init from to (project--files-safe) 'default)
-        (cont)))
+      (fileloop-initialize-replace
+       from to
+       (project--files-safe)
+       'default)
+      (fileloop-continue))
 
     (define (project-prefixed-buffer-name mode)
       (concat "*"
@@ -2533,5 +2531,16 @@ value is `non-remote', show the project name only for local files."
     (*project-find-matching-buffer-function*
      (or (*project-find-matching-buffer-function*)
          project-find-matching-file-or-directory))
+
+    ;;----------------------------------------------------------------
+    ;; xref's project seams (see `(schemacs progmodes xref)`'s header)
+    ;;----------------------------------------------------------------
+
+    (*xref--project-current-function* project-current)
+    (*xref--project-root-function* project-root)
+    (*xref--project-roots-function* project-roots)
+    (*xref--project-combine-directories-function* project-combine-directories)
+    (*xref--project-external-roots-function* project-external-roots)
+    (*xref--project-ignores-function* project-ignores)
 
     ))

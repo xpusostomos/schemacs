@@ -15,7 +15,8 @@
  (only (schemacs files) *find-file-run-dired* find-file-noselect
        revert-buffer insert-directory dir-local-variables-alist
        make-temp-file)
- (only (schemacs fileio) file-exists-p file-name-as-directory expand-file-name)
+ (only (schemacs fileio) file-exists-p file-name-as-directory expand-file-name
+       *file-name-handler-alist*)
  (only (schemacs font-core) font-lock-mode)
  (only (schemacs font-lock) font-lock-ensure)
  (schemacs frame)
@@ -576,7 +577,8 @@
     acc))
 
 (test-equal "Dired's menus are on the bar, in Emacs's order"
-  '("Operate" "Mark" "Regexp" "Immediate" "Subdir")
+  '("File" "Edit" "Options" "Buffers" "Tools"
+    "Operate" "Mark" "Regexp" "Immediate" "Subdir" "Help")
   (with-current-buffer (listing) (bar-names)))
 
 (test-equal "and they are the Dired buffer's, not the global bar's"
@@ -679,7 +681,9 @@
     ("Change Timestamp..." . dired-do-touch)
     ("Change Mode..." . dired-do-chmod)
     ("Change Group..." . dired-do-chgrp)
-    ("Change Owner..." . dired-do-chown))
+    ("Change Owner..." . dired-do-chown)
+    ("Search Files..." . dired-do-find-regexp)
+    ("Query Replace in Files..." . dired-do-find-regexp-and-replace))
   (with-current-buffer (listing)
     (map (lambda (e)
            (cons (car e) (if (symbol? (cdr e)) (cdr e) 'submenu)))
@@ -1283,3 +1287,18 @@
       1 (line-number-at-pos))))
 
 (test-end "schemacs_editor_dired_movement")
+
+(test-begin "schemacs_editor_dired_handler_dispatch")
+(let ((calls '()))
+  (parameterize ((*file-name-handler-alist*
+                 (list (cons "\\`/mock:"
+                             (lambda (op . args)
+                               (set! calls (cons (cons op args) calls))
+                               'uncached)))))
+    (test-equal "dired-uncache dispatches to the file-name handler"
+      'uncached
+      (dired-uncache "/mock:dir"))
+    (test-equal "dired-uncache passes DIR"
+      '(dired-uncache "/mock:dir")
+      (car calls))))
+(test-end "schemacs_editor_dired_handler_dispatch")

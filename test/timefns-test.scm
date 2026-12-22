@@ -69,6 +69,19 @@ rest into USEC and PSEC" '(1 0 500000 0)
         (float-time '(1 . 2))
         (float-time '(1 . 1))))
 
+;; The old-style list forms `(A B)`, `(A B C)`, `(A B . C)` and
+;; `(A B C D)`; the two-element form is what Tramp's time sentinels use.
+;; All answers are `emacs -Q --batch''s.
+(test-equal '(1e-09 -1.0 65536.0 65536.5)
+  (list (float-time '(0 0 0 1000))
+        (float-time '(-1 65535))
+        (float-time '(0 65536))
+        (float-time '(0 65536 500000 0))))
+(test-equal '(#t #t #f)
+  (list (time-equal-p '(-1 65535) -1)
+        (time-equal-p '(0 0 0 1000) '(0 0 0 1000))
+        (time-equal-p '(0 0 0 1000) '(-1 65535))))
+
 ;; ------------------------------------------------------------------
 ;; time-equal-p
 

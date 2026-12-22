@@ -70,6 +70,7 @@
    ;; the face table
    check-face
    face-list
+   face-id
    facep
    make-face
    make-empty-face
@@ -81,7 +82,7 @@
    face-all-attributes
    face-attribute
    face-attribute-specified-or
-   face-foreground face-background
+   face-foreground face-background face-extend-p
    face-attribute-merged-with
    face-attribute-relative-p
    face-documentation
@@ -92,6 +93,8 @@
    ;; writing
    internal-set-lisp-face-attribute
    set-face-attribute
+   set-face-background set-face-foreground
+   set-face-underline set-face-inverse-video set-face-extend
    ;; specs
    custom-declare-face
    defface
@@ -404,6 +407,31 @@ The `xbm' image type is recognized by its content, not its extension."
       ;;--------------------------------------------------------------
       (map car (*face-attributes*)))
 
+    (define %face-id-next 1)
+    ;; ^ The next internal face id to hand out. Emacs numbers faces in
+    ;; the C's face table; here the number is recorded on the face's
+    ;; symbol property `face-id' the first time `face-id' asks, so it is
+    ;; stable for the life of the process. `default' is 0, as in Emacs.
+    (define (face-id face . rest)
+      ;; GNU Emacs's `face-id' (`faces.el:286'): "Return the internal ID
+      ;; of face with name FACE. If FACE is a face-alias, return the ID
+      ;; of the target face."
+      ;;
+      ;; The optional FRAME is ignored, as in Emacs: a face's id is the
+      ;; same for every frame.
+      ;;--------------------------------------------------------------
+      (let* ((name (if (string? face) (string->symbol face) face))
+             (target (or (get name 'face-alias) name)))
+        (check-face target)
+        (or (get target 'face-id)
+            (let ((id (if (eq? target 'default)
+                          0
+                          (let ((n %face-id-next))
+                            (set! %face-id-next (+ n 1))
+                            n))))
+              (put target 'face-id id)
+              id))))
+
     (define (make-face face)
       ;; GNU Emacs's `make-face': a face with no attributes set, made if
       ;; it does not exist and answered with if it does.
@@ -649,6 +677,12 @@ The `xbm' image type is recognized by its content, not its extension."
       ;; FACE specifies a non-nil `:inverse-video'.
       ;;--------------------------------------------------------------
       (eq? (apply face-attribute face ':inverse-video args) #t))
+
+    (define (face-extend-p face . args)
+      ;; GNU Emacs's `face-extend-p' (`faces.el:635`): "Return non-nil if
+      ;; FACE specifies a non-nil extend."
+      ;;--------------------------------------------------------------
+      (eq? (apply face-attribute face ':extend args) #t))
 
     (define (invert-face face . args)
       ;; GNU Emacs's `invert-face' (`faces.el:1072'): "Swap the foreground
@@ -1172,6 +1206,50 @@ e.g. (mapc \\='frame-set-background-mode (frame-list))."
         (when (*frame-garbage-function*)
           ((*frame-garbage-function*) frame)))
       face)
+
+    (define (set-face-background face color . args)
+      ;; GNU Emacs's `set-face-background' (`faces.el:970`).
+      ;;
+      ;; Its interactive form needs `read-face-and-attribute' (and through
+      ;; it the help-fns face reader), which is not carried in this
+      ;; library; the programmatic body is Emacs's.  Pulse uses this.
+      ;;--------------------------------------------------------------
+      (let ((frame (if (pair? args) (car args) #f)))
+        (set-face-attribute face frame ':background
+                            (if (or (not color) (null? color))
+                                *undefined-face-attribute*
+                                color))))
+
+    (define (set-face-foreground face color . args)
+      ;; GNU Emacs's `set-face-foreground' (`faces.el:980`), without the
+      ;; interactive spec for the same reason as `set-face-background'.
+      ;;--------------------------------------------------------------
+      (let ((frame (if (pair? args) (car args) #f)))
+        (set-face-attribute face frame ':foreground
+                            (if (or (not color) (null? color))
+                                *undefined-face-attribute*
+                                color))))
+
+    (define (set-face-underline face underline . args)
+      ;; GNU Emacs's `set-face-underline' (`faces.el:1002`), programmatic
+      ;; body only.
+      ;;--------------------------------------------------------------
+      (let ((frame (if (pair? args) (car args) #f)))
+        (set-face-attribute face frame ':underline underline)))
+
+    (define (set-face-inverse-video face inverse-video-p . args)
+      ;; GNU Emacs's `set-face-inverse-video' (`faces.el:1020`),
+      ;; programmatic body only.
+      ;;--------------------------------------------------------------
+      (let ((frame (if (pair? args) (car args) #f)))
+        (set-face-attribute face frame ':inverse-video inverse-video-p)))
+
+    (define (set-face-extend face extend-p . args)
+      ;; GNU Emacs's `set-face-extend' (`faces.el:1059`), programmatic
+      ;; body only.
+      ;;--------------------------------------------------------------
+      (let ((frame (if (pair? args) (car args) #f)))
+        (set-face-attribute face frame ':extend extend-p)))
 
     (define (set-face-attribute face frame . args)
       ;; GNU Emacs's `set-face-attribute': set attributes of FACE. ARGS is

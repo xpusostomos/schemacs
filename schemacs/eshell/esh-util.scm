@@ -4,10 +4,10 @@
   ;;
   ;; Named departures and gaps (the full list is in DEPARTURES.md):
   ;;
-  ;;   * `eshell-condition-case` is a macro over `guard`: the Emacs
-  ;;     handler clauses are translated to predicates on the condition
-  ;;     symbols this tree uses (`error?`, `quit-condition?`, ...);
-  ;;     `condition-case-unless-debug` has no debugger switch here.
+  ;;   * `eshell-condition-case` is `esh-util.el:178`'s macro over
+  ;;     `condition-case-unless-debug` now that the condition system is
+  ;;     ported; the old record `<eshell-pipe-broken>` is still accepted
+  ;;     by its predicate alongside the `eshell-pipe-broken` condition.
   ;;   * Connection-local variables are `(schemacs files-x)`'s now
   ;;     (they arrived with the TRAMP prerequisites).  The one
   ;;     `setq-connection-local` in `eshell-get-path` is written as a
@@ -53,7 +53,7 @@
     (only (schemacs subr)
           string-trim-right string-prefix-p flatten-tree split-string
           user-error copy-tree with-temp-buffer add-hook remove-hook butlast
-          with-silent-modifications delete-dups)
+          with-silent-modifications delete-dups condition-case-unless-debug)
     (only (schemacs buffer)
           current-buffer default-directory buffer-local-value
           set-buffer-local-value! with-current-buffer
@@ -99,6 +99,8 @@
           history-entries set!history-entries)
     (only (schemacs command)
           current-prefix-arg prefix-numeric-value quit-condition?)
+    (only (schemacs errors) %condition-object? %condition-symbol
+          %condition-data)
     (only (schemacs pcomplete)
           pcomplete-read-hosts-file pcomplete-read-hosts
           pcomplete-read-host-names)
@@ -293,43 +295,32 @@ If nil, don't debug commands at all."
           ((a . d) (loop (syntax d) (cons (syntax a) out)))
           (_ (reverse out)))))
 
-    ;; `define-error 'eshell-pipe-broken "Pipe broken"' (esh-io.el:47).
-    ;; There is no `define-error' in this tree; a condition is a record
-    ;; the raising primitive makes, and `%eshell-condition-matches?'
-    ;; tests the predicate.
+    ;; `define-error 'eshell-pipe-broken "Pipe broken"' (`esh-io.el:47').
+    ;; The record constructor is kept for the call sites that make the
+    ;; condition directly; `eshell-condition-case` uses Emacs's real
+    ;; `condition-case-unless-debug`, and this predicate accepts both a
+    ;; record and a condition object.
     (define-record-type <eshell-pipe-broken>
       (make-eshell-pipe-broken target)
-      eshell-pipe-broken?
-      (target eshell-pipe-broken-target))
+      %eshell-pipe-broken-record?
+      (target %eshell-pipe-broken-record-target))
 
-    (define (%eshell-condition-matches? object condition)
-      (cond ((eq? condition 'error) #t)
-            ((eq? condition 'quit) (quit-condition? object))
-            ((eq? condition 'eshell-pipe-broken) (eshell-pipe-broken? object))
-            (else #f)))
+    (define (eshell-pipe-broken? object)
+      (or (%eshell-pipe-broken-record? object)
+          (and (%condition-object? object)
+               (eq? (%condition-symbol object) 'eshell-pipe-broken))))
+
+    (define (eshell-pipe-broken-target object)
+      (if (%eshell-pipe-broken-record? object)
+          (%eshell-pipe-broken-record-target object)
+          (%condition-data object)))
 
     (define-syntax eshell-condition-case
-      (lambda (stx)
-        (syntax-case stx ()
-          ((_ tag form handler ...)
-           (let* ((handlers (%eshell-syntax-list #'(handler ...))))
-             (quasisyntax
-              (if (*eshell-handle-errors*)
-                  (guard (e (else
-                             (cond
-                              #,@(map
-                                  (lambda (h)
-                                    (let ((items (%eshell-syntax-list h)))
-                                      (let ((cond-id (car items))
-                                            (body (cdr items)))
-                                        (quasisyntax
-                                         ((%eshell-condition-matches? e '#,cond-id)
-                                          (let ((tag e))
-                                            #,@body))))))
-                                  handlers)
-                              (else (raise e)))))
-                    form)
-                  form)))))))
+      (syntax-rules ()
+        ((_ tag form handler ...)
+         (if (*eshell-handle-errors*)
+             (condition-case-unless-debug tag form handler ...)
+             form))))
 
     (define (eshell-debug-command-start command)
       "Start debugging output for the command string COMMAND.

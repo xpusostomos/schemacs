@@ -18,6 +18,7 @@
     (only (schemacs buffer) *scratch-buffer-name* get-buffer-create)
     (only (schemacs files) note-file-read-only!)
     (only (schemacs startup) command-line-1)
+    (only (schemacs userlock))
     (only (schemacs keyboard) event-loop-on timer-check!)
     ;; The timer module is *told* when to come back rather than polled -
     ;; see `*timer-wake*'. `redisplay-frames!' is what draws when one has

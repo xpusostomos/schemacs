@@ -195,7 +195,7 @@
     ;; `*menu-bar-items-function*` is the seam the redisplay builds a
     ;; terminal's menu bar through - see the note on it in `xdisp.scm`.
     (only (schemacs xdisp)
-          render! redisplay-frames! *menu-bar-items-function*
+          render! redisplay redisplay-frames! *menu-bar-items-function*
           *tab-bar-items-function* *tab-bar-keymap-function*
           *tool-bar-items-function* *tool-bar-keymap-function*
           ;; The redisplay hands it the help-echo it found under the
@@ -230,6 +230,7 @@
     ;; must receive but not act on to - the frame's resize.
     (only (schemacs subr)
           kbd ignore *minor-mode-map-alist* keymap-canonicalize
+          error-message-string
           ;; A click's position list: its area and, when it landed on a
           ;; *string* - a tab, a mode line - the string and offset, which
           ;; is where a `keymap` text property is found. `keyboard.c`'s
@@ -255,7 +256,7 @@
    command-loop
    dispatch-key
    dispatch-key-event
-   dispatch-input-event *last-read-event*
+   dispatch-input-event *last-read-event* *last-input-event*
    ;; `last-nonmenu-event', and the recording `read_key_sequence' does:
    ;; both front ends hand keys to the command loop by more than one
    ;; path, and every path has to say what kind of event it was.
@@ -329,7 +330,9 @@
    internal-pop-keymap
    internal-push-keymap
    undefined
-   read-key-event read-char-event read-key-sequence read-key-sequence-vector
+   read-key-event read-char-event read-char-exclusive
+   read--potential-mouse-event
+   read-key-sequence read-key-sequence-vector
    read-key
    read-menu-command
    key-binding
@@ -925,19 +928,9 @@
         ;; name.
         (message
          "%s"
-         (cond
-          (quit "Quit")
-          ((scan-error? ex) (scan-error-string ex))
-          ((search-failed? ex) (search-failed-error ex))
-          ((file-already-exists? ex) (file-already-exists-error ex))
-          ((error-object? ex)
-           (let ((message (error-object-message ex))
-                 (irritants (error-object-irritants ex)))
-             (if (and (list? irritants)
-                      (string-index message #\~))
-                 (apply format #f message irritants)
-                 message)))
-          (else "error"))))
+         (if quit
+             "Quit"
+             (error-message-string ex))))
       #f)
 
     (define command-error-function
@@ -2204,6 +2197,55 @@
         (let ((event (read-key-event -1)))
           (if (integer? event) event #f))))
 
+    (define (read-char-exclusive . args)
+      ;; GNU Emacs's `read-char-exclusive` (`keyboard.c:11324`): "Read a
+      ;; character event from the command input (keyboard or macro).
+      ;; Non-character events are ignored."  Its C body is
+      ;; `read_filtered_event (1, 1, 0, ...)`: unlike `read-char` an
+      ;; event that is not a character is not an error, it is read past.
+      ;; The optional PROMPT is displayed as a message; SECONDS (when a
+      ;; number) bounds the whole wait and answers nil on expiry.
+      ;; `read-key-event` has already folded modifiers into the event,
+      ;; so the character test is the integer test.
+      ;;--------------------------------------------------------------
+      (let* ((prompt (if (pair? args) (car args) #f))
+             (seconds (if (and (pair? args) (pair? (cdr args))
+                               (pair? (cddr args)))
+                          (car (cddr args)) #f))
+             (units (and (number? seconds) (internal-time-units-per-second)))
+             (deadline (and units
+                            (+ (get-internal-real-time)
+                               (inexact->exact (round (* seconds units)))))))
+        (when prompt (message "%s" prompt))
+        (let loop ()
+          (let ((timeout
+                 (if deadline
+                     (let ((left (quotient (* 1000
+                                               (- deadline
+                                                  (get-internal-real-time)))
+                                           units)))
+                       (if (< left 0) 0 left))
+                     -1)))
+            (let ((event (read-key-event timeout)))
+              (cond ((not event) #f)
+                    ((integer? event) event)
+                    ((and deadline (> (get-internal-real-time) deadline)) #f)
+                    (else (loop))))))))
+
+    (define (read--potential-mouse-event)
+      ;; GNU Emacs's `read--potential-mouse-event' (`subr.el:3692'):
+      ;; "Read an event that might be a mouse event." Emacs's body is
+      ;; `(read-event)' (plus the xterm/touch `read-key' paths, neither
+      ;; of which exists here). This tree's reader answers the *key* and
+      ;; keeps the display's raw event in `*last-read-event*', which is
+      ;; the value that carries a mouse click's position, so that raw
+      ;; event is the answer. It is in `keyboard.scm` rather than
+      ;; `subr.scm` because `subr.scm` is below this library and cannot
+      ;; call `read-key-event`.
+      ;;--------------------------------------------------------------
+      (let ((key (read-key-event -1)))
+        (and key (*last-read-event*))))
+
     (define (read-key-event timeout)
       ;; Read one key for the command loop, TIMEOUT milliseconds allowed -
       ;; a negative TIMEOUT blocks. The answer is the *key event* GNU
@@ -2303,6 +2345,11 @@
                                     (key (and raw (key-event->key
                                                    (current-display) raw))))
                                (*last-read-event* raw)
+                               (*last-input-event*
+                                (if (and (pair? raw)
+                                         (memq (car raw) *mouse-event-keys*))
+                                    raw
+                                    (or key raw)))
                                ;; "Normally, last_nonmenu_event gets the
                                ;; previous key we read" - `read_key_
                                ;; sequence`'s line for every key it hands
@@ -2312,6 +2359,7 @@
                            (begin
                              (*unread-command-events* (cdr unread))
                              (let ((key (car unread)))
+                               (*last-input-event* key)
                                ;; A key put back on `unread-command-
                                ;; events' is still a key `read_key_
                                ;; sequence' returns, so it is recorded
@@ -2435,19 +2483,31 @@
       ;; noninteractive frame - there is no `noninteractive' here, and
       ;; this editor always has a display to wait on.
       ;;--------------------------------------------------------------
+      ;; The Lisp `sit-for` (`subr.el:3839`) checks `(input-pending-p t)`
+      ;; first - which runs ripe timers, and is what lets a timeout timer
+      ;; fire even when SECONDS is zero - and does not redisplay when
+      ;; input is pending.
       (let ((nodisp (if (pair? rest) (car rest) #f)))
-        (when (not nodisp)
-          (redisplay-frames!))
-        (if (<= seconds 0)
-            #t
-            (let ((key (read-key-event
-                        (inexact->exact (round (* seconds 1000))))))
-              (if key
-                  (begin
-                    (*unread-command-events*
-                     (cons key (*unread-command-events*)))
-                    #f)
-                  #t)))))
+        (cond
+         ((input-pending-p #t)
+          #f)
+         ;; Emacs's `(or (<= seconds 0) defining-kbd-macro)' arm:
+         ;; `(or nodisp (redisplay))', which is `t' when it does
+         ;; redisplay and `nodisp' when told not to. `redisplay' answers t
+         ;; or nil - the keyboard-macro arm is not carried here.
+         ((<= seconds 0)
+          (if nodisp nodisp (redisplay)))
+         (else
+          (unless nodisp
+            (redisplay))
+          (let ((key (read-key-event
+                      (inexact->exact (round (* seconds 1000))))))
+            (if key
+                (begin
+                  (*unread-command-events*
+                   (cons key (*unread-command-events*)))
+                  #f)
+                #t))))))
 
     (define (set-transient-map map keep-pred on-exit)
       ;; GNU Emacs's `set-transient-map' (`subr.el:7006'): "Set MAP as a
@@ -2678,6 +2738,15 @@
       ;; `focus-in' and wrong for a click - and `posn-set-point' would
       ;; refuse it with "Position not in text area of window".
       ;;--------------------------------------------------------------
+      (make-parameter #f))
+
+    (define *last-input-event*
+      ;; GNU Emacs's `last-input-event` (`keyboard.c:13755`): the last
+      ;; event read, in Lisp-event form. `*last-read-event*` above keeps
+      ;; the display's raw value (a terminal sends a string, Gtk a code;
+      ;; a mouse event already is an event list); this one is what
+      ;; `last-input-event` means to Lisp callers such as `perform-replace`
+      ;; and `key-translation-map`.
       (make-parameter #f))
 
     (define *last-nonmenu-event* (make-parameter #f))
@@ -3137,17 +3206,21 @@ To get out of the recursive edit, a command can call `exit-recursive-edit'."
       (let ((exit (*recursive-edit-exit*)))
         (if exit (exit #f) #f)))
 
-    (define exit-recursive-edit
-      ;; Leave the innermost recursive edit with a value. GNU Emacs's
-      ;; `exit-recursive-edit'.
+    (define-command (exit-recursive-edit . args)
+      ;; GNU Emacs's `exit-recursive-edit` (`keyboard.c:1223`): "Exit
+      ;; from the innermost recursive edit or minibuffer."  It is a
+      ;; command (C-M-c in the global map) as well as a function; this
+      ;; tree's callers pass the value for a recursive edit to return,
+      ;; which Emacs's C version gets from `throw' - the optional value
+      ;; is kept as our internal spelling.
       ;;--------------------------------------------------------------
-      (case-lambda
-       (() (exit-recursive-edit #f))
-       ((value)
+      "Exit from the innermost recursive edit or minibuffer."
+      (interactive)
+      (let ((value (if (pair? args) (car args) #f)))
         (let ((exit (*recursive-edit-exit*)))
           (if exit
               (exit value)
-              (error "Not in a recursive edit"))))))
+              (error "Not in a recursive edit")))))
 
     ;;----------------------------------------------------------------
     ;; Quoted insertion
@@ -4625,6 +4698,13 @@ With argument, insert ARG copies of the character."
                              items))))))))
 
     (define-key *default-keymap* (kbd "C-q") quoted-insert)
+    ;; `subr.el`'s global-map bindings for the recursive edit
+    ;; (`:1788`, `:1789`): C-M-c leaves it, C-] aborts it. They are
+    ;; bound here because `exit-recursive-edit` and `abort-recursive-edit`
+    ;; are this library's (keyboard.c's), and simple.scm - where the
+    ;; other global bindings live - cannot import this one.
+    (define-key *default-keymap* (kbd "C-M-c") exit-recursive-edit)
+    (define-key *default-keymap* (kbd "C-]") abort-recursive-edit)
 
     ;; The redisplay's seam: `menu_bar_items` is this library's
     ;; (`keyboard.c:8641`) and `update_menu_bar` is `xdisp.c`'s, which is
@@ -4662,9 +4742,9 @@ With argument, insert ARG copies of the character."
     (*show-help-echo-function* show-help-echo)
 
     ;; `last-input-event`, which `display-buffer-override-next-command`
-    ;; reads to tell a mouse event from a key. It is `*last-read-event*`
-    ;; here (the display's own event value), and this library owns it.
-    (*last-input-event-function* (lambda () (*last-read-event*)))
+    ;; and `perform-replace` read. It is the Lisp event `*last-input-event*`
+    ;; records when a key is read, not the display's raw value.
+    (*last-input-event-function* (lambda () (*last-input-event*)))
 
     ;; A prefix command is a keymap in its function cell in Emacs; here
     ;; it is a name in the keymap registry. Extend the resolver

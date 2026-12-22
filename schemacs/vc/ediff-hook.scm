@@ -5,10 +5,9 @@
   ;; at them (`menu-bar.el:1899'-`:1905').
   ;;
   ;; **What is not carried, each for want of the command it names.**
-  ;; The directory and region comparisons are not ported (the meta
-  ;; machinery is in ediff-mult; ediff.el's directory-internal
-  ;; commands and the region/window comparisons are its named gaps,
-  ;; the latter blocked on `make-indirect-buffer'), and neither are
+  ;; The directory comparisons are not ported (the meta machinery is in
+  ;; ediff-mult; ediff.el's directory-internal commands are its named
+  ;; gaps), and neither are
   ;; `compare-windows' (window.el), `ediff-customize'? - no:
   ;; `ediff-customize' IS ported (ediff-help.scm) and its item is
   ;; here - and `ediff-documentation' (Info is not ported). The items
@@ -51,6 +50,22 @@
     (define-key menu-bar-ediff-menu (kbd "<ediff-misc>")
       `(menu-item "Ediff Miscellanea" ,menu-bar-ediff-misc-menu))
     (define-key menu-bar-ediff-menu (kbd "<separator-ediff-misc>")
+      menu-bar-separator)
+    (define-key menu-bar-ediff-menu (kbd "<ediff-windows-linewise>")
+      '(menu-item "Windows Line-by-line..." ediff-windows-linewise
+                  :help "Compare windows line-wise"))
+    (define-key menu-bar-ediff-menu (kbd "<ediff-windows-wordwise>")
+      '(menu-item "Windows Word-by-word..." ediff-windows-wordwise
+                  :help "Compare windows word-wise"))
+    (define-key menu-bar-ediff-menu (kbd "<separator-ediff-windows>")
+      menu-bar-separator)
+    (define-key menu-bar-ediff-menu (kbd "<ediff-regions-linewise>")
+      '(menu-item "Regions Line-by-line..." ediff-regions-linewise
+                  :help "Compare regions line-wise"))
+    (define-key menu-bar-ediff-menu (kbd "<ediff-regions-wordwise>")
+      '(menu-item "Regions Word-by-word..." ediff-regions-wordwise
+                  :help "Compare regions word-wise"))
+    (define-key menu-bar-ediff-menu (kbd "<separator-ediff-regions>")
       menu-bar-separator)
     (define-key menu-bar-ediff-menu (kbd "<ediff-revision>")
       '(menu-item "File with Revision..." ediff-revision

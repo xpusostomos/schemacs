@@ -35,8 +35,8 @@
     )
 
   (export
-   natnump listp atom stringp sequencep number-to-string floatp symbolp
-   functionp indirect-function *functionp-symbol-function*
+   natnump numberp listp atom stringp sequencep number-to-string floatp symbolp
+   functionp fboundp indirect-function *functionp-symbol-function*
    make-local-variable
    default-value set-default default-boundp
    keywordp type-of
@@ -62,6 +62,14 @@
       ;; same test over the same domain.
       ;;--------------------------------------------------------------
       (and (integer? object) (<= 0 object)))
+
+    (define (numberp object)
+      ;; GNU Emacs's `numberp' (`data.c:598'): "Return t if OBJECT is a
+      ;; number."  Emacs's numbers are fixnums, bignums and floats; a
+      ;; Scheme exact rational is not a number in Emacs and is rejected.
+      ;;--------------------------------------------------------------
+      (and (number? object)
+           (or (integer? object) (inexact? object))))
 
     (define (floatp object)
       ;; GNU Emacs's `floatp' (`data.c'): "Return t if OBJECT is a
@@ -115,6 +123,16 @@
           (and (symbol? object)
                (let ((resolve (*functionp-symbol-function*)))
                  (and resolve (resolve object) #t)))))
+
+    (define (fboundp symbol)
+      ;; GNU Emacs's `fboundp' (`data.c:759`): "Return t if SYMBOL's
+      ;; function definition is not nil."  This tree has no function
+      ;; obarray; use the same symbol resolver as `functionp`.
+      ;;--------------------------------------------------------------
+      (unless (symbol? symbol)
+        (error "Wrong type argument: symbolp, ~a" symbol))
+      (let ((resolve (*functionp-symbol-function*)))
+        (and resolve (resolve symbol) #t)))
 
     (define (indirect-function object . rest)
       ;; GNU Emacs's `indirect-function' (`data.c:2557`): "Return the

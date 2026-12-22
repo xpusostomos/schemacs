@@ -8,9 +8,8 @@
   ;; (`ediff-directories', `ediff-directory-revisions', the merge-
   ;; directories family; they are ediff-mult's machinery), the
   ;; region/window comparison commands (`ediff-regions-wordwise/linewise',
-  ;; `ediff-windows-wordwise/linewise'; **blocked on
-  ;; `make-indirect-buffer'**, buffer.c - `ediff-make-cloned-buffer' in
-  ;; ediff-util signals that by name), the revision commands
+  ;; `ediff-windows-wordwise/linewise'),
+  ;; the revision commands
   ;; (`ediff-revision'; vc is not ported), the patch commands
   ;; (`ediff-patch-file/buffer'; ediff-ptch is its own file),
   ;; `ediff-documentation' (Info is not ported), and the eight
@@ -33,9 +32,9 @@
     (only (schemacs buffer) get-buffer get-buffer-create buffer-file-name
           buffer-live-p buffer-modified-p set-buffer-modified-p
           buffer-name current-buffer *current-buffer* with-current-buffer
-          set!buffer-read-only default-directory)
+          set-buffer set!buffer-read-only default-directory)
     (only (schemacs editfns) message goto-char point-min point-max widen
-          format)
+          format point region-beginning region-end eobp save-excursion)
     (only (schemacs files) find-file-noselect file-truename
           backup-file-name-p insert-file-contents delete-file
           read-file-name find-file y-or-n-p save-buffer)
@@ -43,12 +42,19 @@
           file-name-directory file-name-nondirectory file-directory-p
           file-exists-p)
     (only (schemacs fns) nth elt nconc string-equal concat)
+    (only (schemacs cmds) beginning-of-line end-of-line forward-char)
+    (only (schemacs marker) make-marker move-marker)
+    (only (schemacs frame) window-buffer window-start selected-window
+          select-window window-live-p display-mouse-p)
+    (only (schemacs xdisp) window-end)
+    (only (schemacs keyboard) sit-for)
     (only (schemacs subr) add-hook run-hooks user-error add-to-history)
     (only (schemacs window) other-window save-window-excursion)
     (only (schemacs minibuffer) read-buffer read-string format-prompt
           file-name-history history-entries set!history-entries)
     (only (schemacs command) called-interactively? define-command
-          call-interactively define-alias prefix-numeric-value)
+          call-interactively define-alias prefix-numeric-value
+          current-prefix-arg)
     (only (schemacs custom) define-custom)
     (only (schemacs buffer) major-mode)
     (only (schemacs dired) dired-get-filename dired-get-marked-files)
@@ -56,11 +62,18 @@
           ediff-with-current-buffer ediff-buffer-A ediff-buffer-B
           ediff-buffer-C ediff-buffer-live-p ediff-job-name
           ediff-3way-comparison-job ediff-abbreviate-file-name
-          ediff-version-control-package)
+          ediff-version-control-package ediff-get-next-window
+          ediff-tmp-buffer)
+    (only (schemacs vc ediff-diff) ediff-wordify ediff-copy-to-buffer)
+    (only (schemacs vc ediff-wind) ediff-get-window-by-clicking)
     (only (schemacs vc ediff-util)
           ediff-setup ediff-read-file-name ediff-make-temp-file
           ediff-verify-file-buffer ediff-other-buffer
-          ediff-file-compressed-p *ediff-version-function*)
+          ediff-file-compressed-p *ediff-version-function*
+          ediff-clone-buffer-for-region-comparison
+          ediff-clone-buffer-for-window-comparison
+          ediff-make-bullet-proof-overlay
+          *ediff-regions-internal-function*)
     (only (schemacs vc ediff-merg) ediff-do-merge))
   (export ediff-version ediff-version-number ediff-files ediff3
           ediff-files3 ediff-buffers ebuffers ediff-buffers3 ebuffers3
@@ -68,6 +81,9 @@
           ediff-merge-with-ancestor ediff-merge-buffers
           ediff-merge-buffers-with-ancestor ediff-merge-on-startup
           ediff-files-internal ediff-buffers-internal ediff-find-file
+          ediff-windows-wordwise ediff-windows-linewise ediff-windows
+          ediff-regions-wordwise ediff-regions-linewise
+          ediff-regions-internal
           ediff--buffer-file-name ediff-set-read-only-in-buf-A
           ediff-get-default-file-name ediff-patch-file ediff-patch-buffer
           epatch epatch-buffer
@@ -447,6 +463,241 @@
                   (delete-file file-B))
               (if (and (string? file-C) (file-exists-p file-C))
                   (delete-file file-C)))))))
+
+    ;; Compare regions and windows (`ediff.el:912'-`:1131')
+
+    (define-command (ediff-windows-wordwise dumb-mode . rest)
+      "Compare WIND-A and WIND-B, which are selected by clicking, wordwise.
+This compares the portions of text visible in each of the two windows.
+With prefix argument, DUMB-MODE, or on a non-graphical display, works as
+follows:
+If WIND-A is nil, use selected window.
+If WIND-B is nil, use window next to WIND-A.
+STARTUP-HOOKS is a list of functions that Emacs calls without
+arguments after setting up the Ediff buffers."
+      (interactive (list (current-prefix-arg)))
+      (ediff-windows dumb-mode
+                     (and (pair? rest) (car rest))
+                     (and (pair? rest) (pair? (cdr rest)) (cadr rest))
+                     (and (pair? rest) (pair? (cdr rest)) (pair? (cddr rest))
+                          (car (cddr rest)))
+                     'ediff-windows-wordwise 'word-mode))
+
+    (define-command (ediff-windows-linewise dumb-mode . rest)
+      "Compare WIND-A and WIND-B, which are selected by clicking, linewise.
+This compares the portions of text visible in each of the two windows.
+With prefix argument, DUMB-MODE, or on a non-graphical display, works as
+follows:
+If WIND-A is nil, use selected window.
+If WIND-B is nil, use window next to WIND-A.
+STARTUP-HOOKS is a list of functions that Emacs calls without
+arguments after setting up the Ediff buffers."
+      (interactive (list (current-prefix-arg)))
+      (ediff-windows dumb-mode
+                     (and (pair? rest) (car rest))
+                     (and (pair? rest) (pair? (cdr rest)) (cadr rest))
+                     (and (pair? rest) (pair? (cdr rest)) (pair? (cddr rest))
+                          (car (cddr rest)))
+                     'ediff-windows-linewise #f))
+
+    ;; Compare visible portions of text in WIND-A and WIND-B, which are
+    ;; selected by clicking.
+    ;; With prefix argument, DUMB-MODE, or on a non-graphical display,
+    ;; works as follows:
+    ;; If WIND-A is nil, use selected window.
+    ;; If WIND-B is nil, use window next to WIND-A.
+    (define (ediff-windows dumb-mode wind-A wind-B startup-hooks job-name
+                           word-mode)
+      (if (or dumb-mode (not (display-mouse-p)))
+          (begin
+            (set! wind-A (ediff-get-next-window wind-A #f))
+            (set! wind-B (ediff-get-next-window wind-B wind-A)))
+          (begin
+            (set! wind-A (ediff-get-window-by-clicking wind-A #f 1))
+            (set! wind-B (ediff-get-window-by-clicking wind-B wind-A 2))))
+
+      (let ((buffer-A (window-buffer wind-A))
+            (buffer-B (window-buffer wind-B))
+            (beg-A #f) (end-A #f) (beg-B #f) (end-B #f))
+        (save-excursion
+          (save-window-excursion
+            (sit-for 0) ; sync before using window-start/end -- a precaution
+            (select-window wind-A)
+            (set! beg-A (window-start wind-A))
+            (set! end-A (window-end wind-A))
+            (select-window wind-B)
+            (set! beg-B (window-start wind-B))
+            (set! end-B (window-end wind-B))))
+        (set! buffer-A
+              (ediff-clone-buffer-for-window-comparison
+               buffer-A wind-A "-Window.A-"))
+        (set! buffer-B
+              (ediff-clone-buffer-for-window-comparison
+               buffer-B wind-B "-Window.B-"))
+        (ediff-regions-internal
+         buffer-A beg-A end-A buffer-B beg-B end-B
+         startup-hooks job-name word-mode #f)))
+
+    (define-command (ediff-regions-wordwise buffer-A buffer-B . rest)
+      "Run Ediff on a pair of regions in specified buffers.
+BUFFER-A and BUFFER-B are the buffers to be compared.
+Regions (i.e., point and mark) can be set in advance or marked interactively.
+This function might be slow for large regions.  If you find it slow,
+use `ediff-regions-linewise' instead.
+STARTUP-HOOKS is a list of functions that Emacs calls without
+arguments after setting up the Ediff buffers."
+      (interactive
+       (let (bf)
+         (list (begin
+                 (set! bf (read-buffer "Region A's buffer: "
+                                       (ediff-other-buffer "") #t))
+                 bf)
+               (read-buffer "Region B's buffer: "
+                            (begin
+                              ;; realign buffers so that two visible bufs will be
+                              ;; at the top
+                              (save-window-excursion (other-window 1))
+                              (ediff-other-buffer bf))
+                            #t))))
+      (let ((startup-hooks (and (pair? rest) (car rest))))
+        (if (not (ediff-buffer-live-p buffer-A))
+            (user-error "Buffer %S doesn't exist" buffer-A))
+        (if (not (ediff-buffer-live-p buffer-B))
+            (user-error "Buffer %S doesn't exist" buffer-B))
+
+        (let ((buffer-A
+               (ediff-clone-buffer-for-region-comparison buffer-A "-Region.A-"))
+              (buffer-B
+               (ediff-clone-buffer-for-region-comparison buffer-B "-Region.B-"))
+              (reg-A-beg #f) (reg-A-end #f) (reg-B-beg #f) (reg-B-end #f))
+          (with-current-buffer buffer-A
+            (set! reg-A-beg (region-beginning))
+            (set! reg-A-end (region-end))
+            (set-buffer buffer-B)
+            (set! reg-B-beg (region-beginning))
+            (set! reg-B-end (region-end)))
+
+          (ediff-regions-internal
+           (get-buffer buffer-A) reg-A-beg reg-A-end
+           (get-buffer buffer-B) reg-B-beg reg-B-end
+           startup-hooks 'ediff-regions-wordwise 'word-mode #f))))
+
+    (define-command (ediff-regions-linewise buffer-A buffer-B . rest)
+      "Run Ediff on a pair of regions in specified buffers.
+BUFFER-A and BUFFER-B are the buffers to be compared.
+Regions (i.e., point and mark) can be set in advance or marked interactively.
+Each region is enlarged to contain full lines.
+This function is effective for large regions, over 100-200
+lines.  For small regions, use `ediff-regions-wordwise'.
+STARTUP-HOOKS is a list of functions that Emacs calls without
+arguments after setting up the Ediff buffers."
+      (interactive
+       (let (bf)
+         (list (begin
+                 (set! bf (read-buffer "Region A's buffer: "
+                                       (ediff-other-buffer "") #t))
+                 bf)
+               (read-buffer "Region B's buffer: "
+                            (begin
+                              ;; realign buffers so that two visible bufs will be
+                              ;; at the top
+                              (save-window-excursion (other-window 1))
+                              (ediff-other-buffer bf))
+                            #t))))
+      (let ((startup-hooks (and (pair? rest) (car rest))))
+        (if (not (ediff-buffer-live-p buffer-A))
+            (user-error "Buffer %S doesn't exist" buffer-A))
+        (if (not (ediff-buffer-live-p buffer-B))
+            (user-error "Buffer %S doesn't exist" buffer-B))
+
+        (let ((buffer-A
+               (ediff-clone-buffer-for-region-comparison buffer-A "-Region.A-"))
+              (buffer-B
+               (ediff-clone-buffer-for-region-comparison buffer-B "-Region.B-"))
+              (reg-A-beg #f) (reg-A-end #f) (reg-B-beg #f) (reg-B-end #f))
+          (with-current-buffer buffer-A
+            (set! reg-A-beg (region-beginning))
+            (set! reg-A-end (region-end))
+            ;; enlarge the region to hold full lines
+            (goto-char reg-A-beg)
+            (beginning-of-line)
+            (set! reg-A-beg (point))
+            (goto-char reg-A-end)
+            (end-of-line)
+            (or (eobp) (forward-char)) ; include the newline char
+            (set! reg-A-end (point))
+
+            (set-buffer buffer-B)
+            (set! reg-B-beg (region-beginning))
+            (set! reg-B-end (region-end))
+            ;; enlarge the region to hold full lines
+            (goto-char reg-B-beg)
+            (beginning-of-line)
+            (set! reg-B-beg (point))
+            (goto-char reg-B-end)
+            (end-of-line)
+            (or (eobp) (forward-char)) ; include the newline char
+            (set! reg-B-end (point)))
+
+          (ediff-regions-internal
+           (get-buffer buffer-A) reg-A-beg reg-A-end
+           (get-buffer buffer-B) reg-B-beg reg-B-end
+           startup-hooks 'ediff-regions-linewise #f #f))))
+
+    ;; compare region beg-A to end-A of buffer-A
+    ;; to regions beg-B -- end-B in buffer-B.
+    (define (ediff-regions-internal buffer-A beg-A end-A buffer-B beg-B end-B
+                                    startup-hooks job-name word-mode
+                                    setup-parameters)
+      (let ((tmp-buffer (get-buffer-create ediff-tmp-buffer))
+            (overl-A #f) (overl-B #f)
+            (file-A #f) (file-B #f))
+        (dynamic-wind
+          (lambda () #f)
+          (lambda ()
+            ;; in case beg/end-A/B aren't markers--make them into markers
+            (ediff-with-current-buffer
+                buffer-A
+              (lambda ()
+                (set! beg-A (move-marker (make-marker) beg-A))
+                (set! end-A (move-marker (make-marker) end-A))))
+            (ediff-with-current-buffer
+                buffer-B
+              (lambda ()
+                (set! beg-B (move-marker (make-marker) beg-B))
+                (set! end-B (move-marker (make-marker) end-B))))
+
+            ;; make file-A
+            (if word-mode
+                (ediff-wordify beg-A end-A buffer-A tmp-buffer)
+                (ediff-copy-to-buffer beg-A end-A buffer-A tmp-buffer))
+            (set! file-A (ediff-make-temp-file tmp-buffer "regA"))
+
+            ;; make file-B
+            (if word-mode
+                (ediff-wordify beg-B end-B buffer-B tmp-buffer)
+                (ediff-copy-to-buffer beg-B end-B buffer-B tmp-buffer))
+            (set! file-B (ediff-make-temp-file tmp-buffer "regB"))
+
+            (set! overl-A (ediff-make-bullet-proof-overlay beg-A end-A buffer-A))
+            (set! overl-B (ediff-make-bullet-proof-overlay beg-B end-B buffer-B))
+            (ediff-setup buffer-A file-A
+                         buffer-B file-B
+                         #f #f ; buffer & file C
+                         (cons (lambda ()
+                                 (delete-file file-A)
+                                 (delete-file file-B))
+                               (or startup-hooks '()))
+                         (append
+                          (list (cons 'ediff-word-mode word-mode)
+                                (cons 'ediff-narrow-bounds (list overl-A overl-B))
+                                (cons 'ediff-job-name job-name))
+                          (or setup-parameters '()))))
+          (lambda ()
+            (if (and (string? file-A) (file-exists-p file-A))
+                (delete-file file-A))
+            (if (and (string? file-B) (file-exists-p file-B))
+                (delete-file file-B))))))
 
     ;; Merge commands (`ediff.el:1134'-`:1332')
 
@@ -853,4 +1104,9 @@ the merge buffer."
     ;; The composition the seam `*ediff-version-function*' was waiting
     ;; for.
     (*ediff-version-function*
-     (lambda () (format "Ediff %s" ediff-version-number)))))
+     (lambda () (format "Ediff %s" ediff-version-number)))
+
+    ;; `ediff-inferior-compare-regions` in ediff-util calls this through
+    ;; its seam - ediff-util is above this library (the `ediff-ptch`
+    ;; pattern).
+    (*ediff-regions-internal-function* ediff-regions-internal)))

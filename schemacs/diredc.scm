@@ -22,10 +22,9 @@
   ;;   atime=(27327 65287 111943 974000)
   ;;   size=13 modes="-rw-r--r--" ninth=t ino=299170 dev=32
   ;;
-  ;; Not ported, and named rather than faked:
+  ;; File name handler dispatch is wired through `find-file-name-handler'
+  ;; as the C's DEFUNs ask it. Not ported, and named rather than faked:
   ;;
-  ;;   * file name handlers - `find-file-name-handler', which every
-  ;;     `DEFUN' in the C asks before it does anything.
   ;;   * `completion-regexp-list', a `minibuf.c' variable this tree does
   ;;     not port (see `(schemacs minibuf)`'s header), so the two
   ;;     completion DEFUNs ignore that half of their contract.
@@ -61,7 +60,7 @@
           getpwent endpwent getgrent endgrent getenv string-prefix?)
     (only (schemacs fileio)
           expand-file-name file-name-as-directory file-symlink-p
-          file-directory-p)
+          file-directory-p find-file-name-handler)
     ;; the `(HIGH LOW USEC PSEC)' shape `file-attributes' answers a time
     ;; in - `make_lisp_time' is timefns.c's, and lives there
     (only (schemacs timefns) make-lisp-time)
@@ -202,12 +201,19 @@
       ;; *target* rather than what it points at.
       ;;--------------------------------------------------------------
       (let* ((id-format (if (pair? rest) (car rest) #f))
-             (name (expand-file-name filename))
-             (st (guard (e (#t #f)) (lstat name))))
-        (if (not st)
+             (name (guard (e (#t #f)) (expand-file-name filename))))
+        (if (not (string? name))
             #f
-            (let ((mode (stat:mode st))
-                  (type (stat:type st)))
+            (let ((handler (find-file-name-handler name 'file-attributes)))
+              (if handler
+                  (if (or (not id-format) (null? id-format))
+                      (handler 'file-attributes name)
+                      (handler 'file-attributes name id-format))
+                  (let ((st (guard (e (#t #f)) (lstat name))))
+                    (if (not st)
+                        #f
+                        (let ((mode (stat:mode st))
+                              (type (stat:type st)))
               (list
                ;; 0. "t for directory, string (name linked to) for
                ;; symbolic link, or nil"
@@ -254,7 +260,7 @@
                ;; 10. "inode number, as a nonnegative integer."
                (stat:ino st)
                ;; 11. "Filesystem device identifier".
-               (stat:dev st))))))
+               (stat:dev st))))))))))
 
     (define (file-attribute-type attributes) (nth 0 attributes))
     (define (file-attribute-link-number attributes) (nth 1 attributes))
@@ -365,10 +371,16 @@ by the variable `completion-ignored-extensions`, which see."
       ;; file-name-handler arms (`:461`-`:480`) are absent for the same
       ;; reason as `file-name-all-completions`'s (none is registered).
       ;;--------------------------------------------------------------
-      (let ((predicate (and (pair? rest) (car rest))))
-        (call-with-buffer-local
-         'default-directory (expand-file-name directory)
-         (lambda ()
+      (let* ((predicate (and (pair? rest) (car rest)))
+             (expanded-directory (expand-file-name directory))
+             (handler (or (find-file-name-handler
+                           expanded-directory 'file-name-completion)
+                          (find-file-name-handler file 'file-name-completion))))
+        (if handler
+            (handler 'file-name-completion file expanded-directory predicate)
+            (call-with-buffer-local
+             'default-directory expanded-directory
+             (lambda ()
            (let* ((dir (file-name-as-directory (expand-file-name directory)))
                   (file-len (string-length file))
                   (fold (*completion-ignore-case*))
@@ -469,7 +481,7 @@ by the variable `completion-ignored-extensions`, which see."
                                           (> matchcount 1))
                                      (answer bestmatch matchsize matchcount)
                                      (loop (cdr rest) bestmatch matchsize
-                                           matchcount includeall)))))))))))))))))))
+                                           matchcount includeall))))))))))))))))))))
 
     (define (file-name-all-completions file directory)
       ;; GNU Emacs's `file-name-all-completions` (`dired.c:486`), which
@@ -492,29 +504,33 @@ by the variable `completion-ignored-extensions`, which see."
       ;; `completion-ignore-case` folds it as it folds
       ;; `file-name-completion`'s - the C reads the same variable in both.
       ;;--------------------------------------------------------------
-      (let* ((dir (file-name-as-directory (expand-file-name directory)))
-             (names (directory-names dir)))
-        (let loop ((rest names) (acc '()))
-          (cond ((null? rest) acc)
-                ((not (%completion-prefix? file (car rest)))
-                 (loop (cdr rest) acc))
-                (else
-                 (let* ((name (car rest))
-                        (full (string-append dir name))
-                        (shown (if (file-directory-p full)
-                                   (string-append name "/")
-                                   name)))
-                   (loop (cdr rest) (cons shown acc))))))))
+      (let* ((expanded-directory (expand-file-name directory))
+             (handler (or (find-file-name-handler
+                           expanded-directory 'file-name-all-completions)
+                          (find-file-name-handler
+                           file 'file-name-all-completions))))
+        (if handler
+            (handler 'file-name-all-completions file expanded-directory)
+            (let* ((dir (file-name-as-directory expanded-directory))
+                   (names (directory-names dir)))
+              (let loop ((rest names) (acc '()))
+                (cond ((null? rest) acc)
+                      ((not (%completion-prefix? file (car rest)))
+                       (loop (cdr rest) acc))
+                      (else
+                       (let* ((name (car rest))
+                              (full (string-append dir name))
+                              (shown (if (file-directory-p full)
+                                         (string-append name "/")
+                                         name)))
+                         (loop (cdr rest) (cons shown acc))))))))))
 
     (define (directory-files directory . rest)
-      ;; GNU Emacs's `directory-files' (`dired.c':379): "Return a list of
-      ;; names of files in DIRECTORY."
-      ;;
-      ;; FULL makes the names absolute; MATCH keeps only the names whose
-      ;; non-directory part matches a regexp; NOSORT leaves the order
-      ;; alone; and COUNT stops after that many names - *before* the
-      ;; sort, which is why `(directory-files "/tmp" nil nil nil 3)' need
-      ;; not answer the three alphabetically first.
+      ;; GNU Emacs's `directory-files' (`dired.c:379`): "Return a list of
+      ;; names of files in DIRECTORY." FULL makes the names absolute;
+      ;; MATCH keeps only the names whose non-directory part matches a
+      ;; regexp; NOSORT leaves the order alone; and COUNT stops after
+      ;; that many names - *before* the sort.
       ;;--------------------------------------------------------------
       (let* ((full (and (pair? rest) (car rest)))
              (match (and (pair? rest) (pair? (cdr rest)) (cadr rest)))
@@ -522,34 +538,33 @@ by the variable `completion-ignored-extensions`, which see."
                           (caddr rest)))
              (count (and (pair? rest) (pair? (cdr rest)) (pair? (cddr rest))
                          (pair? (cdddr rest)) (cadddr rest)))
-             (dir (file-name-as-directory (expand-file-name directory)))
-             (names (directory-names dir))
-             (keep (let loop ((rest names) (acc '()))
-                     (cond ((null? rest) (reverse acc))
-                           ((and count (integer? count) (<= count (length acc)))
-                            (reverse acc))
-                           ((and match (not (string-match match (car rest))))
-                            (loop (cdr rest) acc))
-                           (else (loop (cdr rest) (cons (car rest) acc))))))
-             (out (if full
-                      (map (lambda (n) (string-append dir n)) keep)
-                      keep)))
-        ;; NOSORT answers the order the *C* keeps, which is not the
-        ;; order `readdir' gives: `directory_files_internal' conses each
-        ;; entry onto the front as it reads it (dired.c:351) and returns
-        ;; that list untouched when NOSORT is non-nil - the
-        ;; `Fnreverse' only happens on the way into the sort
-        ;; (dired.c:367). So an unsorted `directory-files' answers the
-        ;; entries in *reverse* readdir order, and `.` and `..` come
-        ;; last. Measured: `(directory-files DIR nil nil t)' starts with
-        ;; the most recently created entry.
-        (if nosort (reverse out) (sort out string<?))))
+             (expanded (expand-file-name directory)))
+        (let ((handler (find-file-name-handler expanded 'directory-files)))
+          (if handler
+              (handler 'directory-files expanded full match nosort count)
+              (let* ((dir (file-name-as-directory expanded))
+                     (names (directory-names dir))
+                     (keep (let loop ((rest names) (acc '()))
+                             (cond ((null? rest) (reverse acc))
+                                   ((and count (integer? count)
+                                         (<= count (length acc)))
+                                    (reverse acc))
+                                   ((and match
+                                         (not (string-match match (car rest))))
+                                    (loop (cdr rest) acc))
+                                   (else
+                                    (loop (cdr rest) (cons (car rest) acc))))))
+                     (out (if full
+                              (map (lambda (n) (string-append dir n)) keep)
+                              keep)))
+                ;; NOSORT answers reverse readdir order, as the C's
+                ;; `directory_files_internal' does.
+                (if nosort (reverse out) (sort out string<?)))))))
 
     (define (directory-files-and-attributes directory . rest)
       ;; GNU Emacs's `directory-files-and-attributes' (`dired.c':407):
       ;; "Return a list of names of files and their attributes ... of the
       ;; form ((FILE1 . FILE1-ATTRS) (FILE2 . FILE2-ATTRS) ...)".
-      ;;
       ;; The arguments are `directory-files'' with ID-FORMAT inserted
       ;; before COUNT, which is the C's own order.
       ;;--------------------------------------------------------------
@@ -562,20 +577,26 @@ by the variable `completion-ignored-extensions`, which see."
              (count (and (pair? rest) (pair? (cdr rest)) (pair? (cddr rest))
                          (pair? (cdddr rest)) (pair? (cddddr rest))
                          (car (cddddr rest))))
-             (dir (file-name-as-directory (expand-file-name directory)))
-             (names (apply directory-files directory
-                           (list full match nosort count))))
-        ;; the attributes are read from the *full* name whatever FULL
-        ;; says - which is what the C does, reading each entry with the
-        ;; directory's file descriptor - or a relative name would be
-        ;; looked up against the process's directory instead
-        (map (lambda (name)
-               (cons name
-                     (file-attributes (if full
-                                          name
-                                          (string-append dir name))
-                                      id-format)))
-             names)))
+             (expanded (expand-file-name directory)))
+        (let ((handler (find-file-name-handler
+                        expanded 'directory-files-and-attributes)))
+          (if handler
+              (handler 'directory-files-and-attributes expanded
+                       full match nosort id-format count)
+              (let* ((dir (file-name-as-directory expanded))
+                     (names (apply directory-files directory
+                                   (list full match nosort count))))
+                ;; the attributes are read from the *full* name whatever
+                ;; FULL says - which is what the C does, reading each
+                ;; entry with the directory's file descriptor.
+                (map (lambda (name)
+                       (cons name
+                             (file-attributes
+                              (if full
+                                  name
+                                  (string-append dir name))
+                              id-format)))
+                     names))))))
 
     ;;----------------------------------------------------------------
     ;; `system-users` and `system-groups` (`dired.c:1147`, `:1168`)

@@ -134,9 +134,25 @@
                   (cons (+ secs 1) (- psec 1000000000000))
                   (cons secs psec)))))
        ((pair? time)
-        (if (list? time)
-            (cons (+ (* (car time) 65536) (cadr time))
-                  (+ (* (caddr time) 1000000) (cadddr time)))
+        (if (pair? (cdr time))
+            ;; `lisp_time_argument' (timefns.c:1015) reads the old-style
+            ;; forms `(A B)', `(A B C)', `(A B . C)' and `(A B C D)' as
+            ;; `(A * 2**16 + B + C / 10**6 + D / 10**12)' seconds.
+            ;; `(A B)' is the form `tramp-time-dont-know' and
+            ;; `tramp-time-doesnt-exist' use, so the two-element case is
+            ;; not a corner: without it `(float-time '(-1 65535))'
+            ;; raised in `caddr'.
+            (let* ((high (car time))
+                   (low (cadr time))
+                   (tail (cddr time))
+                   (usec (cond ((pair? tail) (car tail))
+                               ((null? tail) 0)
+                               (else tail)))
+                   (psec (if (and (pair? tail) (pair? (cdr tail)))
+                             (cadr tail)
+                             0)))
+              (cons (+ (* high 65536) low)
+                    (+ (* usec 1000000) psec)))
             ;; `(TICKS . HZ)' is `TICKS / HZ' *seconds*, so the value in
             ;; picoseconds is `TICKS * 10^12 / HZ', and the two fields of
             ;; the answer are that total split - not that total taken as

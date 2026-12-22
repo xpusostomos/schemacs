@@ -12,15 +12,18 @@
   ;; arguments are expanded first, what a missing file answers, what a
   ;; symlink answers, and how much of the mode is kept.
   ;;
-  ;; Not ported, and named rather than faked:
+  ;; File name handlers (`file-name-handler-alist') are carried:
+  ;; `find-file-name-handler' selects a handler, and the primitives in
+  ;; this library, `files.scm', `diredc.scm', `dired.scm', `process.scm',
+  ;; `filelock.scm' and `filenotify.scm' consult it where the C or lisp
+  ;; does.  Emacs's `operations' symbol property on handler symbols is
+  ;; not modelled (handlers here are procedures; every matching handler is
+  ;; asked for every operation), and the per-operation file-name handler
+  ;; dispatch for the unported functions (`load', `vc-registered', ...)
+  ;; is still a named gap.
   ;;
-  ;;   * file name handlers (`file-name-handler-alist'), which is what
-  ;;     makes a name like "/ssh:host:/path" work. Every function here
-  ;;     asks `find-file-name-handler' in the C, and there is no handler
-  ;;     list in this tree, so the question is not asked.
-  ;;   * `substitute-in-file-name', which is a chain of its own: it needs
-  ;;     `search_embedded_absfilename' and `substitute-env-vars'
-  ;;     (`env.el'), neither of which is here yet.
+  ;; `substitute-in-file-name' is ported, with `substitute-env-vars'.
+  ;;
   ;;   * `default-directory' is a buffer-local *variable* (`buffer.c')
   ;;     that `expand-file-name' reads. It used to live in
   ;;     `(schemacs files)', which is where the file I/O half of
@@ -41,7 +44,8 @@
     ;; `logand' is Guile's, not R7RS's, and `file-modes' masks with it;
     ;; `string-rindex' is what the two name helpers find their slash
     ;; with.
-    (only (guile) logand lognot logior string-rindex umask getuid getgid)
+    (only (guile) logand lognot logior string-rindex umask getuid getgid
+          caddr cdddr cadddr)
     ;; `statvfs' is reached through Guile's FFI - `(system foreign)'
     ;; dlopens libc and calls the function through its pointer, so there
     ;; is no C to write. `(rnrs bytevectors)' is here for the struct: the
@@ -53,7 +57,8 @@
     ;; two - inside a `define-library' it binds nothing at all, which a
     ;; five-line library shows - so the split is not tidiness.
     (only (system foreign)
-          pointer->procedure string->pointer bytevector->pointer int)
+          pointer->procedure string->pointer pointer->string bytevector->pointer
+          make-pointer null-pointer? int)
     (only (guile) dynamic-link dynamic-func)
     (only (rnrs bytevectors) bytevector-u64-ref native-endianness)
     ;; The operating system calls. `rename-file' and `copy-file' are
@@ -64,7 +69,8 @@
             (copy-file %copy-file))
     (only (guile)
           R_OK W_OK X_OK F_OK
-          access? chmod delete-file getenv getpwnam lstat mkdir readlink rmdir
+          access? chmod delete-file getenv getpwnam geteuid getegid
+          lstat mkdir readlink rmdir
           stat stat:mode stat:type stat:mtime stat:mtimensec stat:size stat:atime
           ;; `make-temp-file-internal` (`fileio.c:771`): the fd and
           ;; random-name primitives the C reaches through `gen_tempname`.
@@ -99,6 +105,8 @@
           %buffer-modtime-size set!%buffer-modtime-size
           %unknown-modtime-nsecs %nonexistent-modtime-nsecs
           *buffer-visited-file-modtime-function*)
+    (only (schemacs errors) signal %condition-object? %condition-symbol
+          %condition-data)
     )
 
   (export
@@ -148,6 +156,7 @@
    file-already-exists-error
    make-symbolic-link add-name-to-file
    set-file-modes set-default-file-modes set-file-times
+   file-acl set-file-acl file-selinux-context set-file-selinux-context
    file-newer-than-file-p
    file-name-nondirectory file-name-directory
    ;; The visited file's modification time, which `fileio.c` owns - it is
@@ -339,19 +348,26 @@
       ;; the same paths, and against `df -B1'.
       ;;--------------------------------------------------------------
       (let* ((path (expand-file-name filename))
-             (buf (make-bytevector 128 0))
-             (res (%c-statvfs (string->pointer path)
-                              (bytevector->pointer buf))))
-        (if (not (= res 0))
-            #f
-            (let* ((endian (native-endianness))
-                   (bsize (bytevector-u64-ref buf 0 endian))   ; f_bsize
-                   (frsize (bytevector-u64-ref buf 8 endian))  ; f_frsize
-                   (blocks (bytevector-u64-ref buf 16 endian)) ; f_blocks
-                   (bfree (bytevector-u64-ref buf 24 endian))  ; f_bfree
-                   (bavail (bytevector-u64-ref buf 32 endian)) ; f_bavail
-                   (unit (if (zero? frsize) bsize frsize)))
-              (list (* unit blocks) (* unit bfree) (* unit bavail))))))
+             (handler (find-file-name-handler path 'file-system-info)))
+        (if handler
+            (let ((result (handler 'file-system-info path)))
+              (if (or (not result) (null? result) (pair? result))
+                  result
+                  (error "Invalid handler in `file-name-handler-alist'")))
+            (let* ((buf (make-bytevector 128 0))
+                   (res (%c-statvfs (string->pointer path)
+                                    (bytevector->pointer buf))))
+              (if (not (= res 0))
+                  #f
+                  (let* ((endian (native-endianness))
+                         (bsize (bytevector-u64-ref buf 0 endian))   ; f_bsize
+                         (frsize (bytevector-u64-ref buf 8 endian))  ; f_frsize
+                         (blocks (bytevector-u64-ref buf 16 endian)) ; f_blocks
+                         (bfree (bytevector-u64-ref buf 24 endian))  ; f_bfree
+                         (bavail (bytevector-u64-ref buf 32 endian)) ; f_bavail
+                         (unit (if (zero? frsize) bsize frsize)))
+                    (list (* unit blocks) (* unit bfree)
+                          (* unit bavail))))))))
 
     (define (expand-file-name name . args)
       ;; GNU Emacs's `expand-file-name': NAME as an absolute file name.
@@ -370,27 +386,64 @@
       ;;
       ;; An initial `~' or `~USER' is expanded first, which is the C's
       ;; own order (`Fexpand_file_name' does the home directory before it
-      ;; joins anything). Not implemented: the environment-variable,
-      ;; wildcard and remote-file syntaxes.
+      ;; joins anything). An initial file-name handler is asked first
+      ;; (`fileio.c:1058'), before any of that; the handler receives the
+      ;; original NAME and the original DEFAULT-DIRECTORY argument (#f
+      ;; when omitted), and must answer a string.
       ;;--------------------------------------------------------------
-      (let* ((name (expand-tilde (or name "")))
+      (let ((handler (and (string? name)
+                          (find-file-name-handler name 'expand-file-name))))
+        (if handler
+            (let ((handled-name
+                   (handler 'expand-file-name name
+                            (if (pair? args) (car args) #f))))
+              (if (string? handled-name)
+                  handled-name
+                  (error "Invalid handler in `file-name-handler-alist'")))
+            (let* ((name (expand-tilde (or name "")))
              ;; Emacs answers the default directory for a nil NAME.
-             (default (or (and (pair? args) (car args))
-                          (default-directory)))
-             ;; the C's prefix (fileio.c:1600-1650): a name that is empty
-             ;; or absolute takes *no* directory prefix - for an absolute
-             ;; one it sets `newdir' to "" outright, which is how the
-             ;; default directory is ignored - and anything else is
-             ;; joined onto the default *as a directory*. The empty name
-             ;; is the directory itself, with its trailing slashes
-             ;; trimmed, which is "Ignore any slash at the end of newdir"
-             ;; (fileio.c:1609).
-             (full (cond
-                    ((= 0 (string-length name)) (trim-newdir-slashes default))
-                    ((char=? #\/ (string-ref name 0)) name)
-                    (else (string-append (file-name-as-directory default)
-                                         name)))))
-        (canonicalize-file-name full)))
+             (default (expand-tilde
+                       (or (and (pair? args) (car args))
+                           (default-directory)))))
+        ;; A handler on the default directory too, as `fileio.c:1120'
+        ;; and `:1174' do: an absolute remote DEFAULT-DIRECTORY with a
+        ;; local NAME is the handler's to expand.
+        (let ((dhandler (and (string? default)
+                             (find-file-name-handler default
+                                                     'expand-file-name))))
+          (if dhandler
+              (let ((handled-name (dhandler 'expand-file-name name default)))
+                (if (string? handled-name)
+                    handled-name
+                    (error "Invalid handler in `file-name-handler-alist'")))
+              (let* (;; the C's prefix (fileio.c:1600-1650): a name that is
+                     ;; empty or absolute takes *no* directory prefix - for
+                     ;; an absolute one it sets `newdir' to "" outright,
+                     ;; which is how the default directory is ignored - and
+                     ;; anything else is joined onto the default *as a
+                     ;; directory*. The empty name is the directory itself,
+                     ;; with its trailing slashes trimmed, which is "Ignore
+                     ;; any slash at the end of newdir" (fileio.c:1609).
+                     (full (cond
+                            ((= 0 (string-length name))
+                             (trim-newdir-slashes default))
+                            ((char=? #\/ (string-ref name 0)) name)
+                            (else (string-append
+                                   (file-name-as-directory default)
+                                   name))))
+                     (result (canonicalize-file-name full)))
+                ;; And once more on the result, for names like
+                ;; "/foo/../ssh:host:/bar" whose expansion becomes remote
+                ;; (`fileio.c:1757').
+                (let ((rhandler (find-file-name-handler
+                                 result 'expand-file-name)))
+                  (if rhandler
+                      (let ((handled-name
+                             (rhandler 'expand-file-name result default)))
+                        (if (string? handled-name)
+                            handled-name
+                            (error "Invalid handler in `file-name-handler-alist'")))
+                      result)))))))))
 
     (define (file-name-directory-part name)
       ;; The directory part of NAME, including the final slash, or "" for
@@ -424,6 +477,29 @@
       (and (< 0 (string-length name))
            (char=? (string-ref name (- (string-length name) 1)) #\/)))
 
+    (define (%expand-and-dir-to-file filename)
+      ;; GNU Emacs's `expand_and_dir_to_file' (`fileio.c:2169'): expand,
+      ;; then remove a final slash unless it is the root directory, using
+      ;; `directory-file-name'.
+      ;;--------------------------------------------------------------
+      (let ((absname (expand-file-name filename)))
+        (if (and (> (string-length absname) 1)
+                 (char=? #\/ (string-ref absname
+                                           (- (string-length absname) 1))))
+            (directory-file-name absname)
+            absname)))
+
+    (define (check-file-access file operation amode)
+      ;; GNU Emacs's `check_file_access' (`fileio.c:2992'): expand FILE,
+      ;; ask for a handler for OPERATION, and either call it or test
+      ;; AMODE with `access'.
+      ;;--------------------------------------------------------------
+      (let* ((absname (expand-file-name file))
+             (handler (find-file-name-handler absname operation)))
+        (if handler
+            (handler operation absname)
+            (if (access? absname amode) #t #f))))
+
     (define (file-writable-p path)
       ;; GNU Emacs's `file-writable-p' (fileio.c): "t if you can write
       ;; to file or directory PATH". A file that does not exist is
@@ -437,11 +513,14 @@
       ;; below is a syscall that would otherwise resolve a relative name
       ;; against the *process's* directory rather than the buffer's.
       ;;--------------------------------------------------------------
-      (let ((path (expand-file-name path)))
-        (if (file-exists-p path)
-            (access? path W_OK)
-            (let ((dir (file-name-directory-part path)))
-              (access? (if (string=? dir "") "." dir) W_OK)))))
+      (let* ((absname (expand-file-name path))
+             (handler (find-file-name-handler absname 'file-writable-p)))
+        (if handler
+            (handler 'file-writable-p absname)
+            (if (file-exists-p absname)
+                (access? absname W_OK)
+                (let ((dir (file-name-directory-part absname)))
+                  (access? (if (string=? dir "") "." dir) W_OK))))))
 
     (define (car-less-than-car a b)
       ;; GNU Emacs's `car-less-than-car' (`fileio.c:5888'): "Return t if
@@ -475,9 +554,7 @@
       ;; of those re-raises it - so the `with-exception-handler' spelling
       ;; this started as answered nothing at all and let the error out.
       ;;--------------------------------------------------------------
-      (guard (e (else #f))
-        (stat (expand-file-name path))
-        #t))
+      (check-file-access path 'file-exists-p F_OK))
 
     (define (%file-name-case-insensitive-err path)
       ;; GNU Emacs's `file_name_case_insensitive_err' (fileio.c:2646):
@@ -617,7 +694,7 @@
       ;; The C's `check_file_access (filename, Qfile_readable_p, R_OK)',
       ;; which is `access' and nothing else.
       ;;--------------------------------------------------------------
-      (access? (expand-file-name filename) R_OK))
+      (check-file-access filename 'file-readable-p R_OK))
 
     (define (access-file filename string)
       "Access file FILENAME, and get an error if that does not work.
@@ -640,7 +717,7 @@ If there is no error, returns nil."
       ;; FILENAME can be executed by you. For a directory, this means you
       ;; can access files in that directory."
       ;;--------------------------------------------------------------
-      (access? (expand-file-name filename) X_OK))
+      (check-file-access filename 'file-executable-p X_OK))
 
     (define (file-symlink-p filename)
       ;; GNU Emacs's `file-symlink-p' (fileio.c:3162): "Return non-nil if
@@ -649,8 +726,11 @@ If there is no error, returns nil."
       ;; target exists", and a name that is not a link answers nil -
       ;; `readlink' fails for one, which is that nil.
       ;;--------------------------------------------------------------
-      (let ((name (expand-file-name filename)))
-        (guard (e (#t #f)) (readlink name))))
+      (let* ((name (expand-file-name filename))
+             (handler (find-file-name-handler name 'file-symlink-p)))
+        (if handler
+            (handler 'file-symlink-p name)
+            (guard (e (#t #f)) (readlink name)))))
 
     (define (file-directory-p filename)
       ;; GNU Emacs's `file-directory-p' (fileio.c:3185): "Return t if
@@ -664,9 +744,12 @@ If there is no error, returns nil."
       ;;--------------------------------------------------------------
       (if (= 0 (string-length filename))
           #t
-          (let ((name (expand-file-name filename)))
-            (guard (e (#t #f))
-              (eq? 'directory (stat:type (stat name)))))))
+          (let* ((absname (%expand-and-dir-to-file filename))
+                 (handler (find-file-name-handler absname 'file-directory-p)))
+            (if handler
+                (handler 'file-directory-p absname)
+                (guard (e (#t #f))
+                  (eq? 'directory (stat:type (stat absname))))))))
 
     (define (file-accessible-directory-p filename)
       ;; GNU Emacs's `file-accessible-directory-p` (`fileio.c:3259'):
@@ -683,15 +766,19 @@ If there is no error, returns nil."
       ;; special case and answers nil.
       ;;--------------------------------------------------------------
       (let* ((absname (expand-file-name filename))
-             (len (string-length absname)))
-        (if (= len 0)
-            (access? "" F_OK)
-            (let ((dir (string-append
-                        absname
-                        (if (char=? (string-ref absname (- len 1)) #\/)
-                            "./"
-                            "/./"))))
-              (access? dir F_OK)))))
+             (handler (find-file-name-handler
+                       absname 'file-accessible-directory-p)))
+        (if handler
+            (handler 'file-accessible-directory-p absname)
+            (let ((len (string-length absname)))
+              (if (= len 0)
+                  (access? "" F_OK)
+                  (let ((dir (string-append
+                              absname
+                              (if (char=? (string-ref absname (- len 1)) #\/)
+                                  "./"
+                                  "/./"))))
+                    (access? dir F_OK)))))))
 
     (define (file-regular-p filename)
       ;; GNU Emacs's `file-regular-p' (fileio.c:3359): "Return t if
@@ -699,26 +786,40 @@ If there is no error, returns nil."
       ;; holds an ordinary stream of data bytes." A symlink to a regular
       ;; file counts as one.
       ;;--------------------------------------------------------------
-      (let ((name (expand-file-name filename)))
-        (guard (e (#t #f))
-          (eq? 'regular (stat:type (stat name))))))
+      (let* ((absname (%expand-and-dir-to-file filename))
+             (handler (find-file-name-handler absname 'file-regular-p)))
+        (if handler
+            (handler 'file-regular-p absname)
+            (guard (e (#t #f))
+              (eq? 'regular (stat:type (stat absname)))))))
 
     ;;----------------------------------------------------------------
     ;; The mode bits
     ;;------------------------------------------------------------------
 
     (define (file-user-uid)
-      ;; GNU Emacs's `file-user-uid` (`fileio.c`): "Return the user id of
-      ;; the current process." The C answers `getuid ()`; the optional
-      ;; FILENAME of older/newer Emacs is not present in 31.1.
+      ;; GNU Emacs's `file-user-uid` (`simple.el:4870` in Emacs 32):
+      ;; "Return the connection-local effective uid."  A placement
+      ;; departure: Emacs 32 has this in `simple.el`, but this library
+      ;; owns the id calls.  The handler on `default-directory` gets the
+      ;; first look; locally the answer is `user-uid`, the effective uid.
       ;;--------------------------------------------------------------
-      (getuid))
+      (let ((handler (find-file-name-handler (default-directory)
+                                             'file-user-uid)))
+        (if handler
+            (handler 'file-user-uid)
+            (geteuid))))
 
     (define (file-group-gid)
-      ;; GNU Emacs's `file-group-gid` (`fileio.c`): "Return the group id
-      ;; of the current process."
+      ;; GNU Emacs's `file-group-gid` (`simple.el:4882` in Emacs 32):
+      ;; "Return the connection-local effective gid."  Same placement
+      ;; departure and same handler rule as `file-user-uid`.
       ;;--------------------------------------------------------------
-      (getgid))
+      (let ((handler (find-file-name-handler (default-directory)
+                                             'file-group-gid)))
+        (if handler
+            (handler 'file-group-gid)
+            (getegid))))
 
     (define (file-modes filename . rest)
       ;; GNU Emacs's `file-modes' (fileio.c:3644): "Return mode bits of
@@ -729,10 +830,15 @@ If there is no error, returns nil."
       ;; The C keeps `st_mode & 07777' - the permission and setuid/setgid
       ;; bits, without the file type - which is what the 12 low bits are.
       ;;--------------------------------------------------------------
-      (let ((nofollow (and (pair? rest) (eq? 'nofollow (car rest))))
-            (name (expand-file-name filename)))
-        (guard (e (#t #f))
-          (logand (stat:mode ((if nofollow lstat stat) name)) #o7777))))
+      (let ((flag (if (pair? rest) (car rest) #f)))
+        (let* ((nofollow (eq? flag 'nofollow))
+               (absname (%expand-and-dir-to-file filename))
+               (handler (find-file-name-handler absname 'file-modes)))
+          (if handler
+              (handler 'file-modes absname flag)
+              (guard (e (#t #f))
+                (logand (stat:mode ((if nofollow lstat stat) absname))
+                        #o7777))))))
 
     ;;----------------------------------------------------------------
     ;; The visited file's modification time
@@ -835,12 +941,19 @@ If there is no error, returns nil."
                                              (quotient (cdr t) 1000)))
                   (set!%buffer-modtime-size buffer -1)))
             (let ((name (expand-file-name (buffer-file-name buffer))))
-              (unless (file-exists-p name)
-                (error "Setting file modtime: No such file or directory"
-                       name))
-              (let ((mtime (%stat-mtime name)))
-                (set!%buffer-modtime buffer (car mtime))
-                (set!%buffer-modtime-size buffer (cdr mtime)))))
+              (let ((handler (find-file-name-handler
+                              name 'set-visited-file-modtime)))
+                (if handler
+                    ;; The handler can find the file name the same way
+                    ;; we did (`fileio.c:6234').
+                    (handler 'set-visited-file-modtime #f)
+                    (begin
+                      (unless (file-exists-p name)
+                        (error "Setting file modtime: No such file or directory"
+                               name))
+                      (let ((mtime (%stat-mtime name)))
+                        (set!%buffer-modtime buffer (car mtime))
+                        (set!%buffer-modtime-size buffer (cdr mtime))))))))
         #f))
 
     (define (verify-visited-file-modtime . rest)
@@ -863,11 +976,15 @@ If there is no error, returns nil."
          ((not name) #t)
          ((= (cdr (%buffer-modtime buffer)) %unknown-modtime-nsecs) #t)
          (else
-          (let* ((mtime (%stat-mtime (expand-file-name name)))
-                 (mt (car mtime)))
-            (and (equal? mt (%buffer-modtime buffer))
-                 (let ((size (%buffer-modtime-size buffer)))
-                   (or (< size 0) (= size (cdr mtime))))))))))
+          (let ((handler (find-file-name-handler
+                          name 'verify-visited-file-modtime)))
+            (if handler
+                (handler 'verify-visited-file-modtime buffer)
+                (let* ((mtime (%stat-mtime (expand-file-name name)))
+                       (mt (car mtime)))
+                  (and (equal? mt (%buffer-modtime buffer))
+                       (let ((size (%buffer-modtime-size buffer)))
+                         (or (< size 0) (= size (cdr mtime))))))))))))
 
 
     (define (set-default-file-modes mode)
@@ -892,7 +1009,13 @@ If there is no error, returns nil."
       ;; The C reports "Doing chmod" on failure; `chmod' signals by
       ;; itself here, which the command loop reports the same way.
       ;;--------------------------------------------------------------
-      (chmod (expand-file-name filename) (logand mode #o7777)))
+      (let* ((flag (if (and (pair? rest) (pair? (cdr rest)))
+                       (cadr rest) #f))
+             (absname (expand-file-name filename))
+             (handler (find-file-name-handler absname 'set-file-modes)))
+        (if handler
+            (handler 'set-file-modes absname mode flag)
+            (chmod absname (logand mode #o7777)))))
 
     ;;----------------------------------------------------------------
     ;; Naming
@@ -909,9 +1032,17 @@ If there is no error, returns nil."
       ;; `(expand-file-name "x" "")' a relative name rather than a
       ;; malformed one, and it is what `"."' means.
       ;;--------------------------------------------------------------
-      (cond ((= 0 (string-length file)) "./")
-            ((char=? #\/ (string-ref file (- (string-length file) 1))) file)
-            (else (string-append file "/"))))
+      (let ((handler (find-file-name-handler
+                      file 'file-name-as-directory)))
+        (if handler
+            (let ((handled-name (handler 'file-name-as-directory file)))
+              (if (string? handled-name)
+                  handled-name
+                  (error "Invalid handler in `file-name-handler-alist'")))
+            (cond ((= 0 (string-length file)) "./")
+                  ((char=? #\/ (string-ref file (- (string-length file) 1)))
+                   file)
+                  (else (string-append file "/"))))))
 
     (define path-separator ":")
     ;; ^ GNU Emacs's `path-separator' (`emacs.c:3538'): "The character
@@ -935,14 +1066,21 @@ If there is no error, returns nil."
       ;; the pair is a root of its own, and stripping it to `/' would
       ;; make a network root into the local one.
       ;;--------------------------------------------------------------
-      (if (and (= 2 (string-length directory))
-               (char=? #\/ (string-ref directory 0)))
-          directory
-          (let loop ((end (string-length directory)))
-            (if (and (> end 1)
-                     (char=? #\/ (string-ref directory (- end 1))))
-                (loop (- end 1))
-                (substring directory 0 end)))))
+      (let ((handler (find-file-name-handler
+                      directory 'directory-file-name)))
+        (if handler
+            (let ((handled-name (handler 'directory-file-name directory)))
+              (if (string? handled-name)
+                  handled-name
+                  (error "Invalid handler in `file-name-handler-alist'")))
+            (if (and (= 2 (string-length directory))
+                     (char=? #\/ (string-ref directory 0)))
+                directory
+                (let loop ((end (string-length directory)))
+                  (if (and (> end 1)
+                           (char=? #\/ (string-ref directory (- end 1))))
+                      (loop (- end 1))
+                      (substring directory 0 end)))))))
 
     (define (file-name-absolute-p filename)
       ;; GNU Emacs's `file-name-absolute-p' (fileio.c:2967): "Return t if
@@ -1026,21 +1164,30 @@ If there is no error, returns nil."
       ;; last such place instead, because starting over would need the
       ;; dollars quoted first. Both are copied as they stand.
       ;;--------------------------------------------------------------
-      (let ((at (search-embedded-absfilename filename)))
-        (if at
-            (substitute-in-file-name
-             (substring filename at (string-length filename)))
-            ;; `substitute-env-in-file-name' on Unix is
-            ;; `substitute-env-vars' with WHEN-UNDEFINED true, which is
-            ;; what leaves an undefined `$FOO' standing.
-            (let ((substituted (substitute-env-vars filename #t)))
-              (if (string=? substituted filename)
-                  filename
-                  (let loop ((from substituted))
-                    (let ((p (search-embedded-absfilename from)))
-                      (if p
-                          (loop (substring from p (string-length from)))
-                          from))))))))
+      ;; If the file name has special constructs in it, call the
+      ;; corresponding file name handler (`fileio.c:2080').
+      (let ((handler (find-file-name-handler filename
+                                             'substitute-in-file-name)))
+        (if handler
+            (let ((handled-name (handler 'substitute-in-file-name filename)))
+              (if (string? handled-name)
+                  handled-name
+                  (error "Invalid handler in `file-name-handler-alist'")))
+            (let ((at (search-embedded-absfilename filename)))
+              (if at
+                  (substitute-in-file-name
+                   (substring filename at (string-length filename)))
+                  ;; `substitute-env-in-file-name' on Unix is
+                  ;; `substitute-env-vars' with WHEN-UNDEFINED true, which is
+                  ;; what leaves an undefined `$FOO' standing.
+                  (let ((substituted (substitute-env-vars filename #t)))
+                    (if (string=? substituted filename)
+                        filename
+                        (let loop ((from substituted))
+                          (let ((p (search-embedded-absfilename from)))
+                            (if p
+                                (loop (substring from p (string-length from)))
+                                from))))))))))
 
     ;;----------------------------------------------------------------
     ;; Changing what is on disk
@@ -1180,9 +1327,24 @@ If there is no error, returns nil."
     ;; `barf_or_query_if_file_exists`).
     ;;----------------------------------------------------------------
     (define-record-type <file-already-exists>
-      (make-file-already-exists message filename) file-already-exists?
-      (message file-already-exists-message)
-      (filename file-already-exists-filename))
+      (make-file-already-exists message filename) %file-already-exists-record?
+      (message %file-already-exists-record-message)
+      (filename %file-already-exists-record-filename))
+
+    (define (file-already-exists? object)
+      (or (%file-already-exists-record? object)
+          (and (%condition-object? object)
+               (eq? (%condition-symbol object) 'file-already-exists))))
+
+    (define (file-already-exists-message err)
+      (if (%file-already-exists-record? err)
+          (%file-already-exists-record-message err)
+          (car (%condition-data err))))
+
+    (define (file-already-exists-filename err)
+      (if (%file-already-exists-record? err)
+          (%file-already-exists-record-filename err)
+          (car (cdr (%condition-data err)))))
 
     (define (file-already-exists-error err)
       (string-append (file-already-exists-message err) ": "
@@ -1196,9 +1358,8 @@ If there is no error, returns nil."
       ;; NAME".
       ;;--------------------------------------------------------------
       (if (file-directory-p newname)
-          (error "File is a directory: ~a" newname)
-          (raise (make-file-already-exists "File already exists"
-                                           newname))))
+          (signal 'file-error (list "File is a directory" newname))
+          (signal 'file-already-exists (list "File already exists" newname))))
 
     (define (rename-file file newname . rest)
       ;; GNU Emacs's `rename-file' (fileio.c:2724): "Rename FILE as
@@ -1213,10 +1374,17 @@ If there is no error, returns nil."
       ;; interactive path and is not ported; anything else non-nil
       ;; overwrites, which is what `rename-file' itself does.
       ;;--------------------------------------------------------------
-      (let ((ok (and (pair? rest) (car rest))))
-        (when (and (not ok) (file-exists-p newname))
-          (%file-already-exists (expand-file-name newname)))
-        (rename-file-internal (expand-file-name file) newname)))
+      (let* ((ok (if (pair? rest) (car rest) #f))
+             (file (expand-file-name file))
+             (newname (%expand-cp-target file newname))
+             (handler (or (find-file-name-handler file 'rename-file)
+                          (find-file-name-handler newname 'rename-file))))
+        (if handler
+            (handler 'rename-file file newname ok)
+            (begin
+              (when (and (not ok) (file-exists-p newname))
+                (%file-already-exists newname))
+              (rename-file-internal file newname)))))
 
     (define (rename-file-internal file newname)
       ;; The rename itself, once the already-exists question is settled.
@@ -1249,25 +1417,30 @@ If there is no error, returns nil."
       ;; where the C signals `file-date-error` (`dired-copy-file-recursive`
       ;; is that error's only catcher; see DEPARTURES.md).
       ;;--------------------------------------------------------------
-      (let ((keep (and (pair? rest) (pair? (cdr rest)) (cadr rest))))
-        (let* ((file (expand-file-name file))
-               (newname (expand-file-name
-                         (if (and (< 0 (string-length newname))
-                                  (char=? #\/ (string-ref newname
-                                                          (- (string-length newname) 1))))
-                             (string-append newname
-                                            (let loop ((i (- (string-length file) 1)))
-                                              (if (or (< i 0)
-                                                      (char=? #\/ (string-ref file i)))
-                                                  (substring file (+ i 1) (string-length file))
-                                                  (loop (- i 1)))))
-                             newname))))
-          (%copy-file file newname)
-          (when keep
-            (let ((st (stat file)))
-              (guard (e (#t #f))
-                (utime newname (stat:atime st) (stat:mtime st)))))
-          #f)))
+      (let* ((ok (if (pair? rest) (car rest) #f))
+             (keep (if (and (pair? rest) (pair? (cdr rest)))
+                       (cadr rest) #f))
+             (preserve-uid-gid (if (and (pair? rest) (pair? (cdr rest))
+                                        (pair? (cddr rest)))
+                                   (caddr rest) #f))
+             (preserve-permissions
+              (if (and (pair? rest) (pair? (cdr rest))
+                       (pair? (cddr rest)) (pair? (cdddr rest)))
+                  (cadddr rest) #f))
+             (file (expand-file-name file))
+             (newname (%expand-cp-target file newname))
+             (handler (or (find-file-name-handler file 'copy-file)
+                          (find-file-name-handler newname 'copy-file))))
+        (if handler
+            (handler 'copy-file file newname ok keep
+                     preserve-uid-gid preserve-permissions)
+            (begin
+              (%copy-file file newname)
+              (when keep
+                (let ((st (stat file)))
+                  (guard (e (#t #f))
+                    (utime newname (stat:atime st) (stat:mtime st)))))
+              #f))))
 
     ;;----------------------------------------------------------------
     ;; Links, file times and freshness
@@ -1319,25 +1492,28 @@ If there is no error, returns nil."
                          (expand-file-name target)
                          target))
              (linkname (%expand-cp-target target linkname))
-             (answer (%system-error-errno
-                      (lambda () (symlink target linkname)))))
-        (cond
-         ((car answer) #f)
-         ((= EEXIST (cdr answer))
-          (if (not ok)
-              (%file-already-exists linkname)
-              (begin
-                (guard (e (#t #f)) (delete-file linkname))
-                (let ((retry (%system-error-errno
-                              (lambda () (symlink target linkname)))))
-                  (unless (car retry)
-                    (error "Making symbolic link: ~a ~a"
-                           target linkname)))
-                #f)))
-         ((= ENOSYS (cdr answer))
-          (error "Symbolic links are not supported"))
-         (else
-          (error "Making symbolic link: ~a ~a" target linkname)))))
+             (handler (find-file-name-handler linkname 'make-symbolic-link)))
+        (if handler
+            (handler 'make-symbolic-link target linkname ok)
+            (let ((answer (%system-error-errno
+                           (lambda () (symlink target linkname)))))
+              (cond
+               ((car answer) #f)
+               ((= EEXIST (cdr answer))
+                (if (not ok)
+                    (%file-already-exists linkname)
+                    (begin
+                      (guard (e (#t #f)) (delete-file linkname))
+                      (let ((retry (%system-error-errno
+                                    (lambda () (symlink target linkname)))))
+                        (unless (car retry)
+                          (error "Making symbolic link: ~a ~a"
+                                 target linkname)))
+                      #f)))
+               ((= ENOSYS (cdr answer))
+                (error "Symbolic links are not supported"))
+               (else
+                (error "Making symbolic link: ~a ~a" target linkname)))))))
 
     (define (add-name-to-file file newname . rest)
       ;; GNU Emacs's `add-name-to-file` (`fileio.c:2855`): "Give FILE
@@ -1349,22 +1525,27 @@ If there is no error, returns nil."
       (let* ((ok (and (pair? rest) (car rest)))
              (file (expand-file-name file))
              (newname (%expand-cp-target file newname))
-             (answer (%system-error-errno
-                      (lambda () (link file newname)))))
-        (cond
-         ((car answer) #f)
-         ((= EEXIST (cdr answer))
-          (if (not ok)
-              (%file-already-exists newname)
-              (begin
-                (guard (e (#t #f)) (delete-file newname))
-                (let ((retry (%system-error-errno
-                              (lambda () (link file newname)))))
-                  (unless (car retry)
-                    (error "Adding new name: ~a ~a" file newname)))
-                #f)))
-         (else
-          (error "Adding new name: ~a ~a" file newname)))))
+             (handler (or (find-file-name-handler file 'add-name-to-file)
+                          (find-file-name-handler newname
+                                                  'add-name-to-file))))
+        (if handler
+            (handler 'add-name-to-file file newname ok)
+            (let ((answer (%system-error-errno
+                           (lambda () (link file newname)))))
+              (cond
+               ((car answer) #f)
+               ((= EEXIST (cdr answer))
+                (if (not ok)
+                    (%file-already-exists newname)
+                    (begin
+                      (guard (e (#t #f)) (delete-file newname))
+                      (let ((retry (%system-error-errno
+                                    (lambda () (link file newname)))))
+                        (unless (car retry)
+                          (error "Adding new name: ~a ~a" file newname)))
+                      #f)))
+               (else
+                (error "Adding new name: ~a ~a" file newname)))))))
 
     (define (set-file-times filename . rest)
       ;; GNU Emacs's `set-file-times` (`fileio.c:3745`): "Set times of
@@ -1375,11 +1556,138 @@ If there is no error, returns nil."
       ;; times cannot be set - a named departure.
       ;;--------------------------------------------------------------
       (let* ((timestamp (and (pair? rest) (car rest)))
-             (time (lisp-time-arguments timestamp))
-             (seconds (car time)))
-        (guard (e (#t #f))
-          (utime (expand-file-name filename) seconds seconds)
-          #t)))
+             (flag (and (pair? rest) (pair? (cdr rest)) (cadr rest)))
+             (absname (expand-file-name filename))
+             (handler (find-file-name-handler absname 'set-file-times)))
+        (if handler
+            (handler 'set-file-times absname timestamp flag)
+            (let* ((time (lisp-time-arguments timestamp))
+                   (seconds (car time)))
+              (guard (e (#t #f))
+                (utime absname seconds seconds)
+                #t)))))
+
+    ;;----------------------------------------------------------------
+    ;; Extended attributes (`fileio.c:3396', `:3450', `:3538', `:3584')
+    ;;------------------------------------------------------------------
+
+    (define %libacl #f)
+    (define %acl-get-file #f)
+    (define %acl-to-text #f)
+    (define %acl-free #f)
+    (define %acl-from-text #f)
+    (define %acl-set-file #f)
+
+    (define (%acl-ensure)
+      (unless %libacl
+        (set! %libacl (dynamic-link "libacl.so.1"))
+        (set! %acl-get-file
+              (pointer->procedure '* (dynamic-func "acl_get_file" %libacl)
+                                  (list '* int)))
+        (set! %acl-to-text
+              (pointer->procedure '* (dynamic-func "acl_to_text" %libacl)
+                                  (list '* '*)))
+        (set! %acl-free
+              (pointer->procedure int (dynamic-func "acl_free" %libacl)
+                                  (list '*)))
+        (set! %acl-from-text
+              (pointer->procedure '* (dynamic-func "acl_from_text" %libacl)
+                                  (list '*)))
+        (set! %acl-set-file
+              (pointer->procedure int (dynamic-func "acl_set_file" %libacl)
+                                  (list '* int '*))))
+      #t)
+
+    (define %acl-type-access #x8000)
+    ;; ^ ACL_TYPE_ACCESS / ACL_TYPE_EXTENDED on Linux (fileio.c's fallback
+    ;;   when HAVE_ACL_TYPE_EXTENDED is not defined).
+
+    (define (%acl-page-error operation filename)
+      (signal 'file-error (list operation filename)))
+
+    (define (file-acl filename)
+      "Return ACL entries of file named FILENAME.
+The entries are returned in a format suitable for use in `set-file-acl'
+but is otherwise undocumented and subject to change.
+Return nil if file does not exist."
+      ;; GNU Emacs's `file-acl' (`fileio.c:3538').
+      (let* ((absname (expand-file-name filename))
+             (handler (find-file-name-handler absname 'file-acl)))
+        (if handler
+            (handler 'file-acl absname)
+            (begin
+              (%acl-ensure)
+              (let ((acl (%acl-get-file (string->pointer absname)
+                                        %acl-type-access)))
+                (if (or (not acl) (null-pointer? acl))
+                    #f
+                    (let ((str (%acl-to-text acl (make-pointer 0))))
+                      (if (or (not str) (null-pointer? str))
+                          (begin
+                            (%acl-free acl)
+                            (%acl-page-error "Getting ACLs" absname))
+                          (let ((text (pointer->string str)))
+                            (%acl-free str)
+                            (%acl-free acl)
+                            text)))))))))
+
+    (define (set-file-acl filename acl-string)
+      "Set ACL of file named FILENAME to ACL-STRING.
+ACL-STRING should contain the textual representation of the ACL
+entries in a format suitable for the platform.
+
+Value is t if setting of ACL was successful, nil otherwise."
+      ;; GNU Emacs's `set-file-acl' (`fileio.c:3584').
+      (let* ((absname (expand-file-name filename))
+             (handler (find-file-name-handler absname 'set-file-acl)))
+        (if handler
+            (handler 'set-file-acl absname acl-string)
+            (if (string? acl-string)
+                (begin
+                  (%acl-ensure)
+                  (let ((acl (%acl-from-text (string->pointer acl-string))))
+                    (if (or (not acl) (null-pointer? acl))
+                        (%acl-page-error "Converting ACL" absname)
+                        (let ((fail (%acl-set-file (string->pointer absname)
+                                                   %acl-type-access acl)))
+                          (%acl-free acl)
+                          (if (= fail 0)
+                              #t
+                              #f)))))
+                #f))))
+
+    (define (file-selinux-context filename)
+      "Return SELinux context of file named FILENAME.
+The return value is a list (USER ROLE TYPE RANGE), where the list
+elements are strings naming the user, role, type, and range of the
+file's SELinux security context.
+
+Return (nil nil nil nil) if the file is nonexistent,
+or if SELinux is disabled, or if Emacs lacks SELinux support."
+      ;; GNU Emacs's `file-selinux-context' (`fileio.c:3396').  This
+      ;; system has no libselinux, matching Emacs's build without it.
+      (let* ((absname (expand-file-name filename))
+             (handler (find-file-name-handler absname 'file-selinux-context)))
+        (if handler
+            (handler 'file-selinux-context absname)
+            (list #f #f #f #f))))
+
+    (define (set-file-selinux-context filename context)
+      "Set SELinux context of file named FILENAME to CONTEXT.
+CONTEXT should be a list (USER ROLE TYPE RANGE), where the list
+elements are strings naming the components of an SELinux context.
+
+Value is t if setting of SELinux context was successful, nil otherwise.
+
+This function does nothing and returns nil if SELinux is disabled,
+or if Emacs was not compiled with SELinux support."
+      ;; GNU Emacs's `set-file-selinux-context' (`fileio.c:3450').
+      (let* ((absname (expand-file-name filename))
+             (handler
+              (find-file-name-handler absname 'set-file-selinux-context)))
+        (if handler
+            (handler 'set-file-selinux-context absname context)
+            #f)))
 
     (define (file-newer-than-file-p file1 file2)
       ;; GNU Emacs's `file-newer-than-file-p` (`fileio.c:3797`): "Return
@@ -1389,32 +1697,50 @@ If there is no error, returns nil."
       ;; last-modified times." Measured on Emacs 31.1; its own docstring
       ;; and that measurement agree, and they are what this answers.
       ;;--------------------------------------------------------------
-      (let ((name1 (expand-file-name file1))
-            (name2 (expand-file-name file2)))
-        (cond
-         ((not (file-exists-p name1)) #f)
-         ((not (file-exists-p name2)) #t)
-         (else
-          (let ((s1 (stat name1))
-                (s2 (stat name2)))
-            (or (> (stat:mtime s1) (stat:mtime s2))
-                (and (= (stat:mtime s1) (stat:mtime s2))
-                     (> (stat:mtimensec s1) (stat:mtimensec s2)))))))))
+      (let* ((name1 (%expand-and-dir-to-file file1))
+             (name2 (%expand-and-dir-to-file file2))
+             (handler (or (find-file-name-handler
+                           name1 'file-newer-than-file-p)
+                          (find-file-name-handler
+                           name2 'file-newer-than-file-p))))
+        (if handler
+            (handler 'file-newer-than-file-p name1 name2)
+            (cond
+             ((not (file-exists-p name1)) #f)
+             ((not (file-exists-p name2)) #t)
+             (else
+              (let ((s1 (stat name1))
+                    (s2 (stat name2)))
+                (or (> (stat:mtime s1) (stat:mtime s2))
+                    (and (= (stat:mtime s1) (stat:mtime s2))
+                         (> (stat:mtimensec s1) (stat:mtimensec s2))))))))))
 
     (define (file-name-nondirectory name)
       ;; GNU Emacs's `file-name-nondirectory`: the part after the last
       ;; slash. `file-name-nondirectory-part` is the same function under
       ;; the name the listings use; this is the Emacs spelling.
       ;;--------------------------------------------------------------
-      (file-name-nondirectory-part name))
+      (let ((handler (find-file-name-handler
+                      name 'file-name-nondirectory)))
+        (if handler
+            (let ((handled-name (handler 'file-name-nondirectory name)))
+              (if (string? handled-name)
+                  handled-name
+                  (error "Invalid handler in `file-name-handler-alist'")))
+            (file-name-nondirectory-part name))))
 
     (define (file-name-directory name)
       ;; GNU Emacs's `file-name-directory`: "Return nil if FILENAME does
       ;; not include a directory" - which is the one difference from
       ;; `file-name-directory-part` (that helper answers "").
       ;;--------------------------------------------------------------
-      (let ((part (file-name-directory-part name)))
-        (if (string=? part "") #f part)))
+      (let ((handler (find-file-name-handler
+                      name 'file-name-directory)))
+        (if handler
+            (let ((handled-name (handler 'file-name-directory name)))
+              (if (string? handled-name) handled-name #f))
+            (let ((part (file-name-directory-part name)))
+              (if (string=? part "") #f part)))))
 
 
     ;;----------------------------------------------------------------

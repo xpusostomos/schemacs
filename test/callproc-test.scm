@@ -13,8 +13,9 @@
  (scheme base)
  (only (srfi 64) test-assert test-equal test-begin test-end)
  (only (schemacs callproc)
-       process-lines process-lines-ignore-status
+       call-process process-lines process-lines-ignore-status
        process-lines-handling-status)
+ (only (schemacs editfns) buffer-string)
  (only (schemacs subr) error-message-string with-temp-buffer)
  (only (schemacs env)
        *process-environment* getenv with-environment-variables)
@@ -117,5 +118,12 @@
   (parameterize ((*process-environment*
                   (list "MAGIT_TEST_DUP=first" "MAGIT_TEST_DUP=second")))
     (process-lines "/bin/sh" "-c" "echo $MAGIT_TEST_DUP")))
+
+(test-equal "call-process accepts a one-element (REAL-BUFFER) pair"
+  "hi\n"
+  (with-temp-buffer
+    (call-process "/bin/sh" #f (list #t) #f
+                  "-c" "echo hi; echo err >&2")
+    (buffer-string)))
 
 (test-end "schemacs_callproc")

@@ -736,3 +736,19 @@
   (catch 'system-error (lambda () (rmdir dir)) (lambda args #f)))
 
 (test-end "schemacs_editor_faces_valid_values")
+
+;;------------------------------------------------------------------
+;; `face-id' (`faces.el:286'): stable ids; default is 0
+;;------------------------------------------------------------------
+(test-begin "schemacs_editor_faces_face_id")
+(test-equal "default is face id 0"
+  0 (f:face-id 'default))
+(test-equal "a string names the same face"
+  0 (f:face-id "default"))
+(test-assert "bold has a positive id that stays put"
+  (let ((id (f:face-id 'bold)))
+    (and (exact-integer? id) (> id 0)
+         (= id (f:face-id 'bold)))))
+(test-assert "different faces have different ids"
+  (not (= (f:face-id 'bold) (f:face-id 'italic))))
+(test-end "schemacs_editor_faces_face_id")

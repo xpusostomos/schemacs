@@ -50,6 +50,7 @@
     (schemacs chartab)
     (schemacs cmds)
     (schemacs coding)
+    (schemacs color)
     (schemacs comint)
     (schemacs command)
     (schemacs core benchmark)
@@ -68,6 +69,7 @@
     (schemacs core easy-mmode)
     (schemacs core easymenu)
     (schemacs core eieio)
+    (schemacs core float-sup)
     (schemacs core generator)
     (schemacs core gv)
     (schemacs core icons)
@@ -103,11 +105,12 @@
     (except (schemacs disp-table)  *tab-width*)
     (schemacs dispnew)
     (schemacs doc)
-    (schemacs editfns)
+    (except (schemacs editfns)  *standard-display-table*)
     (schemacs ehelp)
     (schemacs elec-pair)
     (schemacs electric)
     (schemacs env)
+    (schemacs errors)
     (schemacs eshell em-alias)
     (schemacs eshell em-banner)
     (schemacs eshell em-basic)
@@ -124,6 +127,7 @@
     (schemacs eshell em-script)
     (schemacs eshell em-smart)
     (schemacs eshell em-term)
+    (schemacs eshell em-tramp)
     (schemacs eshell em-unix)
     (schemacs eshell em-xtra)
     (schemacs eshell esh-arg)
@@ -142,8 +146,10 @@
     (schemacs face-remap)
     (schemacs faces)
     (except (schemacs fileio)  *buffer-visited-file-modtime-function*)
+    (schemacs filelock)
+    (schemacs fileloop)
     (schemacs filenotify)
-    (except (schemacs files)  default-directory expand-file-name directory-name-p file-exists-p file-writable-p file-name-directory-part file-name-nondirectory-part)
+    (except (schemacs files)  default-directory buffer-file-truename expand-file-name directory-name-p file-exists-p file-writable-p file-name-directory-part file-name-nondirectory-part)
     (schemacs files-x)
     (schemacs filevercmp)
     (schemacs find-cmd)
@@ -167,7 +173,7 @@
     (schemacs indent)
     (except (schemacs indentc)  window-start)
     (schemacs inotify)
-    (schemacs insdel)
+    (except (schemacs insdel)  *inhibit-modification-hooks*)
     (schemacs international characters)
     (schemacs international mule)
     (schemacs international mule-cmds)
@@ -218,12 +224,14 @@
     (schemacs progmodes compile)
     (schemacs progmodes elisp-mode)
     (schemacs progmodes grep)
+    (schemacs progmodes hideshow)
     (schemacs progmodes prog-mode)
     (schemacs progmodes project)
     (schemacs progmodes scheme)
     (schemacs progmodes subword)
     (schemacs progmodes which-func)
     (schemacs progmodes xref)
+    (schemacs pulse)
     (schemacs regex-emacs)
     (schemacs region-cache)
     (schemacs repl)
@@ -238,7 +246,7 @@
     (except (schemacs simple)  *this-original-command* backward-char beginning-of-line delete-char end-of-line forward-char *page-delimiter* page-delimiter set!page-delimiter back-to-indentation self-insert-command self-insert-tab shell-command-switch mark)
     (schemacs sort)
     (except (schemacs startup)  *user-init-file* init-file-had-error daemonp)
-    (except (schemacs subr)  menu-bar-separator char-alt char-super char-hyper char-shift char-ctl char-meta parse-solitary-modifier make-ctrl-char parse-modifiers-uncached event-symbol-elements event-modifiers event-basic-type apply-modifiers event-convert-list kbd nthcdr nth)
+    (except (schemacs subr)  error user-error signal define-error error-type-p error--p error-type error-has-type-p error-slot-value error-message-string condition-case condition-case-unless-debug ignore-errors ignore-error *error-format-message-function* *error-print-function* *error-princ-function* *substitute-command-keys-function* *condition-case-debugger-function* menu-bar-separator char-alt char-super char-hyper char-shift char-ctl char-meta parse-solitary-modifier make-ctrl-char parse-modifiers-uncached event-symbol-elements event-modifiers event-basic-type apply-modifiers event-convert-list kbd nthcdr nth)
     (except (schemacs symbol-props)  get put)
     (except (schemacs syntax)  word-char? forward-word forward-word-position backward-word-position word-run-end word-run-start)
     (schemacs tab-bar)
@@ -249,6 +257,7 @@
     (schemacs test-display)
     (except (schemacs textmodes fill)  fill-common-string-prefix *inhibit-auto-fill*)
     (except (schemacs textmodes paragraphs)  *use-hard-newlines* *page-delimiter* page-delimiter set!page-delimiter)
+    (schemacs textmodes string-edit)
     (schemacs textmodes text-mode)
     (schemacs textprop)
     (schemacs theme)
@@ -263,6 +272,7 @@
     (schemacs uniquify)
     (schemacs url url-parse)
     (schemacs url url-util)
+    (schemacs userlock)
     (schemacs vc add-log)
     (schemacs vc diff)
     (schemacs vc ediff)
@@ -303,6 +313,7 @@
     %bool-vector-bits
     %bool-vector-copy
     %bool-vector-length
+    %buf-compute-unchanged!
     %buffer-modtime
     %buffer-modtime-size
     %c-caddr
@@ -322,6 +333,13 @@
     %comend-second?
     %comstart-first?
     %comstart-second?
+    %condition-data
+    %condition-descriptor
+    %condition-exception
+    %condition-matches?
+    %condition-object
+    %condition-object?
+    %condition-symbol
     %count-lines
     %crm-read
     %custom-form-value
@@ -344,7 +362,9 @@
     %frame-total-scroll-bar-cols
     %frame-vertical-scroll-bar-type
     %get-keymap
+    %glyph-char
     %gv-assq
+    %gv-emit
     %gv-get
     %gv-get-value
     %gv-register-expander!
@@ -459,6 +479,8 @@
     *ascii-downcase-table*
     *ascii-eqv-table*
     *ascii-upcase-table*
+    *ask-user-about-lock-function*
+    *ask-user-about-supersession-threat-function*
     *async-shell-command-buffer*
     *async-shell-command-display-buffer*
     *async-shell-command-width*
@@ -498,9 +520,12 @@
     *auto-revert-tail-mode-text*
     *auto-revert-use-notify*
     *auto-revert-verbose*
+    *auto-save-default*
+    *auto-save-file-name-transforms*
     *backup-extract-version-start*
     *backward-delete-char-untabify-method*
     *barf-if-buffer-read-only-function*
+    *baud-rate*
     *before-change-functions*
     *before-hack-local-variables-hook*
     *before-init-hook*
@@ -539,6 +564,7 @@
     *browse-url-url-history*
     *buffer-before-last-command-or-undo*
     *buffer-face-mode-face*
+    *buffer-file-truename-function*
     *buffer-list*
     *buffer-list-update-hook*
     *buffer-quit-function*
@@ -778,12 +804,14 @@
     *completions-format*
     *completions-header-format*
     *completions-max-height*
+    *condition-case-debugger-function*
     *confirm-kill-emacs*
     *confirm-kill-processes*
     *confirm-nonexistent-file-or-buffer*
     *connection-local-default-application*
     *connection-local-profile-name-for-setq*
     *constrain-to-field-function*
+    *create-lockfiles*
     *crm-completion-table*
     *crm-local-completion-map*
     *crm-local-must-match-map*
@@ -947,6 +975,7 @@
     *ediff-patch-default-directory-value-function*
     *ediff-patch-file-internal-function*
     *ediff-recenter-function*
+    *ediff-regions-internal-function*
     *ediff-setup-control-buffer-function*
     *ediff-skip-unsuitable-frames-function*
     *ediff-unique-buffer-name-function*
@@ -999,7 +1028,10 @@
     *enable-remote-dir-locals*
     *end-of-defun-function*
     *end-of-defun-moves-to-eol*
+    *error-format-message-function*
     *error-func*
+    *error-princ-function*
+    *error-print-function*
     *eshell--args*
     *eshell--buffered-print-current-size*
     *eshell--buffered-print-next-redisplay*
@@ -1253,6 +1285,8 @@
     *file-coding-system-alist*
     *file-name-at-point-functions*
     *file-name-handler-alist*
+    *file-precious-flag*
+    *fileloop-revert-buffers*
     *files-x-project-root-function*
     *fill-column-override*
     *fill-find-break-point-function-table*
@@ -1272,6 +1306,7 @@
     *find-file-run-dired*
     *find-grep-dired-function*
     *find-library-source-path*
+    *find-name-arg*
     *find-name-dired-function*
     *find-program*
     *find-word-boundary-function-table*
@@ -1328,6 +1363,7 @@
     *get-local-map-function*
     *get-scratch-buffer-create-function*
     *get-text-property-function*
+    *get-truename-buffer-function*
     *global-auto-revert-ignore-modes*
     *global-auto-revert-mode-text*
     *global-auto-revert-non-file-buffers*
@@ -1337,17 +1373,25 @@
     *global-mode-string*
     *goal-column*
     *graft-intervals-function*
+    *grep-command*
+    *grep-command-position*
     *grep-error-screen-columns*
     *grep-files-aliases*
+    *grep-find-command*
     *grep-find-ignored-directories*
     *grep-find-ignored-files*
+    *grep-find-template*
+    *grep-find-use-xargs*
     *grep-highlight-matches*
     *grep-match-regexp*
     *grep-read-files-function*
     *grep-scroll-output*
     *grep-search-path*
     *grep-setup-hook*
+    *grep-template*
     *grep-use-headings*
+    *grep-use-null-device*
+    *grep-use-null-filename-separator*
     *grep-window-height*
     *gui--last-selected-text-clipboard*
     *gui--last-selected-text-primary*
@@ -1371,6 +1415,17 @@
     *hl-line-face*
     *hl-line-overlay-priority*
     *hl-line-sticky-flag*
+    *hs-allow-nesting*
+    *hs-cycle-filter*
+    *hs-display-lines-hidden*
+    *hs-hide-block-behavior*
+    *hs-hide-comments-when-hiding-all*
+    *hs-indentation-respect-end-block*
+    *hs-indicator-maximum-buffer-size*
+    *hs-indicator-type*
+    *hs-isearch-open*
+    *hs-set-up-overlay*
+    *hs-show-indicators*
     *human-readable*
     *icon-preference*
     *idl-font-lock-extra-types*
@@ -1436,6 +1491,8 @@
     *interpreter-mode-alist*
     *interprogram-cut-function*
     *interprogram-paste-function*
+    *interrupt-process-functions*
+    *isearch-filter-predicate*
     *isearch-lazy-highlight*
     *iso-2022-charset-list*
     *item-properties*
@@ -1459,21 +1516,25 @@
     *kill-ring-yank-pointer*
     *kill-whole-line*
     *labeled-restrictions-remove-function*
+    *large-file-warning-threshold*
     *last-coding-system-used*
     *last-command*
     *last-command-event*
     *last-command-function*
+    *last-input-event*
     *last-input-event-function*
     *last-nonmenu-event*
     *last-read-event*
     *last-thing-searched*
     *lazy-highlight-cleanup*
     *line-measure-function*
+    *line-move-ignore-invisible*
     *line-move-visual*
     *line-number-display-limit*
     *line-number-display-limit-width*
     *line-reserve-width*
     *line-reserve-width-function*
+    *line-slices-cache*
     *line-text-measure*
     *line-unit-width*
     *line-unit-width-function*
@@ -1503,6 +1564,8 @@
     *load-suffixes*
     *local-enable-local-variables*
     *locate-with-filter-function*
+    *lock-file-function*
+    *lock-file-name-transforms*
     *log-edit-author*
     *log-edit-changelog-full-paragraphs*
     *log-edit-changelog-use-first*
@@ -1538,6 +1601,7 @@
     *magic-mode-regexp-match-limit*
     *major-mode-remap-alist*
     *major-mode-remap-defaults*
+    *make-lock-file-name-function*
     *make-marker-function*
     *man-function*
     *man-support-local-filenames-function*
@@ -1612,6 +1676,7 @@
     *mouse-leave-buffer-hook*
     *mouse-scroll-delay*
     *mouse-scroll-min-lines*
+    *multi-query-replace-map*
     *next-error-find-buffer-function*
     *next-error-found-function*
     *next-error-highlight*
@@ -1628,6 +1693,7 @@
     *numeric-uid-gid*
     *objc-font-lock-extra-types*
     *occur--final-pos*
+    *occur-edit-mode-map-parent*
     *occur-excluded-properties*
     *occur-hook*
     *occur-mode-find-occurrence-hook*
@@ -1709,19 +1775,14 @@
     *process-connection-type*
     *process-environment*
     *process-event-function*
+    *process-file-return-signal-string*
     *process-file-side-effects*
     *prog-indentation-context*
     *progress-reporter-message-function*
     *progress-reporter-update-functions*
     *project--dir-history*
-    *project--eshell-function*
-    *project--fileloop-continue-function*
-    *project--fileloop-initialize-replace-function*
-    *project--fileloop-initialize-search-function*
     *project--name-history*
     *project--within-roots-fallback*
-    *project--xref-matches-in-files-function*
-    *project--xref-show-xrefs-function*
     *project-buffers-viewer*
     *project-compilation-buffer-name-function*
     *project-current-directory-override*
@@ -1748,6 +1809,10 @@
     *project-vc-name*
     *ptrdiff-max*
     *ptrdiff-min*
+    *pulse-delay*
+    *pulse-face-duration*
+    *pulse-flag*
+    *pulse-iterations*
     *query-replace-defaults*
     *query-replace-from-to-separator*
     *query-replace-history*
@@ -1755,6 +1820,7 @@
     *query-replace-map*
     *query-replace-read-from-default*
     *query-replace-read-from-regexp-default*
+    *query-replace-skip-read-only*
     *quit-flag*
     *quit-restore-window-no-switch*
     *quit-window-hook*
@@ -1792,16 +1858,21 @@
     *remote-file-name-access-timeout*
     *remote-file-name-inhibit-cache*
     *remote-file-name-inhibit-delete-by-moving-to-trash*
+    *remote-file-name-inhibit-locks*
     *rename-non-directory-query*
     *rename-regexp-query*
     *rename-uniquely-function*
     *replace-buffer-in-windows-function*
+    *replace-re-search-function*
+    *replace-search-function*
     *require-final-newline*
     *resize-frame-windows-function*
     *resize-mini-windows*
     *reveal-around-mark*
     *reveal-auto-hide*
     *reverse-list*
+    *revert-buffer-in-progress*
+    *revert-buffer-restore-functions*
     *run-hooks-function*
     *safe-local-eval-forms*
     *safe-local-variable-directories*
@@ -1821,6 +1892,8 @@
     *search-pattern*
     *search-regs*
     *search-ring-max*
+    *search-slow-speed*
+    *search-slow-window-lines*
     *search-upper-case*
     *select-active-regions*
     *select-enable-clipboard*
@@ -1858,6 +1931,7 @@
     *shell-command-guess-open*
     *shell-command-process-filter-function*
     *shell-command-prompt-show-cwd*
+    *shell-prompt-pattern*
     *show-all*
     *show-almost-all*
     *show-help-echo-function*
@@ -1875,6 +1949,7 @@
     *show-recursive*
     *show-size*
     *show-trailing-whitespace*
+    *signal-process-functions*
     *signal-wake-function*
     *small-temporary-file-directory*
     *smerge-auto-leave*
@@ -1888,6 +1963,7 @@
     *split-string-default-separators*
     *standard-display-table*
     *standard-output*
+    *substitute-command-keys-function*
     *suppress-keymap-function*
     *switch-to-buffer-obey-display-actions*
     *switch-to-prev-buffer-skip*
@@ -2051,6 +2127,7 @@
     *undo--combining-change-calls*
     *undo-limit*
     *uniquify--rename-buffer-advice-function*
+    *unlock-file-function*
     *unread-command-events*
     *up-list-function*
     *update-search-regs-function*
@@ -2063,6 +2140,7 @@
     *use-short-answers*
     *user-emacs-directory*
     *user-init-file*
+    *userlock--handle-unlock-error-function*
     *vc-backend-function*
     *vc-delete-file-function*
     *vc-directory-exclusion-list*
@@ -2147,6 +2225,30 @@
     *x-pre-popup-menu-hook*
     *x-select-request-type*
     *x-show-tooltip-timeout*
+    *xref--hits-file-prefix*
+    *xref--hits-remote-id*
+    *xref--last-file-buffer*
+    *xref--project-combine-directories-function*
+    *xref--project-current-function*
+    *xref--project-external-roots-function*
+    *xref--project-ignores-function*
+    *xref--project-root-function*
+    *xref--project-roots-function*
+    *xref--temp-buffer-file-name*
+    *xref-after-jump-hook*
+    *xref-after-return-hook*
+    *xref-after-update-hook*
+    *xref-auto-jump-to-first-definition*
+    *xref-auto-jump-to-first-xref*
+    *xref-backend-functions*
+    *xref-current-item*
+    *xref-file-name-display*
+    *xref-history-storage*
+    *xref-prompt-for-identifier*
+    *xref-references-in-directory-function*
+    *xref-show-definitions-function*
+    *xref-show-xrefs-function*
+    *xref-truncation-width*
     *y-or-n-p-function*
     *yank-pop-change-selection*
     /=
@@ -2279,6 +2381,7 @@
     abbrev-table-put
     abbreviate-file-name
     abbrevs-changed
+    abort-if-file-too-large
     abort-recursive-edit
     accept-change-group
     accept-process-output
@@ -2302,6 +2405,7 @@
     add-log--pseudo-changelog-buffer-name
     add-log-buffer-file-name-function
     add-log-current-defun
+    add-log-current-defun-function
     add-log-edit-next-comment
     add-log-edit-prev-comment
     add-log-file-name
@@ -2440,6 +2544,10 @@
     apropos-words-to-regexp
     aref
     aset
+    ask-user-about-lock
+    ask-user-about-lock-help
+    ask-user-about-supersession-help
+    ask-user-about-supersession-threat
     aspect-to-inotifymask
     assign-row
     assoc-default
@@ -2447,6 +2555,7 @@
     assoc-string
     assq-delete-all
     async-shell-command
+    async-shell-command-mode
     atom
     atomic-change-group
     attribute-value
@@ -2852,12 +2961,16 @@
     buffer-file-coding-system
     buffer-file-name
     buffer-file-read-only
+    buffer-file-truename
     buffer-fill-column
+    buffer-fringes-outside-margins
+    buffer-has-overlays?
     buffer-hash
     buffer-hscroll-margin
     buffer-hscroll-step
     buffer-intervals
     buffer-left-margin
+    buffer-left-margin-width
     buffer-line-statistics
     buffer-line-texts
     buffer-line-texts-at
@@ -2865,6 +2978,8 @@
     buffer-list-alist
     buffer-live-p
     buffer-local-keymap
+    buffer-local-restore-state
+    buffer-local-set-state
     buffer-local-value
     buffer-local-variables
     buffer-markers
@@ -2882,6 +2997,7 @@
     buffer-posn-from-coords
     buffer-pt
     buffer-read-only?
+    buffer-right-margin-width
     buffer-saved-size
     buffer-size
     buffer-stale--default-function
@@ -2897,6 +3013,7 @@
     buffer-text-chars-modiff
     buffer-text-clear!
     buffer-text-delete!
+    buffer-text-end-unchanged
     buffer-text-for-each
     buffer-text-gap-size
     buffer-text-gpt
@@ -2907,12 +3024,14 @@
     buffer-text-markers
     buffer-text-modiff
     buffer-text-overlay-modiff
+    buffer-text-overlay-unchanged-modiff
     buffer-text-ref
     buffer-text-set!
     buffer-text-store
     buffer-text-substring
     buffer-text-to-code-points
     buffer-text-type?
+    buffer-text-unchanged-modiff
     buffer-text-z
     buffer-truncate-lines
     buffer-visited-file-modtime
@@ -4018,6 +4137,7 @@
     clear-realized-face-cache!
     clear-string
     clear-to-end!
+    clear-visited-file-modtime
     clone
     clone-indirect-buffer
     clone-indirect-buffer-other-window
@@ -4046,8 +4166,49 @@
     coding-system?
     coding-write-char
     collapse-delayed-warnings
+    color-blend
+    color-cie-de2000
+    color-cie-epsilon
+    color-cie-kappa
+    color-clamp
+    color-complement
+    color-complement-hex
+    color-d50-xyz
+    color-d55-xyz
+    color-d65-xyz
+    color-d75-xyz
     color-dark-p
+    color-darken-hsl
+    color-darken-name
+    color-desaturate-hsl
+    color-desaturate-name
+    color-gradient
+    color-hsl-to-rgb
+    color-hue-to-rgb
+    color-lab-to-lch
+    color-lab-to-srgb
+    color-lab-to-xyz
+    color-lch-to-lab
+    color-lighten-hsl
+    color-lighten-name
+    color-name-to-rgb
+    color-oklab-to-srgb
+    color-oklab-to-xyz
+    color-rgb-to-hex
+    color-rgb-to-hsl
+    color-rgb-to-hsv
+    color-saturate-hsl
+    color-saturate-name
+    color-srgb-to-lab
+    color-srgb-to-oklab
+    color-srgb-to-xyz
+    color-values
     color-values-from-color-spec
+    color-xyy-to-xyz
+    color-xyz-to-lab
+    color-xyz-to-oklab
+    color-xyz-to-srgb
+    color-xyz-to-xyy
     column-number-mode
     column-number-mode-variable
     column-width
@@ -4462,6 +4623,8 @@
     cond*-subpat
     cond*-un-backquote-list*
     cond-e
+    condition-case
+    condition-case-unless-debug
     confirm-nonexistent-file-or-buffer
     connection-local-criteria
     connection-local-criteria-alist
@@ -4489,10 +4652,12 @@
     copy-face
     copy-file
     copy-file-locals-to-dir-locals
+    copy-glyph-row!
     copy-hash-table
     copy-interval-parent
     copy-intervals
     copy-intervals-to-string
+    copy-intervals-with-tail
     copy-keymap
     copy-marker
     copy-overlay
@@ -4506,6 +4671,7 @@
     count-screen-lines
     create-file-buffer
     create-image
+    create-lockfiles
     create-root-interval
     crm--collection-fn
     crm--completion-command
@@ -4879,6 +5045,7 @@
     decf
     decode-char
     decode-coding-bytes
+    decode-coding-region
     decode-coding-string
     decode-eol
     decode-time
@@ -4922,6 +5089,7 @@
     define-completion-category
     define-custom
     define-derived-mode
+    define-error
     define-fringe-bitmap
     define-globalized-minor-mode
     define-icon
@@ -4940,6 +5108,7 @@
     defsubst
     defvar-keymap
     defvaralias
+    degrees-to-radians
     del-range
     del-range-1
     del-range-2
@@ -5023,6 +5192,8 @@
     destroy-fringe-bitmap
     detach-marker
     detect-coding-bytes
+    detect-coding-region
+    detect-coding-string
     detect-coding-system
     detect-eol
     diff
@@ -5153,17 +5324,21 @@
     dired-do-create-files
     dired-do-create-files-regexp
     dired-do-delete
+    dired-do-find-regexp
+    dired-do-find-regexp-and-replace
     dired-do-flagged-delete
     dired-do-hardlink
     dired-do-hardlink-regexp
     dired-do-open
     dired-do-print
+    dired-do-query-replace-regexp
     dired-do-redisplay
     dired-do-relsymlink
     dired-do-relsymlink-regexp
     dired-do-rename
     dired-do-rename-regexp
     dired-do-revert-buffer
+    dired-do-search
     dired-do-shell-command
     dired-do-symlink
     dired-do-symlink-regexp
@@ -5428,6 +5603,7 @@
     display-show-tip
     display-startup-screen
     display-supports-face-attributes-p
+    display-table-slot
     display-text-width
     display-tty-menu-item
     display-warning
@@ -5967,6 +6143,9 @@
     ediff-regexp-hide-B
     ediff-regexp-hide-C
     ediff-region-help-echo
+    ediff-regions-internal
+    ediff-regions-linewise
+    ediff-regions-wordwise
     ediff-registry-action
     ediff-registry-buffer
     ediff-registry-setup-hook
@@ -6139,8 +6318,11 @@
     ediff-window-ok-for-display
     ediff-window-setup-function
     ediff-window-visible-p
+    ediff-windows
     ediff-windows-job
     ediff-windows-job-value
+    ediff-windows-linewise
+    ediff-windows-wordwise
     ediff-with-current-buffer
     ediff-with-live-window
     ediff-word-1
@@ -6284,7 +6466,12 @@
     erase-buffer
     erase-window-cursor!
     erevision
+    error
+    error--p
+    error-has-type-p
     error-message-string
+    error-slot-value
+    error-type
     error-type-p
     eshell
     eshell--after-range-token-regexp
@@ -6312,6 +6499,7 @@
     eshell--local-vars
     eshell--mark-as-output
     eshell--mark-yanked-as-output
+    eshell--method-wrap-directory
     eshell--non-special-inside-quote-regexp
     eshell--non-special-outside-quote-regexp
     eshell--numeric-string-p
@@ -6969,6 +7157,7 @@
     eshell-this-command-hook
     eshell-to-flat-string
     eshell-toggle-direct-send
+    eshell-tramp-initialize
     eshell-truncate-buffer
     eshell-under-windows-p
     eshell-unescape-inner-double-quote
@@ -7030,6 +7219,7 @@
     eshell/define
     eshell/diff
     eshell/dirs
+    eshell/doas
     eshell/du
     eshell/echo
     eshell/egrep
@@ -7072,7 +7262,9 @@
     eshell/set-exclusive-or
     eshell/setq
     eshell/source
+    eshell/su
     eshell/substitute
+    eshell/sudo
     eshell/time
     eshell/umask
     eshell/union
@@ -7139,7 +7331,9 @@
     face-differs-from-default-p
     face-documentation
     face-equal
+    face-extend-p
     face-foreground
+    face-id
     face-inverse-video-p
     face-list
     face-list-p
@@ -7164,6 +7358,7 @@
     face-user-default-spec
     face-valid-attribute-values
     facep
+    fboundp
     fetch-char
     field-at-pos
     field-beginning
@@ -7171,6 +7366,7 @@
     field-string
     field-string-no-properties
     file-accessible-directory-p
+    file-acl
     file-already-exists-error
     file-already-exists-filename
     file-already-exists-message
@@ -7195,11 +7391,13 @@
     file-executable-p
     file-exists-p
     file-expand-wildcards
+    file-extended-attributes
     file-group-gid
     file-in-directory-p
     file-local-copy
     file-local-name
     file-local-variables-alist
+    file-locked-p
     file-modes
     file-modes-char-to-right
     file-modes-char-to-who
@@ -7255,10 +7453,12 @@
     file-notify-rm-all-watches
     file-notify-rm-watch
     file-notify-valid-p
+    file-ownership-preserved-p
     file-readable-p
     file-regular-p
     file-relative-name
     file-remote-p
+    file-selinux-context
     file-size-human-readable
     file-size-human-readable-iec
     file-symlink-p
@@ -7267,11 +7467,23 @@
     file-user-uid
     file-writable-p
     file-write-protected?
+    fileloop--case-fold
+    fileloop--freshly-initialized
+    fileloop--iterator
+    fileloop--list-to-iterator
+    fileloop--operate-function
+    fileloop--scan-function
+    fileloop-continue
+    fileloop-initialize
+    fileloop-initialize-replace
+    fileloop-initialize-search
+    fileloop-next-file
     files--buffers-needing-to-be-saved
     files--message
     files--name-absolute-system-p
     files--recursively
     files--splice-dirname-file
+    files--transform-file-name
     files--use-insert-directory-program-p
     fill-column
     fill-comment-paragraph
@@ -7362,6 +7574,8 @@
     fixup-whitespace
     flatten-tree
     float
+    float-e
+    float-pi
     float-time
     floatp
     flush-display!
@@ -7606,6 +7820,7 @@
     get-selection
     get-specified-cursor-type
     get-text-property
+    get-truename-buffer
     get-unused-category
     get-window-cursor-type
     get-window-with-predicate
@@ -7639,10 +7854,13 @@
     global-text-scale-adjust--increment-factor
     global-text-scale-adjust-limits
     global-text-scale-adjust-resizes-frames
+    global-xref-mouse-mode
+    global-xref-mouse-mode-variable
     glyph-area-text
     glyph-char
     glyph-char-and-face-equal?
     glyph-equal?
+    glyph-face
     glyph-face-id
     glyph-matrix-height
     glyph-matrix-row
@@ -7663,6 +7881,7 @@
     glyph-row-fill-line?
     glyph-row-fringe-bitmap-periodic?
     glyph-row-glyphs
+    glyph-row-has-overlay-strings?
     glyph-row-hash
     glyph-row-height
     glyph-row-indicate-bob?
@@ -7709,16 +7928,21 @@
     graphicp
     grep--filter-list-by-dir
     grep--heading-filter
+    grep-apply-setting
     grep-compilation-transform-finished-rules
+    grep-compute-defaults
     grep-context-face
     grep-error
     grep-error-face
     grep-exit-message
+    grep-expand-template
     grep-files-history
     grep-filter
     grep-find-ignored-files
     grep-first-column
+    grep-hello-file
     grep-hit-face
+    grep-host-defaults-alist
     grep-last-buffer
     grep-match-face
     grep-mode
@@ -7726,12 +7950,17 @@
     grep-mode-map
     grep-mode-tool-bar-map
     grep-num-matches-found
+    grep-probe
     grep-process-setup
     grep-program
+    grep-quoting-style
     grep-read-files
     grep-read-files--default
     grep-regexp-alist
     grep-regexp-history
+    group-gid
+    group-name
+    group-real-gid
     grow-mini-window
     gtkdoc-font-lock-doc-comments
     gtkdoc-font-lock-doc-protection
@@ -7853,6 +8082,89 @@
     hook-name-setter
     hook-name-value
     hook-value
+    hs--add-indicators
+    hs--discard-overlay-before-changes
+    hs--filter-function
+    hs--get-ellipsis
+    hs--make-indicators-overlays
+    hs--refresh-indicators
+    hs--set-variable
+    hs--toggle-all-state
+    hs-add-cycle-binding
+    hs-adjust-block-beginning
+    hs-adjust-block-beginning-function
+    hs-adjust-block-end-function
+    hs-already-hidden-p
+    hs-block-end-regexp
+    hs-block-positions
+    hs-block-start-mdata-select
+    hs-block-start-regexp
+    hs-c-like-adjust-block-beginning
+    hs-c-start-regexp
+    hs-cycle
+    hs-discard-overlays
+    hs-ellipsis
+    hs-find-block-beg-fn--default
+    hs-find-block-beginning
+    hs-find-block-beginning-func
+    hs-find-block-beginning-function
+    hs-find-next-block
+    hs-find-next-block-fn--default
+    hs-find-next-block-func
+    hs-find-next-block-function
+    hs-forward-sexp
+    hs-forward-sexp-func
+    hs-forward-sexp-function
+    hs-get-first-block-on-line
+    hs-get-near-block
+    hs-grok-mode-type
+    hs-headline
+    hs-hide-all
+    hs-hide-all-non-comment-function
+    hs-hide-block
+    hs-hide-block-at-point
+    hs-hide-comment-region
+    hs-hide-hook
+    hs-hide-initial-comment-block
+    hs-hide-level
+    hs-hide-level-recursive
+    hs-hideable-block-p
+    hs-hideable-region-p
+    hs-indentation--store-vars
+    hs-indentation-mode
+    hs-indentation-mode-hook
+    hs-indentation-mode-variable
+    hs-indentation-respect-end-block
+    hs-indicator-hide
+    hs-indicator-mouse-toggle-hiding
+    hs-indicator-show
+    hs-indicator-type
+    hs-indicators-map
+    hs-inside-comment-p
+    hs-inside-comment-p--default
+    hs-inside-comment-predicate
+    hs-isearch-show
+    hs-isearch-show-temporary
+    hs-life-goes-on
+    hs-looking-at-block-start-p--default
+    hs-looking-at-block-start-p-func
+    hs-looking-at-block-start-predicate
+    hs-make-overlay
+    hs-minor-mode
+    hs-minor-mode-hook
+    hs-minor-mode-map
+    hs-minor-mode-menu
+    hs-minor-mode-variable
+    hs-mouse-toggle-hiding
+    hs-overlay-at
+    hs-prefix-map
+    hs-show-all
+    hs-show-block
+    hs-show-hook
+    hs-special-modes-alist
+    hs-toggle-all
+    hs-toggle-hiding
+    hs-treesit-things
     hscroll-line-slice
     icon-complete-spec
     icon-documentation
@@ -7878,6 +8190,7 @@
     idl-mode-syntax-table
     if-let*
     ignore
+    ignore-error
     ignore-errors
     image-mask-p
     image-property
@@ -8003,8 +8316,10 @@
     internal-complete-buffer
     internal-complete-buffer-except
     internal-copy-lisp-face
+    internal-default-interrupt-process
     internal-default-process-filter
     internal-default-process-sentinel
+    internal-default-signal-process
     internal-describe-syntax-value
     internal-get-lisp-face-attribute
     internal-lisp-face-attribute-values
@@ -8061,6 +8376,7 @@
     isearch-dehighlight
     isearch-describe-mode
     isearch-error
+    isearch-filter-predicate
     isearch-filter-visible
     isearch-forward
     isearch-forward-regexp
@@ -8404,6 +8720,9 @@
     locate-file-internal
     locate-library
     locate-user-emacs-file
+    lock-buffer
+    lock-file
+    lock-file-mode
     log-edit
     log-edit--insert-filled-defuns
     log-edit--make-header-line
@@ -8520,6 +8839,7 @@
     major-mode
     major-mode-remap
     make-abbrev-table
+    make-auto-save-file-name
     make-backup-file-name
     make-backup-file-name--default-function
     make-backup-file-name-1
@@ -8540,6 +8860,7 @@
     make-diff-context
     make-directory
     make-directory-internal
+    make-display-table
     make-easy-menu-box
     make-empty-face
     make-empty-file
@@ -8555,6 +8876,7 @@
     make-frame-window
     make-fringe-draw-params
     make-glyph
+    make-glyph-code
     make-glyph-matrix
     make-glyph-row
     make-hash-table
@@ -8564,6 +8886,7 @@
     make-keymap
     make-lisp-time
     make-local-variable
+    make-lock-file-name
     make-marker
     make-menu-state
     make-mode-line-mouse-map
@@ -9002,6 +9325,7 @@
     number-or-marker-p
     number-sequence
     number-to-string
+    numberp
     objc-font-lock-keywords
     objc-font-lock-keywords-1
     objc-font-lock-keywords-2
@@ -9022,8 +9346,13 @@
     occur--targets-start
     occur-1
     occur-accumulate-lines
+    occur-after-change-function
+    occur-cease-edit
     occur-collect-regexp-history
     occur-context-lines
+    occur-edit-mode
+    occur-edit-mode-hook
+    occur-edit-mode-map
     occur-engine
     occur-engine-add-prefix
     occur-engine-line
@@ -9201,6 +9530,7 @@
     pending-uarg
     percent99
     perform-replace
+    pi
     pike-font-lock-keywords
     pike-font-lock-keywords-1
     pike-font-lock-keywords-2
@@ -9504,6 +9834,19 @@
     propertized-buffer-identification
     provide-theme
     provided-mode-derived-p
+    pulse-available-p
+    pulse-command-advice-flag
+    pulse-faces
+    pulse-line-hook-function
+    pulse-momentary-highlight-one-line
+    pulse-momentary-highlight-overlay
+    pulse-momentary-highlight-region
+    pulse-momentary-iteration
+    pulse-momentary-overlay
+    pulse-momentary-timer
+    pulse-momentary-unhighlight
+    pulse-reset-face
+    pulse-tick
     purecopy
     push
     push-button
@@ -9531,10 +9874,12 @@
     quit-window
     quit-windows-on
     quoted-insert
+    radians-to-degrees
     raise-frame
     rarely-quit
     rassoc
     rassq
+    rassq-delete-all
     raw-cursor-to!
     rcs-ediff-view-revision
     re-charset-classes
@@ -9580,6 +9925,7 @@
     read--expression
     read--expression-map
     read--expression-try-read
+    read--potential-mouse-event
     read-answer
     read-answer-short
     read-buffer
@@ -9587,6 +9933,7 @@
     read-buffer-to-switch
     read-char-choice
     read-char-event
+    read-char-exclusive
     read-char-from-minibuffer
     read-coding-system
     read-command
@@ -9630,6 +9977,7 @@
     read-regexp
     read-shell-command
     read-string
+    read-string-from-buffer
     read-symbol-shorthands
     read-variable
     read-wait-ms
@@ -9649,6 +9997,7 @@
     recursion-depth
     recursive-edit
     recursive-edit-1
+    redisplay
     redisplay--highlight-overlay-function
     redisplay--highlight-region-function-value
     redisplay--unhighlight-overlay-function
@@ -9731,12 +10080,14 @@
     reverse-region
     revert-buffer
     revert-buffer--default
+    revert-buffer-restore-read-only
     revert-buffer-with-coding-system
     revert-without-query
     rfc2104-hash
     rfc2104-ipad
     rfc2104-opad
     rfc822-goto-eoh
+    rgrep-find-ignored-directories
     right-char
     ring-bell-function
     ring-convert-sequence-to-ring
@@ -9763,6 +10114,7 @@
     risky-local-variable-p
     rmc--add-key-description
     rmc--show-help
+    row-content-equal?
     row-equal?
     row-hash
     rows-above
@@ -9860,17 +10212,21 @@
     scroll-to-cursor!
     scroll-up
     scroll-up-command
+    scroll-window-bits!
     search-backward
+    search-backward-regexp
     search-default-mode
     search-failed-error
     search-failed-string
     search-failed?
     search-forward
+    search-forward-regexp
     search-invisible
     search-ring
     search-ring-yank-pointer
     seconds-to-string
     seconds-to-time
+    secure-hash-algorithms
     select-enable-clipboard
     select-enable-primary
     select-frame
@@ -10010,6 +10366,7 @@
     set!adaptive-fill-first-line-regexp
     set!adaptive-fill-mode
     set!adaptive-fill-regexp
+    set!add-log-current-defun-function
     set!ansi-color-apply-face-function
     set!ansi-color-context
     set!ansi-color-context-region
@@ -10045,25 +10402,31 @@
     set!buffer-file-name
     set!buffer-file-read-only
     set!buffer-fill-column
+    set!buffer-fringes-outside-margins
     set!buffer-hscroll-margin
     set!buffer-hscroll-step
     set!buffer-intervals
     set!buffer-left-margin
+    set!buffer-left-margin-width
     set!buffer-local-keymap
     set!buffer-markers
     set!buffer-name
     set!buffer-overwrite-mode
     set!buffer-pt
     set!buffer-read-only
+    set!buffer-right-margin-width
     set!buffer-saved-size
     set!buffer-stale-function
     set!buffer-tab-width
     set!buffer-text-beg-unchanged
     set!buffer-text-chars-modiff
+    set!buffer-text-end-unchanged
     set!buffer-text-intervals
     set!buffer-text-markers
     set!buffer-text-modiff
     set!buffer-text-overlay-modiff
+    set!buffer-text-overlay-unchanged-modiff
+    set!buffer-text-unchanged-modiff
     set!buffer-truncate-lines
     set!buffer-word-wrap
     set!buffer-zv
@@ -10189,6 +10552,7 @@
     set!compilation-messages-start
     set!compilation-search-path
     set!connection-local-variables-alist
+    set!create-lockfiles
     set!custom--listed-themes
     set!custom-command-buttons
     set!custom-dirlocals-file-widget
@@ -10404,12 +10768,34 @@
     set!fringe-indicator-alist
     set!global-auto-revert-ignore-buffer
     set!global-hl-line-mode-variable!
+    set!global-xref-mouse-mode-variable!
     set!help-xref-forward-stack
     set!help-xref-stack
     set!help-xref-stack-item
     set!history-entries
     set!hl-line-mode-variable!
     set!hl-line-overlay-buffer
+    set!hs--toggle-all-state
+    set!hs-adjust-block-beginning
+    set!hs-adjust-block-beginning-function
+    set!hs-adjust-block-end-function
+    set!hs-block-end-regexp
+    set!hs-block-start-mdata-select
+    set!hs-block-start-regexp
+    set!hs-c-start-regexp
+    set!hs-find-block-beginning-func
+    set!hs-find-block-beginning-function
+    set!hs-find-next-block-func
+    set!hs-find-next-block-function
+    set!hs-forward-sexp-func
+    set!hs-forward-sexp-function
+    set!hs-indentation--store-vars
+    set!hs-indentation-respect-end-block
+    set!hs-indicator-type
+    set!hs-inside-comment-predicate
+    set!hs-looking-at-block-start-p-func
+    set!hs-looking-at-block-start-predicate
+    set!hs-treesit-things
     set!imenu--index-alist
     set!imenu--menubar-keymap!
     set!imenu-case-fold-search
@@ -10431,6 +10817,7 @@
     set!interval-right
     set!interval-total-length
     set!interval-up
+    set!isearch-filter-predicate
     set!itree-node-begin
     set!itree-node-end
     set!itree-node-left
@@ -10599,6 +10986,7 @@
     set!window-parent
     set!window-top
     set!window-width
+    set!xref-mouse-mode-variable!
     set-auto-coding
     set-auto-mode
     set-auto-mode--apply-alist
@@ -10618,8 +11006,17 @@
     set-coding-system-map
     set-default
     set-default-file-modes
+    set-display-table-slot
     set-face-attribute
+    set-face-background
+    set-face-extend
+    set-face-foreground
+    set-face-inverse-video
+    set-face-underline
+    set-file-acl
+    set-file-extended-attributes
     set-file-modes
+    set-file-selinux-context
     set-file-times
     set-fill-column
     set-frame-garbaged!
@@ -10649,6 +11046,7 @@
     set-glyph-row-fill-line!
     set-glyph-row-fringe-bitmap-periodic!
     set-glyph-row-glyphs!
+    set-glyph-row-has-overlay-strings!
     set-glyph-row-hash!
     set-glyph-row-height!
     set-glyph-row-indicate-bob!
@@ -10813,6 +11211,7 @@
     shell-command-mode
     shell-command-on-region
     shell-command-regexp
+    shell-command-save-pos-or-erase
     shell-command-sentinel
     shell-command-separator-regexp
     shell-command-set-point-after-cmd
@@ -10876,7 +11275,6 @@
     shell-process-cd
     shell-process-popd
     shell-process-pushd
-    shell-prompt-pattern
     shell-pushd-dextract
     shell-pushd-dunique
     shell-pushd-regexp
@@ -10924,6 +11322,8 @@
     shrink-mini-window
     shrink-window
     shrink-window-horizontally
+    shrink-window-if-larger-than-buffer
+    signal
     signal-after-change
     signal-before-change
     signal-process
@@ -11063,6 +11463,9 @@
     ssymbol
     standard-case-table
     standard-category-table
+    standard-display-ascii
+    standard-display-default
+    standard-display-unicode-special-glyphs
     standard-fringe-bitmap-count
     standard-syntax-runs
     standard-syntax-table
@@ -11082,6 +11485,16 @@
     string-chop-newline
     string-clean-whitespace
     string-collate-lessp
+    string-edit
+    string-edit-abort
+    string-edit-done
+    string-edit-minor-mode
+    string-edit-minor-mode-hook
+    string-edit-minor-mode-map
+    string-edit-minor-mode-variable
+    string-edit-mode
+    string-edit-mode-hook
+    string-edit-mode-map
     string-empty-p
     string-equal
     string-equal-ignore-case
@@ -11099,6 +11512,7 @@
     string-pixel-width
     string-prefix-p
     string-property-run-at
+    string-remove-prefix
     string-remove-suffix
     string-replace
     string-search
@@ -12129,6 +12543,7 @@
     tty-type
     tty-weight-number
     turn-off-auto-fill
+    turn-off-hideshow
     turn-on-auto-fill
     turn-on-auto-revert-mode
     turn-on-auto-revert-tail-mode
@@ -12202,6 +12617,8 @@
     unjustify-current-line
     unjustify-region
     unless-e
+    unlock-buffer
+    unlock-file
     unrecord-window-buffer
     unregister-hook!
     untabify
@@ -12262,7 +12679,11 @@
     user-full-name
     user-login-name
     user-mail-address
+    user-real-uid
     user-uid
+    userlock--ask-user-about-supersession-threat
+    userlock--check-content-unchanged
+    userlock--handle-unlock-error
     validate-interval-range
     validate-plist
     validate-region
@@ -12276,6 +12697,7 @@
     vc-call-backend
     vc-default-ignore-completion-table
     vc-default-project-list-files
+    vc-default-registered
     vc-default-responsible-p
     vc-dir
     vc-do-command
@@ -12293,6 +12715,7 @@
     vc-git-command
     vc-git-find-ignore-file
     vc-git-project-list-files
+    vc-git-registered
     vc-git-responsible-p
     vc-git-root
     vc-hg--command-1
@@ -12303,6 +12726,7 @@
     vc-hg-root
     vc-latest-version
     vc-make-backend-sym
+    vc-registered
     vc-responsible-backend
     vc-revision-other-window
     vc-symbolic-working-revision
@@ -13006,6 +13430,7 @@
     with-syntax-table
     with-temp-buffer
     with-temp-file
+    with-temp-message
     with-timeout
     with-timeout-suspend
     with-timeout-unsuspend
@@ -13052,7 +13477,133 @@
     xdg-user-dir
     xdg-user-dirs
     xor
+    xref--add-log-current-defun
+    xref--alistify
+    xref--buf-pairs-iterator
+    xref--collect-matches
+    xref--collect-matches-1
+    xref--completing-read-group
+    xref--convert-hits
+    xref--create-fetcher
+    xref--find-definitions
+    xref--find-file-buffer
     xref--find-ignores-arguments
+    xref--find-xrefs
+    xref--goto-char
+    xref--goto-location
+    xref--history
+    xref--imenu-extract-index-name
+    xref--imenu-prev-index-position
+    xref--insert-propertized
+    xref--item-at-point
+    xref--not-found-error
+    xref--outdated-p
+    xref--parse-hits
+    xref--process-file-region
+    xref--prompt-p
+    xref--query-replace-1
+    xref--read-identifier-history
+    xref--read-kind
+    xref--read-pattern-history
+    xref--regexp-syntax-dependent-p
+    xref--regexp-to-extended
+    xref--search-property
+    xref--set-arrow
+    xref--show-location
+    xref--show-xref-buffer
+    xref--show-xrefs
+    xref--sort-hits
+    xref--transient-buffer-mode
+    xref--transient-buffer-mode-hook
+    xref--transient-buffer-mode-map
+    xref--xref-buffer-mode
+    xref--xref-buffer-mode-hook
+    xref--xref-buffer-mode-map
+    xref-apropos-regexp
+    xref-backend-apropos
+    xref-backend-definitions
+    xref-backend-identifier-at-point
+    xref-backend-identifier-completion-ignore-case
+    xref-backend-identifier-completion-predicate
+    xref-backend-identifier-completion-table
+    xref-backend-references
+    xref-backend-xref-kinds
+    xref-backend-xrefs-by-kind
+    xref-bogus-location
+    xref-bogus-location-message
+    xref-buffer-location
+    xref-buffer-location-buffer
+    xref-buffer-location-position
+    xref-buffer-name
+    xref-change-to-xref-edit-mode
+    xref-clear-marker-stack
+    xref-edit--before-change-function
+    xref-edit--prepare-buffer-done
+    xref-edit-mode
+    xref-edit-mode-hook
+    xref-edit-mode-map
+    xref-edit-save-changes
+    xref-file-location
+    xref-file-location-column
+    xref-file-location-file
+    xref-file-location-line
+    xref-find-apropos
+    xref-find-backend
+    xref-find-by-kind
+    xref-find-definitions
+    xref-find-definitions-at-mouse
+    xref-find-definitions-other-frame
+    xref-find-definitions-other-window
+    xref-find-references
+    xref-find-references-and-replace
+    xref-find-references-at-mouse
+    xref-forward-history-empty-p
+    xref-global-history
+    xref-go-back
+    xref-go-forward
+    xref-goto-xref
+    xref-item-location
+    xref-item-summary
+    xref-location-group
+    xref-location-line
+    xref-location-marker
+    xref-make
+    xref-make-bogus-location
+    xref-make-buffer-location
+    xref-make-file-location
+    xref-make-match
+    xref-marker-stack-empty-p
+    xref-match-item-length
+    xref-match-item-location
+    xref-match-item-summary
+    xref-match-length
+    xref-matches-in-directory
+    xref-matches-in-files
+    xref-mouse-mode
+    xref-mouse-mode-map
+    xref-mouse-mode-variable
+    xref-next-group
+    xref-next-line
+    xref-pop-to-location
+    xref-prev-group
+    xref-prev-line
+    xref-pulse-momentarily
+    xref-push-marker-stack
+    xref-query-replace-in-results
+    xref-quit-and-goto-xref
+    xref-read-identifier
+    xref-references-in-directory
+    xref-references-in-directory-grep
+    xref-references-in-directory-semantic
+    xref-revert-buffer
+    xref-revert-buffer-restore-point
+    xref-select-and-show-xref
+    xref-show-definitions-buffer
+    xref-show-definitions-buffer-at-bottom
+    xref-show-definitions-completing-read
+    xref-show-location-at-point
+    xref-show-xrefs
+    xref-window-local-history
     xselect--encode-string
     xselect--int-to-cons
     xselect-convert-to-atom

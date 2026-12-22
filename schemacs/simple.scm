@@ -51,6 +51,7 @@
     ;; branch below is what reads it - the same questions asked of the
     ;; same buffer, and `simple.el' is above both.
     (only (schemacs fileio) visited-file-modtime)
+    (only (schemacs filelock) unlock-buffer)
     (only (schemacs timefns) time-equal-p)
     (only (schemacs frame)
          *current-frame* *echo-area-buffer* display-selections-p
@@ -278,7 +279,7 @@
    decoded-time-day decoded-time-month decoded-time-year
    decoded-time-weekday decoded-time-dst decoded-time-zone
    string-empty-p
-   *process-file-side-effects*
+   *process-file-side-effects* *process-file-return-signal-string*
    fundamental-mode
    special-mode special-mode-hook special-mode-map
    ;; `casefiddle.c`'s two region commands, defined here because they
@@ -330,7 +331,8 @@
    ;; (`simple.el:7811-7866'). `next-line' and `previous-line' are
    ;; `line-move' with a sign, as they are in Emacs.
    line-move line-move-1 line-move-visual move-beginning-of-line
-   *line-move-visual* *goal-column* *track-eol* widen-automatically
+   *line-move-visual* *line-move-ignore-invisible* *goal-column* *track-eol*
+   widen-automatically
    ;; completion.el's - `simple.el`'s `completion-auto-wrap`
    *completion-auto-wrap*
    ;; Visual Line mode (`simple.el:8580-8785') and the commands its map
@@ -351,7 +353,8 @@
    ;; prompt) reads; `shell-command-switch` is re-exported from
    ;; `callproc.scm`, where its only reader lives.
    shell-command-to-string shell-command-buffer-name
-   shell-command-buffer-name-async *shell-command-default-error-buffer*
+   shell-command-buffer-name-async async-shell-command-mode
+   *shell-command-default-error-buffer*
    *shell-command-prompt-show-cwd* shell-command-switch
    *shell-command-function*
    overwrite-mode binary-overwrite-mode
@@ -688,6 +691,20 @@ presented."
     ;; buffer (`info.el`'s `setq-local`) writes the buffer-local slot this
     ;; tree reads separately.
 
+    (define-custom *line-move-ignore-invisible* #t
+      "Non-nil means commands that move by lines ignore invisible newlines.
+When this option is non-nil, \\[next-line], \\[previous-line], \\[move-end-of-line], and \\[move-beginning-of-line] behave
+as if newlines that are invisible didn't exist, and count
+only visible newlines.  Thus, moving across 2 newlines
+one of which is invisible will be counted as a one-line move.
+Also, a non-nil value causes invisible text to be ignored when
+counting columns for the purposes of keeping point in the same
+column by \\[next-line] and \\[previous-line].
+
+Outline mode sets this."
+      :type 'boolean
+      :group 'editing-basics)
+
     (define-custom *line-move-visual* #t
       "When non-nil, `line-move' moves point by visual lines.
 This movement is based on where the cursor is displayed on the
@@ -810,12 +827,16 @@ This has no effect when the variable `line-move-visual' is non-nil."
       ;; lines and then to the goal column on the line it reaches - the
       ;; second half is `line-move-finish' (`:8333') in Emacs.
       ;;
-      ;; Not carried, because this tree has none of them: invisible text,
-      ;; `selective-display', fields and intangibility. The C's two loops,
-      ;; one per direction, are the one walk here.
+      ;; Invisible whole lines are skipped when `line-move-ignore-invisible'
+      ;; is non-nil: the C's forward and backward loops each count only
+      ;; visible newlines. `selective-display', fields and intangibility
+      ;; are not carried (named departures).
       ;;--------------------------------------------------------------
       (let* ((ed (current-buffer))
              (forward? (> arg 0))
+             (ignore (buffer-local-value (current-buffer)
+                                         'line-move-ignore-invisible
+                                         (*line-move-ignore-invisible*)))
              (goal (if (memq (*last-command*) (list next-line previous-line))
                        (*temporary-goal-column*)
                        (let ((g (if (and (buffer-local-value
@@ -840,6 +861,15 @@ This has no effect when the variable `line-move-visual' is non-nil."
               (if next
                   (begin
                     (set-point ed next)
+                    ;; Skip invisible whole lines.
+                    (when ignore
+                      (let skip ()
+                        (when (and (< (point) (buffer-z ed))
+                                   (invisible-p (point)))
+                          (let ((nl (text-editor-get-end-of-line ed (point))))
+                            (if (< nl (buffer-z ed))
+                                (begin (set-point ed (+ nl 1)) (skip))
+                                (set-point ed (buffer-z ed)))))))
                     (loop (- left 1) (+ moved 1)))
                   (begin
                     ;; Emacs goes to the end of the buffer there, which is
@@ -853,6 +883,16 @@ This has no effect when the variable `line-move-visual' is non-nil."
               (if (> start (buffer-beg ed))
                   (begin
                     (set-point ed (text-editor-get-start-of-line ed (- start 1)))
+                    ;; Skip invisible whole lines backwards.
+                    (when ignore
+                      (let skip ()
+                        (when (and (> (point) (buffer-beg ed))
+                                   (invisible-p (point)))
+                          (let ((prev-start
+                                 (text-editor-get-start-of-line ed (- (point) 1))))
+                            (if (> prev-start (buffer-beg ed))
+                                (begin (set-point ed prev-start) (skip))
+                                (set-point ed (buffer-beg ed)))))))
                     (loop (- left 1) (+ moved 1)))
                   (begin
                     (set-point ed (buffer-beg ed))
@@ -1797,6 +1837,19 @@ This variable has no effect when Transient Mark mode is off."
     ;; variable with a let-binding", so it is a parameter here.  TRAMP's
     ;; `process-file` skeleton tests it before flushing file caches.
 
+    (define-custom *process-file-return-signal-string* #f
+      "Whether to return a string describing the signal interrupting a process.
+When a process returns an exit code greater than 128, it is
+interpreted as a signal.  `process-file' requires returning a
+string describing this signal.
+Since there are processes violating this rule, returning exit
+codes greater than 128 which are not bound to a signal,
+`process-file' returns the exit code as natural number also in
+this case.  Setting this user option to non-nil forces
+`process-file' to interpret such exit codes as signals, and to
+return a corresponding string."
+      :version "28.1" :type 'boolean)
+
     (define (string-empty-p string)
       ;; GNU Emacs's `string-empty-p` (`simple.el:11590'): "Check whether
       ;; STRING is empty." The defsubst's whole body is `(string= string
@@ -2738,14 +2791,14 @@ to copy the new kill to the window system selection."
                   ;; (not matching the actual disk file) then don't mark
                   ;; unmodified" (`simple.el:3678').
                   ;;
-                  ;; Two pieces of the C's branch are not carried, and
-                  ;; both are absences rather than choices: the indirect
-                  ;; buffer fallback - a buffer that has no file of its
-                  ;; own asks its base - because there are no indirect
-                  ;; buffers here, and `unlock-buffer' (`filelock.c'),
-                  ;; because there is no file locking.
+                  ;; The indirect buffer fallback is not carried - a
+                  ;; buffer that has no file of its own asks its base -
+                  ;; because no direct code creates indirect buffers in
+                  ;; this file; `unlock-buffer' (`filelock.c') is called
+                  ;; as the C does.
                   (with-current-buffer ed
                     (when (time-equal-p (cdr entry) (visited-file-modtime))
+                      (unlock-buffer)
                       (set-buffer-modified-p #f)))
                   (loop rest n #f))
                  ;; Element `(apply DELTA BEG END FUN BEG END BODY-LIST)'
@@ -6065,6 +6118,13 @@ the current line at certain places within the window, as determined by
     (define shell-command-buffer-name-async "*Async Shell Command*"
       ;; "Name of the output buffer for async shell commands."
       )
+
+    (define async-shell-command-mode 'shell-command-mode)
+    (set! async-shell-command-mode async-shell-command-mode)
+    ;; ^ GNU Emacs's `async-shell-command-mode` (`simple.el:4624`):
+    ;;   "Major mode to use for the output of asynchronous `shell-command'."
+    ;;   A plain `defvar` holding the mode symbol; the self-assignment
+    ;;   keeps a compiled build from folding the value.
 
     (define-custom *shell-command-default-error-buffer* #f
       "Buffer name for `shell-command` and `shell-command-on-region` error output."

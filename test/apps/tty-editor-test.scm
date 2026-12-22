@@ -73,7 +73,7 @@
        ;; `read_char`'s rule for a pending quit, which the group below
        ;; "the quit is a key here" pins: the event, the flag, and the
        ;; inhibited read's binding.
-       read-key-event *quit-flag* *inhibit-quit* quit-char
+       read-key-event read-char-exclusive *quit-flag* *inhibit-quit* quit-char
        ;; ...and the reader that must be able to quote the C-g.
        quoted-insert
        ;; The signal handler and the wake a `select`-based front end
@@ -252,7 +252,7 @@
  ;; `paragraphs.el': imported for the *bindings* its load installs (M-h,
  ;; M-k, M-C-k), which is why the M-h test below presses a key at all.
  (only (schemacs glyph)
-       glyph-char glyph-face-id glyph-row-start glyph-row-end
+       %glyph-char glyph-face-id glyph-row-start glyph-row-end
        glyph-row-used glyph-row-glyphs)
  (only (schemacs matrix)
        window-current-matrix glyph-matrix-row-ref glyph-matrix-rows)
@@ -1985,6 +1985,21 @@
     (set-point ed (buffer-z ed))
     (parameterize ((*current-frame* frame))
       (cursor-screen-position (window-of frame)))))
+
+;; Point above the window's start is off screen, so there is no cursor row:
+;; its column would be negative. Dragging the scroll-bar thumb leaves point
+;; where it was (`scroll-bar-drag-1` saves the excursion) while the window
+;; moves past it; indexing the line's offsets there raised "Argument 2 out
+;; of range" from the redisplay.
+(test-equal #f
+  (let* ((frame (test-frame (allocate-buffer)))
+         (ed (frame-editor frame)))
+    (with-current-buffer ed (insert "aaa\nbbb\nccc\n"))
+    (set-point ed (buffer-beg ed))
+    (parameterize ((*current-frame* frame) (*current-buffer* ed))
+      (let ((w (window-of frame)))
+        (set-window-start! w 5)
+        (cursor-screen-position w)))))
 
 ;; A vertical run keeps its original goal after a short line clamps point;
 ;; an intervening command starts a new run from its resulting column.
@@ -4278,7 +4293,7 @@
                 ;; the newline's own space glyph, then the fill to the
                 ;; window's edge
                 n
-                (glyph-char g0)
+                (%glyph-char g0)
                 (eqv? (glyph-face-id g0) rt)
                 ;; and the fill carries the same face to the last cell
                 (eqv? (glyph-face-id gl) rt)))))))
@@ -7132,3 +7147,21 @@
                  (loop (cdr rs) #t bad))
                 (else (loop (cdr rs) row? bad)))))))))
 (test-end "schemacs_ncurses_editor_display_margins")
+
+
+;;--------------------------------------------------------------------
+;; `read-char-exclusive` (`keyboard.c:11324`): non-character events are
+;; ignored, not errors; the answer is an integer event code.
+;;--------------------------------------------------------------------
+(test-begin "schemacs_ncurses_editor_read_char_exclusive")
+(test-equal "read-char-exclusive skips a non-character event"
+  120
+  (let* ((ed (allocate-buffer))
+         (frame (test-frame ed)))
+    (parameterize ((*current-frame* frame)
+                   (*current-buffer* ed)
+                   (*buffer-list* '())
+                   (*unread-command-events* '()))
+      (set! (test-display-script *test-display*) (list 'up #\x))
+      (read-char-exclusive))))
+(test-end "schemacs_ncurses_editor_read_char_exclusive")

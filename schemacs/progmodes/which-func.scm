@@ -50,7 +50,7 @@
           set!imenu--index-alist imenu-create-index-function
           imenu-menubar-modified-tick imenu--subalist-p)
     (only (schemacs vc add-log) add-log-current-defun
-          *add-log-current-defun-function*)
+          add-log-current-defun-function)
     (only (schemacs marker) number-or-marker-p)
     (only (schemacs faces) defface)
     (only (schemacs keymap) make-sparse-keymap define-key)
@@ -366,7 +366,7 @@ If no function name is found, return nil."
         ;; If Imenu is loaded, try to make an index alist with it.
         ;; If `add-log-current-defun' ran and gave nil, accept that.
         (when (and (not name)
-                   (not (*add-log-current-defun-function*)))
+                   (not (add-log-current-defun-function)))
           (when (and (not name)
                      (or (not (imenu--index-alist))
                          ;; Update if outdated

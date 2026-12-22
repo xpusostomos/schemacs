@@ -20,14 +20,15 @@
   ;; `string-match' layer standing in for `regex-emacs.c'.
   ;;
   ;; What is not here, and named where the C has it: the diff answer
-  ;; (`d'), the multi-buffer answers (`Y'/`N' of
-  ;; multi-query-replace-map), `region-noncontiguous-p' (rectangular
-  ;; regions), `query-replace-skip-read-only' and the invisible and
-  ;; filtered skips (no overlays, no filters here - the counts stay
-  ;; zero), `recenter-top-bottom''s cycling, `scroll-other-window', the
+  ;; (`d'), `region-noncontiguous-p' (rectangular regions),
+  ;; `recenter-top-bottom''s cycling, `scroll-other-window', the
   ;; `query-replace-show-preview' machinery (the minibuffer holds no
   ;; text properties), `read-regexp''s suggestion keys, and the `\,'
-  ;; and `\#' forms that evaluate Lisp in the replacement.
+  ;; and `\#' forms that evaluate Lisp in the replacement.  The skips
+  ;; (`query-replace-skip-read-only', `isearch-filter-predicate' and
+  ;; `isearch-range-invisible') are carried; `replace-search-function'
+  ;; and `replace-re-search-function' are parameters (Emacs defvars
+  ;; that xref dynamically binds).
   ;;
   ;; See LAYOUT-PLAN.txt for the rule this library is a step of.
 
@@ -63,7 +64,7 @@
           ;; `occur-1`'s "longer than window-width" test, and the
           ;; selected window its mode maps select.
           selected-window select-window window-body-width set-window-point!
-          window-buffer *pre-command-hook*)
+          window-buffer *pre-command-hook* window-start)
     (only (schemacs editfns)
           bobp char-after
           eobp goto-char insert message point point-min point-max
@@ -83,7 +84,7 @@
     (rename (only (schemacs editfns) format) (format %format))
     ;; `barf-if-buffer-read-only' is `buffer.c`'s and lives in
     ;; `buffer.scm' now - see the note in `keyboard.scm'.
-    (only (schemacs buffer) barf-if-buffer-read-only)
+    (only (schemacs buffer) barf-if-buffer-read-only buffer-read-only?)
     ;; `transient-mark-mode' is `buffer.c''s variable here, beside
     ;; `mark-active'.
     (only (schemacs simple)
@@ -145,7 +146,9 @@
           isearch-other-end isearch-string-propertize
           *lazy-highlight-cleanup*
           isearch-lazy-highlight-update lazy-highlight-cleanup
-          minibuffer-lazy-highlight-setup)
+          minibuffer-lazy-highlight-setup
+          search-invisible isearch-range-invisible isearch-clean-overlays
+          isearch-filter-predicate)
     ;; `replace-highlight''s overlay, and the `query-replace' face it
     ;; carries - `(defface query-replace '((t (:inherit isearch))))'
     ;; (replace.el:165), which is why the match point is on looks the way
@@ -157,33 +160,41 @@
           current-prefix-arg define-command define-alias
           prefix-numeric-value)
     (only (schemacs custom) define-custom)
-    (only (schemacs keymap) define-key *default-keymap* *current-keymap*)
+    (only (schemacs keymap) define-key lookup-key set-keymap-parent
+          make-sparse-keymap
+          *default-keymap* *current-keymap*)
     (prefix (schemacs keymap) km:)
     (only (schemacs window)
           display-buffer pop-to-buffer switch-to-buffer-other-window
-          get-buffer-window save-selected-window)
+          *last-input-event-function*
+          get-buffer-window save-selected-window with-selected-window)
     (only (schemacs subr)
           kbd add-to-history nth nthcdr delq string-replace
           run-hooks add-hook remove-hook
-          user-error event-end posn-window posn-point)
+          user-error event-end posn-window posn-point
+          ;; help.scm installs `substitute-command-keys` on this seam.
+          *substitute-command-keys-function*)
     ;; The text-property walk `occur-engine` builds its lines with.
     (only (schemacs textprop)
           add-face-text-property add-text-properties get-text-property
           next-single-property-change previous-single-property-change
-          remove-list-of-text-properties)
+          remove-list-of-text-properties text-property-not-all
+          put-text-property)
     (only (schemacs marker)
           make-marker set-marker copy-marker marker-position marker-buffer)
     ;; `put` is `fns.c`'s symbol property, in the interval library.
     (only (schemacs intervals) put)
-    (only (schemacs core derived) define-derived-mode)
+    (only (schemacs core derived) define-derived-mode derived-mode-p)
     ;; `string-equal` is not needed here, but `concat` and `mapconcat` are:
     ;; `occur-engine`'s cell strings and `occur-rename-buffer`'s name.
     (only (schemacs fns)
-          concat mapconcat line-number-at-pos)
-    (only (schemacs indentc) current-column)
+          concat mapconcat line-number-at-pos compare-strings nreverse
+          %substring)
+    (only (schemacs indentc) current-column move-to-column)
     ;; `occur-engine-line` asks the fontification engine whether it is on.
     (only (schemacs font-lock) font-lock-ensure font-lock-mode-on?)
     (only (schemacs font-core) turn-on-font-lock)
+    (only (schemacs insdel) *after-change-functions*)
     (only (schemacs core timer) run-at-time cancel-timer timer?)
     (only (schemacs core seq) seq-some seq-take)
     (only (schemacs xdisp)
@@ -199,10 +210,12 @@
    *query-replace-from-to-separator*
    *query-replace-history*
    *query-replace-lazy-highlight*
-   *query-replace-map*
+   *query-replace-map* *multi-query-replace-map*
    *rename-uniquely-function*
    *query-replace-read-from-default*
    *query-replace-read-from-regexp-default*
+   *query-replace-skip-read-only*
+   *replace-search-function* *replace-re-search-function*
    perform-replace
    isearch-query-replace
    query-replace
@@ -234,6 +247,9 @@
    occur-mode--find-occurrences occur-mode-find-occurrence
    occur--targets-start occur--set-arrow
    occur-mode occur-mode-map
+   occur-edit-mode occur-edit-mode-hook occur-edit-mode-map
+   occur-cease-edit occur-after-change-function
+   *occur-edit-mode-map-parent*
    occur-mode-goto-occurrence occur-mode-mouse-goto
    occur-mode-goto-occurrence-other-window
    occur-goto-locus-delete-o occur--highlight-occurrences
@@ -295,15 +311,28 @@ as in Emacs 24.5)."
     (define *query-replace-read-from-default*
       ;; GNU Emacs's `query-replace-read-from-default' (replace.el:221):
       ;; "Function to get default non-regexp value for
-      ;; `query-replace-read-from'." Unset, as in Emacs.
+      ;; `query-replace-read-from'." Unset, as in Emacs.  A dynamically
+      ;; bound defvar (xref `let`-binds it), so a parameter.
       ;;--------------------------------------------------------------
-      #f)
+      (make-parameter #f))
 
     (define *query-replace-read-from-regexp-default*
       ;; GNU Emacs's `query-replace-read-from-regexp-default'
       ;; (replace.el:224): the regexp reading's own.
       ;;--------------------------------------------------------------
-      #f)
+      (make-parameter #f))
+
+    (define *replace-search-function* (make-parameter #f))
+    (define *replace-re-search-function* (make-parameter #f))
+    ;; ^ GNU Emacs's `replace-search-function` and
+    ;; `replace-re-search-function` (`replace.el:2976`, `:2981`):
+    ;; functions `replace-search` calls as `search-forward` /
+    ;; `re-search-forward` when non-nil.  Emacs declares them defvars
+    ;; and xref binds them with `let`, so parameters here.
+
+    (define-custom *query-replace-skip-read-only* #f
+      "Non-nil means `query-replace' and friends ignore read-only matches."
+      :type 'boolean :group 'matching :version "22.1")
 
     (define-custom *query-replace-show-replacement*
       ;; GNU Emacs's `query-replace-show-replacement' (replace.el): show
@@ -402,6 +431,19 @@ when `query-replace-highlight' is non-nil")
       (define-key *query-replace-map* (kbd "C-[") 'exit-prefix))
 
     (fill-query-replace-map!)
+
+    (define *multi-query-replace-map*
+      ;; GNU Emacs's `multi-query-replace-map' (replace.el:2843): "Keymap
+      ;; that defines additional bindings for multi-buffer replacements.
+      ;; It extends its parent map `query-replace-map' with new bindings
+      ;; to operate on a set of buffers/files." The difference with its
+      ;; parent is the additional answers `automatic-all' and
+      ;; `exit-current'.
+      ;;--------------------------------------------------------------
+      (km:keymap '*multi-query-replace-map*))
+    (set-keymap-parent *multi-query-replace-map* *query-replace-map*)
+    (define-key *multi-query-replace-map* (kbd "Y") 'automatic-all)
+    (define-key *multi-query-replace-map* (kbd "N") 'exit-current)
 
     (define query-replace-help
       ;; GNU Emacs's `query-replace-help' (replace.el:2766), verbatim.
@@ -534,12 +576,13 @@ re-executed as a normal key sequence.")
              (walked (make<history>
                       (append pair-entries
                               (history-entries *query-replace-history*))))
-             (default (and *query-replace-read-from-default*
-                           (not regexp-flag)
-                           (*query-replace-read-from-default*)))
+             (default-fn (and (*query-replace-read-from-default*)
+                              (not regexp-flag)
+                              (*query-replace-read-from-default*)))
+             (default (and default-fn (default-fn)))
              (prompt
               (cond
-               ((and *query-replace-read-from-regexp-default* regexp-flag)
+               ((and (*query-replace-read-from-regexp-default*) regexp-flag)
                 prompt)
                (default (format-prompt prompt default))
                ;; NOTE: a Scheme empty list is TRUE, which Elisp's
@@ -687,17 +730,22 @@ re-executed as a normal key sequence.")
       ;; FROM the wrapping.
       ;;--------------------------------------------------------------
       (parameterize ((*case-fold-search* case-fold))
-        (cond
-         (regexp-flag
-          (let ((pattern (if delimited-flag
-                             (string-append "\\<" search-string "\\>")
-                             search-string)))
-            (if backward
-                (re-search-backward pattern limit #t)
-                (re-search-forward pattern limit #t))))
-         (else
-          (let loop ()
-            (let* ((found (if backward
+        (let ((custom-fn (if regexp-flag
+                             (*replace-re-search-function*)
+                             (*replace-search-function*))))
+          (cond
+           (custom-fn
+            (custom-fn search-string limit #t))
+           (regexp-flag
+            (let ((pattern (if delimited-flag
+                               (string-append "\\<" search-string "\\>")
+                               search-string)))
+              (if backward
+                  (re-search-backward pattern limit #t)
+                  (re-search-forward pattern limit #t))))
+           (else
+            (let loop ()
+              (let* ((found (if backward
                               (search-backward search-string limit #t)
                               (search-forward search-string limit #t)))
                    (ed (current-buffer)))
@@ -716,7 +764,7 @@ re-executed as a normal key sequence.")
                       (if (and after (word-char? after))
                           (and (not backward) (loop))
                           found))))
-               (else found))))))))
+               (else found)))))))))
 
     (define (replace-highlight match-beg match-end search-string
                                case-fold backward regexp-flag)
@@ -769,6 +817,9 @@ re-executed as a normal key sequence.")
         (replace-overlay #f))
       (when (*query-replace-lazy-highlight*)
         (lazy-highlight-cleanup (*lazy-highlight-cleanup*)))
+      ;; Close overlays opened by `isearch-range-invisible' in
+      ;; `perform-replace' (`replace.el:3101`).
+      (isearch-clean-overlays)
       #f)
 
     (define (replace-match-maybe-edit newtext fixedcase literal noedit
@@ -1025,7 +1076,8 @@ re-executed as a normal key sequence.")
                  (recenter-last-op #f)
                  (limit #f)
                  (match-again #t)
-                 (replaced-this #f))
+                 (replaced-this #f)
+                 (query-handled #f))
             ;; If region is active, in Transient Mark mode, operate on
             ;; region - the C's entry, which deactivates the mark the
             ;; region came from.
@@ -1038,6 +1090,14 @@ re-executed as a normal key sequence.")
                   (set! limit (copy-marker (max start end)))
                   (goto-char (min start end))
                   (deactivate-mark)))
+            ;; If last typed key in previous call of multi-buffer
+            ;; perform-replace was `automatic-all', don't ask more
+            ;; questions in next files.
+            (let ((ev ((*last-input-event-function*))))
+              (when (and ev
+                         (eq? (lookup-key map (vector ev) #t) 'automatic-all))
+                (set! query-flag #f)
+                (set! multi-buffer #t)))
             (push-mark)
             (text-editor-undo-boundary! (current-buffer))
             ;; the C's unwind-protect: the highlight is cleared however
@@ -1112,8 +1172,11 @@ re-executed as a normal key sequence.")
                                       (begin (goto-char opoint) #f))))
                                (else #f))))
                        (if (not m)
-                           ;; no more matches
-                           (set! keep-going #f)
+                           ;; no more matches: Emacs's while exits
+                           ;; without changing `keep-going', so the
+                           ;; answer still reports `multi-buffer' /
+                           ;; the stack to a caller.
+                           #f
                            (begin
                              (set! real-match-data m)
                              ;; Record whether the match is
@@ -1151,6 +1214,26 @@ re-executed as a normal key sequence.")
                                                                     (cadr match))))
                                                         match))))))
                              (set! replaced-this #f)
+                             (set! query-handled #f)
+                             (cond
+                              ((and (*query-replace-skip-read-only*)
+                                    (text-property-not-all
+                                     (nth 0 m) (nth 1 m)
+                                     'read-only #f))
+                               (set! skip-read-only-count
+                                     (+ 1 skip-read-only-count)))
+                              ((not ((isearch-filter-predicate)
+                                     (nth 0 m) (nth 1 m)))
+                               (set! skip-filtered-count
+                                     (+ 1 skip-filtered-count)))
+                              ((and (not (eq? (search-invisible) #t))
+                                    (not (and (not query-flag)
+                                              (search-invisible)))
+                                    (isearch-range-invisible
+                                     (nth 0 m) (nth 1 m)))
+                               (set! skip-invisible-count
+                                     (+ 1 skip-invisible-count)))
+                              (else
                              (if (not query-flag)
                                  ;; an automatic replacement
                                  (begin
@@ -1166,6 +1249,7 @@ re-executed as a normal key sequence.")
                                    (set! replace-count (+ 1 replace-count)))
                                  ;; the query itself
                                  (begin
+                                   (set! query-handled #t)
                                    (text-editor-undo-boundary!
                                     (current-buffer))
                                    ;; Loop reading commands until
@@ -1175,7 +1259,8 @@ re-executed as a normal key sequence.")
                                    ;; that sets `done' should leave
                                    ;; behind proper match data for
                                    ;; the stack.
-                                   (let response ((done #f) (replaced #f))
+                                   (set! replaced-this
+                                         (let response ((done #f) (replaced #f))
                                      (if done
                                          #f
                                          (begin
@@ -1215,6 +1300,10 @@ re-executed as a normal key sequence.")
                                                   delimited-flag regexp-flag)
                                                  (response done replaced))
                                                 ((eq? def 'exit)
+                                                 (set! keep-going #f)
+                                                 (response #t replaced))
+                                                ((eq? def 'exit-current)
+                                                 (set! multi-buffer #t)
                                                  (set! keep-going #f)
                                                  (response #t replaced))
                                                 ((eq? def 'backup)
@@ -1334,6 +1423,8 @@ re-executed as a normal key sequence.")
                                                        (set! replace-count
                                                              (+ 1 replace-count))))
                                                  (set! query-flag #f)
+                                                 (when (eq? def 'automatic-all)
+                                                   (set! multi-buffer #t))
                                                  (response #t #t))
                                                 ((eq? def 'skip)
                                                  (set! update-stack
@@ -1433,23 +1524,28 @@ re-executed as a normal key sequence.")
                                                  (*unread-command-events*
                                                   (cons key
                                                         (*unread-command-events*)))
-                                                 (response #t replaced))))))))))))
+                                                 (response #t replaced)))))))))))))))
                      ;; the occurrence is handled: record the
-                     ;; previous position for `^' when we move on
-                     (when update-stack
-                       (set! stack
-                             (replace--push-stack
-                              replaced-this
-                              search-string-replaced
-                              next-replacement-replaced
-                              next-replacement
-                              match-again
-                              stack)))
-                     (set! next-replacement-replaced #f)
-                     (set! search-string-replaced #f)
-                     (set! last-was-act-and-show #f)
-                     (set! replaced-this #f)
-                     (main-loop)))))
+                     ;; previous position for `^' when we move on.
+                     ;; GNU Emacs pushes the stack only for the
+                     ;; interactive branch (`replace.el:3694'), not
+                     ;; for an automatic replacement or a skipped one.
+                     (when m
+                       (when query-handled
+                         (when update-stack
+                           (set! stack
+                                 (replace--push-stack
+                                  replaced-this
+                                  search-string-replaced
+                                  next-replacement-replaced
+                                  next-replacement
+                                  match-again
+                                  stack)))
+                         (set! next-replacement-replaced #f)
+                         (set! search-string-replaced #f)
+                         (set! last-was-act-and-show #f))
+                       (set! replaced-this #f)
+                       (main-loop))))))
              (lambda ()
                (replace-dehighlight)))
             ;; The message the C's ends with, and it is `(message ...)'
@@ -1459,10 +1555,30 @@ re-executed as a normal key sequence.")
             ;; which is `message_with_string (..., 0)` - `log' false
             ;; (`keyboard.c:10741`), and logging a line per keystroke of
             ;; a query-replace is not what Emacs does.
-            (message "%s"
-                     (format #f "Replaced ~a occurrence~a"
-                             replace-count
-                             (if (= 1 replace-count) "" "s")))
+            (let ((skipped-list
+                   (append
+                    (if (> skip-read-only-count 0)
+                        (list (format #f "~a read-only"
+                                      skip-read-only-count))
+                        '())
+                    (if (> skip-invisible-count 0)
+                        (list (format #f "~a invisible"
+                                      skip-invisible-count))
+                        '())
+                    (if (> skip-filtered-count 0)
+                        (list (format #f "~a filtered out"
+                                      skip-filtered-count))
+                        '()))))
+              (message "%s"
+                       (format #f "Replaced ~a occurrence~a~a"
+                               replace-count
+                               (if (= 1 replace-count) "" "s")
+                               (if (null? skipped-list)
+                                   ""
+                                   (string-append
+                                    " (skipped "
+                                    (mapconcat (lambda (s) s) skipped-list ", ")
+                                    ")")))))
             (or (and keep-going stack) multi-buffer)))))
 
 
@@ -1744,15 +1860,15 @@ This is a generic function; see `replace-regexp'."
     ;; options, `occur-mode' with its map, and `occur' over
     ;; `occur-1`/`occur-engine` and their helpers.
     ;;
-    ;; **What is not carried, and what each waits for**: `occur-edit-mode`
-    ;; and `occur-after-change-function` (writing an edited occurrence
-    ;; back into its source buffer); `multi-occur` and
+    ;; **What is not carried**: `multi-occur` and
     ;; `multi-occur-in-matching-buffers`; `occur-word-at-mouse`,
     ;; `occur-symbol-at-mouse` and `occur-context-menu` (they need
-    ;; `thing-at-mouse` and a context-menu engine); and the
-    ;; `occur-menu-map` `easy-menu-define`, which needs `easy-menu`.
-    ;; `occur-mode-map`'s `C-c C-f` (`next-error-follow-minor-mode`)
-    ;; is not carried; `c` (`clone-buffer`) waits on indirect buffers.
+    ;; `thing-at-mouse` and a context-menu engine); the
+    ;; `occur-menu-map` `easy-menu-define`, which needs `easy-menu`; and
+    ;; `C-c C-f` (`next-error-follow-minor-mode`, which needs follow.el).
+    ;; `occur-mode-map`'s `c` (`clone-buffer`) waits on `clone-buffer`.
+    ;; The edited-occurrence write-back, `occur-edit-mode`,
+    ;; `occur-cease-edit` and `occur-after-change-function` are carried.
     ;;----------------------------------------------------------------
 
     (define regexp-history (make<history> '()))
@@ -2912,14 +3028,131 @@ Alternatively, click \\[occur-mode-mouse-goto] on an item to go to it.
 
     (put 'occur-mode 'mode-class 'special)
 
+    ;;----------------------------------------------------------------
+    ;; Occur Edit mode (`replace.el:1677')
+    ;;----------------------------------------------------------------
+
+    (define *occur-edit-mode-map-parent* (make-parameter #f))
+    ;; ^ `text-mode-map` (`replace.el:1682'): replace.scm cannot import
+    ;; text-mode because text-mode imports files, which imports replace.
+    ;; text-mode.scm installs its map here as it loads; the mode body
+    ;; applies it when present.
+
+    (define occur-edit-mode-map (km:keymap '*occur-edit-mode-map*))
+    (define occur-edit-mode-hook (make-parameter '()))
+
+    (define-derived-mode (occur-edit-mode occur-mode "Occur-Edit"
+                                         occur-edit-mode-map
+                                         occur-edit-mode-hook)
+      "Major mode for editing *Occur* buffers.
+In this mode, changes to the *Occur* buffer are also applied to
+the originating buffer.
+
+To return to ordinary Occur mode, use \\[occur-cease-edit]."
+      ;; `text-mode-map` parent, which Emacs sets in the map definition;
+      ;; see the seam's note. When the seam is set, it replaces the
+      ;; occur-mode-map parent `define-derived-mode` installed.
+      (set-keymap-parent occur-edit-mode-map
+                         (or (*occur-edit-mode-map-parent*)
+                             ;; Emacs's parent is text-mode-map, which is
+                             ;; empty here apart from its menu; when
+                             ;; text-mode has not loaded, use an empty
+                             ;; keymap rather than inheriting occur-mode-map.
+                             (make-sparse-keymap)))
+      (set!buffer-read-only (current-buffer) #f)
+      (add-hook *after-change-functions* occur-after-change-function #f #t)
+      (message ((*substitute-command-keys-function*)
+                "Editing: Type \\[occur-cease-edit] to return to Occur mode.")))
+
+    (define-command (occur-cease-edit)
+      "Switch from Occur Edit mode to Occur mode."
+      (interactive)
+      (when (derived-mode-p 'occur-edit-mode)
+        (occur-mode)
+        (message "Switching to Occur mode.")))
+
+    (define (occur-after-change-function beg end length)
+      (save-excursion
+        (goto-char beg)
+        (let* ((line-beg (line-beginning-position))
+               (targets (get-text-property line-beg 'occur-target))
+               (m (occur--targets-start targets))
+               (buf (marker-buffer m))
+               (col #f))
+          (when (and (get-text-property line-beg 'occur-prefix)
+                     (not (get-text-property end 'occur-prefix)))
+            (when (= length 0)
+              ;; Apply occur-target property to inserted (e.g. yanked) text.
+              (put-text-property beg end 'occur-target targets)
+              ;; Did we insert a newline?  Occur Edit mode can't create new
+              ;; Occur entries; just discard everything after the newline.
+              (save-excursion
+                (when (search-forward "\n" end #t)
+                  (delete-region (- (point) 1) end))))
+            (let* ((line (- (line-number-at-pos)
+                            (line-number-at-pos
+                             (window-start (selected-window)))))
+                   (readonly (with-current-buffer buf
+                               (buffer-read-only? (current-buffer))))
+                   (win (or (get-buffer-window buf)
+                            (display-buffer
+                             buf
+                             '(nil (inhibit-same-window . t)
+                                   (inhibit-switch-frame . t)))))
+                   (line-end (line-end-position))
+                   (text (save-excursion
+                           (goto-char (next-single-property-change
+                                       line-beg 'occur-prefix #f line-end))
+                           (set! col (- (point) line-beg))
+                           (buffer-substring-no-properties
+                            (point) line-end))))
+              (with-selected-window win
+                (goto-char m)
+                (recenter line)
+                (if readonly
+                    (message "Buffer `%s' is read only." buf)
+                    ;; Replace the line, but make the change as small as
+                    ;; possible by shrink-wrapping.  That way, we avoid
+                    ;; disturbing markers unnecessarily.
+                    (let* ((beg-pos (line-beginning-position))
+                           (end-pos (line-end-position))
+                           (buf-str (buffer-substring-no-properties
+                                     beg-pos end-pos))
+                           (common-prefix
+                            (lambda (s1 s2)
+                              (let ((c (compare-strings s1 #f #f s2 #f #f)))
+                                (if (number? c)
+                                    (- (abs c) 1)
+                                    (string-length s1)))))
+                           (prefix-len (common-prefix buf-str text))
+                           (suffix-len (common-prefix
+                                        (nreverse (%substring
+                                                   buf-str prefix-len))
+                                        (nreverse (%substring
+                                                   text prefix-len)))))
+                      (set! beg-pos (+ beg-pos prefix-len))
+                      (set! end-pos (- end-pos suffix-len))
+                      (set! text (%substring
+                                  text prefix-len
+                                  (and (not (zero? suffix-len))
+                                       (- suffix-len))))
+                      (delete-region beg-pos end-pos)
+                      (goto-char beg-pos)
+                      (insert text)))
+                (move-to-column col)))))))
+
     (define-alias list-matching-lines occur)
 
     ;; The map's bindings, at the end because a binding holds the
     ;; command's value. What Emacs's map also binds and this does not:
-    ;; `e` (`occur-edit-mode`), `C-c C-f`
-    ;; (`next-error-follow-minor-mode`), `c` (`clone-buffer`), and the
-    ;; `[menu-bar occur]` entry.
+    ;; `C-c C-f` (`next-error-follow-minor-mode`), `c`
+    ;; (`clone-buffer`), and the `[menu-bar occur]` entry.
     (define-key occur-mode-map (vector 'mouse-2) occur-mode-mouse-goto)
+    (define-key occur-mode-map (kbd "e") occur-edit-mode)
+    (define-key occur-edit-mode-map (vector 'mouse-2) occur-mode-mouse-goto)
+    (define-key occur-edit-mode-map (kbd "C-c C-c") occur-cease-edit)
+    (define-key occur-edit-mode-map (kbd "C-o")
+      occur-mode-display-occurrence)
     (define-key occur-mode-map (kbd "C-c C-c") occur-mode-goto-occurrence)
     (define-key occur-mode-map (kbd "RET") occur-mode-goto-occurrence)
     (define-key occur-mode-map (kbd "o")

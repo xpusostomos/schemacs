@@ -24,27 +24,33 @@
 
 (define (ensure-project)
   ;; The tree the measurements were taken on: a `build.gradle' at the
-  ;; root and four files under `grails-app'.
-  (unless (file-exists-p %root)
-    (mkdir %root)
-    (mkdir (string-append %root "grails-app"))
-    (for-each
-     (lambda (sub)
-       (let ((dir (string-append %root sub)))
-         (unless (file-exists-p dir) (mkdir dir))))
-     '("grails-app" "grails-app/views" "grails-app/views/book"
-       "grails-app/controllers" "grails-app/controllers/com"
-       "grails-app/controllers/com/foo"
-       "grails-app/domain" "grails-app/domain/com" "grails-app/domain/com/foo"
-       "grails-app/conf"))
-    (for-each
-     (lambda (path)
-       (call-with-output-file (string-append %root path) (lambda (p) #t)))
-     '("build.gradle"
-       "grails-app/views/book/list.gsp"
-       "grails-app/controllers/com/foo/BookController.groovy"
-       "grails-app/domain/com/foo/Book.groovy"
-       "grails-app/conf/Config.groovy"))))
+  ;; root and four files under `grails-app'. Each directory and file is
+  ;; checked on its own, so a leftover `/tmp/grails-mode-test' from an
+  ;; interrupted run (or an older fixture without `build.gradle') is
+  ;; completed rather than accepted as the fixture.
+  (for-each
+   (lambda (dir)
+     (unless (file-exists-p dir) (mkdir dir)))
+   (list %root
+         (string-append %root "grails-app")
+         (string-append %root "grails-app/views")
+         (string-append %root "grails-app/views/book")
+         (string-append %root "grails-app/controllers")
+         (string-append %root "grails-app/controllers/com")
+         (string-append %root "grails-app/controllers/com/foo")
+         (string-append %root "grails-app/domain")
+         (string-append %root "grails-app/domain/com")
+         (string-append %root "grails-app/domain/com/foo")
+         (string-append %root "grails-app/conf")))
+  (for-each
+   (lambda (path)
+     (unless (file-exists-p (string-append %root path))
+       (call-with-output-file (string-append %root path) (lambda (p) #t))))
+   '("build.gradle"
+     "grails-app/views/book/list.gsp"
+     "grails-app/controllers/com/foo/BookController.groovy"
+     "grails-app/domain/com/foo/Book.groovy"
+     "grails-app/conf/Config.groovy")))
 
 (test-begin "schemacs_external_grails_mode")
 

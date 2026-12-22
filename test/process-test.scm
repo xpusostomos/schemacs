@@ -7,15 +7,20 @@
  (scheme base)
  (scheme write)
  (only (srfi 64) test-assert test-equal test-begin test-end)
+ (only (guile) usleep)
+ (only (schemacs core timer) run-at-time)
  (only (srfi srfi-13) string-contains string-prefix?)
  (only (schemacs buffer) get-buffer-create set-buffer current-buffer with-current-buffer
-       buffer-name buffer-local-value default-directory)
+       buffer-name buffer-local-value default-directory
+       set!buffer-default-directory)
  (only (schemacs editfns) insert point point-min point-max buffer-string
        goto-char)
  (only (schemacs files) expand-file-name make-temp-file)
- (only (schemacs fileio) file-exists-p)
+ (only (schemacs fileio) file-exists-p *file-name-handler-alist*)
  (only (schemacs marker) marker-position)
  (only (schemacs env) *process-environment* setenv)
+ (only (schemacs subr) add-hook remove-hook with-temp-buffer)
+ (only (schemacs hook-table) hook-name-value)
  (schemacs process))
 
 (define (wait-process p . rest)
@@ -176,6 +181,33 @@
   (test-equal "the process reports the signal" 'signal (wait-process p))
   (test-equal "and the signal number" 15 (process-exit-status p)))
 
+;; The signal hooks: `interrupt-process` and `signal-process` call
+;; `interrupt-process-functions` / `signal-process-functions` until one
+;; answers non-nil (`process.c:7273`, `:7447`).
+(test-equal "signal-process calls signal-process-functions"
+  '(proc 15 remote)
+  (parameterize ((*signal-process-functions*
+                  (list (lambda (process sigcode remote)
+                          (list process sigcode remote)))))
+    (signal-process 'proc 15 'remote)))
+(test-equal "interrupt-process calls interrupt-process-functions"
+  '(proc #t)
+  (parameterize ((*interrupt-process-functions*
+                  (list (lambda (process current-group)
+                          (list process current-group)))))
+    (interrupt-process 'proc #t)))
+(test-equal "process hooks are in the hook table"
+  '(#t #t)
+  (let ((si (lambda (p s r) #f))
+        (ii (lambda (p g) #f)))
+    (add-hook 'signal-process-functions si)
+    (add-hook 'interrupt-process-functions ii)
+    (let ((r (list (if (memq si (hook-name-value 'signal-process-functions)) #t #f)
+                   (if (memq ii (hook-name-value 'interrupt-process-functions)) #t #f))))
+      (remove-hook 'signal-process-functions si)
+      (remove-hook 'interrupt-process-functions ii)
+      r)))
+
 ;; A pty: the tty name, and the child seeing a terminal.
 (let* ((b (get-buffer-create "*proc-pty*"))
        (p (make-process ':name "proc-pty" ':buffer b
@@ -308,4 +340,72 @@
     '("OUT")
     (map cadr (reverse events))))
 
+;; `accept-process-output' runs timers in its minimum (zero timeout) pass
+;; as `wait_reading_process_output' does when JUST-WAIT-PROC is not
+;; negative.
+(test-equal 'fired
+  (let ((b (get-buffer-create " *proc-timer*"))
+        (fired #f))
+    (let ((p (make-process ':name "proc-timer" ':buffer b
+                           ':command '("/bin/sleep" "2")
+                           ':connection-type 'pipe
+                           ':sentinel no-op-sentinel)))
+      (run-at-time 0.02 #f (lambda () (set! fired #t)))
+      (let loop ((n 0))
+        (if (and (< n 200) (not fired))
+            (begin (accept-process-output p 0 #f #t)
+                   (usleep 2000)
+                   (loop (+ n 1)))
+            (begin (delete-process p)
+                   (if fired 'fired 'not-fired)))))))
+
 (test-end "schemacs_process")
+
+(test-begin "schemacs_process_handler_dispatch")
+(let* ((calls '())
+      (handler
+       (lambda (op . args)
+         (set! calls (cons (cons op args) calls))
+         (case op
+           ((process-file) 42)
+           ((start-file-process) 'fake-process)
+           ((list-system-processes) '(1 2))
+           ((process-attributes) '(("pid" . 99)))
+           ((make-process) 'made)
+           (else (list op args))))))
+  (parameterize ((*file-name-handler-alist*
+                 (list (cons "\\`/mock:" handler))))
+    (with-temp-buffer
+      (set!buffer-default-directory (current-buffer) "/mock:dir/")
+      (test-equal "process-file dispatches to the handler"
+        42
+        (process-file "echo" "in" "out" #f "a" "b"))
+      (test-equal "process-file passes the normalized optional arguments"
+        '(process-file "echo" "in" "out" #f "a" "b")
+        (car calls))
+      (let ((b (get-buffer-create " *mock-proc*")))
+        (test-equal "start-file-process dispatches to the handler"
+          'fake-process
+          (start-file-process "p" b "prog" "a" "b"))
+        (test-equal "start-file-process passes its arguments through"
+          (list 'start-file-process "p" b "prog" "a" "b")
+          (car calls)))
+      (test-equal "list-system-processes dispatches to the handler"
+        '(1 2)
+        (list-system-processes))
+      (test-equal "list-system-processes's handler gets no extra arguments"
+        '(list-system-processes)
+        (car calls))
+      (test-equal "process-attributes dispatches to the handler"
+        '(("pid" . 99))
+        (process-attributes 99))
+      (test-equal "process-attributes passes PID"
+        '(process-attributes 99)
+        (car calls))
+      (test-equal "make-process with :file-handler dispatches to the handler"
+        'made
+        (make-process ':name "mock" ':command '("x") ':file-handler #t))
+      (test-equal "make-process passes the whole plist"
+        (list 'make-process ':name "mock" ':command '("x") ':file-handler #t)
+        (car calls)))))
+(test-end "schemacs_process_handler_dispatch")

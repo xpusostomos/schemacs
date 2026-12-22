@@ -60,6 +60,16 @@
 ;; nil END means the end of the string, which is the C's nil
 (test-equal '#t (compare-strings "abc" 0 #f "abc" 0 #f #f))
 
+;; Positive ENDs beyond the string are silently clamped, and negative
+;; START/END count from the end (measured on Emacs 31.1, `fns.c:390').
+(test-equal "compare-strings clamps END and counts negatives from the end"
+  '(#t 3 -4 #t #t)
+  (list (compare-strings "guile" 0 15 "guile" 0 15 #f)
+        (compare-strings "abc" 0 10 "ab" 0 10 #f)
+        (compare-strings "abc" 0 10 "abcd" 0 10 #f)
+        (compare-strings "abcdef" -2 #f "ef" 0 2 #f)
+        (compare-strings "abcdef" 0 -2 "abcd" 0 4 #f)))
+
 ;; ------------------------------------------------------------------
 ;; string-lessp
 
@@ -150,6 +160,17 @@
 
 ;; `line-number-at-pos' is that walk from `point-min' plus one, so the two
 ;; agree: 2 newlines before `point-max' is line 3.
+;; **The scan crosses the gap.** Inserting in the middle leaves the gap
+;; there, and the direct-store walk reads the text before the gap from
+;; the front of the store and the text after it from past `gpt` - the
+;; C's `display_count_lines` two-segment `memchr` walk.
+(test-equal 3
+  (with-text "a\nb\nc"
+    (lambda ()
+      (goto-char 3)
+      (insert "x\n")
+      (%count-lines (current-buffer) 1 (point-max)))))
+
 (test-equal '(3 3)
   (with-text "a\nb\nc"
     (lambda ()

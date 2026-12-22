@@ -40,7 +40,7 @@
     (only (schemacs subr) split-string keymap-canonicalize
           *minor-mode-map-alist*
           run-hooks *temp-buffer-setup-hook* *temp-buffer-show-hook*
-          *temp-buffer-show-function*)
+          *temp-buffer-show-function* *substitute-command-keys-function*)
     ;; the temporary buffer the walk edits in place
     ;; `with-current-buffer` is `save-current-buffer` with a
     ;; `set-buffer`, and the rest is what a help buffer is made of.
@@ -1821,5 +1821,11 @@ If INSERT (the prefix arg) is non-nil, insert the message in the buffer."
                 (get-text-property 0 'help-echo-inhibit-substitution help))
            help
            (substitute-command-keys help))))
+
+
+    ;; `print_error_message` (`print.c:1085') runs `substitute-command-keys`
+    ;; safely over a non-error condition's `error-message` property.  The
+    ;; seam is here because `(schemacs errors)` is below this library.
+    (*substitute-command-keys-function* substitute-command-keys)
 
 ))

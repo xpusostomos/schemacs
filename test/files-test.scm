@@ -22,6 +22,7 @@
  (only (srfi 64) test-assert test-equal test-begin test-end)
  
  (only (schemacs buffer) buffer-local-value default-directory current-buffer allocate-buffer
+       set!buffer-default-directory buffer-read-only? set!buffer-read-only
        get-buffer
        buffer-file-name
        get-buffer-create set-buffer set-buffer-local-value! major-mode
@@ -30,7 +31,8 @@
        delete-overlay buffer-overlays)
  (only (schemacs editfns) insert point goto-char buffer-string)
  (only (schemacs intervals) put)
- (only (schemacs subr) *user-emacs-directory* apply-partially)
+ (only (schemacs subr) *user-emacs-directory* apply-partially
+       with-temp-buffer)
  (only (schemacs custom) custom-variable-p)
  (only (schemacs window) window-normalize-buffer-to-switch-to)
  (only (schemacs files) clone-indirect-buffer clone-indirect-buffer-other-window)
@@ -39,6 +41,7 @@
        directory-file-name file-directory-p file-name-case-insensitive-p
        file-name-directory-part file-name-nondirectory-part expand-file-name
        file-exists-p set-file-times file-modes rename-file
+       *file-name-handler-alist*
        <file-already-exists> make-file-already-exists file-already-exists?
        file-already-exists-message file-already-exists-filename
        file-already-exists-error)
@@ -59,6 +62,8 @@
        minibuffer-maybe-quote-filename kill-current-buffer
        file-expand-wildcards file-local-name
        find-file revert-buffer--default
+       revert-buffer *revert-buffer-restore-functions*
+       revert-buffer-restore-read-only
        ;; file-local variables
        hack-local-variables file-local-variables-alist
        set!file-local-variables-alist
@@ -66,6 +71,8 @@
        *safe-local-variable-values*
        ;; the backup machinery, symbolic modes and directory copying
        make-temp-file make-backup-file-name find-backup-file-name
+       make-auto-save-file-name files--transform-file-name
+       *auto-save-file-name-transforms*
        version-control kept-old-versions kept-new-versions
        file-newest-backup file-backup-file-names
        file-modes-symbolic-to-number file-modes-char-to-who
@@ -75,7 +82,8 @@
        write-region move-file-to-trash *trash-directory*
        *delete-by-moving-to-trash* directory-empty-p
        *remote-file-name-inhibit-delete-by-moving-to-trash*
-       *remote-file-name-access-timeout*)
+       *remote-file-name-access-timeout*
+       exec-path file-name-sans-versions file-ownership-preserved-p)
  (rename (only (schemacs files) delete-file)
          (delete-file files-delete-file))
  (only (schemacs diredc) file-name-all-completions file-attributes
@@ -592,6 +600,52 @@
 (test-end "schemacs_editor_files_revert")
 
 ;;----------------------------------------------------------------
+;; `revert-buffer-restore-functions' (`files.el:7232'): each function
+;; runs before the revert and answers a restorer run after it, restorers
+;; in reverse order of their producers; `revert-buffer-restore-read-only'
+;; is the default entry.
+;;----------------------------------------------------------------
+
+(test-begin "schemacs_editor_files_revert_restore")
+(call-with-output-file "/tmp/schemacs-revert-restore-fixture.txt"
+  (lambda (out) (display "one\n" out)))
+(let ((log '()))
+  (parameterize ((*current-frame* frame)
+                 (*revert-buffer-restore-functions*
+                  (list (lambda ()
+                          (set! log (cons 'before1 log))
+                          (lambda () (set! log (cons 'after1 log))))
+                        (lambda ()
+                          (set! log (cons 'before2 log))
+                          (lambda () (set! log (cons 'after2 log)))))))
+    (find-file "/tmp/schemacs-revert-restore-fixture.txt")
+    (insert "XX")
+    (test-assert "revert-buffer with restorers answers t" (revert-buffer #f #t))
+    (test-equal "revert-buffer restores the file's text"
+      "one\n" (buffer-string))
+    (test-equal "restorers run in the reverse order of the functions that made them"
+      '(before1 before2 after2 after1)
+      (reverse log))))
+
+(call-with-output-file "/tmp/schemacs-revert-read-only-fixture.txt"
+  (lambda (out) (display "ro\n" out)))
+(parameterize ((*current-frame* frame)
+               (*revert-buffer-restore-functions*
+                (list revert-buffer-restore-read-only)))
+  (find-file "/tmp/schemacs-revert-read-only-fixture.txt")
+  (insert "YY")
+  (set-buffer-local-value! (current-buffer) 'read-only-mode--state #t)
+  (set!buffer-read-only (current-buffer) #t)
+  (test-assert "revert-buffer with the read-only restorer answers t"
+    (revert-buffer #f #t))
+  (test-equal "the buffer is read-only again after the revert"
+    #t (buffer-read-only? (current-buffer)))
+  (test-equal "and read-only-mode--state is put back"
+    #t (buffer-local-value (current-buffer) 'read-only-mode--state #f)))
+
+(test-end "schemacs_editor_files_revert_restore")
+
+;;----------------------------------------------------------------
 ;; `user-emacs-directory' and the file names Emacs puts in it
 ;; (`files.el:1295' onward). Every expectation is Emacs 31.1's own,
 ;; measured in `emacs -Q --batch' with `user-emacs-directory' bound to
@@ -1039,3 +1093,63 @@
   (list (*remote-file-name-access-timeout*)
         (custom-variable-p '*remote-file-name-access-timeout*)))
 (test-end "schemacs_editor_files_remote_trash_option")
+
+(test-begin "schemacs_editor_files_auto_save_names")
+;; Measured on Emacs 31.1, `emacs -Q --batch'.
+(test-equal "make-auto-save-file-name for a file buffer"
+  "/tmp/#foo.txt#"
+  (with-temp-buffer
+    (set!buffer-file-name (current-buffer) "/tmp/foo.txt")
+    (make-auto-save-file-name)))
+(test-equal "files--transform-file-name without uniquify"
+  "/tmp/#new#"
+  (files--transform-file-name "/tmp/old" '(("old" "new" #f)) "#" "#"))
+(test-equal "files--transform-file-name with uniquify"
+  "/tmp/a/#!tmp!a!b#"
+  (files--transform-file-name "/tmp/a/b" '(("b" "x" t)) "#" "#"))
+(test-equal "default auto-save transform puts a remote name in tmp"
+  "/tmp/#!ssh:box:!tmp!foo.txt#"
+  (files--transform-file-name "/ssh:box:/tmp/foo.txt"
+                              (*auto-save-file-name-transforms*) "#" "#"))
+(test-end "schemacs_editor_files_auto_save_names")
+
+(test-begin "schemacs_editor_files_handler_dispatch")
+(let* ((calls '())
+      (handler
+       (lambda (op . args)
+         (set! calls (cons (cons op args) calls))
+         (case op
+           ((exec-path) '("/mock/bin"))
+           ((expand-file-name) (car args))
+           ((file-exists-p) #f)
+           ((write-region) #f)
+           ((file-name-sans-versions)
+            (string-append "sans:" (car args)
+                           (if (cadr args) ":keep" "")))
+           ((file-ownership-preserved-p)
+            (if (cadr args) 'group 'owner))
+           (else (list op args))))))
+  (parameterize ((*file-name-handler-alist*
+                 (list (cons "\\`/mock:" handler))))
+    (test-equal "exec-path asks the handler on default-directory"
+      '("/mock/bin")
+      (with-temp-buffer
+        (set!buffer-default-directory (current-buffer) "/mock:remote/")
+        (exec-path)))
+    (test-equal "file-name-sans-versions dispatches with KEEP-BACKUP-VERSION"
+      '("sans:/mock:x" "sans:/mock:x:keep")
+      (list (file-name-sans-versions "/mock:x")
+            (file-name-sans-versions "/mock:x" #t)))
+    (test-equal "file-ownership-preserved-p dispatches with GROUP"
+      '(owner group)
+      (list (file-ownership-preserved-p "/mock:x")
+            (file-ownership-preserved-p "/mock:x" #t)))
+    (test-equal "make-temp-file with a magic prefix goes through write-region"
+      '(0 #t)
+      (let ((result (make-temp-file "/mock:tmp/mock")))
+        (list (string-contains result "/mock:tmp/mock")
+              (let loop ((rest calls))
+                (and (pair? rest)
+                     (or (eq? (caar rest) 'write-region)
+                         (loop (cdr rest))))))))))
+(test-end "schemacs_editor_files_handler_dispatch")

@@ -192,4 +192,14 @@
             (begin (usleep 5000) (kb:timer-check!) (loop (+ n 1)))
             'body-frame)))))
 
+;; `sit-for' runs ripe timers even with SECONDS zero: Emacs's Lisp
+;; `sit-for' opens with `(input-pending-p t)'.
+(test-equal 'fired
+  (let ((fired #f))
+    (t:run-at-time 0.02 #f (lambda () (set! fired #t)))
+    (let loop ((n 0))
+      (if (and (< n 200) (not fired))
+          (begin (usleep 5000) (kb:sit-for 0 'nodisp) (loop (+ n 1)))
+          (if fired 'fired 'not-fired)))))
+
 (test-end "schemacs_editor_timer")

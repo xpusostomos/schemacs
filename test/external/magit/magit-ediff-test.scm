@@ -1,6 +1,6 @@
 ;; Tests for `(schemacs external magit magit-ediff)': the Ediff prefix's
 ;; four groups and their keys, the commands' registration, the two
-;; option defaults, and `magit-ediff--find-file`'s indirect-buffer guard.
+;; option defaults, and `magit-ediff--find-file`'s indirect-buffer option.
 ;;
 ;; The layout facts are pinned from Magit 4.7.2's `magit-ediff.el:117'-
 ;; `:131' (the four `[...]` groups, read top-left to bottom-right). The
@@ -14,7 +14,15 @@
  (only (schemacs core eieio) oref)
  (only (schemacs command) command-record-named)
  (only (schemacs subr) error-message-string)
- (only (schemacs fns) %length))
+ (only (schemacs fns) %length)
+ (only (guile) call-with-output-file)
+ (only (schemacs buffer) allocate-buffer *current-buffer*
+       set!buffer-default-directory buffer-base-buffer buffer-name)
+ (only (schemacs files) make-temp-file)
+ (only (schemacs callproc) call-process)
+ (only (schemacs external magit magit-git)
+       *magit-process-git-function* magit--git-executable
+       magit-process-git-arguments))
 
 (test-begin "schemacs_external_magit_ediff")
 
@@ -59,10 +67,46 @@
   (eq? (*magit-ediff-dwim-resolve-function*) magit-ediff-resolve-rest))
 
 ;; The indirect-buffer option is a plain variable, default false, and
-;; its arm signals by name when enabled (`make-indirect-buffer` is not
-;; ported) - checked structurally, because `magit-ediff--find-file`
-;; asks Git for the blob before it reaches the arm.
+;; its arm makes a cloned indirect buffer.
 (test-assert "the indirect-buffer option defaults off"
   (not magit-ediff-use-indirect-buffers))
+
+(define %repo (string-append (make-temp-file "magit-ediff-test" #t) "/"))
+(define (sh . args)
+  (apply call-process "git" #f #f #f args))
+(define (test-process-git destination . args)
+  (apply call-process (magit--git-executable) #f destination #f
+         (magit-process-git-arguments args)))
+
+(parameterize ((*current-buffer* (allocate-buffer)))
+  (set!buffer-default-directory (*current-buffer*) %repo)
+  (sh "-c" "init.defaultBranch=main" "init" "-q")
+  (call-with-output-file (string-append %repo "ef.txt")
+    (lambda (out) (display "hello\n" out)))
+  (parameterize ((*magit-process-git-function* test-process-git))
+    (test-equal "magit-ediff finds the worktree file directly by default"
+      '(#t #f)
+      (let ((b (magit-ediff--find-file "{worktree}" "ef.txt")))
+        (list (and (string? (buffer-name b)) #t)
+              (buffer-base-buffer b))))
+    (dynamic-wind
+      (lambda () #f)
+      (lambda ()
+        (set! magit-ediff-use-indirect-buffers #t)
+        (test-equal "with indirect buffers the worktree file is a cloned indirect buffer"
+          '(#t #t)
+          (let* ((orig (magit-ediff--find-file "{worktree}" "ef.txt"))
+                 (b (magit-ediff--find-file "{worktree}" "ef.txt")))
+            ;; First call with option on already returns the indirect;
+            ;; the second base is what it is indirect to.
+            (list (and (buffer-base-buffer b) #t)
+                  (string? (buffer-name b)))))
+        (test-equal "the indirect buffer's base is the file's buffer"
+          #t
+          (let ((ind (magit-ediff--find-file "{worktree}" "ef.txt")))
+            (and (buffer-base-buffer ind)
+                 (not (buffer-base-buffer (buffer-base-buffer ind)))
+                 #t))))
+      (lambda () (set! magit-ediff-use-indirect-buffers #f)))))
 
 (test-end "schemacs_external_magit_ediff")

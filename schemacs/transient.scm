@@ -103,6 +103,7 @@
                 delete buffer-line-statistics)
           (only (schemacs core pp) pp pp-28 pp-default-function)
           (only (schemacs textmodes fill) *fill-column-override*)
+          (only (schemacs textmodes string-edit) string-edit)
           (only (schemacs faces) defface face-attribute facep face-foreground
                 *window-system*)
           (only (schemacs core debug) debug)
@@ -135,7 +136,7 @@
                 ;; resolves a place through the caller's *imports*
                 ;; (nadvice.scm's `advice--variable-in`).
                 command-error-function
-                recursive-edit
+                recursive-edit exit-recursive-edit
                 internal-push-keymap internal-pop-keymap keymap-lookup
                 function-key-translate)
           (only (schemacs frame) *pre-command-hook* *post-command-hook*
@@ -5779,8 +5780,15 @@ stand-alone command."
 Like `read-string-from-buffer' but accept an additional argument as
 provided by `transient-infix-read' (but ignore it).  Only available
 when using Emacs 29.1 or greater."
-      ;; `string-edit' is not ported.
-      (error "transient-read-string-from-buffer: string-edit is not ported"))
+      ;; `string-edit.el` is ported; its keyword arguments are quoted
+      ;; Scheme symbols (string-edit.scm's convention).
+      (string-edit prompt (or value "")
+                   (lambda (edited)
+                     (set! value edited)
+                     (exit-recursive-edit))
+                   ':abort-callback exit-recursive-edit)
+      (recursive-edit)
+      value)
 
     ;; ---------------------------------------------------------------
     ;;;;; Prompt

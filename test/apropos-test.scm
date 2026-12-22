@@ -76,4 +76,11 @@
                   (string? apropos-pattern-quoted)
                   (string? apropos-regexp)))
 
+;; Emacs's `(setq apropos-regexp ...)' is the function's return value,
+;; which `xref-apropos-regexp' relies on.
+(test-equal "apropos-parse-pattern returns the regexp it computed"
+  (list "a.*b" "find")
+  (list (apropos-parse-pattern "a.*b")
+        (apropos-parse-pattern (list "find"))))
+
 (test-end "schemacs_apropos")

@@ -81,6 +81,7 @@
           buffer-text-overlay-modiff
           buffer-text-markers set!buffer-text-markers
           buffer-text-beg-unchanged set!buffer-text-beg-unchanged
+          %buf-compute-unchanged!
           set!buffer-text-overlay-modiff
           set!buffer-text-modiff  set!buffer-text-chars-modiff)
     ;; The overlays' interval tree - GNU Emacs's `itree.c', which
@@ -185,6 +186,8 @@
    ;; for: `window_outdated` (`window.c:231`) is its only reader.
    buffer-overlay-modified-tick
    buffer-modified-p  set-buffer-modified-p
+   *inhibit-modification-hooks*
+   *lock-file-function* *unlock-file-function*
    buffer-read-only?  set!buffer-read-only  barf-if-buffer-read-only
    validate-region
    %text-editor-incr-modiff!
@@ -210,7 +213,7 @@
    ;; the whole list, which the redisplay asks before it takes its
    ;; no-properties shortcut. `buffer-overlays' is this tree's helper;
    ;; `overlay-lists' is Emacs's DEFUN of the same information.
-   buffer-overlays  overlay-lists  overlay-recenter
+   buffer-has-overlays?  buffer-overlays  overlay-lists  overlay-recenter
    delete-all-overlays
    delete-overlay
    copy-overlay
@@ -273,6 +276,9 @@
    set!buffer-fill-column
    buffer-left-margin
    set!buffer-left-margin
+   buffer-left-margin-width set!buffer-left-margin-width
+   buffer-right-margin-width set!buffer-right-margin-width
+   buffer-fringes-outside-margins set!buffer-fringes-outside-margins
    buffer-saved-size set!buffer-saved-size
    buffer-auto-fill-function
    set!buffer-auto-fill-function
@@ -493,7 +499,24 @@
               ;; the mode for real.
               (begin
                 (let ((slots (hashq-ref buffer-slots-table root '())))
-                  (hashq-set! buffer-slots-table new slots))
+                  (hashq-set! buffer-slots-table new
+                              (map (lambda (cell) (cons (car cell) (cdr cell)))
+                                   slots)))
+                ;; `clone_per_buffer_values` copies the per-buffer
+                ;; fields as well: the `local_flags` (`buffer.h`) with
+                ;; them, so the read-only flag travels, and a marker
+                ;; field is rebuilt for the clone rather than shared
+                ;; (`buffer.c:740'').
+                (set!text-editor-read-only-flag
+                 new (text-editor-read-only-flag root))
+                (let ((root-mark (%mark-marker root)))
+                  (let ((pos (and root-mark
+                                  ((*marker-position-function*) root-mark))))
+                    (set!%mark-marker
+                     new
+                     (if pos
+                         ((*build-marker-function*) new pos)
+                         ((*make-marker-function*))))))
                 ;; `clone_per_buffer_values`' "copy_overlays (from, to)"
                 ;; (`buffer.c`, at the end): each overlay is a new object
                 ;; in the clone with the same ends, advance flags and
@@ -1016,6 +1039,30 @@ Lisp programs may give this variable certain special values:
       (buffer-local-value buffer 'left-margin 0))
     (define (set!buffer-left-margin buffer value)
       (set-buffer-local-value! buffer 'left-margin value))
+    (define (buffer-left-margin-width buffer)
+      ;; GNU Emacs's `left-margin-width' (`buffer.c:5539`): "Width of
+      ;; left display margin in character units. ... A value of nil means
+      ;; no margin, or the margin's default width." Buffer-local, 0 by
+      ;; default.
+      ;;--------------------------------------------------------------
+      (buffer-local-value buffer 'left-margin-width 0))
+    (define (set!buffer-left-margin-width buffer value)
+      (set-buffer-local-value! buffer 'left-margin-width value))
+    (define (buffer-right-margin-width buffer)
+      ;; GNU Emacs's `right-margin-width' (`buffer.c:5547`), the right
+      ;; mirror of `left-margin-width'.
+      ;;--------------------------------------------------------------
+      (buffer-local-value buffer 'right-margin-width 0))
+    (define (set!buffer-right-margin-width buffer value)
+      (set-buffer-local-value! buffer 'right-margin-width value))
+    (define (buffer-fringes-outside-margins buffer)
+      ;; GNU Emacs's `fringes-outside-margins' (`buffer.c:5573`): "Non-nil
+      ;; means display fringes outside display margins." Buffer-local, nil
+      ;; by default.
+      ;;--------------------------------------------------------------
+      (buffer-local-value buffer 'fringes-outside-margins #f))
+    (define (set!buffer-fringes-outside-margins buffer value)
+      (set-buffer-local-value! buffer 'fringes-outside-margins value))
     (define (buffer-auto-fill-function buffer)
       ;; The function `internal_self_insert' calls after inserting a
       ;; space or a newline: GNU Emacs's `auto-fill-function', a
@@ -1688,10 +1735,9 @@ Lisp programs may give this variable certain special values:
       ;; `region-highlight`, `isearch-highlight` and `isearch-multiline`
       ;; failed on the terminal when it was tried there too.
       ;;
-      ;; Three parts of the C are not carried, each because nothing here
+      ;; Two parts of the C are not carried, each because nothing here
       ;; reads what it writes: `BUF_LAST_MODIFIED_POS` and the
-      ;; `BUF_SAVE_MODIFF` clamp, `END_UNCHANGED` (the `%l` cache reads
-      ;; only `BEG_UNCHANGED`), and `bset_redisplay` (`BUF_REDISPLAY`),
+      ;; `BUF_SAVE_MODIFF` clamp, and `bset_redisplay` (`BUF_REDISPLAY`),
       ;; whose one reader is `redisplay_window`'s "this buffer was
       ;; flagged" branch - the raised tick is this tree's statement of the
       ;; same fact.
@@ -1700,11 +1746,9 @@ Lisp programs may give this variable certain special values:
         (let ((temp start))
           (set! start end)
           (set! end temp)))
-      ;; `BUF_COMPUTE_UNCHANGED (buf, start, end)` - the part `%l` reads.
-      (set!buffer-text-beg-unchanged
-       (text-editor-text buffer)
-       (min (buffer-text-beg-unchanged (text-editor-text buffer))
-            (- start (buffer-beg buffer))))
+      ;; `BUF_COMPUTE_UNCHANGED (buf, start, end)` (`buffer.c:3710`),
+      ;; before the tick is raised.
+      (%buf-compute-unchanged! (text-editor-text buffer) start end)
       ;; `modiff_incr (&BUF_OVERLAY_MODIFF (buf), 1)`: a change of one
       ;; character, so the counter rises by `elogb (1) + 1` = 1.
       (set!buffer-text-overlay-modiff
@@ -2668,6 +2712,17 @@ Lisp programs may give this variable certain special values:
         (set!buffer-zv ed z)
         ((*del-range-function*) beg z))
       #f)
+    (define *inhibit-modification-hooks* (make-parameter #f))
+    ;; ^ GNU Emacs's `inhibit-modification-hooks` (`insdel.c:2575`): this
+    ;;   is read by both `insdel.c` and `buffer.c`, so it lives here (the
+    ;;   lower library); `insdel.scm` imports and re-exports it.
+
+    (define *lock-file-function* (make-parameter (lambda (filename) #f)))
+    (define *unlock-file-function* (make-parameter (lambda (filename) #f)))
+    ;; ^ The seams `restore-buffer-modified-p` and
+    ;;   `prepare-to-modify-buffer-1` use to call `filelock.c`'s
+    ;;   `lock_file`/`unlock_file`; `filelock.scm` installs them.
+
     (define (set-buffer-modified-p flag)
       ;; GNU Emacs's `set-buffer-modified-p' (buffer.c:1549): "Mark
       ;; current buffer as modified or unmodified according to FLAG."
@@ -2719,7 +2774,18 @@ Lisp programs may give this variable certain special values:
       ;; does.
       ;;--------------------------------------------------------------
       (let* ((ed (current-buffer))
-             (modiff (buffer-modified-tick ed)))
+             (base (or (%buffer-base-buffer ed) ed))
+             (fn (text-editor-file-name base))
+             (modiff (buffer-modified-tick ed))
+             (already (< (text-editor-save-modiff ed) modiff)))
+        ;; If buffer becoming modified, lock the file.  If buffer becoming
+        ;; unmodified, unlock the file.
+        (unless (*inhibit-modification-hooks*)
+          (when fn
+            (if (and (not already) flag)
+                ((*lock-file-function*) fn)
+                (and already (not flag)
+                     ((*unlock-file-function*) fn)))))
         (if (not flag)
             (set!text-editor-save-modiff ed modiff)
             (when (>= (text-editor-save-modiff ed) modiff)

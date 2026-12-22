@@ -20,9 +20,8 @@
   ;;   * `tramp-debug-message` prints an empty function name where the
   ;;     C walks `backtrace-frames`; Guile stacks are not Emacs frames.
   ;;     `tramp-backtrace` prints a placeholder line for the same reason.
-  ;;   * `tramp-error` signals through this tree's `error`/`user-error`
-  ;;     rather than an arbitrary condition symbol (the tree's conditions
-  ;;     are records, not symbol-plist types).
+  ;;   * `tramp-error` calls `signal` with the condition symbol and the
+  ;;     formatted message, as `tramp-message.el:389` does.
   ;;   * `tramp-current-connection`, `tramp-inhibit-progress-reporter`
   ;;     and `tramp-debug-nesting` are parameters; the C `let`-binds the
   ;;     latter and `setcdr`s the former.
@@ -50,6 +49,7 @@
           concat string-equal nth substring-no-properties symbol-name)
     (only (schemacs subr)
           ignore-errors string-replace error-message-string user-error
+          signal condition-case
           string-prefix-p add-to-list car-safe)
     (only (schemacs data) natnump string-to-number)
     (only (schemacs editfns)
@@ -508,7 +508,7 @@ This function is meant for debugging purposes."
            vec-or-proc (if force 1 10)
            "\n%s" "(backtrace not available in this Scheme port)"))))
 
-    (define (tramp-error vec-or-proc signal fmt-string . arguments)
+    (define (tramp-error vec-or-proc signal-name fmt-string . arguments)
       "Emit an error.
 VEC-OR-PROC identifies the connection to use, SIGNAL is the
 signal identifier to be raised, remaining arguments passed to
@@ -522,10 +522,11 @@ FMT-STRING and ARGUMENTS."
           (set! args (list fmt))
           (set! fmt "%s"))
         (let ((msg (apply format-message fmt args)))
-          (tramp-message vec-or-proc 1 "%s" msg)
-          (if (eq? signal 'user-error)
-              (user-error "~a" msg)
-              (error "~a" msg)))))
+          (tramp-message
+           vec-or-proc 1 "%s"
+           (error-message-string
+            (list signal-name (get signal-name 'error-message) msg)))
+          (signal signal-name (list (substring-no-properties msg))))))
 
     (define-custom *tramp-error-show-message-timeout* 30
       "Time to show the Tramp buffer in case of an error.

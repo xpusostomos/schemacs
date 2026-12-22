@@ -115,4 +115,25 @@
   #f
   (if (advice--p command-error-function) #t #f))
 
+;;----------------------------------------------------------------------
+;; `add-function' on a generalized-variable place
+;;----------------------------------------------------------------------
+(define place-box (list (lambda (x) (+ x 1))))
+(define place-filter (lambda (r) (* 10 r)))
+(add-function ':filter-return (car place-box) place-filter)
+(test-equal "add-function advises a gv place"
+  50
+  ((car place-box) 4))
+(test-equal "and returns the advised function, as Emacs does"
+  #t
+  (if (advice--p (car place-box)) #t #f))
+(test-equal "remove-function removes it from a gv place"
+  5
+  (begin
+    (remove-function (car place-box) place-filter)
+    ((car place-box) 4)))
+(test-equal "removing advice that is not there answers nil"
+  #f
+  (remove-function (car place-box) place-filter))
+
 (test-end "schemacs_core_nadvice")

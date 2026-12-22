@@ -6,8 +6,8 @@
   ;; Ported: `vc-git-program`, `vc-git--env-vars`,
   ;; `vc-git--program-version`, `vc-git--call`, `vc-git--out-ok`,
   ;; `vc-git--run-command-string`, `vc-git-command`, `vc-git-root`,
-  ;; `vc-git-responsible-p`, `vc-git-find-ignore-file` and the three
-  ;; backend registrations.
+  ;; `vc-git-responsible-p`, `vc-git-find-ignore-file`,
+  ;; `vc-git-registered` and the four backend registrations.
   ;;
   ;; Not carried, each because the full `vc-git.el` is not ported (see
   ;; `(schemacs vc vc)`'s header): the whole state/checkin/history/log
@@ -24,12 +24,13 @@
           vc-file-setprop vc-file-getprop vc-responsible-backend)
     (only (schemacs fileio) expand-file-name file-name-as-directory
           directory-name-p file-exists-p)
-    (only (schemacs files) file-relative-name)
+    (only (schemacs files) file-relative-name executable-find)
     (only (schemacs buffer)
           with-current-buffer current-buffer
           default-directory call-with-buffer-local)
     (only (schemacs editfns)
-          buffer-string with-output-to-string *standard-output*)
+          buffer-string with-output-to-string *standard-output*
+          with-demoted-errors point-min point-max)
     (only (schemacs process) process-file)
     (only (schemacs env) *process-environment*)
     (only (schemacs search) string-match match-string)
@@ -43,7 +44,7 @@
    *vc-git--program-version-cache*
    vc-git--program-version vc-git--env-vars vc-git--call vc-git--out-ok
    vc-git--run-command-string vc-git-command vc-git-root
-   vc-git-responsible-p vc-git-find-ignore-file)
+   vc-git-responsible-p vc-git-find-ignore-file vc-git-registered)
 
   (begin
 
@@ -133,6 +134,31 @@ FILE can be nil."
       "Return the git ignore file that controls FILE."
       (expand-file-name ".gitignore" (or (vc-git-root file) "")))
 
+    (define (vc-git-registered file)
+      "Check whether FILE is registered with git."
+      (let ((dir (vc-git-root file)))
+        (and dir
+             ;; If git(1) isn't installed then the `with-demoted-errors'
+             ;; below would echo an error about that with every
+             ;; `find-file'; check up here first, as Emacs does.
+             (executable-find (*vc-git-program*) #t)
+             (with-temp-buffer
+               (let* ((name (file-relative-name file dir))
+                      (str (with-demoted-errors "Error: %S"
+                             (call-with-buffer-local 'default-directory dir
+                               (lambda ()
+                                 (vc-git--out-ok "ls-files" "-c" "-z" "--" name)
+                                 ;; If result is empty, use ls-tree to check
+                                 ;; for deleted file.
+                                 (when (= (point-min) (point-max))
+                                   (vc-git--out-ok "ls-tree" "--name-only" "-z"
+                                                   "HEAD" "--" name))
+                                 (buffer-string))))))
+                 (and str
+                      (> (string-length str) (string-length name))
+                      (string=? (substring str 0 (+ 1 (string-length name)))
+                                (string-append name (string (integer->char 0))))))))))
+
     (define (vc-git-command buffer okstatus file-or-list . flags)
       "A wrapper around `vc-do-command' for use in vc-git.el.
 The difference to `vc-do-command' is that this function always invokes
@@ -166,5 +192,6 @@ The difference to `vc-do-command' is that this function always invokes
     (register-vc-backend-function! 'Git 'responsible-p vc-git-responsible-p)
     (register-vc-backend-function! 'Git 'find-ignore-file
                                    vc-git-find-ignore-file)
+    (register-vc-backend-function! 'Git 'registered vc-git-registered)
 
     ))

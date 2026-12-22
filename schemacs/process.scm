@@ -110,7 +110,7 @@
           current-buffer bufferp buffer-live-p buffer-name
           get-buffer get-buffer-create set-buffer save-current-buffer
           buffer-zv buffer-read-only? set!buffer-read-only
-          buffer-local-value set-buffer-local-value!)
+          buffer-local-value set-buffer-local-value! default-directory)
     (only (schemacs editfns) point point-max goto-char message format
           buffer-substring insert)
     (only (schemacs insdel) insert-from-string)
@@ -120,9 +120,10 @@
     (only (schemacs coding) decode-coding-bytes encode-coding-string
           *coding-system-for-read* *coding-system-for-write*)
     (only (schemacs command) define-command maybe-quit *inhibit-quit*)
-    (only (schemacs fileio) expand-file-name)
+    (only (schemacs fileio) expand-file-name find-file-name-handler)
     (only (schemacs search) save-match-data)
-    (only (schemacs subr) error-message-string split-string)
+    (only (schemacs subr) error-message-string split-string
+          run-hook-with-args-until-success)
     ;; `callproc.c`'s two variables, which `start-process-shell-command`
     ;; needs; the tree has them in the synchronous library.
     (only (schemacs env) *process-environment* %child-environment)
@@ -133,6 +134,8 @@
     ;; `timer_check' is `keyboard.c''s, and the tree put it where the C
     ;; has it: `(schemacs keyboard)'.
     (only (schemacs keyboard) timer-check!)
+    (only (schemacs core gv) gv-define-simple-setter)
+    (only (schemacs hook-table) register-hook!)
     (only (schemacs xdisp) *mode-line-process-status-function*))
 
   (export
@@ -140,6 +143,8 @@
    start-file-process-shell-command process-file process-file-shell-command
    process-query-on-exit-flag set-process-query-on-exit-flag
    num-processors
+   internal-default-interrupt-process internal-default-signal-process
+   *interrupt-process-functions* *signal-process-functions*
    interrupt-process kill-process quit-process stop-process continue-process
    processp process-name process-command process-buffer set-process-buffer
    process-get process-put process-plist set-process-plist
@@ -716,7 +721,12 @@
       ;; keyword plist as data - see the header on quoting.
       (if (null? args)
           #f
-          (let* ((contact args)
+          (let ((fh (and (%plist-get args ':file-handler)
+                         (find-file-name-handler (default-directory)
+                                                 'make-process))))
+            (if fh
+                (apply fh 'make-process args)
+                (let* ((contact args)
                  (name (%plist-get contact ':name))
                  (buffer-arg (%plist-get contact ':buffer))
                  (buffer (and buffer-arg (get-buffer-create buffer-arg)))
@@ -795,7 +805,7 @@
               (when (and stderrproc (>= (%process-outfd stderrproc) 0))
                 (close-fdes (%process-outfd stderrproc))
                 (%set-process-outfd! stderrproc -1))
-              proc))))
+              proc))))))
 
     (define (make-pipe-process . args)
       ;; GNU Emacs's `make-pipe-process' (`process.c:2441'): "Create
@@ -1398,14 +1408,15 @@
       ;; **A placement departure**: Emacs has it in `simple.el`, and
       ;; `simple.scm` is above this library (it imports `keyboard`,
       ;; which imports `process` for `timer-check!`), so a definition
-      ;; there would close the cycle - the `%kill-buffer` rule. The
-      ;; handler arm is not carried, and has nothing to find: no
-      ;; file-name handler is registered here (`file-remote-p` answers
-      ;; nil for everything), so Emacs's own
-      ;; `(if fh (apply fh ...) (apply #'start-process ...))' reduces to
-      ;; the call below.
+      ;; there would close the cycle - the `%kill-buffer` rule.  The
+      ;; handler on `default-directory` gets the first look, as Emacs's
+      ;; `(if fh (apply fh ...) (apply #'start-process ...))` does.
       ;;--------------------------------------------------------------
-      (apply start-process name buffer program program-args))
+      (let ((fh (find-file-name-handler (default-directory)
+                                        'start-file-process)))
+        (if fh
+            (apply fh 'start-file-process name buffer program program-args)
+            (apply start-process name buffer program program-args))))
 
     (define (process-file program . rest)
       ;; GNU Emacs's `process-file` (`simple.el:5235` in Emacs 32):
@@ -1414,23 +1425,36 @@
       ;;
       ;; **A placement departure**, as for `start-file-process` below:
       ;; Emacs 32 has it in `simple.el`, which is above this library
-      ;; here. The handler arm is not carried and has nothing to find -
-      ;; no file-name handler is registered in this tree - and its
-      ;; `file-local-copy` of INFILE therefore never applies; the
+      ;; here.  The handler arm is ported; in the local arm the
+      ;; `file-local-copy` of INFILE and the temporary stderr file are
+      ;; not carried (`files.scm` is above this library; the
       ;; `(BUFFER STDERR-FILE)` pair's temporary file is managed by
-      ;; `call-process` itself, which already takes that form.
+      ;; `call-process` itself, which already takes that form).
       ;;--------------------------------------------------------------
-      (apply call-process program rest))
+      (let* ((infile (if (pair? rest) (car rest) #f))
+             (buffer (if (and (pair? rest) (pair? (cdr rest)))
+                         (cadr rest) #f))
+             (display (if (and (pair? rest) (pair? (cdr rest))
+                               (pair? (cddr rest)))
+                          (caddr rest) #f))
+             (args (if (and (pair? rest) (pair? (cdr rest))
+                            (pair? (cddr rest)))
+                       (cdddr rest)
+                       '())))
+        (let ((fh (find-file-name-handler (default-directory) 'process-file)))
+          (if fh
+              (apply fh 'process-file program infile buffer display args)
+              (apply call-process program infile buffer display args)))))
 
     (define (process-file-shell-command command . args)
       ;; GNU Emacs's `process-file-shell-command' (`subr.el:5104`).
       ;;
       ;; **A placement departure**, as for `process-file` above: Emacs
       ;; has it in `subr.el`, which is below this library here, and it
-      ;; calls `process-file`. Emacs's `with-connection-local-variables`
-      ;; arm is not carried - no connection-local machinery exists here
-      ;; and no file-name handler either - so the shell name is the
-      ;; plain `shell-file-name` and the call is `process-file'.
+      ;; calls `process-file` (which consults the handler on
+      ;; `default-directory`).  Emacs's `with-connection-local-variables`
+      ;; arm is not carried, so the shell name is the plain
+      ;; `shell-file-name`.
       (let* ((infile (if (pair? args) (car args) #f))
              (buffer (if (and (pair? args) (pair? (cdr args)))
                          (cadr args) #f))
@@ -1450,9 +1474,7 @@
       ;;
       ;; **A placement departure**, as for `start-file-process` above:
       ;; Emacs has it in `subr.el`, which is below this library here.
-      ;; Emacs's `with-connection-local-variables` arm is not carried -
-      ;; no connection-local machinery exists here, and no file-name
-      ;; handler either.
+      ;; Emacs's `with-connection-local-variables` arm is not carried.
       ;;--------------------------------------------------------------
       (start-file-process name buffer shell-file-name shell-command-switch
                           command))
@@ -1840,18 +1862,66 @@
              (%signal-number (string->symbol sig)))
             (else sig)))
 
-    (define (signal-process process sig . rest)
-      ;; `process.c:7455', the pid form.  The optional REMOTE-ID is
-      ;; ignored here: no file-name handler exists, so there is no
-      ;; remote pid to signal.
-      (let ((pid (cond ((process? process) (%process-pid process))
-                       ((string? process)
-                        (let ((p (get-process process)))
-                          (and p (%process-pid p))))
-                       (else process))))
-        (if (and pid (> pid 0))
-            (begin (kill pid (%signal-number sig)) 0)
-            (error "Process %s does not exist" process))))
+    (define *interrupt-process-functions* (make-parameter '()))
+    (define *signal-process-functions* (make-parameter '()))
+    ;; ^ GNU Emacs's `interrupt-process-functions` and
+    ;;   `signal-process-functions` (`process.c:9003`, `:9010`).
+
+    (define (internal-default-interrupt-process process current-group)
+      "Default function to interrupt process PROCESS.
+It shall be the last element in list `interrupt-process-functions`."
+      ;; `process.c:7261'.
+      (%process-send-signal process SIGINT current-group)
+      process)
+
+    (define (internal-default-signal-process process sigcode remote)
+      "Default function to send PROCESS the signal with code SIGCODE.
+It shall be the last element in list `signal-process-functions`."
+      ;; `process.c:7398'.
+      (let ((proc-or-pid
+             (cond
+              ((string? process)
+               (or (get-process process)
+                   (let ((n (string->number process)))
+                     (and (integer? n) n))))
+              ((number? process) process)
+              (else (%get-process-x process)))))
+        (if (not proc-or-pid)
+            #f
+            (let* ((pid
+                    (if (number? proc-or-pid)
+                        proc-or-pid
+                        (let ((pid (%process-pid proc-or-pid)))
+                          (if (and pid (> pid 0))
+                              pid
+                              (error "Cannot signal process ~a"
+                                     (process-name proc-or-pid))))))
+                   (signo
+                    (cond
+                     ((integer? sigcode) sigcode)
+                     ((symbol? sigcode)
+                      (let* ((name (symbol->string sigcode))
+                             (upper (string-upcase name))
+                             (abbr (if (string-prefix? "SIG" upper)
+                                       (substring upper 3)
+                                       upper))
+                             (cell (assoc abbr %signal-names)))
+                        (if cell
+                            (cdr cell)
+                            (error "Undefined signal name ~a" name))))
+                     (else
+                      (error "Wrong type argument: symbolp, ~s" sigcode)))))
+              (guard (e (#t -1))
+                (kill pid signo)
+                0)))))
+
+    (define (signal-process process sigcode . rest)
+      "Send PROCESS the signal with code SIGCODE.
+See `signal-process` in GNU Emacs for the full description."
+      ;; `process.c:7447'.
+      (let ((remote (if (pair? rest) (car rest) #f)))
+        (run-hook-with-args-until-success
+         *signal-process-functions* process sigcode remote)))
 
     (define (num-processors . query-arg)
       ;; GNU Emacs's `num-processors` (`process.c:8643'): "Return the
@@ -1953,10 +2023,12 @@
       ;; group. If the process is a shell, this means interrupt current
       ;; subjob rather than the shell."
       ;;--------------------------------------------------------------
-      (%process-send-signal (if (pair? args) (car args) #f)
-                            SIGINT
-                            (if (and (pair? args) (pair? (cdr args)))
-                                (cadr args) #f)))
+      (let ((process (if (pair? args) (car args) #f))
+            (current-group (if (and (pair? args) (pair? (cdr args)))
+                               (cadr args)
+                               #f)))
+        (run-hook-with-args-until-success
+         *interrupt-process-functions* process current-group)))
 
     (define (kill-process . args)
       ;; GNU Emacs's `kill-process` (`process.c:7294'): "Kill process
@@ -2002,6 +2074,17 @@
                             SIGCONT
                             (if (and (pair? args) (pair? (cdr args)))
                                 (cadr args) #f)))
+
+    (*interrupt-process-functions* (list internal-default-interrupt-process))
+    (*signal-process-functions* (list internal-default-signal-process))
+    (register-hook! 'interrupt-process-functions
+                    (lambda (symbol) (*interrupt-process-functions*))
+                    (lambda (symbol value) (*interrupt-process-functions* value))
+                    *interrupt-process-functions*)
+    (register-hook! 'signal-process-functions
+                    (lambda (symbol) (*signal-process-functions*))
+                    (lambda (symbol value) (*signal-process-functions* value))
+                    *signal-process-functions*)
 
 
     ;;----------------------------------------------------------------
@@ -2094,6 +2177,15 @@ Interactively, it will kill the current buffer's process."
               ;; descriptors here; returning without selecting dropped
               ;; output that was already waiting (and a listening
               ;; socket's pending connection).
+              ;;
+              ;; `wait_reading_process_output` runs `timer_check` in
+              ;; every pass when JUST-WAIT-PROC is not negative -
+              ;; including this minimum pass (`process.c:5516') - which
+              ;; is what lets a `with-timeout` or `run-at-time` timer
+              ;; fire while a caller polls with a zero timeout
+              ;; (`tramp-accept-process-output` does).
+              (when (>= (if (number? just-wait-proc) just-wait-proc 0) 0)
+                (timer-check!))
               (let* ((fds (if (and wait-process just-wait-proc)
                               (if (>= (%process-infd wait-process) 0)
                                   (list (%process-infd wait-process))
@@ -2297,14 +2389,20 @@ Interactively, it will kill the current buffer's process."
       ;; `list_system_processes' (`sysdep.c:3356'): every numeric
       ;; directory in /proc, read in `readdir' order and converted to a
       ;; number, as the C converts `directory_files_internal''s answer.
-      (let ((dir (opendir "/proc")) (out '()))
+      ;; `default-directory''s file-name handler gets the first look
+      ;; (`process.c:8567`).
+      (let ((handler (find-file-name-handler (default-directory)
+                                             'list-system-processes)))
+        (if handler
+            (handler 'list-system-processes)
+            (let ((dir (opendir "/proc")) (out '()))
         (let loop ()
           (let ((n (readdir dir)))
             (if (eof-object? n)
                 (begin (closedir dir) (reverse out))
                 (let ((num (string->number n)))
                   (when num (set! out (cons num out)))
-                  (loop)))))))
+                  (loop)))))))))
 
     (define (%proc-pagesize)
       ;; `getpagesize' (`sysdep.c:3774', the RSS unit).
@@ -2337,8 +2435,13 @@ Interactively, it will kill the current buffer's process."
     (define (process-attributes pid)
       ;; `system_process_attributes' (`sysdep.c:3589'), the GNU/Linux
       ;; arm. The alist is built by consing at the front in the C's
-      ;; push order, so the answer has the C's order.
-      (let ((dir (string-append "/proc/" (number->string pid))))
+      ;; push order, so the answer has the C's order.  The handler on
+      ;; `default-directory' gets the first look (`process.c:8635`).
+      (let ((handler (find-file-name-handler (default-directory)
+                                             'process-attributes)))
+        (if handler
+            (handler 'process-attributes pid)
+            (let ((dir (string-append "/proc/" (number->string pid))))
         (guard (e (#t '()))
           (let* ((st (stat dir))
                  (uid (stat:uid st))
@@ -2420,6 +2523,12 @@ Interactively, it will kill the current buffer's process."
             (let ((cmdline (%proc-read-file (string-append dir "/cmdline"))))
               (when cmdline
                 (push! 'args (%proc-args cmdline comm))))
-            attrs)))))
+            attrs)))))))
+
+    ;; `gv.el:419-420': process filter and sentinel are generalized
+    ;; variables, so `add-function' can advise them in place -
+    ;; `tramp-handle-shell-command' does both.
+    (gv-define-simple-setter process-filter set-process-filter)
+    (gv-define-simple-setter process-sentinel set-process-sentinel)
 
     ))

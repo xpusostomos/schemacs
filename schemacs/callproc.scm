@@ -71,18 +71,43 @@
               ((= k 0) (car rest))
               (else (loop (cdr rest) (- k 1))))))
 
-    (define (%join-quoted strings)
-      ;; STRINGS as one shell command line, each quoted by
-      ;; `shell-quote-argument` - `mapconcat` with it, in Emacs's idiom.
+    (define (%shell-word string)
+      ;; STRING as one shell word, single-quoted.  `call-process` builds
+      ;; the whole child environment as command-line words, and quoting
+      ;; all ~200 of them through `shell-quote-argument`'s regexp made an
+      ;; interpreted `call-process` cost about a second per call; this is
+      ;; the same shell argument, computed in one pass.  A single quote is
+      ;; written as the usual `'\''` sequence.
       ;;--------------------------------------------------------------
-      (let loop ((rest strings) (out ""))
-        (if (null? rest)
-            out
-            (loop (cdr rest)
-                  (if (string=? out "")
-                      (shell-quote-argument (car rest))
-                      (string-append out " "
-                                     (shell-quote-argument (car rest))))))))
+      (let ((port (open-output-string)))
+        (write-char #\' port)
+        (string-for-each
+         (lambda (c)
+           (if (char=? c #\')
+               (begin (write-char #\' port)
+                      (write-char #\\ port)
+                      (write-char #\' port)
+                      (write-char #\' port))
+               (write-char c port)))
+         string)
+        (write-char #\' port)
+        (get-output-string port)))
+
+    (define (%join-quoted strings)
+      ;; STRINGS as one shell command line, each a single-quoted shell
+      ;; word.  (The C passes an argv array and does no quoting at all;
+      ;; this is the shell's equivalent, part of the pipe mechanism.)
+      ;; The port is written through, not `string-append`ed in a loop:
+      ;; the environment is ~200 words and quadratic copying here also
+      ;; made an interpreted `call-process` cost most of a second.
+      ;;--------------------------------------------------------------
+      (let ((port (open-output-string)))
+        (let loop ((rest strings) (first? #t))
+          (when (pair? rest)
+            (unless first? (write-char #\space port))
+            (put-string port (%shell-word (car rest)))
+            (loop (cdr rest) #f)))
+        (get-output-string port)))
 
     (define (call-process program . args)
       ;; GNU Emacs's `call-process` (`callproc.c`): "Call PROGRAM
@@ -107,7 +132,11 @@
              (dest-pair (and (pair? destination)
                              (not (eq? (car destination) ':file))))
              (real-destination (if dest-pair (car destination) destination))
-             (stderr-file (if dest-pair (cadr destination) #t))
+             ;; Emacs's `(cadr nil)' is nil: a one-element `(REAL)' pair
+             ;; discards standard error (`callproc.c:1081').
+             (stderr-file (if dest-pair
+                              (and (pair? (cdr destination)) (cadr destination))
+                              #t))
              (error-redirect
               (cond ((eq? stderr-file #t) " 2>&1")
                     ((string? stderr-file)

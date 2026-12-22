@@ -94,10 +94,13 @@
    ;; A buffer with unsaved edits is not reverted: the stale test is
    ;; `buffer-stale--default-function', whose first rule is Emacs's
    ;; "a modified buffer is not stale".
-   (write-file "three\n")
-   (settle-notifications)
+   ;; Make the buffer edited first, then change the file underneath it;
+   ;; the reverse order would trip the file lock's supersession check
+   ;; (as it does in an interactive Emacs) before auto-revert is reached.
    (goto-char (point-max))
    (insert "mine")
+   (write-file "three\n")
+   (settle-notifications)
    (auto-revert-buffers)
    (test-equal "a modified buffer is not reverted"
      "two\nmine" (buffer-string))

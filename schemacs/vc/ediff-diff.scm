@@ -565,14 +565,14 @@
              (diff-overlay-list '())
              (list-element #f)
              (total-diffs 0)
-             (begin 0) (end 0) (pt-saved #f) (overlay #f) (state-of-diff #f))
+             (beg 0) (end 0) (pt-saved #f) (overlay #f) (state-of-diff #f))
         (set! diff-list (cdr diff-list))
         (set! total-diffs (%length diff-list))
         (ediff-with-current-buffer buff (lambda () (set! pt-saved shift)))
         (while-e (pair? diff-list)
           (set! current-diff (+ 1 current-diff))
           (set! list-element (car diff-list))
-          (set! begin (vector-ref list-element
+          (set! beg (vector-ref list-element
                                   (cond ((eq? buf-type 'A) 0)
                                         ((eq? buf-type 'B) 2)
                                         ((eq? buf-type 'C) 4)
@@ -598,14 +598,14 @@
                 (ediff-with-current-buffer
                     ctl-buf
                   (lambda ()
-                    (set! begin (ediff-goto-word (+ 1 begin) buff))
+                    (set! beg (ediff-goto-word (+ 1 beg) buff))
                     (set! end (ediff-goto-word end buff 'end))))
                 (if (> end limit) (set! end limit))
-                (if (> begin end) (set! begin end))
+                (if (> beg end) (set! beg end))
                 (set! pt-saved (ediff-with-current-buffer buff
                                  (lambda () (point))))))
           (set! overlay ((*ediff-make-bullet-proof-overlay-function*)
-                         begin end buff))
+                         beg end buff))
           (ediff-overlay-put overlay 'ediff-diff-num current-diff)
           (if (and (ediff-has-face-support-p)
                    (ediff-use-faces) (ediff-highlight-all-diffs))
@@ -810,7 +810,7 @@
              (combined-merge-diff-list #f)
              (diff-overlay-list '())
              (list-element #f)
-             (begin 0) (end 0) (overlay #f))
+             (beg 0) (end 0) (overlay #f))
         (ediff-clear-fine-differences-in-one-buffer region-num buf-type)
         (set! diff-list (cdr diff-list))
         (ediff-with-current-buffer buff (lambda () (goto-char reg-start)))
@@ -823,25 +823,25 @@
               (while-e (pair? diff-list)
                 (set! current-diff (+ 1 current-diff))
                 (set! list-element (car diff-list))
-                (set! begin (vector-ref list-element
-                                        (cond ((eq? buf-type 'A) 0)
-                                              ((eq? buf-type 'B) 2)
-                                              (else 4))))
+                (set! beg (vector-ref list-element
+                                      (cond ((eq? buf-type 'A) 0)
+                                            ((eq? buf-type 'B) 2)
+                                            (else 4))))
                 (set! end (vector-ref list-element
                                       (cond ((eq? buf-type 'A) 1)
                                             ((eq? buf-type 'B) 3)
                                             (else 5))))
-                (if (not (or begin end))
+                (if (not (or beg end))
                     #f
                     (begin
                       (ediff-with-current-buffer
                           ctl-buf
                         (lambda ()
-                          (set! begin (ediff-goto-word (+ 1 begin) buff))
+                          (set! beg (ediff-goto-word (+ 1 beg) buff))
                           (set! end (ediff-goto-word end buff 'end))))
                       (set! overlay
                             ((*ediff-make-bullet-proof-overlay-function*)
-                             begin end buff))
+                             beg end buff))
                       (set! diff-overlay-list
                             (nconc diff-overlay-list (list overlay)))))
                 (set! diff-list (cdr diff-list)))

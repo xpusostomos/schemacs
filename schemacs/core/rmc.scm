@@ -91,7 +91,11 @@
     (only (schemacs editfns) insert goto-char point-min)
     (only (schemacs window) display-buffer)
     ;; `(ding)` on an invalid choice (`rmc.el:361`).
-    (only (schemacs dispnew) ding))
+    (only (schemacs dispnew) ding)
+    ;; The read's recursive command loop changes these; Emacs's
+    ;; `read-multiple-choice--from-minibuffer` rebinds them around the
+    ;; read (`rmc.el:352`) so the caller's `this-command` survives.
+    (only (schemacs simple) *this-command* *real-this-command*))
 
   (export read-multiple-choice read-multiple-choice--long-answers
           read-multiple-choice--from-minibuffer
@@ -282,7 +286,9 @@
         (unless show-help
           (define-key map (vector (char->integer #\?)) cmd-help))
         (define-key map (vector 'remap 'self-insert-command) cmd-wrong)
-        (read-from-minibuffer full-prompt #f map)
+        (parameterize ((*this-command* (*this-command*))
+                       (*real-this-command* (*real-this-command*)))
+          (read-from-minibuffer full-prompt #f map))
         (assq tchar choices)))
 
     ))

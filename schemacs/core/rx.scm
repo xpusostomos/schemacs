@@ -426,8 +426,8 @@
                   (and expanded
                        (rx--normalize-char-pattern expanded))))
                (else form)))
-        ((%rx-characterp form)
-         (char-to-string form))
+        ((or (%rx-characterp form) (char? form))
+         (%rx-string (%rx-char-code form)))
         (else form)))
 
     (define (rx--char-alt-union a b)
@@ -640,13 +640,18 @@
            (cond ((string? arg)
                   (set! strings (cons arg strings)))
                  ((and (pair? arg)
-                       (%rx-characterp (car arg))
-                       (%rx-characterp (cdr arg))
-                       (<= (car arg) (cdr arg)))
+                       (%rx-characterp (%rx-char-code (car arg)))
+                       (%rx-characterp (%rx-char-code (cdr arg)))
+                       (<= (%rx-char-code (car arg)) (%rx-char-code (cdr arg))))
                   ;; Copy the cons, in case we need to modify it.
-                  (set! conses (cons (cons (car arg) (cdr arg)) conses)))
-                 ((%rx-characterp arg)
-                  (set! conses (cons (cons arg arg) conses)))
+                  (set! conses (cons (cons (%rx-char-code (car arg))
+                                           (%rx-char-code (cdr arg)))
+                                     conses)))
+                 ((or (%rx-characterp arg) (char? arg))
+                  ;; Emacs's rx characters are fixnums; here a literal
+                  ;; may also be a Scheme character object.
+                  (let ((c (%rx-char-code arg)))
+                    (set! conses (cons (cons c c) conses))))
                  ((and (symbol? arg)
                        (let ((entry (assq arg rx--char-classes)))
                          (and entry

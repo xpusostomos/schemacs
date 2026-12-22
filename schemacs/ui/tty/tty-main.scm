@@ -29,6 +29,7 @@
     (only (schemacs buffer) *scratch-buffer-name* get-buffer-create)
     (only (schemacs files) note-file-read-only!)
     (only (schemacs startup) command-line-1)
+    (only (schemacs userlock))
     (only (schemacs keyboard) event-loop)
     ;; And the libraries that carry key bindings, imported for that alone:
     ;; a binding is installed when the library that states it is loaded

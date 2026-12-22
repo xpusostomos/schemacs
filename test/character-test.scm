@@ -24,7 +24,9 @@
  (only (guile) setvbuf)
  (only (srfi 64) test-assert test-equal test-begin test-end)
  (prefix (schemacs character) c:)
- (prefix (schemacs disp-table) d:))
+ (prefix (schemacs disp-table) d:)
+ (only (schemacs chartab) char-table-range)
+ (only (schemacs disp-table) *standard-display-table*))
 
 (setvbuf (current-output-port) 'none)
 
@@ -182,3 +184,42 @@
   (map c:blankp '(160 12288 9)))
 
 (test-end "schemacs_editor_character")
+
+;; ------------------------------------------------------------------
+;; Display tables and glyph codes (`disp-table.el')
+;; ------------------------------------------------------------------
+(test-begin "schemacs_editor_disp_table")
+(let ((dt (d:make-display-table)))
+  (test-equal "a new display table's selective-display slot is empty"
+    #f (d:display-table-slot dt 'selective-display))
+  (test-equal "a slot name and its number select the same slot"
+    #f (d:display-table-slot dt 4))
+  (let ((g (d:make-glyph-code #\a 'bold)))
+    (test-equal "glyph-char answers the character code"
+      97 (d:glyph-char g))
+    (test-equal "glyph-face answers the face symbol"
+      'bold (d:glyph-face g))
+    (test-equal "a glyph with no face answers nil"
+      #f (d:glyph-face (d:make-glyph-code #\a)))
+    (d:set-display-table-slot dt 'selective-display (vector g)))
+  (test-equal "the slot stores the vector"
+    #(4194401) (d:display-table-slot dt 'selective-display))
+  (test-assert "an invalid slot name signals"
+    (guard (e (else #t))
+      (d:display-table-slot dt 'not-a-slot)
+      #f)))
+(parameterize ((*standard-display-table* (d:make-display-table)))
+  (d:standard-display-unicode-special-glyphs)
+  (test-equal "box drawing glyphs are installed in the slots"
+    #x2502
+    (d:glyph-char (d:display-table-slot (*standard-display-table*)
+                                        'vertical-border)))
+  (d:standard-display-ascii #\a "xy")
+  (test-equal "standard-display-ascii maps a character to its string"
+    #(120 121)
+    (char-table-range (*standard-display-table*) 97))
+  (d:standard-display-default #\a #\a)
+  (test-equal "standard-display-default clears the mapping"
+    #f
+    (char-table-range (*standard-display-table*) 97)))
+(test-end "schemacs_editor_disp_table")

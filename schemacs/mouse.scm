@@ -667,9 +667,14 @@ of lines specified by this variable."
                 (goto-char opoint))
               (when adjust
                 (adjust))
-              ;; `sit-for' answers #t when the delay went by with
-              ;; nothing typed, which is what sends the loop round again -
-              ;; "until new input arrives".
+              ;; Emacs's `while` condition is the `if`'s value, which is
+              ;; `(sit-for mouse-scroll-delay)` when the window scrolled:
+              ;; `#t' when the delay elapsed with no input sends the loop
+              ;; round again, `#f' when input is pending stops it - and
+              ;; when `vertical-motion` moved nothing the `when` above
+              ;; does nothing and the loop ends too. "Until new input
+              ;; arrives" is this last form's value, not a test on
+              ;; `vertical-motion` alone.
               (when (sit-for (*mouse-scroll-delay*) #f)
                 (loop))))
           (unless (eq? window (selected-window))

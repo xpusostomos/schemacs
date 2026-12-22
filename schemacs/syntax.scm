@@ -93,6 +93,8 @@
           printablep blankp)
     (only (schemacs casetab) %uppercasep %lowercasep)
     (only (schemacs command) maybe-quit rarely-quit define-command)
+    (only (schemacs errors) signal %condition-object? %condition-symbol
+          %condition-data)
     ;; `define-custom' - the three `syntax.c' variables `cus-start.el'
     ;; makes customizable (see "the variables scan_words reads" below).
     (only (schemacs custom) define-custom)
@@ -1748,16 +1750,37 @@ by `find-word-boundary-function-table'.  It is also not interactive."
     ;; the same shape `<quit-condition>' took.
     ;; ---------------------------------------------------------------
     (define-record-type <scan-error>
-      (make-scan-error message start end) scan-error?
-      (message scan-error-message)
-      (start scan-error-start)
-      (end scan-error-end))
+      (make-scan-error message start end) %scan-error-record?
+      (message %scan-error-record-message)
+      (start %scan-error-record-start)
+      (end %scan-error-record-end))
+
+    (define (scan-error? object)
+      (or (%scan-error-record? object)
+          (and (%condition-object? object)
+               (eq? (%condition-symbol object) 'scan-error))))
+
+    (define (%scan-error-data err)
+      (if (%scan-error-record? err)
+          (list (%scan-error-record-message err)
+                (%scan-error-record-start err)
+                (%scan-error-record-end err))
+          (%condition-data err)))
+
+    (define (scan-error-message err)
+      (car (%scan-error-data err)))
+
+    (define (scan-error-start err)
+      (car (cdr (%scan-error-data err))))
+
+    (define (scan-error-end err)
+      (car (cdr (cdr (%scan-error-data err)))))
 
     (define (%scan-lists-error msg start end)
       ;; What the C's `xsignal3 (Qscan_error, MSG, START, END)' signals:
       ;; the raw message and the two positions, as the C's data is.
       ;;--------------------------------------------------------------
-      (raise (make-scan-error msg start end)))
+      (signal 'scan-error (list msg start end)))
 
     (define (scan-error-string err)
       ;; What `error-message-string' renders for a scan error - measured

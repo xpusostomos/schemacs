@@ -102,7 +102,10 @@ Whether passwords are cached at all is controlled by `password-cache'."
       (let ((password (hash-ref password-data key #f)))
         (when (string? password)
           (clear-string password))
-        (hash-remove! password-data key)))
+        (hash-remove! password-data key))
+      ;; Emacs's `remhash' answers nil; `tramp-clear-passwd' returns
+      ;; this value through `auth-source-forget'.
+      #f)
 
     (define (password-cache-add key password)
       ;; GNU Emacs's `password-cache-add' (`password-cache.el:121'):

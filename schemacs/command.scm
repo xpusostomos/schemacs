@@ -23,7 +23,11 @@
     ;; the `disabled' property `command-execute` reads (`simple.el:2811`)
     (only (schemacs intervals) get put)
     ;; the functionp symbol seam (`data.scm`'s own note)
-    (only (schemacs data) *functionp-symbol-function*))
+    (only (schemacs data) *functionp-symbol-function*)
+    ;; Emacs's condition system: `signal-quit` signals the `quit`
+    ;; condition, and `quit-condition?` recognises a condition object as
+    ;; well as the old record (kept for compatibility).
+    (only (schemacs errors) signal %condition-object? %condition-symbol))
 
   (export
    command-type? make<command> new-command new-count-command
@@ -109,14 +113,21 @@
     ;; ^ `Vinhibit_quit`: while this is true `maybe_quit` does nothing.
 
     (define-record-type <quit-condition>
-      (make-quit-condition) quit-condition?)
+      (make-quit-condition) %quit-condition-record?)
+
+    (define (quit-condition? object)
+      ;; GNU Emacs's `quit` condition (and the old `<quit-condition>`
+      ;; record, kept so a caller that constructs it still works).
+      (or (%quit-condition-record? object)
+          (and (%condition-object? object)
+               (eq? (%condition-symbol object) 'quit))))
 
     (define (signal-quit)
       ;; Signal that the user quit, the way C-g does: GNU Emacs's
       ;; `(signal 'quit nil)'. The command loop reports it as "Quit"
       ;; (`keyboard.scm`'s `report-command-error!`, which is `cmd_error`).
       ;;--------------------------------------------------------------
-      (raise (make-quit-condition)))
+      (signal 'quit '()))
 
     (define (maybe-quit)
       ;; GNU Emacs's `maybe_quit` (`lisp.h:3897') over `probably_quit`
@@ -1319,6 +1330,12 @@
         ("global-subword-mode" . (schemacs progmodes subword))
         ("global-superword-mode" . (schemacs progmodes subword))
         ("capitalized-words-mode" . (schemacs progmodes subword))
+        ;; `hideshow.el`'s three `;;;###autoload` commands (`hideshow.el:1316`,
+        ;; `:1507`, `:1562`): the mode, its indentation mode and the
+        ;; turn-off helper.
+        ("hs-minor-mode" . (schemacs progmodes hideshow))
+        ("hs-indentation-mode" . (schemacs progmodes hideshow))
+        ("turn-off-hideshow" . (schemacs progmodes hideshow))
         ;; `inf-groovy.el`'s two `;;;###autoload` commands (`run-groovy`
         ;; and `inferior-groovy-mode`).  Emacs's third autoload,
         ;; `inf-groovy-keys`, is added to `groovy-mode-hook` as an
@@ -1370,6 +1387,10 @@
         ("dired-do-compress" . (schemacs dired-aux))
         ("dired-do-compress-to" . (schemacs dired-aux))
         ("dired-show-file-type" . (schemacs dired-aux))
+        ("dired-do-search" . (schemacs dired-aux))
+        ("dired-do-query-replace-regexp" . (schemacs dired-aux))
+        ("dired-do-find-regexp" . (schemacs dired-aux))
+        ("dired-do-find-regexp-and-replace" . (schemacs dired-aux))
         ;; The copy/rename/symlink cluster (`dired-aux.el:2239-3380') -
         ;; all `;;;###autoload' in Emacs, all bound as symbols by dired.
         ("dired-do-copy" . (schemacs dired-aux))

@@ -67,9 +67,10 @@
     ;; `use-dialog-box` and `use-file-dialog` are `fns.c`'s switches;
     ;; `use-dialog-box-override` is `subr.el`'s. `mapconcat` and
     ;; `identity` are `fns.c`'s too, and `save-some-buffers` reads both.
-    (only (schemacs data) string-to-number listp)
-    (only (schemacs fns) *use-dialog-box* use-file-dialog line-number-at-pos nthcdr
-          mapconcat identity mapcar nconc concat delete sort nreverse)
+    (only (schemacs data) string-to-number listp stringp)
+    (only (schemacs fns) *use-dialog-box* use-file-dialog line-number-at-pos nthcdr nth
+          mapconcat identity mapcar nconc concat delete sort nreverse
+          secure-hash-algorithms)
     ;; `funcall` is `eval.c`'s; `save-some-buffers` calls it over
     ;; `save-some-buffers-functions`. `run-hook-wrapped` runs
     ;; `hack-dir-local-get-variables-functions` (`files.el:5116`).
@@ -77,6 +78,7 @@
     ;; `dir-locals-collect-variables` asks whether the buffer's major
     ;; mode derives from a dir-locals key (`derived-mode-p`).
     (only (schemacs core derived) derived-mode-p derived-mode-all-parents)
+    (only (schemacs core easy-mmode) define-minor-mode)
     (only (schemacs core syntax-macros) dolist)
     ;; The dir-locals list machinery: `seq-filter`/`seq-take` pick the
     ;; readable files, `seq-some` answers `dir-locals-file-p`, and
@@ -105,7 +107,7 @@
     ;; that could come back here.
     (only (schemacs custom) define-custom)
     (only (schemacs command)
-          current-prefix-arg define-command called-interactively?
+          current-prefix-arg uarg->integer define-command called-interactively?
           quit-condition?
           ;; `dir-locals-collect-variables` re-raises a quit its guard
           ;; would otherwise demote.
@@ -145,6 +147,7 @@
           ;; -*- line.
           buffer-substring-no-properties delete-region forward-line
           line-beginning-position insert-buffer-substring eobp bolp eolp
+          user-uid group-gid
           ;; `hack-dir-local-variables` and `dir-locals-read-from-dir`
           ;; demote their errors to messages (`subr.el`'s macro, placed
           ;; in `editfns.scm` - see its note).
@@ -167,7 +170,7 @@
     (only (schemacs callproc)
           *temporary-file-directory-function*)
     (only (schemacs subr)
-          kbd user-error assq-delete-all assoc-delete-all add-to-list delq
+          kbd user-error signal assq-delete-all assoc-delete-all add-to-list delq
           ;; `make-backup-file-name-1`'s absolute-backup-directory arm is
           ;; `subst-char-in-string` and `string-replace` (`subr.el`).
           subst-char-in-string string-replace replace-regexp-in-string
@@ -188,7 +191,7 @@
           ;; condition for the message, and `ignore-errors` is the
           ;; reporter around loading a mode whose safety properties are
           ;; not there yet.
-          car-safe cdr-safe error-message-string ignore-errors
+          car-safe cdr-safe error-message-string ignore-errors condition-case
           ;; The window-system event's own accessors, which
           ;; `handle-delete-frame` reads the frame out of
           ;; (`subr.el`'s, as Emacs's does).
@@ -197,7 +200,8 @@
     ;; code points, which no Scheme string can hold, and
     ;; `insert-from-string` (`insdel.c:981`) is what takes one - the
     ;; same function `insert` reaches from the string side.
-    (only (schemacs insdel) insert-from-string)
+    (only (schemacs insdel) insert-from-string signal-after-change
+          *inhibit-modification-hooks*)
     ;; `skip-chars-forward'/`-backward' are `syntax.c''s, and the -*- tag
     ;; scan walks with them.
     (only (schemacs syntax) skip-chars-forward skip-chars-backward)
@@ -226,7 +230,17 @@
     ;; `expand-file-name' with the two name helpers and its path
     ;; segments, the two predicates, and `directory-name-p'. This
     ;; library is `files.el' and is built *on* them.
+    (only (schemacs filelock)
+          *create-lockfiles* create-lockfiles set!create-lockfiles
+          lock-file unlock-file lock-buffer unlock-buffer file-locked-p
+          buffer-file-truename
+          *make-lock-file-name-function* *get-truename-buffer-function*
+          *buffer-file-truename-function*
+          *ask-user-about-lock-function*
+          *ask-user-about-supersession-threat-function*
+          *userlock--handle-unlock-error-function*)
     (only (schemacs fileio)
+          *file-name-handler-alist*
           delete-directory-internal delete-file-internal
           directory-file-name directory-name-p expand-file-name
           file-directory-p file-exists-p file-name-absolute-p
@@ -235,7 +249,7 @@
           verify-visited-file-modtime set-visited-file-modtime
           file-name-directory-part file-name-nondirectory-part
           file-name-directory file-name-nondirectory
-          make-directory-internal make-temp-file-internal
+          make-directory-internal make-temp-file-internal make-temp-name
           copy-file make-symbolic-link
           file-modes set-file-modes set-file-times file-newer-than-file-p
           file-name-concat rename-file
@@ -244,6 +258,8 @@
           <file-already-exists> make-file-already-exists
           file-already-exists? file-already-exists-message
           file-already-exists-filename file-already-exists-error
+          file-acl set-file-acl file-selinux-context
+          set-file-selinux-context
           %stat-mtime
           file-accessible-directory-p set-default-file-modes
           ;; `dir-locals--all-files' keeps only readable regular files.
@@ -446,6 +462,7 @@
    not-modified
    pwd
    *save-silently*
+   *revert-buffer-in-progress*
    revert-buffer
    revert-buffer--default
    buffer-stale--default-function *buffer-stale-function*
@@ -463,6 +480,7 @@
    file-name-extension
    file-name-sans-extension
    file-name-sans-versions
+   file-ownership-preserved-p
    ;; the backup machinery, symbolic modes and directory copying
    version-control dired-kept-versions kept-old-versions kept-new-versions
    make-backup-files backup-inhibited *find-file-not-found-functions*
@@ -472,6 +490,8 @@
    *backup-extract-version-start* backup-extract-version
    find-backup-file-name file-newest-backup file-backup-file-names
    file-equal-p file-in-directory-p copy-directory
+  *large-file-warning-threshold* abort-if-file-too-large
+  *file-precious-flag*
    directory-files-no-dot-files-regexp
    file-modes-char-to-who file-modes-char-to-right
    file-modes-rights-to-number default-file-modes
@@ -479,6 +499,11 @@
    user-emacs-directory-warning with-file-modes
    convert-standard-filename locate-user-emacs-file
    backup-file-name-p auto-save-file-name-p
+   *auto-save-default* *auto-save-file-name-transforms*
+   make-auto-save-file-name files--transform-file-name
+   *lock-file-name-transforms* *remote-file-name-inhibit-locks*
+   lock-file-mode make-lock-file-name get-truename-buffer
+   buffer-file-truename file-extended-attributes set-file-extended-attributes
    file-size-human-readable
    insert-directory
    files--use-insert-directory-program-p
@@ -587,8 +612,9 @@ save-buffer
    *before-save-hook* *after-save-hook* *write-file-functions* null-device
    *find-file-hook* *after-set-visited-file-name-hook*
    *before-revert-hook* *after-revert-hook*
+   *revert-buffer-restore-functions* revert-buffer-restore-read-only
    set-visited-file-name
-   write-file
+   write-file clear-visited-file-modtime
    rename-uniquely
    save-buffers-kill-terminal
    save-buffers-kill-emacs
@@ -775,10 +801,32 @@ the message need the numeric APPEND."
              (buffer (current-buffer))
              (filename (or filename (buffer-file-name buffer)))
              (visiting (or (eq? visit #t) (string? visit)))
-             (visit-file (if (string? visit) visit filename)))
+             (visit-file (if (string? visit)
+                             (expand-file-name visit)
+                             (and filename (expand-file-name filename))))
+             (lockname (let ((l (and (pair? rest) (pair? (cdr rest))
+                                     (pair? (cddr rest)) (caddr rest))))
+                         (if (or (not l) (null? l)) visit-file l)))
+             (mustbenew (and (pair? rest) (pair? (cdr rest))
+                             (pair? (cddr rest)) (pair? (cdddr rest))
+                             (cadddr rest))))
         (unless filename
           (error "Wrong type argument: stringp, nil"))
-        (let* ((start (cond ((string? start) start)
+        (let ((handler (or (find-file-name-handler
+                            (expand-file-name filename) 'write-region)
+                           (and (string? visit)
+                                (find-file-name-handler visit-file
+                                                        'write-region)))))
+          (if handler
+              (let ((result
+                     (handler 'write-region start end
+                              (expand-file-name filename) append visit
+                              lockname mustbenew)))
+                (when visiting
+                  (set!buffer-file-name buffer visit-file)
+                  (set-buffer-modified-p #f))
+                result)
+              (let* ((start (cond ((string? start) start)
                             (start start)
                             (else (point-min))))
                (points
@@ -844,8 +892,8 @@ the message need the numeric APPEND."
                         ;; `move-file-to-trash` is the caller that has to
                         ;; tell the two apart.
                         (if (= (cdr opened) EEXIST)
-                            (raise (make-file-already-exists
-                                    "File exists" path))
+                            (signal 'file-already-exists
+                                    (list "File exists" path))
                             (error "Opening output file: ~a, ~a"
                                    (strerror (cdr opened)) path))))
                   (call-with-port (open-output-file path #:encoding #f)
@@ -874,7 +922,7 @@ the message need the numeric APPEND."
           ;; display the message". `quietly' is `(not (null visit))`.
           (unless visit
             (files--message "Wrote %s" filename))
-          #f)))
+          #f)))))
 
     (define (write-file-code-points path points coding)
       ;; The encode half: the line ends first, then the codec, then the
@@ -1973,21 +2021,24 @@ a regexp matching the name it is linked to."
       ;; appended as it was written. `custom-save-all' is the caller that
       ;; needs it: the custom file's first save is its first existence.
       ;;--------------------------------------------------------------
-      (let ((expanded (expand-file-name filename)))
-        (let loop ((candidate expanded)
-                   (tail '()))
-          (let ((real (catch 'system-error
-                        (lambda () (canonicalize-path candidate))
-                        (lambda args #f))))
-            (if real
-                (apply string-append real (reverse tail))
-                (let ((dir (file-name-directory-part candidate))
-                      (base (file-name-nondirectory-part candidate)))
-                  (if (or (string=? dir "")
-                          (string=? dir candidate))
-                      expanded
-                      (loop dir
-                            (cons (string-append "/" base) tail)))))))))
+      (let* ((expanded (expand-file-name filename))
+             (handler (find-file-name-handler expanded 'file-truename)))
+        (if handler
+            (handler 'file-truename expanded)
+            (let loop ((candidate expanded)
+                       (tail '()))
+              (let ((real (catch 'system-error
+                            (lambda () (canonicalize-path candidate))
+                            (lambda args #f))))
+                (if real
+                    (apply string-append real (reverse tail))
+                    (let ((dir (file-name-directory-part candidate))
+                          (base (file-name-nondirectory-part candidate)))
+                      (if (or (string=? dir "")
+                              (string=? dir candidate))
+                          expanded
+                          (loop dir
+                                (cons (string-append "/" base) tail))))))))))
 
     (define (file-chase-links filename . rest)
       ;; GNU Emacs's `file-chase-links' (`files.el:1710'): "Chase links
@@ -2074,11 +2125,52 @@ a regexp matching the name it is linked to."
       ;; version numbers, only true file version numbers."
       ;;--------------------------------------------------------------
       (let ((keep (and (pair? rest) (car rest))))
-        (if keep
-            name
-            (let ((at (match-at-end file-name-version-regexp name)))
-              (if at (substring name 0 at) name)))))
+        (let ((handler (find-file-name-handler
+                        name 'file-name-sans-versions)))
+          (if handler
+              (handler 'file-name-sans-versions name keep)
+              (if keep
+                  name
+                  (let ((at (match-at-end file-name-version-regexp name)))
+                    (if at (substring name 0 at) name)))))))
 
+    (define (file-ownership-preserved-p file . rest)
+      ;; GNU Emacs's `file-ownership-preserved-p` (`files.el:5598'):
+      ;; "Return t if deleting FILE and rewriting it would preserve the
+      ;; owner.  Return also t if FILE does not exist.  If GROUP is
+      ;; non-nil, check whether the group would be preserved too."
+      ;;--------------------------------------------------------------
+      (let ((group (and (pair? rest) (car rest))))
+        (let ((handler (find-file-name-handler
+                        file 'file-ownership-preserved-p)))
+          (if handler
+              (handler 'file-ownership-preserved-p file group)
+              (let ((attributes (file-attributes file 'integer)))
+                ;; Return t if the file doesn't exist.
+                (if (or (not attributes) (null? attributes))
+                    #t
+                    (and (or (= (nth 2 attributes) (user-uid))
+                             ;; The Windows Administrator/544 arm is dead
+                             ;; here: `system-type` is `gnu/linux` and the
+                             ;; startup library that owns it imports this
+                             ;; one.
+                             #f)
+                         (or (not group)
+                             ;; BSD arm likewise dead on gnu/linux.
+                             #f
+                             (= (nth 3 attributes) (group-gid)))
+                         (let ((parent (or (file-name-directory file) ".")))
+                           (let ((parent-attributes
+                                  (file-attributes parent 'integer)))
+                             (and parent-attributes
+                                  (or (= (nth 2 parent-attributes)
+                                         (user-uid))
+                                      (string-match
+                                       "^...[^sS]"
+                                       (nth 8 parent-attributes)))
+                                  (or (not group)
+                                      (= (nth 3 parent-attributes)
+                                         (nth 3 attributes)))))))))))))
     (define (file-name-sans-extension filename)
       ;; GNU Emacs's `file-name-sans-extension' (files.el:5572): "Return
       ;; FILENAME sans final \"extension\" and any backup version strings.
@@ -3138,14 +3230,18 @@ and should return either a buffer or nil."
       ;;
       ;; "This function differs from `expand-file-name` in that DIRNAME
       ;; must be a directory name and leading `~` and `/:` are not
-      ;; special in FILE." There are no file-name handlers here
-      ;; (`find-file-name-handler` answers #f for everything), so the
-      ;; quoting arm is unreachable and the concatenation is the whole
-      ;; answer - the same shape `file-chase-links` needs.
+      ;; special in FILE."
       ;;--------------------------------------------------------------
-      (if (files--name-absolute-system-p file)
-          file
-          (concat dirname file)))
+      (let ((unquoted (if (files--name-absolute-system-p file)
+                          file
+                          (concat dirname file))))
+        (if (eq? (find-file-name-handler dirname 'file-symlink-p)
+                 (find-file-name-handler unquoted 'file-symlink-p))
+            unquoted
+            ;; The C's `(let (file-name-handler-alist) (file-name-quote
+            ;; unquoted))': quote without consulting a handler.
+            (parameterize ((*file-name-handler-alist* '()))
+              (file-name-quote unquoted)))))
 
     (define (create-file-buffer filename)
       ;; GNU Emacs's `create-file-buffer' (`files.el:2323'): "Create a
@@ -3412,8 +3508,13 @@ expanded, return a list of buffers visiting the various files."
              (end (and (pair? args) (pair? (cdr args)) (pair? (cddr args))
                        (caddr args)))
              (replace (and (pair? args) (pair? (cdr args)) (pair? (cddr args))
-                           (pair? (cdddr args)) (cadddr args)))
-             (bytes (call-with-port (open-input-file filename #:encoding #f)
+                           (pair? (cdddr args)) (cadddr args))))
+        (let ((handler (find-file-name-handler filename
+                                               'insert-file-contents)))
+          (if handler
+              (handler 'insert-file-contents filename visit beg end replace)
+              (let* ((bytes (call-with-port
+                                 (open-input-file filename #:encoding #f)
                       get-bytevector-all))
              (bytes (begin
                       (when (and visit (or beg end))
@@ -3445,13 +3546,34 @@ expanded, return a list of buffers visiting the various files."
              (decoded (decode-coding-bytes bytes coding))
              (ed (current-buffer))
              (entry-point (with-current-buffer ed (point))))
-        (when replace
-          (erase-buffer)
-          ;; the whole buffer is the file's: the coding system is the
-          ;; file's again, as `revert-buffer-insert-file-contents'
-          ;; makes of it
-          (set!buffer-file-coding-system ed coding))
-        (with-current-buffer ed (insert-from-string decoded))
+        (if visit
+            (let ((insert-start #f))
+              ;; `fileio.c:4904': `if (NILP (visit) && total > 0)
+              ;; prepare_to_modify_buffer (...)' - a VISIT does no
+              ;; preparation (no before-change hooks, no file locking,
+              ;; no deactivate-mark), though the caches are still
+              ;; invalidated.  The C still signals after-change when
+              ;; REPLACE is non-nil (a revert).
+              (parameterize ((*inhibit-modification-hooks* #t))
+                (when replace
+                  (erase-buffer)
+                  ;; the whole buffer is the file's: the coding system is
+                  ;; the file's again, as `revert-buffer-insert-file-
+                  ;; contents' makes of it
+                  (set!buffer-file-coding-system ed coding))
+                (set! insert-start (with-current-buffer ed (point)))
+                (with-current-buffer ed (insert-from-string decoded)))
+              (when replace
+                (with-current-buffer ed
+                  (signal-after-change insert-start 0 (length decoded)))))
+            (begin
+              (when replace
+                (erase-buffer)
+                ;; the whole buffer is the file's: the coding system is
+                ;; the file's again, as `revert-buffer-insert-file-
+                ;; contents' makes of it
+                (set!buffer-file-coding-system ed coding))
+              (with-current-buffer ed (insert-from-string decoded))))
         ;; **The C reads the file into the gap at point and never moves
         ;; point**, so point is left *before* the inserted text -
         ;; measured on Emacs 31.1: `(insert-file-contents FILE)` at
@@ -3479,7 +3601,7 @@ expanded, return a list of buffers visiting the various files."
             (set!buffer-file-name ed filename)
             (set-visited-file-modtime)
             (set-buffer-modified-p #f)))
-        (list filename (length decoded))))
+        (list filename (length decoded)))))))
 
     (define (insert-file-contents-literally filename . args)
       ;; GNU Emacs's `insert-file-contents-literally' (`files.el:2865'):
@@ -3631,6 +3753,7 @@ If the current buffer now contains an empty file that you just visited
         (when (get-buffer-create " **lose**")
           (%kill-buffer " **lose**"))
         (rename-buffer " **lose**")
+        (unlock-buffer)
         (set!buffer-file-name obuf #f)
         (let ((newbuf
                (dynamic-wind
@@ -3664,8 +3787,35 @@ If the current buffer now contains an empty file that you just visited
     ;; Both are `files.el`'s `defvar`s and both are run by
     ;; `revert-buffer--default`; nor did the port run them. Auto-Revert
     ;; Tail Mode runs them around its append (`auto-revert-tail-handler`).
-    ;; The `revert-buffer-restore-functions` machinery that sits between
-    ;; them in the C is still not carried.
+
+    ;; GNU Emacs's `revert-buffer-restore-functions` (`files.el:7232`):
+    ;; functions called before reverting, each answering a restorer
+    ;; lambda run after the revert. It is a defvar (not a defcustom),
+    ;; used as a hook; a parameter here, with buffer-local additions via
+    ;; `add-hook`'s LOCAL arm (the xref buffer adds its restore-point
+    ;; function).
+    (define *revert-buffer-restore-functions* (make-parameter '()))
+
+    (define (revert-buffer-restore-read-only)
+      "Preserve read-only state for `revert-buffer'."
+      ;; Emacs's `(and (boundp 'read-only-mode--state) (list
+      ;; read-only-mode--state))': here the state lives in a buffer local
+      ;; slot set by `read-only-mode`, so presence is `local-variable-p`
+      ;; (a #f state is still present).
+      (let ((present (local-variable-p 'read-only-mode--state
+                                       (current-buffer)))
+            (state (buffer-local-value (current-buffer)
+                                       'read-only-mode--state)))
+        (if present
+            (lambda ()
+              (set!buffer-read-only (current-buffer) state)
+              (set-buffer-local-value! (current-buffer)
+                                       'read-only-mode--state state))
+            #f)))
+    (*revert-buffer-restore-functions*
+     (list revert-buffer-restore-read-only))
+    ;; ^ set after the function definition: a parameter's initial value
+    ;; would otherwise be evaluated before the procedure exists.
 
     (define (revert-buffer--default ignore-auto noconfirm)
       ;; GNU Emacs's `revert-buffer--default' (files.el:7199): "Default
@@ -3727,6 +3877,11 @@ If the current buffer now contains an empty file that you just visited
                 (note-file-read-only! (*current-frame*))))
             #t)
           #t))))
+
+    (define *revert-buffer-in-progress* (make-parameter #f))
+    ;; ^ GNU Emacs's `revert-buffer-in-progress` (`files.el:7223`):
+    ;; "Non-nil if a `revert-buffer' operation is in progress, nil
+    ;; otherwise."  A parameter because `revert-buffer` binds it.
 
     (define (buffer-stale--default-function . rest)
       ;; GNU Emacs's `buffer-stale--default-function' (`files.el:7164'):
@@ -3790,10 +3945,25 @@ that is more recent than the visited file."
             (noconfirm (if (and (pair? args) (pair? (cdr args)))
                            (cadr args)
                            #f)))
-        (let ((fn (buffer-local-value (current-buffer) 'revert-buffer-function)))
-          (if fn
-              (fn ignore-auto noconfirm)
-              (revert-buffer--default ignore-auto noconfirm)))))
+        (parameterize ((*revert-buffer-in-progress* #t))
+          (let ((fn (buffer-local-value (current-buffer)
+                                        'revert-buffer-function))
+                (restore-functions '()))
+            (run-hook-wrapped
+             *revert-buffer-restore-functions*
+             (lambda (f)
+               (set! restore-functions
+                     (cons (funcall f) restore-functions))
+               #f))
+            (let ((result (if fn
+                              (fn ignore-auto noconfirm)
+                              (revert-buffer--default ignore-auto noconfirm))))
+              ;; Emacs pushes each restorer then walks the reversed list
+              ;; (`files.el:7307-7312`); nil entries are skipped.
+              (for-each (lambda (restorer)
+                          (when restorer (funcall restorer)))
+                        restore-functions)
+              result)))))
 
     ;;----------------------------------------------------------------
     ;; `not-modified'
@@ -4023,6 +4193,9 @@ for the file's directory."
               (or (y-or-n-p
                    (string-append "A buffer is visiting " filename "; proceed? "))
                   (error "Aborted"))))
+          (unless (equal? filename (buffer-file-name (current-buffer)))
+            (when filename (lock-buffer filename))
+            (unlock-buffer))
           (set!buffer-file-name (current-buffer) filename)
           ;; the buffer's name reflects the file's, as Emacs's does,
           ;; and so does its default directory
@@ -4270,8 +4443,11 @@ If called interactively, then PARENTS is non-nil."
       (let ((trash (if (pair? rest) (car rest) #f)))
         (if (and (file-directory-p filename) (not (file-symlink-p filename)))
             (error "Removing old name: is a directory")
-            (let ((filename (expand-file-name filename)))
-              (cond ((and (*delete-by-moving-to-trash*) trash)
+            (let* ((filename (expand-file-name filename))
+                   (handler (find-file-name-handler filename 'delete-file)))
+              (cond (handler
+                     (handler 'delete-file filename trash))
+                    ((and (*delete-by-moving-to-trash*) trash)
                      (move-file-to-trash filename))
                     (else (delete-file-internal filename)))))))
 
@@ -4289,7 +4465,11 @@ If called interactively, then PARENTS is non-nil."
       (let* ((recursive (if (pair? rest) (car rest) #f))
              (trash (if (and (pair? rest) (pair? (cdr rest))) (cadr rest) #f))
              (directory (directory-file-name (expand-file-name directory))))
-        (cond
+        (let ((handler (find-file-name-handler
+                        directory 'delete-directory)))
+          (if handler
+              (handler 'delete-directory directory recursive trash)
+              (cond
          ((and (*delete-by-moving-to-trash*) trash)
           ;; "Move non-empty dir to trash only if recursive deletion was
           ;; requested. ... As `move-file-to-trash' trashes directories
@@ -4316,7 +4496,7 @@ If called interactively, then PARENTS is non-nil."
                        files)
                       #t))
             (delete-directory-internal directory)
-            #f)))))
+            #f)))))))
 
     ;;----------------------------------------------------------------
     ;; Trashcan handling - `files.el:9128'.
@@ -4572,6 +4752,75 @@ Otherwise, trash FILENAME using the freedesktop.org conventions,
 It is for use when displaying file sizes and disk space where other
 constraints do not force a specific format."
       :type '(radio (function-item file-size-human-readable-iec) (function-item file-size-human-readable) (function :tag "Custom function" :value number-to-string)) :group 'files :version "27.1")
+
+    (define-custom *file-precious-flag* #f
+      "Non-nil means protect against I/O errors while saving files.
+Some modes set this non-nil in particular buffers."
+      :type 'boolean :group 'files :version "21.1")
+
+    (define-custom *large-file-warning-threshold* 10000000
+      "Maximum size of file above which a confirmation is requested.
+When nil, never request confirmation."
+      :group 'files :group 'find-file :version "22.1"
+      :type '(choice integer (const :tag "Never request confirmation" nil)))
+
+    (define (files--ask-user-about-large-file-help-text op-type size)
+      ;; GNU Emacs's `files--ask-user-about-large-file-help-text'
+      ;; (`files.el:2501').
+      (format #f
+              "The file that you want to ~a is large (~a), which exceeds the
+ threshold above which Emacs asks for confirmation (~a).
+
+ Large files may be slow to edit or navigate so Emacs asks you
+ before you try to ~a such files.
+
+ You can press:
+ 'y' to ~a the file.
+ 'n' to abort, and not ~a the file.
+ 'l' (the letter ell) to ~a the file literally, which means that
+ Emacs will ~a the file without doing any format or character code
+ conversion and in Fundamental mode, without loading any potentially
+ expensive features.
+
+ You can customize the option `large-file-warning-threshold' to be the
+ file size, in bytes, from which Emacs will ask for confirmation.  Set
+ it to nil to never request confirmation."
+              op-type size
+              ((*byte-count-to-string-function*) (*large-file-warning-threshold*))
+              op-type op-type op-type op-type op-type))
+
+    (define (files--ask-user-about-large-file size op-type filename offer-raw)
+      ;; GNU Emacs's `files--ask-user-about-large-file' (`files.el:2532').
+      (let ((prompt (format #f "File ~a is large (~a), really ~a?"
+                            (file-name-nondirectory filename)
+                            ((*byte-count-to-string-function*) size)
+                            op-type)))
+        (if (not offer-raw)
+            (if (y-or-n-p prompt) #f 'abort)
+            (let ((choice
+                   (car
+                    (read-multiple-choice
+                     prompt
+                     (list (list #\y "yes") (list #\n "no")
+                           (list #\l "literally"))
+                     (files--ask-user-about-large-file-help-text
+                      op-type ((*byte-count-to-string-function*) size))))))
+              (cond ((eq? choice #\y) #f)
+                    ((eq? choice #\l) 'raw)
+                    (else 'abort))))))
+
+    (define (abort-if-file-too-large size op-type filename . rest)
+      ;; GNU Emacs's `abort-if-file-too-large' (`files.el:2557').
+      (let ((offer-raw (if (pair? rest) (car rest) #f)))
+        (let ((choice (and (*large-file-warning-threshold*) size
+                           (> size (*large-file-warning-threshold*))
+                           ;; No point in warning if we can't read it.
+                           (file-readable-p filename)
+                           (files--ask-user-about-large-file
+                            size op-type filename offer-raw))))
+          (when (eq? choice 'abort)
+            (user-error "Aborted"))
+          choice)))
 
     (define (get-free-disk-space dir)
       ;; GNU Emacs's `get-free-disk-space' (files.el:8242): "String
@@ -4934,10 +5183,14 @@ If non-nil, `read-library-name' searches this directory instead of
       ;;
       ;; The variable is `*exec-path*`, `(schemacs process)`'s
       ;; parameter (`callproc.c`'s DEFVAR, the same place Emacs keeps
-      ;; it); there are no file-name handlers in this tree, so the
-      ;; handler arm answers the value itself.
+      ;; it).  A file-name handler on `default-directory` gets the first
+      ;; look (`files.el:1369`).
       ;;--------------------------------------------------------------
-      (*exec-path*))
+      (let ((handler (find-file-name-handler (default-directory)
+                                             'exec-path)))
+        (if handler
+            (handler 'exec-path)
+            (*exec-path*))))
 
     (define *exec-suffixes*
       ;; GNU Emacs's `exec-suffixes` (`files.el`): "List of suffixes to
@@ -4951,15 +5204,26 @@ If non-nil, `read-library-name' searches this directory instead of
       ;; COMMAND in `exec-path` and return the absolute file name.
       ;; Return nil if COMMAND is not found anywhere in `exec-path`."
       ;;
-      ;; The REMOTE arm is not carried: there are no file-name handlers
-      ;; in this tree, so every name is local and the local arm is the
-      ;; whole of the function. The C's predicate is the integer `1`
-      ;; ("Use 1 rather than file-executable-p to better match the
-      ;; behavior of call-process"); the access-bit form of
-      ;; `locate-file`'s predicate is not carried, so
-      ;; `file-executable-p` asks the same question of a regular file.
+      ;; The C's predicate is the integer `1` ("Use 1 rather than
+      ;; file-executable-p to better match the behavior of call-process");
+      ;; the access-bit form of `locate-file`'s predicate is not carried,
+      ;; so `file-executable-p` asks the same question of a regular file.
       ;;--------------------------------------------------------------
-      (locate-file command (*exec-path*) (*exec-suffixes*) file-executable-p))
+      (let ((remote (and (pair? args) (car args))))
+        (if (and remote (file-remote-p (default-directory)))
+            (let ((res (locate-file
+                        command
+                        (mapcar (lambda (x)
+                                  (concat (file-remote-p (default-directory))
+                                          x))
+                                (exec-path))
+                        (*exec-suffixes*)
+                        file-executable-p)))
+              (if (stringp res) (file-local-name res) #f))
+            (let ((default-directory
+                   (file-name-quote (default-directory) 'top)))
+              (locate-file command (*exec-path*) (*exec-suffixes*)
+                           file-executable-p)))))
 
     (define (cd-absolute dir)
       ;; GNU Emacs's `cd-absolute' (`files.el:962'): "Change current
@@ -5037,7 +5301,7 @@ The path separator is colon in GNU and GNU-like systems."
     ;;   * the entries whose value is a *file-name handler* list -
     ;;     `(nil jka-compr)' and its kin, which Emacs's
     ;;     `file-name-handler-alist' intercepts before `set-auto-mode' is
-    ;;     reached - are not in the data: this tree has no handlers.
+    ;;     reached - are not in the data: jka-compr is not ported.
     ;;   * the `doc-view' entry of `magic-fallback-mode-alist' carries a
     ;;     raw-byte PDF signature that no Scheme source file can hold
     ;;     without an escape this tree's two readers disagree about.
@@ -7346,8 +7610,8 @@ have fast storage with limited space, such as a RAM disk."
       ;; non-mounted `default-directory', the value of the variable
       ;; `temporary-file-directory' is returned."
       ;;
-      ;; There are no file name handlers here, so the handler arm is
-      ;; Emacs's and unreachable (`find-file-name-handler` answers nil).
+      ;; A handler on `default-directory' gets the first look
+      ;; (`files.el:1830`).
       (let ((handler (find-file-name-handler (default-directory)
                                              'temporary-file-directory)))
         (if handler
@@ -7368,14 +7632,10 @@ have fast storage with limited space, such as a RAM disk."
       ;; Return the absolute file name of the created file. ... PREFIX,
       ;; DIR-FLAG and SUFFIX have the same meaning as in `make-temp-file'."
       ;;
-      ;; The C's first arm is the file-name handler's, and
-      ;; `find-file-name-handler' answers nil for everything here, so the
-      ;; `else` is the whole behaviour - kept in the C's shape so the day
-      ;; a handler exists the test above it is already there. The C's
+      ;; The C's first arm is the file-name handler's.  The C's
       ;; `(let ((temporary-file-directory (temporary-file-directory)))'
       ;; re-reads the directory so a handler-influenced answer sticks;
-      ;; there is one answer here, which `make-temp-file' reads through
-      ;; the same function.
+      ;; `make-temp-file' reads it through the same function.
       ;;--------------------------------------------------------------
       (let ((dir-flag (and (pair? rest) (car rest)))
             (suffix (and (pair? rest) (pair? (cdr rest)) (cadr rest))))
@@ -7385,17 +7645,34 @@ have fast storage with limited space, such as a RAM disk."
               (funcall handler 'make-nearby-temp-file prefix dir-flag suffix)
               (make-temp-file prefix dir-flag suffix)))))
 
+    (define (files--make-magic-temp-file absolute-prefix
+                                           dir-flag suffix text)
+      ;; GNU Emacs's `files--make-magic-temp-file` (`files.el:1863`):
+      ;; the handler arm of `make-temp-file`.  Create temp files with
+      ;; strict access rights, and retry when the file was created by
+      ;; someone else between `make-temp-name' and `write-region`.
+      ;;--------------------------------------------------------------
+      (with-file-modes #o700
+        (let ((contents (if (string? text) text ""))
+              (file #f))
+          (let loop ()
+            (if (guard (e ((file-already-exists? e) #f))
+                  (set! file (make-temp-name absolute-prefix))
+                  (if suffix (set! file (concat file suffix)))
+                  (if dir-flag
+                      (make-directory file)
+                      (write-region contents #f file #f 'silent #f 'excl))
+                  #t)
+                file
+                (loop))))))
+
     (define (make-temp-file prefix . rest)
-      ;; GNU Emacs's `make-temp-file' (`files.el:1838'): "Create a
+      ;; GNU Emacs's `make-temp-file' (`files.el:1838`): "Create a
       ;; temporary file. ... If DIR-FLAG is non-nil, create a new empty
       ;; directory instead of a file. If SUFFIX is non-nil, add that at
       ;; the end of the file name. If TEXT is a string, insert it into
       ;; the new file."
-      ;;
-      ;; Not carried: the `files--make-magic-temp-file` arm for file
-      ;; name handlers, which this tree does not have (see fileio's
-      ;; header), and the `find-file-name-handler` test is answered nil
-      ;; for every name.
+      ;;--------------------------------------------------------------
       (let ((dir-flag (if (pair? rest) (car rest) #f))
             (suffix (if (and (pair? rest) (pair? (cdr rest)))
                         (cadr rest) #f))
@@ -7410,12 +7687,241 @@ have fast storage with limited space, such as a RAM disk."
                                   prefix)
                    (expand-file-name prefix (*temporary-file-directory*)))))
           (if (find-file-name-handler absolute-prefix 'write-region)
-              ;; No handler can answer non-nil here; see the comment.
-              (error "Magic file names are not supported: ~a" absolute-prefix)
+              (files--make-magic-temp-file absolute-prefix
+                                           dir-flag suffix text)
               (make-temp-file-internal absolute-prefix
                                        (if dir-flag #t #f)
                                        (or suffix "")
                                        text)))))
+
+    ;;----------------------------------------------------------------
+    ;; Auto-save file names (`files.el:394-441', `:7789'-`:7919')
+    ;;----------------------------------------------------------------
+
+    (define-custom *auto-save-default* #t
+      "Non-nil says by default do auto-saving of every file-visiting buffer."
+      :type 'boolean
+      :group 'auto-save)
+
+    (define-custom *auto-save-file-name-transforms*
+      (list
+       (list "\\`/[^/]*:\\([^/]*/\\)*\\([^/]*\\)\\'"
+             (concat (*temporary-file-directory*) "\\2")
+             #t))
+      "Transforms to apply to buffer file name before making auto-save file name.
+
+Each transform is a list (REGEXP REPLACEMENT UNIQUIFY):
+
+REGEXP is a regular expression to match against the file name.
+If it matches, `replace-match' is used to replace the
+matching part with REPLACEMENT.
+
+If the optional element UNIQUIFY is nil, Emacs does not check for
+file name clashes, so using that is not recommended.  If UNIQUIFY
+is one of the members of `secure-hash-algorithms', Emacs
+constructs the nondirectory part of the auto-save file name by
+applying that `secure-hash' to the buffer file name.  This avoids
+any risk of excessively long file names.  Finally, if UNIQUIFY is
+any other value the auto-save file name is constructed by taking
+the directory part of the replaced file-name, concatenated with
+the buffer file name with all directory separators changed to `!'
+to prevent clashes.  This will not work correctly if your
+filesystem truncates the resulting name.
+
+All the transforms in the list are tried, in the order they are listed.
+When one transform applies, its result is final;
+no further transforms are tried.
+
+The default value is set up to put the auto-save file into the
+temporary directory (see the variable `temporary-file-directory') for
+editing a remote file."
+      :group 'auto-save
+      :version "21.1"
+      :type '(repeat (list regexp string boolean)))
+
+    (define (files--transform-file-name filename transforms prefix suffix)
+      "Transform FILENAME according to TRANSFORMS.
+See `auto-save-file-name-transforms' for the format of
+TRANSFORMS.  PREFIX is prepended to the non-directory portion of
+the resulting file name, and SUFFIX is appended."
+      ;; `files.el:7845'.  The MS-DOS/Windows arms are dead on this
+      ;; platform (`system-type` is not imported here); the secure-hash
+      ;; arm's digest primitive is not ported yet, so selecting one of
+      ;; those algorithms signals rather than guessing.
+      (save-match-data
+        (let ((result #f)
+              (uniq #f))
+          ;; Apply user-specified translations to the file name.
+          (while (and (pair? transforms) (not result))
+            (let ((transform (car transforms)))
+              (if (string-match (car transform) filename)
+                  (begin
+                    (set! result (replace-match (cadr transform) #t #f
+                                                filename))
+                    (set! uniq (and (pair? (cddr transform))
+                                    (caddr transform)))))
+              (set! transforms (cdr transforms))))
+          (when result
+            (set! filename
+                  (cond
+                   ((memq uniq (secure-hash-algorithms))
+                    (error "secure-hash is not ported"))
+                   (uniq
+                    (concat (file-name-directory result)
+                            (subst-char-in-string
+                             #\/ #\!
+                             (string-replace "!" "!!" filename))))
+                   (else result))))
+          (set! result
+                (concat (file-name-directory filename)
+                        prefix
+                        (file-name-nondirectory filename)
+                        suffix))
+          ;; Make sure auto-save file names don't contain characters
+          ;; invalid for the underlying filesystem.
+          (expand-file-name result))))
+
+    (define (make-auto-save-file-name)
+      "Return file name to use for auto-saves of current buffer.
+Does not consider `auto-save-visited-file-name' as that variable is checked
+before calling this function.
+See also `auto-save-file-name-p'."
+      ;; `files.el:7789'.
+      (if (buffer-file-name)
+          (let ((handler (find-file-name-handler
+                          (buffer-file-name) 'make-auto-save-file-name)))
+            (if handler
+                (handler 'make-auto-save-file-name)
+                (files--transform-file-name
+                 (buffer-file-name) (*auto-save-file-name-transforms*)
+                 "#" "#")))
+          ;; Deal with buffers that don't have any associated files.
+          (let ((buffer-name (buffer-name))
+                (limit 0)
+                (file-name #f))
+            (while (string-match "[^A-Za-z0-9_.~#+-]" buffer-name limit)
+              (let* ((character (char->integer
+                                 (string-ref buffer-name
+                                             (match-beginning 0))))
+                     (replacement (ef:format "%%%02X" character)))
+                (set! buffer-name
+                      (replace-match replacement #t #t buffer-name))
+                (set! limit (+ 1 (match-end 0)))))
+            (set! file-name
+                  (make-temp-file
+                   (let ((fname
+                          (expand-file-name
+                           (ef:format "#%s#" buffer-name)
+                           (cond
+                            ((file-writable-p (default-directory))
+                             (default-directory))
+                            ((file-writable-p "/var/tmp/") "/var/tmp/")
+                            (else "~/")))))
+                     fname)
+                   #f "#"))
+            ;; make-temp-file creates the file, but we don't want it to
+            ;; exist until we do an auto-save.
+            (condition-case nil
+                (delete-file file-name)
+              (file-error #f))
+            file-name)))
+
+    ;;----------------------------------------------------------------
+    ;; Lock file names and the lock-file mode (`files.el:545', `:7909')
+    ;;----------------------------------------------------------------
+
+    (define-custom *lock-file-name-transforms* '()
+      "Transforms to apply to buffer file name before making a lock file name.
+This has the same syntax as `auto-save-file-name-transforms',
+but applies to lock file names instead of auto-save file names.
+
+By default, Emacs puts each lock file into the same directory as the
+file it locks, prepending \".#\" to the base file name.
+
+Note that changing this could break lock file functionality, e.g.:
+if different users access the same file, using different lock file settings;
+if accessing files on a shared file system from different hosts,
+using a transform that puts the lock files on a local file system."
+      :group 'files
+      :type '(repeat (list regexp string boolean))
+      :version "28.1")
+
+    (define-custom *remote-file-name-inhibit-locks* #f
+      "Whether to create file locks for remote files."
+      :group 'files
+      :group 'tramp
+      :version "28.1"
+      :type 'boolean)
+
+    (define-minor-mode lock-file-mode
+      "Toggle file locking in the current buffer (Lock File mode)."
+      :version "28.1"
+      (set!create-lockfiles
+       (and (buffer-local-value (current-buffer) 'lock-file-mode #f) #t)))
+
+    (define (make-lock-file-name filename)
+      "Make a lock file name for FILENAME.
+By default, this just prepends \".#\" to the non-directory part
+of FILENAME, but the transforms in `lock-file-name-transforms'
+are done first."
+      ;; `files.el:7909'.
+      (let ((handler (find-file-name-handler filename 'make-lock-file-name)))
+        (if handler
+            (handler 'make-lock-file-name filename)
+            (files--transform-file-name filename
+                                        (*lock-file-name-transforms*)
+                                        ".#" ""))))
+
+    (define (get-truename-buffer filename)
+      "Return the buffer with `file-truename' equal to FILENAME (a string).
+If there is no such live buffer, return nil.
+See also `find-buffer-visiting'."
+      ;; GNU Emacs's `get-truename-buffer' (`buffer.c:524'), placed here
+      ;; because this tree has no per-buffer `buffer-file-truename' field;
+      ;; the truename is computed from the visited name.
+      (let loop ((rest (buffer-list)))
+        (cond ((null? rest) #f)
+              ((let ((file (buffer-file-name (car rest))))
+                 (and file (string=? (file-truename file) filename)))
+               (car rest))
+              (else (loop (cdr rest))))))
+
+    ;; Install the filelock seams (`filelock.c' calls these Lisp
+    ;; functions through the obarray).
+    (*make-lock-file-name-function* make-lock-file-name)
+    (*get-truename-buffer-function* get-truename-buffer)
+    (*buffer-file-truename-function*
+     (lambda (buffer)
+       (let ((file (buffer-file-name buffer)))
+         (and file (file-truename file)))))
+
+    (define (file-extended-attributes filename)
+      "Return an alist of extended attributes of file FILENAME.
+
+Extended attributes are platform-specific metadata about the file,
+such as SELinux context, list of ACL entries, etc."
+      ;; `files.el:5429'.
+      (list (cons 'acl (file-acl filename))
+            (cons 'selinux-context (file-selinux-context filename))))
+
+    (define (set-file-extended-attributes filename attributes)
+      "Set extended attributes of file FILENAME to ATTRIBUTES.
+
+ATTRIBUTES must be an alist of file attributes as returned by
+`file-extended-attributes'.
+Value is t if the function succeeds in setting the attributes."
+      ;; `files.el:5437'.
+      (let ((result #f))
+        (dolist (elt attributes)
+          (let ((attr (car elt))
+                (val (cdr elt))
+                (rv #f))
+            (cond ((eq? attr 'acl)
+                   (set! rv (set-file-acl filename val)))
+                  ((eq? attr 'selinux-context)
+                   (set! rv (set-file-selinux-context filename val))))
+            (set! result (or result rv))))
+        result))
 
     (define locate-dominating-stop-dir-regexp
       "\\`\\(?:[\\/][\\/][^\\/]+[\\/]\\|/\\(?:net\\|afs\\|\\.\\.\\.\\)/\\)\\'"
@@ -7482,11 +7988,10 @@ have fast storage with limited space, such as a RAM disk."
     ;; Ported 2026-11-30 for `dired-aux.el'. These are `files.el`'s, and
     ;; they are appended as one block rather than interleaved with the
     ;; rest of the file because this library is large and the group is
-    ;; self-contained; each function names its `files.el` line. The
-    ;; handler arms are not carried anywhere (no file-name handler is
-    ;; registered in this tree), and the MS-DOS/Windows arms of
-    ;; `make-backup-file-name-1' and `copy-directory' are named as not
-    ;; carried rather than faked.
+    ;; self-contained; each function names its `files.el` line.  Handler
+    ;; arms are carried where the primitive exists; the MS-DOS/Windows
+    ;; arms of `make-backup-file-name-1' and `copy-directory' are named
+    ;; as not carried rather than faked.
     ;;================================================================
 
     (define-custom make-backup-files #t
@@ -7681,14 +8186,17 @@ and whose cdr is a list of old versions to consider deleting now.
 If the value is nil, don't make a backup.
 Uses `backup-directory-alist' in the same way as
 `make-backup-file-name--default-function' does."
-      ;; `files.el:5936'. The handler arm is not carried. The C's
+      ;; `files.el:5936'.  The handler arm is below.  The C's
       ;; `condition-case' catches `file-error`; this tree has one error
       ;; condition, so the guard is broad - a named departure. The
       ;; MS-DOS arm is not carried.
       ;;--------------------------------------------------------------
-      (if (eq? (version-control) 'never)
-          (list (make-backup-file-name fn))
-          (let* ((basic-name (make-backup-file-name-1 fn))
+      (let ((handler (find-file-name-handler fn 'find-backup-file-name)))
+        (if handler
+            (handler 'find-backup-file-name fn)
+            (if (eq? (version-control) 'never)
+                (list (make-backup-file-name fn))
+                (let* ((basic-name (make-backup-file-name-1 fn))
                  (base-versions (string-append
                                  (file-name-nondirectory-part basic-name)
                                  ".~"))
@@ -7748,7 +8256,7 @@ Uses `backup-directory-alist' in the same way as
                                                          v)
                                                  '())
                                        v))
-                                '()))))))))
+                                '()))))))))))
 
     (define (file-newest-backup filename)
       "Return most recent backup file for FILENAME or nil if no backups exist."
@@ -7801,9 +8309,13 @@ If FILE1 or FILE2 does not exist, the return value is unspecified."
       ;; `files.el:6941'. The handler arm and the Haiku timestamp
       ;; exception are not carried.
       ;;--------------------------------------------------------------
-      (let ((f1-attr (file-attributes (%truename-or-expanded file1)))
-            (f2-attr (file-attributes (%truename-or-expanded file2))))
-        (and f1-attr f2-attr (equal? f1-attr f2-attr))))
+      (let ((handler (or (find-file-name-handler file1 'file-equal-p)
+                         (find-file-name-handler file2 'file-equal-p))))
+        (if handler
+            (handler 'file-equal-p file1 file2)
+            (let ((f1-attr (file-attributes (%truename-or-expanded file1)))
+                  (f2-attr (file-attributes (%truename-or-expanded file2))))
+              (and f1-attr f2-attr (equal? f1-attr f2-attr))))))
 
     (define (file-in-directory-p file dir)
       "Return non-nil if DIR is a parent directory of FILE.
@@ -7815,28 +8327,28 @@ DIR must be an existing directory, otherwise the function returns nil."
       ;; a predicate - a caller with DIR a file got "in the directory"
       ;; for everything.
       ;;--------------------------------------------------------------
-      (if (file-directory-p dir)
-          (let loop ((file (%truename-or-expanded file))
-                     (dir (%truename-or-expanded dir))
-                     (root (cond ((string-prefix? "//" file) "//")
-                                 ((string-prefix? "/" file) "/")
-                                 (else ""))))
-            (let ((ls1 (split-string file "/" #t))
-                  (ls2 (split-string dir "/" #t)))
-              (let scan ((ls1 ls1) (ls2 ls2) (root root) (mismatch #f))
-                (cond
-                 ((or (null? ls1) (null? ls2) mismatch)
-                  ;; The C's `(unless mismatch (file-equal-p root dir))`
-                  ;; answers nil when MISMATCH - and Scheme's `unless` in
-                  ;; value position answers the unspecified value, which is
-                  ;; TRUE. The explicit #f is the C's nil.
-                  (if mismatch #f (file-equal-p root dir)))
-                 ((string=? (car ls1) (car ls2))
-                  (scan (cdr ls1) (cdr ls2)
-                        (string-append root (car ls1) "/")
-                        #f))
-                 (else (scan '() '() root #t))))))
-          #f))
+      (let ((handler (or (find-file-name-handler file 'file-in-directory-p)
+                         (find-file-name-handler dir 'file-in-directory-p))))
+        (if handler
+            (handler 'file-in-directory-p file dir)
+            (if (file-directory-p dir)
+                (let loop ((file (%truename-or-expanded file))
+                           (dir (%truename-or-expanded dir))
+                           (root (cond ((string-prefix? "//" file) "//")
+                                       ((string-prefix? "/" file) "/")
+                                       (else ""))))
+                  (let ((ls1 (split-string file "/" #t))
+                        (ls2 (split-string dir "/" #t)))
+                    (let scan ((ls1 ls1) (ls2 ls2) (root root) (mismatch #f))
+                      (cond
+                       ((or (null? ls1) (null? ls2) mismatch)
+                        (if mismatch #f (file-equal-p root dir)))
+                       ((string=? (car ls1) (car ls2))
+                        (scan (cdr ls1) (cdr ls2)
+                              (string-append root (car ls1) "/")
+                              #f))
+                       (else (scan '() '() root #t))))))
+                #f))))
 
     (define (copy-directory directory newname . rest)
       "Copy DIRECTORY to NEWNAME.  Both args must be strings.
@@ -7871,7 +8383,12 @@ into NEWNAME instead."
         (when (file-in-directory-p newname directory)
           (error "Cannot copy `~a' into its subdirectory `~a'"
                  directory newname))
-        (if (and (file-symlink-p directory) (copy-directory-create-symlink))
+        (let ((handler (or (find-file-name-handler directory 'copy-directory)
+                           (find-file-name-handler newname 'copy-directory))))
+          (if handler
+              (handler 'copy-directory directory newname keep-time parents
+                       copy-contents)
+              (if (and (file-symlink-p directory) (copy-directory-create-symlink))
             (let ((target (car (file-attributes directory))))
               (if (directory-name-p newname)
                   (make-symbolic-link
@@ -7924,7 +8441,7 @@ into NEWNAME instead."
                 (when modes
                   (set-file-modes newname modes (unless follow 'nofollow)))
                 (when times
-                  (set-file-times newname times (unless follow 'nofollow))))))))
+                  (set-file-times newname times (unless follow 'nofollow))))))))))
 
     (define directory-files-no-dot-files-regexp
       "[^.]\\|\\.\\.\\.")

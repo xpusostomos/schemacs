@@ -201,11 +201,15 @@
 (define *window* #f)
 
 (define (event! key window point row)
-  ;; Deliver one event through the command loop's own entry point.
+  ;; Deliver one event through the command loop's own entry point, and
+  ;; redisplay as the command loop does after the command. `dispatch-key`
+  ;; is only the dispatch half; the redisplay is what turns a drag's
+  ;; forced window start into its recentre.
   ;;--------------------------------------------------------------
   (let ((ev (list key (list window (or point #f) (cons 0 row) 0))))
     (*last-read-event* ev)
-    (dispatch-key *frame* key)))
+    (dispatch-key *frame* key)
+    (render! *frame*)))
 
 (define (press! point row)
   (parameterize ((*unread-command-events* '()))

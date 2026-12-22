@@ -14,7 +14,7 @@
 (define-library (schemacs filenotify)
   (import
     (scheme base)
-    (only (guile) while)
+    (only (guile) while caddr)
     (only (schemacs inotify)
           inotify-add-watch inotify-rm-watch inotify-valid-p)
     (only (schemacs command) define-command)
@@ -31,6 +31,7 @@
     (only (schemacs xdisp) file-remote-p)
     (only (schemacs files)
           file-local-name file-name-unquote backup-file-name-p)
+    (only (schemacs keymap) *special-event-map* define-key)
     (only (schemacs core timer) run-at-time))
 
   (export file-notify--library file-notify-descriptors
@@ -71,11 +72,30 @@
       (make-hash-table ':test 'equal))
 
     ;; The event object: Emacs's `(file-notify :event E :callback C)'.
+    ;; Emacs also makes a list-shaped `(file-notify E C)' (the named
+    ;; list struct); accept both here.
     (define-record-type <file-notify>
       (%make-file-notify event callback)
-      file-notify-p
-      (event file-notify--event)
-      (callback file-notify--callback))
+      file-notify-record?
+      (event %file-notify-event)
+      (callback %file-notify-callback))
+
+    (define (file-notify-p object)
+      (or (file-notify-record? object)
+          (and (pair? object)
+               (eq? (car object) 'file-notify)
+               (pair? (cdr object))
+               (pair? (cddr object)))))
+
+    (define (file-notify--event object)
+      (if (file-notify-record? object)
+          (%file-notify-event object)
+          (cadr object)))
+
+    (define (file-notify--callback object)
+      (if (file-notify-record? object)
+          (%file-notify-callback object)
+          (caddr object)))
 
     (define (make-file-notify . args)
       ;; `(make-file-notify :-event E :-callback C)'.
@@ -98,6 +118,9 @@
           ;; callback's arguments, and each backend answers one *list*.
           (apply (file-notify--callback object) (file-notify--event object))
           (error "Not a valid file-notify-event ~a" object)))
+
+    (define-key *special-event-map* (vector 'file-notify)
+      file-notify-handle-event)
 
     (define-record-type <file-notify--rename>
       (file-notify--rename-make watch desc from-file cookie)

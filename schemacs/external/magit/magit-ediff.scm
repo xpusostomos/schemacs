@@ -19,9 +19,6 @@
   ;;     `define-custom` evaluates STANDARD at declaration).
   ;;   * `(setq-local ediff-quit-hook nil)` and its sibling are
   ;;     `set-buffer-local-value!` calls on the hook *parameters*.
-  ;;   * `ediff-use-indirect-buffers` calls `make-indirect-buffer`,
-  ;;     which this tree does not have; the link is carried and guarded,
-  ;;     and its arm signals by name.
   ;;   * `magit-ediff-dwim`'s `(eq command #'magit-ediff-X)` tests are
   ;;     symbol comparisons, as the commands are stored as symbols here.
   ;;--------------------------------------------------------------
@@ -64,7 +61,7 @@
           default-directory major-mode get-buffer buffer-name
           buffer-live-p buffer-modified-p set-buffer-modified-p
           buffer-local-value set-buffer-local-value! find-buffer-visiting
-          generate-new-buffer-name erase-buffer
+          generate-new-buffer-name erase-buffer make-indirect-buffer
           set!buffer-default-directory)
     (only (schemacs simple) kill-new copy-region-as-kill previous-line
           next-line push-mark transient-mark-mode use-region-p
@@ -177,8 +174,7 @@ staged changes, fall back to a two-buffer Ediff."
       :type 'boolean)
 
     (define magit-ediff-use-indirect-buffers #f)
-    ;; ^ `(defvar magit-ediff-use-indirect-buffers nil ...)': plain, and
-    ;; its arm signals because `make-indirect-buffer` is not ported.
+    ;; ^ `(defvar magit-ediff-use-indirect-buffers nil ...)'.
 
     ;; `magit-ediff-previous-winconf` is `let`-bound in the quit hook
     ;; (`magit-ediff.el:519'), so it is a parameter.
@@ -629,7 +625,9 @@ is done setting up buffers."
     (define (magit-ediff--find-file rev file)
       (let ((buffer (magit-find-file-noselect rev file #t 'ediff)))
         (when magit-ediff-use-indirect-buffers
-          (error "make-indirect-buffer is not ported (magit-ediff-use-indirect-buffers)"))
+          (set! buffer
+                (make-indirect-buffer
+                 buffer (generate-new-buffer-name (buffer-name buffer)) #t)))
         buffer))
 
     ;;----------------------------------------------------------------

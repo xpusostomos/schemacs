@@ -28,12 +28,16 @@
           ;; for those two. See `%debug-conditions`.
           (only (schemacs command) quit-condition?
                 command-record-named command-value-of)
-          (only (schemacs syntax) scan-error?)
-          (only (schemacs search) search-failed? string-match)
+          (only (schemacs search) string-match)
           ;; `skip_debugger` asks `error-message-string` for the message a
           ;; regexp element of `debug-ignored-errors` is matched against
-          ;; (`print.c:1037`).
-          (only (schemacs subr) error-message-string))
+          ;; (`print.c:1037`), and the condition system's descriptor and
+          ;; condition-type lookup give the debugger the same condition
+          ;; lattice `signal_or_quit` reads from `error-conditions`.
+          (only (schemacs subr) error-message-string error-type-p)
+          (only (schemacs errors) %condition-descriptor
+                %condition-object? %condition-symbol
+                *condition-case-debugger-function*))
 
   (export funcall func-arity defvaralias run-hook-wrapped
           *inhibit-debugger* debug-on-error debug-ignored-errors
@@ -236,32 +240,31 @@ still determine whether to handle the particular condition."
       ;; error belongs to, which `wants_debugger` and `skip_debugger`
       ;; both walk.
       ;;
-      ;; **This tree has one condition type for errors**, so a plain
-      ;; error is `(error)` and the rest of Emacs's `error-conditions`
-      ;; lattice cannot be read off the object. `<scan-error>` and
-      ;; `<search-failed>` are records that stand for their Emacs
-      ;; symbols and are named here; `%debug-conditions-by-message` is
-      ;; the same adaptation for the messages above. A signal the table
-      ;; does not name - a `user-error`, for one, which is `error` here
-      ;; (DEPARTURES.md, 2026-11-15) - is a plain `error` and is not
-      ;; ignored by the default list.
+      ;; A condition object carries its symbol, and the registry answers
+      ;; `error-conditions`; a plain Guile error is Emacs's `error`, with
+      ;; the message table below adapting the tree's message-only signals
+      ;; to the condition names Emacs would have used.
       ;;--------------------------------------------------------------
-      (cond
-       ((quit-condition? condition) '(quit))
-       ((scan-error? condition) '(scan-error error))
-       ((search-failed? condition) '(search-failed error))
-       (else
-        (let* ((message (error-message-string condition))
-               (named (assoc message %debug-conditions-by-message)))
-          (if named
-              (list (cdr named) 'error)
-              '(error))))))
+      (let* ((descriptor (%condition-descriptor condition))
+             (symbol (car descriptor)))
+        (if (eq? symbol 'error)
+            (let* ((message (error-message-string condition))
+                   (named (assoc message %debug-conditions-by-message)))
+              (if named
+                  (list (cdr named) 'error)
+                  '(error)))
+            (let ((conditions (error-type-p symbol)))
+              (if (pair? conditions) conditions '(error))))))
 
     (define (signal-quit-p condition)
-      ;; GNU Emacs's `signal_quit_p' (`eval.c:2196`): "Say whether SIGNAL
+      ;; GNU Emacs's `signal_quit_p` (`eval.c:2196`): "Say whether SIGNAL
       ;; is a `quit' error (or inherits from it)."
       ;;--------------------------------------------------------------
-      (quit-condition? condition))
+      (let* ((descriptor (%condition-descriptor condition))
+             (symbol (car descriptor))
+             (conditions (error-type-p symbol)))
+        (or (eq? symbol 'quit)
+            (and (pair? conditions) (memq 'quit conditions) #t))))
 
     (define (wants-debugger list conditions)
       ;; GNU Emacs's `wants_debugger' (`eval.c:2141`): "Return true if
@@ -330,5 +333,12 @@ still determine whether to handle the particular condition."
             (let ((answer ((*debugger*) 'error condition)))
               (if (eq? answer 'quit) 'quit 'continue))
             #f)))
+
+
+    ;; `condition-case-unless-debug`'s debugger offer: the macro in
+    ;; `(schemacs errors)` calls this with the error descriptor when a
+    ;; handler clause names `debug`.
+    (*condition-case-debugger-function*
+     (lambda (descriptor) (maybe-call-debugger descriptor)))
 
     ))
