@@ -32224,3 +32224,20 @@ issues and one pre-existing failure:
   measured worse (~339 -> ~477 B per minor-modes key) and reverted.
 - Verified: the nine display/mode-line suites pass and the 10-check pty
   subset is 10/10.
+
+
+## Geometry helpers avoid rest-list allocations (2026-12-23, sixth pass)
+
+- `window-cell-width` / `window-cell-height` (`frame.scm`) now call
+  internal `%frame-char-width-of` / `%frame-char-height-of` instead of
+  the rest-arg public `frame-char-width` / `frame-char-height`, which
+  allocated an argument list on every call. Benchmark went from
+  ~36.3 KB/key to **~33.4 KB/key**. `window-right-divider-pixels` tests
+  `frame-graphical?` before `window-right-border?` so graphical frames
+  skip the window-list walk.
+- Verified: the twelve frame/window/display/mode-line/mouse/loadup
+  suites pass and the 12-check pty subset is 12/12.
+
+- `test/net/tramp-test.scm`'s terminal-action case waited for `"dumb"`
+  but asserted `"dumb\n"`; it now waits for the whole line, removing a
+  parallel-load race (seen once in a full-suite run).

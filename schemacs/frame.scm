@@ -821,10 +821,25 @@
     ;; (`window.h'). Every setter writes both so no reader can see a
     ;; window whose two views disagree.
     ;;----------------------------------------------------------------
+    ;; **Host helpers (not in Emacs; DEPARTURES.md, 2026-12-23 sixth
+    ;; pass).** `frame-char-width`/`-height` take an optional argument as
+    ;; a rest list, which allocates a list on every call; the hot window
+    ;; geometry helpers always have a frame, so these read its display
+    ;; directly. A frameless window keeps the original fallback.
+    (define (%frame-char-width-of frame)
+      (if frame
+          (let ((display (frame-output frame)))
+            (if display (car (display-cell-size display)) 1))
+          (frame-char-width)))
+    (define (%frame-char-height-of frame)
+      (if frame
+          (let ((display (frame-output frame)))
+            (if display (cdr (display-cell-size display)) 1))
+          (frame-char-height)))
     (define (window-cell-width window)
-      (max 1 (frame-char-width (window-frame window))))
+      (max 1 (%frame-char-width-of (window-frame window))))
     (define (window-cell-height window)
-      (max 1 (frame-char-height (window-frame window))))
+      (max 1 (%frame-char-height-of (window-frame window))))
 
     (define (set!window-left window value)
       (set!%window-left window value)
@@ -1780,8 +1795,11 @@
       ;; it takes one pixel from the box here, which is what keeps text
       ;; out of it.
       ;;--------------------------------------------------------------
-      (cond ((not (window-right-border? window)) 0)
-            ((frame-graphical? (window-frame window)) 0)
+      ;; **Host fast path (not in Emacs; DEPARTURES.md, 2026-12-23 sixth
+      ;; pass).** Testing the graphical frame first saves the `window-list`
+      ;; walk in `window-right-border?`, since both answers are 0 there.
+      (cond ((frame-graphical? (window-frame window)) 0)
+            ((not (window-right-border? window)) 0)
             (else 1)))
 
     (define (window-box-left window)

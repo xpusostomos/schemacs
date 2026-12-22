@@ -1178,7 +1178,10 @@
       (let ((p (make-proc "tramp-term" '("/bin/cat"))))
         (with-current-buffer b (erase-buffer))
         (tramp-action-terminal p vec)
-        (wait-for p "dumb")
+        ;; Wait for the newline too: the expected value is "dumb\n", and
+        ;; a substring check for "dumb" can return before `cat` has
+        ;; written the line break, leaving a partial `buf-text`.
+        (wait-for p "dumb\n")
         (let ((first (buf-text)))
           (with-current-buffer b (erase-buffer))
           (tramp-action-confirm-message p vec)

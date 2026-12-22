@@ -46326,3 +46326,29 @@ Verified: `mode-line` 106, `pgtk` 240, `tty-editor` 434, `faces` 65,
 `xfaces` 19, `textprop` 51, `indentc` 19, `loadup` 16, `mouse` 92 pass,
 and pty `imports scratch scroll redisplay mode-line-eol cursor-once
 isearch-multiline region-highlight tab-line tab-bar` is 10/10.
+
+
+## 2026-12-23 (sixth pass) — geometry helpers avoid rest-list allocations
+
+- **`%frame-char-width-of` / `%frame-char-height-of`** (`frame.scm`):
+  `window-cell-width` and `window-cell-height` called the public
+  `frame-char-width`/`-height`, whose optional argument is a rest list
+  and therefore allocates a list on every call. They now read the
+  window's frame output directly through internal helpers; frameless
+  windows fall back to the original call. This cut the benchmark from
+  ~36.3 KB/key to **~33.4 KB/key** (~2.9 KB/key) because the cell
+  helpers sit under the window box queries used all over the redisplay.
+- **`window-right-divider-pixels`** tests `frame-graphical?` before
+  `window-right-border?`, so graphical frames skip the window-list walk
+  for an answer that is 0 either way. Host fast path, labelled in code.
+
+Verified: `frame` 37, `window` 51, `window-state` 65, `window-display`
+38, `scroll-bar` 73, `mouse` 92, `mode-line` 106, `pgtk` 240,
+`tty-editor` 434, `tab-bar` 56, `tab-line` 38, `loadup` 16 pass; pty
+`imports scratch scroll redisplay mode-line-eol cursor-once
+isearch-multiline region-highlight tab-line tab-bar truecolor narrow`
+is 12/12.
+
+- **`tramp-test.scm`'s `tramp-action-terminal` case** waited for `"dumb"`
+  although it asserted `"dumb\n"`; under parallel load `buf-text` could
+  still hold the partial output. It now waits for `"dumb\n"`.
