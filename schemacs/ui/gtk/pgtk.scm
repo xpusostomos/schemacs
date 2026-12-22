@@ -48,6 +48,7 @@
     ;; Native accessors for the FFI out-parameter scratch buffer the GDK
     ;; event getters write into (see `pgtk-gdk-event-get-state`).
     (only (rnrs bytevectors) bytevector-u32-native-ref
+          bytevector-s32-native-ref
           bytevector-ieee-double-native-ref)
     (only (guile) dynamic-link dynamic-func assq-ref filter
           u32vector->list current-error-port simple-format exit logand
@@ -1003,6 +1004,14 @@
                                            *pango-scale*)))
         (pango-cairo-show-layout cairo-t layout)))
 
+    ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+    ;; second pass).** Pango writes the layout's width and height through
+    ;; two `int *' out-parameters. Reusing one 8-byte scratch buffer
+    ;; avoids two `make-c-struct' allocations on every run drawn.
+    (define %pango-size-bytes (make-bytevector 8 0))
+    (define %pango-width-ptr (bytevector->pointer %pango-size-bytes 0))
+    (define %pango-height-ptr (bytevector->pointer %pango-size-bytes 4))
+
     (define (pgtk-show-text-run! d text x baseline description expected-width)
       ;; Draw a whole run as one Pango layout when its shaped advance equals
       ;; EXPECTED-WIDTH - the sum of the per-glyph advances the row was laid
@@ -1017,16 +1026,14 @@
       (let* ((cr (pgtk-cr d))
              (cairo-t (cairo-context->pointer cr))
              (layout (pgtk-ensure-layout! d))
-             (face-font (and (pair? description) (car description)))
-             (width-ptr (make-c-struct (list int) (list 0)))
-             (height-ptr (make-c-struct (list int) (list 0))))
+             (face-font (and (pair? description) (car description))))
         (unless *font-description* (pgtk-ensure-font!))
         (pango-layout-set-font-description layout
                                            (or face-font *font-description*))
         (pango-layout-set-text layout (string->pointer text "UTF-8") -1)
-        (pango-layout-get-size layout width-ptr height-ptr)
+        (pango-layout-get-size layout %pango-width-ptr %pango-height-ptr)
         (if (not (= (pango-units->pixels
-                     (car (parse-c-struct width-ptr (list int))))
+                     (bytevector-s32-native-ref %pango-size-bytes 0))
                     expected-width))
             #f
             (begin
@@ -3310,10 +3317,10 @@
             layout)))
 
     (define (%layout-width-pixels layout)
-      (let ((width-ptr (make-c-struct (list int) (list 0)))
-            (height-ptr (make-c-struct (list int) (list 0))))
-        (pango-layout-get-size layout width-ptr height-ptr)
-        (pango-units->pixels (car (parse-c-struct width-ptr (list int))))))
+      (begin
+        (pango-layout-get-size layout %pango-width-ptr %pango-height-ptr)
+        (pango-units->pixels
+         (bytevector-s32-native-ref %pango-size-bytes 0))))
 
     (define (%face-text-width-measure key text)
       ;; KEY is the resolved font key, #f for the frame's font. Measure
@@ -3617,16 +3624,20 @@
                  (width (* (frame-width frame) (car cell)))
                  (height (* (frame-height frame) (cdr cell)))
                  (right (max width covered-right))
-                 (bottom (max height covered-bottom))
-                 (colour (or (frame-background-colour frame)
-                             (list 1.0 1.0 1.0))))
-            (apply cairo-set-source-rgb cr colour)
-            (when (> aw right)
-              (cairo-rectangle cr right 0 (- aw right) ah)
-              (cairo-fill cr))
-            (when (> ah bottom)
-              (cairo-rectangle cr 0 bottom (min width aw) (- ah bottom))
-              (cairo-fill cr))))))
+                 (bottom (max height covered-bottom)))
+            ;; **Host optimization (not in Emacs; DEPARTURES.md,
+            ;; 2026-12-23 second pass).** Only compute the colour when a
+            ;; remainder band actually exists to paint.
+            (when (or (> aw right) (> ah bottom))
+              (let ((colour (or (frame-background-colour frame)
+                                (list 1.0 1.0 1.0))))
+                (apply cairo-set-source-rgb cr colour)
+                (when (> aw right)
+                  (cairo-rectangle cr right 0 (- aw right) ah)
+                  (cairo-fill cr))
+                (when (> ah bottom)
+                  (cairo-rectangle cr 0 bottom (min width aw) (- ah bottom))
+                  (cairo-fill cr))))))))
 
     (define-method (draw-fringe! (d <pgtk-display>) window row params)
       ;; One fringe bitmap of a text row: `fringe.c`'s
@@ -3791,7 +3802,12 @@
             (loop (+ i 1)
                   (+ col (char-display-width (string-ref text i) col))))))
 
-    (define (%pgtk-write-run d glyphs y x token ascent height)
+    (define (%pgtk-write-run d glyphs y x token ascent height . rest)
+      ;; **Host fast path (not in Emacs; DEPARTURES.md, 2026-12-23 second
+      ;; pass).** The optional REST flag EQUAL-WIDTH says GLYPHS all have
+      ;; one positive advance and `glyphs` is a single-cell-width list
+      ;; holding the run as one string; the Pango failure fallback then
+      ;; splits it by the common advance instead of per glyph.
       ;; One run: the cells [X, X+width) of the row at pixel Y, all in
       ;; TOKEN's face. The body of the old `write-glyphs!`, which is now
       ;; `write-glyphs!`'s per-run step below - `fill_glyph_string`'s
@@ -3894,14 +3910,26 @@
           ;; per-glyph loop below). This is what made scrolling in a large
           ;; buffer spend its drawing time in one pango-layout call per
           ;; character.
-          (let ((joined (apply string-append (map car glyphs))))
+          (let* ((equal-width? (and (pair? rest) (car rest)))
+                 (joined (if equal-width?
+                             (caar glyphs)
+                             (apply string-append (map car glyphs)))))
             (unless (and (> (string-length joined) 1)
                          (pgtk-show-text-run! d joined x baseline
                                               description run-width))
-              (let loop ((ps glyphs) (px x))
-                (when (pair? ps)
-                  (pgtk-show-text! d (caar ps) px baseline description)
-                  (loop (cdr ps) (+ px (cdar ps)))))))
+              (if equal-width?
+                  (let* ((text (caar glyphs))
+                         (n (string-length text))
+                         (w (quotient run-width n)))
+                    (let loop ((k 0) (px x))
+                      (when (< k n)
+                        (pgtk-show-text! d (string (string-ref text k))
+                                         px baseline description)
+                        (loop (+ k 1) (+ px w)))))
+                  (let loop ((ps glyphs) (px x))
+                    (when (pair? ps)
+                      (pgtk-show-text! d (caar ps) px baseline description)
+                      (loop (cdr ps) (+ px (cdar ps))))))))
           ;; **The underline**, drawn by the same helper the filled
           ;; cursor uses for the glyph under it.
           (%pgtk-draw-underline cr x y run-width ascent height descent
@@ -3959,6 +3987,33 @@
                           (list 0.0 0.0 0.0)))
             (cairo-rectangle cr x (+ baseline position) width thickness)
             (cairo-fill cr)))))
+
+    (define (%pgtk-fast-run-width glyphs i end room)
+      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+      ;; second pass).** `(WIDTH . TOTAL)' when GLYPHS[I, END) is a run of
+      ;; one-character glyphs all with the same positive pixel width and
+      ;; it fits in ROOM, else #f. `write-glyphs!` uses this to draw the
+      ;; common monospace run as one string instead of building a
+      ;; `(string . width)' pair per character.
+      ;;--------------------------------------------------------------
+      (let* ((g0 (vector-ref glyphs i))
+             (w0 (glyph-pixel-width g0))
+             (s0 (%glyph-char g0)))
+        (if (and (> w0 0) (= 1 (string-length s0)))
+            (let scan ((j i) (total 0))
+              (cond
+               ((>= j end)
+                (and (<= total room) (cons w0 total)))
+               (else
+                (let* ((gj (vector-ref glyphs j))
+                       (wj (glyph-pixel-width gj))
+                       (sj (%glyph-char gj)))
+                  (if (and (= wj w0)
+                           (= 1 (string-length sj))
+                           (<= (+ total wj) room))
+                      (scan (+ j 1) (+ total wj))
+                      #f)))))
+            #f)))
 
     (define-method (write-glyphs! (d <pgtk-display>) window row area x
                                   glyphs len)
@@ -4045,40 +4100,61 @@
                                   (scan (+ j 1))
                                   j)))
                        (room (- right col))
-                       (parts (let build ((j i) (acc '()) (n 0))
-                                (if (or (>= j end) (>= n room))
-                                    (reverse acc)
-                                    (let* ((gj (vector-ref glyphs j))
-                                           (s (%glyph-char gj))
-                                           (w (glyph-pixel-width gj)))
-                                      ;; a zero-width glyph - a combining
-                                      ;; mark - joins the previous
-                                      ;; cluster, so the accent is drawn
-                                      ;; on its letter
-                                      (if (and (= w 0) (pair? acc))
-                                          (build (+ j 1)
-                                                 (cons (cons (string-append
-                                                              (caar acc) s)
-                                                             (cdar acc))
-                                                       (cdr acc))
-                                                 n)
-                                          (build (+ j 1)
-                                                 (cons (cons s w) acc)
-                                                 (+ n w)))))))
-                       (cells (let sum ((j i) (n 0))
-                                (if (or (>= j end) (>= n room))
-                                    n
-                                    (sum (+ j 1)
-                                         (+ n (glyph-pixel-width
-                                               (vector-ref glyphs j)))))))
-                       (full (let sum ((j i) (n 0))
-                               (if (>= j end)
-                                   n
-                                   (sum (+ j 1)
-                                        (+ n (glyph-pixel-width
-                                              (vector-ref glyphs j))))))))
+                       ;; Host fast path (DEPARTURES.md, 2026-12-23 second
+                       ;; pass): one string per equal-advance run.
+                       (fast (if (> end i)
+                                 (%pgtk-fast-run-width glyphs i end room)
+                                 #f))
+                       (parts (if fast
+                                  (let ((str (make-string (- end i))))
+                                    (let fill ((j i) (k 0))
+                                      (when (< j end)
+                                        (string-set! str k
+                                                     (string-ref (%glyph-char
+                                                                  (vector-ref glyphs j))
+                                                                 0))
+                                        (fill (+ j 1) (+ k 1))))
+                                    (list (cons str (cdr fast))))
+                                  (let build ((j i) (acc '()) (n 0))
+                                    (if (or (>= j end) (>= n room))
+                                        (reverse acc)
+                                        (let* ((gj (vector-ref glyphs j))
+                                               (s (%glyph-char gj))
+                                               (w (glyph-pixel-width gj)))
+                                          ;; a zero-width glyph - a combining
+                                          ;; mark - joins the previous
+                                          ;; cluster, so the accent is drawn
+                                          ;; on its letter
+                                          (if (and (= w 0) (pair? acc))
+                                              (build (+ j 1)
+                                                     (cons (cons (string-append
+                                                                  (caar acc) s)
+                                                                 (cdar acc))
+                                                           (cdr acc))
+                                                     n)
+                                              (build (+ j 1)
+                                                     (cons (cons s w) acc)
+                                                     (+ n w))))))))
+                       (cells (if fast
+                                  (cdr fast)
+                                  (let sum ((j i) (n 0))
+                                    (if (or (>= j end) (>= n room))
+                                        n
+                                        (sum (+ j 1)
+                                             (+ n (glyph-pixel-width
+                                                   (vector-ref glyphs j))))))))
+                       (full (if fast
+                                 cells
+                                 (let sum ((j i) (n 0))
+                                   (if (>= j end)
+                                       n
+                                       (sum (+ j 1)
+                                            (+ n (glyph-pixel-width
+                                                  (vector-ref glyphs j)))))))))
                   (when (> cells 0)
-                    (%pgtk-write-run d parts y col token ascent height))
+                    (if fast
+                        (%pgtk-write-run d parts y col token ascent height #t)
+                        (%pgtk-write-run d parts y col token ascent height)))
                   ;; A run cut by the clip ends the window's row: what
                   ;; follows it is outside this window and must not be
                   ;; drawn there.

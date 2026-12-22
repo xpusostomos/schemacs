@@ -52,6 +52,7 @@
     ;; `copy_intervals' and `set_string_intervals' there
     (only (schemacs intervals)
           compare-string-intervals copy-intervals copy-intervals-with-tail
+          copy-concatenated-intervals
           set-interval-object! set!string-intervals string-intervals)
     ;; `line-number-at-pos' is a DEFUN of this file and reads the buffer
     ;; through `point' (`PT') and the bounds, and its POSITION argument
@@ -903,30 +904,32 @@
                       (set! first-piece piece)
                       (set! first-offset to)))
                   (scan (cdr ps) (+ to (string-length piece))))))
-            (if (and (= count 1) (= first-offset 0))
-                (let* ((piece-length (string-length first-piece))
-                       (tail (- (string-length result) piece-length))
-                       (tree (if (> tail 0)
-                                 (copy-intervals-with-tail
-                                  (string-intervals first-piece)
-                                  0 piece-length tail)
-                                 (copy-intervals (string-intervals first-piece)
-                                                 0 piece-length))))
-                  (when tree
-                    (set-interval-object! tree result)
-                    (set!string-intervals result tree))
-                  result)
-                (let loop ((pieces pieces) (to 0))
-                  (if (null? pieces)
-                      result
-                      (let ((piece (car pieces)))
-                        (if (string-intervals piece)
-                            (%add-text-properties-from-list
-                             result
-                             (%text-property-list piece 0
-                                                  (string-length piece) #f)
-                             to))
-                        (loop (cdr pieces) (+ to (string-length piece)))))))))))
+            (cond
+             ((= count 0) result)
+             ((and (= count 1) (= first-offset 0))
+              (let* ((piece-length (string-length first-piece))
+                     (tail (- (string-length result) piece-length))
+                     (tree (if (> tail 0)
+                               (copy-intervals-with-tail
+                                (string-intervals first-piece)
+                                0 piece-length tail)
+                               (copy-intervals (string-intervals first-piece)
+                                               0 piece-length))))
+                (when tree
+                  (set-interval-object! tree result)
+                  (set!string-intervals result tree))
+                result))
+             (else
+              ;; **Host optimization (not in Emacs; DEPARTURES.md,
+              ;; 2026-12-23, "concat's interval tree built once" section).**
+              ;; Multiple (or shifted) propertized pieces: build the result
+              ;; tree from the pieces' runs in one pass. Emacs's `concat`
+              ;; adds each piece's `text_property_list` through
+              ;; `add_text_properties_from_list`, splitting and rebalancing
+              ;; the result tree once per run - for `format-mode-line`'s
+              ;; many-piece joins that was thousands of bytes per call.
+              (copy-concatenated-intervals result pieces)
+              result))))))
 
     (define (vconcat . sequences)
       ;; GNU Emacs's `vconcat` (`fns.c:750`), which is `concat_to_vector`

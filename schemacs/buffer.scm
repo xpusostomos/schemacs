@@ -791,10 +791,25 @@
       ;;--------------------------------------------------------------
       (syntax-rules ()
         ((with-current-buffer buffer body ...)
-         (save-current-buffer
-          (lambda ()
-            (set-buffer buffer)
-            body ...)))))
+         ;; **Host fast path (not in Emacs; DEPARTURES.md, 2026-12-23
+         ;; third pass).** When BUFFER is already the current buffer,
+         ;; `set-buffer` is a no-op (buffer.c:2327), and the save/restore
+         ;; pair would only allocate a closure and dynamics for nothing.
+         ;; `render!`, `display-window!` and `update-window!` all wrap
+         ;; the window's own buffer on every redisplay, so this common
+         ;; case was a fixed allocation per window per
+         ;; `with-current-buffer`.
+         (let ((target buffer))
+           (if (eq? target (current-buffer))
+               ;; A `let` body, not `begin`: tests and callers can put
+               ;; internal `define`s in a `with-current-buffer` body, and
+               ;; `begin` inside an expression forbids them.
+               (let ()
+                 body ...)
+               (save-current-buffer
+                (lambda ()
+                  (set-buffer target)
+                  body ...)))))))
     (define (record-buffer! buffer)
       ;; Move BUFFER to the front of the list, it having just been shown or
       ;; selected: GNU Emacs's `record_buffer' in `window.c'.

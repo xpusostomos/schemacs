@@ -154,6 +154,7 @@
    reproduce-tree-object
    copy-intervals
    copy-intervals-with-tail
+   copy-concatenated-intervals
    make-buffer-string
    copy-intervals-to-string
    graft-intervals-into-buffer
@@ -1702,6 +1703,108 @@
                    p (+ (interval-total-length p) tail))
                   (loop (interval-up p))))
               (balance-an-interval copy)))))
+
+    (define (%concat-add-run len plist acc)
+      ;; Prepend a run to the reversed run list ACC, coalescing with the
+      ;; previous run when the property lists are equal.
+      ;;--------------------------------------------------------------
+      (cond
+       ((<= len 0) acc)
+       ((and (pair? acc) (equal? (cdar acc) plist))
+        (cons (cons (+ len (caar acc)) (cdar acc)) (cdr acc)))
+       (else
+        (cons (cons len (if (null? plist)
+                            '()
+                            (list-copy plist)))
+              acc))))
+
+    (define (%concat-collect-piece piece acc)
+      ;; Add PIECE's interval runs, as `(LEN . PLIST)' entries with the
+      ;; plain stretches filled in, to reversed list ACC.
+      ;;--------------------------------------------------------------
+      (let ((plen (string-length piece))
+            (tree (string-intervals piece)))
+        (cond
+         ((<= plen 0) acc)
+         ((not tree) (%concat-add-run plen '() acc))
+         (else
+          (let loop ((i (find-interval tree 0)) (pos 0) (acc acc))
+            (cond
+             ((>= pos plen) acc)
+             ((not i) (%concat-add-run (- plen pos) '() acc))
+             (else
+              (let* ((start (interval-position i))
+                     (end (min plen (+ start (interval-length i))))
+                     (len (- end pos)))
+                (if (<= len 0)
+                    (loop (next-interval i) plen acc)
+                    (loop (next-interval i)
+                          end
+                          (%concat-add-run len (interval-plist i) acc)))))))))))
+
+    (define (%concat-build-node starts plists lo hi)
+      ;; One node of the balanced tree over the run arrays STARTS/PLISTS:
+      ;; the middle run, with its left and right subtrees.
+      ;;--------------------------------------------------------------
+      (if (>= lo hi)
+          #f
+          (let* ((mid (quotient (+ lo hi) 2))
+                 (node (make-interval))
+                 (left (%concat-build-node starts plists lo mid))
+                 (right (%concat-build-node starts plists (+ mid 1) hi)))
+            (set!interval-position node (vector-ref starts mid))
+            (set!interval-total-length
+             node (- (vector-ref starts hi) (vector-ref starts lo)))
+            (set!interval-plist node (vector-ref plists mid))
+            (set!interval-left node left)
+            (set!interval-right node right)
+            (when left (set!interval-up left node))
+            (when right (set!interval-up right node))
+            node)))
+
+    (define (%concat-build-tree runs total)
+      ;; Build a balanced interval tree over RUNS, a list of `(LEN .
+      ;; PLIST)' in order covering TOTAL characters, starting at position
+      ;; zero. The root has no object yet; the caller installs it.
+      ;;--------------------------------------------------------------
+      (let* ((n (length runs))
+             (plists (make-vector n '()))
+             (starts (make-vector (+ n 1) 0)))
+        (let fill ((r runs) (i 0) (pos 0))
+          (if (pair? r)
+              (let ((entry (car r)))
+                (vector-set! plists i (cdr entry))
+                (vector-set! starts i pos)
+                (fill (cdr r) (+ i 1) (+ pos (car entry))))
+              (vector-set! starts n pos)))
+        (%concat-build-node starts plists 0 n)))
+
+    (define (copy-concatenated-intervals string pieces)
+      ;; Build STRING's interval tree from the intervals of PIECES,
+      ;; concatenated in order - `concat`'s property half. Plain pieces
+      ;; contribute a default run; adjacent runs with equal plists are
+      ;; coalesced; the tree is built balanced in one pass.
+      ;; **Host helper (not in Emacs; DEPARTURES.md, 2026-12-23,
+      ;; "concat's interval tree built once" section).** Emacs's `concat`
+      ;; adds each piece's `text_property_list`
+      ;; through `add_text_properties_from_list`, splitting and balancing
+      ;; the result tree once per run - for `format-mode-line`'s
+      ;; many-piece joins that was thousands of bytes per call.
+      ;;--------------------------------------------------------------
+      (if (<= (string-length string) 0)
+          #f
+          (let ((rev-runs
+                 (let loop ((ps pieces) (acc '()))
+                   (if (null? ps)
+                       acc
+                       (loop (cdr ps)
+                             (%concat-collect-piece (car ps) acc))))))
+            (let ((tree (%concat-build-tree (reverse rev-runs)
+                                            (string-length string))))
+              (when tree
+                (set-interval-object! tree string)
+                (set!string-intervals string tree))
+              tree))))
 
     (define (make-buffer-string ed start end . rest)
       ;; The buffer's text between the positions START and END, as a

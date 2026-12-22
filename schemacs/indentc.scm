@@ -40,7 +40,9 @@
           ;; `vertical-motion' has walked.
           buffer-beg buffer-truncate-lines buffer-word-wrap set-point
           buffer-modified-tick buffer-overlay-modified-tick
+          buffer-has-overlays?
           buffer-local-value set-buffer-local-value!)
+    (only (schemacs intervals) buffer-intervals *default-text-properties*)
     (only (schemacs editfns)
           delete-region forward-line goto-char insert-char point
           point-min point-max save-excursion
@@ -501,7 +503,27 @@
             ;; empty vector; `make-vector` on the negative difference
             ;; raised instead.
             (vector)
-            (let ((vec (make-vector line-len #f)))
+            ;; **Host fast path (not in Emacs; DEPARTURES.md,
+            ;; 2026-12-23 third pass).** A buffer with no interval tree,
+            ;; no overlays and no default text properties has no
+            ;; `display`/`invisible` property anywhere: every column is
+            ;; its own character, so the fill below already knows the
+            ;; answer. The generic walk asks `get-text-property`,
+            ;; `get-char-property` and two `next-…-property-change`
+            ;; functions for the run, which for a plain line is ~0.6 KB
+            ;; of lookups on top of the vector.
+            (if (and (not (buffer-intervals ed))
+                     (not (buffer-has-overlays? ed))
+                     (null? (*default-text-properties*)))
+                (let ((vec (make-vector line-len #f)))
+                  (let loop ((i 0))
+                    (if (>= i line-len)
+                        vec
+                        (begin
+                          (vector-set! vec i
+                                       (fetch-char ed (+ line-start i)))
+                          (loop (+ i 1))))))
+                (let ((vec (make-vector line-len #f)))
         ;; Fill the vector in place. The walk used to cons one cell per
         ;; character and reverse the list into this vector; a line laid
         ;; out by the redisplay is 60-100 cells, and the pair cells plus
@@ -591,7 +613,7 @@
                       ((= invisible 2) "")
                       (else (fetch-char ed p))))
                     (fill (+ p 1))))
-                (loop (- stop line-start))))))))))
+                (loop (- stop line-start)))))))))))
     (define (buffer-line-texts-at window line-start . args)
       ;; The texts of the line beginning at buffer position LINE-START in
       ;; WINDOW. This is the form everything in this file uses: a walk
@@ -1296,7 +1318,15 @@
       ;; hidden. A run with ellipsis (value 2) is not skipped: Emacs
       ;; draws its "..." and keeps the line.
       ;;--------------------------------------------------------------
-      (let loop ((p pos))
+      ;; **Host fast path (not in Emacs; DEPARTURES.md, 2026-12-23
+      ;; fourth pass).** A plain buffer has no `invisible` property, so
+      ;; no line can be skipped; return POS without asking
+      ;; `get-char-property`.
+      (if (and (not (buffer-intervals ed))
+               (not (buffer-has-overlays? ed))
+               (null? (*default-text-properties*)))
+          pos
+          (let loop ((p pos))
         (if (>= p (buffer-z ed))
             p
             (let* ((eol (text-editor-get-end-of-line ed p))
@@ -1314,7 +1344,7 @@
                                     p 'invisible ed eol)))
                          (or (not next) (>= next eol))))
                   (loop (+ eol 1))
-                  p)))))
+                  p))))))
 
     (define (line-next-start ed line-start)
       ;; Where the line after the one at LINE-START begins, or #f when it

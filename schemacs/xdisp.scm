@@ -91,7 +91,7 @@
     ;; `intervals.scm`'s - it must live below `search.scm`, which
     ;; calls it and cannot import `editfns.scm` (2026-10-13).
     (only (schemacs intervals) make-buffer-string get string-intervals
-          *default-text-properties*)
+          textget *default-text-properties* buffer-intervals)
     ;; `symbol-value`'s fallback for a minor mode's variable.
     (only (schemacs data) default-value default-boundp)
     
@@ -554,7 +554,10 @@
           ;; `%z' asks whether this frame has a window system behind it,
           ;; and the mode line's `:box` is read with the base face as the
           ;; inheritance source.
-          *window-system* face-attribute)
+          *window-system* face-attribute
+          ;; The face table object itself, used as a change epoch by the
+          ;; face-merge cache below (`set-face-attribute` replaces it).
+          *face-attributes*)
     (only (schemacs xfaces)
           attribute-value face-attributes-empty face-realized-attributes
           merge-face-ref merge-face-vectors)
@@ -970,18 +973,22 @@
                              (window-config-scroll-bar-width window)
                              0))
              (data
-              (let ((buffer (window-buffer window)))
-                (if (not (and buffer (window-live-p window)))
-                    (list 0 0 0)
-                    (let* ((beg (buffer-beg buffer))
-                           (zv (buffer-z buffer))
-                           (end (- (window-end window) beg))
-                           (start (- (window-start window) beg))
-                           (whole (- zv beg)))
-                      (when (< end start) (set! end start))
-                      (when (< whole (- end start))
-                        (set! whole (- end start)))
-                      (list (- end start) start whole))))))
+              ;; **Host fast path (not in Emacs; DEPARTURES.md, 2026-12-23
+              ;; second pass).** Skip the window-end/start scans for a
+              ;; window with no scroll bar.
+              (if (not (and side (window-buffer window)
+                            (window-live-p window)))
+                  '(0 0 0)
+                  (let* ((buffer (window-buffer window))
+                         (beg (buffer-beg buffer))
+                         (zv (buffer-z buffer))
+                         (end (- (window-end window) beg))
+                         (start (- (window-start window) beg))
+                         (whole (- zv beg)))
+                    (when (< end start) (set! end start))
+                    (when (< whole (- end start))
+                      (set! whole (- end start)))
+                    (list (- end start) start whole)))))
         ;; **The bar's box is the text area's pixels**, as
         ;; `pgtk_set_vertical_scroll_bar` asks `window_box (w, ANY_AREA,
         ;; ...)` (`pgtkterm.c:4248`): its y is `window_box_top` and its
@@ -2459,6 +2466,12 @@ buffer size, the line number and the column number."
        ;; the rest of `mode-line-misc-info`'s users add to it.
        'mode-line-misc-info)))
 
+    (define %default-mode-line-format (*mode-line-format*))
+    ;; ^ **Host cache support (not in Emacs; DEPARTURES.md, 2026-12-23
+    ;; second pass).** The default format list object itself, so the
+    ;; mode-line text cache below can tell the built-in format from a
+    ;; user's replacement.
+
     (define (mode-line-format)
       ;; GNU Emacs's `mode-line-format' as a buffer-local variable: the
       ;; buffer's own slot, else the global (`*mode-line-format*').
@@ -3135,20 +3148,25 @@ buffer size, the line number and the column number."
       ;; table remembers the interned symbol for the ones that do need
       ;; it.
       ;;--------------------------------------------------------------
-      (let ((bare-reader (get symbol 'custom-reader)))
-        (cond
-         ((and buffer (local-variable-p symbol buffer))
-          (buffer-local-value buffer symbol #f))
-         ((default-boundp symbol)
-          (default-value symbol #f))
-         ((hashq-ref *mode-line-variable-readers* symbol #f)
-          ((hashq-ref *mode-line-variable-readers* symbol)))
-         (bare-reader
-          (bare-reader symbol))
-         (else
-          (let* ((starred (%mode-line-starred-symbol symbol))
-                 (reader (get starred 'custom-reader)))
-            (if reader (reader starred) #f))))))
+      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+      ;; fifth pass).** The `custom-reader` lookup is only needed in the
+      ;; final fallback; asking for it before the buffer-local and default
+      ;; checks was an unnecessary symbol-property lookup for every mode
+      ;; line flag.
+      (cond
+       ((and buffer (local-variable-p symbol buffer))
+        (buffer-local-value buffer symbol #f))
+       ((default-boundp symbol)
+        (default-value symbol #f))
+       ((hashq-ref *mode-line-variable-readers* symbol #f)
+        ((hashq-ref *mode-line-variable-readers* symbol)))
+       (else
+        (let ((bare-reader (get symbol 'custom-reader)))
+          (if bare-reader
+              (bare-reader symbol)
+              (let* ((starred (%mode-line-starred-symbol symbol))
+                     (reader (get starred 'custom-reader)))
+                (if reader (reader starred) #f)))))))
 
     (define (format-mode-line format . args)
       ;; GNU Emacs's `format-mode-line': the mode line FORMAT produces for a
@@ -3366,6 +3384,49 @@ buffer size, the line number and the column number."
     ;;----------------------------------------------------------------
     ;; Faces
 
+    ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23,
+    ;; "concat's interval tree built once, vector-based face merge,
+    ;; default-face cache" section).** The default face is merged onto an
+    ;; empty set on every face run and every mode-line run. Its realized
+    ;; plist is a fresh object when the face changes
+    ;; (`set-face-attribute` replaces the alist), so caching by that
+    ;; object's identity is safe without invalidation - and the buffer's
+    ;; remapping is bypassed (not cached) when present, because a
+    ;; buffer-local remapping list could be mutated in place.
+    (define %default-attrs-cache-unset (list 'unset))
+    (define %default-attrs-cache-key %default-attrs-cache-unset)
+    (define %default-attrs-cache-value #f)
+    (define %unremapped-default-attrs-key %default-attrs-cache-unset)
+    (define %unremapped-default-attrs-value #f)
+
+    (define (%current-face-remapping-alist)
+      (let ((buffer (current-buffer)))
+        (if (and buffer (local-variable-p 'face-remapping-alist buffer))
+            (buffer-local-value buffer 'face-remapping-alist '())
+            '())))
+
+    (define (%merge-default-attrs pending)
+      (let ((attrs (face-realized-attributes 'default)))
+        (cond
+         ((not pending)
+          (if (and (null? (%current-face-remapping-alist))
+                   (eq? attrs %default-attrs-cache-key))
+              %default-attrs-cache-value
+              (let* ((remapping (%current-face-remapping-alist))
+                     (value (merge-face-ref 'default (face-attributes-empty))))
+                (when (null? remapping)
+                  (set! %default-attrs-cache-key attrs)
+                  (set! %default-attrs-cache-value value))
+                value)))
+         (else
+          (if (eq? attrs %unremapped-default-attrs-key)
+              %unremapped-default-attrs-value
+              (let ((value (merge-face-ref 'default (face-attributes-empty)
+                                           (list 'default))))
+                (set! %unremapped-default-attrs-key attrs)
+                (set! %unremapped-default-attrs-value value)
+                value))))))
+
     (define (default-face-attrs)
       ;; The buffer's `default' face as `face_at_buffer_position` starts
       ;; from: `merge_face_ref` over an empty set, which applies the
@@ -3377,7 +3438,82 @@ buffer size, the line number and the column number."
       ;; buffer's `$` and `\` were the wrong width (and so was the
       ;; appended newline's space), while the glyph itself drew scaled.
       ;;--------------------------------------------------------------
-      (merge-face-ref 'default (face-attributes-empty)))
+      (%merge-default-attrs #f))
+
+    (define (unremapped-default-face-attrs)
+      (%merge-default-attrs #t))
+
+    ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+    ;; second pass).** Cached merged attributes for `face->attribute`:
+    ;; the mode line asks for the same named face over the same base on
+    ;; every redraw, and merging them builds two attribute lists each
+    ;; time (~1 KB). The cached value is the *merged attributes* list,
+    ;; not the display token: `lookup-face` still resolves the token and
+    ;; is invalidated on a font change. Only used while no buffer
+    ;; remapping is active, since a remapping can change
+    ;; `merge-face-ref`'s answer.
+    (define %face-attrs-cache-table (list 'unset))
+    (define %base-attrs-cache-for #f)
+    (define %base-attrs-cache '())
+    (define %face-attrs-cache-for #f)
+    (define %face-attrs-cache '())
+
+    (define (%check-face-attrs-cache!)
+      (let ((table (*face-attributes*)))
+        (unless (eq? table %face-attrs-cache-table)
+          (set! %face-attrs-cache-table table)
+          (set! %base-attrs-cache-for #f)
+          (set! %base-attrs-cache '())
+          (set! %face-attrs-cache-for #f)
+          (set! %face-attrs-cache '()))))
+
+    (define (%cached-base-attrs base default-base)
+      (if (not (symbol? base))
+          (merge-face-ref base default-base)
+          (begin
+            (%check-face-attrs-cache!)
+            (unless (eq? default-base %base-attrs-cache-for)
+              (set! %base-attrs-cache-for default-base)
+              (set! %base-attrs-cache '()))
+            (let find ((entries %base-attrs-cache))
+              (cond
+               ((not (pair? entries))
+                (let ((merged (merge-face-ref base default-base)))
+                  (set! %base-attrs-cache
+                        (cons (cons base merged) %base-attrs-cache))
+                  merged))
+               ((eq? (caar entries) base) (cdar entries))
+               (else (find (cdr entries))))))))
+
+    (define (%cached-face-merge face-name base base-attrs default-base)
+      (cond
+       ((or (not (symbol? face-name))
+            (not (symbol? base))
+            (not (null? (%current-face-remapping-alist))))
+        (merge-face-vectors (if (symbol? face-name)
+                                (face-realized-attributes face-name)
+                                (merge-face-ref face-name '()))
+                            base-attrs))
+       (else
+        (let ((face-attrs (face-realized-attributes face-name)))
+          (%check-face-attrs-cache!)
+          (unless (eq? default-base %face-attrs-cache-for)
+            (set! %face-attrs-cache-for default-base)
+            (set! %face-attrs-cache '()))
+          (let find ((entries %face-attrs-cache))
+            (cond
+             ((not (pair? entries))
+              (let ((merged (merge-face-vectors face-attrs base-attrs)))
+                (set! %face-attrs-cache
+                      (cons (list face-name base face-attrs base-attrs merged)
+                            %face-attrs-cache))
+                merged))
+             ((and (eq? (car (car entries)) face-name)
+                   (eq? (cadr (car entries)) base)
+                   (eq? (caddr (car entries)) face-attrs)
+                   (eq? (cadddr (car entries)) base-attrs))
+              (list-ref (car entries) 4))
+             (else (find (cdr entries)))))))))
 
     (define (face->attribute face-name . args)
       ;; The display's drawing token for a *named* face: GNU Emacs's
@@ -3429,27 +3565,18 @@ buffer size, the line number and the column number."
              ;; starts from (the row's default token and
              ;; `face->attribute 'default` must agree).
              (default-base
-              (merge-face-ref 'default (face-attributes-empty) (list 'default)))
+              (unremapped-default-face-attrs))
              (base-attrs
               (if (eq? base 'default)
                   default-base
-                  (merge-face-ref base default-base)))
-             (face-attrs
-              ;; **A named face is the table's**, and anything else - a
-              ;; list of faces, an anonymous plist, `(:inherit
-              ;; (tab-line-tab-special tab-line-tab))` as `tab-line.el`
-              ;; writes it - is a face *reference* and goes through
-              ;; `merge_face_ref`, which is the function that knows all
-              ;; three forms.
-              (if (symbol? face-name)
-                  (face-realized-attributes face-name)
-                  (merge-face-ref face-name '()))))
+                  (%cached-base-attrs base default-base))))
         (if (and (eq? face-name 'default) (eq? base 'default))
             ;; Default onto default is the default base itself: its own
             ;; attributes are already merged in.
             (lookup-face (current-display) base-attrs)
             (lookup-face (current-display)
-                         (merge-face-vectors face-attrs base-attrs)))))
+                         (%cached-face-merge face-name base base-attrs
+                                             default-base)))))
 
     (define (face-change-limit ed position limit)
       ;; The next position at or after POSITION where the face can differ,
@@ -3526,8 +3653,24 @@ buffer size, the line number and the column number."
       ;; Gtk; a terminal's realize is a cheap intern, so nothing showed
       ;; there.
       ;;--------------------------------------------------------------
-      (if (= len 0)
-          '()
+      (cond
+       ((= len 0) '())
+       ((and (not (buffer-has-overlays? ed))
+             (let ((tree (buffer-intervals ed)))
+               (or (not tree) (null? tree)))
+             (null? (*default-text-properties*))
+             (not (and mouse-highlight
+                       %mouse-face-window
+                       (eq? (*drawing-window*) %mouse-face-window))))
+        ;; **Host fast path (not in Emacs; DEPARTURES.md, 2026-12-23
+        ;; fourth pass).** Emacs's display iterator is C and pays no
+        ;; allocation per run; here a plain line has one face run - the
+        ;; buffer's default - and the generic walk below asks the
+        ;; property and overlay machinery at every run boundary for
+        ;; nothing.
+        (let ((attrs (default-face-attrs)))
+          (list (list 0 len (lookup-face (current-display) attrs) attrs))))
+       (else
           (let loop ((from 0) (acc '()))
             (if (>= from len)
                 (reverse acc)
@@ -3539,7 +3682,7 @@ buffer size, the line number and the column number."
                         (cons (list from to
                                     (lookup-face (current-display) attrs)
                                     attrs)
-                              acc)))))))
+                              acc))))))))
 
     (define (%display-line-measure display ed line-start texts
                                    . precomputed-runs)
@@ -3562,32 +3705,59 @@ buffer size, the line number and the column number."
                        (with-current-buffer ed
                          (parameterize ((current-display display))
                            (line-face-runs ed line-start len)))))
-             (attrs-vec (make-vector len #f))
-             (cache (make-vector len #f)))
-        (let loop ((rs runs))
-          (when (pair? rs)
-            (let ((from (car (car rs)))
-                  (to (cadr (car rs)))
-                  (attrs (car (cdddr (car rs)))))
-              (let fill ((i from))
-                (when (< i to)
-                  (vector-set! attrs-vec i attrs)
-                  (fill (+ i 1)))))
-            (loop (cdr rs))))
-        (lambda (i col)
-          (let ((entry (vector-ref texts i)))
-            (if (and (char? entry) (char=? entry #\tab))
-                (max 1 (%text-advance
-                                         display (vector-ref attrs-vec i)
-                                         (texts-glyph texts i
-                                                      (quotient col unit))))
-                (or (vector-ref cache i)
-                    (let ((w (max 1 (%text-advance
-                                     display (vector-ref attrs-vec i)
-                                     (texts-glyph texts i
-                                                  (quotient col unit))))))
-                      (vector-set! cache i w)
-                      w)))))))
+             (single-run
+              (and (pair? runs)
+                   (null? (cdr runs))
+                   (= (car (car runs)) 0)
+                   (= (cadr (car runs)) len)))
+             (single-attrs
+              (and single-run (car (cdddr (car runs)))))
+             ;; The usual plain line is one face run; keep its attrs in a
+             ;; variable rather than filling a len-wide vector with the
+             ;; same object.
+             (attrs-vec (and (not single-run) (make-vector len #f)))
+             (cache (and (not single-run) (make-vector len #f))))
+        ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+        ;; fourth pass).** A single-run line needs no per-column cache
+        ;; vector: `face-text-width` already caches advances, and the
+        ;; vector was a fixed allocation on every line layout. Multi-run
+        ;; lines keep their cache below.
+        (if single-run
+            (let ((attrs single-attrs))
+              (lambda (i col)
+                (let ((entry (vector-ref texts i)))
+                  (if (and (char? entry) (char=? entry #\tab))
+                      (max 1 (%text-advance
+                              display attrs
+                              (texts-glyph texts i (quotient col unit))))
+                      (max 1 (%text-advance
+                              display attrs
+                              (texts-glyph texts i (quotient col unit))))))))
+            (begin
+              (let loop ((rs runs))
+                (when (pair? rs)
+                  (let ((from (car (car rs)))
+                        (to (cadr (car rs)))
+                        (attrs (car (cdddr (car rs)))))
+                    (let fill ((i from))
+                      (when (< i to)
+                        (vector-set! attrs-vec i attrs)
+                        (fill (+ i 1)))))
+                  (loop (cdr rs))))
+              (lambda (i col)
+                (let ((entry (vector-ref texts i)))
+                  (if (and (char? entry) (char=? entry #\tab))
+                      (max 1 (%text-advance
+                              display (vector-ref attrs-vec i)
+                              (texts-glyph texts i
+                                           (quotient col unit))))
+                      (or (vector-ref cache i)
+                          (let ((w (max 1 (%text-advance
+                                           display (vector-ref attrs-vec i)
+                                           (texts-glyph texts i
+                                                        (quotient col unit))))))
+                            (vector-set! cache i w)
+                            w)))))))))
 
     (define (%line-pixel-measure window ed line-start texts . precomputed-runs)
       ;; The advance of each column of TEXTS, in the display's own
@@ -4126,19 +4296,29 @@ buffer size, the line number and the column number."
           ;; built rows; this answers it where every other face is
           ;; decided. Same face, same run, same pixels.
           %mouse-face-attrs
-          (let* ((attrs
-                  (merge-face-ref (get-text-property position 'face ed)
-                                  (merge-face-ref 'default
-                                                  (face-attributes-empty))))
-                 (attrs
-                  (let loop ((ovs (reverse (overlays-at position #t))) (attrs attrs))
-                    (if (null? ovs)
-                        attrs
-                        (loop (cdr ovs)
-                              (if (overlay-applies-to-window? (car ovs))
-                                  (merge-face-ref (overlay-get (car ovs) 'face) attrs)
-                                  attrs))))))
-            attrs)))
+          (if (and (not (buffer-has-overlays? ed))
+                   (let ((tree (buffer-intervals ed)))
+                     (or (not tree) (null? tree)))
+                   (null? (*default-text-properties*)))
+              ;; **Host fast path (not in Emacs; DEPARTURES.md,
+              ;; 2026-12-23 fourth pass).** A plain buffer position
+              ;; carries no face property, no overlay and no default
+              ;; text properties: the answer is the buffer's default
+              ;; face, and the generic walk below costs a property lookup
+              ;; and an overlay query for it.
+              (default-face-attrs)
+              (let* ((attrs
+                      (merge-face-ref (get-text-property position 'face ed)
+                                      (default-face-attrs)))
+                     (attrs
+                      (let loop ((ovs (reverse (overlays-at position #t))) (attrs attrs))
+                        (if (null? ovs)
+                            attrs
+                            (loop (cdr ovs)
+                                  (if (overlay-applies-to-window? (car ovs))
+                                      (merge-face-ref (overlay-get (car ovs) 'face) attrs)
+                                      attrs))))))
+                attrs))))
 
     (define (face-at-buffer-position ed position)
       ;; The display's token for the face in effect at POSITION in ED:
@@ -5510,6 +5690,8 @@ buffer size, the line number and the column number."
             (or (%margin-spec (get-text-property i 'display text))
                 (loop (+ i 1))))))
 
+    (define %no-margin-texts (cons #f #f))
+
     (define (row-margin-texts ed from to ovs any-strings?)
       ;; The margin strings for one row: `(LEFT . RIGHT)', each #f when
       ;; that margin has none. The C loads them from the text between the
@@ -5517,7 +5699,17 @@ buffer size, the line number and the column number."
       ;; (`load_overlay_strings`), and a `(margin SIDE STRING)' property
       ;; anywhere in the row contributes to that side.
       ;;--------------------------------------------------------------
-      (let ((left #f) (right #f))
+      ;; **Host fast path (not in Emacs; DEPARTURES.md, 2026-12-23 fifth
+      ;; pass).** A plain buffer has no `display' property and no overlay
+      ;; string, so no margin can be present; the property walk below
+      ;; would ask `get-text-property` and `next-single-property-change`
+      ;; at every row for nothing.
+      (if (and (not any-strings?)
+               (not (buffer-intervals ed))
+               (not (buffer-has-overlays? ed))
+               (null? (*default-text-properties*)))
+          %no-margin-texts
+          (let ((left #f) (right #f))
         (let loop ((pos from))
           (when (< pos to)
             (let ((m (%margin-spec (get-text-property pos 'display ed))))
@@ -5540,7 +5732,7 @@ buffer size, the line number and the column number."
                              (set! right (cdr m))))))
                    (append (car entry) (cdr entry)))))
               (loop (+ i 1)))))
-        (cons left right)))
+        (cons left right))))
 
     (define (%push-overlay-string! push! display ov+str)
       ;; Push one overlay string's characters through PUSH!, each run in
@@ -7140,6 +7332,70 @@ buffer size, the line number and the column number."
                 (when c (invalidate-below! c)))))))
 
     (define (scrolling-window-copies! window current desired)
+      ;; **Host fast path (not in Emacs; DEPARTURES.md, 2026-12-23
+      ;; fourth pass).** `scrolling_window` below is the port of the C
+      ;; routine; this wrapper avoids its closure allocations in the
+      ;; common redisplay where no row moved vertically. It scans rows
+      ;; directly and only enters the closure-building body when a row
+      ;; really differs.
+      (let* ((yb (+ (window-box-top window) (window-box-height window)))
+             (height (min (glyph-matrix-height current)
+                          (glyph-matrix-height desired))))
+        (let scan ((i 0))
+          (if (>= i height)
+              '()
+              (let ((d (glyph-matrix-row-ref desired i))
+                    (c (glyph-matrix-row-ref current i)))
+                (if (and c d
+                         (glyph-row-enabled? c)
+                         (glyph-row-enabled? d)
+                         (not (glyph-row-redraw-fringe-bitmaps? d))
+                         (= (glyph-row-y c) (glyph-row-y d))
+                         (<= (+ (glyph-row-y c) (glyph-row-height c)) yb)
+                         (<= (+ (glyph-row-y d) (glyph-row-height d)) yb)
+                         (eqv? (glyph-row-ascent c) (glyph-row-ascent d))
+                         (eqv? (glyph-row-height c) (glyph-row-height d))
+                         (row-content-equal? c d))
+                    (scan (+ i 1))
+                    (scrolling-window-copies-slow! window current desired)))))))
+
+    (define (%scroll-row-at matrix i)
+      (glyph-matrix-row-ref matrix i))
+    (define (%scroll-enabled? row)
+      (and row (glyph-row-enabled? row)))
+    (define (%scroll-row-match? a b)
+      ;; Equal content, and the same row geometry the pixel copy moves:
+      ;; `row_equal_p` compares ascent and visible height; the copied
+      ;; band's height is the row's, so height is compared too.
+      (and (eqv? (glyph-row-ascent a) (glyph-row-ascent b))
+           (eqv? (glyph-row-height a) (glyph-row-height b))
+           (row-content-equal? a b)))
+    (define (%scroll-row-bottom row)
+      (+ (glyph-row-y row) (glyph-row-height row)))
+
+    (define (%scroll-has-moved? current desired first-old last-old
+                                 first-new last-new)
+      ;; **Host pre-check (not in Emacs; DEPARTURES.md, 2026-12-23
+      ;; fourth pass).** A row can only be copied by `scrolling_window`
+      ;; when some changed row matches a row of the other matrix at a
+      ;; *different* y. Without that, skip the entry-table and run-table
+      ;; allocations entirely.
+      (let outer ((i first-new))
+        (cond ((>= i last-new) #f)
+              (else
+               (let ((d (%scroll-row-at desired i)))
+                 (if (not (%scroll-enabled? d))
+                     (outer (+ i 1))
+                     (let inner ((j first-old))
+                       (cond ((>= j last-old) (outer (+ i 1)))
+                             ((let ((c (%scroll-row-at current j)))
+                                (and (%scroll-enabled? c)
+                                     (not (= (glyph-row-y c) (glyph-row-y d)))
+                                     (%scroll-row-match? c d)))
+                              #t)
+                             (else (inner (+ j 1)))))))))))
+
+    (define (scrolling-window-copies-slow! window current desired)
       ;; GNU Emacs's `scrolling_window` (`dispnew.c:5277`): find rows that
       ;; only moved vertically since the last redisplay, copy their pixels
       ;; with the backend's `scroll_run_hook` (`pgtk_scroll_run`,
@@ -7160,18 +7416,7 @@ buffer size, the line number and the column number."
       (let* ((display (current-display))
              (yb (+ (window-box-top window) (window-box-height window)))
              (height (min (glyph-matrix-height current)
-                          (glyph-matrix-height desired)))
-             (row-at (lambda (matrix i) (glyph-matrix-row-ref matrix i))))
-        (define (enabled? row) (and row (glyph-row-enabled? row)))
-        (define (row-match? a b)
-          ;; Equal content, and the same row geometry the pixel copy
-          ;; moves: `row_equal_p` compares ascent and visible height; the
-          ;; copied band's height is the row's, so height is compared too.
-          (and (eqv? (glyph-row-ascent a) (glyph-row-ascent b))
-               (eqv? (glyph-row-height a) (glyph-row-height b))
-               (row-content-equal? a b)))
-        (define (row-bottom row)
-          (+ (glyph-row-y row) (glyph-row-height row)))
+                          (glyph-matrix-height desired))))
         (let ((first-new #f) (first-old #f))
           ;; Skip over rows equal at the start (`dispnew.c:5290`).
           (let scan-top ((i 0))
@@ -7180,20 +7425,20 @@ buffer size, the line number and the column number."
               (set! first-new height)
               (set! first-old height))
              (else
-              (let ((d (row-at desired i))
-                    (c (row-at current i)))
-                (if (and (enabled? c) (enabled? d)
+              (let ((d (%scroll-row-at desired i))
+                    (c (%scroll-row-at current i)))
+                (if (and (%scroll-enabled? c) (%scroll-enabled? d)
                          (not (glyph-row-redraw-fringe-bitmaps? d))
                          (= (glyph-row-y c) (glyph-row-y d))
-                         (<= (row-bottom c) yb)
-                         (<= (row-bottom d) yb)
-                         (row-match? c d))
+                         (<= (%scroll-row-bottom c) yb)
+                         (<= (%scroll-row-bottom d) yb)
+                         (%scroll-row-match? c d))
                     (scan-top (+ i 1))
                     (begin
                       (set! first-new i)
                       (set! first-old i)))))))
           (if (or (>= first-new height)
-                  (not (enabled? (row-at desired first-new))))
+                  (not (%scroll-enabled? (%scroll-row-at desired first-new))))
               '()
               (let ((last-new #f) (last-old #f))
                 ;; `dispnew.c:5342`: index after the desired row that reaches
@@ -7202,9 +7447,9 @@ buffer size, the line number and the column number."
                 (let scan-new ((i (+ first-new 1)))
                   (cond
                    ((>= i height) (set! last-new height))
-                   ((not (enabled? (row-at desired i))) (set! last-new #f))
+                   ((not (%scroll-enabled? (%scroll-row-at desired i))) (set! last-new #f))
                    (else
-                    (let ((b (row-bottom (row-at desired i))))
+                    (let ((b (%scroll-row-bottom (%scroll-row-at desired i))))
                       (if (>= b yb)
                           (set! last-new (if (<= b yb) (+ i 1) i))
                           (scan-new (+ i 1)))))))
@@ -7216,7 +7461,7 @@ buffer size, the line number and the column number."
                       (let scan-old ((i (+ first-old 1)))
                         (if (>= i height)
                             (set! last-old height)
-                            (let ((b (row-bottom (row-at current i))))
+                            (let ((b (%scroll-row-bottom (%scroll-row-at current i))))
                               (if (>= b yb)
                                   (set! last-old (if (<= b yb) (+ i 1) i))
                                   (scan-old (+ i 1))))))
@@ -7224,17 +7469,21 @@ buffer size, the line number and the column number."
                       (let bottom ((i last-new) (j last-old))
                         (if (and (> (- i 1) first-new)
                                  (> (- j 1) first-old)
-                                 (enabled? (row-at current (- j 1)))
-                                 (= (glyph-row-y (row-at current (- j 1)))
-                                    (glyph-row-y (row-at desired (- i 1))))
+                                 (%scroll-enabled? (%scroll-row-at current (- j 1)))
+                                 (= (glyph-row-y (%scroll-row-at current (- j 1)))
+                                    (glyph-row-y (%scroll-row-at desired (- i 1))))
                                  (not (glyph-row-redraw-fringe-bitmaps?
-                                       (row-at desired (- i 1))))
-                                 (row-match? (row-at desired (- i 1))
-                                             (row-at current (- j 1))))
+                                       (%scroll-row-at desired (- i 1))))
+                                 (%scroll-row-match? (%scroll-row-at desired (- i 1))
+                                             (%scroll-row-at current (- j 1))))
                             (bottom (- i 1) (- j 1))
                             (begin (set! last-new i) (set! last-old j))))
                       (if (= last-new first-new)
                           '()
+                          (if (not (%scroll-has-moved?
+                                    current desired first-old last-old
+                                    first-new last-new))
+                              '()
                           (let ((entries '())
                                 (old-lines (make-vector height #f))
                                 (new-lines (make-vector height #f))
@@ -7246,7 +7495,7 @@ buffer size, the line number and the column number."
                             (define (find-entry row)
                               (let loop ((es entries))
                                 (cond ((null? es) #f)
-                                      ((row-match? (vector-ref (car es) 0) row)
+                                      ((%scroll-row-match? (vector-ref (car es) 0) row)
                                        (car es))
                                       (else (loop (cdr es))))))
                             (define (add-entry row)
@@ -7273,8 +7522,8 @@ buffer size, the line number and the column number."
                                       (set! nruns (+ nruns 1))))))
                             (let loop ((i first-old))
                               (when (< i last-old)
-                                (let ((c (row-at current i)))
-                                  (when (enabled? c)
+                                (let ((c (%scroll-row-at current i)))
+                                  (when (%scroll-enabled? c)
                                     (let ((e (add-entry c)))
                                       (vector-set! old-lines i e)
                                       (vector-set! e 1
@@ -7282,7 +7531,7 @@ buffer size, the line number and the column number."
                                 (loop (+ i 1))))
                             (let loop ((i first-new))
                               (when (< i last-new)
-                                (let* ((d (row-at desired i))
+                                (let* ((d (%scroll-row-at desired i))
                                        (e (add-entry d)))
                                   (vector-set! e 2 (+ (vector-ref e 2) 1))
                                   (vector-set! e 3 i)
@@ -7300,8 +7549,8 @@ buffer size, the line number and the column number."
                                        (= (vector-ref ol 2) 1)))
                                 (let* ((ol (vector-ref old-lines i))
                                        (new-line (vector-ref ol 3))
-                                       (c (row-at current i))
-                                       (d (row-at desired new-line))
+                                       (c (%scroll-row-at current i))
+                                       (d (%scroll-row-at desired new-line))
                                        ;; #(current-vpos current-y
                                        ;;   desired-vpos desired-y nrows height)
                                        (run (vector i (glyph-row-y c)
@@ -7311,7 +7560,7 @@ buffer size, the line number and the column number."
                                     (when (and (> p first-old) (> q first-new)
                                                (eq? (vector-ref old-lines p)
                                                     (vector-ref new-lines q)))
-                                      (let ((h (glyph-row-height (row-at current p))))
+                                      (let ((h (glyph-row-height (%scroll-row-at current p))))
                                         (vector-set! run 0 (- (vector-ref run 0) 1))
                                         (vector-set! run 1 (- (vector-ref run 1) h))
                                         (vector-set! run 2 (- (vector-ref run 2) 1))
@@ -7323,7 +7572,7 @@ buffer size, the line number and the column number."
                                     (when (and (< p last-old) (< q last-new)
                                                (eq? (vector-ref old-lines p)
                                                     (vector-ref new-lines q)))
-                                      (let ((h (glyph-row-height (row-at current p))))
+                                      (let ((h (glyph-row-height (%scroll-row-at current p))))
                                         (vector-set! run 4 (+ (vector-ref run 4) 1))
                                         (vector-set! run 5 (+ (vector-ref run 5) h)))
                                       (fwd (+ p 1) (+ q 1))))
@@ -7466,7 +7715,7 @@ buffer size, the line number and the column number."
                                               (set! copied (cons (+ dv k) copied))
                                               (add (+ k 1)))))))
                                     (loop (+ i 1))))
-                              (and ok copied)))))))))))
+                              (and ok copied))))))))))))
 
     (define (update-window! window)
       ;; GNU Emacs's `update_window` (`dispnew.c:4400`): draw the rows the
@@ -7991,6 +8240,41 @@ buffer size, the line number and the column number."
             (mode-line-truncate str width)
             (concat str (make-string (- width len) #\space)))))
 
+    (define (%mode-line-face-runs line)
+      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+      ;; second pass).** `line` as runs of `(FROM TO FACE)` - what
+      ;; `draw-mode-line!` needs. The walk is `text-property-list` over
+      ;; the string's intervals rather than two `get-text-property` calls
+      ;; per character: each of those coerces its position and walks the
+      ;; interval tree (~240 B a call), which cost ~30 KB per drawn mode
+      ;; line for a 46-character line. Gaps with no properties and runs
+      ;; whose effective `face' is equal are merged so the runs are the
+      ;; same maximal face runs the character walk produced.
+      ;;--------------------------------------------------------------
+      (let* ((len (string-length line))
+             (runs (reverse (text-property-list line 0 len #f))))
+        (let loop ((rest runs) (pos 0) (acc '()))
+          (cond
+           ((not (pair? rest))
+            (let ((acc (if (< pos len)
+                           (cons (list pos len #f) acc)
+                           acc)))
+              (reverse acc)))
+           (else
+            (let* ((item (car rest))
+                   (s (car item))
+                   (e (min len (cadr item)))
+                   (face (textget (caddr item) 'face))
+                   (acc (if (> s pos)
+                            (cons (list pos s #f) acc)
+                            acc))
+                   (acc (if (and (pair? acc)
+                                 (eq? (caddr (car acc)) face))
+                            (let ((prev (car acc)))
+                              (cons (list (car prev) e face) (cdr acc)))
+                            (cons (list s e face) acc))))
+              (loop (cdr rest) e acc)))))))
+
     (define (draw-mode-line! line base row-y x0 . rest)
       ;; DRAW LINE at X0 in BASE, one `write-glyphs!` per run of equal
       ;; `face` text property, merged onto BASE - GNU Emacs's
@@ -8019,19 +8303,7 @@ buffer size, the line number and the column number."
              (m-end (and mouse (cadr mouse)))
              (m-value (and mouse (caddr mouse)))
              (len (string-length line))
-             (runs
-              (let loop ((i 0) (acc '()))
-                (if (>= i len)
-                    (reverse acc)
-                    (let* ((face (get-text-property i 'face line))
-                           (j (let find ((k (+ i 1)))
-                                (if (or (>= k len)
-                                        (not (eq? (get-text-property
-                                                   k 'face line)
-                                                  face)))
-                                    k
-                                    (find (+ k 1))))))
-                      (loop j (cons (list i j face) acc))))))
+             (runs (%mode-line-face-runs line))
              ;; The runs split at the hover's edges. A run that the hover
              ;; does not touch stays one piece, which is the ordinary
              ;; mode line with no pointer on it.
@@ -8126,8 +8398,16 @@ buffer size, the line number and the column number."
                               (and lit? (not prev-lit?))))
                    (right? (or (and (not next-boxed?) #t)
                                (and lit? (not next-lit?)))))
+              ;; **Host optimization (not in Emacs; DEPARTURES.md,
+              ;; 2026-12-23, "concat's interval tree built once" section).**
+              ;; The run's characters only: its face and box were read
+              ;; above, and `write-run!` is handed the resolved TOKEN, so
+              ;; copying the run's text properties here (via
+              ;; `mode-line-substring`) was pure allocation on every
+              ;; redisplay - the mode line's many runs each copied their
+              ;; interval tree to have it ignored.
               (write-run! (current-display)
-                          (list (mode-line-substring line i j))
+                          (list (substring line i j))
                           row-y (+ x0 i)
                           token)
               (when box
@@ -8357,6 +8637,195 @@ buffer size, the line number and the column number."
              (mark-window-display-accurate-1 window accurate-p)))
        windows))
 
+    ;;----------------------------------------------------------------
+    ;; Mode-line text cache
+    ;;
+    ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
+    ;; second pass).** `render-window-mode-line!` is called on every
+    ;; redisplay, and the default mode line is formatted even when
+    ;; nothing it shows has changed (typing inside one line changes
+    ;; point but not the line number, percentage, flags or mode).
+    ;; Formatting it allocates ~30 KB of strings and intervals per key.
+    ;; GNU Emacs does not cache the string; it formats in C and compares
+    ;; glyph rows. Here the format is expensive, so remember the text and
+    ;; pad against a key of the inputs the built-in default format reads.
+    ;; Every `%-mode-line-...-key` helper and `%mode-line-padded-line`
+    ;; below exists only for this cache. Any customised format, position
+    ;; construct or project-mode-line display bypasses the cache
+    ;; (`%mode-line-string-key` answers #f), so its semantics are
+    ;; unchanged.
+    ;;------------------------------------------------------------------
+    (define %mode-line-text-cache (make-weak-key-hash-table))
+
+    (define (%mode-line-minor-modes-key buffer)
+      ;; **Host cache key (not in Emacs; DEPARTURES.md, 2026-12-23
+      ;; second and fourth passes).** GNU Emacs formats the mode line in
+      ;; C and has no cache; this key feeds `%mode-line-text-cache`.
+      ;; Only active non-empty lighters are recorded, because an
+      ;; inactive mode contributes no text to the formatted line and
+      ;; allocating `(index "")` for every inactive entry was waste.
+      (let loop ((entries (*minor-mode-alist*)) (index 0) (acc '()))
+        (if (not (pair? entries))
+            (reverse acc)
+            (let* ((entry (car entries))
+                   (lighter
+                    (if (minor-mode-variable-true? buffer (car entry))
+                        (minor-mode-lighter
+                         (minor-mode-indicator-value buffer (cadr entry)))
+                        #f)))
+              (loop (cdr entries)
+                    (+ index 1)
+                    (if (or (not lighter)
+                            (and (string? lighter)
+                                 (string=? lighter "")))
+                        acc
+                        (cons (cons index lighter) acc)))))))
+
+    (define (%mode-line-position-key buffer window)
+      (let* ((line-mode (mode-line-symbol-value 'line-number-mode buffer))
+             (col-mode (mode-line-symbol-value 'column-number-mode buffer))
+             (size-mode (mode-line-symbol-value 'size-indication-mode buffer))
+             (line-shown? (and line-mode (not (null? line-mode)) #t))
+             (col-shown? (and col-mode (not (null? col-mode)) #t)))
+        (list line-shown?
+              col-shown?
+              (and size-mode (not (null? size-mode)) #t)
+              (if (and size-mode (not (null? size-mode)))
+                  (- (buffer-z buffer) (buffer-beg buffer))
+                  #f)
+              (if (or line-shown? col-shown?)
+                  (mode-line-line-number window)
+                  #f)
+              (if col-shown?
+                  (call-with-values
+                      (lambda ()
+                        (scan-for-column buffer (window-point window) +inf.0))
+                    (lambda (a col b c) col))
+                  #f)
+              (*mode-line-percent-position*)
+              (*mode-line-position-line-format*)
+              (*mode-line-position-column-format*)
+              (*mode-line-position-column-line-format*)
+              (*column-number-indicator-zero-based*))))
+
+    (define (%mode-line-percent-key window)
+      ;; The answers the four percentage constructs would print, as
+      ;; numbers/words rather than formatted strings. The mode-line text
+      ;; cache only needs to know whether they changed; formatting all four
+      ;; to strings on every redisplay cost ~1.5 KB just to compare them.
+      ;;--------------------------------------------------------------
+      (let* ((ed (window-buffer window))
+             (toppos (window-start window))
+             (botpos (window-bottom-position window))
+             (begv (buffer-beg ed))
+             (zv (buffer-z ed))
+             (text-z (buffer-text-z (text-editor-text ed)))
+             (o (cond ((<= zv botpos)
+                       (if (<= toppos begv) 'all 'bottom))
+                      ((<= toppos begv) 'top)
+                      (else
+                       (percent99 (- toppos begv)
+                                  (+ (- toppos begv) (- zv botpos))))))
+             (p (if (<= (%window-end-pos window) (- text-z zv))
+                    (if (<= toppos begv) 'all 'bottom)
+                    (if (<= toppos begv)
+                        'top
+                        (percent99 (- toppos begv) (- zv begv)))))
+             (P (if (<= zv botpos)
+                    (if (<= toppos begv) 'all 'bottom)
+                    (cons (if (< begv toppos) #t #f)
+                          (percent99 (- botpos begv) (- zv begv)))))
+             (q (if (and (<= toppos begv) (<= zv botpos))
+                    'all
+                    (let ((top-perc (if (<= toppos begv)
+                                        0
+                                        (percent99 (- toppos begv)
+                                                   (- zv begv))))
+                          (bot-perc (if (<= zv botpos)
+                                        100
+                                        (percent99 (- botpos begv)
+                                                   (- zv begv)))))
+                      (cons top-perc bot-perc)))))
+        (list o p P q)))
+
+    (define (%mode-line-string-key window)
+      (let* ((buffer (window-buffer window))
+             (fmt (window-mode-line-format window)))
+        (if (not (and (eq? fmt %default-mode-line-format)
+                      (eq? (*mode-line-position*) %mode-line-position-default)
+                      ;; Any customisation of the position sub-formats
+                      ;; could print `%l'/`%c' under modes our key does
+                      ;; not track (or change the constructs); bypass.
+                      (equal? (*mode-line-percent-position*) '(-3 "%p"))
+                      (equal? (*mode-line-position-line-format*) '(" L%l"))
+                      (equal? (*mode-line-position-column-format*) '(" C%c"))
+                      (equal? (*mode-line-position-column-line-format*)
+                              '(" (%l,%c)"))
+                      (not (let ((v (mode-line-symbol-value
+                                     'project-mode-line buffer)))
+                             (and v (not (null? v)))))))
+            #f
+            (let* ((dir (buffer-local-value buffer 'default-directory "/"))
+                   (text (text-editor-text buffer))
+                   (narrowed? (or (> (buffer-begv buffer) (buffer-text-base text))
+                                  (< (buffer-zv buffer) (buffer-text-z text)))))
+              (list (%mode-line-percent-key window)
+                    (buffer-modified-p buffer)
+                    (buffer-read-only? buffer)
+                    (text-editor-buffer-name buffer)
+                    (buffer-local-value buffer 'buffer-file-coding-system
+                                        'utf-8-unix)
+                    (keyboard-coding-system)
+                    (terminal-coding-system)
+                    (graphical-frame?)
+                    (file-remote-p dir)
+                    (mode-name buffer)
+                    (buffer-local-value buffer 'mode-line-process #f)
+                    (if (buffer-narrowed-p) #t #f)
+                    (and narrowed? #t)
+                    (%mode-line-minor-modes-key buffer)
+                    (%mode-line-position-key buffer window)
+                    (*mode-line-misc-info*)
+                    (*global-mode-string*))))))
+
+    (define (%mode-line-padded-line window width)
+      (let* ((key (%mode-line-string-key window)))
+        (if (not key)
+            (mode-line-pad
+             (mode-line-truncate
+              (parameterize ((*old-selected-window* (selected-window))
+                             (*selected-window-override* window))
+                (mode-line-string window))
+              width)
+             width)
+            (let* ((entry (hashq-ref %mode-line-text-cache window))
+                   (hit? (and entry (equal? key (car entry)))))
+              (if (and hit? (= width (caddr entry)))
+                  (cadddr entry)
+                  (let* ((raw (if hit?
+                                  (cadr entry)
+                                  (parameterize
+                                      ((*old-selected-window* (selected-window))
+                                       (*selected-window-override* window))
+                                    (mode-line-string window))))
+                         (padded (mode-line-pad
+                                  (mode-line-truncate raw width)
+                                  width)))
+                    (hashq-set! %mode-line-text-cache window
+                                (list key raw width padded))
+                    padded))))))
+
+    (define (%same-mode-line-record? last record)
+      (and (pair? last)
+           (pair? (cddddr last))
+           (pair? (cdr (cddddr last)))
+           (eq? (car last) (car record))
+           (eq? (cadr last) (cadr record))
+           (= (caddr last) (caddr record))
+           (= (cadddr last) (cadddr record))
+           (equal? (list-ref last 4) (list-ref record 4))
+           (= (list-ref last 5) (list-ref record 5))))
+
     (define (render-window-mode-line! window)
       ;; Draw WINDOW's mode line and its vertical border - the part of a
       ;; window that is not glyph rows.
@@ -8408,16 +8877,13 @@ buffer size, the line number and the column number."
              (y (- (+ (window-pixel-top window)
                       (window-pixel-height window))
                    (line-height (current-display))))
-             (line (mode-line-pad
-                    (mode-line-truncate
-                     ;; `display_mode_lines` (`xdisp.c:29099`) rebinds
-                     ;; `selected_window` to WINDOW for the format and
-                     ;; keeps the real one in `old_selected_window`.
-                     (parameterize ((*old-selected-window* (selected-window))
-                                    (*selected-window-override* window))
-                       (mode-line-string window))
-                     width)
-                    width))
+             ;; `display_mode_lines` (`xdisp.c:29099`) rebinds
+             ;; `selected_window` to WINDOW for the format and keeps the
+             ;; real one in `old_selected_window`; `%mode-line-padded-line`
+             ;; does that binding and caches both the raw and the padded
+             ;; text when the built-in default format is in use and its
+             ;; inputs are unchanged.
+             (line (%mode-line-padded-line window width))
              (face (if (eq? window (selected-window))
                        'mode-line-active
                        'mode-line-inactive))
@@ -8445,9 +8911,14 @@ buffer size, the line number and the column number."
                      (not (frame-garbaged-p (window-frame window)))
                      ;; **Properties count**, which `equal?` does not see:
                      ;; the same characters with another face is another
-                     ;; row.
-                     (equal-including-properties (window-last-mode-line window)
-                                                 record))
+                     ;; row. A cached line is the same string object, so
+                     ;; **Host optimization (DEPARTURES.md, 2026-12-23
+                     ;; second pass):** compare the record's other fields
+                     ;; directly instead of walking the string and its
+                     ;; interval tree again.
+                     (let ((last (window-last-mode-line window)))
+                       (or (%same-mode-line-record? last record)
+                           (equal-including-properties last record))))
           (draw-mode-line! line face y x0 mouse-run)
           (fill-row-pixel-remainder! window y face)
           (set!window-last-mode-line window record))

@@ -213,8 +213,9 @@
              (end (fix end (current-buffer)))
              (lo (if (string? object) 0 (buffer-beg object)))
              (hi (if (string? object) (string-length object) (buffer-z object)))
-             (start (if (> start end) end start))
-             (end (if (> start end) start end)))
+             (swap? (> start end))
+             (start (if swap? end start))
+             (end (if swap? start end)))
         (cond
          ((and (= start end)) (values #f start end))
          ((or (< start lo) (< hi end))
@@ -884,6 +885,12 @@
               (cond
                ((or (not i) (<= end from)) #f)
                ((has? i)
+                ;; The C calls `modify_text_properties` after
+                ;; `validate_interval_range` has coerced markers to
+                ;; fixnums and only when there is something to remove
+                ;; (`textprop.c:1621`, `:1665`).
+                (if (bufferp object)
+                    (modify-text-properties object start end))
                 (%remove-properties-from i from end properties names))
                (else
                 (let ((next (iv:next-interval i)))
@@ -899,10 +906,6 @@
       ;; values - which is what callers write - is accepted.
       ;;--------------------------------------------------------------
       (let ((object (object-or-current args)))
-        ;; `Fremove_text_properties' raises the counter for a buffer, as
-        ;; the adding side does (`textprop.c:1775')
-        (if (bufferp object)
-            (modify-text-properties object start end))
         (%remove-properties-range object start end properties '())))
 
     (define (remove-list-of-text-properties start end properties . args)
@@ -913,8 +916,6 @@
       ;; the properties it manages are a list of names.
       ;;--------------------------------------------------------------
       (let ((object (object-or-current args)))
-        (if (bufferp object)
-            (modify-text-properties object start end))
         (%remove-properties-range object start end '() properties)))
 
     ;;----------------------------------------------------------------

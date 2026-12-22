@@ -32108,3 +32108,119 @@ string's interval tree).  Benchmark now **~128 KB/key, ~1.53 ms/key**;
 Offscreen GTK benchmark: **~116 KB/key, ~1.27 ms/key** (was ~128 KB).
 14 targeted suites and pty `imports scratch cursor-once scroll` 4/4
 pass; full batteries not run.
+
+## Allocations after the face/interval pass (2026-12-23)
+
+`concat` now builds a multi-piece propertized result's interval tree
+once (`copy-concatenated-intervals` in `intervals.scm`), `merge-face-vectors`
+in `xfaces.scm` uses a 16-slot scratch vector like Emacs's face vector
+and emits the plist once, `default-face-attrs`/`unremapped-default-face-attrs`
+in `xdisp.scm` cache the merged default face by realized-plist identity
+(bypassed under an active remapping), and `draw-mode-line!` reads run
+text with `substring` since tokens are already resolved.
+
+Offscreen GTK benchmark: **~85.7 KB/key, ~1.23 ms/key** (was ~116 KB,
+~1.27 ms/key); `attrs-at-buffer-position` 1.8 KB -> 402 B, default-face
+merge 1.5 KB -> 496 B.  15 targeted suites pass and pty `imports
+scratch cursor-once scroll` is 4/4.  Full batteries not run.
+
+## The mode-line text cache and Gtk run fast path (2026-12-23, second pass)
+
+- `render-window-mode-line!` caches the raw and padded mode line per window
+  in `%mode-line-text-cache`, keyed on the inputs of the built-in default
+  format; any custom format/position sub-format/project-mode-line bypasses
+  it. A fresh cache-miss format is still ~30 KB, but typing within a line
+  is now ~2.6 KB instead of ~37 KB. Cache freshness is tested in
+  `mode-line-test.scm`'s `schemacs_editor_mode_line_text_cache` group
+  (106 passes).
+- `draw-mode-line!` derives runs with `text-property-list`
+  (`%mode-line-face-runs`, renamed to avoid shadowing the existing
+  `%string-face-runs` helper) instead of per-character `get-text-property`.
+- Gtk `write-glyphs!` draws equal-advance single-char runs as one string
+  (`%pgtk-fast-run-width`, `%pgtk-write-run`'s extra EQUAL-WIDTH flag),
+  and Pango layout size out-parameters reuse one 8-byte scratch bytevector
+  (no `make-c-struct` per run). `write-run!` long run 4.8 -> 0.72 KB.
+- `face->attribute` caches base/merged attributes under no buffer
+  remapping, invalidated by `*face-attributes*` object identity; cached
+  values are attributes, not tokens. `lookup-face` added a weak-key
+  `hashq` fast table. `face->attribute 'mode-line-active` 1.06 KB -> 85 B.
+
+Benchmark: **~48 KB/key (~1.0-1.1 ms/key)**, from ~85.7 KB after the
+previous pass. 22 targeted suites pass; pty checks run separately.
+
+## Plain lines, single-run measures, and a faster `with-current-buffer`
+## (2026-12-23, third pass)
+
+- `line-display-texts` (`indentc.scm`) has a plain-buffer fast path: when
+  the buffer has no intervals, no overlays and no
+  `*default-text-properties*`, it fills the vector directly with
+  `fetch-char` instead of running the property-change walk per column.
+- `%display-line-measure` (`xdisp.scm`) detects a single face run over
+  the whole line and measures with that run's attributes directly,
+  skipping the per-column attributes vector; multi-run lines keep the
+  general path.
+- `with-current-buffer` (`buffer.scm`) skips the
+  `save-current-buffer`/`dynamic-wind` allocation when the target buffer
+  is already current.
+
+Benchmark: **~43.9 KB/key** (~0.97 ms/key quiet, ~1.5 under load),
+down from ~48 KB/key. 22 targeted suites pass and the 16-check pty
+subset passes; full batteries were not run in this pass.
+
+## The plain-buffer row walk and scrolling fast paths (2026-12-23, fourth pass)
+
+- `attrs-at-buffer-position` and `line-face-runs` (`xdisp.scm`) take a
+  plain-buffer fast path (no intervals/overlays/default text properties,
+  no active mouse highlight): the former answers `(default-face-attrs)`,
+  the latter a single default-face run. `%visible-line-start`
+  (`indentc.scm`) returns POS immediately on a plain buffer.
+- `%display-line-measure` no longer allocates a per-column cache vector
+  for a single-run line.
+- `scrolling-window-copies!` (`xdisp.scm`) has a closure-free fast path;
+  the full port is `scrolling-window-copies-slow!` with top-level
+  helpers. `%scroll-has-moved?` skips the entry/run vectors when no
+  matching row sits at a different y.
+- `%mode-line-minor-modes-key` stores only active non-empty lighters.
+
+Benchmark: **~36.7 KB/key** (~1.0-1.4 ms/key), down from ~43.9 KB/key.
+The same 22 targeted suites and 16-check pty subset pass.
+
+**All host optimizations from the 2026-12-23 passes are labelled at
+their code sites** with "Host fast path/optimization/pre-check (not in
+Emacs; DEPARTURES.md, ...)", and `DEPARTURES.md` carries a consolidated
+inventory ("Inventory of host optimizations (all not in Emacs)").
+
+
+## Verification fixes after the full battery (2026-12-23)
+
+The first full-suite run after the optimization passes caught two
+issues and one pre-existing failure:
+
+- `with-current-buffer`'s host fast path used `(begin body ...)` on the
+  already-current branch, rejecting internal `define`s in a
+  `with-current-buffer` body (`command-test` and `magit-section-test`
+  aborted). It is `(let () body ...)` now - still the fast path, but a
+  body context.
+- `remove-text-properties` / `remove-list-of-text-properties` called
+  `modify-text-properties` before `validate-interval-range`, so a marker
+  START reached marker arithmetic (`compile-test` DID NOT RUN).
+  Modification now happens after validation and only when a property is
+  found, matching `textprop.c:1621`; `validate-interval-range`'s swap
+  also uses the original START/END correctly.
+
+- `tools/pty-check.py`'s `row_attrs` skipped `\n` instead of advancing the
+  row, so `isearch-multiline` read row 1 as row 0. Fixed; the check
+  passes.
+
+
+## Margin fast path and lazy mode-line reader lookup (2026-12-23, fifth pass)
+
+- `row-margin-texts` returns a shared `(#f . #f)` on a plain buffer;
+  `build-row!` per-row cost drops ~1147 -> ~924 B and the benchmark
+  ~36.8 -> ~36.3 KB/key.
+- `mode-line-symbol-value` looks up the bare `custom-reader` only in
+  its fallback branch.
+- An attempted lazy `default-value` in `minor-mode-variable-true?` was
+  measured worse (~339 -> ~477 B per minor-modes key) and reverted.
+- Verified: the nine display/mode-line suites pass and the 10-check pty
+  subset is 10/10.

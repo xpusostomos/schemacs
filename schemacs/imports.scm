@@ -4647,6 +4647,7 @@
     copy-alist
     copy-category-table
     copy-char-table
+    copy-concatenated-intervals
     copy-directory
     copy-directory-create-symlink
     copy-face

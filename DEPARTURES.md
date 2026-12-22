@@ -46072,3 +46072,257 @@ Verified: 14 targeted suites (`fns`, `editfns`, `textprop`,
 `indentc`, `tab-bar`, `tab-line`, `loadup`, `mouse`) pass; pty `imports
 scratch cursor-once scroll` 4/4; `gen-imports --check` up to date.  Full
 batteries not run.
+
+## 2026-12-23 — concat's interval tree built once, vector-based face merge, default-face cache
+
+- **`concat`'s multi-piece property transfer** (`fns.scm` +
+  `intervals.scm`): multiple propertized pieces (or one not at offset
+  zero) now call the host helper `copy-concatenated-intervals`, which
+  walks each piece's interval runs, coalesces adjacent equal plists,
+  and builds the balanced result tree once (`%concat-add-run`,
+  `%concat-collect-piece`, `%concat-build-tree`, `%concat-build-node`).
+  The previous path called `%add-text-properties-from-list` once per
+  run, splitting and balancing the result tree each time.  This is a
+  host implementation of the same offsets and property runs as the C's
+  `concat` loop, not a new Emacs-named function; `copy-concatenated-intervals`
+  is exported from `(schemacs intervals)`.
+- **`merge-face-vectors`** (`xfaces.scm`): merges into a 16-element
+  scratch vector indexed by `%attribute-index` (Emacs's `LFACE_*_INDEX`
+  order) and emits the plist once, instead of calling `attributes-set`
+  once per attribute - each call rebuilt the whole plist and reversed it
+  (~1.5 KB for the default face alone). Existing TO attribute order is
+  preserved, unknown keys are left in place, and newly introduced
+  attributes are prepended before TO's pairs in reverse
+  `*face-attribute-names*` order - the order the old repeated
+  `attributes-set` calls produced; height scaling and `:inherit`
+  recursion are unchanged.  `%face-attrs-all-unspecified?`
+  keeps the all-unspecified short circuit.
+- **`xdisp.scm`**: the default face's merged attributes are cached by
+  the identity of `(face-realized-attributes 'default)` (which
+  `set-face-attribute` replaces), bypassed whenever the buffer has a
+  non-empty `face-remapping-alist`; `unremapped-default-face-attrs`
+  caches the pending-`default` merge for `face->attribute`.
+- **`draw-mode-line!`** takes each run's characters with plain
+  `substring`, not `mode-line-substring`: the face/box tokens are
+  already resolved before `write-run!`, so copying the run's interval
+  tree was discarded work.
+
+Measured with `/tmp/attrmicro.scm` and `/tmp/alloc-edit.scm` (compiled,
+offscreen GTK): `attrs-at-buffer-position` 1825 -> 402 B,
+`merge-face-vectors default empty` 1489 -> 484 B,
+`merge-face-ref default empty` 1505 -> 496 B; total benchmark
+115 KB/key -> ~85.7 KB/key (`draw-mode-line!` 38.4 -> 31.6 KB).
+Verified: 15 targeted suites (`fns`, `editfns`, `textprop`,
+`mode-line`, `pgtk`, `tty-editor`, `faces`, `xfaces`, `indentc`,
+`tab-bar`, `tab-line`, `loadup`, `mouse`, `font-lock`, `isearch`) pass
+and pty `imports scratch cursor-once scroll` is 4/4.
+
+## 2026-12-23 (second pass) — the mode-line text cache, Gtk run fast path,
+## and face-attribute caching
+
+- **`%mode-line-text-cache`** (`xdisp.scm`): `render-window-mode-line!`
+  used to format and pad the mode line on every redisplay even when
+  typing left mode line outputs unchanged (typing within a line changes
+  point but not the line number, percent, flags, mode or name). Formatting
+  the default format allocates ~30 KB. The cache remembers the raw line
+  and the padded line per window, keyed on the inputs the built-in default
+  format reads: buffer flags/name/coding system, mode name, mode-line
+  process, narrowing, minor-mode lighters and indices, line number,
+  column (only when Column Number mode is on), percentage outputs (as
+  numbers/words, not formatted strings), global-mode-string and
+  misc-info. It is used only when `(window-mode-line-format window)` is
+  the captured default format object, `*mode-line-position*` is the
+  default list, the four position sub-format options are at their
+  defaults, and `project-mode-line` is nil; any customization bypasses
+  the cache, so custom formats keep their old per-render behaviour.
+- **`%mode-line-face-runs`** (`xdisp.scm`): `draw-mode-line!` derives
+  face runs with one `text-property-list` walk over the string's
+  intervals rather than two `get-text-property` calls per character
+  (~240 B each), merging adjacent equal faces/gaps so the runs (and box
+  edges) are identical. Renamed from `%string-face-runs` to avoid
+  shadowing the earlier two-argument helper of that name.
+- **Gtk run drawing** (`pgtk.scm`): `%pgtk-fast-run-width` draws a run
+  of single-character glyphs with one positive common advance as one
+  string (`%pgtk-write-run` with an extra EQUAL-WIDTH flag; the shaping
+  fallback splits it by the common advance), instead of allocating a
+  `(string . width)` pair per character. `pgtk-show-text-run!` and the
+  layout-width probe reuse one 8-byte `bytevector` for Pango's two
+  `int *` out-parameters instead of two `make-c-struct` calls per run.
+  `fill-frame-remainder!` now computes the frame background colour only
+  when there is a remainder band to paint.
+- **`face->attribute` caches** (`xdisp.scm`): base attrs and merged
+  named-face attrs are cached under no buffer remapping; entries are
+  invalidated whenever `*face-attributes*` (the face table object) is
+  replaced by a face change. Cached values are merged *attributes* lists,
+  not display tokens, so `lookup-face` still realizes/invalidates tokens
+  correctly. `lookup-face` (`dispnew.scm`) gained a weak-key `hashq` fast
+  table beside the content table, so a cached attributes object skips
+  hashing its whole plist.
+- **`set-vertical-scroll-bar`** avoids building the data list when the
+  window has no bar, and `render-window-mode-line!` compares an unchanged
+  cached-string record fieldwise instead of walking `equal-including-
+  properties`.
+
+Measured (compiled, offscreen GTK): total benchmark **85.7 -> ~48 KB/key**
+(~1.23 -> ~1.0-1.1 ms/key); steady `render!` ~12.5 KB; cached
+`render-window-mode-line!` ~2.6 KB (vs ~37 KB uncached); `draw-mode-line!`
+~31.5 -> 9.7 KB; `write-run!` long run ~4.8 -> 0.72 KB;
+`face->attribute 'mode-line-active` ~1.06 KB -> 85 B. Verified: 22
+targeted suites (including `mode-line-test` 106 with a new cache-freshness
+group, `pgtk-test` 240, `tty-editor-test` 434, `faces`, `xfaces`,
+`cus-theme`) pass; pty checks run separately.
+
+## 2026-12-23 (third pass) — plain-line works, single-run measures, and
+## `with-current-buffer`
+
+Three host-level shortcuts, all semantically transparent to Emacs's
+algorithms:
+
+- **`line-display-texts`** (`indentc.scm`) now takes a fast path for a
+  plain line: no intervals, no overlays, and empty
+  `*default-text-properties*`. It fills the returned vector with
+  `fetch-char` directly instead of running the property-change walk
+  per character. Any buffer with properties, overlays or default text
+  properties uses the original walk unchanged.
+- **`%display-line-measure`** (`xdisp.scm`) detects when one face run
+  covers the whole line and measures with that run's attributes
+  directly, skipping the per-column attribute vector and fill loop;
+  multi-run lines keep the general path.
+- **`with-current-buffer`** (`buffer.scm`) takes a no-op fast path when
+  the target is already `(current-buffer)`, avoiding a
+  `save-current-buffer`/`dynamic-wind` allocation and restore. The
+  macro is otherwise unchanged (`set-buffer` in a saved excursion).
+
+Measured (compiled offscreen GTK): **~43.9 KB/key** and ~0.97 ms/key on
+a quiet machine (~1.5 ms/key under load). Verified on the settled tree:
+the same 22 targeted suites pass (mode-line 106, pgtk 240,
+tty-editor 434, faces 65, xfaces 19, face-remap 22, cus-edit-ui 99,
+cus-theme 62, tab-bar 56, tab-line 38, loadup 16, textprop 51,
+editfns 107, fns 96, indentc 19, font-lock 33, isearch 11, window 51,
+window-state 65, scroll-bar 73, window-display 38, mouse 92), and pty
+checks `imports scratch cursor-once scroll redisplay mode-line-eol
+tab-line tab-bar completion-scroll smerge magit truecolor narrow
+isearch-ring region-highlight overwrite` are 16/16. Full batteries not
+run in this pass.
+
+## 2026-12-23 (fourth pass) — the plain-buffer checks up the row walk
+
+Six more allocation cuts, all the "no properties, no overlays" fast path
+or avoiding per-call setup the C gets for free:
+
+- **`attrs-at-buffer-position`** (`xdisp.scm`) answers
+  `(default-face-attrs)` directly when the buffer has no interval tree,
+  no overlays and empty `*default-text-properties*` (and the mouse
+  highlight is not active). Everything else keeps the generic merge.
+- **`line-face-runs`** answers the single default-face run directly for
+  the same plain-buffer case, skipping the property-change/overlay walk
+  and face realization for the common line.
+- **`%visible-line-start`** (`indentc.scm`) returns POS at once on a
+  plain buffer instead of calling `get-char-property` per line.
+- **`%display-line-measure`** no longer allocates a per-column cache
+  vector for a single-run line; the underlying `face-text-width` cache
+  already answers repeated measurements, and multi-run lines keep theirs.
+- **`scrolling-window-copies!`** has a closure-free fast path that
+  scans rows directly and returns `'()` when no row differs; the full
+  closure-building `scrolling_window` port is now
+  `scrolling-window-copies-slow!`, with the four helpers moved to
+  top-level procedures. It also pre-checks whether any matching row sits
+  at a different y (`%scroll-has-moved?`) and skips the entry/run vector
+  allocations when no vertical move is possible.
+- **`%mode-line-minor-modes-key`** keeps only active, non-empty lighters
+  instead of a `(index "")` pair for every inactive mode, so the common
+  no-minor-mode mode line allocates no key entries for them.
+
+Measured (compiled offscreen GTK): **~43.9 -> ~36.7 KB/key** (~1.0-1.4
+ms/key). The same 22 targeted suites pass and the same 16-check pty
+subset is 16/16.
+
+### Inventory of host optimizations (all not in Emacs)
+
+Every optimization added in the 2026-12-23 passes is a Scheme-host
+departure, not an Emacs algorithm; each is labelled at its code site
+with "Host fast path/optimization/pre-check (not in Emacs;
+DEPARTURES.md, ...)":
+
+- `buffer.scm`: `with-current-buffer` skips save/restore when the
+  target is already current.
+- `dispnew.scm`: `lookup-face` keeps a weak-key object table beside
+  `*realized-face-caches*`.
+- `fns.scm` + `intervals.scm`: `concat` builds a multi-piece propertized
+  interval tree in one pass (`copy-concatenated-intervals` and its
+  `%concat-*` helpers).
+- `xfaces.scm`: top-level `%attribute-value-loop` /
+  `%attributes-set-loop`; `%face-attrs-all-unspecified?` short circuit;
+  `merge-face-vectors` merges through a 16-slot vector
+  (`%attribute-index`, `%merge-load-to`, `%merge-apply-from`,
+  `%merge-emit-to`, `%merge-prepend-new`).
+- `indentc.scm`: plain-buffer fast paths in `line-display-texts` and
+  `%visible-line-start`.
+- `pgtk.scm`: `%pango-size-bytes` scratch out-parameter buffer;
+  `fill-frame-remainder!` computes its colour lazily;
+  `%pgtk-fast-run-width` / `write-glyphs!` equal-advance run as one
+  string and `%pgtk-write-run`'s EQUAL-WIDTH flag.
+- `xdisp.scm`: `set-vertical-scroll-bar` skips window scans without a
+  bar; default-face attribute cache (`%default-attrs-cache-*`,
+  `%merge-default-attrs`, `unremapped-default-face-attrs`);
+  `face->attribute` base/merge caches (`%cached-base-attrs`,
+  `%cached-face-merge`, `%check-face-attrs-cache!`);
+  `%default-mode-line-format` capture; `line-face-runs` and
+  `attrs-at-buffer-position` plain-buffer fast paths;
+  `%display-line-measure` single-run path and omitted cache vector;
+  `scrolling-window-copies!` fast path, top-level `%scroll-*` helpers
+  and `%scroll-has-moved?`; `%mode-line-face-runs` interval walk;
+  `draw-mode-line!` plain `substring` for resolved token runs; the whole
+  mode-line text cache (`%mode-line-text-cache`, minor-mode/position/
+  percent/string keys, `%mode-line-padded-line`,
+  `%same-mode-line-record?`); `%mode-line-minor-modes-key` records only
+  active lighters.
+
+
+### Verification fixes (2026-12-23, same day)
+
+- **`with-current-buffer`'s host fast path must keep a body context.**
+  The first form used `(begin body ...)` on the already-current branch,
+  which rejects internal `define`s in a `with-current-buffer` body
+  (`command-test`, `magit-section-test` aborted with "definition in
+  expression context"). The branch is `(let () body ...)` now; the
+  fast path remains allocation-light while preserving R7RS body rules.
+- **`remove-text-properties` / `remove-list-of-text-properties`** called
+  `modify-text-properties` before `validate-interval-range`, so a marker
+  START reached `(- start 1)` as a marker (`compile-test` DID NOT RUN,
+  "Wrong type argument ... marker"). `modify-text-properties` now runs
+  inside `%remove-properties-range` after validation and only when a
+  property is actually found, as `textprop.c:1621` does; and
+  `validate-interval-range` computes its swap with the original START and
+  END instead of reading the rebound START when deciding the new END.
+
+- **`tools/pty-check.py`'s `row_attrs` never advanced its row on a
+  newline.** It skipped `\r` and `\n` alike, so every row after the
+  first was attributed to row 0; `isearch-multiline` therefore read row
+  1 as unhighlighted although the terminal stream had `beta` fully
+  highlighted. The helper now increments the row on `\n`, as
+  `screen_of` does; the check passes.
+
+
+## 2026-12-23 (fifth pass) — margin fast path and lazy reader lookup
+
+- **`row-margin-texts`** (`xdisp.scm`) returns a shared `(#f . #f)` pair
+  on a plain buffer (no intervals, overlays or default text properties)
+  instead of walking the `display` property with
+  `next-single-property-change` on every row. `build-row!` per-row cost
+  drops from 1147 B to ~924 B; the measured total falls ~36.8 -> ~36.3
+  KB/key. Host optimization, labelled in code.
+- **`mode-line-symbol-value`** (`xdisp.scm`) no longer looks up the
+  bare `custom-reader` symbol property before the buffer-local and
+  default branches; the lookup happens only in the fallback. Host
+  optimization, labelled in code.
+- A measured attempt to make `minor-mode-variable-true?` avoid the eager
+  `(default-value ...)` argument was **reverted**: it raised
+  `%mode-line-minor-modes-key` from ~339 B to ~477 B per call because
+  `local-variable-p` plus the separate read cost more than the combined
+  lookup. Recorded so it is not retried blind.
+
+Verified: `mode-line` 106, `pgtk` 240, `tty-editor` 434, `faces` 65,
+`xfaces` 19, `textprop` 51, `indentc` 19, `loadup` 16, `mouse` 92 pass,
+and pty `imports scratch scroll redisplay mode-line-eol cursor-once
+isearch-multiline region-highlight tab-line tab-bar` is 10/10.

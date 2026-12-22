@@ -956,4 +956,54 @@
 
 (test-end "schemacs_editor_mode_line_menu_position")
 
+(test-begin "schemacs_editor_mode_line_text_cache")
+
+;; `render-window-mode-line!` caches the formatted default mode line by a
+;; key of the inputs the default format reads. These check that a change
+;; to any of them produces a new line on the next `render!` rather than a
+;; stale cached string.
+(let* ((f (frame-of "abc\ndef\n"))
+       (w (window-of f))
+       (ed (window-buffer w)))
+  (parameterize ((*current-frame* f) (*current-buffer* #f))
+    (render! f)
+    (test-assert "the default line starts on line 1"
+                 (string-contains (car (window-last-mode-line w)) "All L1"))
+    (with-current-buffer ed (goto-char 5))
+    (render! f)
+    (test-assert "moving to line 2 updates the line number"
+                 (string-contains (car (window-last-mode-line w)) "All L2"))
+    (with-current-buffer ed (insert "x"))
+    (render! f)
+    (test-assert "modifying the buffer updates the modified flags"
+                 (string-contains (car (window-last-mode-line w)) "**"))
+    (dynamic-wind
+     (lambda () (column-number-mode 1))
+     (lambda ()
+       (render! f)
+       (test-assert "turning Column Number mode on redraws the position"
+                    (string-contains (car (window-last-mode-line w)) "(2,1)"))
+       (with-current-buffer ed (goto-char 7))
+       (render! f)
+       (test-assert "moving within the line updates the column"
+                    (string-contains (car (window-last-mode-line w)) "(2,2)")))
+     (lambda () (column-number-mode -1)))
+    (dynamic-wind
+     (lambda () (overwrite-mode 1))
+     (lambda ()
+       (render! f)
+       (test-assert "enabling a minor mode shows its lighter"
+                    (string-contains (car (window-last-mode-line w)) "Ovwrt")))
+     (lambda () (overwrite-mode -1)))
+    (set-buffer-local-value! ed 'mode-line-format '("CUSTOM-%l"))
+    (render! f)
+    (test-assert "a custom mode-line-format bypasses the cache"
+                 (string-contains (car (window-last-mode-line w)) "CUSTOM-2"))
+    (set-buffer-local-value! ed 'mode-line-format '("X%l"))
+    (render! f)
+    (test-assert "and its changes are seen at once"
+                 (string-contains (car (window-last-mode-line w)) "X2"))))
+
+(test-end "schemacs_editor_mode_line_text_cache")
+
 (test-end "schemacs_editor_mode_line")
