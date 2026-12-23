@@ -46569,3 +46569,29 @@ Named departures:
   rather than a C file static; nothing outside `move_it` reads it yet.
 - `IT_OVERFLOW_NEWLINE_INTO_FRINGE`'s bidi left-fringe arm is omitted
   (the right-fringe arm is carried).
+
+## 2026-12-23 (redisplay repair, Phase 2n) — `display_line` hscroll pre-pass and left truncation
+
+`display_line` now carries the C's hscrolled-line pre-pass
+(`xdisp.c:25963`): when `it->current_x < first_visible_x`, it records
+`this_line_min_pos = row->start` and calls `move_it_in_display_line_to`
+with `MOVE_TO_POS | MOVE_TO_X` to skip the display elements off the left
+edge; when the mover stops below `first_visible_x` at an end of line or
+position match, it clamps `current_x` to `first_visible_x` and zeroes
+`wrap_prefix_width`. The row's initial height is taken after that pass,
+and `handle_line_prefix` is called only in the non-hscrolled branch (as
+the C's `else if`), because `move_it` itself calls it. At the end of a
+row, before `row->end`/metrics, a non-empty hscrolled row gets
+`insert_left_trunc_glyphs` (terminal, or GUI with no left fringe) and
+`row->truncated_on_left_p = true` (`xdisp.c:26768`).
+
+Named departures:
+
+- `hscroll_this_line` (`auto-hscroll-mode` = `current-line`, with its
+  window-wide `x_incr` adjustment) is not carried; `x_incr` is 0.
+- `current_buffer->long_line_optimizations_p` /
+  `fast_move_it_horizontally` are not carried.
+- `min_pos`/`max_pos` bookkeeping for the redisplay cursor optimization
+  is not carried.
+- The image-glyph guard on `insert_left_trunc_glyphs` is omitted (no
+  images). The `row->reversed_p` R2L arm is omitted (no bidi).

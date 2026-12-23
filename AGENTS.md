@@ -32513,3 +32513,19 @@ What the next session needs:
   `line_bottom_y`); those are the next tranche.
 - A running editor keeps the code it started with; the production row
   builder is still the bridge until Phase 3/4.
+
+# Handoff - redisplay repair Phase 2n: display_line's hscroll pass
+# (2026-12-23)
+
+`display_line` now runs the C's hscroll pre-pass through
+`move_it_in_display_line_to` before the element loop, calls
+`handle_line_prefix` only in its non-hscrolled `else if`, takes the
+row's initial metrics after the pass, and finishes a hscrolled non-empty
+row with `insert_left_trunc_glyphs` + `truncated_on_left_p`.
+`test/xdisp-iterator-test.scm` is 75, including a real
+`set!%window-hscroll` row: `'(9 1 11 #t #f #f 11 (36 100 101 102 103
+104 105 106 32))`.
+
+Named departures: `auto-hscroll-mode` = `current-line` (`x_incr`),
+long-line `fast_move_it_horizontally`, `min_pos`/`max_pos` cursor
+optimization bookkeeping, image-guard and R2L arm of left truncation.

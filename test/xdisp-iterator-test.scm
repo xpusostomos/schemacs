@@ -6,7 +6,8 @@
         (only (schemacs test-display) <test-display>)
         (only (schemacs frame)
               *current-frame* *current-buffer* *echo-area-buffer*
-              *default-frame-alist* *frame-list* new-frame frame-selected-window)
+              *default-frame-alist* *frame-list* new-frame frame-selected-window
+              set!%window-hscroll)
         (only (schemacs buffer) allocate-buffer with-current-buffer buffer-beg
               buffer-z set-buffer-local-value! make-overlay overlay-put)
         (only (schemacs editfns) insert propertize)
@@ -18,6 +19,7 @@
               glyph-row-continued? glyph-row-truncated-on-right?
               glyph-row-displays-text? glyph-row-ends-at-zv?
               glyph-row-left-user-fringe-bitmap
+              glyph-row-truncated-on-left? glyph-row-truncated-on-right?
               glyph-face-id
               %glyph-char glyph-pixel-width glyph-padding? glyph-voffset)
         (only (schemacs xdisp)
@@ -822,5 +824,20 @@
       (begin
         (move-it-in-display-line it 100 8 (logior move-to-x move-to-pos))
         (list (it-charpos it) (it-current-x it) (it-hpos it) (it-c it))))))
+
+(with-test-buffer-size "abcdefghij" 10
+  (lambda (ed it frame)
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (set!%window-hscroll (frame-selected-window frame) 2)
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (display-line it 0)
+      (test-equal "display_line skips hscrolled glyphs and marks the left truncation"
+        (list 9 1 11 #t #f #f 11
+              '(36 100 101 102 103 104 105 106 32))
+        (list (glyph-row-used row) (glyph-row-start row) (glyph-row-end row)
+              (glyph-row-truncated-on-left? row)
+              (glyph-row-truncated-on-right? row)
+              (glyph-row-continued? row) (it-charpos it)
+              (row-char-list row))))))
 
 (test-end "schemacs_editor_display_iterator")

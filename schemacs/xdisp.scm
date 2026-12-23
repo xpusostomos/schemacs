@@ -9588,9 +9588,8 @@ buffer size, the line number and the column number."
       ;; from the buffer/string elements the iterator produces. This
       ;; first tranche carries plain text, faces, tabs, newlines,
       ;; window-wrap and truncation on the text area. Not carried yet:
-      ;; bidi and R2L rows, line numbers, line/wrap prefixes, display and
-      ;; invisible properties, overlay strings, margins, word-wrap's wrap
-      ;; points, hscroll's left-truncation pass and cursor placement.
+      ;; bidi and R2L rows, line numbers, `auto-hscroll-mode`'s
+      ;; `current-line` mode, cursor placement.
       ;; `it->glyph_row` is not advanced (no matrix pointer arithmetic;
       ;; the caller supplies the next row).
       ;;--------------------------------------------------------------
@@ -9615,7 +9614,16 @@ buffer size, the line number and the column number."
                   (wrap-row-extra-line-spacing 0))
               (define (finish-row!)
                 ;; `row->end = it->current` and the row's metrics, hash
-                ;; and next-line iterator state.
+                ;; and next-line iterator state.  Before the metrics, a
+                ;; non-empty hscrolled row gets left-truncation glyphs
+                ;; (`xdisp.c:26768`).
+                (when (and (> first-visible-x 0)
+                           (not (= (it-charpos it)
+                                   (glyph-row-start row))))
+                  (when (or (not (it-frame-window-p it))
+                            (= (window-left-fringe-width window) 0))
+                    (insert-left-trunc-glyphs it))
+                  (set-glyph-row-truncated-on-left! row #t))
                 (set-glyph-row-end! row (it-charpos it))
                 (set-glyph-row-minpos! row (display-pos-pos (it-start it)))
                 (set-glyph-row-maxpos! row (it-charpos it))
@@ -9882,6 +9890,31 @@ buffer size, the line number and the column number."
               (set-it-starts-in-middle-of-char! it #f)
               (set-it-stretch-adjust! it 0)
               (set-it-line-number-produced! it #f)
+              ;; Move over display elements that are not visible because
+              ;; the window is hscrolled (`xdisp.c:25963`).
+              ;; `hscroll_this_line` (`auto-hscroll-mode` = `current-line`)
+              ;; is not carried, so `x_incr` is 0.
+              (if (< (it-current-x it) first-visible-x)
+                  (let ((move-result
+                         (begin
+                           (set! %this-line-min-pos (glyph-row-start row))
+                           (move-it-in-display-line-to
+                            it (buffer-zv (current-buffer))
+                            first-visible-x
+                            (logior move-to-pos move-to-x)))))
+                    (when (and (< (it-current-x it) first-visible-x)
+                               (or (= move-result move-newline-or-cr)
+                                   (= move-result move-pos-match-or-zv)))
+                      (set-it-current-x! it first-visible-x)
+                      (set-it-wrap-prefix-width! it 0))
+                    (set-it-line-number-produced! it #f))
+                  (if (= (it-area it) glyph-area-text)
+                      (begin
+                        (handle-line-prefix it)
+                        (set! this-line-subject-to-line-prefix
+                              (it-string-from-prefix-prop it)))
+                      (set! pending-handle-line-prefix #t)))
+              ;; Get the initial row height: that of the text hscrolled in.
               (set-glyph-row-ascent! row (it-max-ascent it))
               (set-glyph-row-height!
                row (+ (it-max-ascent it) (it-max-descent it)))
@@ -9890,12 +9923,6 @@ buffer size, the line number and the column number."
                row (+ (it-max-phys-ascent it) (it-max-phys-descent it)))
               (set-glyph-row-extra-line-spacing!
                row (it-max-extra-line-spacing it))
-              (if (= (it-area it) glyph-area-text)
-                  (begin
-                    (handle-line-prefix it)
-                    (set! this-line-subject-to-line-prefix
-                          (it-string-from-prefix-prop it)))
-                  (set! pending-handle-line-prefix #t))
               (element-loop)
               (glyph-row-displays-text? row)))))
 
