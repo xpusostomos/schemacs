@@ -93,7 +93,7 @@
     (only (schemacs intervals) make-buffer-string get
           *default-text-properties*)
     ;; `symbol-value`'s fallback for a minor mode's variable.
-    (only (schemacs data) default-value default-boundp)
+    (only (schemacs data) default-value default-boundp bool-vector-ref bool-vector?)
     
     ;; The line arithmetic is `editfns.c`'s, and it lives there now.
     (only (schemacs editfns)
@@ -331,6 +331,7 @@
           vertical-motion line-next-start %visible-line-start window-start)
     ;; `mode-line-eol-desc' reads the buffer's coding system: its eol
     ;; half is what the mnemonic is drawn from.
+    (only (schemacs category) char-category-set)
     (only (schemacs coding)
           coding-system-eol-type coding-system-p coding-system-mnemonic)
     ;; `%z' names the terminal's coding systems on a terminal frame, and
@@ -444,6 +445,8 @@
           set-glyph-row-continuation-line!
           glyph-row-displays-text? set-glyph-row-displays-text!
           glyph-row-ends-at-zv? set-glyph-row-ends-at-zv!
+          glyph-row-exact-window-width-line?
+          set-glyph-row-exact-window-width-line!
           glyph-row-fill-line? set-glyph-row-fill-line!
           glyph-row-start set-glyph-row-start!
           glyph-row-end set-glyph-row-end!
@@ -650,6 +653,7 @@
    compute-stop-pos handle-stop next-element-from-buffer
    next-element-from-string next-element-from-display-vector
    it-method it-what it-c it-len it-char-to-display it-face-id
+   it-glyph-row set-it-glyph-row!
    it-string it-string-nchars it-end-charpos it-stop-charpos
    it-position it-object it-current it-sp it-line-wrap
    it-first-visible-x it-last-visible-x it-last-visible-y
@@ -664,7 +668,7 @@
    get-window-cursor-type
    format-mode-line
    *line-number-display-limit* *line-number-display-limit-width*
-   *truncate-partial-width-windows*
+   *truncate-partial-width-windows* *word-wrap-by-category*
    line-display-rows
    line-display-width
    ;; `subr-x.el`'s, for want of a `subr-x` library above `frame.scm`
@@ -6320,7 +6324,7 @@ buffer size, the line number and the column number."
         (set-it-saved-face-id! c (it-saved-face-id it))
         (set-it-ctl-chars! c (it-ctl-chars it))
         (set-it-start! c (it-start it))
-        (set-it-current! c (it-current it))
+        (set-it-current! c (copy-display-pos (it-current it)))
         (set-it-n-overlay-strings! c (it-n-overlay-strings it))
         (set-it-overlay-strings-charpos! c (it-overlay-strings-charpos it))
         (set-it-overlay-strings! c (it-overlay-strings it))
@@ -6403,6 +6407,121 @@ buffer size, the line number and the column number."
         (set-it-min-width-start! c (it-min-width-start it))
         c))
 
+
+    (define (restore-it! dst src)
+      ;; GNU Emacs's `RESTORE_IT` (`xdisp.c:848`): copy the snapshot SRC
+      ;; over DST in place. `current` is a value (display_pos), copied so
+      ;; the live iterator cannot mutate the snapshot's position.
+      (let ((c dst) (it src))
+        (set-it-current! c (copy-display-pos (it-current it)))
+        (set-it-start! c (copy-display-pos (it-start it)))
+        (set-it-window! c (it-window it))
+        (set-it-w! c (it-w it))
+        (set-it-f! c (it-f it))
+        (set-it-method! c (it-method it))
+        (set-it-stop-charpos! c (it-stop-charpos it))
+        (set-it-prev-stop! c (it-prev-stop it))
+        (set-it-base-level-stop! c (it-base-level-stop it))
+        (set-it-end-charpos! c (it-end-charpos it))
+        (set-it-s! c (it-s it))
+        (set-it-string-nchars! c (it-string-nchars it))
+        (set-it-multibyte! c (it-multibyte it))
+        (set-it-tab-line! c (it-tab-line it))
+        (set-it-header-line! c (it-header-line it))
+        (set-it-string-from-display-prop! c (it-string-from-display-prop it))
+        (set-it-string-from-prefix-prop! c (it-string-from-prefix-prop it))
+        (set-it-from-disp-prop! c (it-from-disp-prop it))
+        (set-it-ellipsis! c (it-ellipsis it))
+        (set-it-avoid-cursor! c (it-avoid-cursor it))
+        (set-it-dp! c (it-dp it))
+        (set-it-dpvec! c (it-dpvec it))
+        (set-it-dpend! c (it-dpend it))
+        (set-it-dpvec-char-len! c (it-dpvec-char-len it))
+        (set-it-dpvec-face-id! c (it-dpvec-face-id it))
+        (set-it-saved-face-id! c (it-saved-face-id it))
+        (set-it-ctl-chars! c (it-ctl-chars it))
+        (set-it-start! c (copy-display-pos (it-start it)))
+        (set-it-n-overlay-strings! c (it-n-overlay-strings it))
+        (set-it-overlay-strings-charpos! c (it-overlay-strings-charpos it))
+        (set-it-overlay-strings! c (it-overlay-strings it))
+        (set-it-string-overlays! c (it-string-overlays it))
+        (set-it-string! c (it-string it))
+        (set-it-from-overlay! c (it-from-overlay it))
+        (set-it-stack! c (it-stack it))
+        (set-it-sp! c (it-sp it))
+        (set-it-selective! c (it-selective it))
+        (set-it-what! c (it-what it))
+        (set-it-face-id! c (it-face-id it))
+        (set-it-selective-display-ellipsis! c (it-selective-display-ellipsis it))
+        (set-it-ctl-arrow! c (it-ctl-arrow it))
+        (set-it-face-box! c (it-face-box it))
+        (set-it-start-of-box-run! c (it-start-of-box-run it))
+        (set-it-end-of-box-run! c (it-end-of-box-run it))
+        (set-it-overlay-strings-at-end-processed! c (it-overlay-strings-at-end-processed it))
+        (set-it-ignore-overlay-strings-at-pos! c (it-ignore-overlay-strings-at-pos it))
+        (set-it-glyph-not-available! c (it-glyph-not-available it))
+        (set-it-starts-in-middle-of-char! c (it-starts-in-middle-of-char it))
+        (set-it-face-before-selective! c (it-face-before-selective it))
+        (set-it-constrain-row-ascent-descent! c (it-constrain-row-ascent-descent it))
+        (set-it-line-number-produced! c (it-line-number-produced it))
+        (set-it-align-visually! c (it-align-visually it))
+        (set-it-line-wrap! c (it-line-wrap it))
+        (set-it-base-face-id! c (it-base-face-id it))
+        (set-it-c! c (it-c it))
+        (set-it-len! c (it-len it))
+        (set-it-char-to-display! c (it-char-to-display it))
+        (set-it-glyphless-method! c (it-glyphless-method it))
+        (set-it-image-id! c (it-image-id it))
+        (set-it-space-width! c (it-space-width it))
+        (set-it-voffset! c (it-voffset it))
+        (set-it-tab-width! c (it-tab-width it))
+        (set-it-font-height! c (it-font-height it))
+        (set-it-object! c (it-object it))
+        (set-it-position! c (it-position it))
+        (set-it-truncation-pixel-width! c (it-truncation-pixel-width it))
+        (set-it-continuation-pixel-width! c (it-continuation-pixel-width it))
+        (set-it-first-visible-x! c (it-first-visible-x it))
+        (set-it-last-visible-x! c (it-last-visible-x it))
+        (set-it-last-visible-y! c (it-last-visible-y it))
+        (set-it-extra-line-spacing! c (it-extra-line-spacing it))
+        (set-it-extra-line-spacing-above! c (it-extra-line-spacing-above it))
+        (set-it-max-extra-line-spacing! c (it-max-extra-line-spacing it))
+        (set-it-override-ascent! c (it-override-ascent it))
+        (set-it-override-descent! c (it-override-descent it))
+        (set-it-override-boff! c (it-override-boff it))
+        (set-it-glyph-row! c (it-glyph-row it))
+        (set-it-area! c (it-area it))
+        (set-it-nglyphs! c (it-nglyphs it))
+        (set-it-pixel-width! c (it-pixel-width it))
+        (set-it-ascent! c (it-ascent it))
+        (set-it-descent! c (it-descent it))
+        (set-it-max-ascent! c (it-max-ascent it))
+        (set-it-max-descent! c (it-max-descent it))
+        (set-it-phys-ascent! c (it-phys-ascent it))
+        (set-it-phys-descent! c (it-phys-descent it))
+        (set-it-max-phys-ascent! c (it-max-phys-ascent it))
+        (set-it-max-phys-descent! c (it-max-phys-descent it))
+        (set-it-current-x! c (it-current-x it))
+        (set-it-wrap-prefix-width! c (it-wrap-prefix-width it))
+        (set-it-continuation-lines-width! c (it-continuation-lines-width it))
+        (set-it-current-y! c (it-current-y it))
+        (set-it-first-vpos! c (it-first-vpos it))
+        (set-it-vpos! c (it-vpos it))
+        (set-it-hpos! c (it-hpos it))
+        (set-it-lnum! c (it-lnum it))
+        (set-it-lnum-width! c (it-lnum-width it))
+        (set-it-lnum-pixel-width! c (it-lnum-pixel-width it))
+        (set-it-pt-lnum! c (it-pt-lnum it))
+        (set-it-stretch-adjust! c (it-stretch-adjust it))
+        (set-it-left-user-fringe-bitmap! c (it-left-user-fringe-bitmap it))
+        (set-it-right-user-fringe-bitmap! c (it-right-user-fringe-bitmap it))
+        (set-it-left-user-fringe-face-id! c (it-left-user-fringe-face-id it))
+        (set-it-right-user-fringe-face-id! c (it-right-user-fringe-face-id it))
+        (set-it-bidi! c (it-bidi it))
+        (set-it-paragraph-embedding! c (it-paragraph-embedding it))
+        (set-it-min-width-property! c (it-min-width-property it))
+        (set-it-min-width-start! c (it-min-width-start it))
+        dst))
     (define (it-charpos it)
       (display-pos-pos (it-current it)))
 
@@ -7911,6 +8030,74 @@ buffer size, the line number and the column number."
         (set-it-max-phys-descent! it 0)
         it))
 
+    (define-custom *word-wrap-by-category* #f
+      "Non-nil means also wrap after characters of a certain category.\nNormally when `word-wrap' is on, Emacs only breaks lines after\nwhitespace characters.  When this option is turned on, Emacs also\nbreaks lines after characters that have the \"|\" category (defined in\ncharacters.el).  This is useful for allowing breaking after CJK\ncharacters and improves the word-wrapping for CJK text mixed with\nLatin text."
+      :type 'boolean
+      :group 'display
+      :version "28.1")
+
+    (define (it-displaying-whitespace? it)
+      ;; GNU Emacs's `IT_DISPLAYING_WHITESPACE` (`xdisp.c:538`).
+      ;;--------------------------------------------------------------
+      (or (and (= (it-what it) it-character)
+               (or (= (it-c it) 32) (= (it-c it) 9)))
+          (let ((ch (cond
+                     ((string? (it-string it))
+                      (let ((p (it-string-charpos it)))
+                        (if (and (>= p 0)
+                                 (< p (string-length (it-string it))))
+                            (char->integer
+                             (string-ref (it-string it) p))
+                            #f)))
+                     (else
+                      (let ((p (it-charpos it)))
+                        (if (<= p (buffer-zv (current-buffer)))
+                            (let ((c (fetch-char (current-buffer) p)))
+                              (if c (char->integer c) #f))
+                            #f))))))
+            (and (integer? ch) (or (= ch 32) (= ch 9))))))
+
+    (define (it-char-has-category? it cat)
+      ;; GNU Emacs's `it_char_has_category` (`xdisp.c:569`): the current
+      ;; character's category set contains CAT.
+      ;;--------------------------------------------------------------
+      (let ((ch (cond
+                 ((= (it-what it) it-character) (it-c it))
+                 ((string? (it-string it))
+                  (let ((p (it-string-charpos it)))
+                    (if (and (>= p 0)
+                             (< p (string-length (it-string it))))
+                        (char->integer (string-ref (it-string it) p))
+                        #f)))
+                 (else
+                  (let ((p (it-charpos it)))
+                    (if (<= p (buffer-zv (current-buffer)))
+                        (let ((c (fetch-char (current-buffer) p)))
+                          (if c (char->integer c) #f))
+                        #f))))))
+        (if (or (not (integer? ch)) (= ch 0))
+            #f
+            (let ((set (char-category-set ch)))
+              (and (bool-vector? set)
+                   (bool-vector-ref set (char->integer cat)))))))
+
+    (define (char-can-wrap-before? it)
+      ;; GNU Emacs's `char_can_wrap_before` (`xdisp.c:577`).
+      ;;--------------------------------------------------------------
+      (if (not (*word-wrap-by-category*))
+          (not (it-displaying-whitespace? it))
+          (and (not (it-displaying-whitespace? it))
+               (not (it-char-has-category? it #\>)))))
+
+    (define (char-can-wrap-after? it)
+      ;; GNU Emacs's `char_can_wrap_after` (`xdisp.c:599`).
+      ;;--------------------------------------------------------------
+      (if (not (*word-wrap-by-category*))
+          (it-displaying-whitespace? it)
+          (or (it-displaying-whitespace? it)
+              (and (it-char-has-category? it #\|)
+                   (not (it-char-has-category? it #\<))))))
+
     (define (update-row-metrics-from-it! row it)
       ;; The two metric updates in `display_line`'s loop
       ;; (`xdisp.c:26205` and `:26544`): the row is the tallest face seen.
@@ -7949,7 +8136,16 @@ buffer size, the line number and the column number."
              (last-visible-x (it-last-visible-x it)))
         (if (not row)
             #f
-            (let ()
+            (let ((may-wrap #f)
+                  (wrap-it (copy-it it))
+                  (prev-it (copy-it it))
+                  (wrap-x 0)
+                  (wrap-row-used -1)
+                  (wrap-row-ascent 0)
+                  (wrap-row-height 0)
+                  (wrap-row-phys-ascent 0)
+                  (wrap-row-phys-height 0)
+                  (wrap-row-extra-line-spacing 0))
               (define (finish-row!)
                 ;; `row->end = it->current` and the row's metrics, hash
                 ;; and next-line iterator state.
@@ -8031,6 +8227,31 @@ buffer size, the line number and the column number."
                             (finish-row!))
                           (element-loop)))))
 
+              (define (back-to-wrap!)
+                ;; `back_to_wrap:` (`xdisp.c:26434`): restore the row and
+                ;; iterator to the saved word-wrap point, fill the rest of
+                ;; the row with the face of the element before the wrap,
+                ;; then resume at the wrap point with the continuation
+                ;; offset for the next row.
+                ;;------------------------------------------------------
+                (restore-it! it prev-it)
+                (set-glyph-row-used! row wrap-row-used glyph-area-text)
+                (set-glyph-row-ascent! row wrap-row-ascent)
+                (set-glyph-row-height! row wrap-row-height)
+                (set-glyph-row-phys-ascent! row wrap-row-phys-ascent)
+                (set-glyph-row-phys-height! row wrap-row-phys-height)
+                (set-glyph-row-extra-line-spacing!
+                 row wrap-row-extra-line-spacing)
+                (set-glyph-row-continued! row #t)
+                (set-glyph-row-ends-at-zv! row #f)
+                (set-glyph-row-exact-window-width-line! row #f)
+                (extend-face-to-end-of-line
+                 (current-buffer) row (it-position it)
+                 (- last-visible-x first-visible-x))
+                (restore-it! it wrap-it)
+                (set-it-continuation-lines-width!
+                 it (+ (it-continuation-lines-width it) wrap-x)))
+
               (define (element-loop)
                 (if (get-next-display-element it)
                     (let* ((x (it-current-x it))
@@ -8041,6 +8262,27 @@ buffer size, the line number and the column number."
                            (saved-descent (it-max-descent it))
                            (saved-phys-ascent (it-max-phys-ascent it))
                            (saved-phys-descent (it-max-phys-descent it)))
+                      ;; Word-wrap wrap-point bookkeeping
+                      ;; (`xdisp.c:26140`-`:26170`), done before the
+                      ;; element is produced.
+                      (when (and (= line-wrap word-wrap)
+                                 (= (it-area it) glyph-area-text))
+                        (when (and may-wrap (char-can-wrap-before? it))
+                          (restore-it! wrap-it it)
+                          (set! wrap-x x)
+                          (set! wrap-row-used
+                                (glyph-row-used row glyph-area-text))
+                          (set! wrap-row-ascent (glyph-row-ascent row))
+                          (set! wrap-row-height (glyph-row-height row))
+                          (set! wrap-row-phys-ascent
+                                (glyph-row-phys-ascent row))
+                          (set! wrap-row-phys-height
+                                (glyph-row-phys-height row))
+                          (set! wrap-row-extra-line-spacing
+                                (glyph-row-extra-line-spacing row)))
+                        (set! may-wrap (char-can-wrap-after? it))
+                        (when may-wrap
+                          (restore-it! prev-it it)))
                       (produce-glyphs it)
                       (let* ((vec (glyph-row-glyphs row glyph-area-text))
                              (nglyphs (- (glyph-row-used row glyph-area-text)
@@ -8066,34 +8308,42 @@ buffer size, the line number and the column number."
                                       (if (and (not (= line-wrap truncate))
                                                (> new-x last-visible-x))
                                           (begin
-                                            (if (= (it-hpos it) 0)
-                                                (begin
-                                                  (set-glyph-row-continued! row #t)
-                                                  (set-it-current-x! it new-x)
-                                                  (set-it-continuation-lines-width!
-                                                   it (+ (it-continuation-lines-width it)
-                                                         new-x))
-                                                  (set-it-hpos! it (+ (it-hpos it) 1))
-                                                  (when (= i (- nglyphs 1))
-                                                    (set-iterator-to-next it #t)))
-                                                (begin
-                                                  (set-glyph-row-used!
-                                                   row (+ n-before i) glyph-area-text)
-                                                  (set-it-current-x! it x-before)
-                                                  (set-it-continuation-lines-width!
-                                                   it (+ (it-continuation-lines-width it)
-                                                         gx))
-                                                  (when (zero? (window-right-fringe-width
-                                                                window))
-                                                    (produce-special-glyphs
-                                                     it it-continuation))
-                                                  (set-glyph-row-continued! row #t)
-                                                  (set-it-max-ascent! it saved-ascent)
-                                                  (set-it-max-descent! it saved-descent)
-                                                  (set-it-max-phys-ascent!
-                                                   it saved-phys-ascent)
-                                                  (set-it-max-phys-descent!
-                                                   it saved-phys-descent)))
+                                            (if (or (= (it-hpos it) 0)
+                                                    (<= wrap-row-used 0))
+                                                (if (= (it-hpos it) 0)
+                                                    (if (and (= i (- nglyphs 1))
+                                                             (> wrap-row-used 0)
+                                                             (or (not may-wrap)
+                                                                 (not (char-can-wrap-before? it))))
+                                                        (back-to-wrap!)
+                                                        (begin
+                                                          (set-glyph-row-continued! row #t)
+                                                          (set-it-current-x! it new-x)
+                                                          (set-it-continuation-lines-width!
+                                                           it (+ (it-continuation-lines-width it)
+                                                                 new-x))
+                                                          (set-it-hpos! it (+ (it-hpos it) 1))
+                                                          (when (= i (- nglyphs 1))
+                                                            (set-iterator-to-next it #t))))
+                                                    (begin
+                                                      (set-glyph-row-used!
+                                                       row (+ n-before i) glyph-area-text)
+                                                      (set-it-current-x! it x-before)
+                                                      (set-it-continuation-lines-width!
+                                                       it (+ (it-continuation-lines-width it)
+                                                             gx))
+                                                      (when (zero? (window-right-fringe-width
+                                                                    window))
+                                                        (produce-special-glyphs
+                                                         it it-continuation))
+                                                      (set-glyph-row-continued! row #t)
+                                                      (set-it-max-ascent! it saved-ascent)
+                                                      (set-it-max-descent! it saved-descent)
+                                                      (set-it-max-phys-ascent!
+                                                       it saved-phys-ascent)
+                                                      (set-it-max-phys-descent!
+                                                       it saved-phys-descent)))
+                                                (back-to-wrap!))
                                             (set! continued #t))
                                           (begin
                                             (when (> new-x first-visible-x)

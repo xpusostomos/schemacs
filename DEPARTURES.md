@@ -46255,3 +46255,38 @@ Named departures and gaps:
 - `compute_stop_pos`'s string branch now scans `next-property-change`
   and the four handled properties rather than the C's interval-list
   comparison; it is equivalent for the handled properties.
+
+## 2026-12-23 (redisplay repair, Phase 2e) — word-wrap wrap points in `display_line`
+
+`display_line` now carries the `WORD_WRAP` wrap-point machinery
+(`xdisp.c:26140`-`:26170`, `back_to_wrap` at `:26434`):
+`it-displaying-whitespace?`, `it-char-has-category?`,
+`char-can-wrap-before?`, `char-can-wrap-after?`,
+`*word-wrap-by-category*` (the cus-start option, now a `define-custom`
+parameter read by calling), and the `wrap_it`/`prev_it` snapshots with
+row metric snapshots. `copy-it` and the new `restore-it!` copy the
+`current` and `start` display positions as values rather than sharing
+the record; `it-glyph-row`/`set-it-glyph-row!` are exported so a caller
+can give the iterator its next row.
+
+Named departures and gaps:
+
+- `*word-wrap-by-category*`'s cus-start `:set` (loading `kinsoku.el`)
+  is not carried; the category test reads `char-category-set` directly.
+  `it-char-has-category?` does not check that the category bit is in the
+  bool vector's range (128 covers the ASCII category mnemonics).
+- The C's `IT_OVERFLOW_NEWLINE_INTO_FRINGE` and padding-glyph branch of
+  the wrap loop are not carried (no right-fringe overflow in this
+  renderer's iterator yet; tabs are space glyphs without padding flags).
+  The row-fill after the wrap point uses the bridge
+  `extend-face-to-end-of-line` helper (the Phase 2c departure), so on a
+  terminal it fills to the helper's width rather than the C's inclusive
+  `last_visible_x` loop - parsed rows break at the same positions, but
+  the number of trailing fill cells differs by one.
+- `SAVE_IT` copies the iterator's `current` and `start` display
+  positions; the stack vector is shared with the snapshot rather than
+  deep-copied (no bidi stack data to shelve).
+- The wrap logic is in `display_line` only; `move_it_in_display_line_to`
+  and the rest of the `move_it_*` family remain unported, so
+  `vertical-motion` does not yet follow word-wrap when only the iterator
+  is used.

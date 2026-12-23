@@ -32328,3 +32328,23 @@ string area glyph) and `test/textprop-test.scm` 54 (three
 get-char-property-and-overlay rows); `imports.scm` regenerated and
 compiled. Next: overlay strings, the rest of display sub-specs, word-wrap
 wrap points, margins/fringes drawing, then the update path.
+
+# Redisplay repair, Phase 2e: word-wrap wrap points in display_line (2026-12-23)
+
+`display_line` now carries the word-wrap branch: `may-wrap`, `wrap-it`,
+`prev-it`, `wrap-x` and the row metric snapshots are saved before
+`produce-glyphs` using `it-displaying-whitespace?`,
+`it-char-has-category?`, `char-can-wrap-before?` and `char-can-wrap-after?`,
+and overflow restores the saved point through `back-to-wrap!`.
+`*word-wrap-by-category*` is a `define-custom` parameter (exported);
+`copy-it` and the new `restore-it!` copy `current`/`start` display
+positions by value, and `it-glyph-row`/`set-it-glyph-row!` are exported
+for multi-row tests. DEPARTURES.md's Phase 2e section has the gaps
+(no fringe-overflow/padding branch, bridge extend helper's off-by-one
+fill, stack sharing, no move_it port).
+
+Tests: `test/xdisp-iterator-test.scm` 30 (a 10-column word-wrap fixture
+asserting row starts 1/7/13, ends 7/13/18 and the continued flags);
+`imports.scm` regenerated and compiled. Next: overlay strings, the rest
+of the display sub-specs, then margins/fringes/mode lines and the update
+path.

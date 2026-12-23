@@ -25,7 +25,8 @@
               it-last-visible-x it-at-end? it-at-end-of-line? it-nglyphs
               it-current-x it-pixel-width it-ascent it-descent
               produce-glyphs append-glyph display-line
-              it-character it-eob window-wrap truncate))
+              it-character it-eob window-wrap word-wrap truncate
+              set-it-glyph-row!))
 
 ;; A headless display and frame; the iterator only needs the window's
 ;; geometry and the buffer's text.
@@ -289,5 +290,32 @@
       (test-equal "a margin display spec puts its string in the margin area"
         (list '(97 99 32) '(77))
         (list (row-char-list row) (row-char-list-area row 0))))))
+
+
+(with-test-buffer-size "aaaaa bbbbb ccccc" 10
+  (lambda (ed it frame)
+    (set-buffer-local-value! ed 'word-wrap #t)
+    (init-iterator it (frame-selected-window frame)
+                   (buffer-beg ed) #f 'default)
+    (let ((seen '()))
+      (let loop ((n 0))
+        (if (= n 3)
+            (test-equal "word wrap breaks at the space before the next word"
+              '((9 (97 97 97 97 97 32 32 32 32) 1 7 #t 7)
+                (9 (98 98 98 98 98 32 32 32 32) 7 13 #t 13)
+                (6 (99 99 99 99 99 32) 13 18 #f 18))
+              (reverse seen))
+            (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+              (set-it-glyph-row! it row)
+              (display-line it 0)
+              (set! seen
+                    (cons (list (glyph-row-used row)
+                                (row-char-list row)
+                                (glyph-row-start row)
+                                (glyph-row-end row)
+                                (glyph-row-continued? row)
+                                (it-charpos it))
+                          seen))
+              (loop (+ n 1))))))))
 
 (test-end "schemacs_editor_display_iterator")

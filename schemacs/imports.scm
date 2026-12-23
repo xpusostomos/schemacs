@@ -2218,6 +2218,7 @@
     *with-timeout-timers*
     *word-combining-categories*
     *word-separating-categories*
+    *word-wrap-by-category*
     *words-include-escapes*
     *write-file-functions*
     *write-region-inhibit-fsync*
@@ -8560,6 +8561,7 @@
     it-face-id
     it-first-visible-x
     it-glyph-not-available
+    it-glyph-row
     it-glyphless
     it-image
     it-last-visible-x
@@ -11279,6 +11281,7 @@
     set-hook-name-value!
     set-interval-object!
     set-it-charpos!
+    set-it-glyph-row!
     set-it-string-charpos!
     set-iterator-to-next
     set-justification

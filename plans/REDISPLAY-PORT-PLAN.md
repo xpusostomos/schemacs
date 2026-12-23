@@ -177,3 +177,9 @@ Port Emacs's glyph-string driver:
   `handle_stop` runs fontified/face/display/invisible and sets up the
   ellipsis display vector. Overlay strings and the unhandled display
   sub-specs remain for the next tranches.
+- Phase 2e is done: `display_line` carries the `WORD_WRAP` wrap-point
+  machinery (`char_can_wrap_before`/`after`, `may_wrap`, `wrap_it`/
+  `prev_it` snapshots, `back_to_wrap`) and `struct it` snapshots copy
+  `current`/`start` positions; `*word-wrap-by-category*` is a
+  define-custom parameter. Overlay strings, the rest of display
+  sub-specs and `move_it_*` remain.
