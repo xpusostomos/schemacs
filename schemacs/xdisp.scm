@@ -688,6 +688,7 @@
    in-display-vector-p string-from-display-spec window-hscroll-limited
    in-ellipses-for-invisible-text-p init-from-display-pos
    init-to-row-start init-to-row-end pos-visible-p
+   hscrolling-current-line?
    it-glyph-not-available it-dpvec it-dpend it-sp
    ;; the cursor's type, which the tests check without a display
    get-specified-cursor-type
@@ -1323,8 +1324,9 @@
       ;; the line break, and a point on the line break was measured
       ;; centring anyway (`goto-char' onto the break of a 250-column line
       ;; gave hscroll 210 = 250 - 80/2). The C's third trigger, for
-      ;; `auto-hscroll-mode' = `current-line', belongs to that mode and
-      ;; that mode is not ported.
+      ;; `auto-hscroll-mode' = `current-line', is carried by the display
+      ;; iterator's `display-line` (`x_incr`), not by this bridge path;
+      ;; it moves here when the row builder switches to the iterator.
       ;;
       ;; One knowing deviation: the C measures point's position from the
       ;; *cursor row of the previous redisplay* and converges over two
@@ -8241,6 +8243,14 @@ buffer size, the line number and the column number."
        (else #t))
       it)
 
+    (define (hscrolling-current-line? window)
+      ;; GNU Emacs's `hscrolling_current_line_p` (`xdisp.c:3074`):
+      ;; whether WINDOW auto-hscrolls only the line showing point.
+      ;;--------------------------------------------------------------
+      (and (not (%window-suspend-auto-hscroll? window))
+           (eq? (buffer-auto-hscroll-mode (window-buffer window))
+                'current-line)))
+
     (define (init-iterator it window charpos row base-face-id)
       ;; GNU Emacs's `init_iterator` (`xdisp.c:3253`): "Initialize IT for
       ;; displaying the text of window W in window W's frame." CHARPOS
@@ -8273,7 +8283,11 @@ buffer size, the line number and the column number."
              (display-width (frame-char-width frame))
              (first-visible-x
               (if default-base?
-                  (* (%window-hscroll window) display-width)
+                  (if (hscrolling-current-line? window)
+                      (if (> (%window-min-hscroll window) 0)
+                          (* (%window-min-hscroll window) display-width)
+                          0)
+                      (* (window-hscroll-limited window frame) display-width))
                   0))
              (body-width (window-box-width window))
              (last-visible-x
@@ -10682,9 +10696,9 @@ buffer size, the line number and the column number."
       ;; GNU Emacs's `display_line` (`xdisp.c:25880`): fill IT's glyph row
       ;; from the buffer/string elements the iterator produces. This
       ;; first tranche carries plain text, faces, tabs, newlines,
-      ;; window-wrap and truncation on the text area. Not carried yet:
-      ;; bidi and R2L rows, line numbers, `auto-hscroll-mode`'s
-      ;; `current-line` mode, cursor placement.
+      ;; window-wrap and truncation on the text area, and
+      ;; `auto-hscroll-mode` = `current-line`'s `x_incr`. Not carried
+      ;; yet: bidi and R2L rows, line numbers, cursor placement.
       ;; `it->glyph_row` is not advanced (no matrix pointer arithmetic;
       ;; the caller supplies the next row).
       ;;--------------------------------------------------------------
@@ -10692,7 +10706,21 @@ buffer size, the line number and the column number."
              (window (it-window it))
              (display (current-display))
              (first-visible-x (it-first-visible-x it))
-             (last-visible-x (it-last-visible-x it)))
+             (last-visible-x (it-last-visible-x it))
+             (hscroll-this-line
+              (and (>= cursor-vpos 0)
+                   (= (it-vpos it)
+                      (- cursor-vpos
+                         (if (window-wants-tab-line window) 1 0)))
+                   (hscrolling-current-line? window)))
+             (x-incr
+              (if hscroll-this-line
+                  (* (- (window-hscroll-limited window (it-f it))
+                        (%window-min-hscroll window))
+                     (frame-char-width (it-f it)))
+                  0))
+             (saved-first-visible-x first-visible-x)
+             (saved-last-visible-x last-visible-x))
         (if (not row)
             #f
             (let ((may-wrap #f)
@@ -10986,24 +11014,30 @@ buffer size, the line number and the column number."
               (set-it-stretch-adjust! it 0)
               (set-it-line-number-produced! it #f)
               ;; Move over display elements that are not visible because
-              ;; the window is hscrolled (`xdisp.c:25963`).
-              ;; `hscroll_this_line` (`auto-hscroll-mode` = `current-line`)
-              ;; is not carried, so `x_incr` is 0.
-              (if (< (it-current-x it) first-visible-x)
-                  (let ((move-result
-                         (begin
-                           (set! %this-line-min-pos
-                                 (display-pos-pos (glyph-row-start row)))
+              ;; the window is hscrolled (`xdisp.c:25963`). For the
+              ;; cursor's line under `auto-hscroll-mode` = `current-line`,
+              ;; `x_incr` is that line's own hscroll less the window's
+              ;; `min_hscroll` (`xdisp.c:25933`).
+              (if (< (it-current-x it) (+ first-visible-x x-incr))
+                  (begin
+                    (set! %this-line-min-pos
+                          (display-pos-pos (glyph-row-start row)))
+                    (when hscroll-this-line
+                      (set! first-visible-x (+ first-visible-x x-incr))
+                      (set! last-visible-x (+ last-visible-x x-incr))
+                      (set-it-first-visible-x! it first-visible-x)
+                      (set-it-last-visible-x! it last-visible-x))
+                    (let ((move-result
                            (move-it-in-display-line-to
                             it (buffer-zv (current-buffer))
                             first-visible-x
-                            (logior move-to-pos move-to-x)))))
-                    (when (and (< (it-current-x it) first-visible-x)
-                               (or (= move-result move-newline-or-cr)
-                                   (= move-result move-pos-match-or-zv)))
-                      (set-it-current-x! it first-visible-x)
-                      (set-it-wrap-prefix-width! it 0))
-                    (set-it-line-number-produced! it #f))
+                            (logior move-to-pos move-to-x))))
+                      (when (and (< (it-current-x it) first-visible-x)
+                                 (or (= move-result move-newline-or-cr)
+                                     (= move-result move-pos-match-or-zv)))
+                        (set-it-current-x! it first-visible-x)
+                        (set-it-wrap-prefix-width! it 0))
+                      (set-it-line-number-produced! it #f)))
                   (if (= (it-area it) glyph-area-text)
                       (begin
                         (handle-line-prefix it)
@@ -11020,7 +11054,13 @@ buffer size, the line number and the column number."
               (set-glyph-row-extra-line-spacing!
                row (it-max-extra-line-spacing it))
               (element-loop)
-              (glyph-row-displays-text? row)))))
+              (let ((result (glyph-row-displays-text? row)))
+                ;; Restore the first and last visible X if they were
+                ;; adjusted for current-line hscrolling (`xdisp.c:26932`).
+                (when hscroll-this-line
+                  (set-it-first-visible-x! it saved-first-visible-x)
+                  (set-it-last-visible-x! it saved-last-visible-x))
+                result)))))
 
     (define (reseat-to-string it s string charpos precision field-width
                               multibyte)

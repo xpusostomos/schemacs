@@ -46811,3 +46811,29 @@ before a window start, display strings, a control-character display
 vector, and an overlay before-string. The touched display suites
 (`xdisp-iterator`, `tty-editor`, `pgtk`, `mouse`, `mode-line`,
 `textprop`, `loadup`) pass.
+
+## 2026-12-23 (redisplay repair, Phase 2w) — `auto-hscroll-mode` `current-line`
+
+`hscrolling_current_line_p` (`xdisp.c:3074`) is ported as
+`hscrolling-current-line?`, `init_iterator`'s first-visible-x now
+follows the C's current-line branch (0, or `min_hscroll` columns when
+positive) and uses `window_hscroll_limited` otherwise, and `display_line`
+carries `hscroll_this_line`/`x_incr` (`xdisp.c:25901`, `:25935`):
+the cursor line's first/last visible x are advanced by the line's own
+hscroll less `min_hscroll`, the hscrolled pre-pass skips to it, and the
+iterator's visible-x fields are restored at the end of the row
+(`:26932`). `test/xdisp-iterator-test.scm` is 130 (cursor line shifted
+by `x_incr`, non-current line not shifted, `min_hscroll` bounding
+x_incr and non-current rows, `hscrolling-current-line?` true/false and
+suspended).
+
+Named departures:
+
+- The production bridge's `hscroll-window!` (the `hscroll_window_tree`
+  stand-in that runs before the bridge row builder) does not carry the
+  C's third `current-line` trigger yet; it lives on the iterator path
+  until the production row-builder switch.
+- `hscroll_this_line` does not carry cursor placement
+  (`set_cursor_from_row` is later), bidi R2L rows, line numbers, the
+  long-line `fast_move_it_horizontally` optimization or the C's
+  `min_hscroll`/`x_incr` interaction beyond the fields copied here.

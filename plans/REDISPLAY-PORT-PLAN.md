@@ -233,6 +233,8 @@ Port Emacs's glyph-string driver:
   its vector/plain-position tests). `init_to_row_start`/`init_to_row_end`
   are in too, with `<glyph-row>`'s `start`/`end` now `struct display_pos`
   records (`<display-pos>`). `pos_visible_p` is in behind the same
-  spec-only `handle_display_spec` path. `auto-hscroll-mode`'s
-  `current-line` mode (`x_incr`) and switching the production row builder
-  to the iterator remain.
+  spec-only `handle_display_spec` path, and `auto-hscroll-mode`'s
+  `current-line` mode (`x_incr`) is carried in `init_iterator` and
+  `display_line`. Switching the production row builder to the iterator
+  remains, and with it the bridge `hscroll-window!` departing in favour
+  of the C's `hscroll_window_tree` current-line trigger.

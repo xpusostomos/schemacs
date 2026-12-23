@@ -8,9 +8,11 @@
               *current-frame* *current-buffer* *echo-area-buffer*
               *default-frame-alist* *frame-list* new-frame frame-selected-window
               set!%window-hscroll window-box-width frame-char-width
-              set-window-start)
+              set-window-start set!%window-min-hscroll
+              set!%window-suspend-auto-hscroll?)
         (only (schemacs buffer) allocate-buffer with-current-buffer buffer-beg
-              buffer-z set-buffer-local-value! make-overlay overlay-put)
+              buffer-z set-buffer-local-value! make-overlay overlay-put
+              set!buffer-auto-hscroll-mode)
         (only (schemacs editfns) insert propertize)
         (only (schemacs fns) concat)
         (only (schemacs xfaces) merge-face-ref face-attributes-empty attribute-value)
@@ -47,6 +49,7 @@
               in-display-vector-p string-from-display-spec
               window-hscroll-limited init-from-display-pos
               init-to-row-start init-to-row-end pos-visible-p
+              hscrolling-current-line?
               it-start it-continuation-lines-width
               back-to-previous-line-start
               back-to-previous-visible-line-start
@@ -1182,5 +1185,56 @@
       (test-equal "pos_visible_p places positions after an overlay before-string"
         '((0 0 0 0 1 0) (4 0 0 0 1 0) (5 0 0 0 1 0) (6 0 0 0 1 0))
         (map (lambda (p) (pos-visible-p w p)) '(1 2 3 4))))))
+
+(with-test-buffer "0123456789abcdefghijklmnopqrstuvwxyz"
+  (lambda (ed it frame)
+    (let ((w (frame-selected-window frame))
+          (row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (set!buffer-auto-hscroll-mode ed 'current-line)
+      (set!%window-hscroll w 10)
+      (init-iterator it w 1 row 'default)
+      (display-line it 0)
+      (test-equal "current-line auto-hscroll shifts the cursor's line by x_incr"
+        (list '(36 98 99 100) #t '(0 79))
+        (list (map (lambda (i) (%glyph-char (vector-ref (glyph-row-glyphs row) i)))
+                   '(0 1 2 3))
+              (glyph-row-truncated-on-left? row)
+              (list (it-first-visible-x it) (it-last-visible-x it))))
+      (test-equal "hscrolling_current_line_p is true for the mode and unsuspended"
+        #t (hscrolling-current-line? w))
+      (set!%window-suspend-auto-hscroll? w #t)
+      (test-equal "hscrolling_current_line_p is false when suspended"
+        #f (hscrolling-current-line? w)))))
+
+(with-test-buffer "0123456789abcdefghijklmnopqrstuvwxyz"
+  (lambda (ed it frame)
+    (let ((w (frame-selected-window frame))
+          (row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (set!buffer-auto-hscroll-mode ed 'current-line)
+      (set!%window-hscroll w 10)
+      (init-iterator it w 1 row 'default)
+      (display-line it 1)
+      (test-equal "a non-current line is not shifted by x_incr"
+        (list '(48 49 50 51) #f '(0 79))
+        (list (map (lambda (i) (%glyph-char (vector-ref (glyph-row-glyphs row) i)))
+                   '(0 1 2 3))
+              (glyph-row-truncated-on-left? row)
+              (list (it-first-visible-x it) (it-last-visible-x it)))))))
+
+(with-test-buffer "0123456789abcdefghijklmnopqrstuvwxyz"
+  (lambda (ed it frame)
+    (let ((w (frame-selected-window frame))
+          (row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (set!buffer-auto-hscroll-mode ed 'current-line)
+      (set!%window-hscroll w 10)
+      (set!%window-min-hscroll w 5)
+      (init-iterator it w 1 row 'default)
+      (display-line it 1)
+      (test-equal "min_hscroll bounds the hscroll of a non-current line"
+        (list '(36 54 55 56) #t '(5 84))
+        (list (map (lambda (i) (%glyph-char (vector-ref (glyph-row-glyphs row) i)))
+                   '(0 1 2 3))
+              (glyph-row-truncated-on-left? row)
+              (list (it-first-visible-x it) (it-last-visible-x it)))))))
 
 (test-end "schemacs_editor_display_iterator")

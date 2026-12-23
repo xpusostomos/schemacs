@@ -8262,6 +8262,7 @@
     hs-toggle-hiding
     hs-treesit-things
     hscroll-line-slice
+    hscrolling-current-line?
     icon-complete-spec
     icon-documentation
     icon-elements

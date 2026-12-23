@@ -32636,3 +32636,15 @@ window geometry rather than temporary window height slots;
 composition and line numbers are omitted. Next: `auto-hscroll-mode`'s
 `current-line` (`x_incr`) in `display_line`/`move_it_*`, then the
 production row-builder switch.
+
+# Handoff - redisplay repair Phase 2w: auto-hscroll-mode current-line
+# (2026-12-23)
+
+`hscrolling-current-line?`, `init_iterator`'s current-line first-visible-x
+(0 or `min_hscroll`; `window_hscroll_limited` otherwise) and
+`display_line`'s `hscroll_this_line`/`x_incr` are in;
+`test/xdisp-iterator-test.scm` is 130. The production bridge's
+`hscroll-window!` still does not carry the C's third current-line
+trigger (named departure; it moves with the production row-builder
+switch). Next: the production row-builder switch to the iterator
+(Phase 3's update/scrolling work follows it).
