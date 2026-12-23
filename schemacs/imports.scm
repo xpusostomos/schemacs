@@ -2689,6 +2689,8 @@
     awk-mode-map
     awk-mode-syntax-table
     back-to-indentation
+    back-to-previous-line-start
+    back-to-previous-visible-line-start
     backup-directory-alist
     backup-extract-version
     backup-file-name-p
@@ -10233,6 +10235,7 @@
     require-final-newline
     reseat
     reseat-1
+    reseat-at-previous-visible-line-start
     reseat-to-string
     reset-terminal-modes!
     resize-frame-windows!

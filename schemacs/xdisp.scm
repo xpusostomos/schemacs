@@ -679,6 +679,8 @@
    move-to-x move-to-y move-to-vpos move-to-pos
    move-it-in-display-line-to move-it-in-display-line move-it-past-eol
    move-it-to
+   back-to-previous-line-start back-to-previous-visible-line-start
+   reseat-at-previous-visible-line-start
    it-glyph-not-available it-dpvec it-dpend it-sp
    ;; the cursor's type, which the tests check without a display
    get-specified-cursor-type
@@ -8032,6 +8034,81 @@ buffer size, the line number and the column number."
                           (set-it-char-to-display! it (it-c it))
                           success-p))
                     success-p))))))
+
+    (define (back-to-previous-line-start it)
+      ;; GNU Emacs's `back_to_previous_line_start` (`xdisp.c:7573`):
+      ;; put IT at the start of the previous text line.
+      ;;--------------------------------------------------------------
+      (let ((cp (- (it-charpos it) 1)))
+        (let-values (((pos _found)
+                      (find-newline (current-buffer) cp -1 #f)))
+          (set-it-charpos! it pos))))
+
+    (define (back-to-previous-visible-line-start it)
+      ;; GNU Emacs's `back_to_previous_visible_line_start`
+      ;; (`xdisp.c:7811`): move IT to the previous visible line start,
+      ;; skipping invisible text and lines whose newline is replaced by
+      ;; a display property. It does not change IT's current_x and hpos.
+      ;; Composition and selective-display indentation are not carried.
+      ;;--------------------------------------------------------------
+      (let ((window (it-window it))
+            (ed (current-buffer)))
+        (let loop ()
+          (when (> (it-charpos it) (buffer-begv ed))
+            (back-to-previous-line-start it)
+            (cond
+             ((<= (it-charpos it) (buffer-begv ed))
+              #t)
+             ((not (= (text-prop-means-invisible
+                       (get-char-property (- (it-charpos it) 1)
+                                          'invisible window)
+                       ed)
+                      0))
+              (loop))
+             ((<= (it-charpos it) (buffer-begv ed))
+              #t)
+             (else
+              (let* ((original (copy-it it))
+                     (it2 (copy-it it))
+                     (pos (- (it-charpos it) 1)))
+                ;; Composition is not carried.
+                (set-it-charpos! it2 pos)
+                (set-it-sp! it2 0)
+                (set-it-string-from-display-prop! it2 #f)
+                (set-it-from-disp-prop! it2 #f)
+                (if (= (handle-display-prop it2) handled-return)
+                    (let* ((result
+                            (get-char-property-and-overlay
+                             pos 'display (current-buffer)))
+                           (val (car result))
+                           (overlay (cdr result))
+                           (beg
+                            (if (and (not (emacs-nil? val)) overlay)
+                                (overlay-start overlay)
+                                (if (not (emacs-nil? val))
+                                    (let ((b (previous-single-property-change
+                                              (+ pos 1) 'display ed
+                                              (buffer-begv ed))))
+                                      (if b b (buffer-begv ed)))
+                                    #f))))
+                      (restore-it! it original)
+                      (if beg
+                          (begin
+                            (set-it-charpos! it
+                                             (max beg (buffer-begv ed)))
+                            (loop))
+                          #t))
+                    (begin
+                      (restore-it! it original)
+                      #t)))))))
+        (set-it-continuation-lines-width! it 0)))
+
+    (define (reseat-at-previous-visible-line-start it)
+      ;; GNU Emacs's `reseat_at_previous_visible_line_start`
+      ;; (`xdisp.c:7899`).
+      ;;--------------------------------------------------------------
+      (back-to-previous-visible-line-start it)
+      (reseat it (display-pos-pos (it-current it)) #t))
 
     (define (reseat-at-next-visible-line-start it on-newline-p)
       ;; GNU Emacs's `reseat_at_next_visible_line_start`

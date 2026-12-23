@@ -32547,3 +32547,17 @@ runs the terminal multi-character-glyph adjustment and returns
 (`face-text-width`), named in DEPARTURES. Still unported:
 `move_it_vertically_backward`, `move_it_vertically`, `move_it_by_lines`
 and `line_bottom_y`.
+
+# Handoff - redisplay repair Phase 2p: previous-line helpers
+# (2026-12-23)
+
+`back-to-previous-line-start`, `back-to-previous-visible-line-start`
+and `reseat-at-previous-visible-line-start` are in; `test/xdisp-iterator-test.scm`
+is 83. One trap fixed here: the C's `SAVE_IT(it2,*it,data)` then
+`RESTORE_IT(it,it,data)` restores from the saved block, while a Scheme
+`copy-it` is the modified iterator itself - keep a separate `original`
+snapshot before editing `it2`. Named departures: selective-display
+indentation branch, composition arm, and range start via
+`previous-single-property-change` instead of `get_property_and_range`.
+Still next: `default_line_pixel_height`, `line_bottom_y`,
+`move_it_vertically_backward`, `move_it_vertically`, `move_it_by_lines`.

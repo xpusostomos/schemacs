@@ -37,6 +37,9 @@
               it-hpos set-it-first-visible-x! set-it-last-visible-x!
               move-it-in-display-line-to move-it-in-display-line
               move-it-past-eol move-it-to
+              back-to-previous-line-start
+              back-to-previous-visible-line-start
+              reseat-at-previous-visible-line-start
               it-vpos it-current-y
               move-pos-match-or-zv move-x-reached move-line-continued
               move-line-truncated move-newline-or-cr
@@ -874,5 +877,39 @@
       (list (move-it-to it 6 -1 -1 -1 move-to-pos)
             (it-charpos it) (it-current-x it) (it-hpos it) (it-c it)
             (it-vpos it) (it-current-y it)))))
+
+(with-test-buffer "ab\ncd\nef"
+  (lambda (ed it frame)
+    (test-equal "back_to_previous_line_start walks to each previous line start"
+      (list 4 1)
+      (begin
+        (set-it-charpos! it 7)
+        (back-to-previous-line-start it)
+        (let ((first (it-charpos it)))
+          (back-to-previous-line-start it)
+          (list first (it-charpos it)))))))
+
+(with-test-buffer "ab\ncd\nef"
+  (lambda (ed it frame)
+    (set-it-charpos! it 7)
+    (back-to-previous-visible-line-start it)
+    (test-equal "back_to_previous_visible_line_start stops at the previous line"
+      4 (it-charpos it))))
+
+(with-test-buffer "ab\ncd\nef"
+  (lambda (ed it frame)
+    (set-it-charpos! it 7)
+    (put-text-property 3 4 'invisible #t)
+    (back-to-previous-visible-line-start it)
+    (test-equal "back_to_previous_visible_line_start skips an invisible newline"
+      1 (it-charpos it))))
+
+(with-test-buffer "ab\ncd\nef"
+  (lambda (ed it frame)
+    (set-it-charpos! it 7)
+    (reseat-at-previous-visible-line-start it)
+    (test-equal "reseat_at_previous_visible_line_start reseats at the line start"
+      (list 4 0 0)
+      (list (it-charpos it) (it-current-x it) (it-hpos it)))))
 
 (test-end "schemacs_editor_display_iterator")

@@ -46624,3 +46624,26 @@ Named departures:
 - `emacs_abort` on an unexpected skip result is `error`.
 - `move_it_vertically_backward`, `move_it_vertically`, `move_it_by_lines`
   and `line_bottom_y` are still unported.
+
+## 2026-12-23 (redisplay repair, Phase 2p) — the previous-line start helpers
+
+`back_to_previous_line_start` (`xdisp.c:7573`),
+`back_to_previous_visible_line_start` (`:7811`) and
+`reseat_at_previous_visible_line_start` (`:7899`) are in
+`schemacs/xdisp.scm`; the first uses `find-newline` backward from
+`pos - 1`. Tests in `test/xdisp-iterator-test.scm` cover both line-start
+walkers (83 passes), invisible-newline skipping, and reseating.
+
+Named departures:
+
+- `back_to_previous_visible_line_start`'s selective-display
+  `indented_beyond_p` branch is not carried (`it->selective` is 0 in
+  this tree), and its composition arm is omitted (no compositions).
+- The text-property range start for a `display` property uses
+  `previous-single-property-change` over the current buffer rather than
+  the unported `get_property_and_range`; overlays use
+  `get-char-property-and-overlay` as in the C.
+- The C's `SAVE_IT`/`RESTORE_IT(it, it, data)` snapshot is held in a
+  separate `original` copy here: `copy-it` mutates a copy, not a saved
+  data block, so restoring from the modified `it2` would have kept the
+  probed position.
