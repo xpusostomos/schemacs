@@ -7,7 +7,8 @@
         (only (schemacs frame)
               *current-frame* *current-buffer* *echo-area-buffer*
               *default-frame-alist* *frame-list* new-frame frame-selected-window
-              set!%window-hscroll window-box-width frame-char-width)
+              set!%window-hscroll window-box-width frame-char-width
+              set-window-start)
         (only (schemacs buffer) allocate-buffer with-current-buffer buffer-beg
               buffer-z set-buffer-local-value! make-overlay overlay-put)
         (only (schemacs editfns) insert propertize)
@@ -45,7 +46,7 @@
               start-display partial-line-height fast-move-it-horizontally
               in-display-vector-p string-from-display-spec
               window-hscroll-limited init-from-display-pos
-              init-to-row-start init-to-row-end
+              init-to-row-start init-to-row-end pos-visible-p
               it-start it-continuation-lines-width
               back-to-previous-line-start
               back-to-previous-visible-line-start
@@ -1121,5 +1122,65 @@
           (+ (glyph-row-continuation-lines-width row)
              (glyph-row-pixel-width row))
           (it-continuation-lines-width it2))))))
+
+(with-test-buffer "abc\ndef\n"
+  (lambda (ed it frame)
+    (let ((w (frame-selected-window frame)))
+      (test-equal "pos_visible_p gives coordinates and row geometry for visible text"
+        '((0 0 0 0 1 0) (2 0 0 0 1 0) (0 1 0 0 1 1))
+        (list (pos-visible-p w 1) (pos-visible-p w 3) (pos-visible-p w 5)))
+      (test-equal "pos_visible_p with charpos -1 (POS t) stops at the end row"
+        '(0 2 0 0 0 2)
+        (pos-visible-p w -1)))))
+
+(with-test-buffer (let loop ((i 1) (s ""))
+                    (if (> i 40)
+                        s
+                        (loop (+ i 1) (string-append s "x\n"))))
+  (lambda (ed it frame)
+    (let ((w (frame-selected-window frame)))
+      (test-equal "the first position of the last visible row is visible"
+        '(0 21 0 0 1 21)
+        (pos-visible-p w 43))
+      (test-equal "a position below the last visible row is not visible"
+        #f
+        (pos-visible-p w 45)))))
+
+(with-test-buffer "abc\ndef\nghi\n"
+  (lambda (ed it frame)
+    (let ((w (frame-selected-window frame)))
+      (set-window-start w 5)
+      (test-equal "pos_visible_p hides positions before the window start"
+        (list #f #f '(0 0 0 0 1 0))
+        (list (pos-visible-p w 1) (pos-visible-p w 4)
+              (pos-visible-p w 5)))
+      (test-equal "a position on a later visible line is visible"
+        '(0 1 0 0 1 1)
+        (pos-visible-p w 9)))))
+
+(with-test-buffer "abcdef"
+  (lambda (ed it frame)
+    (put-text-property 3 5 'display "XY" ed)
+    (let ((w (frame-selected-window frame)))
+      (test-equal "pos_visible_p measures positions through a display string"
+        '((0 0 0 0 1 0) (1 0 0 0 1 0) (2 0 0 0 1 0)
+          (4 0 0 0 1 0) (4 0 0 0 1 0) (5 0 0 0 1 0))
+        (map (lambda (p) (pos-visible-p w p)) '(1 2 3 4 5 6))))))
+
+(with-test-buffer "\x01A"
+  (lambda (ed it frame)
+    (let ((w (frame-selected-window frame)))
+      (test-equal "pos_visible_p sees a control character through its display vector"
+        '((0 0 0 0 1 0) (2 0 0 0 1 0))
+        (list (pos-visible-p w 1) (pos-visible-p w 2))))))
+
+(with-test-buffer "abc"
+  (lambda (ed it frame)
+    (let ((o (make-overlay 2 2)))
+      (overlay-put o 'before-string "XYZ"))
+    (let ((w (frame-selected-window frame)))
+      (test-equal "pos_visible_p places positions after an overlay before-string"
+        '((0 0 0 0 1 0) (4 0 0 0 1 0) (5 0 0 0 1 0) (6 0 0 0 1 0))
+        (map (lambda (p) (pos-visible-p w p)) '(1 2 3 4))))))
 
 (test-end "schemacs_editor_display_iterator")

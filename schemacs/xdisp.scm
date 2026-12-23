@@ -134,6 +134,7 @@
           get-text-property get-char-property get-char-property-and-overlay
           next-property-change next-char-property-change
           next-single-char-property-change
+          previous-single-char-property-change
           *window-object-buffer-function* *overlay-matches-window-function*
           text-prop-means-invisible
           invisible-p text-property-list add-text-properties-from-list)
@@ -686,7 +687,7 @@
    start-display partial-line-height fast-move-it-horizontally
    in-display-vector-p string-from-display-spec window-hscroll-limited
    in-ellipses-for-invisible-text-p init-from-display-pos
-   init-to-row-start init-to-row-end
+   init-to-row-start init-to-row-end pos-visible-p
    it-glyph-not-available it-dpvec it-dpend it-sp
    ;; the cursor's type, which the tests check without a display
    get-specified-cursor-type
@@ -7151,60 +7152,66 @@ buffer size, the line number and the column number."
                  ((and it (it-string-from-display-prop it)) 0)
        (else
         (let* ((start start-pos)
-               (end (if overlay
-                        (let* ((ed (current-buffer))
-                               (begv (buffer-begv ed))
-                               (zv (buffer-zv ed))
-                               (oe (overlay-end overlay)))
-                          (min (max begv oe) zv))
-                        (display-prop-end it object start))))
+               (end (and it
+                         (if overlay
+                             (let* ((ed (current-buffer))
+                                    (begv (buffer-begv ed))
+                                    (zv (buffer-zv ed))
+                                    (oe (overlay-end overlay)))
+                               (min (max begv oe) zv))
+                             (display-prop-end it object start)))))
           ;; "Characters having this form of property are not displayed,
           ;; so we have to find the end of the property." Advance the
           ;; saved current position so `push_it` records the end.
-          (set-it-object-pos! it object end)
-          (set-it-stop-charpos! it end)
+          (when it
+            (set-it-object-pos! it object end)
+            (set-it-stop-charpos! it end))
           (cond
            ;; `(left-fringe BITMAP [FACE])' / `(right-fringe ...)'.
            ((and (pair? spec)
                  (memq (car spec) '(left-fringe right-fringe))
                  (pair? (cdr spec)))
-            (if (not frame-window)
-                ;; A non-window-system frame draws no fringe: the text is
-                ;; skipped, position stays at the property's end.
-                1
-                (let* ((value (cadr spec))
-                       (bitmap (if (symbol? value)
-                                   (lookup-fringe-bitmap value)
-                                   0)))
-                  (if (or (not (integer? bitmap)) (zero? bitmap))
-                      1
-                      (begin
-                        (it-push! it end)
-                        (let* ((display (current-display))
-                               (default-token
-                                (lookup-face display (default-face-attrs)))
-                               (face-name (and (pair? (cddr spec))
-                                               (caddr spec))))
-                          (set-it-area! it glyph-area-text)
-                          (set-it-what! it it-image)
-                          (set-it-image-id! it -1)
-                          (set-it-position! it start)
-                          (set-it-object! it object)
-                          (set-it-method! it get-from-image)
-                          (set-it-from-overlay! it #f)
-                          (set-it-face-id! it default-token)
-                          (set-it-from-disp-prop! it #t)
-                          ;; "Say that we haven't consumed the characters
-                          ;; with `display` property yet."
-                          (set-it-object-pos! it object start)
-                          (if (eq? (car spec) 'left-fringe)
-                              (begin
-                                (set-it-left-user-fringe-bitmap! it bitmap)
-                                (set-it-left-user-fringe-face-id! it face-name))
-                              (begin
-                                (set-it-right-user-fringe-bitmap! it bitmap)
-                                (set-it-right-user-fringe-face-id! it face-name)))
-                          1))))))
+            (let* ((value (cadr spec))
+                   (bitmap (if (symbol? value)
+                               (lookup-fringe-bitmap value)
+                               0)))
+              (if (or (not frame-window)
+                      ;; A non-window-system frame draws no fringe: the
+                      ;; text is skipped, position stays at the
+                      ;; property's end. With no IT (the spec-only probe
+                      ;; `handle_display_spec` is called with) C only
+                      ;; examines SPEC and returns 1.
+                      (not it)
+                      (not (integer? bitmap))
+                      (zero? bitmap))
+                  1
+                  (begin
+                    (it-push! it end)
+                    (let* ((display (current-display))
+                           (default-token
+                            (lookup-face display (default-face-attrs)))
+                           (face-name (and (pair? (cddr spec))
+                                           (caddr spec))))
+                      (set-it-area! it glyph-area-text)
+                      (set-it-what! it it-image)
+                      (set-it-image-id! it -1)
+                      (set-it-position! it start)
+                      (set-it-object! it object)
+                      (set-it-method! it get-from-image)
+                      (set-it-from-overlay! it #f)
+                      (set-it-face-id! it default-token)
+                      (set-it-from-disp-prop! it #t)
+                      ;; "Say that we haven't consumed the characters
+                      ;; with `display` property yet."
+                      (set-it-object-pos! it object start)
+                      (if (eq? (car spec) 'left-fringe)
+                          (begin
+                            (set-it-left-user-fringe-bitmap! it bitmap)
+                            (set-it-left-user-fringe-face-id! it face-name))
+                          (begin
+                            (set-it-right-user-fringe-bitmap! it bitmap)
+                            (set-it-right-user-fringe-face-id! it face-name)))
+                      1)))))
            (else
             ;; Prepare to handle `((margin left-margin) ...)',
             ;; `((margin right-margin) ...)' and plain strings.
@@ -7227,59 +7234,69 @@ buffer size, the line number and the column number."
                                  (and (pair? value)
                                       (eq? (car value) 'space)))))
                 (if (and valid-p (zero? display-replaced))
-                    (begin
-                      (it-push! it end)
-                      (set-it-from-overlay! it (or overlay #f))
-                      (set-it-from-disp-prop! it #t)
-                      (if (not location-side)
-                          (set-it-area! it glyph-area-text)
-                          (begin
-                            (set-it-area!
-                             it (if (eq? location-side 'right-margin)
-                                    glyph-area-right-margin
-                                    glyph-area-left-margin))
-                            (let* ((display (current-display))
-                                   (margin-token
-                                    (lookup-face display
-                                                 (merge-face-ref
-                                                  'margin
-                                                  (face-attributes-empty)))))
-                              (set-it-face-id! it margin-token))))
-                      (if (string? value)
-                          (begin
-                            (set-it-string! it value)
-                            (set-it-multibyte! it #t)
-                            (set-display-pos-overlay-string-index!
-                             (it-current it) -1)
-                            (set-it-string-charpos! it 0)
-                            (set-it-end-charpos! it (string-length value))
-                            (set-it-string-nchars! it (string-length value))
-                            (set-it-method! it get-from-string)
-                            (set-it-stop-charpos! it 0)
-                            (set-it-prev-stop! it 0)
-                            (set-it-base-level-stop! it 0)
-                            (set-it-string-from-display-prop! it #t)
-                            ;; When a display property replaces buffer
-                            ;; text, current.pos is reset to the start
-                            ;; until pop_it restores the end position.
-                            (if (not (string? object))
-                                (set-it-charpos! it start))
-                            (if (string? object)
-                                (set-it-string-charpos! it 0))
+                    (if (not it)
+                        ;; "Callers need to know whether the display spec
+                        ;; is any kind of `(space ...)' spec that is
+                        ;; about to affect text-area display."
+                        (if (and (pair? value)
+                                 (eq? (car value) 'space)
+                                 (not location-side))
+                            2
                             1)
-                          (if (and (pair? value)
-                                   (eq? (car value) 'space))
+                        (begin
+                          (it-push! it end)
+                          (set-it-from-overlay! it (or overlay #f))
+                          (set-it-from-disp-prop! it #t)
+                          (if (not location-side)
+                              (set-it-area! it glyph-area-text)
                               (begin
-                                (set-it-method! it get-from-stretch)
-                                (set-it-object! it value)
-                                (set-it-object-pos! it object start)
-                                (set-it-position! it start)
-                                (if (= (it-area it) glyph-area-text) 2 1))
+                                (set-it-area!
+                                 it (if (eq? location-side 'right-margin)
+                                        glyph-area-right-margin
+                                        glyph-area-left-margin))
+                                (let* ((display (current-display))
+                                       (margin-token
+                                        (lookup-face display
+                                                     (merge-face-ref
+                                                      'margin
+                                                      (face-attributes-empty)))))
+                                  (set-it-face-id! it margin-token))))
+                          (if (string? value)
                               (begin
-                                (set-it-object-pos! it object start)
-                                0))))
+                                (set-it-string! it value)
+                                (set-it-multibyte! it #t)
+                                (set-display-pos-overlay-string-index!
+                                 (it-current it) -1)
+                                (set-it-string-charpos! it 0)
+                                (set-it-end-charpos! it (string-length value))
+                                (set-it-string-nchars! it (string-length value))
+                                (set-it-method! it get-from-string)
+                                (set-it-stop-charpos! it 0)
+                                (set-it-prev-stop! it 0)
+                                (set-it-base-level-stop! it 0)
+                                (set-it-string-from-display-prop! it #t)
+                                ;; When a display property replaces buffer
+                                ;; text, current.pos is reset to the start
+                                ;; until pop_it restores the end position.
+                                (if (not (string? object))
+                                    (set-it-charpos! it start))
+                                (if (string? object)
+                                    (set-it-string-charpos! it 0))
+                                1)
+                              (if (and (pair? value)
+                                       (eq? (car value) 'space))
+                                  (begin
+                                    (set-it-method! it get-from-stretch)
+                                    (set-it-object! it value)
+                                    (set-it-object-pos! it object start)
+                                    (set-it-position! it start)
+                                    (if (= (it-area it) glyph-area-text) 2 1))
+                                  (begin
+                                    (set-it-object-pos! it object start)
+                                    0)))))
                     (begin
-                      (set-it-object-pos! it object start)
+                      (when it
+                        (set-it-object-pos! it object start))
                       0)))))))))))))
 
     (define (handle-display-spec it spec object overlay start-pos bufpos
@@ -7308,7 +7325,7 @@ buffer size, the line number and the column number."
                          replacing frame-window enable-eval)))
                 (when (not (zero? rv))
                   (set! replacing rv)
-                  (if (string? object)
+                  (if (or (not it) (string? object))
                       #f
                       (loop (cdr rest))))))))
          ((vector? spec)
@@ -7319,7 +7336,7 @@ buffer size, the line number and the column number."
                          bufpos replacing frame-window enable-eval)))
                 (when (not (zero? rv))
                   (set! replacing rv)
-                  (if (string? object)
+                  (if (or (not it) (string? object))
                       #f
                       (loop (+ i 1))))))))
          (else
@@ -10311,6 +10328,232 @@ buffer size, the line number and the column number."
           (get-next-display-element it)
           (set! success #t))
         success))
+
+    (define (%pos-visible-row-x it)
+      ;; `it->glyph_row->x` in `pos_visible_p`; a window whose desired
+      ;; matrix has not been made yet has no row (the C always has one).
+      ;;--------------------------------------------------------------
+      (let ((row (it-glyph-row it)))
+        (if row (glyph-row-x row) 0)))
+
+    (define (pos-visible-p window charpos)
+      ;; GNU Emacs's `pos_visible_p` (`xdisp.c:1693`): whether the buffer
+      ;; position CHARPOS is visible in WINDOW, and the glyph's pixel
+      ;; geometry. CHARPOS is -1 for "no buffer position" (the C's
+      ;; negative; `pos-visible-in-window-p` passes it for POS t). The
+      ;; value is `#f` when not visible, otherwise the C's output
+      ;; parameters as `(X Y RTOP RBOT ROWH VPOS)`.
+      ;;
+      ;; Named departures: mode-line, tab-line and header-line heights
+      ;; are this renderer's row heights (there are no per-window
+      ;; `mode_line_height` fields and `display_mode_line` is not called
+      ;; from here); line numbers, bidi and composition are not carried.
+      ;;--------------------------------------------------------------
+      (let* ((frame (window-frame window))
+             (display (current-display)))
+        (if (not (frame-output frame))
+            #f
+            (with-current-buffer (window-buffer window)
+              (let* ((ed (current-buffer))
+                     (begv (buffer-begv ed))
+                     (zv (buffer-zv ed))
+                     (top (let ((s (window-start window)))
+                            (if (or (> s zv) (< s begv)) begv s)))
+                     (tab-line-px (* (if (window-wants-tab-line window) 1 0)
+                                     (frame-char-height frame)))
+                     (window-top-y tab-line-px))
+                (if (and (>= charpos 0) (> top charpos))
+                    #f
+                    (let* ((it (make-it))
+                           (visible-p #f)
+                           (x 0) (y 0) (rtop 0) (rbot 0) (rowh 0) (vpos 0))
+                      (start-display it window top)
+                      (move-it-to it charpos -1
+                                  (- (it-last-visible-y it) 1) -1
+                                  (logior (if (>= charpos 0) move-to-pos 0)
+                                          move-to-y))
+                      (if (and (>= charpos 0)
+                               (>= (it-charpos it) charpos))
+                          ;; We have reached CHARPOS, or passed it.
+                          (let ((top-x (it-current-x it))
+                                (top-y (it-current-y it))
+                                (save-it (copy-it it))
+                                (bottom-y 0))
+                            (set! %last-height 0)
+                            (set! bottom-y (line-bottom-y it))
+                            (set! visible-p
+                                  (if (< top-y window-top-y)
+                                      (> bottom-y window-top-y)
+                                      (if (< top-y (it-last-visible-y it))
+                                          #t #f)))
+                            (restore-it! it save-it)
+                            (when visible-p
+                              (cond
+                               ((= (it-method it) get-from-display-vector)
+                                ;; We stopped on the last glyph of a display
+                                ;; vector. Try and recompute.
+                                (if (or (< charpos 2) (>= top charpos))
+                                    (set! top-x (%pos-visible-row-x it))
+                                    (let* ((it2 (make-it))
+                                           (it2-prev #f))
+                                      (start-display it2 window top)
+                                      (set-it-glyph-row! it2 #f)
+                                      (move-it-to it2 (- charpos 1)
+                                                  -1 -1 -1 move-to-pos)
+                                      (if (not (= (it-charpos it2)
+                                                  (- charpos 1)))
+                                          (set! it2-prev (copy-it it2))
+                                          (let loop ()
+                                            (get-next-display-element it2)
+                                            (produce-glyphs it2)
+                                            (set! it2-prev (copy-it it2))
+                                            (set-iterator-to-next it2 #t)
+                                            (if (and (= (it-method it2)
+                                                        get-from-display-vector)
+                                                     (< (it-charpos it2)
+                                                        charpos))
+                                                (loop))))
+                                      (if (or (it-at-end-of-line? it2-prev)
+                                              (> (it-current-x it2-prev)
+                                                 (it-last-visible-x it2-prev)))
+                                          (set! top-x (%pos-visible-row-x it))
+                                          (begin
+                                            (set! top-x (it-current-x it2-prev))
+                                            (set! top-y (it-current-y it2-prev)))))))
+                               ((not (= (it-charpos it) charpos))
+                                ;; We have overshot PT because it is covered
+                                ;; by a display property that replaces the
+                                ;; text it covers.
+                                (let* ((cpos charpos)
+                                       (spec (get-char-property cpos 'display))
+                                       (string (string-from-display-spec spec))
+                                       (newline-in-string
+                                        (and (string? string)
+                                             (%string-has-newline? string)))
+                                       (replacing-spec-p
+                                        (and (not (emacs-nil? spec))
+                                             (not (zero?
+                                                   (handle-display-spec
+                                                    #f spec #f #f cpos cpos 0
+                                                    (it-frame-window-p it)))))))
+                                  (when replacing-spec-p
+                                    (let* ((endpos (next-single-char-property-change
+                                                    cpos 'display))
+                                           (startpos (previous-single-char-property-change
+                                                      endpos 'display))
+                                           (start startpos)
+                                           (it3 (make-it)))
+                                      (start-display it3 window top)
+                                      (when (> start top)
+                                        (move-it-to it3 (- start 1)
+                                                    -1 -1 -1 move-to-pos))
+                                      (if (and (= (it-method it3) get-from-buffer)
+                                               (let ((ch (fetch-char
+                                                          (current-buffer)
+                                                          (it-charpos it3))))
+                                                 (or (= (it-c it3) 10)
+                                                     (and ch
+                                                          (char=? ch #\newline)))))
+                                          (move-it-by-lines it3 1)
+                                          (if (= (move-it-in-display-line-to
+                                                  it3 -1
+                                                  (+ (it-current-x it3)
+                                                     (it-pixel-width it3))
+                                                  move-to-x)
+                                                 move-line-continued)
+                                              (begin
+                                                (move-it-by-lines it3 1)
+                                                (if (= (it-line-wrap it3) word-wrap)
+                                                    (move-it-by-lines it3 -1)))))
+                                      (set! top-y (it-current-y it3))
+                                      (start-display it3 window top)
+                                      (set-it-glyph-row! it3 #f)
+                                      (move-it-to it3 -1 0 top-y -1
+                                                  (logior move-to-x move-to-y))
+                                      (let ((it3-moved #f)
+                                            (top-x-before-string
+                                             (it-current-x it3)))
+                                        (let loop ()
+                                          (when (get-next-display-element it3)
+                                            (if (not (eq? (it-object it3) string))
+                                                (set! top-x-before-string
+                                                      (it-current-x it3)))
+                                            (produce-glyphs it3)
+                                            (if (or (>= (it-charpos it3) charpos)
+                                                    (it-at-end-of-line? it3))
+                                                #t
+                                                (begin
+                                                  (set! it3-moved #t)
+                                                  (set-iterator-to-next it3 #f)
+                                                  (loop)))))
+                                        (set! top-x
+                                              (- (it-current-x it3)
+                                                 (it-pixel-width it3)))
+                                        (if (and it3-moved newline-in-string
+                                                 (not (= (it-charpos it3) charpos))
+                                                 (eq? (it-object it3) string))
+                                            (set! top-x top-x-before-string))))))))
+                              (set! x top-x)
+                              (if (and (= (it-ascent it) 0)
+                                       (= (it-what it) it-image)
+                                       (not (= (it-method it) get-from-image))
+                                       (< (it-image-id it) 0)
+                                       (> (it-max-ascent it) 0))
+                                  (set! y (max top-y window-top-y))
+                                  (set! y (max (+ top-y
+                                                  (max 0 (- (it-max-ascent it)
+                                                            (it-ascent it))))
+                                               window-top-y)))
+                              (set! rtop (max 0 (- window-top-y top-y)))
+                              (set! rbot (max 0 (- bottom-y (it-last-visible-y it))))
+                              (set! rowh (max 0 (- (min bottom-y
+                                                        (it-last-visible-y it))
+                                                   (max top-y window-top-y))))
+                              (set! vpos (it-vpos it))))
+                          ;; Either we were asked to provide info about
+                          ;; WINDOW_END, or CHARPOS is in the partially
+                          ;; visible glyph row at end of window.
+                          (let ((it2 (copy-it it)))
+                            (if (and (< (it-charpos it) zv)
+                                     (let ((ch (fetch-char ed (it-charpos it))))
+                                       (and ch (not (char=? ch #\newline)))))
+                                (move-it-by-lines it 1)
+                                #f)
+                            (if (or (< charpos (it-charpos it))
+                                    (and (= (it-what it) it-eob)
+                                         (= charpos (it-charpos it))))
+                                (begin
+                                  (set! visible-p #t)
+                                  (move-it-to it2 charpos -1 -1 -1 move-to-pos)
+                                  (set! x (it-current-x it2))
+                                  (if (and (= (it-ascent it2) 0)
+                                           (= (it-what it2) it-image)
+                                           (not (= (it-method it2) get-from-image))
+                                           (< (it-image-id it2) 0)
+                                           (> (it-max-ascent it2) 0))
+                                      (set! y (it-current-y it2))
+                                      (set! y (+ (it-current-y it2)
+                                                 (it-max-ascent it2)
+                                                 (- (it-ascent it2)))))
+                                  (set! rtop (max 0 (- (it-current-y it2))))
+                                  (let ((bottom (+ (it-current-y it2)
+                                                   (it-max-ascent it2)
+                                                   (it-max-descent it2))))
+                                    (set! rbot (max 0 (- bottom
+                                                         (it-last-visible-y it))))
+                                    (set! rowh (max 0 (- (min bottom
+                                                              (it-last-visible-y it))
+                                                         (max (max (it-current-y it2)
+                                                                   tab-line-px)
+                                                              0)))))
+                                  (set! vpos (it-vpos it2))))))
+                      (if visible-p
+                          (let ((hs (or (%window-hscroll window) 0)))
+                            (when (> hs 0)
+                              (set! x (- x (* (window-hscroll-limited window frame)
+                                              (frame-char-width frame)))))
+                            (list x y rtop rbot rowh vpos))
+                          #f))))))))
 
     (define (start-display it window pos)
       ;; GNU Emacs's `start_display` (`xdisp.c:3846`): initialize IT for

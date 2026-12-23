@@ -46772,3 +46772,42 @@ were updated to compare `display-pos-pos` of row start/end. The display
 suites were re-run green (`glyph`, `fringe`, `xdisp-iterator`, `mouse`,
 `window`, `window-state`, `scroll-bar`, `mode-line`, `window-display`,
 `tty-editor`, `pgtk`, `loadup`).
+
+## 2026-12-23 (redisplay repair, Phase 2v) — `pos_visible_p`
+
+`pos_visible_p` (`xdisp.c:1693`) is ported as `pos-visible-p` in
+`schemacs/xdisp.scm`. The C's returned bool plus six output parameters
+are one value here: `#f` when CHARPOS is not visible, otherwise
+`(X Y RTOP RBOT ROWH VPOS)`. CHARPOS is the C's integer with `-1` for
+"no position" (POS t in `pos-visible-in-window-p`). It covers the
+display-vector recomputation, the replaced-display-property branch
+(`string_from_display_spec`, `handle_display_spec` with a nil IT,
+`next/previous-single-char-property-change`), the end-of-window /
+partially-visible-row branch, and the final hscroll adjustment through
+`window_hscroll_limited`. `handle_display_spec` and
+`handle_single_display_spec` now accept a nil IT as the C's spec-only
+mode does (no `push_it`, no end-position computation, `(space ...)` in
+the text area returns 2, other valid specs return 1).
+
+Named departures:
+
+- Mode-line, header-line and tab-line heights are this renderer's row
+  geometry (`window-wants-tab-line` x frame line height, no header
+  line); the C's temporary `w->mode_line_height`/`header_line_height`/
+  `tab_line_height` fields and the `display_mode_line` calls that set
+  them are not carried (this tree has no such window slots).
+- `it->glyph_row->x` falls back to 0 when the window has no desired
+  matrix yet (`%pos-visible-row-x`); the C's frame always has one.
+- Bidi (scan direction, R2L mirroring), composition and line-number
+  glyphs are omitted; the C's bidi-only branches in the position checks
+  and the line-number width adjustment are absent.
+- A `start-display` position is an integer, not a mutable `text_pos`;
+  `handle_display_spec`'s probe does not write back a position, which
+  pos_visible_p ignores.
+
+`test/xdisp-iterator-test.scm` is 125: basic coordinates and row
+geometry, pos t (-1), last visible row and a position below it, positions
+before a window start, display strings, a control-character display
+vector, and an overlay before-string. The touched display suites
+(`xdisp-iterator`, `tty-editor`, `pgtk`, `mouse`, `mode-line`,
+`textprop`, `loadup`) pass.

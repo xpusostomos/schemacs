@@ -9744,6 +9744,7 @@
     pos-bol
     pos-eol
     pos-visible-in-window-p
+    pos-visible-p
     posn-area
     posn-at-point
     posn-at-x-y

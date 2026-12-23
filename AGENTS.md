@@ -32622,3 +32622,17 @@ iterator, mouse, window, window-state, scroll-bar, mode-line,
 window-display, tty-editor, pgtk, loadup) pass. Next: `pos_visible_p`,
 `auto-hscroll-mode`'s `current-line` (`x_incr`), then the production
 row-builder switch.
+
+# Handoff - redisplay repair Phase 2v: pos_visible_p
+# (2026-12-23)
+
+`pos_visible_p` is ported as `pos-visible-p window charpos` (result
+`#f` or `(X Y RTOP RBOT ROWH VPOS)`; `-1` is C's "no position"), with
+`handle_display_spec`/`handle_single_display_spec` accepting a nil IT
+for the spec-only probe. `test/xdisp-iterator-test.scm` is 125 and the
+display suites pass. Named departures: mode/tab line heights use the
+window geometry rather than temporary window height slots;
+`it-glyph_row->x` falls back to 0 without a desired matrix row; bidi,
+composition and line numbers are omitted. Next: `auto-hscroll-mode`'s
+`current-line` (`x_incr`) in `display_line`/`move_it_*`, then the
+production row-builder switch.
