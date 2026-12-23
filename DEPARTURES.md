@@ -46166,3 +46166,24 @@ character whose advance is zero is given 1 by the C's rule because our
 backend has no zero-width per-character metric path. Display-property
 and stretch/glyphless/image elements are still the next tranche.
 
+## 2026-12-23 (redisplay repair, Phase 2c) — `display_line` first tranche
+
+`display_line`, `append_space_for_newline`, `produce_special_glyphs`,
+`compute_line_metrics` and the iterator helpers are ported for the text
+area. Named gaps:
+
+- no bidi/R2L, line numbers, line/wrap prefixes, display/invisible
+  property handlers, overlay strings, margins, GUI fringe-overflow or
+  hscroll left-elision; `display_line` wraps at the edge for both wrap
+  modes (word-wrap's wrap point machinery is not carried yet);
+- `compute_line_metrics`' first-text-row physical-ascent adjustment is
+  not carried; `it->glyph_row` is not advanced by display_line (Scheme
+  has no row-pointer increment; the caller supplies the next row);
+- `extend_face_to_end_of_line` in this tranche calls the existing bridge
+  helper with the iterator's position and text width, so margin/fringe
+  extension and boxed/remapped defaults are the bridge behaviour until
+  the direct port;
+- `produce_special_glyphs` has no display-table or GUI stretch-align
+  branches, and continues to use the bridge's face token default.
+- Production still uses the bridge row builder.
+

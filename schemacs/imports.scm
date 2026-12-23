@@ -2530,6 +2530,7 @@
     any
     append-glyph
     append-key
+    append-space-for-newline
     apply-command
     apply-modifiers
     apply-partially
@@ -4609,6 +4610,7 @@
     completion-table-with-quoting
     completion-try-completion
     completions-header-string
+    compute-line-metrics
     compute-stop-pos
     concat
     cond*
@@ -4658,6 +4660,7 @@
     copy-interval-parent
     copy-intervals
     copy-intervals-to-string
+    copy-it
     copy-keymap
     copy-marker
     copy-overlay
@@ -5581,6 +5584,7 @@
     display-graphic-p
     display-hide-tip
     display-images-p
+    display-line
     display-menu-bar
     display-message-or-buffer
     display-monitor-attributes
@@ -9817,6 +9821,7 @@
     process-wait-descriptors
     processp
     produce-glyphs
+    produce-special-glyphs
     prog--text-at-point-or-region-p
     prog--text-at-point-p
     prog-fill-reindent-defun

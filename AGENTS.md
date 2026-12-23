@@ -32287,3 +32287,19 @@ flags, face, char) into the row's area vector. `test/xdisp-iterator-test.scm`
 is now 15 (x position, glyphs and widths across a tab, newline width 0).
 The production row builder still uses the bridge path until
 `display_line` lands.
+
+# Redisplay repair, Phase 2c: `display_line` first tranche (2026-12-23)
+
+`display_line`, `append_space_for_newline`, `produce_special_glyphs`,
+`compute_line_metrics`, `take_vertical_position_into_account`,
+`update-row-metrics-from-it!` and `copy_it` (`SAVE_IT`) are in the
+iterator section of `xdisp.scm`. The display-line tranche covers plain
+text, faces, tabs, newlines, window wrap and truncation on the text
+area, plus the row hash/metrics and next-row iterator state; it passes
+the tests in `test/xdisp-iterator-test.scm` (24 now; row start/end, newline
+space, empty row, wrapped continuation glyph, truncated truncation
+glyph). Production still uses the bridge row builder. Not yet carried in
+this function: bidi/R2L, line numbers, line/wrap prefixes, display and
+invisible properties, overlay strings, margins, word-wrap wrap points,
+hscroll's left-truncation pass, cursor placement and advancing
+`glyph_row` (caller supplies each row). Named in DEPARTURES.md.

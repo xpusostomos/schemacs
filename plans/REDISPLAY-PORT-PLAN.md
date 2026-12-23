@@ -162,5 +162,11 @@ Port Emacs's glyph-string driver:
   producer (`append_glyph`, `take_vertical_position_into_account`,
   `produce_glyphs` for characters/newline/tab using the display's
   `face-text-width`/`face-metrics` and the display face-attribute cache).
-  The bridge row builder remains the production path until `display_line`
-  and the remaining property handlers land.
+  `display_line` (first tranche), `append_space_for_newline`,
+  `produce_special_glyphs`, `compute_line_metrics`,
+  `take_vertical_position_into_account` and `copy_it` (`SAVE_IT`) are
+  ported too: plain text, faces, tabs, newlines, window wrap and
+  truncation build a row and compute its hash. The bridge row builder
+  remains the production path until display/invisible/overlay property
+  handlers, word-wrap wrap points, margins/fringes/mode lines and the
+  update path land.
