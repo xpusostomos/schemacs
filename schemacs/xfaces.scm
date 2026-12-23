@@ -70,6 +70,11 @@
     ;; `font-family-list` (`font.c:4442`), for the `:family` values of a
     ;; window-system frame.
     (only (schemacs font) font-family-list)
+    ;; The realized-face registry (`FACE_FROM_ID` and `lookup_face`'s
+    ;; cache, which live in dispnew here) for `smaller_face` and
+    ;; `face_with_height` (`xfaces.c:5296`, `:5355`).
+    (only (schemacs dispnew)
+          lookup-face realized-face-attributes face-metrics)
     ;; `(inexact->exact (truncate ...))' for a resolved relative height.
     (only (guile) inexact->exact))
 
@@ -90,6 +95,9 @@
    *tty-weight-table*
    defined-colors
    color-values
+   face-with-height
+   smaller-face
+   face-absolute-height
    )
 
   (begin
@@ -180,6 +188,99 @@
                              (inexact->exact (truncate (* value was)))
                              value))))
                      (else (attributes-set to (car names) value))))))))))
+
+    (define (attributes-remove attrs attribute)
+      ;; ATTRS without ATTRIBUTE. Used where C's `font_clear_prop`
+      ;; drops the `:font` attribute (`font.c:3118`); this tree has no
+      ;; separate `:font` lface attribute, so it is normally a no-op.
+      (let loop ((rest attrs) (acc '()))
+        (cond ((not (and (pair? rest) (pair? (cdr rest))))
+               (reverse acc))
+              ((eq? (car rest) attribute)
+               (loop (cddr rest) acc))
+              (else (loop (cddr rest)
+                          (cons (cadr rest) (cons (car rest) acc)))))))
+
+    (define (default-face-absolute-height)
+      ;; The default face's absolute `:height' - Emacs's
+      ;; `f->lface[LFACE_HEIGHT_INDEX]` on the default face. The tree's
+      ;; `default' face carries `:height' once the display has realized
+      ;; it (pgtk-ensure-font! sets it from the frame font); a display
+      ;; that never did (the headless test display) has the single
+      ;; terminal character unit, 1.
+      ;;--------------------------------------------------------------
+      (let* ((attrs (merge-face-ref 'default (face-attributes-empty)))
+             (h (attribute-value attrs ':height)))
+        (if (and (integer? h) (exact? h)) h 1)))
+
+    (define (face-absolute-height display face-id)
+      ;; The absolute `:height' of realized face FACE-ID on DISPLAY.
+      ;; Realized faces carry an absolute height; a face whose
+      ;; attributes say none uses the default face's, as the C's
+      ;; realized lface always holds a fixnum.
+      ;;--------------------------------------------------------------
+      (let* ((attrs (realized-face-attributes display face-id))
+             (h (if attrs
+                    (attribute-value attrs ':height)
+                    *undefined-face-attribute*)))
+        (cond
+         ((and (integer? h) (exact? h)) h)
+         ((real? h)
+          (inexact->exact (truncate (* h (default-face-absolute-height)))))
+         (else (default-face-absolute-height)))))
+
+    (define (face-with-height display face-id height)
+      ;; GNU Emacs's `face_with_height` (`xfaces.c:5355`): "Return a
+      ;; face ... like the face with id FACE_ID ... but has height
+      ;; HEIGHT." HEIGHT is the absolute `:height' value (in tenths of
+      ;; a point, an exact integer); `font_clear_prop` clears the font
+      ;; size attribute, which is the `:font' member here.
+      ;;--------------------------------------------------------------
+      (if (or (not (number? height)) (<= height 0))
+          face-id
+          (let ((attrs (realized-face-attributes display face-id)))
+            (if (not attrs)
+                face-id
+                (let* ((attrs (attributes-remove attrs ':font))
+                       (attrs (attributes-set attrs ':height height)))
+                  (lookup-face display attrs))))))
+
+    (define (smaller-face display face-id steps)
+      ;; GNU Emacs's `smaller_face` (`xfaces.c:5296`): "Return a face
+      ;; ... like the face with id FACE_ID on frame F, but has a font
+      ;; that is STEPS steps smaller. STEPS < 0 means larger."
+      ;;
+      ;; The C walks in half-point steps and counts a step each time the
+      ;; realized font's height actually changes on that side; the
+      ;; display's `face-metrics` is what FONT_HEIGHT answers here.
+      ;;--------------------------------------------------------------
+      (let* ((attrs (or (realized-face-attributes display face-id)
+                        (face-attributes-empty)))
+             (delta (if (< steps 0) 5 -5))
+             (steps (abs steps))
+             (pt (face-absolute-height display face-id))
+             (last-pt pt)
+             (last-height (let ((m (face-metrics display attrs)))
+                            (+ (car m) (cdr m))))
+             (new-face-id face-id))
+        (let loop ((steps steps) (pt pt) (last-pt last-pt)
+                   (last-height last-height) (new-face-id new-face-id))
+          (if (and (> steps 0)
+                   (> (+ pt delta) 0)
+                   (< (abs (- last-pt pt)) 100))
+              (let* ((pt2 (+ pt delta))
+                     (attrs2 (attributes-set attrs ':height pt2))
+                     (fid2 (lookup-face display attrs2))
+                     (r2 (or (realized-face-attributes display fid2)
+                             attrs2))
+                     (m (face-metrics display r2))
+                     (h (+ (car m) (cdr m))))
+                (if (if (< delta 0)
+                        (< h last-height)
+                        (> h last-height))
+                    (loop (- steps 1) pt2 pt2 h fid2)
+                    (loop steps pt2 last-pt last-height fid2)))
+              new-face-id))))
 
     (define (face-remapping-alist)
       ;; GNU Emacs's `Vface_remapping_alist' (`xfaces.c:2141'), which is

@@ -7325,6 +7325,7 @@
     extend-fill-token
     external-debugging-output
     face->attribute
+    face-absolute-height
     face-all-attributes
     face-at-buffer-position
     face-at-point
@@ -7369,6 +7370,7 @@
     face-text-width
     face-user-default-spec
     face-valid-attribute-values
+    face-with-height
     facep
     fboundp
     fetch-char
@@ -11549,6 +11551,7 @@
     slot-exists-p
     slot-makeunbound
     slot-value
+    smaller-face
     smallest-font-height
     smath
     smax

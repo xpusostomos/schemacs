@@ -34,7 +34,7 @@
     ;; coordinates arrive as inexact numbers and every cell here
     ;; is an exact one - `pgtk.sld''s `pgtk-ensure-surface!' makes
     ;; the same conversion for the same reason.
-    (only (guile) delq filter sort string<? inexact->exact format cdddr logxor
+    (only (guile) delq filter sort string<? inexact->exact format cdddr logxor eval current-module
           make-hash-table hashq-set! hashq-ref hashq-remove!
           make-weak-key-hash-table
           ;; `string-pixel-width` measures the widest line of a string
@@ -582,7 +582,8 @@
           *window-system* face-attribute)
     (only (schemacs xfaces)
           attribute-value face-attributes-empty face-realized-attributes
-          merge-face-ref merge-face-vectors)
+          merge-face-ref merge-face-vectors
+          face-with-height smaller-face face-absolute-height)
     )
 
   (export
@@ -6055,7 +6056,8 @@ buffer size, the line number and the column number."
                             paragraph-embedding multibyte
                             string-from-display-prop string-from-prefix-prop
                             display-ellipsis avoid-cursor from-disp-prop
-                            line-wrap voffset space-width font-height)
+                            line-wrap voffset space-width font-height
+                            slice-x slice-y slice-width slice-height)
       it-stack-entry?
       (string it-stack-entry-string set-it-stack-entry-string!)
       (string-nchars it-stack-entry-string-nchars
@@ -6093,12 +6095,18 @@ buffer size, the line number and the column number."
       (voffset it-stack-entry-voffset set-it-stack-entry-voffset!)
       (space-width it-stack-entry-space-width set-it-stack-entry-space-width!)
       (font-height it-stack-entry-font-height
-                   set-it-stack-entry-font-height!))
+                   set-it-stack-entry-font-height!)
+      (slice-x it-stack-entry-slice-x set-it-stack-entry-slice-x!)
+      (slice-y it-stack-entry-slice-y set-it-stack-entry-slice-y!)
+      (slice-width it-stack-entry-slice-width
+                   set-it-stack-entry-slice-width!)
+      (slice-height it-stack-entry-slice-height
+                    set-it-stack-entry-slice-height!))
 
     (define (make-it-stack-entry)
       (%make-it-stack-entry #f 0 0 0 0 0 -1 #f 0 0 #f glyph-area-text
                             get-from-buffer 0 #f #f #f #f #f #f
-                            truncate 0 #f #f))
+                            truncate 0 #f #f #f #f #f #f))
 
     ;; `struct it` (`dispextern.h:2430`). The bidi, composition and
     ;; image/xwidget sub-structures are omitted - none is carried here -
@@ -6132,7 +6140,8 @@ buffer size, the line number and the column number."
        vpos hpos lnum lnum-width
        lnum-pixel-width pt-lnum stretch-adjust left-user-fringe-bitmap
        right-user-fringe-bitmap left-user-fringe-face-id right-user-fringe-face-id bidi
-       paragraph-embedding min-width-property min-width-start)
+       paragraph-embedding min-width-property min-width-start
+       slice-x slice-y slice-width slice-height)
       it?
       (window it-window set-it-window!)
       (w it-w set-it-w!)
@@ -6263,7 +6272,11 @@ buffer size, the line number and the column number."
       (paragraph-embedding it-paragraph-embedding
                            set-it-paragraph-embedding!)
       (min-width-property it-min-width-property set-it-min-width-property!)
-      (min-width-start it-min-width-start set-it-min-width-start!))
+      (min-width-start it-min-width-start set-it-min-width-start!)
+      (slice-x it-slice-x set-it-slice-x!)
+      (slice-y it-slice-y set-it-slice-y!)
+      (slice-width it-slice-width set-it-slice-width!)
+      (slice-height it-slice-height set-it-slice-height!))
 
     (define (make-it)
       (%make-it
@@ -6293,7 +6306,8 @@ buffer size, the line number and the column number."
        0 0 0 0
        0 0 0 0
        0 -1 -1 0
-       0 #f 0))
+       0 #f 0
+       #f #f #f #f))
 
     (define (copy-it it)
       ;; A value copy of an iterator record, the C's `SAVE_IT`.
@@ -6405,6 +6419,10 @@ buffer size, the line number and the column number."
         (set-it-paragraph-embedding! c (it-paragraph-embedding it))
         (set-it-min-width-property! c (it-min-width-property it))
         (set-it-min-width-start! c (it-min-width-start it))
+        (set-it-slice-x! c (it-slice-x it))
+        (set-it-slice-y! c (it-slice-y it))
+        (set-it-slice-width! c (it-slice-width it))
+        (set-it-slice-height! c (it-slice-height it))
         c))
 
 
@@ -6521,6 +6539,10 @@ buffer size, the line number and the column number."
         (set-it-paragraph-embedding! c (it-paragraph-embedding it))
         (set-it-min-width-property! c (it-min-width-property it))
         (set-it-min-width-start! c (it-min-width-start it))
+        (set-it-slice-x! c (it-slice-x it))
+        (set-it-slice-y! c (it-slice-y it))
+        (set-it-slice-width! c (it-slice-width it))
+        (set-it-slice-height! c (it-slice-height it))
         dst))
     (define (it-charpos it)
       (display-pos-pos (it-current it)))
@@ -6592,6 +6614,10 @@ buffer size, the line number and the column number."
         (set-it-stack-entry-paragraph-embedding!
          p (it-paragraph-embedding it))
         (set-it-stack-entry-from-disp-prop! p (it-from-disp-prop it))
+        (set-it-stack-entry-slice-x! p (it-slice-x it))
+        (set-it-stack-entry-slice-y! p (it-slice-y it))
+        (set-it-stack-entry-slice-width! p (it-slice-width it))
+        (set-it-stack-entry-slice-height! p (it-slice-height it))
         (set-it-sp! it (+ sp 1))))
 
     (define (it-pop! it)
@@ -6645,6 +6671,10 @@ buffer size, the line number and the column number."
         (set-it-paragraph-embedding!
          it (it-stack-entry-paragraph-embedding p))
         (set-it-from-disp-prop! it (it-stack-entry-from-disp-prop p))
+        (set-it-slice-x! it (it-stack-entry-slice-x p))
+        (set-it-slice-y! it (it-stack-entry-slice-y p))
+        (set-it-slice-width! it (it-stack-entry-slice-width p))
+        (set-it-slice-height! it (it-stack-entry-slice-height p))
         (set-it-align-visually! it #f)
         (when from-display-prop
           ;; `iterate_out_of_display_property`'s bidi resync is absent
@@ -6838,41 +6868,248 @@ buffer size, the line number and the column number."
             (if (string? object) (string-length object)
                 (buffer-zv (current-buffer))))))
 
-    (define (handle-single-display-spec it spec object overlay start-pos bufpos
-                                        display-replaced frame-window)
-      ;; GNU Emacs's `handle_single_display_spec` (`xdisp.c:6121`), the
-      ;; subset this tree carries: strings, margins, and the two fringe
-      ;; bitmaps. `(height ...)`, `(space-width ...)`, `(slice ...)`,
-      ;; `(raise ...)`, `(when ...)` and `(space ...)` are named gaps
-      ;; (see DEPARTURES.md). Value is nonzero when SPEC replaces the
-      ;; display of the text it covers.
+    (define (display-eval-form form bindings)
+      ;; GNU Emacs's `dsafe_eval` (`xdisp.c:3170`) and the `specbind`
+      ;; block in `handle_single_display_spec` (`:6160`): evaluate FORM
+      ;; with the named bindings, answering Emacs nil (#f) on an error.
+      ;;
+      ;; **Departure**: Scheme has no `specbind`; the bindings are
+      ;; lambda parameters of the evaluated expression, so a direct
+      ;; reference to one of them works while a function FORM calls does
+      ;; not see them dynamically (DEPARTURES.md, Phase 2j).
       ;;--------------------------------------------------------------
-      (cond
-       ((and (pair? spec) (eq? (car spec) 'height) (pair? (cdr spec))) 0)
-       ((and (pair? spec) (eq? (car spec) 'space-width) (pair? (cdr spec)))
-        (when (and it (it-frame-window-p it))
-          (let ((value (cadr spec)))
-            (when (and (number? value) (> value 0))
-              (set-it-space-width! it value))))
-        0)
-       ((and (pair? spec) (eq? (car spec) 'slice)) 0)
-       ((and (pair? spec) (eq? (car spec) 'raise) (pair? (cdr spec)))
-        (when (and it (it-frame-window-p it))
-          (let ((value (cadr spec)))
-            (when (number? value)
-              (let* ((display (current-display))
-                     (attrs (or (realized-face-attributes
-                                 display (it-face-id it))
-                                (default-face-attrs)))
-                     (m (face-metrics display attrs))
-                     (total (+ (car m) (cdr m)))
-                     (h (if (> total 0)
-                            total
-                            (frame-char-height (it-f it)))))
-                (set-it-voffset! it (- (it-truncate (* value h))))))))
-        0)
-       ((and (pair? spec) (eq? (car spec) 'when)) 0)
-       ((and it (it-string-from-display-prop it)) 0)
+      (guard (e (else #f))
+        (cond
+         ((or (string? form) (number? form) (char? form) (boolean? form))
+          form)
+         ((null? form) '())
+         (else
+          (let* ((params (map car bindings))
+                 (args (map cdr bindings))
+                 (proc (eval (list 'lambda params form) (current-module))))
+            (apply proc args))))))
+
+    (define (display-min-width it charpos object width-spec)
+      ;; GNU Emacs's `display_min_width` (`xdisp.c:5773`): "Handle
+      ;; 'display' property '(min-width (WIDTH))' at CHARPOS in OBJECT."
+      ;; Converts the width still missing from `it->min_width_start` to
+      ;; `it->current_x` into a stretch glyph. Widths are in pixels on a
+      ;; window-system frame and in columns on a terminal, as the C's
+      ;; two branches are.
+      ;;--------------------------------------------------------------
+      (let ((stringp (string? object)))
+        (when (and (not (emacs-nil? (it-min-width-property it)))
+                   (not (eq? width-spec (it-min-width-property it))))
+          (let ((at-end
+                 (if stringp
+                     (or (and (= charpos 0)
+                              (not (eq? (it-min-width-property it)
+                                        (get-display-property
+                                         0 'min-width object))))
+                         (and (> charpos 0)
+                              (eq? (it-min-width-property it)
+                                   (get-display-property
+                                    (- charpos 1) 'min-width object))))
+                     (and (> charpos (buffer-begv (current-buffer)))
+                          (eq? (it-min-width-property it)
+                               (get-display-property
+                                (- charpos 1) 'min-width object))))))
+            (when at-end
+              (let ((w #f))
+                (if (it-frame-window-p it)
+                    (let* ((width-spec (car (it-min-width-property it)))
+                           (r (it-calc-pixel-width-or-height
+                               it width-spec #t -1))
+                           (width (- (cadr r)
+                                     (- (it-current-x it)
+                                        (it-min-width-start it)))))
+                      (when (and (car r) (> width 0)
+                                 (not (and (= (it-line-wrap it) truncate)
+                                           (> (+ (it-current-x it) width)
+                                              (it-last-visible-x it)))))
+                        (set! w (it-truncate width))))
+                    (let* ((width-spec (car (it-min-width-property it)))
+                           (r (it-calc-pixel-width-or-height
+                               it width-spec #t -1))
+                           (col-width (max 1 (frame-char-width (it-f it))))
+                           (width (- (cadr r)
+                                     (quotient (- (it-current-x it)
+                                                  (it-min-width-start it))
+                                               col-width))))
+                      (when (and (car r) (> width 0)
+                                 (not (and (= (it-line-wrap it) truncate)
+                                           (> (+ (it-current-x it) width)
+                                              (it-last-visible-x it)))))
+                        (set! w (it-truncate width)))))
+                (when w
+                  (set-it-object! it (list 'space ':width w))
+                  (produce-stretch-glyph it)
+                  (if (= (it-area it) glyph-area-text)
+                      (begin
+                        (set-it-current-x!
+                         it (+ (it-current-x it) (it-pixel-width it)))
+                        (when (and (> (it-continuation-lines-width it) 0)
+                                   (it-string-from-prefix-prop it))
+                          (set-it-wrap-prefix-width! it (it-current-x it))))))
+                (set-it-min-width-property! it #f)))))
+        ;; "We're at the start of a `min-width' sequence -- record the
+        ;; position and the property."
+        (when (pair? width-spec)
+          (let ((at-start
+                 (if stringp
+                     (and (= charpos 0)
+                          (not (eq? (it-min-width-property it)
+                                    (get-display-property
+                                     0 'min-width object))))
+                     (or (= charpos (buffer-begv (current-buffer)))
+                         (and (> charpos (buffer-begv (current-buffer)))
+                              (not (eq? width-spec
+                                        (get-display-property
+                                         (- charpos 1) 'min-width object))))))))
+            (when at-start
+              (set-it-min-width-property! it width-spec)
+              (set-it-min-width-start! it (it-current-x it)))))))
+
+    (define (handle-single-display-spec it spec object overlay start-pos bufpos
+                                        display-replaced frame-window enable-eval)
+      ;; GNU Emacs's `handle_single_display_spec` (`xdisp.c:6121`): the
+      ;; `when`, `height`, `space-width`, `min-width`, `slice`, `raise`,
+      ;; fringe, margin, string and `(space ...)` display specs. Value
+      ;; is nonzero when SPEC replaces the display of the text it
+      ;; covers. ENABLE-EVAL is the C's enable_eval_p.
+      ;;--------------------------------------------------------------
+      (if (and (pair? spec) (eq? (car spec) 'when)
+               (not (pair? (cdr spec))))
+          0
+          (let* ((when-form
+                  (if (and (pair? spec) (eq? (car spec) 'when))
+                      (let ((rest (cdr spec)))
+                        (set! spec (cddr spec))
+                        (car rest))
+                      #t))
+                 (form
+                  (cond
+                   ((emacs-nil? when-form) when-form)
+                   ((eq? when-form #t) when-form)
+                   (enable-eval
+                    (display-eval-form
+                     when-form
+                     (list (cons 'object (if (emacs-nil? object)
+                                             (current-buffer)
+                                             object))
+                           (cons 'position start-pos)
+                           (cons 'buffer-position bufpos))))
+                   (else #f))))
+            (if (emacs-nil? form)
+                0
+                (cond
+                 ((and (pair? spec) (eq? (car spec) 'height)
+                       (pair? (cdr spec)))
+                  (when (and it (it-frame-window-p it))
+                    (let ((font-height (cadr spec)))
+                      (set-it-font-height!
+                       it (and (not (emacs-nil? font-height)) font-height))
+                      (if (not (emacs-nil? font-height))
+                          (let* ((display (current-display))
+                                 (face-id (it-face-id it))
+                                 (new-height -1))
+                            (cond
+                             ((and (pair? font-height)
+                                   (memq (car font-height) '(+ -))
+                                   (pair? (cdr font-height))
+                                   (integer? (cadr font-height))
+                                   (exact? (cadr font-height))
+                                   (>= (cadr font-height) 0))
+                              (let ((steps (cadr font-height)))
+                                (when (eq? (car font-height) '+)
+                                  (set! steps (- steps)))
+                                (set-it-face-id!
+                                 it (smaller-face display face-id steps))))
+                             ((and (procedure? font-height) enable-eval)
+                              (let ((height
+                                     (guard (e (else #f))
+                                       (font-height
+                                        (face-absolute-height
+                                         display face-id)))))
+                                (when (number? height)
+                                  (set! new-height
+                                        (it-truncate height)))))
+                             ((number? font-height)
+                              (let* ((default-token
+                                      (lookup-face display
+                                                   (default-face-attrs)))
+                                     (default-height
+                                      (face-absolute-height
+                                       display default-token)))
+                                (set! new-height
+                                      (it-truncate
+                                       (* font-height default-height)))))
+                             (enable-eval
+                              (let ((value
+                                     (display-eval-form
+                                      font-height
+                                      (list
+                                       (cons 'height
+                                             (face-absolute-height
+                                              display face-id))))))
+                                (when (number? value)
+                                  (set! new-height
+                                        (it-truncate value))))))
+                            (when (> new-height 0)
+                              (set-it-face-id!
+                               it (face-with-height display
+                                                    (it-face-id it)
+                                                    new-height)))))))
+                  0)
+                 ((and (pair? spec) (eq? (car spec) 'space-width)
+                       (pair? (cdr spec)))
+                  (when (and it (it-frame-window-p it))
+                    (let ((value (cadr spec)))
+                      (when (and (number? value) (> value 0))
+                        (set-it-space-width! it value))))
+                  0)
+                 ((and (pair? spec) (eq? (car spec) 'min-width)
+                       (pair? (cdr spec))
+                       (pair? (cadr spec)))
+                  (when it
+                    (let ((pos (if (string? object)
+                                   (it-string-charpos it)
+                                   bufpos)))
+                      (display-min-width it pos object (cadr spec))))
+                  0)
+                 ((and (pair? spec) (eq? (car spec) 'slice))
+                  (when (and it (it-frame-window-p it))
+                    (let ((tem (cdr spec)))
+                      (when (pair? tem)
+                        (set-it-slice-x! it (car tem))
+                        (set! tem (cdr tem))
+                        (when (pair? tem)
+                          (set-it-slice-y! it (car tem))
+                          (set! tem (cdr tem))
+                          (when (pair? tem)
+                            (set-it-slice-width! it (car tem))
+                            (set! tem (cdr tem))
+                            (when (pair? tem)
+                              (set-it-slice-height! it (car tem))))))))
+                  0)
+                 ((and (pair? spec) (eq? (car spec) 'raise)
+                       (pair? (cdr spec)))
+                  (when (and it (it-frame-window-p it))
+                    (let ((value (cadr spec)))
+                      (when (number? value)
+                        (let* ((display (current-display))
+                               (attrs (or (realized-face-attributes
+                                           display (it-face-id it))
+                                          (default-face-attrs)))
+                               (m (face-metrics display attrs))
+                               (total (+ (car m) (cdr m)))
+                               (h (if (> total 0)
+                                      total
+                                      (frame-char-height (it-f it)))))
+                          (set-it-voffset!
+                           it (- (it-truncate (* value h))))))))
+                  0)
+                 ((and it (it-string-from-display-prop it)) 0)
        (else
         (let* ((start start-pos)
                (end (if overlay
@@ -7004,14 +7241,19 @@ buffer size, the line number and the column number."
                                 0))))
                     (begin
                       (set-it-object-pos! it object start)
-                      0))))))))))
+                      0)))))))))))))
 
     (define (handle-display-spec it spec object overlay start-pos bufpos
                                  display-replaced frame-window)
       ;; GNU Emacs's `handle_display_spec` (`xdisp.c:5980`): a single
-      ;; spec, a list of specs, or a vector of them.
+      ;; spec, a list of specs, or a vector of them, with the C's
+      ;; `(disable-eval PROP)` wrapper.
       ;;--------------------------------------------------------------
-      (let ((replacing 0))
+      (let ((enable-eval #t)
+            (replacing 0))
+        (when (and (pair? spec) (eq? (car spec) 'disable-eval))
+          (set! enable-eval #f)
+          (set! spec (if (pair? (cdr spec)) (cadr spec) #f)))
         (cond
          ((and (pair? spec)
                (not (memq (car spec)
@@ -7024,7 +7266,7 @@ buffer size, the line number and the column number."
             (when (pair? rest)
               (let ((rv (handle-single-display-spec
                          it (car rest) object overlay start-pos bufpos
-                         replacing frame-window)))
+                         replacing frame-window enable-eval)))
                 (when (not (zero? rv))
                   (set! replacing rv)
                   (if (string? object)
@@ -7035,7 +7277,7 @@ buffer size, the line number and the column number."
             (when (< i (vector-length spec))
               (let ((rv (handle-single-display-spec
                          it (vector-ref spec i) object overlay start-pos
-                         bufpos replacing frame-window)))
+                         bufpos replacing frame-window enable-eval)))
                 (when (not (zero? rv))
                   (set! replacing rv)
                   (if (string? object)
@@ -7045,7 +7287,7 @@ buffer size, the line number and the column number."
           (set! replacing
                 (handle-single-display-spec
                  it spec object overlay start-pos bufpos
-                 replacing frame-window))))
+                 replacing frame-window enable-eval))))
         replacing))
 
     (define (handle-display-prop it)
@@ -7063,11 +7305,23 @@ buffer size, the line number and the column number."
              (propval (car result))
              (overlay (cdr result)))
         ;; Reset the iterator values set from display property values.
+        (set-it-slice-x! it #f)
+        (set-it-slice-y! it #f)
+        (set-it-slice-width! it #f)
+        (set-it-slice-height! it #f)
         (set-it-space-width! it #f)
         (set-it-font-height! it #f)
         (set-it-voffset! it 0)
         (if (not (it-string-from-display-prop it))
             (set-it-area! it glyph-area-text))
+        ;; Handle min-width ends.
+        (when (and (not (emacs-nil? (it-min-width-property it)))
+                   (emacs-nil? (%find-display-property propval 'min-width)))
+          (let* ((pos (if is-string start-pos bufpos))
+                 (start (if is-string 0 (buffer-begv (current-buffer)))))
+            (when (or (> pos start)
+                      (and is-string (= (it-sp it) 0)))
+              (display-min-width it pos object #f))))
         (if (emacs-nil? propval)
             handled-normally
             (let ((replaced (handle-display-spec
@@ -7797,6 +8051,7 @@ buffer size, the line number and the column number."
           (if (>= overlay-index 0)
               (if (>= (it-string-charpos it) (string-length str))
                   (begin
+                    (display-min-width it (it-string-charpos it) str #f)
                     (set-it-ellipsis! it #f)
                     (next-overlay-string it)
                     (when (it-ellipsis it)
@@ -7806,6 +8061,7 @@ buffer size, the line number and the column number."
               (if (>= (it-string-charpos it) (it-end-charpos it))
                   (when (and (= (it-string-charpos it) (string-length str))
                              (> (it-sp it) 0))
+                    (display-min-width it (it-string-charpos it) str #f)
                     (it-pop! it)
                     (when (= (it-method it) get-from-string)
                       (set-iterator-to-next it reseat-p)))
@@ -8013,6 +8269,10 @@ buffer size, the line number and the column number."
         (set-it-paragraph-embedding! it 0)
         (set-it-min-width-property! it #f)
         (set-it-min-width-start! it 0)
+        (set-it-slice-x! it #f)
+        (set-it-slice-y! it #f)
+        (set-it-slice-width! it #f)
+        (set-it-slice-height! it #f)
         (set-it-face-id! it base-token)
         (when charpos
           (set-it-stop-charpos! it charpos)
@@ -8170,17 +8430,17 @@ buffer size, the line number and the column number."
        ((pair? prop)
         (let ((head (car prop)) (tail (cdr prop)))
           (cond
-           ((and (symbol? head) (memq head '(plus minus)))
+           ((and (symbol? head) (memq head '(+ -)))
             (let loop ((rest tail) (acc 0) (first #t))
               (if (not (pair? rest))
-                  (ok (if (eq? head 'minus) (- acc) acc) align-to)
+                  (ok (if (eq? head '-) (- acc) acc) align-to)
                   (let ((r (it-calc-pixel-width-or-height
                             it (car rest) width-p align-to)))
                     (if (not (car r))
                         (no)
                         (loop (cdr rest)
                               (if first
-                                  (* (if (eq? head 'minus) -1 1) (cadr r))
+                                  (* (if (eq? head '-) -1 1) (cadr r))
                                   (+ acc (cadr r)))
                               #f))))))
            ((number? head)

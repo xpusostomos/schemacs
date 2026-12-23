@@ -32415,3 +32415,31 @@ the remaining sub-spec gaps. Tests: existing iterator 40 pass (margin
 single-character test now goes through the area branch). Next: height/
 slice/min-width/when, line/wrap prefixes and line numbers, mode/echo
 lines, then update/draw.
+
+# Handoff - redisplay repair Phase 2j: height, slice, min-width, when
+# (2026-12-23)
+
+`handle_single_display_spec` now carries the remaining non-image
+display sub-specs: `(height ...)` with `face_with_height` /
+`smaller_face` / `face-absolute-height` in `(schemacs xfaces)`,
+`(slice ...)` fields on `<it>` (saved through push/pop),
+`(min-width (WIDTH))` with `display_min_width`, and `(when FORM . VALUE)`
+with `(disable-eval PROP)`; `handle_display_spec` passes the C's
+`enable_eval_p`. A real bug in Phase 2h was found: `it-calc-pixel-width-or-height`
+checked `plus`/`minus` where Emacs's symbols are `+` and `-`.
+
+`test/xdisp-iterator-test.scm` is 55 with a `<gui-test-display>` subclass
+of `<test-display>` (`window-system-display?` true, `face-metrics`
+height-based) pinning height, space-width, raise and slice; the
+headless tests pin min-width, `when`, disable-eval and `(space :width (+ 2 3))`.
+
+Named departures (DEPARTURES.md, Phase 2j): `display-eval-form` evaluates
+in `(current-module)` with `object`/`position`/`buffer-position`/`height`
+as lambda parameters (lexical, not dynamic; no redisplay error log);
+`display_min_width` uses text-property lookup; slice fields have no
+image consumer yet; `face-absolute-height` falls back to 1 when a display
+never realized the default face height.
+
+The production row path is still the bridge builder; `display_string`,
+line/wrap prefixes, line numbers, `move_it_*` and the update/draw phases
+remain.

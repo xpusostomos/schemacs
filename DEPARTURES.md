@@ -46403,3 +46403,55 @@ these two branches are not directly exercised by the iterator suite.
 Remaining display sub-spec gaps: `(height ...)` (needs `smaller_face` /
 `face_with_height`), `(slice ...)`, `(min-width ...)` and `(when ...)`
 evaluation; no line/wrap prefixes or line numbers in `display_line` yet.
+
+## 2026-12-23 (redisplay repair, Phase 2j) — height, slice, min-width, `when` and the `+`/`-` symbols
+
+`handle_single_display_spec` now carries the rest of the display
+sub-specs: `(height ...)` with the C's `smaller_face` /
+`face_with_height` and its numeric, `(+ N)`/`(- N)`, function and
+evaluated forms; `(slice X Y WIDTH HEIGHT)` storing the four fields on
+`struct it` (and saving them through `push_it`/`pop_it`); `(min-width
+(WIDTH))` with `display_min_width` and the `get-display-property`
+lookup; and `(when FORM . VALUE)` with `(disable-eval PROP)`.
+`display_min_width` is called from `handle_display_prop` when a
+min-width run ends and from `set_iterator_to_next` when a string or
+overlay string ends, producing a stretch glyph through
+`produce_stretch_glyph` and advancing `current_x` (and
+`wrap_prefix_width` under a prefix) as the C does.
+
+**A bug this pass found in the Phase 2h code**: `it-calc-pixel-width-or-height`
+tested the list heads `plus`/`minus`; Emacs's symbols are `+` and `-`.
+A `(space :width (+ 2 3))` expression fell through to "no". Fixed, and
+tested.
+
+`smaller_face` and `face_with_height` are in `(schemacs xfaces)` with
+`face-absolute-height`, using the display's `face-metrics` for
+`FONT_HEIGHT`; the display-side face cache (`lookup_face`) is dispnew's
+here, so xfaces imports it.
+
+Named departures:
+
+- `display-eval-form` is `dsafe_eval`'s contract with Scheme's `eval`
+  in `(current-module)`: the C's `specbind` of `object`, `position`,
+  `buffer-position` (and `height`) is a lambda parameter list around
+  the form. A form naming them directly works; a function it calls does
+  not see them dynamically (Scheme has no dynamic symbol binding). An
+  error answers Emacs nil, without the "Error during redisplay" log
+  entry. The same lexical-binding departure applies to a
+  function-valued `(height ...)` form.
+- `display_min_width` reads the `display` property through the tree's
+  `get-display-property` (text properties of the buffer or string);
+  the C passes a window for a buffer, whose `Fget_text_property` reads
+  the buffer's text.
+- `(slice ...)` stores its fields for images/composition; neither
+  exists in this tree, so no consumer reads them yet (and no glyph
+  slice field is carried on `<glyph>`).
+- `face_with_height`'s `font_clear_prop` only removes a `:font` member
+  if one is present; this tree has no separate `:font` lface attribute.
+  `face-absolute-height` falls back to the default face's absolute
+  height and then 1 when a display (the headless test display) has not
+  realized a `:height` on the default face; a Gtk frame does set it
+  from the frame font.
+- `handle_single_display_spec`'s display-spec list and vector walk now
+  carries `enable_eval_p` as the C does, and `handle_display_spec`
+  strips `(disable-eval PROP)`.

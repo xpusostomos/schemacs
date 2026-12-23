@@ -196,6 +196,10 @@ Port Emacs's glyph-string driver:
   `produce-stretch-glyph`, `next-element-from-stretch`, and the
   `handle_single_display_spec` space branch).
 - Phase 2i is done: `display_line`'s margin-area branch and the
-  `(space-width ...)` / `(raise ...)` non-replacing display specs. The
-  remaining display sub-specs (`height`, `slice`, `min-width`, `when`),
-  prefixes/line numbers and `move_it_*` remain.
+  `(space-width ...)` / `(raise ...)` non-replacing display specs.
+- Phase 2j is done: `(height ...)` (with `smaller_face` /
+  `face_with_height`), `(slice ...)`, `(min-width (WIDTH))` (with
+  `display_min_width` and its end checks), `(when FORM . VALUE)` and
+  `(disable-eval PROP)`; the `+`/`-` head symbols of
+  `it-calc-pixel-width-or-height` are fixed. Prefixes/line numbers,
+  `display_string`/mode lines and `move_it_*` remain.

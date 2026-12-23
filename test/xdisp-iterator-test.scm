@@ -1,7 +1,8 @@
 (import (scheme base)
         (only (srfi 64) test-begin test-end test-equal test-assert)
-        (only (oop goops) make)
-        (only (schemacs dispnew) current-display lookup-face)
+        (only (oop goops) make define-class define-method)
+        (only (schemacs dispnew) current-display lookup-face realized-face-attributes
+              window-system-display? face-metrics)
         (only (schemacs test-display) <test-display>)
         (only (schemacs frame)
               *current-frame* *current-buffer* *echo-area-buffer*
@@ -10,7 +11,7 @@
               buffer-z set-buffer-local-value! make-overlay overlay-put)
         (only (schemacs editfns) insert propertize)
         (only (schemacs fns) concat)
-        (only (schemacs xfaces) merge-face-ref face-attributes-empty)
+        (only (schemacs xfaces) merge-face-ref face-attributes-empty attribute-value)
         (only (schemacs textprop) put-text-property)
         (only (schemacs glyph) make-glyph-row glyph-row-used glyph-row-glyphs
               glyph-row-start glyph-row-end glyph-row-minpos glyph-row-maxpos
@@ -18,7 +19,7 @@
               glyph-row-displays-text? glyph-row-ends-at-zv?
               glyph-row-left-user-fringe-bitmap
               glyph-face-id
-              %glyph-char glyph-pixel-width glyph-padding?)
+              %glyph-char glyph-pixel-width glyph-padding? glyph-voffset)
         (only (schemacs xdisp)
               make-it init-iterator get-next-display-element
               set-iterator-to-next reseat reseat-1 it-push! it-pop!
@@ -47,6 +48,31 @@
         (init-iterator it (frame-selected-window frame)
                        (buffer-beg ed) #f 'default)
         (thunk ed it frame)))))
+
+(define-class <gui-test-display> (<test-display>))
+(define-method (window-system-display? (d <gui-test-display>)) #t)
+(define-method (face-metrics (d <gui-test-display>) face-attrs)
+  ;; A height-scaled font: :height N gives an ascent of N pixels, so the
+  ;; display's face-height comparisons (`smaller-scroll` etc.) can see a
+  ;; change. A face with no :height is the default, one pixel tall.
+  (let ((h (and face-attrs (attribute-value face-attrs ':height))))
+    (let ((n (if (and (number? h) (> h 0))
+                 (inexact->exact (floor h))
+                 1)))
+      (cons n 0))))
+
+(define (with-gui-test-buffer text thunk)
+  (let* ((display (make <gui-test-display>))
+         (ed (allocate-buffer)))
+    (parameterize ((current-display display))
+      (let* ((frame (new-frame ed 24 80)))
+        (with-current-buffer ed (insert text))
+        (parameterize ((*current-frame* frame) (*current-buffer* ed)
+                       (*echo-area-buffer* #f) (*frame-list* (list frame)))
+          (let ((it (make-it)))
+            (init-iterator it (frame-selected-window frame)
+                           (buffer-beg ed) #f 'default)
+            (thunk ed it frame display)))))))
 
 (define (collect it)
   ;; The iterator's elements in order: (charpos what c char-to-display
@@ -456,6 +482,169 @@
       (display-line it 0)
       (test-equal "(space :relative-width 2) is twice the covered character"
         '(97 32 32 99 32)
+        (row-char-list row)))))
+
+
+(with-test-buffer "ab"
+  (lambda (ed it frame)
+    (put-text-property 1 2 'display '(min-width (5)) ed)
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (display-line it 0)
+      (test-equal "min-width pads the covered run to five columns"
+        '(97 32 32 32 32 98 32)
+        (row-char-list row)))))
+
+(with-test-buffer "abc"
+  (lambda (ed it frame)
+    (put-text-property 1 3 'display '(min-width (5)) ed)
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (display-line it 0)
+      (test-equal "min-width measures the whole run and pads to five"
+        '(97 98 32 32 32 99 32)
+        (row-char-list row)))))
+
+(with-test-buffer "ab"
+  (lambda (ed it frame)
+    (put-text-property
+     1 2 'display (cons 'when (cons '(= position 1) "X")) ed)
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (display-line it 0)
+      (test-equal "(when FORM . VALUE) evaluates a true form and replaces"
+        '(88 98 32)
+        (row-char-list row)))))
+
+(with-test-buffer "ab"
+  (lambda (ed it frame)
+    (put-text-property
+     1 2 'display (cons 'when (cons '(= position 99) "X")) ed)
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (display-line it 0)
+      (test-equal "(when FORM . VALUE) displays the text when FORM is nil"
+        '(97 98 32)
+        (row-char-list row)))))
+
+(with-test-buffer "ab"
+  (lambda (ed it frame)
+    (put-text-property 1 2 'display (cons 'when (cons #t "Q")) ed)
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (display-line it 0)
+      (test-equal "a literal t in (when t . VALUE) needs no evaluation"
+        '(81 98 32)
+        (row-char-list row)))))
+
+(with-test-buffer "ab"
+  (lambda (ed it frame)
+    (put-text-property
+     1 2 'display
+     (list 'disable-eval (cons 'when (cons '(= position 1) "X"))) ed)
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (display-line it 0)
+      (test-equal "(disable-eval (when ...)) does not evaluate the form"
+        '(97 98 32)
+        (row-char-list row)))))
+
+(with-test-buffer "ab"
+  (lambda (ed it frame)
+    (put-text-property
+     2 3 'display (cons 'when (cons '(= buffer-position 2) "Z")) ed)
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (display-line it 0)
+      (test-equal "when's buffer-position is the buffer position of the property"
+        '(97 90 32)
+        (row-char-list row)))))
+
+(with-test-buffer "ab"
+  (lambda (ed it frame)
+    (put-text-property 1 2 'display (list 'slice 0 0 2 2) ed)
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (display-line it 0)
+      (test-equal "a slice display spec does not replace the text"
+        '(97 98 32)
+        (row-char-list row)))))
+
+(with-gui-test-buffer "ab"
+  (lambda (ed it frame display)
+    (put-text-property 1 2 'display '(height 2) ed)
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (display-line it 0)
+      (test-equal "height 2 realizes a face twice the default height"
+        (lookup-face display '(:height 2))
+        (glyph-face-id (vector-ref (glyph-row-glyphs row) 0))))))
+
+(with-gui-test-buffer "a"
+  (lambda (ed it frame display)
+    (put-text-property 1 2 'face '(:height 10) ed)
+    (put-text-property 1 2 'display '(height (- 1)) ed)
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (display-line it 0)
+      (test-equal "(height (- 1)) makes a half-point-smaller face"
+        (lookup-face display '(:height 5))
+        (glyph-face-id (vector-ref (glyph-row-glyphs row) 0))))))
+
+(with-gui-test-buffer "a"
+  (lambda (ed it frame display)
+    (put-text-property 1 2 'display (list 'height (lambda (h) (+ h 3))) ed)
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (display-line it 0)
+      (test-equal "a function-valued height gets the current face height"
+        (lookup-face display '(:height 4))
+        (glyph-face-id (vector-ref (glyph-row-glyphs row) 0))))))
+
+(with-gui-test-buffer "a"
+  (lambda (ed it frame display)
+    (put-text-property 1 2 'display (list 'height '(+ height 2)) ed)
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (display-line it 0)
+      (test-equal "an evaluated height form sees height bound to the face's"
+        (lookup-face display '(:height 3))
+        (glyph-face-id (vector-ref (glyph-row-glyphs row) 0))))))
+
+(with-gui-test-buffer "a b"
+  (lambda (ed it frame display)
+    (put-text-property 2 3 'display '(space-width 3) ed)
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (display-line it 0)
+      (test-equal "space-width scales the space glyph"
+        '(1 3 1)
+        (map (lambda (i)
+               (glyph-pixel-width
+                (vector-ref (glyph-row-glyphs row) i)))
+             '(0 1 2))))))
+
+(with-gui-test-buffer "ab"
+  (lambda (ed it frame display)
+    (put-text-property 2 3 'display '(raise 1) ed)
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (display-line it 0)
+      (test-equal "raise sets the glyph's voffset"
+        '(0 -1)
+        (map (lambda (i)
+               (glyph-voffset
+                (vector-ref (glyph-row-glyphs row) i)))
+             '(0 1))))))
+
+(with-test-buffer "a"
+  (lambda (ed it frame)
+    (put-text-property 1 2 'display '(space :width (+ 2 3)) ed)
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (display-line it 0)
+      (test-equal "a (+ N M) width expression adds its operands"
+        '(32 32 32 32 32 32)
         (row-char-list row)))))
 
 (test-end "schemacs_editor_display_iterator")
