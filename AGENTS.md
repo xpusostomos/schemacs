@@ -32479,3 +32479,37 @@ Named departures (DEPARTURES.md, Phase 2l): C-string arms treated as
 Lisp strings; hscroll skip (`move_it_in_display_line_to`) not carried;
 `insert_left_trunc_glyphs` R2L absent; mode-line row identity is
 `glyph-row-mode-line?`; mode/echo/tab callers still on the bridge writer.
+
+# Handoff - redisplay repair Phase 2m: the display-line mover
+# (2026-12-23)
+
+`move-it-in-display-line-to` and `move-it-in-display-line` are in
+`schemacs/xdisp.scm` (`xdisp.c:10111`, `:10884`), with the
+`move_it_result` / `move_operation_enum` constants,
+`it-overflow-newline-into-fringe?` (over window's
+`*overflow-newline-into-fringe-function*` seam), `%this-line-min-pos`,
+and the `display-string` hscroll skip wired through it.
+`test/xdisp-iterator-test.scm` is 74 (move to pos/x, line end,
+MOVE_LINE_CONTINUED, MOVE_LINE_TRUNCATED, word-wrap TO_X backtrack,
+and hscrolled display-string).
+
+What the next session needs:
+
+- The C's `goto` labels are an escape continuation in the Scheme
+  function: `(break!)` exits to the post-loop restore, `(done-early!)`
+  skips it (the two early word-wrap atpos/atx restores). `result` is
+  read after the escape.
+- A Scheme `0` is truthy: `this_line_subject_to_line_prefix` is a C int
+  compared with `(= ... 0)`, not `(not ...)` - the first version used
+  `(not 0)` and the fit test never fired, so MOVE_LINE_CONTINUED never
+  occurred on a narrow window.
+- `init-iterator` now sets `it-object` to `#f` when CHARPOS is `#f`, as
+  C's `memclear` does; `display-string` tests that need hscroll must
+  init with `#f` (the mode-line caller's shape), not position 1, or
+  `get_it_property` asks the buffer at 0 and raises (`Args out of range`).
+- Still not carried: bidi/composition, line numbers, and the wider
+  `move_it_*` family (`move_it_to`, `move_it_vertically_backward`,
+  `move_it_vertically`, `move_it_past_eol`, `move_it_by_lines`,
+  `line_bottom_y`); those are the next tranche.
+- A running editor keeps the code it started with; the production row
+  builder is still the bridge until Phase 3/4.

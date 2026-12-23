@@ -31,7 +31,12 @@
               produce-glyphs append-glyph display-line
               it-character it-eob window-wrap word-wrap truncate
               set-it-glyph-row! display-string reseat-to-string
-              insert-left-trunc-glyphs pad-mode-line))
+              insert-left-trunc-glyphs pad-mode-line
+              it-hpos set-it-first-visible-x! set-it-last-visible-x!
+              move-it-in-display-line-to move-it-in-display-line
+              move-pos-match-or-zv move-x-reached move-line-continued
+              move-line-truncated move-newline-or-cr
+              move-to-x move-to-pos))
 
 ;; A headless display and frame; the iterator only needs the window's
 ;; geometry and the buffer's text.
@@ -752,5 +757,70 @@
       (test-equal "pad-mode-line appends a dash in the base face"
         '(45)
         (row-char-list row)))))
+
+(with-test-buffer "abc"
+  (lambda (ed it frame)
+    (test-equal "move_it reaches a buffer position without producing glyphs"
+      (list move-pos-match-or-zv 2 1 1 98 it-character)
+      (let ((r (move-it-in-display-line-to it 2 -1 move-to-pos)))
+        (list r (it-charpos it) (it-current-x it) (it-hpos it)
+              (it-c it) (it-what it))))))
+
+(with-test-buffer "abcd"
+  (lambda (ed it frame)
+    (test-equal "move_it stops at the requested x position"
+      (list move-x-reached 3 2 2 99)
+      (let ((r (move-it-in-display-line-to it 10 2 move-to-x)))
+        (list r (it-charpos it) (it-current-x it) (it-hpos it) (it-c it))))
+    (test-equal "move_it_in_display_line is the same without word-wrap"
+      (list move-x-reached 3 2 2 99)
+      (let ((it2 (make-it)))
+        (init-iterator it2 (frame-selected-window frame) 1 #f 'default)
+        (move-it-in-display-line it2 10 2 move-to-x)
+        (list move-x-reached (it-charpos it2) (it-current-x it2)
+              (it-hpos it2) (it-c it2))))))
+
+(with-test-buffer "ab\ncd"
+  (lambda (ed it frame)
+    (test-equal "move_it stops at the end of a display line"
+      (list move-newline-or-cr 3 2 2 10)
+      (let ((r (move-it-in-display-line-to it 10 -1 move-to-pos)))
+        (list r (it-charpos it) (it-current-x it) (it-hpos it) (it-c it))))))
+
+(with-test-buffer-size "abcdefghijklmnop" 10
+  (lambda (ed it frame)
+    (test-equal "move_it reports MOVE_LINE_CONTINUED at the right edge"
+      (list move-line-continued 10 9 9 106)
+      (let ((r (move-it-in-display-line-to it 20 -1 move-to-pos)))
+        (list r (it-charpos it) (it-current-x it) (it-hpos it) (it-c it))))))
+
+(with-test-buffer "xyz"
+  (lambda (ed it frame)
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) #f row 'default)
+      (set-it-first-visible-x! it 2)
+      (test-equal "display-string skips hscrolled-out glyphs through move_it"
+        (list 4 '(36 100 101 102))
+        (list (display-string #f "abcdef" #f 0 0 it 0 0 0 1)
+              (row-char-list row))))))
+
+(with-test-buffer-size "abcdefghijklmnop" 10
+  (lambda (ed it frame)
+    (set-buffer-local-value! ed 'truncate-lines #t)
+    (init-iterator it (frame-selected-window frame) 1 #f 'default)
+    (test-equal "move_it reports MOVE_LINE_TRUNCATED at a truncated edge"
+      (list move-line-truncated 10 9 9 106)
+      (let ((r (move-it-in-display-line-to it 20 -1 move-to-pos)))
+        (list r (it-charpos it) (it-current-x it) (it-hpos it) (it-c it))))))
+
+(with-test-buffer-size "aaaaa bbbbb ccccc" 10
+  (lambda (ed it frame)
+    (set-buffer-local-value! ed 'word-wrap #t)
+    (init-iterator it (frame-selected-window frame) 1 #f 'default)
+    (test-equal "move_it_in_display_line backs up to the word-wrap point for TO_X"
+      '(6 5 5 32)
+      (begin
+        (move-it-in-display-line it 100 8 (logior move-to-x move-to-pos))
+        (list (it-charpos it) (it-current-x it) (it-hpos it) (it-c it))))))
 
 (test-end "schemacs_editor_display_iterator")

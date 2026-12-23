@@ -34,7 +34,7 @@
     ;; coordinates arrive as inexact numbers and every cell here
     ;; is an exact one - `pgtk.sld''s `pgtk-ensure-surface!' makes
     ;; the same conversion for the same reason.
-    (only (guile) delq filter sort string<? inexact->exact format cdddr logxor eval current-module
+    (only (guile) delq filter sort string<? inexact->exact format cdddr logxor logand logior eval current-module
           make-hash-table hashq-set! hashq-ref hashq-remove!
           make-weak-key-hash-table
           ;; `string-pixel-width` measures the widest line of a string
@@ -541,7 +541,10 @@
           ;; `(with-selected-window (posn-window (event-start event)) ...)`
           with-selected-window
           ;; the buffer-name item's two commands
-          next-buffer previous-buffer)
+          next-buffer previous-buffer
+          ;; `overflow-newline-into-fringe`, installed by `(schemacs fringe)`
+          ;; (the seam xdisp's move_it reads as `IT_OVERFLOW_NEWLINE_INTO_FRINGE`)
+          *overflow-newline-into-fringe-function*)
     ;; `keymapp` decides whether a mode-line string under the pointer is
     ;; a clickable item - if it is, the pointer stays an arrow and the
     ;; mode line is not a resize handle at that glyph
@@ -663,11 +666,17 @@
    it-position it-object it-current it-sp it-line-wrap
    it-first-visible-x it-last-visible-x it-last-visible-y
    it-current-x it-current-y it-pixel-width it-ascent it-descent
-   it-nglyphs it-selective it-ctl-arrow
+   it-nglyphs it-selective it-ctl-arrow it-hpos it-char-to-display
+   set-it-first-visible-x! set-it-last-visible-x!
    append-glyph produce-glyphs take-vertical-position-into-account
    copy-it display-line compute-line-metrics produce-special-glyphs
    display-string reseat-to-string insert-left-trunc-glyphs pad-mode-line
    append-space-for-newline
+   ;; moving the iterator without producing glyphs (`xdisp.c:10060`)
+   move-undefined move-pos-match-or-zv move-x-reached
+   move-line-continued move-line-truncated move-newline-or-cr
+   move-to-x move-to-y move-to-vpos move-to-pos
+   move-it-in-display-line-to move-it-in-display-line
    it-glyph-not-available it-dpvec it-dpend it-sp
    ;; the cursor's type, which the tests check without a display
    get-specified-cursor-type
@@ -6046,6 +6055,19 @@ buffer size, the line number and the column number."
     (define glyphless-display-acronym 2)
     (define glyphless-display-hex-code 3)
 
+    ;; `enum move_it_result` (`xdisp.c:1028`) and `enum move_operation_enum`
+    ;; (`dispextern.h:2977`)
+    (define move-undefined 0)
+    (define move-pos-match-or-zv 1)
+    (define move-x-reached 2)
+    (define move-line-continued 3)
+    (define move-line-truncated 4)
+    (define move-newline-or-cr 5)
+    (define move-to-x #x01)
+    (define move-to-y #x02)
+    (define move-to-vpos #x04)
+    (define move-to-pos #x08)
+
     ;; `TEXT_PROP_DISTANCE_LIMIT` (`xdisp.c:831`)
     (define text-prop-distance-limit 100)
 
@@ -8239,7 +8261,7 @@ buffer size, the line number and the column number."
         (set-it-voffset! it 0)
         (set-it-tab-width! it (buffer-tab-width ed))
         (set-it-font-height! it #f)
-        (set-it-object! it ed)
+        (set-it-object! it #f)
         (set-it-position! it 0)
         (set-it-truncation-pixel-width! it trunc-width)
         (set-it-continuation-pixel-width! it cont-width)
@@ -8292,6 +8314,7 @@ buffer size, the line number and the column number."
         (when charpos
           (set-it-stop-charpos! it charpos)
           (set-it-end-charpos! it (buffer-zv ed))
+          (set-it-object! it ed)
           (set-it-current! it (make-display-pos charpos -1 -1 -1))
           (set-it-position! it charpos)
           (set-it-face-id! it base-token)
@@ -9178,6 +9201,388 @@ buffer size, the line number and the column number."
           (when (and wrap-prop (pair? prefix) (eq? (car prefix) 'space))
             (set-it-align-visually! it #t)))))
 
+    ;; `this_line_min_pos` (`xdisp.c:694`): the smallest buffer position
+    ;; a `move_it` pass on the current screen line has seen. A plain
+    ;; library variable, as the C's is a file static; `display_line`
+    ;; and `move_it` read and update it.
+    (define %this-line-min-pos 0)
+
+    (define (it-overflow-newline-into-fringe? it)
+      ;; GNU Emacs's `IT_OVERFLOW_NEWLINE_INTO_FRINGE` (`xdisp.c:522`):
+      ;; a window-system frame with a non-empty right fringe, the
+      ;; option on, and the iterator exactly at the line's right edge.
+      ;; The bidi R2L arm uses the left fringe; bidi is not carried.
+      ;;--------------------------------------------------------------
+      (and ((*overflow-newline-into-fringe-function*))
+           (it-frame-window-p it)
+           (> (window-right-fringe-width (it-window it)) 0)
+           (= (it-current-x it) (it-last-visible-x it))))
+
+    (define (move-it-in-display-line-to it to-charpos to-x op)
+      ;; GNU Emacs's `move_it_in_display_line_to` (`xdisp.c:10111`):
+      ;; move IT within one display line without producing glyphs
+      ;; (`it->glyph_row` is nulled). Returns one of the `move_*`
+      ;; result codes. Bidi, composition, and line numbers (including
+      ;; `maybe_produce_line_number`) are not carried.
+      ;;--------------------------------------------------------------
+      (let* ((saved-glyph-row (it-glyph-row it))
+             (wrap-it #f)
+             (atpos-it #f)
+             (atx-it #f)
+             (may-wrap #f)
+             (prev-method (it-method it))
+             (prev-pos (it-charpos it))
+             (saw-smaller-pos (< prev-pos to-charpos))
+             (this-line-subject-to-line-prefix 0)
+             (moved-to-next #f)
+             (saved-start-of-box-run (it-start-of-box-run it))
+             (result move-undefined))
+        (define (move-to-pos-bit?)
+          (not (zero? (logand op move-to-pos))))
+        (define (move-to-x-bit?)
+          (not (zero? (logand op move-to-x))))
+        (define (buffer-pos-reached?)
+          ;; `BUFFER_POS_REACHED_P` (`xdisp.c:10169`), without bidi
+          ;; and composition: the position is at or past TO_CHARPOS,
+          ;; and the element came from the buffer (or the last entry
+          ;; of a display vector).
+          (and (move-to-pos-bit?)
+               (bufferp (it-object it))
+               (let ((cp (it-charpos it)))
+                 (or (= cp to-charpos) (> cp to-charpos)))
+               (or (= (it-method it) get-from-buffer)
+                   (and (= (it-method it) get-from-display-vector)
+                        (>= (+ (display-pos-dpvec-index (it-current it)) 1)
+                            (it-dpend it))))))
+        (set-it-glyph-row! it #f)
+        ;; `if (it->bidi_p)` setup is not carried.
+        (when (= (it-hpos it) 0)
+          ;; Line numbers are not carried, so `should_produce_line_number`
+          ;; and `maybe_produce_line_number` are omitted.
+          (when (and (= (it-area it) glyph-area-text)
+                     (not (it-string-from-prefix-prop it)))
+            (handle-line-prefix it))
+          (set! this-line-subject-to-line-prefix
+                (if (it-string-from-prefix-prop it) 1 0)))
+        (when (< (it-charpos it) %this-line-min-pos)
+          (set! %this-line-min-pos (it-charpos it)))
+        (set! saved-start-of-box-run (it-start-of-box-run it))
+        (let ((path
+               (call-with-current-continuation
+                (lambda (exit)
+                  (define (break!) (exit 'restore))
+                  (define (done-early!) (exit 'done))
+                  (define (goto-buffer-pos-reached! x ascent descent)
+                    (set-it-current-x! it x)
+                    (set-it-max-ascent! it ascent)
+                    (set-it-max-descent! it descent)
+                    (set! result move-pos-match-or-zv)
+                    (break!))
+                  (let loop ()
+                    ;; Stop if we moved beyond TO_CHARPOS after an
+                    ;; image, display string or stretch glyph.
+                    (when (and (move-to-pos-bit?)
+                               (bufferp (it-object it))
+                               (= (it-method it) get-from-buffer)
+                               (> (it-charpos it) to-charpos))
+                      (if (or (not (= (it-line-wrap it) word-wrap))
+                              (not wrap-it))
+                          (begin
+                            (set! result move-pos-match-or-zv)
+                            (break!))
+                          (when (and (= (it-line-wrap it) word-wrap)
+                                     (not atpos-it))
+                            (set! atpos-it (copy-it it)))))
+                    (when (not (get-next-display-element it))
+                      (set! result move-pos-match-or-zv)
+                      (break!))
+                    (if (= (it-line-wrap it) truncate)
+                        (when (and (buffer-pos-reached?)
+                                   (or (> (it-pixel-width it) 0)
+                                       (> (it-charpos it) to-charpos)
+                                       (not (= (it-area it) glyph-area-text))))
+                          (set! result move-pos-match-or-zv)
+                          (break!))
+                        (when (and (= (it-line-wrap it) word-wrap)
+                                   (= (it-area it) glyph-area-text))
+                          (let ((next-may-wrap #f))
+                            (cond
+                             ((char-can-wrap-after? it)
+                              (set! next-may-wrap #t))
+                             (else
+                              (set! next-may-wrap #f)))
+                            (when (and may-wrap (char-can-wrap-before? it))
+                              (cond
+                               (atpos-it
+                                (restore-it! it atpos-it)
+                                (set! result move-pos-match-or-zv)
+                                (done-early!))
+                               (atx-it
+                                (restore-it! it atx-it)
+                                (set! result move-x-reached)
+                                (done-early!))
+                               (else
+                                (set! wrap-it (copy-it it)))))
+                            (set! may-wrap next-may-wrap))))
+                    ;; Remember the line height and x before produce_glyphs.
+                    (let* ((ascent (it-max-ascent it))
+                           (descent (it-max-descent it))
+                           (x (it-current-x it)))
+                      (set! saved-start-of-box-run (it-start-of-box-run it))
+                      (produce-glyphs it)
+                      (set! moved-to-next #f)
+                      (cond
+                       ((not (= (it-area it) glyph-area-text))
+                        (set! prev-method (it-method it))
+                        (when (= (it-method it) get-from-buffer)
+                          (set! prev-pos (it-charpos it)))
+                        (set-iterator-to-next it #t)
+                        (set! moved-to-next #t)
+                        (when (< (it-charpos it) %this-line-min-pos)
+                          (set! %this-line-min-pos (it-charpos it)))
+                        (loop))
+                       ((> (it-nglyphs it) 0)
+                        (let ((single-glyph-width
+                               (quotient (it-pixel-width it)
+                                         (it-nglyphs it)))
+                              (x-before-this-char x)
+                              (hpos-before-this-char (it-hpos it)))
+                          (let glyph-loop ((i 0) (gx x))
+                            (when (< i (it-nglyphs it))
+                              (let ((new-x (+ gx single-glyph-width)))
+                                (when (and (move-to-x-bit?) (> new-x to-x))
+                                  (if (buffer-pos-reached?)
+                                      (if (or (not (= (it-line-wrap it) word-wrap))
+                                              (not wrap-it))
+                                          (goto-buffer-pos-reached!
+                                           gx ascent descent)
+                                          (when (and (= (it-line-wrap it) word-wrap)
+                                                     (not atpos-it))
+                                            (set! atpos-it (copy-it it))
+                                            (set-it-current-x! atpos-it gx)
+                                            (set-it-max-ascent! atpos-it ascent)
+                                            (set-it-max-descent! atpos-it descent)))
+                                      (if (or (not (= (it-line-wrap it) word-wrap))
+                                              (not wrap-it))
+                                          (begin
+                                            (set-it-current-x! it gx)
+                                            (set! result move-x-reached)
+                                            (break!))
+                                          (when (and (= (it-line-wrap it) word-wrap)
+                                                     (not atx-it))
+                                            (set! atx-it (copy-it it))
+                                            (set-it-current-x! atx-it gx)
+                                            (set-it-max-ascent! atx-it ascent)
+                                            (set-it-max-descent! atx-it descent)))))
+                                (if (and (not (= (it-line-wrap it) truncate))
+                                         (or (> new-x (it-last-visible-x it))
+                                             (and (= new-x (it-last-visible-x it))
+                                                  (it-frame-window-p it)
+                                                  (> (window-right-fringe-width
+                                                      (it-window it)) 0)))
+                                         (or (= this-line-subject-to-line-prefix 0)
+                                             (and (not (= i 0))
+                                                  (or (> gx (it-last-visible-x it))
+                                                      (and (= gx (it-last-visible-x it))
+                                                           (it-frame-window-p it)
+                                                           (> (window-right-fringe-width
+                                                               (it-window it)) 0))))))
+                                    (let ((moved-forward #f))
+                                      (let ((lnum-offset
+                                             (if (and (it-lnum-width it)
+                                                      (> (it-lnum-width it) 0))
+                                                 (+ (it-lnum-width it) 2)
+                                                 0)))
+                                        (if (or (= (it-hpos it) lnum-offset)
+                                                (and (= new-x (it-last-visible-x it))
+                                                     (it-frame-window-p it)))
+                                            (begin
+                                              (set-it-hpos! it (+ (it-hpos it) 1))
+                                              (set-it-current-x! it new-x)
+                                              (when (= i (- (it-nglyphs it) 1))
+                                                (when (buffer-pos-reached?)
+                                                  (let ((can-wrap #t))
+                                                    (when (and (= (it-line-wrap it) word-wrap)
+                                                               wrap-it
+                                                               may-wrap
+                                                               (it-overflow-newline-into-fringe? it))
+                                                      (let ((tem-it (copy-it it)))
+                                                        (set-iterator-to-next it #t)
+                                                        (when (and (get-next-display-element it)
+                                                                   (not (char-can-wrap-before? it)))
+                                                          (set! can-wrap #f))
+                                                        (restore-it! it tem-it)))
+                                                    (when (or (not (= (it-line-wrap it) word-wrap))
+                                                              (not wrap-it)
+                                                              (and may-wrap
+                                                                   can-wrap
+                                                                   (it-overflow-newline-into-fringe? it)))
+                                                      (set-it-hpos! it hpos-before-this-char)
+                                                      (set-it-current-x! it x-before-this-char)
+                                                      (set! result move-pos-match-or-zv)
+                                                      (break!))
+                                                    (when (and (= (it-line-wrap it) word-wrap)
+                                                               (not atpos-it))
+                                                      (set! atpos-it (copy-it it))
+                                                      (set-it-current-x! atpos-it x-before-this-char)
+                                                      (set-it-hpos! atpos-it hpos-before-this-char))))
+                                                (set! prev-method (it-method it))
+                                                (when (= (it-method it) get-from-buffer)
+                                                  (set! prev-pos (it-charpos it)))
+                                                (set-iterator-to-next it #t)
+                                                (set! moved-to-next #t)
+                                                (when (< (it-charpos it) %this-line-min-pos)
+                                                  (set! %this-line-min-pos (it-charpos it)))
+                                                (when (or (not (it-frame-window-p it))
+                                                          (= (window-right-fringe-width
+                                                              (it-window it)) 0)
+                                                          (it-overflow-newline-into-fringe? it))
+                                                  (when (not (get-next-display-element it))
+                                                    (set! result move-pos-match-or-zv)
+                                                    (break!))
+                                                  (set! moved-forward #t)
+                                                  (when (buffer-pos-reached?)
+                                                    (cond
+                                                     ((it-at-end-of-line? it)
+                                                      (set! result move-pos-match-or-zv)
+                                                      (break!))
+                                                     ((or (and (not (= prev-method get-from-stretch))
+                                                               (not (= prev-method get-from-image)))
+                                                          (not (= (it-line-wrap it) word-wrap)))
+                                                      (set! result move-line-continued)
+                                                      (break!))))
+                                                  (when (and (it-at-end-of-line? it)
+                                                             (or (not (= (it-line-wrap it) word-wrap))
+                                                                 (not wrap-it)
+                                                                 (it-overflow-newline-into-fringe? it)))
+                                                    (set! result move-newline-or-cr)
+                                                    (break!)))))
+                                            (begin
+                                              (set-it-current-x! it gx)
+                                              (set-it-max-ascent! it ascent)
+                                              (set-it-max-descent! it descent))))
+                                      ;; If the screen line ends with
+                                      ;; whitespace, or we are under
+                                      ;; word-wrap, choose the wrap point.
+                                      (if (and may-wrap
+                                               (it-overflow-newline-into-fringe? it)
+                                               (or (not moved-forward)
+                                                   (char-can-wrap-before? it)))
+                                          (when (and (move-to-x-bit?)
+                                                     (= new-x (it-last-visible-x it))
+                                                     atx-it)
+                                            (restore-it! it atx-it)
+                                            (set! atpos-it #f)
+                                            (set! atx-it #f)
+                                            (set! result move-x-reached)
+                                            (break!))
+                                          (when wrap-it
+                                            (restore-it! it wrap-it)
+                                            (set! atpos-it #f)
+                                            (set! atx-it #f)))
+                                      (set! result move-line-continued)
+                                      (break!)))
+                                (when (buffer-pos-reached?)
+                                  (if (or (not (= (it-line-wrap it) word-wrap))
+                                          (not wrap-it))
+                                      (goto-buffer-pos-reached! gx ascent descent)
+                                      (when (and (= (it-line-wrap it) word-wrap)
+                                                 (not atpos-it))
+                                        (set! atpos-it (copy-it it))
+                                        (set-it-current-x! atpos-it gx)
+                                        (set-it-max-ascent! atpos-it ascent)
+                                        (set-it-max-descent! atpos-it descent))))
+                                (when (> new-x (it-first-visible-x it))
+                                  ;; `line_number_pending` is omitted with
+                                  ;; line numbers.
+                                  (set-it-hpos! it (+ (it-hpos it) 1)))
+                                (glyph-loop (+ i 1) new-x))))))
+                       ((buffer-pos-reached?)
+                        (goto-buffer-pos-reached! x ascent descent))
+                       ((and (move-to-x-bit?) (>= (it-current-x it) to-x))
+                        (set! result move-x-reached)
+                        (break!)))
+                      ;; Is this a line end?
+                      (when (it-at-end-of-line? it)
+                        (set! result move-newline-or-cr)
+                        (when (and (= (it-line-wrap it) truncate)
+                                   (<= (it-current-x it) (it-first-visible-x it))
+                                   (= (it-char-to-display it) 10))
+                          (set-it-max-ascent! it (it-ascent it))
+                          (set-it-max-descent! it (it-descent it)))
+                        (set-it-constrain-row-ascent-descent! it #f)
+                        (break!))
+                      (set! prev-method (it-method it))
+                      (when (= (it-method it) get-from-buffer)
+                        (set! prev-pos (it-charpos it)))
+                      (set-iterator-to-next it #t)
+                      (set! moved-to-next #t)
+                      (cond
+                       ((and (= this-line-subject-to-line-prefix 1)
+                             (not (it-string-from-prefix-prop it)))
+                        (set! this-line-subject-to-line-prefix 2))
+                       ((and (= this-line-subject-to-line-prefix 2)
+                             (not (it-string-from-prefix-prop it)))
+                        (set! this-line-subject-to-line-prefix 0)))
+                      (when (< (it-charpos it) %this-line-min-pos)
+                        (set! %this-line-min-pos (it-charpos it)))
+                      (when (< (it-charpos it) to-charpos)
+                        (set! saw-smaller-pos #t))
+                      ;; Stop if lines are truncated and x is past the
+                      ;; right edge of the window.
+                      (when (and (= (it-line-wrap it) truncate)
+                                 (>= (it-current-x it) (it-last-visible-x it)))
+                        (if (or (not (it-frame-window-p it))
+                                (= (window-right-fringe-width (it-window it)) 0)
+                                (it-overflow-newline-into-fringe? it))
+                            (let ((at-eob (not (get-next-display-element it))))
+                              (cond
+                               ((or at-eob (buffer-pos-reached?))
+                                (set! result move-pos-match-or-zv)
+                                (break!))
+                               ((it-at-end-of-line? it)
+                                (set! result move-newline-or-cr)
+                                (break!))))
+                            (begin
+                              (set! result move-line-truncated)
+                              (break!)))
+                        (set! result move-line-truncated)
+                        (break!))
+                      (loop)))))))
+          (when (not (eq? path 'done))
+            ;; Restore the saved iterator state (the C's post-loop
+            ;; restore of wrap_it / atpos_it / atx_it).
+            (cond
+             ((and (= result move-line-continued)
+                   (= (it-line-wrap it) word-wrap)
+                   wrap-it
+                   (or (and atpos-it
+                            (< (it-current-x wrap-it) (it-current-x atpos-it)))
+                       (and atx-it
+                            (< (it-current-x wrap-it) (it-current-x atx-it)))))
+              (restore-it! it wrap-it))
+             (atpos-it
+              (restore-it! it atpos-it))
+             (atx-it
+              (restore-it! it atx-it)))))
+        (when (not moved-to-next)
+          (set-it-start-of-box-run! it saved-start-of-box-run))
+        (set-it-glyph-row! it saved-glyph-row)
+        result))
+
+    (define (move-it-in-display-line it to-charpos to-x op)
+      ;; GNU Emacs's `move_it_in_display_line` (`xdisp.c:10884`).
+      ;;--------------------------------------------------------------
+      (if (and (= (it-line-wrap it) word-wrap)
+               (not (zero? (logand op move-to-x))))
+          (let ((save-it (copy-it it)))
+            (let ((skip (move-it-in-display-line-to it to-charpos to-x op)))
+              (when (= skip move-line-continued)
+                (let ((prev-x (max (- (it-current-x it) 1) 0)))
+                  (restore-it! it save-it)
+                  (move-it-in-display-line-to it -1 prev-x move-to-x)))))
+          (move-it-in-display-line-to it to-charpos to-x op)))
+
     (define (display-line it cursor-vpos)
       ;; GNU Emacs's `display_line` (`xdisp.c:25880`): fill IT's glyph row
       ;; from the buffer/string elements the iterator produces. This
@@ -9668,8 +10073,7 @@ buffer size, the line number and the column number."
       ;; into IT's glyph row, returning the number of columns displayed.
       ;; The C-string `string` argument is treated as a Lisp string here
       ;; (no unibyte strings); `face_string` sets up the iterator's face;
-      ;; the hscroll skip through `move_it_in_display_line_to` is not
-      ;; carried yet (DEPARTURES.md, Phase 2l).
+      ;; the hscroll skip goes through `move_it_in_display_line_to`.
       ;;--------------------------------------------------------------
       (let* ((display (current-display))
              (row (it-glyph-row it))
@@ -9691,8 +10095,11 @@ buffer size, the line number and the column number."
         (if (<= max-x 0)
             (set! max-x (it-last-visible-x it))
             (set! max-x (min max-x (it-last-visible-x it))))
-        ;; The C's hscroll skip calls move_it_in_display_line_to here; it
-        ;; is a named gap until move_it is ported.
+        ;; Skip over display elements that are not visible because IT's
+        ;; window is hscrolled (`xdisp.c:30124`).
+        (when (< (it-current-x it) (it-first-visible-x it))
+          (move-it-in-display-line-to it 100000 (it-first-visible-x it)
+                                      (logior move-to-pos move-to-x)))
         (set-glyph-row-ascent! row (it-max-ascent it))
         (set-glyph-row-height!
          row (+ (it-max-ascent it) (it-max-descent it)))

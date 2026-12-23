@@ -210,3 +210,9 @@ Port Emacs's glyph-string driver:
   `insert_left_trunc_glyphs` and `pad_mode_line` (L2R), with the string
   `compute_stop_pos` padding bug fixed. The hscroll `move_it` skip and
   the mode-line callers remain.
+- Phase 2m is done: `move_it_in_display_line_to` and
+  `move_it_in_display_line` (L2R, no line numbers/bidi/composition),
+  the `move_*` constants, `it-overflow-newline-into-fringe?`, and the
+  hscroll skip in `display_string` wired through it. The larger
+  `move_it_*` family (`move_it_to`, vertically/by-lines, `line_bottom_y`)
+  remains.

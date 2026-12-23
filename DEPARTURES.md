@@ -46532,3 +46532,40 @@ Named departures:
   `<glyph-row>` yet.
 - The mode/echo/tab line callers still use the bridge writer; only the
   iterator function is ported so far.
+
+## 2026-12-23 (redisplay repair, Phase 2m) — `move_it_in_display_line_to` and `move_it_in_display_line`
+
+`move_it_in_display_line_to` (`xdisp.c:10111`) and its wrapper
+`move_it_in_display_line` (`xdisp.c:10884`) are in
+`schemacs/xdisp.scm`, with the `move_it_result` and
+`move_operation_enum` constants (`move-pos-match-or-zv`, `move-x-reached`,
+`move-line-continued`, `move-line-truncated`, `move-newline-or-cr`,
+`move-to-x`/`-y`/`-vpos`/`-pos`), the `IT_OVERFLOW_NEWLINE_INTO_FRINGE`
+helper `it-overflow-newline-into-fringe?` (through the
+`*overflow-newline-into-fringe-function*` seam), and
+`%this-line-min-pos`. `display_string`'s hscroll skip now calls it
+(`move_it_in_display_line_to` with `MOVE_TO_POS | MOVE_TO_X`), so a
+hscrolled string starts at the first visible glyph.
+
+`init_iterator` now leaves `it->object` nil when CHARPOS is nil, as the
+C's `memclear` leaves it (the old port set the buffer unconditionally);
+the string methods set the object themselves when producing elements,
+and `get_it_property` therefore reads the buffer only for a buffer
+object as the C's does.
+
+Named departures:
+
+- Bidi (`it->bidi_p`, `ppos_it`, `closest_pos`, `saw_smaller_pos`) and
+  composition arms are not carried; the bidi-only stop tests and
+  word-wrap backtrack for visual-order positions are omitted.
+- Line numbers (`should_produce_line_number`,
+  `maybe_produce_line_number`, `line_number_pending`, `lnum_width`'s
+  offset except as 0) are not carried.
+- `move_it_to`, `move_it_vertically_backward`, `move_it_vertically`,
+  `move_it_past_eol`, `move_it_by_lines` and `line_bottom_y` are the
+  next tranche; only the single-display-line mover and its wrapper are
+  in.
+- `this_line_min_pos` is a plain library variable (`%this-line-min-pos`)
+  rather than a C file static; nothing outside `move_it` reads it yet.
+- `IT_OVERFLOW_NEWLINE_INTO_FRINGE`'s bidi left-fringe arm is omitted
+  (the right-fringe arm is carried).

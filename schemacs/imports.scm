@@ -8570,6 +8570,7 @@
     it-glyph-not-available
     it-glyph-row
     it-glyphless
+    it-hpos
     it-image
     it-last-visible-x
     it-last-visible-y
@@ -9373,12 +9374,24 @@
     mouse-wheel-up-event
     move-beginning-of-line
     move-file-to-trash
+    move-it-in-display-line
+    move-it-in-display-line-to
+    move-line-continued
+    move-line-truncated
     move-marker
+    move-newline-or-cr
     move-overlay
     move-past-close-and-reindent
+    move-pos-match-or-zv
     move-to-column
     move-to-left-margin
+    move-to-pos
+    move-to-vpos
     move-to-window-line
+    move-to-x
+    move-to-y
+    move-undefined
+    move-x-reached
     mule-keymap
     mule-menu-keymap
     mwheel--mods-equal
@@ -11293,7 +11306,9 @@
     set-hook-name-value!
     set-interval-object!
     set-it-charpos!
+    set-it-first-visible-x!
     set-it-glyph-row!
+    set-it-last-visible-x!
     set-it-string-charpos!
     set-iterator-to-next
     set-justification
