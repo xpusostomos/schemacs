@@ -7,7 +7,7 @@
         (only (schemacs frame)
               *current-frame* *current-buffer* *echo-area-buffer*
               *default-frame-alist* *frame-list* new-frame frame-selected-window
-              set!%window-hscroll)
+              set!%window-hscroll window-box-width frame-char-width)
         (only (schemacs buffer) allocate-buffer with-current-buffer buffer-beg
               buffer-z set-buffer-local-value! make-overlay overlay-put)
         (only (schemacs editfns) insert propertize)
@@ -40,7 +40,8 @@
               move-it-by-lines move-it-vertically move-it-vertically-backward
               line-bottom-y default-line-pixel-height
               start-display partial-line-height fast-move-it-horizontally
-              in-display-vector-p
+              in-display-vector-p string-from-display-spec
+              window-hscroll-limited
               back-to-previous-line-start
               back-to-previous-visible-line-start
               reseat-at-previous-visible-line-start
@@ -1020,5 +1021,30 @@
     (set-iterator-to-next it #t)
     (test-assert "in_display_vector_p is true inside the display vector"
       (in-display-vector-p it))))
+
+(with-test-buffer "abc"
+  (lambda (ed it frame)
+    (test-equal "string-from-display-spec returns a string spec as itself"
+      "abc" (string-from-display-spec "abc"))
+    (test-equal "string-from-display-spec picks the first string in a vector"
+      "first" (string-from-display-spec #("first" :face bold)))
+    (test-equal "string-from-display-spec picks the first string in a list"
+      "head" (string-from-display-spec '("head" :face bold)))
+    (test-equal "string-from-display-spec leaves a non-string vector alone"
+      #(1 2) (string-from-display-spec #(1 2)))))
+
+(with-test-buffer "abc"
+  (lambda (ed it frame)
+    (let ((w (frame-selected-window frame)))
+      (set!%window-hscroll w 10)
+      (test-equal "window-hscroll-limited keeps an ordinary hscroll"
+        10 (window-hscroll-limited w frame))
+      (let ((expected (- (quotient (- #x7fffffff (window-box-width w))
+                                   (frame-char-width frame))
+                         1)))
+        (set!%window-hscroll w 3000000000)
+        (test-equal "window-hscroll-limited clamps an enormous hscroll"
+          expected (window-hscroll-limited w frame))
+        (set!%window-hscroll w 0)))))
 
 (test-end "schemacs_editor_display_iterator")

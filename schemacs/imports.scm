@@ -8336,6 +8336,7 @@
     imenu-update-menubar
     imports-path
     in-display-vector-p
+    in-ellipses-for-invisible-text-p
     in-string-p
     incf
     indent-according-to-mode
@@ -11742,6 +11743,7 @@
     string-empty-p
     string-equal
     string-equal-ignore-case
+    string-from-display-spec
     string-greaterp
     string-help-echo-at
     string-intervals
@@ -13471,6 +13473,7 @@
     window-header-line-height
     window-height
     window-hscroll
+    window-hscroll-limited
     window-in-direction
     window-inside-edges
     window-internal?

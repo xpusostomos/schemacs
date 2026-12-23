@@ -684,7 +684,8 @@
    default-line-pixel-height line-bottom-y
    move-it-by-lines move-it-vertically-backward move-it-vertically
    start-display partial-line-height fast-move-it-horizontally
-   in-display-vector-p
+   in-display-vector-p string-from-display-spec window-hscroll-limited
+   in-ellipses-for-invisible-text-p
    it-glyph-not-available it-dpvec it-dpend it-sp
    ;; the cursor's type, which the tests check without a display
    get-specified-cursor-type
@@ -10167,6 +10168,49 @@ buffer size, the line number and the column number."
                        (let ((ch (fetch-char ed (- zv 1))))
                          (not (and ch (char=? ch #\newline)))))
               (move-it-by-lines it 0)))))
+
+    (define (window-hscroll-limited window frame)
+      ;; GNU Emacs's `window_hscroll_limited` (`xdisp.c:1650`): limit an
+      ;; enormous hscroll so the iterator's pixel x's do not overflow.
+      ;;--------------------------------------------------------------
+      (let* ((hscroll (%window-hscroll window))
+             (window-text-width (window-box-width window))
+             (colwidth (frame-char-width frame))
+             (limit (- (quotient (- #x7fffffff window-text-width)
+                                 colwidth)
+                       1)))
+        (if (> hscroll limit) limit hscroll)))
+
+    (define (string-from-display-spec spec)
+      ;; GNU Emacs's `string_from_display_spec` (`xdisp.c:1626`): the
+      ;; first string in a display specification, or the spec itself.
+      ;;--------------------------------------------------------------
+      (if (vector? spec)
+          (let loop ((i 0))
+            (if (< i (vector-length spec))
+                (let ((el (vector-ref spec i)))
+                  (if (string? el) el (loop (+ i 1))))
+                spec))
+          (let loop ((s spec))
+            (if (pair? s)
+                (if (string? (car s)) (car s) (loop (cdr s)))
+                s))))
+
+    (define (in-ellipses-for-invisible-text-p pos window)
+      ;; GNU Emacs's `in_ellipses_for_invisible_text_p` (`xdisp.c:3948`):
+      ;; whether POS names an ellipsis displayed for invisible text.
+      ;;--------------------------------------------------------------
+      (let ((charpos (display-pos-pos pos)))
+        (and (>= (display-pos-dpvec-index pos) 0)
+             (< (display-pos-overlay-string-index pos) 0)
+             (< (display-pos-string-pos pos) 0)
+             (> charpos (buffer-begv (current-buffer)))
+             (let ((prop (get-char-property charpos 'invisible window)))
+               (and (= (text-prop-means-invisible prop (current-buffer)) 0)
+                    (let ((prev (get-char-property (- charpos 1)
+                                                   'invisible window)))
+                      (= (text-prop-means-invisible prev (current-buffer))
+                         2)))))))
 
     (define (start-display it window pos)
       ;; GNU Emacs's `start_display` (`xdisp.c:3846`): initialize IT for

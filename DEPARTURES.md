@@ -46698,3 +46698,23 @@ Named departures:
   (no unibyte/byte-position distinction in this tree).
 - `in_display_vector_p` compares the display-vector index with `dpend`
   as an element count rather than the C's pointer arithmetic.
+
+## 2026-12-23 (redisplay repair, Phase 2s) — `pos_visible_p` prerequisites
+
+`window_hscroll_limited` (`xdisp.c:1650`), `string_from_display_spec`
+(`:1626`) and `in_ellipses_for_invisible_text_p` (`:3948`) are in
+`schemacs/xdisp.scm`. `test/xdisp-iterator-test.scm` is 104: string
+spec selection from string/vector/list, and ordinary/huge
+`window-hscroll-limited` values.
+
+Named departures / notes:
+
+- `window_hscroll_limited` uses `#x7fffffff` and integer `quotient`,
+  matching the C `int` arithmetic.
+- `string_from_display_spec` returns the list tail `'()` for a
+  string-free list, as the C loop leaves `spec` at nil; callers test
+  `string?`, as the C's callers do.
+- `in_ellipses_for_invisible_text_p` uses the tree's `display-pos`
+  accessors and `text-prop-means-invisible`; it is the first reader of
+  the display-vector/overlay-string fields used by `init_from_display_pos`
+  (not yet ported).

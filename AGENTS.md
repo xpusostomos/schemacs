@@ -32587,3 +32587,12 @@ the production switch from the bridge row builder.
 (no header line); the C's display-vector pointer comparison is the
 index/count comparison here. Next: `pos_visible_p` (the iterator-based
 visibility/geometry oracle), then the Phase 2/3 production switch.
+
+# Handoff - redisplay repair Phase 2s: pos_visible prerequisites
+# (2026-12-23)
+
+`window-hscroll-limited`, `string-from-display-spec` and
+`in-ellipses-for-invisible-text-p` are in; `test/xdisp-iterator-test.scm`
+is 104. The latter is the first reader of the `display-pos` fields that
+`init_from_display_pos` will use. Next: port `init_from_display_pos` /
+`init_to_row_start` (and `pos_visible_p`), then the production switch.
