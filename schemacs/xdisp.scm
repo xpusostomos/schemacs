@@ -6990,7 +6990,7 @@ buffer size, the line number and the column number."
 
     (define (handle-invisible-prop it)
       ;; GNU Emacs's `handle_invisible_prop` (`xdisp.c:5206`), the
-      ;; non-bidi, non-overlay-string subset.
+      ;; non-bidi subset including the overlay-string branches.
       ;;--------------------------------------------------------------
       (let* ((window (it-window it))
              (ed (current-buffer))
@@ -6998,10 +6998,13 @@ buffer size, the line number and the column number."
              (curpos (if is-string (it-string-charpos it) (it-charpos it)))
              (str (it-string it))
              (endpos (if is-string (string-length str) (buffer-zv ed)))
+             (lookup (if is-string #f
+                         (get-char-property-and-overlay
+                          curpos 'invisible window)))
              (prop (if is-string
                        (get-text-property curpos 'invisible str)
-                       (car (get-char-property-and-overlay
-                             curpos 'invisible window))))
+                       (car lookup)))
+             (overlay (if is-string #f (cdr lookup)))
              (invis (text-prop-means-invisible prop ed)))
         (if (or (zero? invis) (>= curpos (it-end-charpos it)))
             handled-normally
@@ -7027,9 +7030,18 @@ buffer size, the line number and the column number."
                               (when display-ellipsis-p
                                 (set-it-ellipsis! it #t))
                               (if (< endpos2 limit)
-                                  (set-it-string-charpos! it endpos2)
-                                  (set-it-string-charpos! it limit))
-                              handled-recompute-props)))))
+                                  (begin
+                                    (set-it-string-charpos! it endpos2)
+                                    handled-recompute-props)
+                                  (if (and (>= (display-pos-overlay-string-index
+                                                (it-current it)) 0)
+                                           (not display-ellipsis-p))
+                                      (begin
+                                        (next-overlay-string it)
+                                        handled-overlay-string-consumed)
+                                      (begin
+                                        (set-it-string-charpos! it limit)
+                                        handled-recompute-props))))))))
                   ;; Buffer branch.
                   (let ((newpos
                          (let loop ((tem curpos) (invis invis))
@@ -7054,11 +7066,23 @@ buffer size, the line number and the column number."
                       ;; Glyphs of the ellipsis get the last invisible
                       ;; position as their charpos (`xdisp.c:5601`).
                       (set-it-position! it (- newpos 1)))
-                    (if display-ellipsis-p
+                    (if (and (not overlay)
+                             (get-overlay-strings it (it-stop-charpos it)))
                         (begin
-                          (set-it-ellipsis! it #t)
-                          handled-return)
-                        handled-recompute-props)))))))
+                          (when (> (it-sp it) 0)
+                            (let ((p (vector-ref (it-stack it)
+                                                 (- (it-sp it) 1))))
+                              (set-it-stack-entry-display-ellipsis!
+                               p display-ellipsis-p)
+                              (set-it-stack-entry-stop-charpos!
+                               p (display-pos-pos
+                                  (it-stack-entry-current p)))))
+                          handled-recompute-props)
+                        (if display-ellipsis-p
+                            (begin
+                              (set-it-ellipsis! it #t)
+                              handled-return)
+                            handled-recompute-props))))))))
 
     (define (setup-for-ellipsis it len)
       ;; GNU Emacs's `setup_for_ellipsis` (`xdisp.c:5653`): "Make
@@ -7078,6 +7102,180 @@ buffer size, the line number and the column number."
           (set-it-ignore-overlay-strings-at-pos! it #f))
         (set-it-method! it get-from-display-vector)
         (set-it-ellipsis! it #t)))
+
+    (define (compare-overlay-entries e1 e2)
+      ;; GNU Emacs's `compare_overlay_entries` (`xdisp.c:7044`): a
+      ;; strcmp-like comparison of `(OVERLAY STRING PRIORITY AFTER-P)`
+      ;; entries. After-strings from different overlays come first,
+      ;; sorted by decreasing priority; before-strings sorted by
+      ;; increasing priority; an overlay's own before-string precedes
+      ;; its after-string.
+      ;;--------------------------------------------------------------
+      (let ((o1 (car e1)) (o2 (car e2))
+            (p1 (caddr e1)) (p2 (caddr e2))
+            (a1 (cadddr e1)) (a2 (cadddr e2)))
+        (cond
+         ((not (eq? a1 a2))
+          (if (eq? o1 o2)
+              (if a1 1 -1)
+              (if a1 -1 1)))
+         ((not (= p1 p2))
+          (if a1
+              (if (< p2 p1) -1 1)
+              (if (< p1 p2) -1 1)))
+         (else 0))))
+
+    (define (load-overlay-strings it charpos)
+      ;; GNU Emacs's `load_overlay_strings` (`xdisp.c:7104`): fill
+      ;; IT's overlay-string chunk from IT's buffer position (or
+      ;; CHARPOS when positive), recording the total count and where
+      ;; it was computed.
+      ;;--------------------------------------------------------------
+      (let* ((here (current-buffer))
+             (pos (if (or (not charpos) (<= charpos 0))
+                      (it-charpos it)
+                      charpos))
+             (entries
+              (let loop ((ovs (overlays-in (- pos 1) (+ pos 1)))
+                         (acc '()))
+                (if (null? ovs)
+                    (reverse acc)
+                    (let* ((ov (car ovs))
+                           (start (overlay-start ov))
+                           (end (overlay-end ov))
+                           (w (overlay-get ov 'window))
+                           (skip (and (window-type? w)
+                                      (not (eq? w (it-window it)))))
+                           (invis (if skip 0
+                                      (text-prop-means-invisible
+                                       (overlay-get ov 'invisible) here))))
+                      (if (or skip
+                              (and (not (= end pos)) (not (= start pos))))
+                          (loop (cdr ovs) acc)
+                          (let* ((pri (let ((pr (overlay-get ov 'priority)))
+                                        (if (integer? pr) pr 0)))
+                                 (before (and (or (= start pos)
+                                                  (and (= end pos)
+                                                       (not (= invis 0))))
+                                              (overlay-get ov 'before-string)))
+                                 (after (and (or (= end pos)
+                                                 (and (= start pos)
+                                                      (not (= invis 0))))
+                                             (overlay-get ov 'after-string)))
+                                 (acc (if (and (string? after)
+                                               (> (string-length after) 0))
+                                          (cons (list ov after pri #t) acc)
+                                          acc))
+                                 (acc (if (and (string? before)
+                                               (> (string-length before) 0))
+                                          (cons (list ov before pri #f) acc)
+                                          acc)))
+                            (loop (cdr ovs) acc)))))))
+             (sorted (if (> (length entries) 1)
+                         (sort entries
+                               (lambda (a b)
+                                 (< (compare-overlay-entries a b) 0)))
+                         entries))
+             (n (length sorted))
+             (j (display-pos-overlay-string-index (it-current it))))
+        (set-it-n-overlay-strings! it n)
+        (set-it-overlay-strings-charpos! it pos)
+        (let ((strs (it-overlay-strings it))
+              (ovs (it-string-overlays it)))
+          (let loop ((i 0) (tail sorted))
+            (when (and (< i overlay-string-chunk-size) (pair? tail))
+              (let ((e (car tail)))
+                (vector-set! strs i (cadr e))
+                (vector-set! ovs i (car e)))
+              (loop (+ i 1) (cdr tail)))))))
+
+    (define (get-overlay-strings-1 it charpos compute-stop-p)
+      ;; GNU Emacs's `get_overlay_strings_1` (`xdisp.c:7229`): load the
+      ;; first overlay-string chunk at CHARPOS, push the buffer state
+      ;; and set IT up to deliver from the first overlay string.
+      ;; Answers true when at least one overlay string was found.
+      ;;--------------------------------------------------------------
+      (set-display-pos-overlay-string-index! (it-current it) 0)
+      (load-overlay-strings it charpos)
+      (if (> (it-n-overlay-strings it) 0)
+          (begin
+            (when compute-stop-p (compute-stop-pos it))
+            (if (not (and (string? (it-string it))
+                          (= (string-length (it-string it)) 0)))
+                (it-push! it #f))
+            (set-it-string-charpos! it 0)
+            (set-it-string! it (vector-ref (it-overlay-strings it) 0))
+            (set-it-from-overlay! it #f)
+            (set-it-stop-charpos! it 0)
+            (set-it-end-charpos!
+             it (string-length (it-string it)))
+            (set-it-prev-stop! it 0)
+            (set-it-base-level-stop! it 0)
+            (set-it-multibyte! it #t)
+            (set-it-method! it get-from-string)
+            (set-it-from-disp-prop! it #f)
+            #t)
+          (begin
+            (set-display-pos-overlay-string-index! (it-current it) -1)
+            #f)))
+
+    (define (get-overlay-strings it charpos)
+      ;; GNU Emacs's `get_overlay_strings` (`xdisp.c:7309`).
+      ;;--------------------------------------------------------------
+      (set-it-string! it #f)
+      (set-it-method! it get-from-buffer)
+      (get-overlay-strings-1 it charpos #t)
+      (string? (it-string it)))
+
+    (define (handle-overlay-change it)
+      ;; GNU Emacs's `handle_overlay_change` (`xdisp.c:6918`).
+      ;;--------------------------------------------------------------
+      (if (and (not (string? (it-string it)))
+               (get-overlay-strings it 0))
+          handled-recompute-props
+          handled-normally))
+
+    (define (next-overlay-string it)
+      ;; GNU Emacs's `next_overlay_string` (`xdisp.c:6935`): advance
+      ;; IT to the next overlay string, or restore the state saved
+      ;; before the first one when they are exhausted.
+      ;;--------------------------------------------------------------
+      (let ((index (+ (display-pos-overlay-string-index (it-current it)) 1)))
+        (set-display-pos-overlay-string-index! (it-current it) index)
+        (if (= index (it-n-overlay-strings it))
+            (begin
+              (when (> (it-sp it) 0)
+                (let ((p (vector-ref (it-stack it) (- (it-sp it) 1))))
+                  (set-it-ellipsis!
+                   it (it-stack-entry-display-ellipsis p))))
+              (it-pop! it)
+              (set-display-pos-overlay-string-index! (it-current it) -1)
+              (set-it-n-overlay-strings! it 0)
+              (when (and (> (it-sp it) 0)
+                         (string? (it-string it))
+                         (= (string-length (it-string it)) 0))
+                (it-pop! it))
+              (when (= (it-overlay-strings-charpos it) (it-charpos it))
+                (set-it-ignore-overlay-strings-at-pos! it #t))
+              (when (and (not (string? (it-string it)))
+                         (>= (it-charpos it) (it-end-charpos it))
+                         (>= (it-overlay-strings-charpos it)
+                             (it-end-charpos it)))
+                (set-it-overlay-strings-at-end-processed! it #t))
+              (set-it-overlay-strings-charpos! it -1))
+            (let ((i (modulo index overlay-string-chunk-size)))
+              (when (and (> index 0) (= i 0))
+                (load-overlay-strings it (it-overlay-strings-charpos it)))
+              (let ((str (vector-ref (it-overlay-strings it) i)))
+                (set-it-string! it str)
+                (set-it-multibyte! it #t)
+                (set-it-string-charpos! it 0)
+                (set-it-method! it get-from-string)
+                (set-it-stop-charpos! it 0)
+                (set-it-end-charpos! it (string-length str))
+                (set-it-prev-stop! it 0)
+                (set-it-base-level-stop! it 0)))))
+      it)
 
     (define (compute-stop-pos it)
       ;; GNU Emacs's `compute_stop_pos` (`xdisp.c:4329`): "Compute
@@ -7126,56 +7324,84 @@ buffer size, the line number and the column number."
       ;; GNU Emacs's `handle_stop` (`xdisp.c:4189`): "Called when IT
       ;; reaches IT->stop_charpos. Handle text property and overlay
       ;; changes. Set IT->stop_charpos to the next position where to
-      ;; stop." The handlers carried so far are fontified, face, display
-      ;; and invisible; overlay strings are the next tranche.
+      ;; stop."
       ;;--------------------------------------------------------------
       (set-it-dpvec! it #f)
       (set-display-pos-dpvec-index! (it-current it) -1)
-      (set-it-ellipsis! it #f)
-      (when (it-selective-display-ellipsis it)
-        (set-it-saved-face-id! it (it-face-id it)))
-      (let loop ()
-        (let ((handled handled-normally))
-          ;; The C for-loop breaks out as soon as one handler answers
-          ;; RECOMPUTE or RETURN.
-          (set! handled (handle-fontified-prop it))
-          (when (not (or (= handled handled-recompute-props)
-                         (= handled handled-return)))
-            (set! handled (handle-face-prop it)))
-          (when (not (or (= handled handled-recompute-props)
-                         (= handled handled-return)))
-            (set! handled (handle-display-prop it)))
-          (when (not (or (= handled handled-recompute-props)
-                         (= handled handled-return)))
-            (set! handled (handle-invisible-prop it)))
-          (cond
-           ((= handled handled-return)
-            ;; The overlay-string arm of the C is not carried; an
-            ;; ellipsis is set up here, and an empty display string is
-            ;; discarded by popping it, both as the C does.
-            (when (it-ellipsis it)
-              (setup-for-ellipsis it 0))
-            (when (and (string? (it-string it))
-                       (= (string-length (it-string it)) 0))
-              (it-pop! it))
-            handled)
-           ((= handled handled-recompute-props)
-            (if (it-ellipsis it)
-                (begin
-                  (setup-for-ellipsis it 0)
-                  handled)
-                (loop)))
-           ((= handled handled-overlay-string-consumed)
-            (loop))
-           (else
-            (if (it-ellipsis it)
-                (begin
-                  (setup-for-ellipsis it 0)
-                  handled)
-                (begin
-                  (compute-stop-pos it)
-                  handled))))))
-      it)
+      (let ((handle-overlay-change-p
+             (not (it-ignore-overlay-strings-at-pos it))))
+        (set-it-ellipsis! it #f)
+        (when (it-selective-display-ellipsis it)
+          (set-it-saved-face-id! it (it-face-id it)))
+        (let loop ()
+          (let ((handled handled-normally))
+            ;; The C for-loop breaks as soon as a handler answers
+            ;; RECOMPUTE or RETURN; OVERLAY_STRING_CONSUMED continues to
+            ;; the next handler.
+            (set! handled (handle-fontified-prop it))
+            (unless (or (= handled handled-recompute-props)
+                        (= handled handled-return))
+              (set! handled (handle-face-prop it)))
+            (unless (or (= handled handled-recompute-props)
+                        (= handled handled-return))
+              (set! handled (handle-display-prop it)))
+            (unless (or (= handled handled-recompute-props)
+                        (= handled handled-return))
+              (set! handled (handle-invisible-prop it)))
+            (when (= handled handled-overlay-string-consumed)
+              (set! handle-overlay-change-p #f))
+            (cond
+             ((= handled handled-return)
+              ;; "We still want to show before and after strings from
+              ;; overlays even if the actual buffer text is replaced."
+              ;; A true value of `get-overlay-strings-1` pushes the stack
+              ;; and sets IT to the overlay string.
+              (let ((no-overlays?
+                     (or (not handle-overlay-change-p)
+                         (> (it-sp it) 1)
+                         (and (< (display-pos-overlay-string-index
+                                  (it-current it)) 0)
+                              (not (get-overlay-strings-1 it 0 #f))))))
+                (if no-overlays?
+                    (begin
+                      (when (it-ellipsis it)
+                        (setup-for-ellipsis it 0))
+                      (when (and (string? (it-string it))
+                                 (= (string-length (it-string it)) 0))
+                        (it-pop! it))
+                      handled)
+                    (begin
+                      (if (and (string? (it-string it))
+                               (= (string-length (it-string it)) 0))
+                          (it-pop! it)
+                          (begin
+                            (set-it-string-from-display-prop! it #f)
+                            (set-it-from-disp-prop! it #f)
+                            (set! handle-overlay-change-p #f)))
+                      (if (it-ellipsis it)
+                          (begin
+                            (setup-for-ellipsis it 0)
+                            handled)
+                          (loop))))))
+             (else
+              ;; "Don't check for overlay strings below when set to
+              ;; deliver characters from a display vector."
+              (unless (= handled handled-recompute-props)
+                (when (= (it-method it) get-from-display-vector)
+                  (set! handle-overlay-change-p #f))
+                (when handle-overlay-change-p
+                  (set! handled (handle-overlay-change it))))
+              (if (it-ellipsis it)
+                  (begin
+                    (setup-for-ellipsis it 0)
+                    handled)
+                  (if (= handled handled-recompute-props)
+                      (loop)
+                      (begin
+                        (when (= handled handled-normally)
+                          (compute-stop-pos it))
+                        handled))))))))
+        it)
 
     (define (reseat it pos force-p)
       ;; GNU Emacs's `reseat` (`xdisp.c:7997`): "Change IT's current
@@ -7232,9 +7458,7 @@ buffer size, the line number and the column number."
                          #f
                          (begin
                            (set-it-overlay-strings-at-end-processed! it #t)
-                           ;; `get_overlay_strings` - overlay strings are
-                           ;; the next tranche.
-                           #f))))
+                           (get-overlay-strings it 0)))))
                 (if overlay-strings-follow-p
                     (get-next-display-element it)
                     (begin
@@ -7449,11 +7673,10 @@ buffer size, the line number and the column number."
           (if (>= overlay-index 0)
               (if (>= (it-string-charpos it) (string-length str))
                   (begin
-                    (if (>= (it-string-charpos it) (string-length str))
-                        (set-it-ellipsis! it #f))
-                    ;; `next_overlay_string` is the overlay-string
-                    ;; tranche.
-                    #t)
+                    (set-it-ellipsis! it #f)
+                    (next-overlay-string it)
+                    (when (it-ellipsis it)
+                      (setup-for-ellipsis it 0)))
                   (set-it-string-charpos!
                    it (+ (it-string-charpos it) 1)))
               (if (>= (it-string-charpos it) (it-end-charpos it))

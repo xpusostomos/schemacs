@@ -7,7 +7,7 @@
               *current-frame* *current-buffer* *echo-area-buffer*
               *default-frame-alist* *frame-list* new-frame frame-selected-window)
         (only (schemacs buffer) allocate-buffer with-current-buffer buffer-beg
-              buffer-z set-buffer-local-value!)
+              buffer-z set-buffer-local-value! make-overlay overlay-put)
         (only (schemacs editfns) insert)
         (only (schemacs textprop) put-text-property)
         (only (schemacs glyph) make-glyph-row glyph-row-used glyph-row-glyphs
@@ -317,5 +317,70 @@
                                 (it-charpos it))
                           seen))
               (loop (+ n 1))))))))
+
+
+(with-test-buffer "abc"
+  (lambda (ed it frame)
+    (let ((o (make-overlay 1 1)))
+      (overlay-put o 'before-string "<")
+      (overlay-put o 'after-string ">"))
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (display-line it 0)
+      (test-equal "overlay before and after strings display around the text"
+        '(60 62 97 98 99 32)
+        (row-char-list row)))))
+
+(with-test-buffer "abc"
+  (lambda (ed it frame)
+    (let ((o (make-overlay 2 3)))
+      (overlay-put o 'before-string "[")
+      (overlay-put o 'after-string "]"))
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (display-line it 0)
+      (test-equal "an overlay's before-string is at its start and after-string at its end"
+        '(97 91 98 93 99 32)
+        (row-char-list row)))))
+
+(with-test-buffer "x"
+  (lambda (ed it frame)
+    (let ((o1 (make-overlay 1 1)) (o2 (make-overlay 1 1)))
+      (overlay-put o1 'priority 10)
+      (overlay-put o1 'before-string "A")
+      (overlay-put o2 'priority 1)
+      (overlay-put o2 'before-string "B"))
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (display-line it 0)
+      (test-equal "before-strings sort by increasing overlay priority"
+        '(66 65 120 32)
+        (row-char-list row)))))
+
+(with-test-buffer "x"
+  (lambda (ed it frame)
+    (let ((o1 (make-overlay 1 1)) (o2 (make-overlay 1 1)))
+      (overlay-put o1 'priority 10)
+      (overlay-put o1 'after-string "a")
+      (overlay-put o2 'priority 1)
+      (overlay-put o2 'after-string "b"))
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (display-line it 0)
+      (test-equal "after-strings sort by decreasing overlay priority"
+        '(97 98 120 32)
+        (row-char-list row)))))
+
+(with-test-buffer "abcDEFghi"
+  (lambda (ed it frame)
+    (put-text-property 4 7 'invisible #t ed)
+    (let ((o (make-overlay 4 4)))
+      (overlay-put o 'before-string "<"))
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (display-line it 0)
+      (test-equal "a before-string at hidden text is still shown"
+        '(97 98 99 60 103 104 105 32)
+        (row-char-list row)))))
 
 (test-end "schemacs_editor_display_iterator")

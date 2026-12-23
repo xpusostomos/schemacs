@@ -32348,3 +32348,23 @@ asserting row starts 1/7/13, ends 7/13/18 and the continued flags);
 `imports.scm` regenerated and compiled. Next: overlay strings, the rest
 of the display sub-specs, then margins/fringes/mode lines and the update
 path.
+
+# Redisplay repair, Phase 2f: overlay strings in the iterator (2026-12-23)
+
+`handle-overlay-change`, `get-overlay-strings-1`, `get-overlay-strings`,
+`load-overlay-strings`, `compare-overlay-entries` and
+`next-overlay-string` are ported in `xdisp.scm`, and `handle-stop`,
+`handle-invisible-prop`, `next-element-from-buffer` and
+`set-iterator-to-next` use them. Overlay before/after-string ordering,
+priority ordering, chunk reload, the invisible-text before-string rule
+and the end-of-buffer overlay latch are in. DEPARTURES.md's Phase 2f
+section has the gaps: face_for_overlay_string/face_at_string_position
+not ported (overlay strings keep the buffer face), overlays-in + Guile
+stable sort instead of the C itree walk, no bidi shelving, no
+display_min_width.
+
+Tests: `test/xdisp-iterator-test.scm` 35 (five new: before+after on an
+empty overlay, start/end strings on a range, before priority order,
+after priority order, before-string at hidden text). No exports changed
+this tranche. Next: face recomputation for strings, the remaining
+display sub-specs, margins/fringes/mode lines, then the update path.

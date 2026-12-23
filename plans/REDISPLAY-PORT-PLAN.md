@@ -183,3 +183,10 @@ Port Emacs's glyph-string driver:
   `current`/`start` positions; `*word-wrap-by-category*` is a
   define-custom parameter. Overlay strings, the rest of display
   sub-specs and `move_it_*` remain.
+- Phase 2f is done: the overlay-string machinery (`load-overlay-strings`,
+  `get-overlay-strings(-1)`, `handle-overlay-change`,
+  `next-overlay-string`, entry ordering and chunking) is in the
+  iterator, wired through `handle_stop`, `handle_invisible_prop`,
+  `next_element_from_buffer` and `set_iterator_to_next`. Face
+  recomputation for overlay/display strings, the remaining display
+  sub-specs and `move_it_*` remain.

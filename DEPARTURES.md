@@ -46290,3 +46290,39 @@ Named departures and gaps:
   and the rest of the `move_it_*` family remain unported, so
   `vertical-motion` does not yet follow word-wrap when only the iterator
   is used.
+
+## 2026-12-23 (redisplay repair, Phase 2f) — overlay strings in the iterator
+
+The iterator now carries Emacs's overlay-string path:
+`compare-overlay-entries`, `load-overlay-strings`,
+`get-overlay-strings-1`, `get-overlay-strings`,
+`handle-overlay-change` and `next-overlay-string`, with `handle_stop`,
+`handle_invisible_prop`, `next_element_from_buffer` and
+`set_iterator_to_next` wired the way `xdisp.c` wires them (including
+the before/after-string precedence, priority ordering, chunk reload,
+display-ellipsis save on the stack and the end-of-buffer
+`overlay_strings_at_end_processed_p` latch).  `handle_invisible_prop`'s
+buffer branch shows before-strings from overlay starts even when the
+text is hidden by a text property, as the C does.
+
+Named departures and gaps:
+
+- Overlay strings inherit the buffer's current face: the iterator's
+  `handle_face_prop` does not compute `face_for_overlay_string` /
+  `face_at_string_position` yet (already named in Phase 2a), so a
+  face carried on the overlay itself or on the string's text properties
+  is not merged until that face-for-string pass lands.  The bridge row
+  builder still draws faces for its own rows.
+- `load-overlay-strings` collects overlays with `overlays-in` and sorts
+  the entries with Guile's stable `sort`; the C's qsort is not stable for
+  equal entries, and `(overlays-in pos-1 pos+1)` is the same coarse
+  window the bridge already used.  Non-fixnum overlay priorities become
+  0 as in the C.
+- There is no bidi iterator to shelve/resync, so the C's bidi stack
+  interactions around overlay strings and empty display strings are
+  absent; `get-overlay-strings-1` skips pushing an empty display string,
+  `next-overlay-string` pops the remaining empty string, and the
+  `ignore_overlay_strings_at_pos_p` / `overlay_strings_at_end_processed_p`
+  bookkeeping matches the non-bidi path.
+- The `display_min_width` call on an exhausted overlay string is not
+  carried (the min-width display spec is still a Phase 2d gap).
