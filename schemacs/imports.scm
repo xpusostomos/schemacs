@@ -8591,6 +8591,7 @@
     it-string-charpos
     it-string-nchars
     it-truncation
+    it-vpos
     it-what
     it-xwidget
     it?
@@ -9377,6 +9378,7 @@
     move-it-in-display-line
     move-it-in-display-line-to
     move-it-past-eol
+    move-it-to
     move-line-continued
     move-line-truncated
     move-marker

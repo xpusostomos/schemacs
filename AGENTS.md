@@ -32531,3 +32531,19 @@ row with `insert_left_trunc_glyphs` + `truncated_on_left_p`.
 Named departures: `auto-hscroll-mode` = `current-line` (`x_incr`),
 long-line `fast_move_it_horizontally`, `min_pos`/`max_pos` cursor
 optimization bookkeeping, image-guard and R2L arm of left truncation.
+
+# Handoff - redisplay repair Phase 2o: `move_it_to`
+# (2026-12-23)
+
+`move-it-to` is in (`xdisp.c:10931`), with `%last-height` (the C's file
+static `last_height`) and `it-pos-valid-after-move?`.
+`test/xdisp-iterator-test.scm` is 79: MOVE_TO_POS, MOVE_TO_VPOS, and
+crossing a newline to a later position.
+
+The C's `goto out` and `break` are one escape continuation; after it
+runs the terminal multi-character-glyph adjustment and returns
+`max_current_x`. The LINE_CONTINUED tab heuristic's
+`face_font->space_width` is the face's `" "` advance
+(`face-text-width`), named in DEPARTURES. Still unported:
+`move_it_vertically_backward`, `move_it_vertically`, `move_it_by_lines`
+and `line_bottom_y`.

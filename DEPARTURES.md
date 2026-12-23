@@ -46602,3 +46602,25 @@ Named departures:
 `move_it_in_display_line_to` with the buffer's `Z` (full text end, not
 `ZV`) and `to_x` 0 with `MOVE_TO_POS`, then advances with
 `set_iterator_to_next(it, false)` on `MOVE_NEWLINE_OR_CR`.
+
+## 2026-12-23 (redisplay repair, Phase 2o) — `move_it_to`
+
+`move_it_to` (`xdisp.c:10931`) is ported with `move_it_to`'s `last_height`
+file static (`%last-height`) and the `IT_POS_VALID_AFTER_MOVE_P` helper
+(`it-pos-valid-after-move?`). The MOVE_TO_VPOS, MOVE_TO_Y, buffer-position
+short-cut, `MOVE_TO_POS` fall-back, the four switch outcomes
+(POS_MATCH_OR_ZV, NEWLINE_OR_CR, LINE_TRUNCATED, LINE_CONTINUED), the
+reset/increment block and the terminal multi-character-glyph adjustment
+after `out` are carried. `%window-end-vpos` is imported for the last of
+those. Tests in `test/xdisp-iterator-test.scm` cover MOVE_TO_POS,
+MOVE_TO_VPOS and crossing a newline to a later position (79 passes).
+
+Named departures:
+
+- Bidi stop/reorder tests and `bidi_unshelve_cache` are not carried.
+- In the LINE_CONTINUED tab branch, the GUI `face_font->space_width`
+  heuristic uses the face's `" "` advance through `face-text-width`
+  instead of a font `space_width` field this tree's font boundary lacks.
+- `emacs_abort` on an unexpected skip result is `error`.
+- `move_it_vertically_backward`, `move_it_vertically`, `move_it_by_lines`
+  and `line_bottom_y` are still unported.

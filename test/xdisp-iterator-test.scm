@@ -36,10 +36,11 @@
               insert-left-trunc-glyphs pad-mode-line
               it-hpos set-it-first-visible-x! set-it-last-visible-x!
               move-it-in-display-line-to move-it-in-display-line
-              move-it-past-eol
+              move-it-past-eol move-it-to
+              it-vpos it-current-y
               move-pos-match-or-zv move-x-reached move-line-continued
               move-line-truncated move-newline-or-cr
-              move-to-x move-to-pos))
+              move-to-x move-to-y move-to-vpos move-to-pos))
 
 ;; A headless display and frame; the iterator only needs the window's
 ;; geometry and the buffer's text.
@@ -849,5 +850,29 @@
         (move-it-past-eol it)
         (get-next-display-element it)
         (list (it-charpos it) (it-c it))))))
+
+(with-test-buffer "abcdef"
+  (lambda (ed it frame)
+    (test-equal "move_it_to stops at a buffer position and answers the line width"
+      (list 2 3 2 2 99 0 0)
+      (list (move-it-to it 3 -1 -1 -1 move-to-pos)
+            (it-charpos it) (it-current-x it) (it-hpos it) (it-c it)
+            (it-vpos it) (it-current-y it)))))
+
+(with-test-buffer "ab\ncd\n"
+  (lambda (ed it frame)
+    (test-equal "move_it_to by vpos reaches the start of the next screen line"
+      (list 2 4 0 0 1 1)
+      (list (move-it-to it -1 -1 -1 1 move-to-vpos)
+            (it-charpos it) (it-current-x it) (it-hpos it)
+            (it-vpos it) (it-current-y it)))))
+
+(with-test-buffer "ab\ncd\n"
+  (lambda (ed it frame)
+    (test-equal "move_it_to crosses a newline to reach a later position"
+      (list 2 6 2 2 10 1 1)
+      (list (move-it-to it 6 -1 -1 -1 move-to-pos)
+            (it-charpos it) (it-current-x it) (it-hpos it) (it-c it)
+            (it-vpos it) (it-current-y it)))))
 
 (test-end "schemacs_editor_display_iterator")

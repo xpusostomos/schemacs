@@ -265,7 +265,7 @@
          window-force-start? set-window-force-start?!
          ;; the redisplay's own write of `w->start` - see frame.scm
          %window-start-set!
-         %window-end-pos %window-end-valid?
+         %window-end-pos %window-end-vpos %window-end-valid?
          set!%window-end-pos set!%window-end-vpos set!%window-end-valid?
          %window-base-line-number %window-base-line-pos
          set!%window-base-line-number set!%window-base-line-pos
@@ -666,7 +666,8 @@
    it-position it-object it-current it-sp it-line-wrap
    it-first-visible-x it-last-visible-x it-last-visible-y
    it-current-x it-current-y it-pixel-width it-ascent it-descent
-   it-nglyphs it-selective it-ctl-arrow it-hpos it-char-to-display
+   it-nglyphs it-selective it-ctl-arrow it-hpos it-vpos it-current-y
+   it-char-to-display
    set-it-first-visible-x! set-it-last-visible-x!
    append-glyph produce-glyphs take-vertical-position-into-account
    copy-it display-line compute-line-metrics produce-special-glyphs
@@ -677,6 +678,7 @@
    move-line-continued move-line-truncated move-newline-or-cr
    move-to-x move-to-y move-to-vpos move-to-pos
    move-it-in-display-line-to move-it-in-display-line move-it-past-eol
+   move-it-to
    it-glyph-not-available it-dpvec it-dpend it-sp
    ;; the cursor's type, which the tests check without a display
    get-specified-cursor-type
@@ -9593,6 +9595,247 @@ buffer size, the line number and the column number."
                  0 move-to-pos)))
         (when (= rc move-newline-or-cr)
           (set-iterator-to-next it #f))))
+
+    ;; `last_height` (`xdisp.c:819`): ascent and height of the last line
+    ;; processed by `move_it_to`; `line_bottom_y` and
+    ;; `move_it_vertically_backward` read it.
+    (define %last-height 0)
+
+    (define (it-pos-valid-after-move? it)
+      ;; GNU Emacs's `IT_POS_VALID_AFTER_MOVE_P` (`xdisp.c:10074`).
+      ;;--------------------------------------------------------------
+      (or (not (= (it-method it) get-from-string))
+          (= (it-string-charpos it) 0)))
+
+    (define (move-it-to it to-charpos to-x to-y to-vpos op)
+      ;; GNU Emacs's `move_it_to` (`xdisp.c:10931`): move IT forward until
+      ;; it satisfies the criteria in TO-CHARPOS, TO-X, TO-Y and TO-VPOS
+      ;; selected by OP. Returns the maximum pixel length of any line
+      ;; scanned, never more than `last_visible_x`. Bidi is not carried.
+      ;;--------------------------------------------------------------
+      (let ((skip #f)
+            (skip2 move-x-reached)
+            (line-height 0)
+            (line-start-x 0)
+            (reached 0)
+            (max-current-x 0)
+            (backup-it #f))
+        (call-with-current-continuation
+         (lambda (out)
+           (define (out!) (out))
+           (let loop ()
+             (cond
+              ((not (zero? (logand op move-to-vpos)))
+               ;; If no TO_CHARPOS and no TO_X specified, stop at the
+               ;; start of the line TO_VPOS.
+               (if (zero? (logand op (logior move-to-x move-to-pos)))
+                   (if (= (it-vpos it) to-vpos)
+                       (begin (set! reached 1) (out!))
+                       (set! skip (move-it-in-display-line-to it -1 -1 0)))
+                   (begin
+                     (when (= (it-vpos it) to-vpos)
+                       (set! reached 2)
+                       (out!))
+                     (set! skip (move-it-in-display-line-to
+                                 it to-charpos to-x op))
+                     (cond
+                      ((or (= skip move-pos-match-or-zv)
+                           (= (it-vpos it) to-vpos))
+                       (set! reached 3)
+                       (out!))
+                      ((and (= skip move-x-reached)
+                            (not (= (it-vpos it) to-vpos)))
+                       (set! skip (move-it-in-display-line-to
+                                   it to-charpos -1 move-to-pos))
+                       (when (= skip move-pos-match-or-zv)
+                         (set! reached 4)
+                         (out!)))))))
+              ((not (zero? (logand op move-to-y)))
+               (when (= (it-line-wrap it) word-wrap)
+                 (set! backup-it (copy-it it)))
+               (set! skip (move-it-in-display-line-to
+                           it to-charpos
+                           (if (not (zero? (logand op move-to-x))) to-x 0)
+                           (logior move-to-x (logand op move-to-pos))))
+               (cond
+                ((= skip move-pos-match-or-zv)
+                 (set! reached 5))
+                ((= skip move-x-reached)
+                 (set! line-height (+ (it-max-ascent it)
+                                      (it-max-descent it)))
+                 (if (and (>= to-y (it-current-y it))
+                          (< to-y (+ (it-current-y it) line-height)))
+                     (begin (set! reached 6) (out!))
+                     (begin
+                       (set! backup-it (copy-it it))
+                       (set! skip2 (move-it-in-display-line-to
+                                    it to-charpos -1
+                                    (logand op move-to-pos)))
+                       (set! line-height (+ (it-max-ascent it)
+                                            (it-max-descent it)))
+                       (if (and (>= to-y (it-current-y it))
+                                (< to-y (+ (it-current-y it) line-height)))
+                           (let ((max-ascent (it-max-ascent it))
+                                 (max-descent (it-max-descent it)))
+                             (restore-it! it backup-it)
+                             (set-it-max-ascent! it max-ascent)
+                             (set-it-max-descent! it max-descent)
+                             (set! reached 6))
+                           (begin
+                             (set! skip skip2)
+                             (when (= skip move-pos-match-or-zv)
+                               (set! reached 7)
+                               (when (and (> to-charpos 0)
+                                          (not (= (it-charpos it) to-charpos))
+                                          (eq? (> (it-charpos backup-it)
+                                                  to-charpos)
+                                               (> (it-charpos it) to-charpos)))
+                                 (let ((max-ascent (it-max-ascent it))
+                                       (max-descent (it-max-descent it)))
+                                   (restore-it! it backup-it)
+                                   (set-it-max-ascent! it max-ascent)
+                                   (set-it-max-descent! it max-descent)))))))))
+                (else
+                 (set! line-height (+ (it-max-ascent it)
+                                      (it-max-descent it)))
+                 (when (and (>= to-y (it-current-y it))
+                            (< to-y (+ (it-current-y it) line-height)))
+                   (when (> to-y (it-current-y it))
+                     (set! max-current-x
+                           (max (it-current-x it) max-current-x)))
+                   (when (and (= skip move-line-continued)
+                              (= (it-line-wrap it) word-wrap))
+                     (let ((prev-x (max (- (it-current-x it) 1) 0)))
+                       (restore-it! it backup-it)
+                       (set! skip (move-it-in-display-line-to
+                                   it -1 prev-x move-to-x))))
+                   (set! reached 6))))
+               (when (not (= reached 0))
+                 (set! max-current-x (max (it-current-x it) max-current-x))
+                 (out!)))
+              ((and (bufferp (it-object it))
+                    (or (= (it-method it) get-from-buffer)
+                        (= (it-method it) get-from-stretch))
+                    (>= (it-charpos it) to-charpos))
+               (set! skip move-pos-match-or-zv))
+              (else
+               (set! skip (move-it-in-display-line-to
+                           it to-charpos -1 move-to-pos))))
+             (cond
+              ((= skip move-pos-match-or-zv)
+               (set! max-current-x (max (it-current-x it) max-current-x))
+               (set! reached 8)
+               (out!))
+              ((= skip move-newline-or-cr)
+               (set! max-current-x (max (it-current-x it) max-current-x))
+               (when (not (it-overflow-newline-into-fringe? it))
+                 (set-it-override-ascent! it -1))
+               (set-iterator-to-next it #t)
+               (set-it-continuation-lines-width! it 0))
+              ((= skip move-line-truncated)
+               (set! max-current-x (it-last-visible-x it))
+               (set-it-continuation-lines-width! it 0)
+               (reseat-at-next-visible-line-start it #f)
+               (let ((zv (buffer-zv (current-buffer))))
+                 (when (and (not (zero? (logand op move-to-pos)))
+                            (or (> (it-charpos it) to-charpos)
+                                (and (= (it-charpos it) to-charpos)
+                                     (= to-charpos zv)
+                                     (or (<= zv 1)
+                                         (let ((ch (fetch-char
+                                                    (current-buffer)
+                                                    (- zv 1))))
+                                           (not (and ch
+                                                     (char=? ch #\newline)))))
+                                     (or (= (it-sp it) 0)
+                                         (and (string? (it-string it))
+                                              (let ((oi (display-pos-overlay-string-index
+                                                         (it-current it))))
+                                                (or (< oi 0)
+                                                    (and (>= oi 0)
+                                                         (>= oi (- (it-n-overlay-strings it)
+                                                                   1)))))
+                                              (>= (it-string-charpos it)
+                                                  (it-end-charpos it)))))))
+                   (set! reached 9)
+                   (out!))))
+              ((= skip move-line-continued)
+               (set! max-current-x (it-last-visible-x it))
+               (if (= (it-c it) 9)
+                   (begin
+                     (set-it-continuation-lines-width!
+                      it (+ (it-continuation-lines-width it)
+                            (it-last-visible-x it)))
+                     (when (and (not (= (it-current-x it)
+                                        (it-last-visible-x it)))
+                                (not (zero? (logand op move-to-vpos)))
+                                (zero? (logand op (logior move-to-x move-to-pos))))
+                       (set! line-start-x
+                             (+ (- (it-current-x it) (it-last-visible-x it))
+                                (it-pixel-width it)))
+                       (when (it-frame-window-p it)
+                         ;; `face->font->space_width`; the face's space
+                         ;; advance stands in for the font metric here.
+                         (let* ((display (current-display))
+                                (attrs (or (realized-face-attributes
+                                            display (it-face-id it))
+                                           (default-face-attrs)))
+                                (space-width (face-text-width
+                                              display attrs " ")))
+                           (when (< line-start-x space-width)
+                             (set! line-start-x
+                                   (+ line-start-x
+                                      (* (it-tab-width it) space-width))))))
+                       (set-iterator-to-next it #f)))
+                   (set-it-continuation-lines-width!
+                    it (+ (it-continuation-lines-width it)
+                          (it-current-x it)))))
+              (else
+               (error "move_it_to: unexpected skip result" skip)))
+             ;; Reset/increment for the next run.
+             (set-it-current-x! it line-start-x)
+             (set-it-wrap-prefix-width! it 0)
+             (set! line-start-x 0)
+             (set-it-hpos! it 0)
+             (set-it-line-number-produced! it #f)
+             (set-it-current-y! it (+ (it-current-y it)
+                                      (it-max-ascent it)
+                                      (it-max-descent it)))
+             (set-it-vpos! it (+ (it-vpos it) 1))
+             (set! %last-height (+ (it-max-ascent it)
+                                   (it-max-descent it)))
+             (set-it-max-ascent! it 0)
+             (set-it-max-descent! it 0)
+             (loop))))
+        ;; out:
+        ;; On text terminals, a position in the middle of a
+        ;; multi-character glyph displayed on the next line is moved to
+        ;; the next line (`xdisp.c:11425`).
+        (when (and (not (it-frame-window-p it))
+                   (not (zero? (logand op move-to-pos)))
+                   (= (it-charpos it) to-charpos)
+                   (= (it-what it) it-character)
+                   (> (it-nglyphs it) 1)
+                   (= (it-line-wrap it) window-wrap)
+                   (= (it-current-x it) (- (it-last-visible-x it) 1))
+                   (not (= (it-c it) 10))
+                   (not (= (it-c it) 9))
+                   (%window-end-valid? (it-w it))
+                   (< (it-vpos it) (%window-end-vpos (it-w it))))
+          (set-it-continuation-lines-width!
+           it (+ (it-continuation-lines-width it) (it-current-x it)))
+          (set-it-current-x! it 0)
+          (set-it-hpos! it 0)
+          (set-it-max-ascent! it 0)
+          (set-it-max-descent! it 0)
+          (set-it-wrap-prefix-width! it 0)
+          (set-it-current-y! it (+ (it-current-y it)
+                                   (it-max-ascent it)
+                                   (it-max-descent it)))
+          (set-it-vpos! it (+ (it-vpos it) 1))
+          (set! %last-height (+ (it-max-ascent it)
+                                (it-max-descent it))))
+        max-current-x))
 
     (define (display-line it cursor-vpos)
       ;; GNU Emacs's `display_line` (`xdisp.c:25880`): fill IT's glyph row
