@@ -253,7 +253,8 @@
  ;; M-k, M-C-k), which is why the M-h test below presses a key at all.
  (only (schemacs glyph)
        %glyph-char glyph-face-id glyph-row-start glyph-row-end
-       display-pos-pos glyph-row-used glyph-row-glyphs)
+       display-pos-pos glyph-row-used glyph-row-glyphs
+       glyph-row-for-charpos-p)
  (only (schemacs matrix)
        window-current-matrix glyph-matrix-row-ref glyph-matrix-rows)
  (only (schemacs textprop)
@@ -4263,7 +4264,9 @@
 ;; from the buffer's newline instead - the default face - and a blank
 ;; line inside a region lost its first cell with the cursor parked on it.
 (test-equal "a blank line's row carries the newline in the region's face"
-  '(5 5 80 32 #t #t)
+  ;; `row->start` is the blank line's newline (5) and `row->end` is the
+  ;; position after it, which is the next row's start (6).
+  '(5 6 80 32 #t #t)
   (parameterize ((*buffer-list* '()) (*current-buffer* #f)
                  (*echo-area-buffer* #f) (*this-command* #f)
                  (*last-command* #f))
@@ -4281,7 +4284,10 @@
                       (let ((r (glyph-matrix-row-ref m i)))
                         (if (and r
                                  (<= (display-pos-pos (glyph-row-start r)) 5)
-                                 (<= 5 (display-pos-pos (glyph-row-end r))))
+                                 (let ((endp (display-pos-pos (glyph-row-end r))))
+                                   (or (< 5 endp)
+                                       (and (= 5 endp)
+                                            (glyph-row-for-charpos-p r 5)))))
                             r
                             (loop (+ i 1))))))
                (vec (glyph-row-glyphs row))

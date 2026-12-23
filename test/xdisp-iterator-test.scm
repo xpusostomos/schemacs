@@ -237,7 +237,7 @@
       (test-assert "display_line returns whether the row displays text"
         (display-line it 0))
       (test-equal "a line ending in a newline ends at the next line's start"
-        (list 79 1 5 #t #f)
+        (list 80 1 5 #t #f)
         (list (glyph-row-used row) (display-pos-pos (glyph-row-start row))
               (display-pos-pos (glyph-row-end row))
               (glyph-row-displays-text? row)
@@ -358,8 +358,8 @@
       (let loop ((n 0))
         (if (= n 3)
             (test-equal "word wrap breaks at the space before the next word"
-              '((9 (97 97 97 97 97 32 32 32 32) 1 7 #t 7)
-                (9 (98 98 98 98 98 32 32 32 32) 7 13 #t 13)
+              '((10 (97 97 97 97 97 32 32 32 32 32) 1 7 #t 7)
+                (10 (98 98 98 98 98 32 32 32 32 32) 7 13 #t 13)
                 (6 (99 99 99 99 99 32) 13 18 #f 18))
               (reverse seen))
             (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))

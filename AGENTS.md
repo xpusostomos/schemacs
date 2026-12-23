@@ -32659,3 +32659,58 @@ fringe path, and the extend-face conditions), with two named departures
 in DEPARTURES.md; `test/xdisp-iterator-test.scm` is 131. Next: the
 production row-builder switch (requiring draw-path adaptation for
 margin-area glyphs and display-line's remaining non-bidi details).
+
+# Handoff - redisplay repair Phase 2y: the production row-builder switch
+# (2026-12-24)
+
+`display-window!` now builds the desired matrix with the ported iterator:
+`start-display` at `(window-start)` then `display-line` per row while
+`it.current_y < it.last_visible_y` (`try_window`, `xdisp.c:21687`), and
+records `window_end_pos`/`window_end_vpos` from the last text row.
+The bridge `build-row!`/`build-blank-row!`/`line-slice-glyphs*` are no
+longer called; `line-display-texts`, `%window-line-slices` and
+`row-metrics` remain for geometry fallbacks until Phase 3. Margin
+strings still pass to `draw-row-margins!` through `row-margin-texts`
+(the iterator also produces margin-area glyphs; drawing those is a
+draw-path item).
+
+Four things the switch taught, all in DEPARTURES.md's Phase 2y note:
+
+- `compute_line_metrics` takes row heights from `it->max_ascent`/
+  `max_descent` on every display, not just `FRAME_WINDOW_P`: a real
+  terminal's `face-metrics` is `(0 . 1)` (the C's constant 1), while a
+  test display's configured cell (`<test-display> #:line-height`) and a
+  scaled face's height come from the same font-driver boundary. The
+  terminal pixel width stays the C's `used - special glyph` formula.
+- `extend_face_to_end_of_line` on a terminal fills through
+  `last_visible_x` **inclusive** (`xdisp.c:24822`), so `display_line`'s
+  fill width adds one terminal cell to the boundary; the window-system
+  branch still fills to the boundary. Two iterator tests had pinned the
+  old 79/9 glyph counts and now pin the C's 80 and 10/10/6.
+- Row end positions now follow the C (`row->end` = next row's start;
+  appended newline space charpos 0), so:
+  - `%row-pixel-x-of-position` ignores glyphs with charpos <= 0;
+  - row containment uses `row_for_charpos_p` (`glyph-row-for-charpos-p`
+    in glyph.scm; its display-string arm is simplified to `continued?`
+    - named departure);
+  - `tty-editor-test`'s blank-line row test selects with that rule and
+    expects `(5 6 80 32 #t #t)`.
+- `next-single-char-property-change`'s missing string branch was fixed
+  in `textprop.scm` (it called `next-overlay-change` on the current
+  buffer for a string; a margin display spec in an overlay string hit
+  `Args out of range (0)`). Mouse-face edges were added to
+  `compute-stop-pos` so the tree's row-face resolution sees a text
+  `mouse-face` run in mid-line (C paints it post-pass with
+  `show_mouse_face`). `%it-from-overlay` was renamed so the `<it>`
+  record's `from-overlay` accessor is no longer shadowed (copy/restore
+  had been calling the stack walker).
+
+Verification: `xdisp-iterator-test` 131, `glyph` 14, `textprop` 54,
+`tty-editor` 434, `pgtk` 234, `mouse` 92, `mode-line` 98, `scroll-bar`
+73, `window-display` 38, `fringe` 33, `window` 51, `window-state` 65,
+`loadup` 16, and the full suite battery: **316 suites, exit 0**, no
+failures and no DID NOT RUN. `schemacs/imports.scm` regenerated
+(278 libraries, 13581 names) and compiled. The pty battery was not run
+on this tree; run it alone when needed. Next: Phase 3 of
+`plans/REDISPLAY-PORT-PLAN.md` (`update_window`, scrolling, row reuse,
+`set_cursor_from_row`, start-position decision).

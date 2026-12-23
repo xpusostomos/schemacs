@@ -7956,6 +7956,7 @@
     glyph-row-extra-line-spacing
     glyph-row-extra-line-spacing-above
     glyph-row-fill-line?
+    glyph-row-for-charpos-p
     glyph-row-fringe-bitmap-periodic?
     glyph-row-full-width?
     glyph-row-glyphs

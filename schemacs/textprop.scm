@@ -1184,20 +1184,25 @@
              (position (%check-fixnum-coerce-marker position))
              (limit (if (and (pair? args) (pair? (cdr args)))
                         (%check-fixnum-coerce-marker (cadr args))
-                        #f))
-             (zv (iv:object-end-position object))
-             (limit (or limit zv)))
-        (if (>= position limit)
-            ;; "position = limit; if (position > ZV) XSETFASTINT
-            ;; (position, ZV)" - the clamp is on the *limit*
-            (if (> limit zv) zv limit)
-            (let ((initial (get-char-property position prop object)))
-              (let loop ((p position))
-                (let ((next (next-char-property-change p limit)))
-                  (cond ((>= next limit) limit)
-                        ((not (eq? (get-char-property next prop object) initial)) next)
-                        ((>= next zv) next)
-                        (else (loop next)))))))))
+                        #f)))
+        (if (string? object)
+            ;; In a string there are no overlays: the scan is a plain
+            ;; text-property walk (`Fnext_single_property_change`).
+            (let ((res (next-single-property-change position prop object limit)))
+              (or res (or limit (string-length object))))
+            (let* ((zv (iv:object-end-position object))
+                   (limit (or limit zv)))
+              (if (>= position limit)
+                  ;; "position = limit; if (position > ZV) XSETFASTINT
+                  ;; (position, ZV)" - the clamp is on the *limit*
+                  (if (> limit zv) zv limit)
+                  (let ((initial (get-char-property position prop object)))
+                    (let loop ((p position))
+                      (let ((next (next-char-property-change p limit)))
+                        (cond ((>= next limit) limit)
+                              ((not (eq? (get-char-property next prop object) initial)) next)
+                              ((>= next zv) next)
+                              (else (loop next)))))))))))
 
     (define (previous-single-char-property-change position prop . args)
       ;; GNU Emacs's `previous-single-char-property-change`

@@ -493,6 +493,7 @@
           set-glyph-row-fringe-bitmap-periodic!
           glyph-row-overlay-arrow-bitmap
           set-glyph-row-overlay-arrow-bitmap!
+          glyph-row-for-charpos-p
           row-hash)
     (only (schemacs matrix)
           glyph-matrix-row-ref glyph-matrix-height glyph-matrix-width
@@ -4960,11 +4961,19 @@ buffer size, the line number and the column number."
           (if (>= j used)
               x
               (let ((cp (glyph-charpos (vector-ref glyphs j))))
-                (if (and (integer? cp) (> cp 0) (>= cp position))
-                    x
-                    (loop (+ j 1)
-                          (+ x (glyph-pixel-width
-                                (vector-ref glyphs j))))))))))
+                (cond
+                 ;; A glyph with no buffer position of its own - the
+                 ;; appended space for a newline (`append_space_for_newline`
+                 ;; clears the position) - is not a stop and does not
+                 ;; advance the answer for the newline's own position.
+                 ((not (and (integer? cp) (> cp 0)))
+                  (loop (+ j 1) x))
+                 ((>= cp position)
+                  x)
+                 (else
+                  (loop (+ j 1)
+                        (+ x (glyph-pixel-width
+                              (vector-ref glyphs j)))))))))))
 
     (define (%window-position-pixel-coords window position)
       ;; The frame pixel `(Y . X)` at which POSITION is drawn in WINDOW,
@@ -4983,7 +4992,10 @@ buffer size, the line number and the column number."
                        (if (and row
                                 (glyph-row-enabled? row)
                                 (>= position (display-pos-pos (glyph-row-start row)))
-                                (<= position (display-pos-pos (glyph-row-end row))))
+                                (let ((endp (display-pos-pos (glyph-row-end row))))
+                                  (or (< position endp)
+                                      (and (= position endp)
+                                           (glyph-row-for-charpos-p row position)))))
                            (cons (glyph-row-y row)
                                  (+ (glyph-row-x row)
                                     (%row-pixel-x-of-position row position)))
@@ -6801,7 +6813,7 @@ buffer size, the line number and the column number."
                 (lookup-face display base-attrs))
             (lookup-face display (merge-face-ref prop base-attrs)))))
 
-    (define (it-from-overlay it)
+    (define (%it-from-overlay it)
       ;; The overlay whose string IT is delivering: the current
       ;; overlay-string slot, or, when nested in a string, the overlay
       ;; found by walking the stack (`handle_face_prop`, `xdisp.c:4818`).
@@ -6834,7 +6846,7 @@ buffer size, the line number and the column number."
           (let* ((display (current-display))
                  (str (it-string it))
                  (spos (it-string-charpos it))
-                 (from-overlay (it-from-overlay it))
+                 (from-overlay (%it-from-overlay it))
                  (base-face-id
                   (cond
                    (from-overlay
@@ -7763,7 +7775,25 @@ buffer size, the line number and the column number."
                             (prop-stop 'fontified)
                             (prop-stop 'face)
                             (prop-stop 'invisible)
-                            (prop-stop 'display))))
+                            (prop-stop 'display)))
+                 ;; The tree resolves the mouse face in the row's faces
+                 ;; (`face-at-buffer-position`) rather than Emacs's
+                 ;; post-pass `show_mouse_face`, so the run's edges are
+                 ;; stops too - the same rule `face-change-limit` uses.
+                 (stop
+                  (if (and mouse-highlight
+                           %mouse-face-window
+                           (eq? (*drawing-window*) %mouse-face-window))
+                      (cond ((and (> %mouse-face-beg charpos)
+                                  (< %mouse-face-beg stop))
+                             %mouse-face-beg)
+                            ((and (>= charpos %mouse-face-beg)
+                                  (< charpos %mouse-face-end)
+                                  (> %mouse-face-end charpos)
+                                  (< %mouse-face-end stop))
+                             %mouse-face-end)
+                            (else stop))
+                      stop)))
             (set-it-stop-charpos! it stop) stop)))
 
     (define (handle-stop it)
@@ -9057,55 +9087,56 @@ buffer size, the line number and the column number."
              (window (it-window it))
              (frame (it-f it))
              (display (current-display)))
+        ;; Heights come from the faces' metrics on every display: the
+        ;; terminal branch of the C sets height 1 because a terminal's
+        ;; faces all have the frame's cell height, and this tree's
+        ;; displays answer that cell through `face-metrics' (`(0 . 1)'
+        ;; on a real terminal, the configured cell on a test display,
+        ;; a scaled face's height under text-scale-mode).
+        (when (= (glyph-row-height row) 0)
+          (when (= (+ (it-max-ascent it) (it-max-descent it)) 0)
+            (set-it-max-descent! it (frame-char-height frame))
+            (set-it-max-phys-descent! it (frame-char-height frame)))
+          (set-glyph-row-ascent! row (it-max-ascent it))
+          (set-glyph-row-height!
+           row (+ (it-max-ascent it) (it-max-descent it)))
+          (set-glyph-row-phys-ascent! row (it-max-phys-ascent it))
+          (set-glyph-row-phys-height!
+           row (+ (it-max-phys-ascent it) (it-max-phys-descent it)))
+          (set-glyph-row-extra-line-spacing!
+           row (it-max-extra-line-spacing it)))
         (if (window-system-display? display)
-            (let ()
-              (when (= (glyph-row-height row) 0)
-                (when (= (+ (it-max-ascent it) (it-max-descent it)) 0)
-                  (set-it-max-descent! it (frame-char-height frame))
-                  (set-it-max-phys-descent! it (frame-char-height frame)))
-                (set-glyph-row-ascent! row (it-max-ascent it))
-                (set-glyph-row-height!
-                 row (+ (it-max-ascent it) (it-max-descent it)))
-                (set-glyph-row-phys-ascent! row (it-max-phys-ascent it))
-                (set-glyph-row-phys-height!
-                 row (+ (it-max-phys-ascent it) (it-max-phys-descent it)))
-                (set-glyph-row-extra-line-spacing!
-                 row (it-max-extra-line-spacing it)))
-              (let* ((vec (glyph-row-glyphs row glyph-area-text))
-                     (n (glyph-row-used row glyph-area-text))
-                     (w (let loop ((i 0) (w (glyph-row-x row)))
-                          (if (>= i n)
-                              w
-                              (loop (+ i 1)
-                                    (+ w (glyph-pixel-width
-                                          (vector-ref vec i))))))))
-                (set-glyph-row-pixel-width! row w))
-              (let ((visible (glyph-row-height row))
-                    (y (glyph-row-y row))
-                    (min-y (* (if (it-tab-line it) 1 0)
-                              (frame-char-height frame)))
-                    (max-y (it-last-visible-y it)))
-                (when (< y min-y)
-                  (set! visible (- visible (- min-y y))))
-                (when (> (+ y (glyph-row-height row)) max-y)
-                  (set! visible
-                        (- visible
-                           (- (+ y (glyph-row-height row)) max-y))))
-                (set-glyph-row-visible-height! row visible)))
-            (let ()
-              (set-glyph-row-pixel-width!
-               row (- (glyph-row-used row glyph-area-text)
-                      (if (glyph-row-continued? row)
-                          (it-continuation-pixel-width it)
-                          (if (glyph-row-truncated-on-right? row)
-                              (it-truncation-pixel-width it)
-                              0))))
-              (set-glyph-row-ascent! row 0)
-              (set-glyph-row-phys-ascent! row 0)
-              (set-glyph-row-height! row 1)
-              (set-glyph-row-phys-height! row 1)
-              (set-glyph-row-visible-height! row 1)
-              (set-glyph-row-extra-line-spacing! row 0)))
+            (let* ((vec (glyph-row-glyphs row glyph-area-text))
+                   (n (glyph-row-used row glyph-area-text))
+                   (w (let loop ((i 0) (w (glyph-row-x row)))
+                        (if (>= i n)
+                            w
+                            (loop (+ i 1)
+                                  (+ w (glyph-pixel-width
+                                        (vector-ref vec i))))))))
+              (set-glyph-row-pixel-width! row w))
+            ;; A terminal counts cells: one pixel per glyph. The
+            ;; continuation/truncation glyph occupies a cell but is not
+            ;; part of the line's own width.
+            (set-glyph-row-pixel-width!
+             row (- (glyph-row-used row glyph-area-text)
+                    (if (glyph-row-continued? row)
+                        (it-continuation-pixel-width it)
+                        (if (glyph-row-truncated-on-right? row)
+                            (it-truncation-pixel-width it)
+                            0)))))
+        (let ((visible (glyph-row-height row))
+              (y (glyph-row-y row))
+              (min-y (* (if (it-tab-line it) 1 0)
+                        (frame-char-height frame)))
+              (max-y (it-last-visible-y it)))
+          (when (< y min-y)
+            (set! visible (- visible (- min-y y))))
+          (when (> (+ y (glyph-row-height row)) max-y)
+            (set! visible
+                  (- visible
+                     (- (+ y (glyph-row-height row)) max-y))))
+          (set-glyph-row-visible-height! row visible))
         (set-glyph-row-hash! row (row-hash row))
         (set-it-max-ascent! it 0)
         (set-it-max-descent! it 0)
@@ -10723,6 +10754,16 @@ buffer size, the line number and the column number."
                   0))
              (saved-first-visible-x first-visible-x)
              (saved-last-visible-x last-visible-x))
+        ;; The C's `extend_face_to_end_of_line` fills through
+        ;; `it->last_visible_x` inclusive on a terminal (each character
+        ;; is one pixel), so the width it fills to is one cell wider
+        ;; than the last-visible column boundary; on a window-system
+        ;; display the stretch glyph ends at the boundary itself.
+        (define (fill-width)
+          (let ((w (- last-visible-x first-visible-x)))
+            (if (window-system-display? display)
+                w
+                (+ w (frame-char-width (it-f it))))))
         (if (not row)
             #f
             (let ((may-wrap #f)
@@ -10784,7 +10825,7 @@ buffer size, the line number and the column number."
                       (append-space-for-newline it #f)
                       (extend-face-to-end-of-line
                        (current-buffer) row (it-position it)
-                       (- last-visible-x first-visible-x))
+                       (fill-width))
                       (when (= used-before 0)
                         (let ((vec (glyph-row-glyphs row glyph-area-text)))
                           (when (> (vector-length vec) 0)
@@ -10847,7 +10888,7 @@ buffer size, the line number and the column number."
                 (set-glyph-row-exact-window-width-line! row #f)
                 (extend-face-to-end-of-line
                  (current-buffer) row (it-position it)
-                 (- last-visible-x first-visible-x))
+                 (fill-width))
                 (restore-it! it wrap-it)
                 (set-it-continuation-lines-width!
                  it (+ (it-continuation-lines-width it) wrap-x)))
@@ -11030,7 +11071,7 @@ buffer size, the line number and the column number."
                                 (> (%window-right-margin-cols (it-window it)) 0))
                         (extend-face-to-end-of-line
                          (current-buffer) row (it-position it)
-                         (- last-visible-x first-visible-x)))
+                         (fill-width)))
                       (finish-row!))))
               (define (%row-text-area-empty row)
                 ;; GNU Emacs's `row_text_area_empty` (`xdisp.c:25850`): true
@@ -11528,241 +11569,82 @@ buffer size, the line number and the column number."
              ;; centring walks back `window_box_height / 2` pixels - the
              ;; body, not the spare slots.
              (window-body-height window))))
-        (let loop ((row 0)
-                   (y (window-box-top window))
-                   ;; **A wholly invisible line has no row.** See
-                   ;; `%visible-line-start`: Emacs's `handle_invisible_prop`
-                   ;; skips the run, newlines included, so the first row of
-                   ;; a window that starts in a hidden section is the next
-                   ;; visible line.
-                   (line-start (%visible-line-start ed (window-start window))))
-          (if (or (>= row vheight) (>= y y-limit) (not desired))
-              #t
-              (let* ((texts (line-display-texts ed line-start))
-                     (slices (%window-line-slices window texts line-start)))
-                (if (null? slices)
-                    ;; past the buffer's end: the remaining rows are blank
-                    ;; rows, **built and enabled** rather than left out -
-                    ;; `display_line` is called for them for as long as
-                    ;; the window has room (`try_window`'s `while
-                    ;; (it.current_y < it.last_visible_y)`) and
-                    ;; `prepare_desired_row` enables each one. Built
-                    ;; rows compare equal on the next redisplay and are
-                    ;; skipped; unbuilt ones are cleared again every time.
-                    (let ((metrics (row-metrics ed line-start 0 #t)))
-                      (let blank ((r row) (yy y))
-                        ;; A blank row whose top is above the text area's
-                        ;; bottom is built too, including the one that
-                        ;; crosses it - `try_window`'s loop asks only that
-                        ;; `it.current_y < it.last_visible_y`, and the
-                        ;; drawing layer clips the crossing row.
-                        (if (and (< r vheight) (< yy y-limit))
-                            (let ((slot (glyph-matrix-row-ref desired r)))
-                              (when slot
-                                (build-blank-row! slot ed x0 yy width metrics))
-                              (blank (+ r 1) (+ yy (cdr metrics))))
-                            #t)))
-                    (let* ((drawn (min (length slices) (- vheight row)))
-                           (next-row
-                            (let rloop ((rest slices) (k 0) (yy y) (r row))
-                              ;; `try_window`'s `while (it.current_y <
-                              ;; it.last_visible_y)`: a row is laid out
-                              ;; while its *top* is above the text area's
-                              ;; bottom. The row whose top is above it and
-                              ;; whose bottom crosses it **is** laid out,
-                              ;; which is what Emacs does; the drawing
-                              ;; layer clips its ink
-                              ;; (`get_glyph_string_clip_rects`), and the
-                              ;; next row's top is then past the limit so
-                              ;; this stops.
-                              (if (or (>= k drawn) (null? rest) (>= yy y-limit))
-                                  (cons r yy)
-                                  (let* ((slice (car rest))
-                                         (metrics (row-metrics
-                                                   ed (+ line-start (car slice))
-                                                   (- (cdr slice) (car slice))
-                                                   (null? (cdr rest))))
-                                         (slot (and desired
-                                                    (glyph-matrix-row-ref desired r))))
-                                    (when slot
-                                      ;; **A row of an hscrolled line gives
-                                      ;; its first cell to the left
-                                      ;; truncation glyph.** The slice
-                                      ;; `%window-line-slices` returns is
-                                      ;; already shifted, but Emacs does not
-                                      ;; *push* the text right for the
-                                      ;; marker: `$` overwrites the cell at
-                                      ;; the hscroll column and the text runs
-                                      ;; from the second cell across WIDTH-1.
-                                      ;; The row is drawn from X0+1 across
-                                      ;; one cell fewer; `draw-glyph-row!`
-                                      ;; puts the `$` before it.
-                                      (let* ((unit (car (display-cell-size
-                                                         (current-display))))
-                                             (hscrolled?
-                                              (and (not (window-wraps? window))
-                                                   (> (%window-hscroll window) 0)))
-                                             ;; **No cell is given up
-                                             ;; when the frame has a left
-                                             ;; fringe**: the truncation
-                                             ;; is the fringe bitmap and
-                                             ;; the text starts at the
-                                             ;; hscroll column
-                                             ;; (`insert_left_trunc_glyphs`
-                                             ;; is GUI-and-no-fringe
-                                             ;; only, `xdisp.c:23908`).
-                                             (left-reserve
-                                              (and hscrolled?
-                                                   (zero? (window-left-fringe-width window))))
-                                             (row-x (if left-reserve
-                                                        (+ x0 truncation-glyph-width)
-                                                        x0))
-                                             ;; The row's text area is
-                                             ;; `last_visible_x -
-                                             ;; first_visible_x`: the box
-                                             ;; width less the special
-                                             ;; glyph's room at the right
-                                             ;; and, for a line drawn one
-                                             ;; cell in, the truncation
-                                             ;; glyph's room at the left.
-                                             (row-width (max 0
-                                                             (- width
-                                                                (if left-reserve
-                                                                    truncation-glyph-width
-                                                                    0)
-                                                                (or right-reserve 0))))
-                                             (continued? (pair? (cdr rest)))
-                                             ;; Cut off at the right
-                                             ;; edge - `row->
-                                             ;; truncated_on_right_p`,
-                                             ;; which `display_line`
-                                             ;; sets only when
-                                             ;; `it->line_wrap` is
-                                             ;; TRUNCATE. A *wrapped*
-                                             ;; line whose last row is
-                                             ;; short is not truncated,
-                                             ;; and marking it so put a
-                                             ;; `$' after the wrapped
-                                             ;; tail that Emacs never
-                                             ;; draws.
-                                             ;;
-                                             ;; On an hscrolled line the
-                                             ;; edge moves by the
-                                             ;; hscroll alone; the room
-                                             ;; the left truncation
-                                             ;; glyph takes is not part
-                                             ;; of the line's own
-                                             ;; display width.
-                                             (truncated?
-                                              (and (not (window-wraps? window))
-                                                   (null? (cdr rest))
-                                                   (> (line-texts-width texts)
-                                                      (+ (if hscrolled?
-                                                             (* (%window-hscroll window)
-                                                                unit)
-                                                             0)
-                                                         (- width
-                                                            (or right-reserve 0))))))
-                                             ;; **`extend_face_to_end_of_line`
-                                             ;; fills through
-                                             ;; `last_visible_x`
-                                             ;; inclusive** (`xdisp.c:24813`:
-                                             ;; `while (it->current_x <=
-                                             ;; it->last_visible_x)`), so an
-                                             ;; ordinary short row still
-                                             ;; reaches the window's last
-                                             ;; cell. A continued or
-                                             ;; truncated row must not: its
-                                             ;; last cell belongs to the
-                                             ;; special glyph, which
-                                             ;; `draw-glyph-row!` draws over
-                                             ;; it.
-                                             (fill-width (if (or continued? truncated?)
-                                                             row-width
-                                                             (+ row-width
-                                                                (or right-reserve 0)))))
-                                        (build-row! window ed slot texts (car slice) (cdr slice)
-                                                    row-x yy row-width line-start
-                                                    continued? truncated?
-                                                    0 fill-width metrics
-                                                    ;; is this the window's
-                                                    ;; first row, in a line
-                                                    ;; that began above it?
-                                                    (and (not (window-start-at-line-beg window))
-                                                         (= line-start (window-start window))))))
-                                    (rloop (cdr rest) (+ k 1)
-                                           (+ yy (cdr metrics)) (+ r 1)))))))
-                      ;; **`w->window_end_pos` is recorded here, as the
-                      ;; rows are built.** The C writes it in
-                      ;; `display_line` as it walks (`xdisp.c`), and
-                      ;; `window-end` reads it back as `Z - pos` - "the
-                      ;; end of the last *row* that fits", which is what a
-                      ;; caller bounding a search or a scroll means. It
-                      ;; used to be written by `render-window-rows!`, which
-                      ;; the glyph-matrix path replaced; nothing wrote it
-                      ;; after that, so `window-end` fell back to its own
-                      ;; walk and `mouse-scroll-subr` - which measures from
-                      ;; `(window-end)` - left point above the last visible
-                      ;; row.
-                      (let* ((last-row (car next-row))
-                             (rows-drawn (- (car next-row) row))
-                             (cut? (< rows-drawn (length slices)))
-                             (next (line-next-start ed line-start))
-                             (end (cond (cut?
-                                         ;; this line was cut off by the
-                                         ;; bottom: the last row built -
-                                         ;; the one that crossed it - ends
-                                         ;; it. `rows-drawn` is never zero
-                                         ;; here: the loop lays a row out
-                                         ;; whenever its top is above the
-                                         ;; limit and the line has one.
-                                         (+ line-start
-                                            (cdr (list-ref
-                                                  slices (- rows-drawn 1)))))
-                                        (next next)
-                                        (else (text-editor-get-end-of-line
-                                               ed line-start)))))
-                        (set!%window-end-pos window (- (buffer-z ed) end))
-                        (set!%window-end-vpos window (- last-row 1))
+        ;; `try_window` (`xdisp.c:21687`): `start_display` at the window's
+        ;; start, then `display_line` for every row while its top is
+        ;; above the text area's bottom.
+        (let* ((it (make-it)))
+          (start-display it window (window-start window))
+          (let loop ((row 0)
+                     (last-text-row #f)
+                     (last-text-vpos 0))
+            (if (or (not desired)
+                    (>= row vheight)
+                    (>= (it-current-y it) (it-last-visible-y it)))
+                (begin
+                  ;; `adjust_window_ends` (`xdisp.c:1690`): the end of the
+                  ;; last row that displays text.
+                  (if last-text-row
+                      (begin
+                        (set!%window-end-pos
+                         window
+                         (- (buffer-z ed)
+                            (display-pos-pos (glyph-row-end last-text-row))))
+                        (set!%window-end-vpos window last-text-vpos))
+                      (begin
+                        (set!%window-end-pos
+                         window (- (buffer-z ed) (buffer-zv ed)))
+                        (set!%window-end-vpos window 0)))
+                  (set!%window-end-valid? window #t)
+                  #t)
+                (let ((slot (glyph-matrix-row-ref desired row)))
+                  (if (not slot)
+                      (begin
                         (set!%window-end-valid? window #t)
-                        ;; `try_window`'s loop continues only while the
-                        ;; top of the next row is above the text area's
-                        ;; bottom; once it is not (the crossing row was
-                        ;; the last one laid out) there is nothing more
-                        ;; on the screen to record.
-                        (if (or (>= (cdr next-row) y-limit)
-                                (>= (car next-row) vheight))
-                            #t
-                            (if next
-                                (loop (car next-row) (cdr next-row)
-                                      (%visible-line-start ed next))
-                                ;; **Past the buffer's end the rows below
-                                ;; the last line are built too**, which is
-                                ;; `try_window`'s loop - `while
-                                ;; (it.current_y < it.last_visible_y)`
-                                ;; calls `display_line` for as long as the
-                                ;; window has room, and
-                                ;; `prepare_desired_row` enables each row
-                                ;; it starts. A built blank row compares
-                                ;; equal to the last one drawn and is
-                                ;; skipped from then on; a row left
-                                ;; unbuilt is one the diff cannot match,
-                                ;; so it was cleared - as a whole row of
-                                ;; spaces, on a terminal - on every
-                                ;; redisplay.
-                                (let ((metrics (row-metrics ed line-start 0 #t)))
-                                  (let blank ((r (car next-row))
-                                              (yy (cdr next-row)))
-                                    (if (and (< r vheight) (< yy y-limit))
-                                        (let ((slot (glyph-matrix-row-ref
-                                                     desired r)))
-                                          (when slot
-                                            (build-blank-row! slot ed x0 yy
-                                                              width metrics))
-                                          (blank (+ r 1)
-                                                 (+ yy (cdr metrics))))
-                                        #t)))))))))))))))
-
+                        #t)
+                      (begin
+                        (set-it-glyph-row! it slot)
+                        (let ((displays-text (display-line it -1)))
+                          ;; The iterator's x/y are relative to the window
+                          ;; and its text area; the draw path wants frame
+                          ;; pixels.
+                          (set-glyph-row-x!
+                           slot (+ x0 (glyph-row-x slot)))
+                          (set-glyph-row-y!
+                           slot (+ (window-pixel-top window)
+                                   (glyph-row-y slot)))
+                          ;; Margin strings: the draw path still reads the
+                          ;; row's two margin carriers (`draw-row-margins!`)
+                          ;; until margin areas are drawn as glyphs.
+                          (let* ((from
+                                  (max (buffer-begv ed)
+                                       (min (buffer-zv ed)
+                                            (display-pos-pos
+                                             (glyph-row-start slot)))))
+                                 (to
+                                  (max from
+                                       (min (buffer-zv ed)
+                                            (display-pos-pos
+                                             (glyph-row-end slot)))))
+                                 (ovs (if (< from to)
+                                          (row-overlay-strings ed from (max 0 (- to from)))
+                                          (vector)))
+                                 (any-strings?
+                                  (let oloop ((i 0))
+                                    (cond ((>= i (vector-length ovs)) #f)
+                                          ((null? (vector-ref ovs i))
+                                           (oloop (+ i 1)))
+                                          (else #t))))
+                                 (margins (row-margin-texts
+                                           ed from to ovs any-strings?)))
+                            (set-glyph-row-left-margin-text!
+                             slot (car margins))
+                            (set-glyph-row-right-margin-text!
+                             slot (cdr margins)))
+                          (update-row-fringes! window slot)
+                          (set-glyph-row-hash! slot (row-hash slot))
+                          (loop (+ row 1)
+                                (if displays-text slot last-text-row)
+                                (if displays-text row last-text-vpos)))))))))))))
     (define (blank-uncovered-window-area! window desired)
       ;; Clear the physical pixels of WINDOW below the last row it laid
       ;; out, in the default face. GNU Emacs does not blank a *disabled

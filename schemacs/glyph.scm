@@ -145,7 +145,8 @@
    display-pos-string-pos set-display-pos-string-pos!
    display-pos-dpvec-index set-display-pos-dpvec-index!
    ;; `row_equal_p` and the hash it compares first
-   row-equal? row-hash)
+   row-equal? row-hash
+   glyph-row-for-charpos-p)
 
   (begin
 
@@ -570,6 +571,29 @@
       ;; A glyph's character code, ready for `row-hash` to fold in.
       ;;--------------------------------------------------------------
       (if (integer? code) code 0))
+
+    (define (glyph-row-for-charpos-p row charpos)
+      ;; GNU Emacs's `row_for_charpos_p` (`xdisp.c:24990`): whether a row
+      ;; whose end position equals CHARPOS should claim that position -
+      ;; the end position of a row is the start of the next row, so the
+      ;; next row owns it unless this one ends at ZV or continues.
+      ;; The C's display-string property comparison is not carried here
+      ;; (a non-continued row ending in a string claims its end only when
+      ;; a matching `display` property is there); callers that need it
+      ;; ask from the text-property layer. The common cases - a newline
+      ;; row and a continued row - are exact.
+      ;;--------------------------------------------------------------
+      (let ((endp (display-pos-pos (glyph-row-end row))))
+        (if (or (= charpos endp)
+                (= charpos (glyph-row-maxpos row)))
+            (if (>= (display-pos-string-pos (glyph-row-end row)) 0)
+                (glyph-row-continued? row)
+                (if (glyph-row-ends-in-middle-of-char? row)
+                    (if (glyph-row-ends-in-ellipsis? row)
+                        #f
+                        (glyph-row-continued? row))
+                    (glyph-row-ends-at-zv? row)))
+            #t)))
 
     (define (row-equal? a b . rest)
       ;; GNU Emacs's `row_equal_p` (`dispnew.c:1272`): "Return true if the

@@ -241,3 +241,14 @@ Port Emacs's glyph-string driver:
   production row builder to the iterator remains, and with it the bridge
   `hscroll-window!` departing in favour of the C's `hscroll_window_tree`
   current-line trigger.
+- Phase 2y is done: the production row builder is the display iterator.
+  `display-window!` runs `start_display` + `display_line` per row and
+  records `window_end_pos`/`window_end_vpos`; `compute_line_metrics`,
+  terminal inclusive fill, row display positions and row containment
+  follow the C; `next-single-char-property-change` gained its string
+  branch; mouse-face edges are stops for the tree's row-face resolution.
+  The bridge `build-row!`/`build-blank-row!`/`line-slice-glyphs*` are no
+  longer called; geometry fallbacks still use `line-display-texts`,
+  `%window-line-slices`, `row-metrics` until Phase 3. Phase 2 is
+  complete; next is Phase 3 (`update_window`, scrolling, row reuse,
+  `set_cursor_from_row`, start-position decision).

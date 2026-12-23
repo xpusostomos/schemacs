@@ -39,7 +39,8 @@
     (only (schemacs glyph)
           glyph-row-left-fringe-bitmap glyph-row-right-fringe-bitmap
           glyph-row-overlay-arrow-bitmap
-          glyph-row-start glyph-row-end display-pos-pos)
+          glyph-row-start glyph-row-end display-pos-pos
+          glyph-row-for-charpos-p)
     (only (schemacs matrix)
           window-current-matrix glyph-matrix-height glyph-matrix-row-ref)
     (only (schemacs buffer)
@@ -611,7 +612,10 @@ If nil, also continue lines which are exactly as wide as the window."
                     (let ((row (glyph-matrix-row-ref m i)))
                       (if (and row
                                (>= p (display-pos-pos (glyph-row-start row)))
-                               (<= p (display-pos-pos (glyph-row-end row))))
+                               (let ((endp (display-pos-pos (glyph-row-end row))))
+                                 (or (< p endp)
+                                     (and (= p endp)
+                                          (glyph-row-for-charpos-p row p)))))
                           (let ((left (get-fringe-bitmap-name
                                        (glyph-row-left-fringe-bitmap row)))
                                 (right (get-fringe-bitmap-name

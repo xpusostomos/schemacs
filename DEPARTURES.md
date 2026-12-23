@@ -46859,3 +46859,71 @@ Named departures:
 - The `lookup_basic_face (DEFAULT_FACE_ID) != DEFAULT_FACE_ID` test is
   `(assq 'default (buffer-local-value … 'face-remapping-alist '()))`; the
   margin-face-background arm of the truncation-path extend is not carried.
+
+## 2026-12-24 (redisplay repair, Phase 2y) — the production row-builder switch
+
+`display-window!` now fills the window's desired matrix with the ported
+display iterator: `start-display` at `(window-start)` followed by
+`display-line` per row while `it.current_y < it.last_visible_y`
+(`try_window`, `xdisp.c:21687`), recording
+`window_end_pos`/`window_end_vpos` from the last text row
+(`adjust_window_ends`). The bridge `build-row!`/`build-blank-row!` row
+walks are no longer called by the redisplay; the geometry fallbacks still
+use `line-display-texts`, `%window-line-slices` and `row-metrics` until
+Phase 3 replaces them. Margin strings are still carried to
+`draw-row-margins!` through `row-margin-texts` (the iterator also
+produces the margin-area glyphs; margin-area drawing is a draw-path
+item).
+
+Fixes and host adaptations this switch required, and the C each follows:
+
+- **Row heights (`compute_line_metrics`, `xdisp.c:24077`)**: heights
+  come from `it->max_ascent`/`max_descent` (the faces' metrics) on every
+  display, not only the C's `FRAME_WINDOW_P` branch. A real terminal's
+  `face-metrics` is `(0 . 1)`, identical to the C's terminal constant
+  `1`; a test display's configured cell and a scaled face's height are
+  this tree's font driver answering the same question. The pixel width
+  stays the C's terminal `used - continuation/truncation` formula on
+  non-window-system displays.
+- **Terminal fill width**: the C's terminal `extend_face_to_end_of_line`
+  fills `while (it->current_x <= it->last_visible_x)`
+  (`xdisp.c:24822`), which is inclusive of `last_visible_x`; the
+  iterator's `display_line` call now passes one cell more than the boundary
+  on non-window-system displays. The Phase 2 iterator tests that expected
+  79 glyphs on an 80-column terminal row and 9 in a 10-column wrapped row
+  had encoded the wrong (non-inclusive) count; they now pin 80 and
+  10/10/6, as the C's loop produces. The window-system branch still fills
+  to the boundary (`stretch_width = last_visible_x - current_x`).
+- **Row end positions are the C's**: a row's `end` is the position after
+  the last element (`row->end = it->current`) and equals the next row's
+  start; an appended newline space has glyph charpos `0`
+  (`clear_position`, `xdisp.c:24218`). `%row-pixel-x-of-position` skips
+  glyphs whose charpos is not positive, and row containment follows
+  `row_containing_pos`'s rule: `pos == end` belongs to the row only when
+  `row_for_charpos_p` says so. `glyph-row-for-charpos-p` ports the
+  continued / ends-in-middle / ends-at-zv arms; **departure**: the
+  display-string-property comparison in its `end.string_pos >= 0` arm
+  is simplified to `continued?` (the property lookup lives in the
+  text-property layer, above `glyph.scm`).
+- **`next-single-char-property-change` (textprop.c:771)**: the string
+  object branch was missing; for a string it now uses the plain
+  `next-single-property-change` walk instead of `next-overlay-change` on
+  the current buffer. A margin display spec in an overlay string
+  triggered it (`Args out of range (0)` on position 0 of the string).
+- **Mouse-face stops**: this renderer resolves the mouse face into the
+  row's glyph faces (`face-at-buffer-position` under `*drawing-window*`)
+  where Emacs paints it in a post-pass (`show_mouse_face`); the iterator's
+  `compute-stop-pos` therefore treats `%mouse-face-beg`/`%mouse-face-end`
+  as face-change stops, the same rule `face-change-limit` uses. A
+  `mouse-face` text property in the middle of a plain line would otherwise
+  never be reached as a face stop.
+- **`it-from-overlay` rename**: the Phase 2g stack-walking helper had
+  shadowed the `<it>` record's `from-overlay` accessor of the same name;
+  `copy_it`/`restore_it` were silently calling the stack walk instead of
+  reading the field. The helper is `%it-from-overlay` now and the record
+  accessor is restored.
+
+`test/xdisp-iterator-test.scm` 131, `test/apps/tty-editor-test.scm` 434
+(the blank-line row test now selects its row with the C's containment
+rule and pins `row->end` 6 rather than 5), and the full suite battery ran
+green (316 suites, exit 0).
