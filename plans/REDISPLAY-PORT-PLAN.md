@@ -187,6 +187,8 @@ Port Emacs's glyph-string driver:
   `get-overlay-strings(-1)`, `handle-overlay-change`,
   `next-overlay-string`, entry ordering and chunking) is in the
   iterator, wired through `handle_stop`, `handle_invisible_prop`,
-  `next_element_from_buffer` and `set_iterator_to_next`. Face
-  recomputation for overlay/display strings, the remaining display
-  sub-specs and `move_it_*` remain.
+  `next_element_from_buffer` and `set_iterator_to_next`.
+- Phase 2g is done: `handle_face_prop` computes string faces through
+  `underlying-face-id`, `face-for-overlay-string`, `face-at-string-
+  position` and `it-from-overlay`. The remaining display sub-specs and
+  `move_it_*` remain.

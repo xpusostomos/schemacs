@@ -1,20 +1,23 @@
 (import (scheme base)
         (only (srfi 64) test-begin test-end test-equal test-assert)
         (only (oop goops) make)
-        (only (schemacs dispnew) current-display)
+        (only (schemacs dispnew) current-display lookup-face)
         (only (schemacs test-display) <test-display>)
         (only (schemacs frame)
               *current-frame* *current-buffer* *echo-area-buffer*
               *default-frame-alist* *frame-list* new-frame frame-selected-window)
         (only (schemacs buffer) allocate-buffer with-current-buffer buffer-beg
               buffer-z set-buffer-local-value! make-overlay overlay-put)
-        (only (schemacs editfns) insert)
+        (only (schemacs editfns) insert propertize)
+        (only (schemacs fns) concat)
+        (only (schemacs xfaces) merge-face-ref face-attributes-empty)
         (only (schemacs textprop) put-text-property)
         (only (schemacs glyph) make-glyph-row glyph-row-used glyph-row-glyphs
               glyph-row-start glyph-row-end glyph-row-minpos glyph-row-maxpos
               glyph-row-continued? glyph-row-truncated-on-right?
               glyph-row-displays-text? glyph-row-ends-at-zv?
               glyph-row-left-user-fringe-bitmap
+              glyph-face-id
               %glyph-char glyph-pixel-width glyph-padding?)
         (only (schemacs xdisp)
               make-it init-iterator get-next-display-element
@@ -382,5 +385,46 @@
       (test-equal "a before-string at hidden text is still shown"
         '(97 98 99 60 103 104 105 32)
         (row-char-list row)))))
+
+
+(with-test-buffer "ab"
+  (lambda (ed it frame)
+    (put-text-property
+     2 3 'display (concat (propertize "X" 'face 'bold) "Y") ed)
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f))
+          (default-token (lookup-face *test-display*
+                                      (merge-face-ref
+                                       'default (face-attributes-empty))))
+          (bold-token (lookup-face *test-display*
+                                   (merge-face-ref
+                                    'bold
+                                    (merge-face-ref
+                                     'default (face-attributes-empty))))))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (display-line it 0)
+      (test-equal "a display string's face property is merged per character"
+        (list default-token bold-token default-token default-token)
+        (map (lambda (i) (glyph-face-id (vector-ref (glyph-row-glyphs row) i)))
+             '(0 1 2 3))))))
+
+(with-test-buffer "a"
+  (lambda (ed it frame)
+    (let ((o (make-overlay 1 1)))
+      (overlay-put o 'before-string (propertize "Z" 'face 'bold)))
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f))
+          (default-token (lookup-face *test-display*
+                                      (merge-face-ref
+                                       'default (face-attributes-empty))))
+          (bold-token (lookup-face *test-display*
+                                   (merge-face-ref
+                                    'bold
+                                    (merge-face-ref
+                                     'default (face-attributes-empty))))))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (display-line it 0)
+      (test-equal "an overlay string's face property is merged"
+        (list bold-token default-token default-token)
+        (map (lambda (i) (glyph-face-id (vector-ref (glyph-row-glyphs row) i)))
+             '(0 1 2))))))
 
 (test-end "schemacs_editor_display_iterator")

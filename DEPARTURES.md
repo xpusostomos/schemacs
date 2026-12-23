@@ -46326,3 +46326,26 @@ Named departures and gaps:
   bookkeeping matches the non-bidi path.
 - The `display_min_width` call on an exhausted overlay string is not
   carried (the min-width display spec is still a Phase 2d gap).
+
+## 2026-12-23 (redisplay repair, Phase 2g) — face computation for strings
+
+`handle_face_prop` now recomputes faces for strings too:
+`underlying-face-id`, `face-for-overlay-string`,
+`face-at-string-position` and `it-from-overlay` are ported, so a
+display string or overlay string merges its own `face` text property over
+the proper base face (the saved buffer face under a display string, the
+text-property-only face at the buffer position for an overlay string, the
+`margin` face for a margin display string).
+
+Named departures:
+
+- `face_for_overlay_string` follows the C's current body, which does not
+  read the overlay argument's own `face` property (only buffer text
+  properties). The bridge row builder's own overlay-string path merged
+  the overlay's face; the iterator follows the C source.
+- `face-at-string-position` realizes through the display's face table
+  (`realized-face-attributes`), which is the host substitute for
+  `FACE_FROM_ID`; the C's non-multibyte/window-system suitability
+  shortcut is not carried because Scheme strings are always multibyte.
+- The box-run flags (`start_of_box_run_p`, `face_box_p`) and
+  `end_of_box_run_p` updates around face changes are not carried.

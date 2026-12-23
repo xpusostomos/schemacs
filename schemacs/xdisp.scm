@@ -6678,15 +6678,104 @@ buffer size, the line number and the column number."
         (set-it-min-width-property! it #f)
         it))
 
+    (define (underlying-face-id it)
+      ;; GNU Emacs's `underlying_face_id` (`xdisp.c:4965`): the face ID
+      ;; under IT's current position in a string - the nearest stack
+      ;; entry that is iterating buffer text, else IT's base face.
+      ;;--------------------------------------------------------------
+      (let loop ((i (- (it-sp it) 1))
+                 (face-id (it-base-face-id it)))
+        (if (< i 0)
+            face-id
+            (let ((e (vector-ref (it-stack it) i)))
+              (loop (- i 1)
+                    (if (not (string? (it-stack-entry-string e)))
+                        (it-stack-entry-face-id e)
+                        face-id))))))
+
+    (define (face-for-overlay-string it overlay)
+      ;; GNU Emacs's `face_for_overlay_string` (`xfaces.c:7097`): the
+      ;; base face for an overlay string, using the buffer's text
+      ;; properties at the iterator position and disregarding the face
+      ;; properties of all overlays (as that function does). OVERLAY is
+      ;; accepted for shape; the current C does not consult its face.
+      ;;--------------------------------------------------------------
+      (let* ((display (current-display))
+             (ed (current-buffer))
+             (pos (it-charpos it))
+             (prop (if (<= pos (buffer-z ed))
+                       (get-text-property pos 'face ed)
+                       #f))
+             (attrs (if (not prop)
+                        (default-face-attrs)
+                        (merge-face-ref prop (default-face-attrs)))))
+        (lookup-face display attrs)))
+
+    (define (face-at-string-position it str spos base-face-id)
+      ;; GNU Emacs's `face_at_string_position` (`xfaces.c:7169`): merge
+      ;; STR's `face` property at SPOS over the base face's attributes.
+      ;; The base is the realized face token BASE-FACE-ID; its
+      ;; attributes are read from the display face table.
+      ;;--------------------------------------------------------------
+      (let* ((display (current-display))
+             (prop (get-text-property spos 'face str))
+             (base-attrs (or (realized-face-attributes display base-face-id)
+                             (default-face-attrs))))
+        (if (not prop)
+            (if (realized-face-attributes display base-face-id)
+                base-face-id
+                (lookup-face display base-attrs))
+            (lookup-face display (merge-face-ref prop base-attrs)))))
+
+    (define (it-from-overlay it)
+      ;; The overlay whose string IT is delivering: the current
+      ;; overlay-string slot, or, when nested in a string, the overlay
+      ;; found by walking the stack (`handle_face_prop`, `xdisp.c:4818`).
+      ;;--------------------------------------------------------------
+      (let ((idx (display-pos-overlay-string-index (it-current it))))
+        (if (>= idx 0)
+            (vector-ref (it-string-overlays it)
+                        (modulo idx overlay-string-chunk-size))
+            (let loop ((i (- (it-sp it) 1)))
+              (if (< i 0)
+                  #f
+                  (let* ((e (vector-ref (it-stack it) i))
+                         (ei (display-pos-overlay-string-index
+                              (it-stack-entry-current e))))
+                    (cond
+                     ((>= ei 0)
+                      (vector-ref (it-string-overlays it)
+                                  (modulo ei overlay-string-chunk-size)))
+                     ((it-stack-entry-from-overlay e)
+                      (it-stack-entry-from-overlay e))
+                     (else (loop (- i 1))))))))))
+
     (define (handle-face-prop it)
       ;; GNU Emacs's `handle_face_prop` (`xdisp.c:4910`): recompute the
-      ;; face at the iterator's position. The buffer branch asks
-      ;; `face-at-buffer-position`; a string's face is merged by
-      ;; `face_at_string_position`, which is not carried yet, so a
-      ;; string keeps the face it was pushed with.
+      ;; face at the iterator's position. Buffer text asks
+      ;; `face-at-buffer-position`; string text asks
+      ;; `face_at_string_position` over the right base face.
       ;;--------------------------------------------------------------
       (if (string? (it-string it))
-          handled-normally
+          (let* ((display (current-display))
+                 (str (it-string it))
+                 (spos (it-string-charpos it))
+                 (from-overlay (it-from-overlay it))
+                 (base-face-id
+                  (cond
+                   (from-overlay
+                    (face-for-overlay-string it from-overlay))
+                   ((and (it-string-from-display-prop it)
+                         (not (= (it-area it) glyph-area-text)))
+                    (lookup-face
+                     display
+                     (merge-face-ref 'margin (face-attributes-empty))))
+                   (else (underlying-face-id it))))
+                 (new-face-id (face-at-string-position
+                               it str spos base-face-id)))
+            (when (not (eqv? new-face-id (it-face-id it)))
+              (set-it-face-id! it new-face-id))
+            handled-normally)
           (let ((new-face-id
                  (face-at-buffer-position (current-buffer) (it-charpos it))))
             (when (not (eqv? new-face-id (it-face-id it)))

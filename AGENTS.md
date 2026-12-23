@@ -32368,3 +32368,21 @@ empty overlay, start/end strings on a range, before priority order,
 after priority order, before-string at hidden text). No exports changed
 this tranche. Next: face recomputation for strings, the remaining
 display sub-specs, margins/fringes/mode lines, then the update path.
+
+# Redisplay repair, Phase 2g: face computation for strings (2026-12-23)
+
+`handle-face-prop` now recomputes string faces: `underlying-face-id`,
+`face-for-overlay-string`, `face-at-string-position` and
+`it-from-overlay` are ported; display strings, overlay strings and margin
+display strings merge their own `face` property over the right base face
+(the saved buffer face under a display string, the text-property-only
+face at the buffer position for an overlay string per the C's
+`face_for_overlay_string` - which ignores the overlay's own face - or the
+margin face). DEPARTURES.md's Phase 2g section has the small gaps (box
+run flags, Face table host substitute).
+
+Tests: `test/xdisp-iterator-test.scm` 37 (a display string with X bold Y
+plain, and an overlay before-string with a bold face property). No
+exports changed. Next: the remaining display sub-specs
+(space/height/space-width/raise/slice/min-width), margins/fringes/mode
+lines in display_line, then the update path.
