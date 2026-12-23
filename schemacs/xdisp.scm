@@ -131,7 +131,11 @@
     ;; `add-text-properties-from-list' are what carry the properties
     ;; across the truncation that fits the line to the window.
     (only (schemacs textprop)
-          get-text-property get-char-property text-prop-means-invisible
+          get-text-property get-char-property get-char-property-and-overlay
+          next-property-change next-char-property-change
+          next-single-char-property-change
+          *window-object-buffer-function* *overlay-matches-window-function*
+          text-prop-means-invisible
           invisible-p text-property-list add-text-properties-from-list)
     ;; `concat' is `fns.c`'s and is what joins a mode line's runs - and
     ;; unlike `string-append' it copies the pieces' text properties, as
@@ -3903,7 +3907,7 @@ buffer size, the line number and the column number."
     ;; handed the window; this renderer resolves faces position by
     ;; position instead, hence the binding.
 
-    (define (overlay-applies-to-window? overlay)
+    (define (overlay-applies-to-window? overlay . rest)
       ;; GNU Emacs's `overlay_matches_window` (`buffer.c`, reached from
       ;; `sort_overlays`): "If we're interested in a specific window,
       ;; then ignore overlays that are limited to some other window."
@@ -3913,7 +3917,7 @@ buffer size, the line number and the column number."
       ;; every overlay applies, which is the C's NULL window.
       ;;--------------------------------------------------------------
       (let ((w (overlay-get overlay 'window))
-            (drawing (*drawing-window*)))
+            (drawing (if (pair? rest) (car rest) (*drawing-window*))))
         (or (not w) (not drawing) (eq? w drawing))))
 
     (define (attrs-at-buffer-position ed position)
@@ -6590,6 +6594,372 @@ buffer size, the line number and the column number."
                 handled-normally))
           handled-normally))
 
+    (define (emacs-nil? x)
+      ;; This tree's two nil objects: #f and the empty list.
+      (or (not x) (null? x)))
+
+    (define (it-object-pos it object)
+      (if (string? object) (it-string-charpos it) (it-charpos it)))
+
+    (define (set-it-object-pos! it object pos)
+      (if (string? object)
+          (set-it-string-charpos! it pos)
+          (set-it-charpos! it pos)))
+
+    (define (it-frame-window-p it)
+      (let ((display (frame-output (it-f it))))
+        (and display (window-system-display? display))))
+
+    (define (next-element-from-image it)
+      ;; GNU Emacs's `next_element_from_image` (`xdisp.c:9720`): deliver the
+      ;; image display element (for this tree, a fringe bitmap's no-image
+      ;; marker). Always true.
+      (set-it-what! it it-image)
+      #t)
+
+    (define (display-prop-end it object start)
+      ;; GNU Emacs's `display_prop_end` (`xdisp.c:6039`): the position of
+      ;; the end of the `display` property starting at START in OBJECT.
+      (let ((end (next-single-char-property-change start 'display object)))
+        (or end
+            (if (string? object) (string-length object)
+                (buffer-zv (current-buffer))))))
+
+    (define (handle-single-display-spec it spec object overlay start-pos bufpos
+                                        display-replaced frame-window)
+      ;; GNU Emacs's `handle_single_display_spec` (`xdisp.c:6121`), the
+      ;; subset this tree carries: strings, margins, and the two fringe
+      ;; bitmaps. `(height ...)`, `(space-width ...)`, `(slice ...)`,
+      ;; `(raise ...)`, `(when ...)` and `(space ...)` are named gaps
+      ;; (see DEPARTURES.md). Value is nonzero when SPEC replaces the
+      ;; display of the text it covers.
+      ;;--------------------------------------------------------------
+      (cond
+       ((and (pair? spec) (eq? (car spec) 'height) (pair? (cdr spec))) 0)
+       ((and (pair? spec) (eq? (car spec) 'space-width) (pair? (cdr spec))) 0)
+       ((and (pair? spec) (eq? (car spec) 'slice)) 0)
+       ((and (pair? spec) (eq? (car spec) 'raise) (pair? (cdr spec))) 0)
+       ((and (pair? spec) (eq? (car spec) 'space)) 0)
+       ((and (pair? spec) (eq? (car spec) 'when)) 0)
+       ((and it (it-string-from-display-prop it)) 0)
+       (else
+        (let* ((start start-pos)
+               (end (if overlay
+                        (let* ((ed (current-buffer))
+                               (begv (buffer-begv ed))
+                               (zv (buffer-zv ed))
+                               (oe (overlay-end overlay)))
+                          (min (max begv oe) zv))
+                        (display-prop-end it object start))))
+          ;; "Characters having this form of property are not displayed,
+          ;; so we have to find the end of the property." Advance the
+          ;; saved current position so `push_it` records the end.
+          (set-it-object-pos! it object end)
+          (set-it-stop-charpos! it end)
+          (cond
+           ;; `(left-fringe BITMAP [FACE])' / `(right-fringe ...)'.
+           ((and (pair? spec)
+                 (memq (car spec) '(left-fringe right-fringe))
+                 (pair? (cdr spec)))
+            (if (not frame-window)
+                ;; A non-window-system frame draws no fringe: the text is
+                ;; skipped, position stays at the property's end.
+                1
+                (let* ((value (cadr spec))
+                       (bitmap (if (symbol? value)
+                                   (lookup-fringe-bitmap value)
+                                   0)))
+                  (if (or (not (integer? bitmap)) (zero? bitmap))
+                      1
+                      (begin
+                        (it-push! it end)
+                        (let* ((display (current-display))
+                               (default-token
+                                (lookup-face display (default-face-attrs)))
+                               (face-name (and (pair? (cddr spec))
+                                               (caddr spec))))
+                          (set-it-area! it glyph-area-text)
+                          (set-it-what! it it-image)
+                          (set-it-image-id! it -1)
+                          (set-it-position! it start)
+                          (set-it-object! it object)
+                          (set-it-method! it get-from-image)
+                          (set-it-from-overlay! it #f)
+                          (set-it-face-id! it default-token)
+                          (set-it-from-disp-prop! it #t)
+                          ;; "Say that we haven't consumed the characters
+                          ;; with `display` property yet."
+                          (set-it-object-pos! it object start)
+                          (if (eq? (car spec) 'left-fringe)
+                              (begin
+                                (set-it-left-user-fringe-bitmap! it bitmap)
+                                (set-it-left-user-fringe-face-id! it face-name))
+                              (begin
+                                (set-it-right-user-fringe-bitmap! it bitmap)
+                                (set-it-right-user-fringe-face-id! it face-name)))
+                          1))))))
+           (else
+            ;; Prepare to handle `((margin left-margin) ...)',
+            ;; `((margin right-margin) ...)' and plain strings.
+            (let* ((location-side #f)
+                   (location-unbound #t)
+                   (value #f))
+              (if (and (pair? spec) (pair? (car spec)))
+                  (let* ((tem (car spec))
+                         (side (and (pair? (cdr tem)) (cadr tem))))
+                    (if (and (eq? (car tem) 'margin)
+                             (or (not side)
+                                 (memq side '(left-margin right-margin))))
+                        (begin
+                          (set! location-unbound #f)
+                          (set! location-side side)
+                          (set! value (and (pair? (cdr spec)) (cadr spec)))))))
+              (if location-unbound
+                  (set! value spec))
+              (let ((valid-p (string? value)))
+                (if (and valid-p (zero? display-replaced))
+                    (begin
+                      (it-push! it end)
+                      (set-it-from-overlay! it (or overlay #f))
+                      (set-it-from-disp-prop! it #t)
+                      (if (not location-side)
+                          (set-it-area! it glyph-area-text)
+                          (begin
+                            (set-it-area!
+                             it (if (eq? location-side 'right-margin)
+                                    glyph-area-right-margin
+                                    glyph-area-left-margin))
+                            (let* ((display (current-display))
+                                   (margin-token
+                                    (lookup-face display
+                                                 (merge-face-ref
+                                                  'margin
+                                                  (face-attributes-empty)))))
+                              (set-it-face-id! it margin-token))))
+                      (if (string? value)
+                          (begin
+                            (set-it-string! it value)
+                            (set-it-multibyte! it #t)
+                            (set-display-pos-overlay-string-index!
+                             (it-current it) -1)
+                            (set-it-string-charpos! it 0)
+                            (set-it-end-charpos! it (string-length value))
+                            (set-it-string-nchars! it (string-length value))
+                            (set-it-method! it get-from-string)
+                            (set-it-stop-charpos! it 0)
+                            (set-it-prev-stop! it 0)
+                            (set-it-base-level-stop! it 0)
+                            (set-it-string-from-display-prop! it #t)
+                            ;; When a display property replaces buffer
+                            ;; text, current.pos is reset to the start
+                            ;; until pop_it restores the end position.
+                            (if (not (string? object))
+                                (set-it-charpos! it start))
+                            (if (string? object)
+                                (set-it-string-charpos! it 0))
+                            1)
+                          (begin
+                            (set-it-object-pos! it object start)
+                            0)))
+                    (begin
+                      (set-it-object-pos! it object start)
+                      0))))))))))
+
+    (define (handle-display-spec it spec object overlay start-pos bufpos
+                                 display-replaced frame-window)
+      ;; GNU Emacs's `handle_display_spec` (`xdisp.c:5980`): a single
+      ;; spec, a list of specs, or a vector of them.
+      ;;--------------------------------------------------------------
+      (let ((replacing 0))
+        (cond
+         ((and (pair? spec)
+               (not (memq (car spec)
+                          '(image xwidget space when slice space-width height
+                            raise left-fringe right-fringe min-width)))
+               (not (and (pair? (car spec))
+                         (eq? (car (car spec)) 'margin)))
+               (not (emacs-nil? (car spec))))
+          (let loop ((rest spec))
+            (when (pair? rest)
+              (let ((rv (handle-single-display-spec
+                         it (car rest) object overlay start-pos bufpos
+                         replacing frame-window)))
+                (when (not (zero? rv))
+                  (set! replacing rv)
+                  (if (string? object)
+                      #f
+                      (loop (cdr rest))))))))
+         ((vector? spec)
+          (let loop ((i 0))
+            (when (< i (vector-length spec))
+              (let ((rv (handle-single-display-spec
+                         it (vector-ref spec i) object overlay start-pos
+                         bufpos replacing frame-window)))
+                (when (not (zero? rv))
+                  (set! replacing rv)
+                  (if (string? object)
+                      #f
+                      (loop (+ i 1))))))))
+         (else
+          (set! replacing
+                (handle-single-display-spec
+                 it spec object overlay start-pos bufpos
+                 replacing frame-window))))
+        replacing))
+
+    (define (handle-display-prop it)
+      ;; GNU Emacs's `handle_display_prop` (`xdisp.c:5910`): set up IT
+      ;; from the `display` property at its current position.
+      ;;--------------------------------------------------------------
+      (let* ((window (it-window it))
+             (is-string (string? (it-string it)))
+             (object (if is-string (it-string it) (window-buffer window)))
+             (bufpos (it-charpos it))
+             (start-pos (if is-string (it-string-charpos it) bufpos))
+             (lookup-object (if is-string object window))
+             (result (get-char-property-and-overlay
+                      start-pos 'display lookup-object))
+             (propval (car result))
+             (overlay (cdr result)))
+        ;; Reset the iterator values set from display property values.
+        (set-it-space-width! it #f)
+        (set-it-font-height! it #f)
+        (set-it-voffset! it 0)
+        (if (not (it-string-from-display-prop it))
+            (set-it-area! it glyph-area-text))
+        (if (emacs-nil? propval)
+            handled-normally
+            (let ((replaced (handle-display-spec
+                             it propval object overlay start-pos bufpos
+                             0 (it-frame-window-p it))))
+              (if (not (zero? replaced))
+                  handled-return
+                  handled-normally)))))
+
+    (define (skip-invisible pos next-boundary to window)
+      ;; GNU Emacs's `skip_invisible` (`indent.c:217`): "Skip over
+      ;; invisible text starting at POS. ... Return the position of the
+      ;; first visible character, or TO." Answers `(values POS
+      ;; NEXT-BOUNDARY)`, where NEXT-BOUNDARY is the next position a
+      ;; re-check is needed.
+      ;;--------------------------------------------------------------
+      (let* ((ed (current-buffer))
+             (overlay-limit (let ((o (next-overlay-change pos))) (or o to)))
+             (proplimit (next-property-change pos ed to))
+             (proplimit (if (and proplimit (< overlay-limit proplimit))
+                            overlay-limit
+                            proplimit)))
+        (if (or (> proplimit (+ pos 100)) (>= proplimit to))
+            (set! next-boundary proplimit)
+            (begin
+              (set! proplimit (min (+ pos 100) to))
+              (when (< overlay-limit proplimit)
+                (set! proplimit overlay-limit))
+              (set! next-boundary
+                    (let ((e (next-single-property-change
+                              pos 'invisible ed proplimit)))
+                      (if e e proplimit)))))
+        (let* ((prop (get-char-property pos 'invisible window))
+               (inv-p (text-prop-means-invisible prop ed)))
+          ;; "When counting columns (window == nil), don't skip over
+          ;; ellipsis text."
+          ;; `skip_invisible` returns *next_boundary_p when the text is
+          ;; invisible, else POS; NEXT-BOUNDARY is always the out value.
+          (if (if window (not (zero? inv-p)) (= inv-p 1))
+              (values next-boundary next-boundary)
+              (values pos next-boundary)))))
+
+    (define (handle-invisible-prop it)
+      ;; GNU Emacs's `handle_invisible_prop` (`xdisp.c:5206`), the
+      ;; non-bidi, non-overlay-string subset.
+      ;;--------------------------------------------------------------
+      (let* ((window (it-window it))
+             (ed (current-buffer))
+             (is-string (string? (it-string it)))
+             (curpos (if is-string (it-string-charpos it) (it-charpos it)))
+             (str (it-string it))
+             (endpos (if is-string (string-length str) (buffer-zv ed)))
+             (prop (if is-string
+                       (get-text-property curpos 'invisible str)
+                       (car (get-char-property-and-overlay
+                             curpos 'invisible window))))
+             (invis (text-prop-means-invisible prop ed)))
+        (if (or (zero? invis) (>= curpos (it-end-charpos it)))
+            handled-normally
+            (let ((display-ellipsis-p (= invis 2)))
+              (if is-string
+                  (let ((limit endpos))
+                    (let loop ((end-charpos curpos) (endpos endpos) (invis invis))
+                      (let* ((next (next-single-property-change
+                                    end-charpos 'invisible str limit))
+                             (next (if next next limit))
+                             (endpos2 next)
+                             (prop2 (if (< endpos2 limit)
+                                        (get-text-property endpos2 'invisible str)
+                                        #f))
+                             (invis2 (if (< endpos2 limit)
+                                         (text-prop-means-invisible prop2 ed)
+                                         0)))
+                        (when (= invis2 2)
+                          (set! display-ellipsis-p #t))
+                        (if (and (not (zero? invis2)) (< endpos2 limit))
+                            (loop endpos2 endpos2 invis2)
+                            (begin
+                              (when display-ellipsis-p
+                                (set-it-ellipsis! it #t))
+                              (if (< endpos2 limit)
+                                  (set-it-string-charpos! it endpos2)
+                                  (set-it-string-charpos! it limit))
+                              handled-recompute-props)))))
+                  ;; Buffer branch.
+                  (let ((newpos
+                         (let loop ((tem curpos) (invis invis))
+                           (let-values (((newpos next-stop)
+                                         (skip-invisible tem #f (buffer-zv ed)
+                                                         window)))
+                             (let ((invis2
+                                    (if (or (= newpos tem)
+                                            (>= newpos (buffer-zv ed)))
+                                        0
+                                        (text-prop-means-invisible
+                                         (get-char-property newpos 'invisible window)
+                                         ed))))
+                               (when (= invis2 2)
+                                 (set! display-ellipsis-p #t))
+                               (if (not (zero? invis2))
+                                   (loop next-stop invis2)
+                                   newpos))))))
+                    (set-it-charpos! it newpos)
+                    (when (and display-ellipsis-p
+                               (not (string? (it-object it))))
+                      ;; Glyphs of the ellipsis get the last invisible
+                      ;; position as their charpos (`xdisp.c:5601`).
+                      (set-it-position! it (- newpos 1)))
+                    (if display-ellipsis-p
+                        (begin
+                          (set-it-ellipsis! it #t)
+                          handled-return)
+                        handled-recompute-props)))))))
+
+    (define (setup-for-ellipsis it len)
+      ;; GNU Emacs's `setup_for_ellipsis` (`xdisp.c:5653`): "Make
+      ;; iterator IT return `...' next. Replaces LEN characters from
+      ;; buffer." There is no display table here, so the default dots
+      ;; vector is always used.
+      ;;--------------------------------------------------------------
+      (let ((default-invis-vector (vector 46 46 46)))
+        (set-it-dpvec! it default-invis-vector)
+        (set-it-dpend! it 3)
+        (set-it-dpvec-char-len! it len)
+        (set-display-pos-dpvec-index! (it-current it) 0)
+        (set-it-dpvec-face-id! it -1)
+        (when (>= (it-saved-face-id it) 0)
+          (set-it-face-id! it (it-saved-face-id it)))
+        (when (= (it-method it) get-from-buffer)
+          (set-it-ignore-overlay-strings-at-pos! it #f))
+        (set-it-method! it get-from-display-vector)
+        (set-it-ellipsis! it #t)))
+
     (define (compute-stop-pos it)
       ;; GNU Emacs's `compute_stop_pos` (`xdisp.c:4329`): "Compute
       ;; IT->stop_charpos from text property and overlay change
@@ -6598,8 +6968,22 @@ buffer size, the line number and the column number."
       ;; `TEXT_PROP_DISTANCE_LIMIT` applies to the buffer branch.
       ;;--------------------------------------------------------------
       (if (string? (it-string it))
-          (begin
-            (set-it-stop-charpos! it (it-end-charpos it))
+          (let* ((str (it-string it))
+                 (spos (it-string-charpos it))
+                 (end (it-end-charpos it))
+                 (limit (min end (string-length str)))
+                 (prop-stop
+                  (lambda (prop)
+                    (let ((p (next-single-property-change
+                              spos prop str limit)))
+                      (if p p limit))))
+                 (stop (min limit
+                            (or (next-property-change spos str limit) limit)
+                            (prop-stop 'fontified)
+                            (prop-stop 'face)
+                            (prop-stop 'invisible)
+                            (prop-stop 'display))))
+            (set-it-stop-charpos! it (max spos stop))
             (it-stop-charpos it))
           (let* ((ed (current-buffer))
                  (charpos (it-charpos it))
@@ -6623,9 +7007,8 @@ buffer size, the line number and the column number."
       ;; GNU Emacs's `handle_stop` (`xdisp.c:4189`): "Called when IT
       ;; reaches IT->stop_charpos. Handle text property and overlay
       ;; changes. Set IT->stop_charpos to the next position where to
-      ;; stop." The handlers carried so far are the fontified and face
-      ;; handlers; the display, invisible and overlay handler tranche
-      ;; follows.
+      ;; stop." The handlers carried so far are fontified, face, display
+      ;; and invisible; overlay strings are the next tranche.
       ;;--------------------------------------------------------------
       (set-it-dpvec! it #f)
       (set-display-pos-dpvec-index! (it-current it) -1)
@@ -6633,17 +7016,46 @@ buffer size, the line number and the column number."
       (when (it-selective-display-ellipsis it)
         (set-it-saved-face-id! it (it-face-id it)))
       (let loop ()
-        (let ((handled (handle-fontified-prop it)))
-          (when (= handled handled-normally)
+        (let ((handled handled-normally))
+          ;; The C for-loop breaks out as soon as one handler answers
+          ;; RECOMPUTE or RETURN.
+          (set! handled (handle-fontified-prop it))
+          (when (not (or (= handled handled-recompute-props)
+                         (= handled handled-return)))
             (set! handled (handle-face-prop it)))
-          ;; The display, invisible and overlay handlers are the next
-          ;; tranche; returning normally is what Emacs does when none of
-          ;; them finds a property at the stop.
+          (when (not (or (= handled handled-recompute-props)
+                         (= handled handled-return)))
+            (set! handled (handle-display-prop it)))
+          (when (not (or (= handled handled-recompute-props)
+                         (= handled handled-return)))
+            (set! handled (handle-invisible-prop it)))
           (cond
-           ((= handled handled-recompute-props) (loop))
-           ((= handled handled-return) #t)
-           ((= handled handled-normally) (compute-stop-pos it))
-           (else #t))))
+           ((= handled handled-return)
+            ;; The overlay-string arm of the C is not carried; an
+            ;; ellipsis is set up here, and an empty display string is
+            ;; discarded by popping it, both as the C does.
+            (when (it-ellipsis it)
+              (setup-for-ellipsis it 0))
+            (when (and (string? (it-string it))
+                       (= (string-length (it-string it)) 0))
+              (it-pop! it))
+            handled)
+           ((= handled handled-recompute-props)
+            (if (it-ellipsis it)
+                (begin
+                  (setup-for-ellipsis it 0)
+                  handled)
+                (loop)))
+           ((= handled handled-overlay-string-consumed)
+            (loop))
+           (else
+            (if (it-ellipsis it)
+                (begin
+                  (setup-for-ellipsis it 0)
+                  handled)
+                (begin
+                  (compute-stop-pos it)
+                  handled))))))
       it)
 
     (define (reseat it pos force-p)
@@ -6823,6 +7235,8 @@ buffer size, the line number and the column number."
                  (next-element-from-string it))
                 ((= (it-method it) get-from-display-vector)
                  (next-element-from-display-vector it))
+                ((= (it-method it) get-from-image)
+                 (next-element-from-image it))
                 ((= (it-method it) get-from-c-string)
                  ;; C strings are a display-layer input this tree's
                  ;; mode line does not use; the method is carried for
@@ -7062,7 +7476,9 @@ buffer size, the line number and the column number."
         (set-it-selective! it 0)
         (set-it-what! it it-character)
         (set-it-face-id! it -1)
-        (set-it-selective-display-ellipsis! it #f)
+        (let ((sde (buffer-local-value ed 'selective-display-ellipses #t)))
+          (set-it-selective-display-ellipsis!
+           it (not (emacs-nil? sde))))
         (set-it-ctl-arrow! it #t)
         (set-it-face-box! it #f)
         (set-it-start-of-box-run! it #f)
@@ -12663,6 +13079,16 @@ of the properties at POSITION."
                   ;; recenter scrolled in the wrong direction!
                   (if (< (window-start (selected-window)) ws)
                       (set-window-start (selected-window) ws)))))))
+
+    ;; The two seams `textprop.scm`'s `get-char-property-and-overlay`
+    ;; uses for a window OBJECT: `w->contents` and
+    ;; `overlay_matches_window`.
+    (*window-object-buffer-function*
+     (lambda (object)
+       (and (window-type? object) (window-buffer object))))
+    (*overlay-matches-window-function*
+     (lambda (window overlay)
+       (overlay-applies-to-window? overlay window)))
 
     (*easy-mmode-make-entry-visible-function*
      easy-mmode--make-entry-visible)

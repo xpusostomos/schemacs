@@ -14,6 +14,7 @@
               glyph-row-start glyph-row-end glyph-row-minpos glyph-row-maxpos
               glyph-row-continued? glyph-row-truncated-on-right?
               glyph-row-displays-text? glyph-row-ends-at-zv?
+              glyph-row-left-user-fringe-bitmap
               %glyph-char glyph-pixel-width glyph-padding?)
         (only (schemacs xdisp)
               make-it init-iterator get-next-display-element
@@ -56,6 +57,20 @@
           (loop (cons rec out))))))
 
 (test-begin "schemacs_editor_display_iterator")
+(define (row-char-list row)
+  (let ((v (glyph-row-glyphs row))
+        (n (glyph-row-used row)))
+    (let loop ((i 0) (acc '()))
+      (if (>= i n) (reverse acc)
+          (loop (+ i 1) (cons (%glyph-char (vector-ref v i)) acc))))))
+
+(define (row-char-list-area row area)
+  (let ((v (glyph-row-glyphs row area))
+        (n (glyph-row-used row area)))
+    (let loop ((i 0) (acc '()))
+      (if (>= i n) (reverse acc)
+          (loop (+ i 1) (cons (%glyph-char (vector-ref v i)) acc))))))
+
 
 (with-test-buffer "ab\tcd\nxy"
   (lambda (ed it frame)
@@ -222,5 +237,57 @@
               (glyph-row-end row) (glyph-row-continued? row)
               (glyph-row-truncated-on-right? row)
               (%glyph-char (vector-ref (glyph-row-glyphs row) 9)))))))
+
+
+(with-test-buffer "abcdef"
+  (lambda (ed it frame)
+    (put-text-property 2 4 'display "XY" ed)
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (display-line it 0)
+      (test-equal "a display string replaces the text it covers"
+        '(97 88 89 100 101 102 32)
+        (row-char-list row)))))
+
+(with-test-buffer "abcDEFghi"
+  (lambda (ed it frame)
+    (put-text-property 4 7 'invisible #t ed)
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (display-line it 0)
+      (test-equal "invisible text is skipped"
+        '(97 98 99 103 104 105 32)
+        (row-char-list row)))))
+
+(with-test-buffer "abcDEFghi"
+  (lambda (ed it frame)
+    (set-buffer-local-value! ed 'buffer-invisibility-spec '((yes . t)))
+    (put-text-property 4 7 'invisible 'yes ed)
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (display-line it 0)
+      (test-equal "invisible text with an ellipsis shows three dots"
+        '(97 98 99 46 46 46 103 104 105 32)
+        (row-char-list row)))))
+
+(with-test-buffer "abc"
+  (lambda (ed it frame)
+    (put-text-property 2 3 'display '(left-fringe right-arrow) ed)
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (display-line it 0)
+      (test-equal "a fringe display spec produces no character glyph"
+        '(97 99 32)
+        (row-char-list row)))))
+
+(with-test-buffer "abc"
+  (lambda (ed it frame)
+    (put-text-property 2 3 'display '((margin left-margin) "M") ed)
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (display-line it 0)
+      (test-equal "a margin display spec puts its string in the margin area"
+        (list '(97 99 32) '(77))
+        (list (row-char-list row) (row-char-list-area row 0))))))
 
 (test-end "schemacs_editor_display_iterator")

@@ -46187,3 +46187,71 @@ area. Named gaps:
   branches, and continues to use the bridge's face token default.
 - Production still uses the bridge row builder.
 
+
+## 2026-12-23 (redisplay repair, Phase 2d) — display and invisible handlers
+
+`handle_display_prop`, `handle_display_spec` and
+`handle_single_display_spec` now carry the replacing forms this tree's
+display layer already supported in the bridge path: string display
+properties (including `((margin left-margin|right-margin) STRING)` and
+`((margin nil) STRING)`), and `(left-fringe BITMAP [FACE])` /
+`(right-fringe …)` with the non-window branch skipping the covered text
+and the window branch pushing a GET_FROM_IMAGE element and recording the
+row's user fringe bitmap/face. `handle_invisible_prop` (buffer and
+string branches, non-bidi, without overlay strings),
+`setup_for_ellipsis`, `skip_invisible` and
+`get-char-property-and-overlay` are ported as well. `handle_stop` runs
+fontified, face, display and invisible in Emacs's order and sets up the
+default "..." display vector for invisible runs with an ellipsis.
+`init_iterator` reads the buffer-local `selective-display-ellipses` for
+`selective_display_ellipsis_p`.
+
+Named departures and gaps:
+
+- **`get-char-property-and-overlay` accepts a window through two seams**
+  (`*window-object-buffer-function*` and
+  `*overlay-matches-window-function*` in `textprop.scm`, installed by
+  `xdisp.scm`) because `textprop.scm` cannot import `frame.scm` without
+  a cycle. Its buffer branch validates BEGV/ZV as the C does; overlays
+  come from `overlays-at` sorted by decreasing priority, so the
+  window-specific filtering the C does during its itree walk is applied
+  after collecting the visible overlays. String objects return the text
+  property with cdr #f.
+- `handle_single_display_spec` does not yet carry `(when FORM . VALUE)`
+  evaluation, `(height ...)`, `(space-width ...)`, `(slice ...)`,
+  `(raise ...)`, `(space ...)`, `(min-width ...)`, `(disable-eval ...)`
+  or image/xwidget specs; each returns 0 (the covered text is displayed
+  normally) instead of replacing it. The bridge row builder had the same
+  gaps for all of these.
+- Overlay strings are still not in the iterator: the C's
+  `handle_overlay_change`, `get_overlay_strings_1` and
+  `HANDLED_OVERLAY_STRING_CONSUMED` path are omitted, so `handle_stop`
+  treats a RETURN without loaded overlay strings, pops an empty display
+  string, and returns. Consequently the special case "before-strings at
+  the start of invisible text from a text property are shown" is not
+  carried in `handle_invisible_prop`.
+- `skip_invisible` takes the C's next-overlay-change/next-property-change
+  bounds, but our `next-property-change` returns the next actual
+  plist change rather than Emacs's `Qt` "start of next interval" lower
+  bound; the result is the same stopping position (equal adjacent
+  intervals have no visible difference).
+- **A fringe display spec stores its optional FACE name symbol in the
+  iterator/row field**, where the C stores a realized face id
+  (`lookup_derived_face`). This matches the bridge row's existing
+  representation (`fringe-token-for` merges the name over `fringe`); a
+  face name that is not a face is ignored at draw time rather than
+  signaled. The non-window branch sets no bitmap and only skips text, as
+  the C does.
+- Margin display strings are put in the row's margin area in the
+  `margin` face token; drawing the margin area from the iterator row
+  still awaits the display_line area/draw tranche. `display_line`
+  currently inspects the text area for overflow/fill even while
+  `it->area` is a margin, a bridge-level limitation to revisit with the
+  direct margin draw.
+- `handle_display_spec`'s list arm accepts the same subset Emacs's
+  "simple specifications" test does; the C's vector arm and
+  string-break rule are carried, but a list containing an unhandled
+  replacing spec leaves the text visible.
+- `compute_stop_pos`'s string branch now scans `next-property-change`
+  and the four handled properties rather than the C's interval-list
+  comparison; it is equivalent for the handled properties.

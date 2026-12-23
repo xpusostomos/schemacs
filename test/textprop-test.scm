@@ -12,7 +12,8 @@
  (only (schemacs buffer)
        *inhibit-read-only* erase-buffer get-buffer-create set-buffer
        set!buffer-read-only set-buffer-modified-p text-editor-undo-list with-current-buffer
- set-point allocate-buffer buffer-beg buffer-z )
+ set-point allocate-buffer buffer-beg buffer-z
+ make-overlay overlay-put overlay-get )
  ;; the `(t . TOKEN)' entry `record_first_change' pushes is read back with
  ;; `undo.c`'s own predicate for it.
  (only (schemacs undo) undo-modified-entry?)
@@ -663,5 +664,37 @@
     (with-current-buffer ed
       (tp:put-text-property 2 4 'p 'x)
       (tp:text-property-not-all (marker-of 2) 6 'p 'x))))
+
+
+(test-equal "get-char-property-and-overlay names the overlay that supplied it"
+  '(ovval #t ovval)
+  (let ((ed (buffer-of "abcdef")))
+    (with-current-buffer ed
+      (tp:put-text-property 2 4 'p 'textval)
+      (let ((o (make-overlay 2 4)))
+        (overlay-put o 'p 'ovval)
+        (let ((r (tp:get-char-property-and-overlay 2 'p)))
+          (list (car r) (eq? (cdr r) o) (tp:get-char-property 2 'p)))))))
+
+(test-equal "get-char-property-and-overlay with no overlay returns the text value"
+  (list 'textval #f)
+  (let ((ed (buffer-of "abcdef")))
+    (with-current-buffer ed
+      (tp:put-text-property 2 4 'p 'textval)
+      (let ((r (tp:get-char-property-and-overlay 2 'p)))
+        (list (car r) (cdr r))))))
+
+(test-equal "get-char-property-and-overlay respects overlay priority"
+  (list 'high #t)
+  (let ((ed (buffer-of "abcdef")))
+    (with-current-buffer ed
+      (let ((lo (make-overlay 2 5))
+            (hi (make-overlay 2 5)))
+        (overlay-put lo 'p 'low)
+        (overlay-put lo 'priority 1)
+        (overlay-put hi 'p 'high)
+        (overlay-put hi 'priority 10)
+        (let ((r (tp:get-char-property-and-overlay 2 'p)))
+          (list (car r) (eq? (cdr r) hi)))))))
 
 (test-end "schemacs_editor_textprop")

@@ -67,7 +67,7 @@
     (only (schemacs undo) record-first-change)
     (only (schemacs marker) markerp marker-position)
     (only (schemacs buffer) %text-editor-incr-modiff!
-          buffer-beg buffer-z)
+          buffer-beg buffer-z buffer-begv buffer-zv)
     ;; `install-intervals-set-text-properties!' is the seam back *up*
     ;; into this library - see the end of the file.
     (only (schemacs fns) install-fns-textprop!)
@@ -89,7 +89,10 @@
    modify-text-properties
    *in-property-change-p*
    text-property-list
-   get-char-property text-prop-means-invisible invisible-p
+   get-char-property get-char-property-and-overlay
+   *window-object-buffer-function*
+   *overlay-matches-window-function*
+   text-prop-means-invisible invisible-p
    remove-text-properties
    set-text-properties
    get-text-property
@@ -317,29 +320,59 @@
                             (%invisible-prop-cons propval list)
                             0))))))))
 
+    ;; Two seams that let `get-char-property-and-overlay` accept a
+    ;; window, as `textprop.c:619` does, without this library importing
+    ;; `frame` (which is above it). `xdisp.scm` installs both when it
+    ;; loads. The C reads `w->contents` and `overlay_matches_window`;
+    ;; keeping them behind seams preserves the import direction.
+    (define *window-object-buffer-function*
+      (make-parameter (lambda (object) #f)))
+    (define *overlay-matches-window-function*
+      (make-parameter (lambda (window overlay) #t)))
+
+    (define (get-char-property-and-overlay position prop . args)
+      ;; GNU Emacs's `get_char_property_and_overlay` (`textprop.c:619`):
+      ;; "Return the value of char's property PROP, in OBJECT at
+      ;; POSITION."  The answer is `(VALUE . OVERLAY)`, with OVERLAY the
+      ;; overlay that supplied the value, or #f when the value came from
+      ;; a text property or was not found.
+      ;;--------------------------------------------------------------
+      (let* ((position (%fix-position position))
+             (object (object-or-current args))
+             (window #f)
+             (object
+              (if (and (not (bufferp object))
+                       (not (string? object)))
+                  (let* ((wb (*window-object-buffer-function*))
+                         (buffer (and wb (wb object))))
+                    (if buffer
+                        (begin (set! window object) buffer)
+                        object))
+                  object)))
+        (if (not (bufferp object))
+            (cons (get-text-property position prop object) #f)
+            (parameterize ((*current-buffer* object))
+              (let ((beg (buffer-begv object))
+                    (end (buffer-zv object)))
+                (when (not (and (<= beg position) (<= position end)))
+                  (error "Args out of range" position)))
+              (let loop ((ovs (overlays-at position #t)))
+                (cond
+                 ((null? ovs)
+                  (cons (get-text-property position prop object) #f))
+                 ((and (overlay-get (car ovs) prop)
+                       (or (not window)
+                           ((*overlay-matches-window-function*)
+                            window (car ovs))))
+                  (cons (overlay-get (car ovs) prop) (car ovs)))
+                 (else (loop (cdr ovs)))))))))
+
     (define (get-char-property position prop . args)
       ;; GNU Emacs's `get-char-property' (textprop.c:681): "Return the
       ;; value of POSITION's property PROP, in OBJECT. Both overlay
       ;; properties and text properties are checked."
-      ;;
-      ;; The rule is `get_char_property_and_overlay''s (textprop.c:619):
-      ;; walk the overlays at POSITION "in order of decreasing priority"
-      ;; and take the first that has the property; the text property
-      ;; answers only when no overlay has it. This is the seam the
-      ;; overlays were always meant to meet the display at.
       ;;--------------------------------------------------------------
-      (let* ((position (%fix-position position))
-             (object (object-or-current args)))
-        ;; "Both overlay properties and text properties are checked" - but
-        ;; only a *buffer* has overlays, which is the C's
-        ;; `if (BUFFERP (object))'.
-        (if (not (bufferp object))
-            (get-text-property position prop object)
-            (parameterize ((*current-buffer* object))
-              (let loop ((ovs (overlays-at position #t)))
-                (cond ((null? ovs) (get-text-property position prop object))
-                      ((overlay-get (car ovs) prop))
-                      (else (loop (cdr ovs)))))))))
+      (car (apply get-char-property-and-overlay position prop args)))
 
     (define (invisible-p pos)
       ;; GNU Emacs's `invisible-p' (`xdisp.c:30355'): "Non-nil if text

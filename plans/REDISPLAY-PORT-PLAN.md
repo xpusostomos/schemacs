@@ -170,3 +170,10 @@ Port Emacs's glyph-string driver:
   remains the production path until display/invisible/overlay property
   handlers, word-wrap wrap points, margins/fringes/mode lines and the
   update path land.
+- Phase 2d is done: `handle_display_prop`/`handle_display_spec`/
+  `handle_single_display_spec` carry string display specs, margins and
+  fringe bitmaps; `handle_invisible_prop`, `setup_for_ellipsis`,
+  `skip_invisible` and `get-char-property-and-overlay` are in;
+  `handle_stop` runs fontified/face/display/invisible and sets up the
+  ellipsis display vector. Overlay strings and the unhandled display
+  sub-specs remain for the next tranches.

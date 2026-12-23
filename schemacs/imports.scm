@@ -1700,6 +1700,7 @@
     *other-buffer-scratch-function*
     *overflow-newline-into-fringe*
     *overflow-newline-into-fringe-function*
+    *overlay-matches-window-function*
     *overlay-property-alias-function*
     *overriding-local-map*
     *overriding-local-map-menu-flag*
@@ -2199,6 +2200,7 @@
     *window-configuration-change-hook*
     *window-end-function*
     *window-mode-line-format-function*
+    *window-object-buffer-function*
     *window-persistent-parameters*
     *window-pixel-to-total-function*
     *window-resize-pixelwise*
@@ -7809,6 +7811,7 @@
     get-buffer-window
     get-buffer-window-list
     get-char-property
+    get-char-property-and-overlay
     get-display-property
     get-file-buffer
     get-free-disk-space

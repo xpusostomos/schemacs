@@ -32303,3 +32303,28 @@ this function: bidi/R2L, line numbers, line/wrap prefixes, display and
 invisible properties, overlay strings, margins, word-wrap wrap points,
 hscroll's left-truncation pass, cursor placement and advancing
 `glyph_row` (caller supplies each row). Named in DEPARTURES.md.
+
+# Redisplay repair, Phase 2d: display and invisible handlers (2026-12-23)
+
+The iterator now carries the text-property handlers the bridge row builder
+had: `handle_display_prop`, `handle_display_spec`, and
+`handle_single_display_spec` for display strings, margin strings, and
+left/right fringe bitmaps; `handle_invisible_prop` with `skip_invisible`
+and `setup_for_ellipsis` (the default `...` display vector);
+`get-char-property-and-overlay` in `textprop.scm`; and `handle_stop` runs
+fontified, face, display, invisible in Emacs's order. `init_iterator`
+reads `selective-display-ellipses`. DEPARTURES.md's 2026-12-23 Phase 2d
+section has every named gap (no `(when ...)`, `(space ...)`, height/
+raise/slice, overlay strings, and fringe face-name storage).
+
+Two seams were added to `textprop.scm` and installed at the end of
+`xdisp.scm` so `get-char-property-and-overlay` can accept a window
+without a cycle: `*window-object-buffer-function*` and
+`*overlay-matches-window-function*` (both SRFI-39 parameters).
+
+Tests: `test/xdisp-iterator-test.scm` 29 (new rows for display string,
+invisible skip, invisibility ellipsis, fringe non-window skip, margin
+string area glyph) and `test/textprop-test.scm` 54 (three
+get-char-property-and-overlay rows); `imports.scm` regenerated and
+compiled. Next: overlay strings, the rest of display sub-specs, word-wrap
+wrap points, margins/fringes drawing, then the update path.
