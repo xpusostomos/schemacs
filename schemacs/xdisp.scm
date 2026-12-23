@@ -6849,9 +6849,28 @@ buffer size, the line number and the column number."
       ;;--------------------------------------------------------------
       (cond
        ((and (pair? spec) (eq? (car spec) 'height) (pair? (cdr spec))) 0)
-       ((and (pair? spec) (eq? (car spec) 'space-width) (pair? (cdr spec))) 0)
+       ((and (pair? spec) (eq? (car spec) 'space-width) (pair? (cdr spec)))
+        (when (and it (it-frame-window-p it))
+          (let ((value (cadr spec)))
+            (when (and (number? value) (> value 0))
+              (set-it-space-width! it value))))
+        0)
        ((and (pair? spec) (eq? (car spec) 'slice)) 0)
-       ((and (pair? spec) (eq? (car spec) 'raise) (pair? (cdr spec))) 0)
+       ((and (pair? spec) (eq? (car spec) 'raise) (pair? (cdr spec)))
+        (when (and it (it-frame-window-p it))
+          (let ((value (cadr spec)))
+            (when (number? value)
+              (let* ((display (current-display))
+                     (attrs (or (realized-face-attributes
+                                 display (it-face-id it))
+                                (default-face-attrs)))
+                     (m (face-metrics display attrs))
+                     (total (+ (car m) (cdr m)))
+                     (h (if (> total 0)
+                            total
+                            (frame-char-height (it-f it)))))
+                (set-it-voffset! it (- (it-truncate (* value h))))))))
+        0)
        ((and (pair? spec) (eq? (car spec) 'when)) 0)
        ((and it (it-string-from-display-prop it)) 0)
        (else
@@ -8412,6 +8431,9 @@ buffer size, the line number and the column number."
                 (let ((w (face-text-width
                           display attrs
                           (glyph-char->string char))))
+                  (when (and (= char 32)
+                             (number? (it-space-width it)))
+                    (set! w (it-truncate (* w (it-space-width it)))))
                   (set-it-pixel-width! it w))
                 (when (it-constrain-row-ascent-descent it)
                   (when (> (it-descent it) (it-max-descent it))
@@ -8898,7 +8920,8 @@ buffer size, the line number and the column number."
               (define (element-loop)
                 (if (get-next-display-element it)
                     (let* ((x (it-current-x it))
-                           (n-before (glyph-row-used row glyph-area-text))
+                           (area (it-area it))
+                           (n-before (glyph-row-used row area))
                            (hpos-before (it-hpos it))
                            (x-before x)
                            (saved-ascent (it-max-ascent it))
@@ -8927,6 +8950,21 @@ buffer size, the line number and the column number."
                         (when may-wrap
                           (restore-it! prev-it it)))
                       (produce-glyphs it)
+                      (if (not (= area glyph-area-text))
+                          (begin
+                            ;; "If this display element was in marginal
+                            ;; areas, continue with the next one."
+                            (let ((area-after (it-area it))
+                                  (ng (it-nglyphs it)))
+                              (update-row-metrics-from-it! row it)
+                              (set-iterator-to-next it #t)
+                              (when (and (not (window-system-display? display))
+                                         (not (= (it-area it) area-after))
+                                         (> ng 1)
+                                         (< (glyph-row-used row area-after)
+                                            (+ n-before ng)))
+                                (set-glyph-row-used! row n-before area-after)))
+                            (element-loop))
                       (let* ((vec (glyph-row-glyphs row glyph-area-text))
                              (nglyphs (- (glyph-row-used row glyph-area-text)
                                          n-before)))
@@ -8999,7 +9037,7 @@ buffer size, the line number and the column number."
                               (update-row-metrics-from-it! row it)
                               (if continued
                                   (finish-row!)
-                                  (continue-or-end!))))))
+                                  (continue-or-end!)))))))
                     ;; End of buffer/string.
                     (let ((before (glyph-row-used row glyph-area-text)))
                       (if (or (and (append-space-for-newline it #t)

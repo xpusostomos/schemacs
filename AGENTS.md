@@ -32403,3 +32403,15 @@ Tests: `test/xdisp-iterator-test.scm` 40 (three new: :width 3, :align-to 5,
 :relative-width 2). `imports.scm` regenerated and compiled. Next: the
 remaining display sub-specs, margins/fringes/mode lines in display_line,
 draw-path stretch/overlay support, then the update path.
+
+# Redisplay repair, Phase 2i: margin areas, space-width and raise (2026-12-23)
+
+`display_line` handles `it->area != TEXT_AREA` with the C's branch
+(metric update, `set_iterator_to_next`, terminal multi-glyph clip,
+continue). `handle_single_display_spec` carries `(space-width N)` and
+`(raise F)` for window-system frames; `produce_glyphs` scales a space
+glyph's advance by `it-space-width`. DEPARTURES.md's Phase 2i section has
+the remaining sub-spec gaps. Tests: existing iterator 40 pass (margin
+single-character test now goes through the area branch). Next: height/
+slice/min-width/when, line/wrap prefixes and line numbers, mode/echo
+lines, then update/draw.

@@ -46383,3 +46383,23 @@ Named departures and gaps:
 - `(when ...)` display specs, `(height ...)`, `(space-width ...)`,
   `(slice ...)`, `(raise ...)` and `(min-width ...)` remain Phase 2d
   gaps.
+
+## 2026-12-23 (redisplay repair, Phase 2i) — margin areas, space-width and raise
+
+`display_line` now has the C's non-text-area branch: after
+`produce-glyphs` a margin-element updates the row metrics from the
+iterator, calls `set_iterator_to_next`, performs the terminal clipping of
+a partially fitting multi-glyph element, and continues without running
+the text-area fit/wrap logic.
+
+`handle_single_display_spec` also handles `(space-width WIDTH)` (a
+positive number on a window-system frame sets `it-space-width`, and
+`produce_glyphs` scales a space glyph's advance by it) and
+`(raise FACTOR)` (a number sets `it-voffset` to minus FACTOR times the
+face/frame line height, as the C computes). Both are window-system-only
+as in the C; the headless test display is not a window-system frame, so
+these two branches are not directly exercised by the iterator suite.
+
+Remaining display sub-spec gaps: `(height ...)` (needs `smaller_face` /
+`face_with_height`), `(slice ...)`, `(min-width ...)` and `(when ...)`
+evaluation; no line/wrap prefixes or line numbers in `display_line` yet.
