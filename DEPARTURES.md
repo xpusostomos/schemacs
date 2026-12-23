@@ -46676,3 +46676,25 @@ Named departures:
   snapshot is itself a mutable record; the backward `move_it_by_lines`
   path restores the initial copy in the branches where the C does, not
   the adjusted one.
+
+## 2026-12-23 (redisplay repair, Phase 2r) — `start_display` and small iterator helpers
+
+`start_display` (`xdisp.c:3846`), `partial_line_height` (`:11651`),
+`fast_move_it_horizontally` (`:11697`) and `in_display_vector_p`
+(`:11733`) are in `schemacs/xdisp.scm`. `test/xdisp-iterator-test.scm`
+is 98: start_display at a line start and mid-line, partial-line-height,
+fast horizontal movement stopping at x and at the newline, and
+`in_display_vector_p` outside/on the first glyph/inside a control
+character's display vector.
+
+Named departures:
+
+- `start_display`'s first vpos counts only the tab line (no header line
+  is carried); it reads the row from `window-desired-matrix` at that
+  index and sets `first_vpos` as the C does.
+- `partial_line_height` omits the `long_line_optimizations_p` early
+  return; its iterator is a copy restored by not mutating the origin.
+- `fast_move_it_horizontally`'s byte positions are character positions
+  (no unibyte/byte-position distinction in this tree).
+- `in_display_vector_p` compares the display-vector index with `dpend`
+  as an element count rather than the C's pointer arithmetic.

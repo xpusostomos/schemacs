@@ -7378,6 +7378,7 @@
     face-valid-attribute-values
     face-with-height
     facep
+    fast-move-it-horizontally
     fboundp
     fetch-char
     field-at-pos
@@ -8334,6 +8335,7 @@
     imenu-unavailable-error
     imenu-update-menubar
     imports-path
+    in-display-vector-p
     in-string-p
     incf
     indent-according-to-mode
@@ -9601,6 +9603,7 @@
     parse-time-weekdays
     parse-time-zoneinfo
     parse-tool-bar-item
+    partial-line-height
     password-cache-add
     password-cache-remove
     password-data
@@ -11709,6 +11712,7 @@
     standard-fringe-bitmap-count
     standard-syntax-runs
     standard-syntax-table
+    start-display
     start-file-process
     start-file-process-shell-command
     start-of-paragraph-text

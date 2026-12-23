@@ -683,6 +683,8 @@
    reseat-at-previous-visible-line-start
    default-line-pixel-height line-bottom-y
    move-it-by-lines move-it-vertically-backward move-it-vertically
+   start-display partial-line-height fast-move-it-horizontally
+   in-display-vector-p
    it-glyph-not-available it-dpvec it-dpend it-sp
    ;; the cursor's type, which the tests check without a display
    get-specified-cursor-type
@@ -10165,6 +10167,129 @@ buffer size, the line number and the column number."
                        (let ((ch (fetch-char ed (- zv 1))))
                          (not (and ch (char=? ch #\newline)))))
               (move-it-by-lines it 0)))))
+
+    (define (start-display it window pos)
+      ;; GNU Emacs's `start_display` (`xdisp.c:3846`): initialize IT for
+      ;; stepping through the current buffer in WINDOW starting at POS.
+      ;; Header lines are not carried, so the first vpos is the tab
+      ;; line's row. Bidi is omitted.
+      ;;--------------------------------------------------------------
+      (let* ((matrix (window-desired-matrix window))
+             (first-vpos (if (window-wants-tab-line window) 1 0))
+             (row (and matrix (glyph-matrix-row-ref matrix first-vpos))))
+        (init-iterator it window pos row 'default)
+        (set-it-first-vpos! it first-vpos)
+        (when (not (= (it-line-wrap it) truncate))
+          (let* ((method (it-method it))
+                 (ed (current-buffer))
+                 (start-at-line-beg-p
+                  (or (= pos (buffer-begv ed))
+                      (let ((ch (fetch-char ed (- pos 1))))
+                        (and ch (char=? ch #\newline))))))
+            (when (not start-at-line-beg-p)
+              (let ((first-y (it-current-y it))
+                    (it2 #f)
+                    (continuation-width 0))
+                (when (not (= method get-from-buffer))
+                  (set! it2 (copy-it it)))
+                (reseat-at-previous-visible-line-start it)
+                (move-it-to it pos -1 -1 -1 move-to-pos)
+                (let ((new-x (+ (it-current-x it) (it-pixel-width it))))
+                  (cond
+                   ((and (> (it-current-x it) 0)
+                         (not (= (it-line-wrap it) truncate))
+                         (or (> new-x (it-last-visible-x it))
+                             (and (= new-x (it-last-visible-x it))
+                                  (it-frame-window-p it)
+                                  (> (window-right-fringe-width window) 0))))
+                    (when (and (or (>= (display-pos-dpvec-index
+                                        (it-current it))
+                                       0)
+                                   (>= (display-pos-overlay-string-index
+                                        (it-current it))
+                                       0))
+                               (not (= (it-c it) 10)))
+                      (set-iterator-to-next it #t)
+                      (move-it-in-display-line-to it -1 -1 0))
+                    (set-it-continuation-lines-width!
+                     it (+ (it-continuation-lines-width it)
+                           (it-current-x it))))
+                   ((>= (display-pos-dpvec-index (it-current it)) 0)
+                    (set-display-pos-dpvec-index! (it-current it) 0))))
+                (set! continuation-width (it-continuation-lines-width it))
+                (when (not (= method get-from-buffer))
+                  (restore-it! it it2)
+                  (set-it-continuation-lines-width! it continuation-width))
+                (set-it-max-ascent! it 0)
+                (set-it-max-descent! it 0)
+                (set-it-max-phys-ascent! it 0)
+                (set-it-max-phys-descent! it 0)
+                (set-it-current-y! it first-y)
+                (set-it-vpos! it 0)
+                (set-it-current-x! it 0)
+                (set-it-hpos! it 0)
+                (set-it-wrap-prefix-width! it 0)))))))
+
+    (define (partial-line-height it-origin)
+      ;; GNU Emacs's `partial_line_height` (`xdisp.c:11651`): pixel height
+      ;; of the part of the last visible line below `last_visible_y`.
+      ;; `long_line_optimizations_p` is not carried.
+      ;;--------------------------------------------------------------
+      (let ((it (copy-it it-origin))
+            (partial-height 0))
+        (move-it-to it (buffer-zv (current-buffer)) -1
+                    (it-last-visible-y it) -1
+                    (logior move-to-pos move-to-y))
+        (if (= (it-what it) it-eob)
+            (let ((vis-height (- (it-last-visible-y it)
+                                 (it-current-y it)))
+                  (height (+ (it-ascent it) (it-descent it))))
+              (set! partial-height (if (< vis-height height) vis-height 0)))
+            (let ((last-line-y (it-current-y it)))
+              (move-it-by-lines it 1)
+              (set! partial-height
+                    (if (> (it-current-y it) (it-last-visible-y it))
+                        (- (it-last-visible-y it) last-line-y)
+                        0))))
+        partial-height))
+
+    (define (fast-move-it-horizontally it nchars)
+      ;; GNU Emacs's `fast_move_it_horizontally` (`xdisp.c:11697`):
+      ;; approximate horizontal skip for long truncated lines.
+      ;; Byte positions are the same as character positions here.
+      ;;--------------------------------------------------------------
+      (let* ((ed (current-buffer))
+             (zv (buffer-zv ed))
+             (begv (buffer-begv ed))
+             (here (it-charpos it)))
+        (let-values (((nl-pos _found)
+                      (find-newline ed here 1 #f)))
+          (let ((move-result move-undefined)
+                (new-pos 0))
+            (if (> (- nl-pos here) nchars)
+                (begin
+                  (set! new-pos (+ here nchars))
+                  (set! move-result move-x-reached))
+                (let ((ch (and (> nl-pos begv)
+                               (fetch-char ed (- nl-pos 1)))))
+                  (if (or (< nl-pos zv)
+                          (and (> nl-pos begv)
+                               ch (char=? ch #\newline)))
+                      (begin
+                        (set! nl-pos (- nl-pos 1))
+                        (set! move-result move-newline-or-cr))
+                      (set! move-result move-pos-match-or-zv))
+                  (set! new-pos nl-pos)))
+            (reseat it new-pos #f)
+            move-result))))
+
+    (define (in-display-vector-p it)
+      ;; GNU Emacs's `in_display_vector_p` (`xdisp.c:11733`).
+      ;;--------------------------------------------------------------
+      (and (= (it-method it) get-from-display-vector)
+           (> (display-pos-dpvec-index (it-current it)) 0)
+           (not (= (display-pos-dpvec-index (it-current it))
+                   (it-dpend it)))))
 
     (define (display-line it cursor-vpos)
       ;; GNU Emacs's `display_line` (`xdisp.c:25880`): fill IT's glyph row

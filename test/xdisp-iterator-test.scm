@@ -39,6 +39,8 @@
               move-it-past-eol move-it-to
               move-it-by-lines move-it-vertically move-it-vertically-backward
               line-bottom-y default-line-pixel-height
+              start-display partial-line-height fast-move-it-horizontally
+              in-display-vector-p
               back-to-previous-line-start
               back-to-previous-visible-line-start
               reseat-at-previous-visible-line-start
@@ -973,5 +975,50 @@
       (list 1 0 0 0 0)
       (list (it-charpos it) (it-current-x it) (it-hpos it)
             (it-vpos it) (it-current-y it)))))
+
+(with-test-buffer "ab\ncd\nef"
+  (lambda (ed it frame)
+    (let ((it2 (make-it)))
+      (start-display it2 (frame-selected-window frame) 1)
+      (test-equal "start_display at a line start starts at that position"
+        (list 1 0 0 0 0)
+        (list (it-charpos it2) (it-current-x it2) (it-hpos it2)
+              (it-vpos it2) (it-current-y it2))))))
+
+(with-test-buffer "ab\ncd\nef"
+  (lambda (ed it frame)
+    (let ((it2 (make-it)))
+      (start-display it2 (frame-selected-window frame) 2)
+      (test-equal "start_display positions mid-line at the requested character"
+        (list 2 0 0 0 0)
+        (list (it-charpos it2) (it-current-x it2) (it-hpos it2)
+              (it-vpos it2) (it-current-y it2))))))
+
+(with-test-buffer "ab\ncd\nef"
+  (lambda (ed it frame)
+    (test-equal "partial-line-height is zero when every line fits"
+      0 (partial-line-height it))))
+
+(with-test-buffer "ab\ncd"
+  (lambda (ed it frame)
+    (test-equal "fast_move_it_horizontally stops at the requested x"
+      (list move-x-reached 2)
+      (list (fast-move-it-horizontally it 1) (it-charpos it)))
+    (let ((it2 (make-it)))
+      (init-iterator it2 (frame-selected-window frame) 1 #f 'default)
+      (test-equal "fast_move_it_horizontally stops on the newline"
+        (list move-newline-or-cr 3)
+        (list (fast-move-it-horizontally it2 10) (it-charpos it2))))))
+
+(with-test-buffer "\x01A"
+  (lambda (ed it frame)
+    (test-assert "in_display_vector_p is false outside a display vector"
+      (not (in-display-vector-p it)))
+    (get-next-display-element it)
+    (test-assert "in_display_vector_p is false at the display vector's first glyph"
+      (not (in-display-vector-p it)))
+    (set-iterator-to-next it #t)
+    (test-assert "in_display_vector_p is true inside the display vector"
+      (in-display-vector-p it))))
 
 (test-end "schemacs_editor_display_iterator")

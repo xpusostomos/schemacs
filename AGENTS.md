@@ -32577,3 +32577,13 @@ Named departures: no extra-line-spacing in `default_line_pixel_height`,
 no bidi/long-line optimizations in the movers. Still unported:
 `partial_line_height`, `fast_move_it_horizontally`, `pos_visible_p` and
 the production switch from the bridge row builder.
+
+# Handoff - redisplay repair Phase 2r: start_display and small helpers
+# (2026-12-23)
+
+`start-display`, `partial-line-height`, `fast-move-it-horizontally` and
+`in-display-vector-p` are in; `test/xdisp-iterator-test.scm` is 98.
+`start-display` uses the tab line's desired-matrix row as `first_vpos`
+(no header line); the C's display-vector pointer comparison is the
+index/count comparison here. Next: `pos_visible_p` (the iterator-based
+visibility/geometry oracle), then the Phase 2/3 production switch.

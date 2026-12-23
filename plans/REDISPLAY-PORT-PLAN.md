@@ -224,6 +224,8 @@ Port Emacs's glyph-string driver:
   `back_to_previous_visible_line_start`,
   `reseat_at_previous_visible_line_start`) are in, and so are the
   vertical movers (`move_it_vertically_backward`, `move_it_vertically`,
-  `move_it_by_lines`, `line_bottom_y`, `default_line_pixel_height`).
-  `auto-hscroll-mode`'s `current-line` mode (`x_incr`), `partial_line_height`
+  `move_it_by_lines`, `line_bottom_y`, `default_line_pixel_height`),
+  plus `start_display`, `partial_line_height`,
+  `fast_move_it_horizontally` and `in_display_vector_p`.
+  `auto-hscroll-mode`'s `current-line` mode (`x_incr`), `pos_visible_p`
   and switching the production row builder to the iterator remain.
