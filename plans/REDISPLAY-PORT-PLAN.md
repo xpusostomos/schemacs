@@ -229,6 +229,7 @@ Port Emacs's glyph-string driver:
   `fast_move_it_horizontally` and `in_display_vector_p`, and the
   `pos_visible_p` prerequisites `window_hscroll_limited`,
   `string_from_display_spec` and
-  `in_ellipses_for_invisible_text_p`. `auto-hscroll-mode`'s
-  `current-line` mode (`x_incr`), `pos_visible_p` and switching the
+  `in_ellipses_for_invisible_text_p`, and `init_from_display_pos` (with
+  its vector/plain-position tests). `auto-hscroll-mode`'s `current-line`
+  mode (`x_incr`), `init_to_row_start`, `pos_visible_p` and switching the
   production row builder to the iterator remain.

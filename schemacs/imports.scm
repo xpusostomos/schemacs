@@ -8368,6 +8368,7 @@
     inhibit-local-variables-p
     inhibit-startup-screen
     init-file-had-error
+    init-from-display-pos
     init-iterator
     init-menu-items
     init-path

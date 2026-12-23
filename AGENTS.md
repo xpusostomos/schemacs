@@ -32596,3 +32596,14 @@ visibility/geometry oracle), then the Phase 2/3 production switch.
 is 104. The latter is the first reader of the `display-pos` fields that
 `init_from_display_pos` will use. Next: port `init_from_display_pos` /
 `init_to_row_start` (and `pos_visible_p`), then the production switch.
+
+# Handoff - redisplay repair Phase 2t: init_from_display_pos
+# (2026-12-23)
+
+`init-from-display-pos` is in (with `%string-has-newline?`);
+`test/xdisp-iterator-test.scm` is 107. It restores plain positions and
+display-vector indices; overlay strings use the tree's global
+`overlay_string_index` model, and `init_to_row_start` waits on glyph row
+starts carrying a full display position rather than an integer. Next:
+`init_to_row_start` / `pos_visible_p` and the production row-builder
+switch.

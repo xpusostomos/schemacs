@@ -21,6 +21,7 @@
               glyph-row-left-user-fringe-bitmap
               glyph-row-truncated-on-left? glyph-row-truncated-on-right?
               glyph-face-id
+              make-display-pos
               %glyph-char glyph-pixel-width glyph-padding? glyph-voffset)
         (only (schemacs xdisp)
               make-it init-iterator get-next-display-element
@@ -31,7 +32,7 @@
               it-last-visible-x it-at-end? it-at-end-of-line? it-nglyphs
               it-current-x it-pixel-width it-ascent it-descent
               produce-glyphs append-glyph display-line
-              it-character it-eob window-wrap word-wrap truncate
+              it-character it-eob window-wrap word-wrap truncate get-from-buffer
               set-it-glyph-row! display-string reseat-to-string
               insert-left-trunc-glyphs pad-mode-line
               it-hpos set-it-first-visible-x! set-it-last-visible-x!
@@ -41,7 +42,7 @@
               line-bottom-y default-line-pixel-height
               start-display partial-line-height fast-move-it-horizontally
               in-display-vector-p string-from-display-spec
-              window-hscroll-limited
+              window-hscroll-limited init-from-display-pos
               back-to-previous-line-start
               back-to-previous-visible-line-start
               reseat-at-previous-visible-line-start
@@ -1046,5 +1047,25 @@
         (test-equal "window-hscroll-limited clamps an enormous hscroll"
           expected (window-hscroll-limited w frame))
         (set!%window-hscroll w 0)))))
+
+(with-test-buffer "abc"
+  (lambda (ed it frame)
+    (let ((it2 (make-it)))
+      (test-equal "init_from_display_pos starts at a plain buffer position"
+        (list #t 2 get-from-buffer)
+        (let ((ok (init-from-display-pos it2 (frame-selected-window frame)
+                                         (make-display-pos 2 -1 -1 -1))))
+          (list ok (it-charpos it2) (it-method it2)))))))
+
+(with-test-buffer "\x01A"
+  (lambda (ed it frame)
+    (let ((it2 (make-it)))
+      (test-equal "init_from_display_pos restores a display-vector index"
+        #t
+        (init-from-display-pos it2 (frame-selected-window frame)
+                               (make-display-pos 1 -1 -1 1)))
+      (test-equal "the restored display-vector position yields the second glyph"
+        65
+        (begin (get-next-display-element it2) (it-c it2))))))
 
 (test-end "schemacs_editor_display_iterator")

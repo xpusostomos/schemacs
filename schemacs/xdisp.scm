@@ -685,7 +685,7 @@
    move-it-by-lines move-it-vertically-backward move-it-vertically
    start-display partial-line-height fast-move-it-horizontally
    in-display-vector-p string-from-display-spec window-hscroll-limited
-   in-ellipses-for-invisible-text-p
+   in-ellipses-for-invisible-text-p init-from-display-pos
    it-glyph-not-available it-dpvec it-dpend it-sp
    ;; the cursor's type, which the tests check without a display
    get-specified-cursor-type
@@ -10211,6 +10211,71 @@ buffer size, the line number and the column number."
                                                    'invisible window)))
                       (= (text-prop-means-invisible prev (current-buffer))
                          2)))))))
+
+    (define (%string-has-newline? string)
+      (let loop ((i 0))
+        (and (< i (string-length string))
+             (or (char=? (string-ref string i) #\newline)
+                 (loop (+ i 1))))))
+
+    (define (init-from-display-pos it window pos)
+      ;; GNU Emacs's `init_from_display_pos` (`xdisp.c:3985`): initialize
+      ;; IT from a saved display position (overlay string, display-vector
+      ;; index, ellipsis position). Value is false when the overlay
+      ;; strings at POS include newlines. Bidi is omitted.
+      ;;--------------------------------------------------------------
+      (let* ((charpos (display-pos-pos pos))
+             (overlay-strings-with-newlines #f))
+        (init-iterator it window
+                       (if (in-ellipses-for-invisible-text-p pos window)
+                           (- charpos 1)
+                           charpos)
+                       #f 'default)
+        ;; Scan the current overlay-string chunk for embedded newlines.
+        (let loop ((i 0))
+          (when (and (< i (it-n-overlay-strings it))
+                     (< i overlay-string-chunk-size))
+            (let ((s (vector-ref (it-overlay-strings it) i)))
+              (if (and (string? s) (%string-has-newline? s))
+                  (set! overlay-strings-with-newlines #t)
+                  (loop (+ i 1))))))
+        ;; If position is within an overlay string, set up IT to the
+        ;; right overlay string.
+        (when (>= (display-pos-overlay-string-index pos) 0)
+          (when (= (it-method it) get-from-image)
+            (it-pop! it))
+          (let ((oi (display-pos-overlay-string-index pos)))
+            (when (>= oi overlay-string-chunk-size)
+              (let ((n (quotient oi overlay-string-chunk-size)))
+                (set-display-pos-overlay-string-index!
+                 (it-current it) 0)
+                (let loop ((n n))
+                  (when (> n 0)
+                    (load-overlay-strings it 0)
+                    (set-display-pos-overlay-string-index!
+                     (it-current it)
+                     (+ (display-pos-overlay-string-index (it-current it))
+                        overlay-string-chunk-size))
+                    (loop (- n 1))))))
+            (set-display-pos-overlay-string-index! (it-current it) oi)
+            (let ((str (vector-ref (it-overlay-strings it)
+                                   (modulo oi overlay-string-chunk-size))))
+              (set-it-string! it str)
+              (set-display-pos-string-pos!
+               (it-current it) (display-pos-string-pos pos))
+              (set-it-method! it get-from-string)
+              (set-it-end-charpos! it (string-length str)))))
+        ;; Recorded position in a display-property string.
+        (when (>= (display-pos-string-pos pos) 0)
+          (set-display-pos-string-pos!
+           (it-current it) (display-pos-string-pos pos)))
+        ;; Restore position in display-vector translations.
+        (when (>= (display-pos-dpvec-index pos) 0)
+          (when (not (it-dpvec it))
+            (get-next-display-element it))
+          (set-display-pos-dpvec-index!
+           (it-current it) (display-pos-dpvec-index pos)))
+        (not overlay-strings-with-newlines)))
 
     (define (start-display it window pos)
       ;; GNU Emacs's `start_display` (`xdisp.c:3846`): initialize IT for

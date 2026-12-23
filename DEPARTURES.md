@@ -46718,3 +46718,22 @@ Named departures / notes:
   accessors and `text-prop-means-invisible`; it is the first reader of
   the display-vector/overlay-string fields used by `init_from_display_pos`
   (not yet ported).
+
+## 2026-12-23 (redisplay repair, Phase 2t) — `init_from_display_pos`
+
+`init_from_display_pos` (`xdisp.c:3985`) is in `schemacs/xdisp.scm`,
+with `%string-has-newline?`; `test/xdisp-iterator-test.scm` is 107
+(plain buffer position, restored display-vector index, and the second
+glyph of the control-character display vector).
+
+Named departures:
+
+- The overlay-string branch follows the tree's display-position model
+  (the global `overlay_string_index` and the overlay-strings vector) and
+  its existing chunk reloading, not the C's `it->n_overlay_strings`
+  chunk-local index; strings spread over more than one chunk need the
+  tree's overlay-string chunk machinery completed first.
+- Bidi resynchronisation of overlay/display strings is omitted.
+- `init_to_row_start` is not ported yet: this tree's glyph row `start`
+  is an integer position, not a full `struct display_pos`, so its
+  `w->start` copy needs a row-start display position first.
