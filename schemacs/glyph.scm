@@ -31,7 +31,9 @@
 
   (export
    ;; the C's enums, as far as this tree reaches
-   glyph-type-char glyph-area-text
+   glyph-type-char
+   glyph-area-any glyph-area-left-margin glyph-area-text
+   glyph-area-right-margin glyph-area-last
    ;; `struct glyph`
    <glyph> make-glyph glyph?
    glyph-charpos set-glyph-charpos!
@@ -59,6 +61,8 @@
    glyph-equal? glyph-char-and-face-equal?
    ;; `struct glyph_row`
    <glyph-row> make-glyph-row glyph-row?
+   glyph-row-glyphs-areas glyph-row-used-areas
+   set-glyph-row-glyphs-areas! set-glyph-row-used-areas!
    glyph-row-glyphs glyph-row-used
    set-glyph-row-glyphs! set-glyph-row-used!
    set-glyph-row-x! set-glyph-row-y! set-glyph-row-ascent!
@@ -108,6 +112,32 @@
    glyph-row-cursor-in-fringe? set-glyph-row-cursor-in-fringe!
    glyph-row-start glyph-row-end
    set-glyph-row-start! set-glyph-row-end!
+   glyph-row-minpos glyph-row-maxpos
+   set-glyph-row-minpos! set-glyph-row-maxpos!
+   glyph-row-phys-ascent glyph-row-phys-height
+   set-glyph-row-phys-ascent! set-glyph-row-phys-height!
+   glyph-row-extra-line-spacing set-glyph-row-extra-line-spacing!
+   glyph-row-extra-line-spacing-above
+   set-glyph-row-extra-line-spacing-above!
+   glyph-row-contains-overlapping-glyphs?
+   set-glyph-row-contains-overlapping-glyphs!
+   glyph-row-full-width? set-glyph-row-full-width!
+   glyph-row-tab-line? set-glyph-row-tab-line!
+   glyph-row-overlapped? set-glyph-row-overlapped!
+   glyph-row-ends-in-middle-of-char? set-glyph-row-ends-in-middle-of-char!
+   glyph-row-starts-in-middle-of-char?
+   set-glyph-row-starts-in-middle-of-char!
+   glyph-row-overlapping? set-glyph-row-overlapping!
+   glyph-row-mouse-face? set-glyph-row-mouse-face!
+   glyph-row-ends-in-newline-from-string?
+   set-glyph-row-ends-in-newline-from-string!
+   glyph-row-exact-window-width-line?
+   set-glyph-row-exact-window-width-line!
+   glyph-row-ends-in-ellipsis? set-glyph-row-ends-in-ellipsis!
+   glyph-row-reversed? set-glyph-row-reversed!
+   glyph-row-stipple? set-glyph-row-stipple!
+   glyph-row-continuation-lines-width
+   set-glyph-row-continuation-lines-width!
    ;; `row_equal_p` and the hash it compares first
    row-equal? row-hash)
 
@@ -126,12 +156,16 @@
     ;; kept anyway because `GLYPH_EQUAL_P` compares it first, and because
     ;; a future glyph kind has somewhere to go.
     ;;
-    ;; `enum glyph_row_area` (`:881`) is LEFT_MARGIN/TEXT/RIGHT_MARGIN.
-    ;; This tree has no margins, so a row has one area and no area
-    ;; argument is carried anywhere.
+    ;; `enum glyph_row_area` (`dispextern.h:881`): ANY_AREA is -1,
+    ;; LEFT_MARGIN_AREA 0, TEXT_AREA 1, RIGHT_MARGIN_AREA 2, LAST_AREA 3.
+    ;; A row carries the C's four-entry `glyphs` and `used` vectors.
 
     (define glyph-type-char 'char)
-    (define glyph-area-text 'text)
+    (define glyph-area-any -1)
+    (define glyph-area-left-margin 0)
+    (define glyph-area-text 1)
+    (define glyph-area-right-margin 2)
+    (define glyph-area-last 3)
 
     ;;----------------------------------------------------------------
     ;; `struct glyph`
@@ -301,113 +335,145 @@
     ;; redrawing, and `fringe-bitmaps-at-pos` reads them back.
 
     (define-record-type <glyph-row>
-      (%make-glyph-row glyphs used x y pixel-width ascent height
-                       start end continuation-line
-                       visible-height truncated-on-left
-                       indicate-bob indicate-top-line indicate-eob
-                       indicate-bottom-line indicate-empty-line
-                       left-user-fringe-bitmap right-user-fringe-bitmap
-                       left-user-fringe-face right-user-fringe-face
-                       left-fringe-bitmap right-fringe-bitmap
-                       left-fringe-face right-fringe-face
-                       left-fringe-offset right-fringe-offset
-                       fringe-bitmap-periodic overlay-arrow-bitmap
-                       redraw-fringe-bitmaps cursor-in-fringe
-                       left-margin-text right-margin-text)
+      ;; Fields follow GNU Emacs's `struct glyph_row` (`dispextern.h:930`)
+      ;; in the C's order. The C's `glyphs[1 + LAST_AREA]` and
+      ;; `used[1 + LAST_AREA]` are one vector and one count here until
+      ;; the display iterator (Phase 2) partitions the three areas; the
+      ;; start/end/minpos/maxpos positions are one-based character
+      ;; positions because this tree has no byte positions and no
+      ;; overlay-string index. The margin strings at the end are the two
+      ;; display-margin carriers this tree draws outside the row's glyphs
+      ;; (Emacs keeps them as glyphs in the margin areas).
+      (%make-glyph-row
+       glyphs-areas used-areas hash x
+       y pixel-width ascent height
+       phys-ascent phys-height visible-height extra-line-spacing
+       extra-line-spacing-above start end minpos
+       maxpos overlay-arrow-bitmap left-user-fringe-bitmap right-user-fringe-bitmap
+       left-fringe-bitmap right-fringe-bitmap left-user-fringe-face right-user-fringe-face
+       left-fringe-face right-fringe-face left-fringe-offset right-fringe-offset
+       fringe-bitmap-periodic redraw-fringe-bitmaps enabled truncated-on-left
+       truncated-on-right continued displays-text ends-at-zv
+       fill-line indicate-empty-line contains-overlapping-glyphs full-width
+       mode-line tab-line overlapped ends-in-middle-of-char
+       starts-in-middle-of-char overlapping mouse-face ends-in-newline-from-string
+       exact-window-width-line cursor-in-fringe ends-in-ellipsis indicate-bob
+       indicate-top-line indicate-eob indicate-bottom-line reversed
+       stipple continuation-lines-width left-margin-text right-margin-text
+      )
       glyph-row?
-      (glyphs        glyph-row-glyphs        set-glyph-row-glyphs!)
-      (used          glyph-row-used          set-glyph-row-used!)
-      (x             glyph-row-x             set-glyph-row-x!)
-      (y             glyph-row-y             set-glyph-row-y!)
-      (pixel-width   glyph-row-pixel-width   set-glyph-row-pixel-width!)
-      (ascent        glyph-row-ascent        set-glyph-row-ascent!)
-      (height        glyph-row-height        set-glyph-row-height!)
-      (start         glyph-row-start         set-glyph-row-start!)
-      (end           glyph-row-end           set-glyph-row-end!)
-      (hash          glyph-row-hash          set-glyph-row-hash!)
-      ;; **The field names carry no `?`.** `define-record-type` derives the
-      ;; setter by appending `!` to the field's name, so a field called
-      ;; `enabled?` generates `set-glyph-row-enabled?!` - which is not the
-      ;; name anything calls, and the failure is an unbound variable at the
-      ;; first write rather than a load error. The `?` belongs to the
-      ;; *accessor*, which is spelled out here.
-      (enabled       glyph-row-enabled?      set-glyph-row-enabled!)
-      (mode-line     glyph-row-mode-line?    set-glyph-row-mode-line!)
-      (truncated-on-right glyph-row-truncated-on-right?
-                          set-glyph-row-truncated-on-right!)
-      (continued     glyph-row-continued?    set-glyph-row-continued!)
-      (displays-text glyph-row-displays-text?
-                     set-glyph-row-displays-text!)
-      (ends-at-zv    glyph-row-ends-at-zv?   set-glyph-row-ends-at-zv!)
-      (fill-line     glyph-row-fill-line?    set-glyph-row-fill-line!)
-      ;; `MATRIX_ROW_CONTINUATION_LINE_P` (`dispextern.h:1300`): this row
-      ;; continues a line begun on an earlier screen row.
-      (continuation-line glyph-row-continuation-line?
-                         set-glyph-row-continuation-line!)
-      (visible-height glyph-row-visible-height
-                      set-glyph-row-visible-height!)
-      (truncated-on-left glyph-row-truncated-on-left?
-                         set-glyph-row-truncated-on-left!)
-      (indicate-bob  glyph-row-indicate-bob? set-glyph-row-indicate-bob!)
-      (indicate-top-line glyph-row-indicate-top-line?
-                        set-glyph-row-indicate-top-line!)
-      (indicate-eob  glyph-row-indicate-eob? set-glyph-row-indicate-eob!)
-      (indicate-bottom-line glyph-row-indicate-bottom-line?
-                           set-glyph-row-indicate-bottom-line!)
-      (indicate-empty-line glyph-row-indicate-empty-line?
-                          set-glyph-row-indicate-empty-line!)
-      (left-user-fringe-bitmap glyph-row-left-user-fringe-bitmap
-                               set-glyph-row-left-user-fringe-bitmap!)
-      (right-user-fringe-bitmap glyph-row-right-user-fringe-bitmap
-                                set-glyph-row-right-user-fringe-bitmap!)
-      (left-user-fringe-face glyph-row-left-user-fringe-face
-                             set-glyph-row-left-user-fringe-face!)
-      (right-user-fringe-face glyph-row-right-user-fringe-face
-                              set-glyph-row-right-user-fringe-face!)
-      (left-fringe-bitmap glyph-row-left-fringe-bitmap
-                          set-glyph-row-left-fringe-bitmap!)
-      (right-fringe-bitmap glyph-row-right-fringe-bitmap
-                           set-glyph-row-right-fringe-bitmap!)
-      (left-fringe-face glyph-row-left-fringe-face
-                        set-glyph-row-left-fringe-face!)
-      (right-fringe-face glyph-row-right-fringe-face
-                         set-glyph-row-right-fringe-face!)
-      (left-fringe-offset glyph-row-left-fringe-offset
-                          set-glyph-row-left-fringe-offset!)
-      (right-fringe-offset glyph-row-right-fringe-offset
-                           set-glyph-row-right-fringe-offset!)
-      (fringe-bitmap-periodic glyph-row-fringe-bitmap-periodic?
-                             set-glyph-row-fringe-bitmap-periodic!)
-      (overlay-arrow-bitmap glyph-row-overlay-arrow-bitmap
-                            set-glyph-row-overlay-arrow-bitmap!)
-      (redraw-fringe-bitmaps glyph-row-redraw-fringe-bitmaps?
-                             set-glyph-row-redraw-fringe-bitmaps!)
-      (cursor-in-fringe glyph-row-cursor-in-fringe?
-                        set-glyph-row-cursor-in-fringe!)
-      ;; The margin strings a `((margin SIDE) STRING)' display property
-      ;; puts in this row's margin areas, or #f. GNU Emacs keeps them as
-      ;; glyphs in `row->glyphs[LEFT_MARGIN_AREA]'/`RIGHT_MARGIN_AREA`;
-      ;; this tree keeps the text and builds the cells at draw time,
-      ;; because a margin is a whole area of blanks plus the string.
-      (left-margin-text  glyph-row-left-margin-text
-                         set-glyph-row-left-margin-text!)
-      (right-margin-text glyph-row-right-margin-text
-                         set-glyph-row-right-margin-text!))
+      (glyphs-areas glyph-row-glyphs-areas set-glyph-row-glyphs-areas!)
+      (used-areas glyph-row-used-areas set-glyph-row-used-areas!)
+      (hash glyph-row-hash set-glyph-row-hash!)      (x glyph-row-x set-glyph-row-x!)      (y glyph-row-y set-glyph-row-y!)      (pixel-width glyph-row-pixel-width set-glyph-row-pixel-width!)      (ascent glyph-row-ascent set-glyph-row-ascent!)      (height glyph-row-height set-glyph-row-height!)      (phys-ascent glyph-row-phys-ascent set-glyph-row-phys-ascent!)      (phys-height glyph-row-phys-height set-glyph-row-phys-height!)      (visible-height glyph-row-visible-height set-glyph-row-visible-height!)      (extra-line-spacing glyph-row-extra-line-spacing set-glyph-row-extra-line-spacing!)      (extra-line-spacing-above glyph-row-extra-line-spacing-above set-glyph-row-extra-line-spacing-above!)      (start glyph-row-start set-glyph-row-start!)      (end glyph-row-end set-glyph-row-end!)      (minpos glyph-row-minpos set-glyph-row-minpos!)      (maxpos glyph-row-maxpos set-glyph-row-maxpos!)      (overlay-arrow-bitmap glyph-row-overlay-arrow-bitmap set-glyph-row-overlay-arrow-bitmap!)      (left-user-fringe-bitmap glyph-row-left-user-fringe-bitmap set-glyph-row-left-user-fringe-bitmap!)      (right-user-fringe-bitmap glyph-row-right-user-fringe-bitmap set-glyph-row-right-user-fringe-bitmap!)      (left-fringe-bitmap glyph-row-left-fringe-bitmap set-glyph-row-left-fringe-bitmap!)      (right-fringe-bitmap glyph-row-right-fringe-bitmap set-glyph-row-right-fringe-bitmap!)      (left-user-fringe-face glyph-row-left-user-fringe-face set-glyph-row-left-user-fringe-face!)      (right-user-fringe-face glyph-row-right-user-fringe-face set-glyph-row-right-user-fringe-face!)      (left-fringe-face glyph-row-left-fringe-face set-glyph-row-left-fringe-face!)      (right-fringe-face glyph-row-right-fringe-face set-glyph-row-right-fringe-face!)      (left-fringe-offset glyph-row-left-fringe-offset set-glyph-row-left-fringe-offset!)      (right-fringe-offset glyph-row-right-fringe-offset set-glyph-row-right-fringe-offset!)      (fringe-bitmap-periodic glyph-row-fringe-bitmap-periodic? set-glyph-row-fringe-bitmap-periodic!)      (redraw-fringe-bitmaps glyph-row-redraw-fringe-bitmaps? set-glyph-row-redraw-fringe-bitmaps!)      (enabled glyph-row-enabled? set-glyph-row-enabled!)      (truncated-on-left glyph-row-truncated-on-left? set-glyph-row-truncated-on-left!)      (truncated-on-right glyph-row-truncated-on-right? set-glyph-row-truncated-on-right!)      (continued glyph-row-continued? set-glyph-row-continued!)      (displays-text glyph-row-displays-text? set-glyph-row-displays-text!)      (ends-at-zv glyph-row-ends-at-zv? set-glyph-row-ends-at-zv!)      (fill-line glyph-row-fill-line? set-glyph-row-fill-line!)      (indicate-empty-line glyph-row-indicate-empty-line? set-glyph-row-indicate-empty-line!)      (contains-overlapping-glyphs glyph-row-contains-overlapping-glyphs? set-glyph-row-contains-overlapping-glyphs!)      (full-width glyph-row-full-width? set-glyph-row-full-width!)      (mode-line glyph-row-mode-line? set-glyph-row-mode-line!)      (tab-line glyph-row-tab-line? set-glyph-row-tab-line!)      (overlapped glyph-row-overlapped? set-glyph-row-overlapped!)      (ends-in-middle-of-char glyph-row-ends-in-middle-of-char? set-glyph-row-ends-in-middle-of-char!)      (starts-in-middle-of-char glyph-row-starts-in-middle-of-char? set-glyph-row-starts-in-middle-of-char!)      (overlapping glyph-row-overlapping? set-glyph-row-overlapping!)      (mouse-face glyph-row-mouse-face? set-glyph-row-mouse-face!)      (ends-in-newline-from-string glyph-row-ends-in-newline-from-string? set-glyph-row-ends-in-newline-from-string!)      (exact-window-width-line glyph-row-exact-window-width-line? set-glyph-row-exact-window-width-line!)      (cursor-in-fringe glyph-row-cursor-in-fringe? set-glyph-row-cursor-in-fringe!)      (ends-in-ellipsis glyph-row-ends-in-ellipsis? set-glyph-row-ends-in-ellipsis!)      (indicate-bob glyph-row-indicate-bob? set-glyph-row-indicate-bob!)      (indicate-top-line glyph-row-indicate-top-line? set-glyph-row-indicate-top-line!)      (indicate-eob glyph-row-indicate-eob? set-glyph-row-indicate-eob!)      (indicate-bottom-line glyph-row-indicate-bottom-line? set-glyph-row-indicate-bottom-line!)      (reversed glyph-row-reversed? set-glyph-row-reversed!)      (stipple glyph-row-stipple? set-glyph-row-stipple!)      (continuation-lines-width glyph-row-continuation-lines-width set-glyph-row-continuation-lines-width!)      (left-margin-text glyph-row-left-margin-text set-glyph-row-left-margin-text!)      (right-margin-text glyph-row-right-margin-text set-glyph-row-right-margin-text!)      )
+
+    ;; `row->glyphs[AREA]` and `row->used[AREA]` (`dispextern.h:932`).
+    ;; The record stores the C's four-entry vectors; these procedures are
+    ;; the macro access, with the text area as the default for the bridge
+    ;; code that has one area.
+    (define (glyph-row-glyphs row . rest)
+      (let ((area (if (pair? rest) (car rest) glyph-area-text)))
+        (vector-ref (glyph-row-glyphs-areas row) area)))
+
+    (define (set-glyph-row-glyphs! row value . rest)
+      (let ((area (if (pair? rest) (car rest) glyph-area-text)))
+        (vector-set! (glyph-row-glyphs-areas row) area value)
+        value))
+
+    (define (glyph-row-used row . rest)
+      (let ((area (if (pair? rest) (car rest) glyph-area-text)))
+        (vector-ref (glyph-row-used-areas row) area)))
+
+    (define (set-glyph-row-used! row value . rest)
+      (let ((area (if (pair? rest) (car rest) glyph-area-text)))
+        (vector-set! (glyph-row-used-areas row) area value)
+        value))
+
+    ;; The C's macro `MATRIX_ROW_CONTINUATION_LINE_P` is
+    ;; `row->continuation_lines_width > 0` (`dispextern.h:1300`). The two
+    ;; names the earlier bridge used remain as compatibility procedures
+    ;; over the integer field; a true setter stores width 1.
+    (define (glyph-row-continuation-line? row)
+      (> (glyph-row-continuation-lines-width row) 0))
+
+    (define (set-glyph-row-continuation-line! row value)
+      (set-glyph-row-continuation-lines-width!
+       row
+       (if value
+           (if (and (integer? value) (> value 0)) value 1)
+           0)))
 
     (define (make-glyph-row glyphs used x y pixel-width ascent height
                             start end continuation-line)
-      ;; The tree's old constructor, kept as the boundary: the fringe
-      ;; fields all start empty (`fringe.c`'s NO_FRINGE_BITMAP and
-      ;; DEFAULT_FACE_ID) and `visible_height` is the row's height until
-      ;; clipping says otherwise (`display_line`, `xdisp.c:14950`).
+      ;; The bridge constructor: every field of `struct glyph_row` is set
+      ;; to the value `clear_glyph_row` leaves or to the row's own
+      ;; geometry. `visible_height` is the row height until clipping says
+      ;; otherwise (`display_line`, `xdisp.c`), and the physical height
+      ;; starts as the logical one.
       ;;--------------------------------------------------------------
-      (%make-glyph-row glyphs used x y pixel-width ascent height
-                       start end continuation-line
-                       height #f #f #f #f #f #f
-                       0 0 #f #f
-                       0 0 #f #f
-                       0 0 #f 0
-                       #f #f #f #f))
+      (%make-glyph-row
+       (vector (vector) glyphs (vector) (vector))
+       (vector 0 used 0 0)
+       0
+       x
+       y
+       pixel-width
+       ascent
+       height
+       ascent
+       height
+       height
+       0
+       0
+       start
+       end
+       start
+       end
+       0
+       0
+       0
+       0
+       0
+       #f
+       #f
+       #f
+       #f
+       0
+       0
+       #f
+       #f
+       #f
+       #f
+       #f
+       #f
+       #f
+       #f
+       #f
+       #f
+       #f
+       #f
+       #f
+       #f
+       #f
+       #f
+       #f
+       #f
+       #f
+       #f
+       #f
+       #f
+       #f
+       #f
+       #f
+       #f
+       #f
+       #f
+       #f
+       (if continuation-line
+                           (if (integer? continuation-line) continuation-line 1)
+                           0)
+       #f
+       #f
+       ))
 
     (define (row-hash row)
       ;; GNU Emacs's `hash_row` (`dispnew.c`): a checksum of the row's
@@ -466,83 +532,106 @@
       ;;--------------------------------------------------------------
       (if (integer? code) code 0))
 
-    (define (row-equal? a b)
+    (define (row-equal? a b . rest)
       ;; GNU Emacs's `row_equal_p` (`dispnew.c:1272`): "Return true if the
-      ;; glyph rows A and B have equal contents."
+      ;; glyph rows A and B have equal contents." The optional third
+      ;; argument is the C's MOUSE_FACE_P: compare `mouse_face_p` only
+      ;; when the caller asks (redisplay does when cleaning up mouse-face).
       ;;
       ;;   if (a == b) return 1;
       ;;   else if (a->hash != b->hash) return 0;
       ;;   else { compare each area's glyphs with GLYPH_EQUAL_P }
       ;;
-      ;; The C also compares the geometry - `x`, `y`, `pixel_width` - in
-      ;; its caller, because a row that has moved must be redrawn even
-      ;; when its contents did not change. That test is here, for the same
-      ;; reason: it is about the row, and leaving it out is how a window
-      ;; that scrolled without an edit would keep its old picture.
+      ;; This tree's one glyph area is the C's TEXT_AREA (see the record
+      ;; note above); the extra comparisons beyond the C's list are the
+      ;; bridge builder's row flags, which have no separate caller test
+      ;; until Phase 2's `update_text_area`. Geometry `y` and
+      ;; `pixel_width` are checked here because every caller that skips a
+      ;; row on equality must redraw one that moved.
       ;;--------------------------------------------------------------
-      (if (eq? a b)
-          #t
-          (and (eqv? (glyph-row-hash a) (glyph-row-hash b))
-               (eqv? (glyph-row-used a) (glyph-row-used b))
-               (eqv? (glyph-row-x a) (glyph-row-x b))
-               (eqv? (glyph-row-y a) (glyph-row-y b))
-               (eqv? (glyph-row-pixel-width a) (glyph-row-pixel-width b))
-               (eq? (glyph-row-mode-line? a) (glyph-row-mode-line? b))
-               (eq? (glyph-row-truncated-on-right? a)
-                    (glyph-row-truncated-on-right? b))
-               (eq? (glyph-row-continued? a) (glyph-row-continued? b))
-               (eq? (glyph-row-displays-text? a)
-                    (glyph-row-displays-text? b))
-               (eq? (glyph-row-ends-at-zv? a) (glyph-row-ends-at-zv? b))
-               (eq? (glyph-row-fill-line? a) (glyph-row-fill-line? b))
-               (eq? (glyph-row-continuation-line? a)
-                    (glyph-row-continuation-line? b))
-               ;; `row_equal_p`'s fringe comparison (`dispnew.c:1307`):
-               ;; these flip without any glyph changing, which is what
-               ;; makes a boundary arrow appear on an unedited row.
-               (eqv? (glyph-row-visible-height a)
-                     (glyph-row-visible-height b))
-               (eq? (glyph-row-truncated-on-left? a)
-                    (glyph-row-truncated-on-left? b))
-               (eq? (glyph-row-cursor-in-fringe? a)
-                    (glyph-row-cursor-in-fringe? b))
-               (eqv? (glyph-row-left-fringe-bitmap a)
-                     (glyph-row-left-fringe-bitmap b))
-               (equal? (glyph-row-left-fringe-face a)
-                       (glyph-row-left-fringe-face b))
-               (eqv? (glyph-row-left-fringe-offset a)
-                     (glyph-row-left-fringe-offset b))
-               (eqv? (glyph-row-right-fringe-bitmap a)
-                     (glyph-row-right-fringe-bitmap b))
-               (equal? (glyph-row-right-fringe-face a)
-                       (glyph-row-right-fringe-face b))
-               (eqv? (glyph-row-right-fringe-offset a)
-                     (glyph-row-right-fringe-offset b))
-               (eq? (glyph-row-fringe-bitmap-periodic? a)
-                    (glyph-row-fringe-bitmap-periodic? b))
-               (eqv? (glyph-row-overlay-arrow-bitmap a)
-                     (glyph-row-overlay-arrow-bitmap b))
-               (eq? (glyph-row-redraw-fringe-bitmaps? a)
-                    (glyph-row-redraw-fringe-bitmaps? b))
-               (equal? (glyph-row-left-margin-text a)
-                       (glyph-row-left-margin-text b))
-               (equal? (glyph-row-right-margin-text a)
-                       (glyph-row-right-margin-text b))
-               (eq? (glyph-row-indicate-bob? a)
-                    (glyph-row-indicate-bob? b))
-               (eq? (glyph-row-indicate-top-line? a)
-                    (glyph-row-indicate-top-line? b))
-               (eq? (glyph-row-indicate-eob? a)
-                    (glyph-row-indicate-eob? b))
-               (eq? (glyph-row-indicate-bottom-line? a)
-                    (glyph-row-indicate-bottom-line? b))
-               (eq? (glyph-row-indicate-empty-line? a)
-                    (glyph-row-indicate-empty-line? b))
-               (let loop ((i 0))
-                 (cond ((>= i (glyph-row-used a)) #t)
-                       ((not (glyph-equal? (vector-ref (glyph-row-glyphs a) i)
-                                           (vector-ref (glyph-row-glyphs b) i)))
-                        #f)
-                       (else (loop (+ i 1))))))))
-
+      (let ((mouse-face? (and (pair? rest) (car rest))))
+        (if (eq? a b)
+            #t
+            (and (eqv? (glyph-row-hash a) (glyph-row-hash b))
+                 (if mouse-face?
+                     (eq? (glyph-row-mouse-face? a)
+                          (glyph-row-mouse-face? b))
+                     #t)
+                 (eqv? (glyph-row-x a) (glyph-row-x b))
+                 (eqv? (glyph-row-y a) (glyph-row-y b))
+                 (eqv? (glyph-row-pixel-width a) (glyph-row-pixel-width b))
+                 (eq? (glyph-row-mode-line? a) (glyph-row-mode-line? b))
+                 (eq? (glyph-row-truncated-on-right? a)
+                      (glyph-row-truncated-on-right? b))
+                 (eq? (glyph-row-continued? a) (glyph-row-continued? b))
+                 (eq? (glyph-row-displays-text? a)
+                      (glyph-row-displays-text? b))
+                 (eq? (glyph-row-ends-at-zv? a) (glyph-row-ends-at-zv? b))
+                 (eq? (glyph-row-fill-line? a) (glyph-row-fill-line? b))
+                 (eq? (glyph-row-exact-window-width-line? a)
+                      (glyph-row-exact-window-width-line? b))
+                 (eq? (glyph-row-overlapped? a) (glyph-row-overlapped? b))
+                 (eq? (glyph-row-reversed? a) (glyph-row-reversed? b))
+                 (eqv? (glyph-row-continuation-lines-width a)
+                       (glyph-row-continuation-lines-width b))
+                 ;; `row_equal_p`'s fringe comparison (`dispnew.c:1307`):
+                 ;; these flip without any glyph changing, which is what
+                 ;; makes a boundary arrow appear on an unedited row.
+                 (eqv? (glyph-row-visible-height a)
+                       (glyph-row-visible-height b))
+                 (eq? (glyph-row-truncated-on-left? a)
+                      (glyph-row-truncated-on-left? b))
+                 (eq? (glyph-row-cursor-in-fringe? a)
+                      (glyph-row-cursor-in-fringe? b))
+                 (eqv? (glyph-row-left-fringe-bitmap a)
+                       (glyph-row-left-fringe-bitmap b))
+                 (equal? (glyph-row-left-fringe-face a)
+                         (glyph-row-left-fringe-face b))
+                 (eqv? (glyph-row-left-fringe-offset a)
+                       (glyph-row-left-fringe-offset b))
+                 (eqv? (glyph-row-right-fringe-bitmap a)
+                       (glyph-row-right-fringe-bitmap b))
+                 (equal? (glyph-row-right-fringe-face a)
+                         (glyph-row-right-fringe-face b))
+                 (eqv? (glyph-row-right-fringe-offset a)
+                       (glyph-row-right-fringe-offset b))
+                 (eq? (glyph-row-fringe-bitmap-periodic? a)
+                      (glyph-row-fringe-bitmap-periodic? b))
+                 (eqv? (glyph-row-overlay-arrow-bitmap a)
+                       (glyph-row-overlay-arrow-bitmap b))
+                 (eq? (glyph-row-redraw-fringe-bitmaps? a)
+                      (glyph-row-redraw-fringe-bitmaps? b))
+                 (equal? (glyph-row-left-margin-text a)
+                         (glyph-row-left-margin-text b))
+                 (equal? (glyph-row-right-margin-text a)
+                         (glyph-row-right-margin-text b))
+                 (eq? (glyph-row-indicate-bob? a)
+                      (glyph-row-indicate-bob? b))
+                 (eq? (glyph-row-indicate-top-line? a)
+                      (glyph-row-indicate-top-line? b))
+                 (eq? (glyph-row-indicate-eob? a)
+                      (glyph-row-indicate-eob? b))
+                 (eq? (glyph-row-indicate-bottom-line? a)
+                      (glyph-row-indicate-bottom-line? b))
+                 (eq? (glyph-row-indicate-empty-line? a)
+                      (glyph-row-indicate-empty-line? b))
+                 (eqv? (glyph-row-ascent a) (glyph-row-ascent b))
+                 (eqv? (glyph-row-phys-ascent a)
+                       (glyph-row-phys-ascent b))
+                 (eqv? (glyph-row-phys-height a)
+                       (glyph-row-phys-height b))
+                 (let area-loop ((area glyph-area-left-margin))
+                   (if (>= area glyph-area-last)
+                       #t
+                       (let ((ua (glyph-row-used a area))
+                             (ub (glyph-row-used b area)))
+                         (and (eqv? ua ub)
+                              (let glyph-loop ((i 0))
+                                (cond ((>= i ua)
+                                       (area-loop (+ area 1)))
+                                      ((not (glyph-equal?
+                                             (vector-ref (glyph-row-glyphs a area) i)
+                                             (vector-ref (glyph-row-glyphs b area) i)))
+                                       #f)
+                                      (else (glyph-loop (+ i 1)))))))))))))
     ))

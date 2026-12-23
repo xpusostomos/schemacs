@@ -32213,3 +32213,36 @@ defaults, writability and comparison; the display suites pass
 This is a bridge: the row builder still constructs rows in its own way;
 Phase 1b/2 replaces it with the ported `struct glyph_row`/`glyph_matrix`
 and `xdisp.c` display iterator.
+
+# Redisplay repair, Phase 1b: the row and matrix structures (2026-12-23)
+
+`struct glyph_row` in `schemacs/glyph.scm` now carries Emacs's fields and
+flags in Emacs's order: physical ascent/height, extra line spacing,
+minpos/maxpos, the fringe/indicator/mouse-face flags, `reversed_p`,
+`stipple_p` and `continuation_lines_width`. `glyphs` and `used` are the
+C's four-entry area vectors (`glyph-area-any` -1,
+`glyph-area-left-margin` 0, `glyph-area-text` 1,
+`glyph-area-right-margin` 2, `glyph-area-last` 3); the bridge accessors
+`glyph-row-glyphs`/`glyph-row-used` default to the text area, and
+`glyph-row-glyphs-areas`/`glyph-row-used-areas` expose all of them.
+`glyph-row-continuation-line?` is `MATRIX_ROW_CONTINUATION_LINE_P` over
+the integer width. `row-equal?` ports `row_equal_p`'s area comparison and
+takes the optional `mouse-face?` argument; its geometry/bridge-flag
+comparisons stay because the bridge builder has no separate
+`update_text_area` yet.
+
+`struct glyph_matrix` in `schemacs/matrix.scm` has Emacs's fields: pool,
+rows, rows-allocated, nrows, matrix x/y/w/h, window pixel geometry and
+vscroll, margin glyph counts, no-scrolling/tab-line/header-line flags,
+buffer and begv/zv. `clear-glyph-matrix` is `clear_glyph_matrix` (clear
+enabled flags and `no_scrolling_p` only); `clear-glyph-matrix-rows` and
+`clear-glyph-row` are ported, and `build-row!`/`build-blank-row!` call
+`clear-glyph-row` (Emacs's `prepare_desired_row`) before filling a
+desired row. `assign-row` swaps the area vectors, used vectors and hash
+and copies all fields from `x` onward as `copy_row_except_pointers` does.
+
+Named departures are in DEPARTURES.md's Phase 1b section. Tests:
+`test/glyph-test.scm` 14; targeted suites glyph, loadup, pgtk (234),
+tty-editor (434), mouse (92) pass. Next is Phase 2: the `xdisp.c` display
+iterator.
+

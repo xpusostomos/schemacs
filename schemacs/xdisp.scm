@@ -456,7 +456,8 @@
           ;; the row vector, which `rows-above-in-window` walks
           glyph-matrix-rows
           ensure-window-matrices! window-current-matrix window-desired-matrix
-          matrix-diff-rows matrix-mark-current! clear-glyph-matrix)
+          matrix-diff-rows matrix-mark-current! clear-glyph-matrix
+          clear-glyph-row)
 
     ;; `overwrite-mode''s two mode-line lighters are `simple.el''s and
     ;; live beside the commands that set the variable; `minor-mode-alist'
@@ -5711,6 +5712,10 @@ buffer size, the line number and the column number."
       ;; the faces the fontifier put down. Emacs checks the property as
       ;; its iterator reaches each position; checking each row's start is
       ;; the same rule at the same granularity the row builder has.
+      ;; `prepare_desired_row` (`xdisp.c:11450`): a desired row is
+      ;; cleared before `display_line` fills it, so a reused row carries
+      ;; no flag or fringe state from its previous contents.
+      (clear-glyph-row row)
       (run-fontification-functions (+ line-start from))
       (let* ((ovs (row-overlay-strings ed (+ line-start from) (- to from)))
              (any-strings?
@@ -5852,7 +5857,7 @@ buffer size, the line number and the column number."
       ;; glyphs allocates nothing. Resetting the vector here made every
       ;; blank row below the text allocate its width in glyph records
       ;; again on every redisplay.
-      (set-glyph-row-used! row 0)
+      (clear-glyph-row row)
       ;; the same rule `build-row!` follows; a row past the end of the
       ;; buffer ends at `point-max`, so its fill face is the default
       ;; face and a window-system row gets no glyphs from it.

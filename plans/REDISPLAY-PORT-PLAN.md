@@ -146,5 +146,11 @@ Port Emacs's glyph-string driver:
 - Phase 1a is done: glyph fields/charpos/object and integer glyph
   characters are in place and the bridge row builder expands strings to
   one glyph per character. The current row builder is still temporary.
-- Next: Phase 1b (exact row/matrix structures) and Phase 2 (the `xdisp.c`
-  display iterator).
+- Phase 1b is done: `struct glyph_row` carries Emacs's fields and flags
+  in Emacs order, with `glyphs`/`used` as four-entry area vectors and
+  `continuation_lines_width` replacing the boolean; `struct glyph_matrix`
+  carries Emacs's fields including window geometry, margins, flags,
+  buffer and restriction bounds. `clear_glyph_matrix` clears enabled
+  flags only and desired rows are cleared with `clear_glyph_row` before
+  being built, as in `dispnew.c`.
+- Next: Phase 2 (the `xdisp.c` display iterator).

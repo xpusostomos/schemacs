@@ -4125,6 +4125,8 @@
     clear-frame-area!
     clear-glyph-matrix
     clear-glyph-matrix-row
+    clear-glyph-matrix-rows
+    clear-glyph-row
     clear-help-echo!
     clear-minibuffer-message
     clear-mouse-face!
@@ -7849,6 +7851,10 @@
     global-text-scale-adjust-resizes-frames
     global-xref-mouse-mode
     global-xref-mouse-mode-variable
+    glyph-area-any
+    glyph-area-last
+    glyph-area-left-margin
+    glyph-area-right-margin
     glyph-area-text
     glyph-ascent
     glyph-avoid-cursor?
@@ -7864,11 +7870,31 @@
     glyph-font-type
     glyph-frame
     glyph-left-box-line?
+    glyph-matrix-begv
+    glyph-matrix-buffer
+    glyph-matrix-header-line?
     glyph-matrix-height
+    glyph-matrix-left-margin-glyphs
+    glyph-matrix-matrix-h
+    glyph-matrix-matrix-w
+    glyph-matrix-matrix-x
+    glyph-matrix-matrix-y
+    glyph-matrix-no-scrolling?
+    glyph-matrix-nrows
+    glyph-matrix-pool
+    glyph-matrix-right-margin-glyphs
     glyph-matrix-row
     glyph-matrix-row-ref
     glyph-matrix-rows
+    glyph-matrix-rows-allocated
+    glyph-matrix-tab-line?
     glyph-matrix-width
+    glyph-matrix-window-height
+    glyph-matrix-window-pixel-left
+    glyph-matrix-window-pixel-top
+    glyph-matrix-window-vscroll
+    glyph-matrix-window-width
+    glyph-matrix-zv
     glyph-matrix?
     glyph-multibyte?
     glyph-not-available?
@@ -7879,16 +7905,26 @@
     glyph-resolved-level
     glyph-right-box-line?
     glyph-row-ascent
+    glyph-row-contains-overlapping-glyphs?
     glyph-row-continuation-line?
+    glyph-row-continuation-lines-width
     glyph-row-continued?
     glyph-row-cursor-in-fringe?
     glyph-row-displays-text?
     glyph-row-enabled?
     glyph-row-end
     glyph-row-ends-at-zv?
+    glyph-row-ends-in-ellipsis?
+    glyph-row-ends-in-middle-of-char?
+    glyph-row-ends-in-newline-from-string?
+    glyph-row-exact-window-width-line?
+    glyph-row-extra-line-spacing
+    glyph-row-extra-line-spacing-above
     glyph-row-fill-line?
     glyph-row-fringe-bitmap-periodic?
+    glyph-row-full-width?
     glyph-row-glyphs
+    glyph-row-glyphs-areas
     glyph-row-hash
     glyph-row-height
     glyph-row-indicate-bob?
@@ -7902,10 +7938,18 @@
     glyph-row-left-margin-text
     glyph-row-left-user-fringe-bitmap
     glyph-row-left-user-fringe-face
+    glyph-row-maxpos
+    glyph-row-minpos
     glyph-row-mode-line?
+    glyph-row-mouse-face?
+    glyph-row-overlapped?
+    glyph-row-overlapping?
     glyph-row-overlay-arrow-bitmap
+    glyph-row-phys-ascent
+    glyph-row-phys-height
     glyph-row-pixel-width
     glyph-row-redraw-fringe-bitmaps?
+    glyph-row-reversed?
     glyph-row-right-fringe-bitmap
     glyph-row-right-fringe-face
     glyph-row-right-fringe-offset
@@ -7913,9 +7957,13 @@
     glyph-row-right-user-fringe-bitmap
     glyph-row-right-user-fringe-face
     glyph-row-start
+    glyph-row-starts-in-middle-of-char?
+    glyph-row-stipple?
+    glyph-row-tab-line?
     glyph-row-truncated-on-left?
     glyph-row-truncated-on-right?
     glyph-row-used
+    glyph-row-used-areas
     glyph-row-visible-height
     glyph-row-x
     glyph-row-y
@@ -11040,9 +11088,29 @@
     set-glyph-font-type!
     set-glyph-frame!
     set-glyph-left-box-line!
+    set-glyph-matrix-begv!
+    set-glyph-matrix-buffer!
+    set-glyph-matrix-header-line!
     set-glyph-matrix-height!
+    set-glyph-matrix-left-margin-glyphs!
+    set-glyph-matrix-matrix-h!
+    set-glyph-matrix-matrix-w!
+    set-glyph-matrix-matrix-x!
+    set-glyph-matrix-matrix-y!
+    set-glyph-matrix-no-scrolling!
+    set-glyph-matrix-nrows!
+    set-glyph-matrix-pool!
+    set-glyph-matrix-right-margin-glyphs!
     set-glyph-matrix-rows!
+    set-glyph-matrix-rows-allocated!
+    set-glyph-matrix-tab-line!
     set-glyph-matrix-width!
+    set-glyph-matrix-window-height!
+    set-glyph-matrix-window-pixel-left!
+    set-glyph-matrix-window-pixel-top!
+    set-glyph-matrix-window-vscroll!
+    set-glyph-matrix-window-width!
+    set-glyph-matrix-zv!
     set-glyph-multibyte!
     set-glyph-not-available!
     set-glyph-object!
@@ -11052,16 +11120,26 @@
     set-glyph-resolved-level!
     set-glyph-right-box-line!
     set-glyph-row-ascent!
+    set-glyph-row-contains-overlapping-glyphs!
     set-glyph-row-continuation-line!
+    set-glyph-row-continuation-lines-width!
     set-glyph-row-continued!
     set-glyph-row-cursor-in-fringe!
     set-glyph-row-displays-text!
     set-glyph-row-enabled!
     set-glyph-row-end!
     set-glyph-row-ends-at-zv!
+    set-glyph-row-ends-in-ellipsis!
+    set-glyph-row-ends-in-middle-of-char!
+    set-glyph-row-ends-in-newline-from-string!
+    set-glyph-row-exact-window-width-line!
+    set-glyph-row-extra-line-spacing!
+    set-glyph-row-extra-line-spacing-above!
     set-glyph-row-fill-line!
     set-glyph-row-fringe-bitmap-periodic!
+    set-glyph-row-full-width!
     set-glyph-row-glyphs!
+    set-glyph-row-glyphs-areas!
     set-glyph-row-hash!
     set-glyph-row-height!
     set-glyph-row-indicate-bob!
@@ -11075,10 +11153,18 @@
     set-glyph-row-left-margin-text!
     set-glyph-row-left-user-fringe-bitmap!
     set-glyph-row-left-user-fringe-face!
+    set-glyph-row-maxpos!
+    set-glyph-row-minpos!
     set-glyph-row-mode-line!
+    set-glyph-row-mouse-face!
+    set-glyph-row-overlapped!
+    set-glyph-row-overlapping!
     set-glyph-row-overlay-arrow-bitmap!
+    set-glyph-row-phys-ascent!
+    set-glyph-row-phys-height!
     set-glyph-row-pixel-width!
     set-glyph-row-redraw-fringe-bitmaps!
+    set-glyph-row-reversed!
     set-glyph-row-right-fringe-bitmap!
     set-glyph-row-right-fringe-face!
     set-glyph-row-right-fringe-offset!
@@ -11086,9 +11172,13 @@
     set-glyph-row-right-user-fringe-bitmap!
     set-glyph-row-right-user-fringe-face!
     set-glyph-row-start!
+    set-glyph-row-starts-in-middle-of-char!
+    set-glyph-row-stipple!
+    set-glyph-row-tab-line!
     set-glyph-row-truncated-on-left!
     set-glyph-row-truncated-on-right!
     set-glyph-row-used!
+    set-glyph-row-used-areas!
     set-glyph-row-visible-height!
     set-glyph-row-x!
     set-glyph-row-y!

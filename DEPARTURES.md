@@ -46093,3 +46093,30 @@ position in `glyph-charpos`; backends convert code points to strings at
 the draw boundary (`glyph-char->string`). The old string-glyph departure
 is gone. The row builder is still the pre-iterator Scheme builder for
 now; Phase 2 replaces it with the ported display iterator.
+
+## 2026-12-23 (redisplay repair, Phase 1b) — row and matrix structures
+
+`struct glyph_row` and `struct glyph_matrix` now carry Emacs's fields in
+`dispextern.h` order, with these named departures:
+
+- `start`/`end`/`minpos`/`maxpos` are one-based character positions, not
+  `struct display_pos` (this tree has no byte positions and no overlay
+  string index).
+- `glyphs`/`used` are four-entry Scheme vectors indexed by the numeric
+  `glyph_row_area` constants; the C's slot after the last area is an end
+  pointer and there is no pointer arithmetic here. The bridge row builder
+  still puts all text glyphs in the text area and carries the two margin
+  strings in the `left-margin-text`/`right-margin-text` host fields until
+  Phase 2/4 fills the margin areas.
+- `struct glyph_matrix.pool` is retained but unused: each row owns its
+  vector. The window pixel-geometry fields are retained and the bridge's
+  `adjust-glyph-matrix` updates only the size/count fields; the C's
+  frame-pool pointer setup and window-resize early-return rules wait on
+  Phase 3's `dispnew.c` port.
+- `row_equal_p` is ported over the areas with the optional `mouse_face_p`
+  test; its extra geometry/bridge-flag checks remain because the bridge
+  has no `update_text_area` yet.
+- `clear_glyph_matrix` is Emacs's enabled-flag-only clear; the bridge
+  row builders call `clear_glyph_row` before filling, which is
+  `prepare_desired_row`'s clearing half.
+
