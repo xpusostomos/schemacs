@@ -32648,3 +32648,14 @@ production row-builder switch.
 trigger (named departure; it moves with the production row-builder
 switch). Next: the production row-builder switch to the iterator
 (Phase 3's update/scrolling work follows it).
+
+# Handoff - redisplay repair Phase 2x: display_line end-of-buffer row state
+# (2026-12-23)
+
+`display-line`'s end-of-buffer branch follows the C's row state
+(`%row-text-area-empty`, `indicate_empty_line_p` from
+`indicate-empty-lines`, `exact_window_width_line_p` for the overflow-
+fringe path, and the extend-face conditions), with two named departures
+in DEPARTURES.md; `test/xdisp-iterator-test.scm` is 131. Next: the
+production row-builder switch (requiring draw-path adaptation for
+margin-area glyphs and display-line's remaining non-bidi details).

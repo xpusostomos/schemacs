@@ -302,7 +302,8 @@
           get-logical-fringe-bitmap get-fringe-bitmap-data
           fringe-bitmap-bits fringe-bitmap-height fringe-bitmap-width
           fringe-bitmap-period fringe-bitmap-align fringe-bitmap-face
-          fringe-align-center fringe-align-top fringe-align-bottom)
+          fringe-align-center fringe-align-top fringe-align-bottom
+          indicate-empty-lines)
     (only (schemacs disp-table)
          char-display-width char-display-glyph display-text-width)
     ;; `current-line-display-column' is `indent.c''s walk - it moved out of
@@ -451,6 +452,7 @@
           glyph-row-exact-window-width-line?
           set-glyph-row-exact-window-width-line!
           glyph-row-fill-line? set-glyph-row-fill-line!
+          glyph-row-indicate-empty-line? set-glyph-row-indicate-empty-line!
           glyph-row-start set-glyph-row-start!
           glyph-row-end set-glyph-row-end!
           glyph-row-x set-glyph-row-x!
@@ -10984,21 +10986,67 @@ buffer size, the line number and the column number."
                                   (finish-row!)
                                   (continue-or-end!)))))))
                     ;; End of buffer/string.
-                    (let ((before (glyph-row-used row glyph-area-text)))
-                      (if (or (and (append-space-for-newline it #t)
-                                   (= (glyph-row-used row glyph-area-text) 1))
-                              (= (glyph-row-used row glyph-area-text) 0))
-                          (begin
-                            (when (> (glyph-row-used row glyph-area-text) 0)
-                              (let ((vec (glyph-row-glyphs row glyph-area-text)))
-                                (set-glyph-charpos! (vector-ref vec 0) -1)))
-                            (when (= before 0)
-                              (set-glyph-row-displays-text! row #f))))
+                    (let ((row-has-glyphs #f))
+                      ;; Maybe add a space at the end of this line that
+                      ;; is used to display the cursor there under X.
+                      ;; Set the charpos of the first glyph of blank
+                      ;; lines not corresponding to any text to -1.
+                      (if (it-overflow-newline-into-fringe? it)
+                          (set-glyph-row-exact-window-width-line! row #t)
+                          (if (or (and (append-space-for-newline it #t)
+                                       (= (glyph-row-used row glyph-area-text)
+                                          1))
+                                  (= (glyph-row-used row glyph-area-text) 0)
+                                  (begin
+                                    (set! row-has-glyphs
+                                          (%row-text-area-empty row))
+                                    row-has-glyphs))
+                              (begin
+                                (when (> (glyph-row-used row glyph-area-text) 0)
+                                  (let ((vec (glyph-row-glyphs
+                                              row glyph-area-text)))
+                                    (set-glyph-charpos!
+                                     (vector-ref vec 0) -1)))
+                                ;; Don't reset the displays_text_p flag if
+                                ;; we are displaying line numbers or
+                                ;; line-prefix.
+                                (when (not row-has-glyphs)
+                                  (set-glyph-row-displays-text! row #f))
+                                (when (and (indicate-empty-lines)
+                                           (not (window-minibuffer-p
+                                                 (it-window it))))
+                                  (set-glyph-row-indicate-empty-line! row #t)))))
                       (set-it-continuation-lines-width! it 0)
                       (set-it-font-height! it #f)
                       (set-it-voffset! it 0)
                       (set-glyph-row-ends-at-zv! row #t)
+                      ;; A row that ends at ZV still extends the last face
+                      ;; when the default face is remapped or the window
+                      ;; has margins (`xdisp.c:26102`).
+                      (when (or (assq 'default (buffer-local-value
+                                                (current-buffer)
+                                                'face-remapping-alist '()))
+                                (> (%window-left-margin-cols (it-window it)) 0)
+                                (> (%window-right-margin-cols (it-window it)) 0))
+                        (extend-face-to-end-of-line
+                         (current-buffer) row (it-position it)
+                         (- last-visible-x first-visible-x)))
                       (finish-row!))))
+              (define (%row-text-area-empty row)
+                ;; GNU Emacs's `row_text_area_empty` (`xdisp.c:25850`): true
+                ;; when every text-area glyph in ROW is an empty one
+                ;; (object nil and charpos <= 0).
+                ;;------------------------------------------------------
+                (let ((vec (glyph-row-glyphs row))
+                      (n (glyph-row-used row)))
+                  (let loop ((i 0))
+                    (if (>= i n)
+                        #t
+                        (let ((g (vector-ref vec i)))
+                          (if (or (not (emacs-nil? (glyph-object g)))
+                                  (> (glyph-charpos g) 0))
+                              #f
+                              (loop (+ i 1))))))))
 
               ;; prepare_desired_row's clearing and the row's initial state
               (clear-glyph-row row)

@@ -23,6 +23,7 @@
               glyph-row-continued? glyph-row-truncated-on-right?
               glyph-row-continuation-lines-width glyph-row-pixel-width
               glyph-row-displays-text? glyph-row-ends-at-zv?
+              glyph-row-indicate-empty-line?
               glyph-row-left-user-fringe-bitmap
               glyph-row-truncated-on-left? glyph-row-truncated-on-right?
               glyph-face-id
@@ -1236,5 +1237,14 @@
                    '(0 1 2 3))
               (glyph-row-truncated-on-left? row)
               (list (it-first-visible-x it) (it-last-visible-x it)))))))
+
+(with-test-buffer ""
+  (lambda (ed it frame)
+    (set-buffer-local-value! ed 'indicate-empty-lines #t)
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (display-line it 0)
+      (test-equal "an empty row past the buffer's text gets the empty-line flag"
+        #t (glyph-row-indicate-empty-line? row)))))
 
 (test-end "schemacs_editor_display_iterator")

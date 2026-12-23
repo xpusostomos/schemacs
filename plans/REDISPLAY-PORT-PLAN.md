@@ -235,6 +235,9 @@ Port Emacs's glyph-string driver:
   records (`<display-pos>`). `pos_visible_p` is in behind the same
   spec-only `handle_display_spec` path, and `auto-hscroll-mode`'s
   `current-line` mode (`x_incr`) is carried in `init_iterator` and
-  `display_line`. Switching the production row builder to the iterator
-  remains, and with it the bridge `hscroll-window!` departing in favour
-  of the C's `hscroll_window_tree` current-line trigger.
+  `display_line`, and `display_line`'s end-of-buffer row state follows
+  the C (`row_text_area_empty`, `indicate_empty_line_p`,
+  `exact_window_width_line_p`, the extend-face conditions). Switching the
+  production row builder to the iterator remains, and with it the bridge
+  `hscroll-window!` departing in favour of the C's `hscroll_window_tree`
+  current-line trigger.

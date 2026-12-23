@@ -46837,3 +46837,25 @@ Named departures:
   (`set_cursor_from_row` is later), bidi R2L rows, line numbers, the
   long-line `fast_move_it_horizontally` optimization or the C's
   `min_hscroll`/`x_incr` interaction beyond the fields copied here.
+
+## 2026-12-23 (redisplay repair, Phase 2x) — `display_line` end-of-buffer row state
+
+`display_line`'s end-of-buffer branch now follows `xdisp.c:26074`:
+IT_OVERFLOW_NEWLINE_INTO_FRINGE marks the row
+`exact_window_width_line_p` and skips the appended space; otherwise the
+C's `append_space_for_newline && used == 1 || used == 0 ||
+row_text_area_empty` condition sets the first glyph's charpos to -1 and
+clears `displays_text_p` only when the row had no text glyphs, with
+`row_text_area_empty` ported as `%row-text-area-empty`; it sets
+`indicate_empty_line_p` from `indicate-empty-lines` (excluding the
+minibuffer window), and extends the face before `finish-row!` when the
+default face is remapped or the window has a margin. The match requires
+`test/xdisp-iterator-test.scm` 131 (the empty-row flag row).
+
+Named departures:
+
+- `append_space_for_newline` returns true (the glyph vectors grow, so the
+  C's fixed glyph-pool room test has no counterpart).
+- The `lookup_basic_face (DEFAULT_FACE_ID) != DEFAULT_FACE_ID` test is
+  `(assq 'default (buffer-local-value … 'face-remapping-alist '()))`; the
+  margin-face-background arm of the truncation-path extend is not carried.
