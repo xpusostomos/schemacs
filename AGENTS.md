@@ -32386,3 +32386,20 @@ plain, and an overlay before-string with a bold face property). No
 exports changed. Next: the remaining display sub-specs
 (space/height/space-width/raise/slice/min-width), margins/fringes/mode
 lines in display_line, then the update path.
+
+# Redisplay repair, Phase 2h: stretch glyphs and `(space ...)` (2026-12-23)
+
+`glyph.scm` exports `glyph-type-stretch`; `xdisp.scm` carries
+`it-plist-get`, `it-calc-pixel-width-or-height`, `append-stretch-glyph`,
+`produce-stretch-glyph` and `next-element-from-stretch`.
+`handle-single-display-spec` now accepts string or `(space ...)` values
+(including margin-prefixed), setting GET_FROM_STRETCH; the iterator
+produces one STRETCH_GLYPH on a window-system display or WIDTH space char
+glyphs on a terminal, as the C does. DEPARTURES.md's Phase 2h section
+has the gaps (no in/mm/cm units, text-area-relative align targets, L2R
+text-area append only, draw path pending, other display sub-specs).
+
+Tests: `test/xdisp-iterator-test.scm` 40 (three new: :width 3, :align-to 5,
+:relative-width 2). `imports.scm` regenerated and compiled. Next: the
+remaining display sub-specs, margins/fringes/mode lines in display_line,
+draw-path stretch/overlay support, then the update path.

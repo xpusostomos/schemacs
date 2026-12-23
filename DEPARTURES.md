@@ -46349,3 +46349,37 @@ Named departures:
   shortcut is not carried because Scheme strings are always multibyte.
 - The box-run flags (`start_of_box_run_p`, `face_box_p`) and
   `end_of_box_run_p` updates around face changes are not carried.
+
+## 2026-12-23 (redisplay repair, Phase 2h) — stretch glyphs and `(space ...)`
+
+The iterator now carries the `(space ...)` display specification and
+stretch glyphs. `glyph.scm` has `glyph-type-stretch`;
+`it-calc-pixel-width-or-height` (the width/height expression subset),
+`append-stretch-glyph`, `produce-stretch-glyph` and
+`next-element-from-stretch` are ported; `handle_single_display_spec`
+accepts string-or-space values (including margin-prefixed ones) and sets
+up `GET_FROM_STRETCH`, as the C does. On a window-system display one
+STRETCH_GLYPH is appended with the computed width, height and ascent; on
+a terminal WIDTH space character glyphs are appended, matching the C's
+`produce_stretch_glyph` terminal branch.
+
+Named departures and gaps:
+
+- `it-calc-pixel-width-or-height` does not carry physical-unit symbols
+  (`in`, `mm`, `cm` require a frame resolution, which this tree does not
+  model) or images/xwidgets; those return false. Window-element align
+  targets (`left`, `right`, `center`, fringes, margins, scroll-bar) are
+  expressed relative to the text area, the coordinate `it-current-x` uses
+  here, rather than through `window_box_*_offset`; `:align-to` in a
+  mode-line row therefore gets the text-area-relative target, not the C's
+  mode-line branch.
+- `append-stretch-glyph` carries the L2R text-area cases only (no R2L
+  prepend, no hscroll width reduction, no `u.stretch` subrecord - the
+  ascent/descent live in the glyph's own fields, and the char is a space).
+- Stretch glyph drawing itself is the backend draw-path tranche: the Gtk
+  backend's `write-glyphs!` draws char glyphs by character string, so a
+  STRETCH_GLYPH produced by the iterator is not painted specially yet;
+  the terminal branch produces ordinary space glyphs.
+- `(when ...)` display specs, `(height ...)`, `(space-width ...)`,
+  `(slice ...)`, `(raise ...)` and `(min-width ...)` remain Phase 2d
+  gaps.

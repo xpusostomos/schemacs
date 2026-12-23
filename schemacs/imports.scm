@@ -7996,6 +7996,7 @@
     glyph-row?
     glyph-type
     glyph-type-char
+    glyph-type-stretch
     glyph-voffset
     glyph?
     glyphs->text

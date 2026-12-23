@@ -190,5 +190,9 @@ Port Emacs's glyph-string driver:
   `next_element_from_buffer` and `set_iterator_to_next`.
 - Phase 2g is done: `handle_face_prop` computes string faces through
   `underlying-face-id`, `face-for-overlay-string`, `face-at-string-
-  position` and `it-from-overlay`. The remaining display sub-specs and
-  `move_it_*` remain.
+  position` and `it-from-overlay`.
+- Phase 2h is done: stretch glyphs and `(space ...)` display specs
+  (`it-calc-pixel-width-or-height`, `append-stretch-glyph`,
+  `produce-stretch-glyph`, `next-element-from-stretch`, and the
+  `handle_single_display_spec` space branch). The remaining display
+  sub-specs and `move_it_*` remain.

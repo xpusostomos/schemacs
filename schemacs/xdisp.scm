@@ -415,7 +415,7 @@
           set-display-pos-overlay-string-index!
           display-pos-string-pos set-display-pos-string-pos!
           display-pos-dpvec-index set-display-pos-dpvec-index!
-          <glyph> make-glyph glyph? glyph-type-char
+          <glyph> make-glyph glyph? glyph-type-char glyph-type-stretch
           %glyph-char glyph-char->string
           glyph-charpos set-glyph-charpos!
           glyph-object set-glyph-object!
@@ -6825,6 +6825,11 @@ buffer size, the line number and the column number."
       (set-it-what! it it-image)
       #t)
 
+    (define (next-element-from-stretch it)
+      ;; GNU Emacs's `next_element_from_stretch` (`xdisp.c:9725`).
+      (set-it-what! it it-stretch)
+      #t)
+
     (define (display-prop-end it object start)
       ;; GNU Emacs's `display_prop_end` (`xdisp.c:6039`): the position of
       ;; the end of the `display` property starting at START in OBJECT.
@@ -6847,7 +6852,6 @@ buffer size, the line number and the column number."
        ((and (pair? spec) (eq? (car spec) 'space-width) (pair? (cdr spec))) 0)
        ((and (pair? spec) (eq? (car spec) 'slice)) 0)
        ((and (pair? spec) (eq? (car spec) 'raise) (pair? (cdr spec))) 0)
-       ((and (pair? spec) (eq? (car spec) 'space)) 0)
        ((and (pair? spec) (eq? (car spec) 'when)) 0)
        ((and it (it-string-from-display-prop it)) 0)
        (else
@@ -6924,7 +6928,9 @@ buffer size, the line number and the column number."
                           (set! value (and (pair? (cdr spec)) (cadr spec)))))))
               (if location-unbound
                   (set! value spec))
-              (let ((valid-p (string? value)))
+              (let ((valid-p (or (string? value)
+                                 (and (pair? value)
+                                      (eq? (car value) 'space)))))
                 (if (and valid-p (zero? display-replaced))
                     (begin
                       (it-push! it end)
@@ -6966,9 +6972,17 @@ buffer size, the line number and the column number."
                             (if (string? object)
                                 (set-it-string-charpos! it 0))
                             1)
-                          (begin
-                            (set-it-object-pos! it object start)
-                            0)))
+                          (if (and (pair? value)
+                                   (eq? (car value) 'space))
+                              (begin
+                                (set-it-method! it get-from-stretch)
+                                (set-it-object! it value)
+                                (set-it-object-pos! it object start)
+                                (set-it-position! it start)
+                                (if (= (it-area it) glyph-area-text) 2 1))
+                              (begin
+                                (set-it-object-pos! it object start)
+                                0))))
                     (begin
                       (set-it-object-pos! it object start)
                       0))))))))))
@@ -7669,6 +7683,8 @@ buffer size, the line number and the column number."
                  (next-element-from-display-vector it))
                 ((= (it-method it) get-from-image)
                  (next-element-from-image it))
+                ((= (it-method it) get-from-stretch)
+                 (next-element-from-stretch it))
                 ((= (it-method it) get-from-c-string)
                  ;; C strings are a display-layer input this tree's
                  ;; mode line does not use; the method is carried for
@@ -8048,6 +8064,319 @@ buffer size, the line number and the column number."
           (set-glyph-row-used! row (+ used 1) area))
         it))
 
+    (define (it-truncate x)
+      ;; C truncation toward zero for a real number. The iterator's enum
+      ;; constant `truncate` shadows Scheme's `truncate` in this library.
+      (inexact->exact (if (>= x 0) (floor x) (ceiling x))))
+
+    (define (it-plist-get plist key)
+      (let loop ((rest plist))
+        (cond ((not (and (pair? rest) (pair? (cdr rest)))) #f)
+              ((eq? (car rest) key) (cadr rest))
+              (else (loop (cddr rest))))))
+
+    (define (it-calc-pixel-width-or-height it prop width-p align-to)
+      ;; GNU Emacs's `calc_pixel_width_or_height` (`xdisp.c:30476`), the
+      ;; subset the stretch display specs need. Answers `(OK PIXELS
+      ;; ALIGN-TO)`. Units in mm/cm and images/xwidgets are not carried;
+      ;; window-element align targets are relative to the text area,
+      ;; which is the coordinate `it-current-x` is in.
+      ;;--------------------------------------------------------------
+      (define (ok px al) (list #t px al))
+      (define (no) (list #f 0 align-to))
+      (cond
+       ((not prop) (ok 0 align-to))
+       ((symbol? prop)
+        (let ((name (symbol->string prop)))
+          (cond
+           ((and (= (string-length name) 2)
+                 (member name '("in" "mm" "cm")))
+            (no))
+           ((eq? prop 'height)
+            (if (not (it-frame-window-p it))
+                (ok 1 align-to)
+                (let* ((display (current-display))
+                       (attrs (or (realized-face-attributes
+                                   display (it-face-id it))
+                                  (default-face-attrs)))
+                       (m (face-metrics display attrs)))
+                  (ok (+ (car m) (cdr m)) align-to))))
+           ((eq? prop 'width)
+            (if (not (it-frame-window-p it))
+                (ok 1 align-to)
+                (let* ((display (current-display))
+                       (attrs (or (realized-face-attributes
+                                   display (it-face-id it))
+                                  (default-face-attrs))))
+                  (ok (max 1 (face-text-width display attrs " "))
+                      align-to))))
+           ((eq? prop 'text)
+            (ok (if width-p
+                    (window-box-width (it-window it))
+                    (window-box-height (it-window it)))
+                align-to))
+           ((and align-to (< align-to 0)
+                 (memq prop '(left right center left-fringe right-fringe
+                                   left-margin right-margin scroll-bar)))
+            (let* ((window (it-window it))
+                   (w (window-box-width window))
+                   (target (cond ((eq? prop 'left) 0)
+                                 ((eq? prop 'right) w)
+                                 ((eq? prop 'center) (quotient w 2))
+                                 ((memq prop '(left-fringe left-margin
+                                             scroll-bar)) 0)
+                                 (else w))))
+              (ok 0 target)))
+           ((memq prop '(left-fringe right-fringe left-margin right-margin
+                         scroll-bar))
+            (let ((window (it-window it))
+                  (cw (frame-char-width (it-f it))))
+              (cond
+               ((eq? prop 'left-fringe)
+                (ok (window-left-fringe-width window) align-to))
+               ((eq? prop 'right-fringe)
+                (ok (window-right-fringe-width window) align-to))
+               ((eq? prop 'left-margin)
+                (ok (* cw (%window-left-margin-cols window)) align-to))
+               ((eq? prop 'right-margin)
+                (ok (* cw (%window-right-margin-cols window)) align-to))
+               (else (ok (window-scroll-bar-width window) align-to)))))
+           (else (no)))))
+       ((number? prop)
+        (let* ((base (if width-p
+                         (frame-char-width (it-f it))
+                         (frame-char-height (it-f it))))
+               (px (* prop base)))
+          (ok px align-to)))
+       ((pair? prop)
+        (let ((head (car prop)) (tail (cdr prop)))
+          (cond
+           ((and (symbol? head) (memq head '(plus minus)))
+            (let loop ((rest tail) (acc 0) (first #t))
+              (if (not (pair? rest))
+                  (ok (if (eq? head 'minus) (- acc) acc) align-to)
+                  (let ((r (it-calc-pixel-width-or-height
+                            it (car rest) width-p align-to)))
+                    (if (not (car r))
+                        (no)
+                        (loop (cdr rest)
+                              (if first
+                                  (* (if (eq? head 'minus) -1 1) (cadr r))
+                                  (+ acc (cadr r)))
+                              #f))))))
+           ((number? head)
+            (if (not (pair? tail))
+                (ok head align-to)
+                (let ((r (it-calc-pixel-width-or-height
+                          it tail width-p align-to)))
+                  (if (car r)
+                      (ok (* head (cadr r)) (caddr r))
+                      (no)))))
+           (else (no)))))
+       (else (no))))
+
+    (define (append-stretch-glyph it object width height ascent)
+      ;; GNU Emacs's `append_stretch_glyph` (`xdisp.c:32780`), the L2R
+      ;; text-area cases.
+      ;;--------------------------------------------------------------
+      (let* ((row (it-glyph-row it))
+             (area (it-area it))
+             (vec (glyph-row-glyphs row area))
+             (used (glyph-row-used row area)))
+        (when (>= used (vector-length vec))
+          (set! vec (%glyph-vector-ensure! vec (+ used 1)))
+          (set-glyph-row-glyphs! row vec area))
+        (let ((g (or (vector-ref vec used)
+                     (let ((ng (make-glyph 32 (it-face-id it) width
+                                          glyph-type-stretch #f 0)))
+                       (vector-set! vec used ng)
+                       ng))))
+          (set-glyph-charpos! g (it-position it))
+          (set-glyph-object! g object)
+          (set-glyph-frame! g (it-f it))
+          (set-glyph-pixel-width! g width)
+          (set-glyph-ascent! g ascent)
+          (set-glyph-descent! g (- height ascent))
+          (set-glyph-voffset! g (it-voffset it))
+          (set-glyph-type! g glyph-type-stretch)
+          (set-glyph-multibyte! g (it-multibyte it))
+          (set-glyph-left-box-line! g (it-start-of-box-run it))
+          (set-glyph-right-box-line! g (it-end-of-box-run it))
+          (set-glyph-overlaps-vertically! g #f)
+          (set-glyph-padding! g #f)
+          (set-glyph-not-available! g #f)
+          (set-glyph-avoid-cursor! g (it-avoid-cursor it))
+          (set-glyph-face-id! g (it-face-id it))
+          (set-glyph-char! g 32)
+          (set-glyph-row-used! row (+ used 1) area)))
+      it)
+
+    (define (produce-stretch-glyph it)
+      ;; GNU Emacs's `produce_stretch_glyph` (`xdisp.c:32978`): a
+      ;; `(space ...)` display element. The GUI branch creates one
+      ;; STRETCH_GLYPH of the requested width/height; the terminal branch
+      ;; creates WIDTH space character glyphs, as the C does.
+      ;;--------------------------------------------------------------
+      (let* ((object (it-object it))
+             (plist (if (and (pair? object) (eq? (car object) 'space))
+                        (cdr object)
+                        '()))
+             (display (current-display))
+             (window (it-window it))
+             (frame (it-f it))
+             (gui? (it-frame-window-p it))
+             (base-attrs (or (realized-face-attributes
+                              display (it-face-id it))
+                             (default-face-attrs)))
+             (metrics (face-metrics display base-attrs))
+             (width 0)
+             (zero-width-ok #f)
+             (align-to -1))
+        (let ((prop (it-plist-get plist ':width)))
+          (if prop
+              (let ((r (it-calc-pixel-width-or-height it prop #t -1)))
+                (if (car r)
+                    (begin
+                      (set! zero-width-ok #t)
+                      (set! width (it-truncate (cadr r))))))))
+        (if (and (= width 0) (not zero-width-ok))
+            (let ((prop (it-plist-get plist ':relative-width)))
+              (if (and (number? prop) (> prop 0))
+                  (let* ((under (if (> (it-sp it) 0)
+                                    (it-stack-entry-string
+                                     (vector-ref (it-stack it)
+                                                 (- (it-sp it) 1)))
+                                    (it-string it)))
+                         (it2 (copy-it it))
+                         (code #f))
+                    (set-it-glyph-row! it2 #f)
+                    (set-it-what! it2 it-character)
+                    (if (string? under)
+                        (let ((p (it-string-charpos it)))
+                          (if (and (>= p 0) (< p (string-length under)))
+                              (set! code (char->integer
+                                          (string-ref under p)))))
+                        (let ((ch (fetch-char (window-buffer window)
+                                              (it-charpos it))))
+                          (if ch (set! code (char->integer ch)))))
+                    (if code
+                        (begin
+                          (set-it-c! it2 code)
+                          (set-it-char-to-display! it2 code)
+                          (set-it-len! it2 1)
+                          (produce-glyphs it2)
+                          (set! width
+                                (it-truncate
+                                 (* prop (it-pixel-width it2))))))))))
+        (if (and (= width 0) (not zero-width-ok))
+            (let ((prop (it-plist-get plist ':align-to)))
+              (if prop
+                  (let ((r (it-calc-pixel-width-or-height it prop #t -1)))
+                    (if (car r)
+                        (let* ((x (+ (it-current-x it)
+                                     (if (it-align-visually it)
+                                         0
+                                         (it-continuation-lines-width it))))
+                               (al (caddr r))
+                               (al (if (< al 0) 0 al))
+                               (w (max 0 (it-truncate
+                                          (+ (cadr r) al (- x))))))
+                          (set! zero-width-ok #t)
+                          (set! width w)))))))
+        (if (and (= width 0) (not zero-width-ok))
+            (set! width (frame-char-width frame)))
+        (when (or (< width 0) (and (= width 0) (not zero-width-ok)))
+          (set! width 1))
+        (let* ((total (+ (car metrics) (cdr metrics)))
+               (default-height (if (> total 0)
+                                   total
+                                   (frame-char-height frame)))
+               (height 1)
+               (zero-height-ok #f)
+               (ascent 0))
+          (if gui?
+              (begin
+                (let ((prop (it-plist-get plist ':height)))
+                  (if prop
+                      (let ((r (it-calc-pixel-width-or-height it prop #f -1)))
+                        (if (car r)
+                            (begin
+                              (set! zero-height-ok #t)
+                              (set! height (it-truncate
+                                            (cadr r))))))))
+                (if (and (= height 1) (not zero-height-ok))
+                    (let ((prop (it-plist-get plist ':relative-height)))
+                      (if (and (number? prop) (> prop 0))
+                          (set! height (it-truncate
+                                        (* default-height prop))))))
+                (if (and (= height 1) (not zero-height-ok)
+                         (not (it-plist-get plist ':height))
+                         (not (let ((p (it-plist-get plist ':relative-height)))
+                                (and (number? p) (> p 0)))))
+                    (set! height default-height))
+                (when (or (< height 0) (and (= height 0) (not zero-height-ok)))
+                  (set! height 1))
+                (let ((prop (it-plist-get plist ':ascent)))
+                  (cond
+                   ((and (number? prop) (> prop 0) (<= prop 100))
+                    (set! ascent (it-truncate
+                                  (/ (* height prop) 100.0))))
+                   (prop
+                    (let ((r (it-calc-pixel-width-or-height it prop #f -1)))
+                      (if (car r)
+                          (set! ascent
+                                (min (max 0 (it-truncate
+                                             (cadr r)))
+                                     height)))))
+                   (else
+                    (set! ascent
+                          (if (> total 0)
+                              (quotient (* height (car metrics)) total)
+                              height))))))
+              (begin (set! height 1) (set! ascent 0)))
+          (when (and (> width 0) (= (it-area it) glyph-area-text)
+                     (not (= (it-line-wrap it) truncate))
+                     (> (+ (it-current-x it) width) (it-last-visible-x it)))
+            (set! width (- (it-last-visible-x it) (it-current-x it)))
+            (when gui? (set! width (- width 1))))
+          (when (and (> width 0) (> height 0) (it-glyph-row it))
+            (let* ((object-for-glyph
+                    (if (> (it-sp it) 0)
+                        (it-stack-entry-string
+                         (vector-ref (it-stack it) (- (it-sp it) 1)))
+                        (it-string it)))
+                   (object-for-glyph
+                    (if (string? object-for-glyph)
+                        object-for-glyph
+                        (window-buffer window)))
+                   (o-object (it-object it)))
+              (if gui?
+                  (append-stretch-glyph it object-for-glyph
+                                        width height ascent)
+                  (begin
+                    (set-it-object! it object-for-glyph)
+                    (set-it-char-to-display! it 32)
+                    (set-it-c! it 32)
+                    (set-it-pixel-width! it 1)
+                    (set-it-len! it 1)
+                    (let loop ((n width))
+                      (when (> n 0)
+                        (append-glyph it)
+                        (loop (- n 1))))
+                    (set-it-object! it o-object)))))
+          (set-it-pixel-width! it width)
+          (if gui?
+              (begin
+                (set-it-ascent! it ascent)
+                (set-it-phys-ascent! it ascent)
+                (set-it-descent! it (- height ascent))
+                (set-it-phys-descent! it (- height ascent))
+                (set-it-nglyphs!
+                 it (if (and (> width 0) (> height 0)) 1 0))
+                (take-vertical-position-into-account it))
+              (set-it-nglyphs! it width))))
+      it)
+
     (define (produce-glyphs it)
       ;; GNU Emacs's `gui_produce_glyphs` (`xdisp.c:33774`) and the
       ;; terminal `produce_glyphs` (`term.c:1640`) for the character
@@ -8163,9 +8492,11 @@ buffer size, the line number and the column number."
                   (set-it-descent! it (cdr metrics)))
                 (set-it-phys-ascent! it (it-ascent it))
                 (set-it-phys-descent! it (it-descent it)))))))
+         ((= (it-what it) it-stretch)
+          (produce-stretch-glyph it))
          (else
-          ;; Non-character display elements (stretch, glyphless, images)
-          ;; are the later display-property tranche.
+          ;; Non-character display elements (glyphless, images) are the
+          ;; later display-property tranche.
           (set-it-pixel-width! it 0)
           (set-it-nglyphs! it 0)))
         ;; done:

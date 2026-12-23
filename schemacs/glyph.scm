@@ -31,7 +31,7 @@
 
   (export
    ;; the C's enums, as far as this tree reaches
-   glyph-type-char
+   glyph-type-char glyph-type-stretch
    glyph-area-any glyph-area-left-margin glyph-area-text
    glyph-area-right-margin glyph-area-last
    ;; `struct glyph`
@@ -167,6 +167,7 @@
     ;; A row carries the C's four-entry `glyphs` and `used` vectors.
 
     (define glyph-type-char 'char)
+    (define glyph-type-stretch 'stretch)
     (define glyph-area-any -1)
     (define glyph-area-left-margin 0)
     (define glyph-area-text 1)

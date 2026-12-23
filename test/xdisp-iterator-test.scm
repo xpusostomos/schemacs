@@ -427,4 +427,35 @@
         (map (lambda (i) (glyph-face-id (vector-ref (glyph-row-glyphs row) i)))
              '(0 1 2))))))
 
+
+(with-test-buffer "a"
+  (lambda (ed it frame)
+    (put-text-property 1 2 'display '(space :width 3) ed)
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (display-line it 0)
+      (test-equal "(space :width 3) makes three blank cells on a terminal"
+        '(32 32 32 32)
+        (row-char-list row)))))
+
+(with-test-buffer "ab"
+  (lambda (ed it frame)
+    (put-text-property 2 3 'display '(space :align-to 5) ed)
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (display-line it 0)
+      (test-equal "(space :align-to 5) pads from the current x to column five"
+        '(97 32 32 32 32 32)
+        (row-char-list row)))))
+
+(with-test-buffer "abc"
+  (lambda (ed it frame)
+    (put-text-property 2 3 'display '(space :relative-width 2) ed)
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (display-line it 0)
+      (test-equal "(space :relative-width 2) is twice the covered character"
+        '(97 32 32 99 32)
+        (row-char-list row)))))
+
 (test-end "schemacs_editor_display_iterator")
