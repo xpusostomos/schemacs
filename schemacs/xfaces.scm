@@ -71,7 +71,7 @@
     ;; window-system frame.
     (only (schemacs font) font-family-list)
     ;; `(inexact->exact (truncate ...))' for a resolved relative height.
-    (only (guile) inexact->exact reverse! logior ash logand))
+    (only (guile) inexact->exact))
 
   (export
    attribute-value
@@ -121,135 +121,25 @@
       ;;--------------------------------------------------------------
       '())
 
-    ;; **Host implementation helpers (not in Emacs; DEPARTURES.md,
-    ;; 2026-12-23).** Emacs does these walks in C. Named top-level
-    ;; procedures replace per-call internal definitions and local named
-    ;; loops so the Scheme calls allocate nothing beyond the answer; the
-    ;; semantics of `attribute-value` and `attributes-set` are unchanged.
-    (define (%attribute-value-loop rest attribute)
-      (cond
-       ((not (and (pair? rest) (pair? (cdr rest))))
-        *undefined-face-attribute*)
-       ((eq? (car rest) attribute)
-        (cadr rest))
-       (else
-        (%attribute-value-loop (cddr rest) attribute))))
-
     (define (attribute-value attrs attribute)
       ;; ATTRIBUTE's value in ATTRS, or `unspecified' when absent.
       ;;--------------------------------------------------------------
-      (%attribute-value-loop attrs attribute))
-
-    (define (%attributes-set-loop rest attribute value acc found original)
-      (cond
-       ((not (and (pair? rest) (pair? (cdr rest))))
-        (if found (reverse acc) (cons attribute (cons value original))))
-       ((eq? (car rest) attribute)
-        (%attributes-set-loop (cddr rest) attribute value
-                              (cons value (cons attribute acc)) #t original))
-       (else
-        (%attributes-set-loop (cddr rest) attribute value
-                              (cons (cadr rest) (cons (car rest) acc))
-                              found original))))
+      (let loop ((rest attrs))
+        (cond ((not (and (pair? rest) (pair? (cdr rest))))
+               *undefined-face-attribute*)
+              ((eq? (car rest) attribute) (cadr rest))
+              (else (loop (cddr rest))))))
 
     (define (attributes-set attrs attribute value)
       ;; ATTRS with ATTRIBUTE set to VALUE.
       ;;--------------------------------------------------------------
-      (%attributes-set-loop attrs attribute value '() #f attrs))
-
-    ;; Host fast path: an all-unspecified FROM contributes nothing, so
-    ;; `merge-face-vectors` can return TO without loading/emitting it.
-    (define (%face-attrs-all-unspecified? rest)
-      (cond
-       ((not (and (pair? rest) (pair? (cdr rest)))) #t)
-       ((eq? (cadr rest) *undefined-face-attribute*)
-        (%face-attrs-all-unspecified? (cddr rest)))
-       (else #f)))
-
-    ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23,
-    ;; "concat's interval tree built once, vector-based face merge,
-    ;; default-face cache" section).** A face attribute plist is merged
-    ;; in Emacs's C by writing into a vector indexed by `LFACE_*_INDEX'.
-    ;; This tree's public shape is a plist, so merge into a scratch
-    ;; vector and write the plist once - rebuilding the whole list for
-    ;; each attribute (`attributes-set' in a loop) allocated ~1.5 KB for
-    ;; the default face alone, on every face run the redisplay merges.
-    (define (%attribute-index key)
-      (cond ((eq? key ':family) 0)
-            ((eq? key ':foundry) 1)
-            ((eq? key ':width) 2)
-            ((eq? key ':height) 3)
-            ((eq? key ':weight) 4)
-            ((eq? key ':slant) 5)
-            ((eq? key ':underline) 6)
-            ((eq? key ':overline) 7)
-            ((eq? key ':extend) 8)
-            ((eq? key ':strike-through) 9)
-            ((eq? key ':box) 10)
-            ((eq? key ':inverse-video) 11)
-            ((eq? key ':foreground) 12)
-            ((eq? key ':background) 13)
-            ((eq? key ':stipple) 14)
-            ((eq? key ':inherit) 15)
-            (else #f)))
-
-    (define (%merge-load-to rest v mask)
-      (if (not (and (pair? rest) (pair? (cdr rest))))
-          mask
-          (let ((idx (%attribute-index (car rest))))
-            (if idx
-                (begin
-                  (vector-set! v idx (cadr rest))
-                  (%merge-load-to (cddr rest) v (logior mask (ash 1 idx))))
-                (%merge-load-to (cddr rest) v mask)))))
-
-    (define (%merge-apply-from rest v mask)
-      (if (not (and (pair? rest) (pair? (cdr rest))))
-          mask
-          (let* ((key (car rest))
-                 (value (cadr rest))
-                 (idx (%attribute-index key)))
-            (if (and idx (not (eq? value *undefined-face-attribute*)))
-                (let ((value
-                       (if (eq? key ':height)
-                           (let ((was (vector-ref v 3)))
-                             (if (and (real? value) (inexact? value)
-                                      (real? was)
-                                      (not (eq? was *undefined-face-attribute*)))
-                                 (inexact->exact (truncate (* value was)))
-                                 value))
-                           value)))
-                  (vector-set! v idx value)
-                  (%merge-apply-from (cddr rest) v (logior mask (ash 1 idx))))
-                (%merge-apply-from (cddr rest) v mask)))))
-
-    (define (%merge-emit-to rest v acc)
-      (if (not (and (pair? rest) (pair? (cdr rest))))
-          acc
-          (let* ((key (car rest))
-                 (idx (%attribute-index key))
-                 (value (if idx (vector-ref v idx) (cadr rest))))
-            (%merge-emit-to (cddr rest) v (cons value (cons key acc))))))
-
-    (define (%merge-prepend-new idx v to-mask result)
-      ;; **Host optimization ordering rule (not in Emacs; DEPARTURES.md,
-      ;; 2026-12-23).** Newly introduced attributes go *before* TO's own
-      ;; pairs, in
-      ;; reverse `*face-attribute-names*' order - the order repeated
-      ;; `attributes-set' calls produced by prepending each new key in
-      ;; ascending name order. Preserving that order keeps the merged
-      ;; plists byte-for-byte the ones the old Scheme implementation
-      ;; produced.
-      (if (> idx 15)
-          result
-          (%merge-prepend-new
-           (+ idx 1) v to-mask
-           (if (and (= 0 (logand to-mask (ash 1 idx)))
-                    (not (eq? (vector-ref v idx)
-                              *undefined-face-attribute*)))
-               (cons (list-ref *face-attribute-names* idx)
-                     (cons (vector-ref v idx) result))
-               result))))
+      (let loop ((rest attrs) (acc '()) (found #f))
+        (cond
+         ((not (and (pair? rest) (pair? (cdr rest))))
+          (if found (reverse acc) (cons attribute (cons value attrs))))
+         ((eq? (car rest) attribute)
+          (loop (cddr rest) (cons value (cons attribute acc)) #t))
+         (else (loop (cddr rest) (cons (cadr rest) (cons (car rest) acc)) found)))))
 
     (define (merge-face-vectors from to)
       ;; GNU Emacs's `merge_face_vectors': merge FROM's attributes into
@@ -266,13 +156,30 @@
                           inherit)
                      (merge-face-ref inherit to)
                      to)))
-        (if (%face-attrs-all-unspecified? from)
-            to
-            (let ((v (make-vector 16 *undefined-face-attribute*)))
-              (let* ((to-mask (%merge-load-to to v 0))
-                     (mask (%merge-apply-from from v to-mask))
-                     (to-list (reverse! (%merge-emit-to to v '()))))
-                (%merge-prepend-new 0 v to-mask to-list))))))
+        (let loop ((names *face-attribute-names*) (to to))
+          (cond
+           ((null? names) to)
+           (else
+            (let ((value (attribute-value from (car names))))
+              (loop (cdr names)
+                    (cond
+                     ((eq? value *undefined-face-attribute*) to)
+                     ((eq? (car names) ':height)
+                      ;; A relative height scales what it merges into, and
+                      ;; the answer is ABSOLUTE - Emacs's
+                      ;; `merge_face_heights' (`xfaces.c:2253') makes a
+                      ;; fixnum of "relative X absolute". Leaving the
+                      ;; product a flonum makes it look *relative* to
+                      ;; whoever reads it next, and the renderer then
+                      ;; scales it again.
+                      (let ((was (attribute-value to ':height)))
+                        (attributes-set
+                         to ':height
+                         (if (and (real? value) (inexact? value) (real? was)
+                                  (not (eq? was *undefined-face-attribute*)))
+                             (inexact->exact (truncate (* value was)))
+                             value))))
+                     (else (attributes-set to (car names) value))))))))))
 
     (define (face-remapping-alist)
       ;; GNU Emacs's `Vface_remapping_alist' (`xfaces.c:2141'), which is

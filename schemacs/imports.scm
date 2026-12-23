@@ -313,7 +313,6 @@
     %bool-vector-bits
     %bool-vector-copy
     %bool-vector-length
-    %buf-compute-unchanged!
     %buffer-modtime
     %buffer-modtime-size
     %c-caddr
@@ -1534,7 +1533,6 @@
     *line-number-display-limit-width*
     *line-reserve-width*
     *line-reserve-width-function*
-    *line-slices-cache*
     *line-text-measure*
     *line-unit-width*
     *line-unit-width-function*
@@ -3013,7 +3011,6 @@
     buffer-text-chars-modiff
     buffer-text-clear!
     buffer-text-delete!
-    buffer-text-end-unchanged
     buffer-text-for-each
     buffer-text-gap-size
     buffer-text-gpt
@@ -3024,14 +3021,12 @@
     buffer-text-markers
     buffer-text-modiff
     buffer-text-overlay-modiff
-    buffer-text-overlay-unchanged-modiff
     buffer-text-ref
     buffer-text-set!
     buffer-text-store
     buffer-text-substring
     buffer-text-to-code-points
     buffer-text-type?
-    buffer-text-unchanged-modiff
     buffer-text-z
     buffer-truncate-lines
     buffer-visited-file-modtime
@@ -4647,18 +4642,15 @@
     copy-alist
     copy-category-table
     copy-char-table
-    copy-concatenated-intervals
     copy-directory
     copy-directory-create-symlink
     copy-face
     copy-file
     copy-file-locals-to-dir-locals
-    copy-glyph-row!
     copy-hash-table
     copy-interval-parent
     copy-intervals
     copy-intervals-to-string
-    copy-intervals-with-tail
     copy-keymap
     copy-marker
     copy-overlay
@@ -7882,7 +7874,6 @@
     glyph-row-fill-line?
     glyph-row-fringe-bitmap-periodic?
     glyph-row-glyphs
-    glyph-row-has-overlay-strings?
     glyph-row-hash
     glyph-row-height
     glyph-row-indicate-bob?
@@ -8619,7 +8610,6 @@
     let-alist--list-to-sexp
     let-alist--remove-dot
     line-beginning-position
-    line-cache-next-generation!
     line-column-mode-menu
     line-display-offsets
     line-display-rows
@@ -8886,7 +8876,6 @@
     make-indirect-buffer
     make-instance
     make-keymap
-    make-line-slices-cache
     make-lisp-time
     make-local-variable
     make-lock-file-name
@@ -10117,7 +10106,6 @@
     risky-local-variable-p
     rmc--add-key-description
     rmc--show-help
-    row-content-equal?
     row-equal?
     row-hash
     rows-above
@@ -10215,7 +10203,6 @@
     scroll-to-cursor!
     scroll-up
     scroll-up-command
-    scroll-window-bits!
     search-backward
     search-backward-regexp
     search-default-mode
@@ -10423,13 +10410,10 @@
     set!buffer-tab-width
     set!buffer-text-beg-unchanged
     set!buffer-text-chars-modiff
-    set!buffer-text-end-unchanged
     set!buffer-text-intervals
     set!buffer-text-markers
     set!buffer-text-modiff
     set!buffer-text-overlay-modiff
-    set!buffer-text-overlay-unchanged-modiff
-    set!buffer-text-unchanged-modiff
     set!buffer-truncate-lines
     set!buffer-word-wrap
     set!buffer-zv
@@ -11049,7 +11033,6 @@
     set-glyph-row-fill-line!
     set-glyph-row-fringe-bitmap-periodic!
     set-glyph-row-glyphs!
-    set-glyph-row-has-overlay-strings!
     set-glyph-row-hash!
     set-glyph-row-height!
     set-glyph-row-indicate-bob!

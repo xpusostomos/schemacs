@@ -81,7 +81,6 @@
           buffer-text-overlay-modiff
           buffer-text-markers set!buffer-text-markers
           buffer-text-beg-unchanged set!buffer-text-beg-unchanged
-          %buf-compute-unchanged!
           set!buffer-text-overlay-modiff
           set!buffer-text-modiff  set!buffer-text-chars-modiff)
     ;; The overlays' interval tree - GNU Emacs's `itree.c', which
@@ -791,25 +790,10 @@
       ;;--------------------------------------------------------------
       (syntax-rules ()
         ((with-current-buffer buffer body ...)
-         ;; **Host fast path (not in Emacs; DEPARTURES.md, 2026-12-23
-         ;; third pass).** When BUFFER is already the current buffer,
-         ;; `set-buffer` is a no-op (buffer.c:2327), and the save/restore
-         ;; pair would only allocate a closure and dynamics for nothing.
-         ;; `render!`, `display-window!` and `update-window!` all wrap
-         ;; the window's own buffer on every redisplay, so this common
-         ;; case was a fixed allocation per window per
-         ;; `with-current-buffer`.
-         (let ((target buffer))
-           (if (eq? target (current-buffer))
-               ;; A `let` body, not `begin`: tests and callers can put
-               ;; internal `define`s in a `with-current-buffer` body, and
-               ;; `begin` inside an expression forbids them.
-               (let ()
-                 body ...)
-               (save-current-buffer
-                (lambda ()
-                  (set-buffer target)
-                  body ...)))))))
+         (save-current-buffer
+          (lambda ()
+            (set-buffer buffer)
+            body ...)))))
     (define (record-buffer! buffer)
       ;; Move BUFFER to the front of the list, it having just been shown or
       ;; selected: GNU Emacs's `record_buffer' in `window.c'.
@@ -1129,7 +1113,7 @@ Lisp programs may give this variable certain special values:
       (buffer-local-value (current-buffer) 'mark-active #f))
     (define (set!mark-active flag)
       (set-buffer-local-value! (current-buffer) 'mark-active (and flag #t)))
-    (define buffer-name
+    (define (buffer-name . rest)
       ;; The name of BUFFER: GNU Emacs's `buffer-name' (buffer.c:1302):
       ;; "Return the name of BUFFER, as a string. BUFFER defaults to the
       ;; current buffer. Return nil if BUFFER has been killed."
@@ -1143,15 +1127,9 @@ Lisp programs may give this variable certain special values:
       ;; Dired buffer registry makes. Answering `*scratch*' for it, which
       ;; is what this did, made a killed buffer look alive and left it in
       ;; the registry for ever.
-      ;;
-      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
-      ;; seventh pass).** Fixed one-argument clause.
       ;;--------------------------------------------------------------
-      (case-lambda
-       ((buffer) (text-editor-buffer-name (or buffer (current-buffer))))
-       (rest
-        (text-editor-buffer-name (or (and (pair? rest) (car rest))
-                                     (current-buffer))))))
+      (text-editor-buffer-name (or (and (pair? rest) (car rest))
+                                   (current-buffer))))
     (define (set!buffer-name buffer name)
       ;; Name BUFFER: what Emacs's `rename-buffer' ends with. Use
       ;; `RENAME-BUFFER' to keep the list consistent, which is why that is
@@ -1756,9 +1734,10 @@ Lisp programs may give this variable certain special values:
       ;; `region-highlight`, `isearch-highlight` and `isearch-multiline`
       ;; failed on the terminal when it was tried there too.
       ;;
-      ;; Two parts of the C are not carried, each because nothing here
+      ;; Three parts of the C are not carried, each because nothing here
       ;; reads what it writes: `BUF_LAST_MODIFIED_POS` and the
-      ;; `BUF_SAVE_MODIFF` clamp, and `bset_redisplay` (`BUF_REDISPLAY`),
+      ;; `BUF_SAVE_MODIFF` clamp, `END_UNCHANGED` (the `%l` cache reads
+      ;; only `BEG_UNCHANGED`), and `bset_redisplay` (`BUF_REDISPLAY`),
       ;; whose one reader is `redisplay_window`'s "this buffer was
       ;; flagged" branch - the raised tick is this tree's statement of the
       ;; same fact.
@@ -1767,9 +1746,11 @@ Lisp programs may give this variable certain special values:
         (let ((temp start))
           (set! start end)
           (set! end temp)))
-      ;; `BUF_COMPUTE_UNCHANGED (buf, start, end)` (`buffer.c:3710`),
-      ;; before the tick is raised.
-      (%buf-compute-unchanged! (text-editor-text buffer) start end)
+      ;; `BUF_COMPUTE_UNCHANGED (buf, start, end)` - the part `%l` reads.
+      (set!buffer-text-beg-unchanged
+       (text-editor-text buffer)
+       (min (buffer-text-beg-unchanged (text-editor-text buffer))
+            (- start (buffer-beg buffer))))
       ;; `modiff_incr (&BUF_OVERLAY_MODIFF (buf), 1)`: a change of one
       ;; character, so the counter rises by `elogb (1) + 1` = 1.
       (set!buffer-text-overlay-modiff
@@ -2384,31 +2365,18 @@ Lisp programs may give this variable certain special values:
       (hashq-set! variable-aliases-table new-alias base-variable)
       base-variable)
 
-    (define buffer-local-value
+    (define (buffer-local-value buffer key . args)
       ;; The buffer-local value of KEY in BUFFER, or the optional default:
       ;; GNU Emacs's `buffer-local-value', which reads a named
       ;; buffer-local variable. A key is any value, compared by identity -
       ;; a symbol for a ported Elisp variable, and this library's own
       ;; slots below are keys of its own.
-      ;;
-      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
-      ;; seventh pass).** The optional argument is a `case-lambda` clause
-      ;; so a lookup with a default does not allocate a rest list; the
-      ;; redisplay and mode-line key call this many times a keystroke.
       ;;--------------------------------------------------------------
-      (case-lambda
-       ((buffer key)
-        (let* ((slots (hashq-ref buffer-slots-table buffer '()))
-               (entry (assq (variable-alias key) slots)))
-          (if entry (cdr entry) #f)))
-       ((buffer key default)
-        (let* ((slots (hashq-ref buffer-slots-table buffer '()))
-               (entry (assq (variable-alias key) slots)))
-          (if entry (cdr entry) default)))
-       ((buffer key default . more)
-        (let* ((slots (hashq-ref buffer-slots-table buffer '()))
-               (entry (assq (variable-alias key) slots)))
-          (if entry (cdr entry) default)))))
+      (let* ((slots (hashq-ref buffer-slots-table buffer '()))
+             (entry (assq (variable-alias key) slots)))
+        (cond (entry (cdr entry))
+              ((pair? args) (car args))
+              (else #f))))
     (define (buffer-local-variables . rest)
       ;; GNU Emacs's `buffer-local-variables' (`buffer.c:1485'): "Return
       ;; an alist of variables that are buffer-local in BUFFER. Most
@@ -2460,7 +2428,7 @@ Lisp programs may give this variable certain special values:
                               ((eq? (caar rest) symbol) (loop (cdr rest)))
                               (else (cons (car rest) (loop (cdr rest))))))))
         #f))
-    (define local-variable-p
+    (define (local-variable-p variable . args)
       ;; GNU Emacs's `local-variable-p' (`data.c:2416'): "Non-nil if
       ;; VARIABLE has a local binding in buffer BUFFER. BUFFER defaults
       ;; to the current buffer."
@@ -2473,26 +2441,11 @@ Lisp programs may give this variable certain special values:
       ;; Without it a search could not tell its own local map from one
       ;; the buffer already had, and would leave a local binding behind
       ;; after every search.
-      ;;
-      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
-      ;; seventh pass).** Fixed clauses avoid a rest list per call.
       ;;--------------------------------------------------------------
-      (case-lambda
-       ((variable)
-        (let ((buffer (current-buffer)))
-          (and buffer
-               (pair? (assq variable (hashq-ref buffer-slots-table buffer '())))
-               #t)))
-       ((variable buffer)
-        (let ((buffer (or buffer (current-buffer))))
-          (and buffer
-               (pair? (assq variable (hashq-ref buffer-slots-table buffer '())))
-               #t)))
-       ((variable buffer . more)
-        (let ((buffer (or buffer (current-buffer))))
-          (and buffer
-               (pair? (assq variable (hashq-ref buffer-slots-table buffer '())))
-               #t)))))
+      (let ((buffer (or (and (pair? args) (car args)) (current-buffer))))
+        (and buffer
+             (pair? (assq variable (hashq-ref buffer-slots-table buffer '())))
+             #t)))
 
     (define (hook-value hook)
       ;; The list of functions a hook will run - what `run_hooks' reads
@@ -2634,7 +2587,7 @@ Lisp programs may give this variable certain special values:
       ;;--------------------------------------------------------------
       (set-buffer-local-value! (if (pair? args) (car args) (current-buffer))
                                'major-mode value))
-    (define mode-name
+    (define (mode-name . args)
       ;; GNU Emacs's `mode-name' (`buffer.c':5243): "Pretty name of
       ;; current buffer's major mode. Usually a string, but can use any
       ;; of the constructs for `mode-line-format'."
@@ -2642,15 +2595,9 @@ Lisp programs may give this variable certain special values:
       ;; A fresh buffer answers "Fundamental", which is what Emacs shows
       ;; for one: `fundamental-mode' is the mode a buffer starts in and
       ;; this is the name it gives itself.
-      ;;
-      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
-      ;; seventh pass).** The common one-argument call has a fixed clause.
       ;;--------------------------------------------------------------
-      (case-lambda
-       ((buffer) (buffer-local-value buffer 'mode-name "Fundamental"))
-       (args
-        (buffer-local-value (if (pair? args) (car args) (current-buffer))
-                            'mode-name "Fundamental"))))
+      (let ((buffer (if (pair? args) (car args) (current-buffer))))
+        (buffer-local-value buffer 'mode-name "Fundamental")))
     (define (set!mode-name value . args)
       ;; What `(setq mode-name NAME)' does in a buffer.
       ;;--------------------------------------------------------------
@@ -3446,42 +3393,28 @@ Lisp programs may give this variable certain special values:
       ;;--------------------------------------------------------------
       (buffer-text-overlay-modiff (text-editor-text buffer)))
 
-    (define buffer-modified-tick
+    (define (buffer-modified-tick . rest)
       ;; GNU Emacs's `buffer-modified-tick' (`buffer.c:1631'): "Return
       ;; BUFFER's modification tick." It answers `MODIFF', which every
       ;; change to the text raises, so two readings that differ mean the
       ;; buffer changed in between - which is the question the line-break
       ;; cache and redisplay freshness both ask. The DEFUN is `0, 1, 0',
       ;; so BUFFER is optional.
-      ;;
-      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
-      ;; seventh pass).** Fixed one-argument clause.
       ;;--------------------------------------------------------------
-      (case-lambda
-       ((buffer)
-        (buffer-text-modiff (text-editor-text (or buffer (current-buffer)))))
-       (rest
-        (buffer-text-modiff (text-editor-text (or (and (pair? rest) (car rest))
-                                                  (current-buffer)))))))
+      (buffer-text-modiff (text-editor-text (or (and (pair? rest) (car rest))
+                                                (current-buffer)))))
 
-    (define buffer-chars-modified-tick
+    (define (buffer-chars-modified-tick . rest)
       ;; The same, for changes to the *characters* alone: GNU Emacs's
       ;; `buffer-chars-modified-tick' (`buffer.c:1631'). A change to a
       ;; text property raises `modiff' and not this one, so a cache of
       ;; something computed from the characters is not invalidated by a
       ;; fontification change. BUFFER is optional, as above.
-      ;;
-      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
-      ;; seventh pass).** Fixed one-argument clause.
       ;;--------------------------------------------------------------
-      (case-lambda
-       ((buffer)
-        (buffer-text-chars-modiff (text-editor-text (or buffer (current-buffer)))))
-       (rest
-        (buffer-text-chars-modiff (text-editor-text (or (and (pair? rest) (car rest))
-                                                        (current-buffer)))))))
+      (buffer-text-chars-modiff (text-editor-text (or (and (pair? rest) (car rest))
+                                                      (current-buffer)))))
 
-    (define buffer-modified-p
+    (define (buffer-modified-p . rest)
       ;; GNU Emacs's `buffer-modified-p' (buffer.c:1506): "Return non-nil
       ;; if BUFFER was modified since its file was last read or saved. No
       ;; argument or nil as argument means use current buffer as BUFFER."
@@ -3491,17 +3424,9 @@ Lisp programs may give this variable certain special values:
       ;;     BUF_SAVE_MODIFF (buf) < BUF_MODIFF (buf)
       ;;
       ;; and the DEFUN is `0, 1, 0', so BUFFER is optional.
-      ;;
-      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
-      ;; seventh pass).** Fixed one-argument clause.
       ;;--------------------------------------------------------------
-      (case-lambda
-       ((buffer)
-        (let ((ed (or buffer (current-buffer))))
-          (< (text-editor-save-modiff ed) (buffer-modified-tick ed))))
-       (rest
-        (let ((ed (or (and (pair? rest) (car rest)) (current-buffer))))
-          (< (text-editor-save-modiff ed) (buffer-modified-tick ed))))))
+      (let ((ed (or (and (pair? rest) (car rest)) (current-buffer))))
+        (< (text-editor-save-modiff ed) (buffer-modified-tick ed))))
 
     (define (%text-editor-incr-modiff! ed len)
       ;; Raise the modification counter by `modiff_incr''s rule

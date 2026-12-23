@@ -87,7 +87,6 @@
                 set-glyph-row-cursor-in-fringe!
                 glyph-row-displays-text? set-glyph-row-displays-text!
                 glyph-row-ends-at-zv? set-glyph-row-ends-at-zv!
-                glyph-row-has-overlay-strings? set-glyph-row-has-overlay-strings!
                 glyph-row-fill-line? set-glyph-row-fill-line!
                 row-equal? row-hash))
 
@@ -194,7 +193,6 @@
       (set-glyph-row-displays-text! row #f)
       (set-glyph-row-ends-at-zv! row #f)
       (set-glyph-row-fill-line! row #f)
-  (set-glyph-row-has-overlay-strings! row #f)
       (set-glyph-row-continuation-line! row #f))
 
     (define (clear-glyph-matrix matrix)

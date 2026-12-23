@@ -2160,6 +2160,12 @@ def check_isearch_scroll():
     sgr = set()
     for chunk in _re.split(r"(\x1b\[[0-9;]*[A-Za-z]|\x1b\(B|\r|\n)", tail):
         if not chunk or chunk in ("\r", "\n"):
+            # CR only resets the column; LF advances the row, as
+            # `screen_of' does. Without this every row after the first was
+            # attributed to row 0 and `isearch-multiline` read row 1 as
+            # unhighlighted while the terminal state had it highlighted.
+            if chunk == "\n":
+                row += 1
             continue
         if chunk.startswith("\x1b["):
             mm = _re.match(r"\x1b\[([0-9;]*)([A-Za-z])", chunk)
@@ -2496,12 +2502,6 @@ def row_attrs(out, want_row=0):
     row_active = {}
     for chunk in re.split(r"(\x1b\[[0-9;]*[A-Za-z]|\x1b\(B|\r|\n|\x08)", tail):
         if not chunk or chunk in ("\r", "\n"):
-            # CR only resets the column; LF advances the row, as
-            # `screen_of' does. Without this every row after the first was
-            # attributed to row 0 and `isearch-multiline` read row 1 as
-            # unhighlighted while the terminal state had it highlighted.
-            if chunk == "\n":
-                row += 1
             continue
         if chunk == "\t":
             # **HT is a cursor move, not a character.** `cmgoto` picks a

@@ -33,7 +33,6 @@
           *standard-output* *print-echo-function*
           prin1-to-string princ-to-string)
     (scheme base)
-    (scheme case-lambda)
     ;; `string-upcase' is `%format-integer''s - `%X' and `%B' write the
     ;; digits upper case, as the C's sprintf does.
     (scheme char)
@@ -128,9 +127,7 @@
     ;; `make-buffer-string` is `editfns.c:1561`'s and is
     ;; `intervals.scm`'s - it must live below `search.scm`, which
     ;; calls it and cannot import `editfns.scm` (2026-10-13).
-    (only (schemacs intervals) make-buffer-string get put
-          create-root-interval set!interval-plist string-intervals
-          interval-only? interval-position interval-length interval-plist)
+    (only (schemacs intervals) make-buffer-string get put)
     
     ;; The scans `bol', `eol' and the line arithmetic below are built on -
     ;; `find_newline`, `scan_newline_from_point` and
@@ -652,7 +649,7 @@ Point in BUFFER will be placed after the inserted text."
             ((= 0 (string-length string)) 0)
             (else (char->integer (string-ref string 0)))))
 
-    (define (%char-after-1 pos-arg)
+    (define (char-after . rest)
       ;; GNU Emacs's `char-after' (editfns.c): "Return character in
       ;; current buffer at position POSITION" - nil, this tree's #f,
       ;; when POSITION is past the end. POSITION is optional and nil
@@ -660,19 +657,13 @@ Point in BUFFER will be placed after the inserted text."
       ;; it (this took a required argument until 2026-11-22, which made
       ;; Emacs's `(char-after)' an arity error).
       ;;--------------------------------------------------------------
-      (let* ((position pos-arg)
+      (let* ((position (if (pair? rest) (car rest) #f))
              (ed (current-buffer))
              (pos (if position position (point))))
         (and (<= (point-min) pos) (< pos (point-max))
              (fetch-char ed pos))))
-    (define char-after
-      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
-      ;; seventh pass).** Fixed clauses avoid a rest list per call.
-      (case-lambda
-       ((arg) (%char-after-1 arg))
-       (rest (%char-after-1 (if (pair? rest) (car rest) #f)))))
 
-    (define (%char-before-1 pos-arg)
+    (define (char-before . rest)
       ;; GNU Emacs's `char-before' (editfns.c:1070): "Return character in
       ;; current buffer preceding position POS. POS is an integer or a
       ;; marker and defaults to point. If POS is out of range, the value
@@ -692,17 +683,11 @@ Point in BUFFER will be placed after the inserted text."
       ;; having no test at all.
       ;;--------------------------------------------------------------
       (let* ((ed (current-buffer))
-             (position pos-arg)
+             (position (if (pair? rest) (car rest) #f))
              (pos (if position position (point))))
         (and (<= (+ (point-min) 1) pos)
              (<= pos (point-max))
              (fetch-char ed (- pos 1)))))
-    (define char-before
-      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
-      ;; seventh pass).** Fixed clauses avoid a rest list per call.
-      (case-lambda
-       ((arg) (%char-before-1 arg))
-       (rest (%char-before-1 (if (pair? rest) (car rest) #f)))))
 
     (define (following-char)
       ;; GNU Emacs's `following-char' (editfns.c): "Return the
@@ -765,10 +750,7 @@ Point in BUFFER will be placed after the inserted text."
             (find-newline ed pos -1 (buffer-beg ed)))
         (lambda (found-pos _found) found-pos)))
 
-        (define text-editor-get-start-of-line
-      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
-      ;; seventh pass).** Fixed arity clauses avoid a rest list per line.
-      ;;
+    (define (text-editor-get-start-of-line ed . rest)
       ;; The position of the first character of the line point is on - or,
       ;; with POS, of the line POS is on. GNU Emacs's
       ;; `line-beginning-position' (`editfns.c:700'), which is
@@ -776,15 +758,9 @@ Point in BUFFER will be placed after the inserted text."
       ;; `save-excursion' around `goto-char', the scan here simply starts
       ;; where it is told to. It does not move point.
       ;;--------------------------------------------------------------
-      (case-lambda
-       ((ed) (bol ed #f))
-       ((ed pos) (%bol-at ed pos))
-       ((ed pos . more) (%bol-at ed pos))))
+      (if (pair? rest) (%bol-at ed (car rest)) (bol ed #f)))
 
-        (define text-editor-get-end-of-line
-      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
-      ;; seventh pass).** Fixed arity clauses avoid a rest list per line.
-      ;;
+    (define (text-editor-get-end-of-line ed . rest)
       ;; The position of the last character of the line point is on - or,
       ;; with POS, of the line POS is on. GNU Emacs's
       ;; `line-end-position' (`editfns.c:736'), which is `(eol nil)'; the
@@ -792,10 +768,9 @@ Point in BUFFER will be placed after the inserted text."
       ;; rather than at point. At the end of the buffer it is `point-max',
       ;; as the C's is. It does not move point.
       ;;--------------------------------------------------------------
-      (case-lambda
-       ((ed) (eol ed #f))
-       ((ed pos) (find-before-next-newline ed pos 1))
-       ((ed pos . more) (find-before-next-newline ed pos 1))))
+      (if (pair? rest)
+          (find-before-next-newline ed (car rest) 1)
+          (eol ed #f)))
 
     (define (text-editor-cursor-line ed)
       ;; The line number point is on, counting from 1 - GNU Emacs's
@@ -1097,7 +1072,7 @@ Point in BUFFER will be placed after the inserted text."
                 (goto-char new-pos))
               new-pos))))
 
-    (define (%pos-bol-1 n-arg)
+    (define (pos-bol . rest)
       ;; GNU Emacs's `pos-bol' (`editfns.c:684'): "Return the position
       ;; of the first character on the current line. ... This function
       ;; does not move point. Also see `line-beginning-position'."
@@ -1108,15 +1083,9 @@ Point in BUFFER will be placed after the inserted text."
       ;; point of the pair, and it is why the field machinery's
       ;; presence cannot be tested with it.
       ;;--------------------------------------------------------------
-      (bol (current-buffer) n-arg))
-    (define pos-bol
-      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
-      ;; seventh pass).** Fixed clauses avoid a rest list per call.
-      (case-lambda
-       ((arg) (%pos-bol-1 arg))
-       (rest (%pos-bol-1 (if (pair? rest) (car rest) #f)))))
+      (bol (current-buffer) (if (pair? rest) (car rest) #f)))
 
-    (define (%line-beginning-position-1 n-arg)
+    (define (line-beginning-position . rest)
       ;; GNU Emacs's `line-beginning-position' (`editfns.c:700'), whose
       ;; whole body is
       ;;
@@ -1141,7 +1110,7 @@ Point in BUFFER will be placed after the inserted text."
       ;; The answer is one-based, as every position answer here is.
       ;;--------------------------------------------------------------
       (constrain-to-field
-       (bol (current-buffer) n-arg)
+       (bol (current-buffer) (if (pair? rest) (car rest) #f))
        (point)
        ;; "(count != 0 ? Qt : Qnil)" - and COUNT is `bol`'s, which is
        ;; `n - 1` for a number and 0 for a nil N (`editfns.c:665`), so
@@ -1151,18 +1120,12 @@ Point in BUFFER will be placed after the inserted text."
        ;; at the end of the prompt - measured on Emacs 31.1,
        ;; `(line-beginning-position)` at position 12 of a buffer whose
        ;; prompt is 1..11 answers 12 and not 1.
-       (let ((n n-arg))
+       (let ((n (if (pair? rest) (car rest) #f)))
          (and (number? n) (not (= n 1))))
        #t
        #f))
-    (define line-beginning-position
-      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
-      ;; seventh pass).** Fixed clauses avoid a rest list per call.
-      (case-lambda
-       ((arg) (%line-beginning-position-1 arg))
-       (rest (%line-beginning-position-1 (if (pair? rest) (car rest) #f)))))
 
-    (define (%pos-eol-1 n-arg)
+    (define (pos-eol . rest)
       ;; GNU Emacs's `pos-eol' (`editfns.c:740'): "Return the position
       ;; of the last character on the current line. ... This function
       ;; does not move point. Also see `line-end-position'."
@@ -1171,15 +1134,9 @@ Point in BUFFER will be placed after the inserted text."
       ;; unconstrained answer, `line-end-position' below being the
       ;; field-constrained one.
       ;;--------------------------------------------------------------
-      (eol (current-buffer) n-arg))
-    (define pos-eol
-      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
-      ;; seventh pass).** Fixed clauses avoid a rest list per call.
-      (case-lambda
-       ((arg) (%pos-eol-1 arg))
-       (rest (%pos-eol-1 (if (pair? rest) (car rest) #f)))))
+      (eol (current-buffer) (if (pair? rest) (car rest) #f)))
 
-    (define (%line-end-position-1 n-arg)
+    (define (line-end-position . rest)
       ;; GNU Emacs's `line-end-position' (`editfns.c:755'), whose whole
       ;; body is `(make_fixnum (eol (n)))' - `eol' being `editfns.c:723',
       ;; which this tree has as the engine's `eol' and which is where the
@@ -1201,14 +1158,8 @@ Point in BUFFER will be placed after the inserted text."
       ;; prompt is on.
       ;;--------------------------------------------------------------
       (constrain-to-field
-       (eol (current-buffer) n-arg)
+       (eol (current-buffer) (if (pair? rest) (car rest) #f))
        (point) #f #t #f))
-    (define line-end-position
-      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
-      ;; seventh pass).** Fixed clauses avoid a rest list per call.
-      (case-lambda
-       ((arg) (%line-end-position-1 arg))
-       (rest (%line-end-position-1 (if (pair? rest) (car rest) #f)))))
 
     (define (buffer-substring beg end)
       ;; GNU Emacs's `buffer-substring' (editfns.c:507), whose whole body
@@ -1311,55 +1262,11 @@ Point in BUFFER will be placed after the inserted text."
       ;; that already had properties keeps them, and then
       ;; `add_text_properties' over the whole of it.
       ;;--------------------------------------------------------------
-      ;; **The common shape is a whole-string property add.** A fresh
-      ;; string has no interval tree, and a propertized string almost
-      ;; always has one interval spanning all of it. In both cases the
-      ;; answer is one root interval whose plist is the old plist with
-      ;; the new properties merged in; building that directly avoids the
-      ;; range validation and split/merge machinery of
-      ;; `add-text-properties`, which the mode line hit dozens of times
-      ;; per redisplay (~640 bytes a call before this path).
-      ;;--------------------------------------------------------------
       (if (odd? (length properties))
           (error "Wrong number of arguments" 'propertize))
-      (let* ((len (string-length string))
-             (src (string-intervals string))
-             (simple-src
-              (and src
-                   (interval-only? src)
-                   (= (interval-position src) 0)
-                   (= (interval-length src) len))))
-        (if (or (= len 0) (null? properties) (and src (not simple-src)))
-            ;; Empty text has no interval to carry properties (the C's
-            ;; zero-length range), no properties means a plain copy, and a
-            ;; multi-run tree goes through the general splitting path.
-            (let ((result (copy-sequence string)))
-              (if (and (> len 0) (pair? properties))
-                  (add-text-properties 0 len properties result))
-              result)
-            (let* ((result (string-copy string))
-                   (root (create-root-interval result))
-                   (plist (if simple-src
-                              (list-copy (interval-plist src))
-                              '())))
-              (let loop ((tail properties) (plist plist))
-                (if (not (and (pair? tail) (pair? (cdr tail))))
-                    (set!interval-plist root plist)
-                    (let ((sym (car tail))
-                          (val (cadr tail)))
-                      (let find ((mine plist))
-                        (cond
-                         ((not (and (pair? mine) (pair? (cdr mine))))
-                          (loop (cddr tail)
-                                (cons sym (cons val plist))))
-                         ((not (eq? (car mine) sym))
-                          (find (cddr mine)))
-                         ((eq? (cadr mine) val)
-                          (loop (cddr tail) plist))
-                         (else
-                          (set-car! (cdr mine) val)
-                          (loop (cddr tail) plist)))))))
-              result))))
+      (let ((result (copy-sequence string)))
+        (add-text-properties 0 (string-length result) properties result)
+        result))
 
     (define (insert-char character count . rest)
       ;; GNU Emacs's `insert-char' (editfns.c): "Insert COUNT copies of
@@ -1722,23 +1629,17 @@ Point in BUFFER will be placed after the inserted text."
                         (set!text-editor-undo-list buffer saved-undo))
                     #f)))))))
 
-    (define (%buffer-size-1 buffer-arg)
+    (define (buffer-size . rest)
       ;; GNU Emacs's `buffer-size' (editfns.c:855): "Return the number of
       ;; characters in the current buffer. If BUFFER is not nil, return
       ;; the number of characters in that buffer instead. This does not
       ;; take narrowing into account."
       ;;--------------------------------------------------------------
-      (let ((buffer buffer-arg))
+      (let ((buffer (if (pair? rest) (car rest) #f)))
         (let ((text (if buffer
                         (text-editor-text buffer)
                         (text-editor-text (current-buffer)))))
           (- (buffer-text-z text) (buffer-text-base text)))))
-    (define buffer-size
-      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
-      ;; seventh pass).** Fixed clauses avoid a rest list per call.
-      (case-lambda
-       ((arg) (%buffer-size-1 arg))
-       (rest (%buffer-size-1 (if (pair? rest) (car rest) #f)))))
 
     (define (buffer-narrowed-p)
       ;; GNU Emacs's `buffer-narrowed-p` (`subr.el:4566', a `defsubst`):
@@ -1979,7 +1880,7 @@ is the one that ends before END."
         (let ((swap beg)) (set! beg end) (set! end swap)))
       (del-range-1 beg end #t #t))
 
-    (define (forward-line . rest)
+        (define (forward-line . rest)
       ;; GNU Emacs's `forward-line`, whose DEFUN is `(0, 1, "^p")`. Its C
       ;; is in `cmds.c:97`, and this is a **placement departure**: it lives
       ;; here, not there, because `indent.scm` and `indentc.scm` use it and
@@ -3509,9 +3410,9 @@ argument.  To gain access to other portions of the buffer, use
              (len (vector-length bytes))
              (chars '())
              (counter 0))
-    (define (emit! ch) (set! chars (cons ch chars)))
-    (define (emit-index! idx) (emit! (string-ref alphabet idx)))
-    (define (maybe-newline!)
+        (define (emit! ch) (set! chars (cons ch chars)))
+        (define (emit-index! idx) (emit! (string-ref alphabet idx)))
+        (define (maybe-newline!)
           (when line-break?
             (if (< counter 19)
                 (set! counter (+ counter 1))
@@ -3559,12 +3460,12 @@ argument.  To gain access to other portions of the buffer, use
              (len (vector-length input))
              (bytes '())
              (f 0))
-    (define (value-at i)
+        (define (value-at i)
           (let ((c (vector-ref input i)))
             (if (and (exact-integer? c) (>= c 0) (< c 256))
                 (vector-ref table c)
                 0)))
-    (define (read-v)
+        (define (read-v)
           ;; Skip ignorable characters; answer (v . c) or 'eof.
           (let skip ()
             (if (= f len)
@@ -3575,8 +3476,8 @@ argument.  To gain access to other portions of the buffer, use
                   (if (or (< v 0) (and (= v 0) ignore-invalid?))
                       (skip)
                       (cons v c))))))
-    (define (emit! b) (set! bytes (cons b bytes)))
-    (define (pad-rest)
+        (define (emit! b) (set! bytes (cons b bytes)))
+        (define (pad-rest)
           ;; After the third-position "=": skip to the final "=".
           (let loop ()
             (if (= f len)

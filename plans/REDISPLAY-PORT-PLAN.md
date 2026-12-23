@@ -137,9 +137,11 @@ Port Emacs's glyph-string driver:
 - Any remaining host adaptation is recorded in `DEPARTURES.md` and is
   confined to a backend/FFI boundary.
 
-## Current state at the start of this plan
+## Status
 
-- `master` is at `61a8396` with the speculative fast paths still present.
-- Nothing has been reverted yet when this plan is written.
-- Existing suites pass because they test the host implementation; they
-  are not evidence that the host implementation is faithful.
+- Phase 0 is done on 2026-12-23: the six speculative optimization commits
+  and the host redisplay fast paths inside `35df3a2` are backed out;
+  porting work and correctness fixes are preserved. See the Phase 0
+  handoff at the end of `AGENTS.md`.
+- Next: Phase 1, the glyph/row/matrix structures with integer glyph
+  characters, then Phase 2, the `xdisp.c` display iterator.

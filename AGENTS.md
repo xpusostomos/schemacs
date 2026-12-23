@@ -32137,318 +32137,50 @@ Offscreen GTK benchmark: **~116 KB/key, ~1.27 ms/key** (was ~128 KB).
 14 targeted suites and pty `imports scratch cursor-once scroll` 4/4
 pass; full batteries not run.
 
-## Allocations after the face/interval pass (2026-12-23)
+# Redisplay repair, Phase 0: host fast paths backed out (2026-12-23)
 
-`concat` now builds a multi-piece propertized result's interval tree
-once (`copy-concatenated-intervals` in `intervals.scm`), `merge-face-vectors`
-in `xfaces.scm` uses a 16-slot scratch vector like Emacs's face vector
-and emits the plist once, `default-face-attrs`/`unremapped-default-face-attrs`
-in `xdisp.scm` cache the merged default face by realized-plist identity
-(bypassed under an active remapping), and `draw-mode-line!` reads run
-text with `substring` since tokens are already resolved.
+The speculative host redisplay fast paths and caches from the
+2026-12-21..23 optimisation window are removed; the plan is in
+`plans/REDISPLAY-PORT-PLAN.md` and the general rule is near the top of
+this file. The optimisation handoff sections above this point describe
+code that is no longer in the tree (kept as history only).
 
-Offscreen GTK benchmark: **~85.7 KB/key, ~1.23 ms/key** (was ~116 KB,
-~1.27 ms/key); `attrs-at-buffer-position` 1.8 KB -> 402 B, default-face
-merge 1.5 KB -> 496 B.  15 targeted suites pass and pty `imports
-scratch cursor-once scroll` is 4/4.  Full batteries not run.
+What is gone:
 
-## The mode-line text cache and Gtk run fast path (2026-12-23, second pass)
+- the six post-`35df3a2` optimisation commits' changes to the redisplay
+  and support code: line cache/record, colour/face-metric/geometry caches,
+  `case-lambda`/rest-list rewrites, plain-buffer shortcuts, mode-line
+  element/mule-info/mode-name shortcuts and the direct face-run walk;
+- the allocation-oriented parts of `35df3a2`: line-slice cache and
+  line-text memoisation, row reuse / `try_window_id` / scroll-copy
+  adaptation, cursor fast path, gap-scan `%count-lines`, `end_unchanged`
+  / `%buf-compute-unchanged!`, `propertize` root-interval shortcut,
+  `concat` interval-tree shortcuts, interval closure-free walks and
+  mode-line allocation shortcuts;
+- the optimisation-only tests and host-optimisation labels; the old
+  `DEPARTURES.md` sections for them are historical/superseded.
 
-- `render-window-mode-line!` caches the raw and padded mode line per window
-  in `%mode-line-text-cache`, keyed on the inputs of the built-in default
-  format; any custom format/position sub-format/project-mode-line bypasses
-  it. A fresh cache-miss format is still ~30 KB, but typing within a line
-  is now ~2.6 KB instead of ~37 KB. Cache freshness is tested in
-  `mode-line-test.scm`'s `schemacs_editor_mode_line_text_cache` group
-  (106 passes).
-- `draw-mode-line!` derives runs with `text-property-list`
-  (`%mode-line-face-runs`, renamed to avoid shadowing the existing
-  `%string-face-runs` helper) instead of per-character `get-text-property`.
-- Gtk `write-glyphs!` draws equal-advance single-char runs as one string
-  (`%pgtk-fast-run-width`, `%pgtk-write-run`'s extra EQUAL-WIDTH flag),
-  and Pango layout size out-parameters reuse one 8-byte scratch bytevector
-  (no `make-c-struct` per run). `write-run!` long run 4.8 -> 0.72 KB.
-- `face->attribute` caches base/merged attributes under no buffer
-  remapping, invalidated by `*face-attributes*` object identity; cached
-  values are attributes, not tokens. `lookup-face` added a weak-key
-  `hashq` fast table. `face->attribute 'mode-line-active` 1.06 KB -> 85 B.
+What was preserved from the mixed work:
 
-Benchmark: **~48 KB/key (~1.0-1.1 ms/key)**, from ~85.7 KB after the
-previous pass. 22 targeted suites pass; pty checks run separately.
+- all porting work in `35df3a2` (TRAMP, xref, Ediff, Dired search,
+  pulse, colour, filelock, etc.);
+- real fixes: `cursor-screen-position` when point is above the window;
+  forced start at `Z` (held mouse drag); `remove-text-properties` marker
+  validation and `validate-interval-range` swap; the forkpty
+  `%child-setup-tty` race; `redisplay` and
+  `shrink-window-if-larger-than-buffer`; the `tramp-test` wait and
+  `pty-check.py` row fix;
+- the UI-local backend adapters inside `ui/gtk` (GDK/GLib FFI and Pango
+  run caching); the shared scroll-copy method was removed with its generic.
+- `%glyph-char` stays the accessor name in `(schemacs glyph)` to avoid a
+  clash with `disp-table.el`'s `glyph-char`; it still holds a string for
+  now. Phase 1 of the plan changes it to Emacs's integer character code
+  and ports `struct it`/`display_line`.
 
-## Plain lines, single-run measures, and a faster `with-current-buffer`
-## (2026-12-23, third pass)
+Verified on this tree: targeted display/redisplay suites (31 suites,
+including `tty-editor-test` 434, `pgtk-test` 234, `mode-line-test` 98,
+`mouse-test` 92, `fns-test` 96, `editfns-test` 107, `buffer-test` 60,
+`process-test` 60, `tramp-test` 144, `loadup-test` 16) pass.
 
-- `line-display-texts` (`indentc.scm`) has a plain-buffer fast path: when
-  the buffer has no intervals, no overlays and no
-  `*default-text-properties*`, it fills the vector directly with
-  `fetch-char` instead of running the property-change walk per column.
-- `%display-line-measure` (`xdisp.scm`) detects a single face run over
-  the whole line and measures with that run's attributes directly,
-  skipping the per-column attributes vector; multi-run lines keep the
-  general path.
-- `with-current-buffer` (`buffer.scm`) skips the
-  `save-current-buffer`/`dynamic-wind` allocation when the target buffer
-  is already current.
-
-Benchmark: **~43.9 KB/key** (~0.97 ms/key quiet, ~1.5 under load),
-down from ~48 KB/key. 22 targeted suites pass and the 16-check pty
-subset passes; full batteries were not run in this pass.
-
-## The plain-buffer row walk and scrolling fast paths (2026-12-23, fourth pass)
-
-- `attrs-at-buffer-position` and `line-face-runs` (`xdisp.scm`) take a
-  plain-buffer fast path (no intervals/overlays/default text properties,
-  no active mouse highlight): the former answers `(default-face-attrs)`,
-  the latter a single default-face run. `%visible-line-start`
-  (`indentc.scm`) returns POS immediately on a plain buffer.
-- `%display-line-measure` no longer allocates a per-column cache vector
-  for a single-run line.
-- `scrolling-window-copies!` (`xdisp.scm`) has a closure-free fast path;
-  the full port is `scrolling-window-copies-slow!` with top-level
-  helpers. `%scroll-has-moved?` skips the entry/run vectors when no
-  matching row sits at a different y.
-- `%mode-line-minor-modes-key` stores only active non-empty lighters.
-
-Benchmark: **~36.7 KB/key** (~1.0-1.4 ms/key), down from ~43.9 KB/key.
-The same 22 targeted suites and 16-check pty subset pass.
-
-**All host optimizations from the 2026-12-23 passes are labelled at
-their code sites** with "Host fast path/optimization/pre-check (not in
-Emacs; DEPARTURES.md, ...)", and `DEPARTURES.md` carries a consolidated
-inventory ("Inventory of host optimizations (all not in Emacs)").
-
-
-## Verification fixes after the full battery (2026-12-23)
-
-The first full-suite run after the optimization passes caught two
-issues and one pre-existing failure:
-
-- `with-current-buffer`'s host fast path used `(begin body ...)` on the
-  already-current branch, rejecting internal `define`s in a
-  `with-current-buffer` body (`command-test` and `magit-section-test`
-  aborted). It is `(let () body ...)` now - still the fast path, but a
-  body context.
-- `remove-text-properties` / `remove-list-of-text-properties` called
-  `modify-text-properties` before `validate-interval-range`, so a marker
-  START reached marker arithmetic (`compile-test` DID NOT RUN).
-  Modification now happens after validation and only when a property is
-  found, matching `textprop.c:1621`; `validate-interval-range`'s swap
-  also uses the original START/END correctly.
-
-- `tools/pty-check.py`'s `row_attrs` skipped `\n` instead of advancing the
-  row, so `isearch-multiline` read row 1 as row 0. Fixed; the check
-  passes.
-
-
-## Margin fast path and lazy mode-line reader lookup (2026-12-23, fifth pass)
-
-- `row-margin-texts` returns a shared `(#f . #f)` on a plain buffer;
-  `build-row!` per-row cost drops ~1147 -> ~924 B and the benchmark
-  ~36.8 -> ~36.3 KB/key.
-- `mode-line-symbol-value` looks up the bare `custom-reader` only in
-  its fallback branch.
-- An attempted lazy `default-value` in `minor-mode-variable-true?` was
-  measured worse (~339 -> ~477 B per minor-modes key) and reverted.
-- Verified: the nine display/mode-line suites pass and the 10-check pty
-  subset is 10/10.
-
-
-## Geometry helpers avoid rest-list allocations (2026-12-23, sixth pass)
-
-- `window-cell-width` / `window-cell-height` (`frame.scm`) now call
-  internal `%frame-char-width-of` / `%frame-char-height-of` instead of
-  the rest-arg public `frame-char-width` / `frame-char-height`, which
-  allocated an argument list on every call. Benchmark went from
-  ~36.3 KB/key to **~33.4 KB/key**. `window-right-divider-pixels` tests
-  `frame-graphical?` before `window-right-border?` so graphical frames
-  skip the window-list walk.
-- Verified: the twelve frame/window/display/mode-line/mouse/loadup
-  suites pass and the 12-check pty subset is 12/12.
-
-- `test/net/tramp-test.scm`'s terminal-action case waited for `"dumb"`
-  but asserted `"dumb\n"`; it now waits for the whole line, removing a
-  parallel-load race (seen once in a full-suite run).
-
-## Optional-argument wrappers use case-lambda (2026-12-23, seventh pass)
-
-The sixth pass's cell helpers pointed at another repeated allocation: an
-Emacs `&optional` spelled `(define (f a . args) ...)` makes Guile allocate
-a rest-list pair whenever the optional argument is supplied, even for the
-ordinary one-argument call. The hot redisplay, line-layout, mode-line and
-frame helpers now use `case-lambda` fixed-arity clauses (the same
-behaviour, labelled "Host optimization (not in Emacs; DEPARTURES.md,
-2026-12-23 seventh pass)" at each definition):
-
-- `buffer.scm`: `buffer-local-value`, `local-variable-p`, `mode-name`,
-  `buffer-name`, `buffer-modified-tick`, `buffer-chars-modified-tick`,
-  `buffer-modified-p`.
-- `data.scm`: `default-value`.
-- `editfns.scm`: `char-after`, `char-before`, `pos-bol`, `pos-eol`,
-  `line-beginning-position`, `line-end-position`, `buffer-size`,
-  `text-editor-get-start-of-line`, `text-editor-get-end-of-line`.
-- `frame.scm`: `%display-of-value` helper; `frame-char-height`,
-  `frame-char-width`, `frame-root-window`, `window-pixel-height`/`-width`/
-  `-left`/`-top`, `window-left-column`, `window-top-line`,
-  `window-body-width`, `window-list`, `window-minibuffer-p`.
-- `indentc.scm`: `buffer-line-texts-at`, `window-truncates-lines?`,
-  `line-texts-rows`, `window-wraps?`, `window-line-slices-at`,
-  `%window-line-slices`, `%row-of-position`.
-- `xdisp.scm`: `expand-mode-line-string`, `face->attribute`,
-  `%display-line-measure`, `%line-pixel-measure`, `row-metrics`,
-  `line-slice-glyphs`, `clear-end-of-line-row!`, `draw-mode-line!`,
-  `format-mode-line`.
-
-The compiler note matters: Guile 3.0.11 rejects a zero-argument
-`case-lambda` clause `(() ...)`, so functions that accept no argument use
-a rest-only clause (or a dotted rest fallback for unusual arities) and
-fixed clauses for the common arities; tested under the compiler and
-interpreter. Benchmark `/tmp/alloc-edit.scm` (compiled, offscreen Gtk,
-self-insert at point): **33.4 KB/key -> ~28.0 KB/key** (about 0.97-1.1
-ms/key, load-dependent); parts7 shows the savings spread across scroll,
-display, update and mode-line.
-
-Targeted verification on the settled tree: `buffer-test` 60, `data-test`
-1, `editfns-test` 107, `frame-test` 37, `indentc-test` 19,
-`window-test` 51, `mode-line-test` 106, `tty-editor-test` 434,
-`pgtk-test` 240, `mouse-test` 92, `scroll-bar-test` 73,
-`tab-line-test` 38, `tab-bar-test` 56, `window-display-test` 38,
-`window-state-test` 65, `textprop-test` 51, `font-lock-test` 33, and pty
-`imports scratch scroll redisplay mode-line-eol cursor-once
-isearch-multiline region-highlight tab-line tab-bar truecolor narrow`
-12/12. `loadup-tests` is green; `imports.scm` did not change. On the settled
-tree the full suite is **314 suites, exit 0** (with `process-test` 60 and
-`tramp-test` 144 after the pty race note below); targeted pty checks are
-12/12 for the display subset and 6/6 for the process set (`process-output`,
-`comint`, `compile`, `shell`, `imports`, `scratch`). The full pty
-battery was not run.
-
-### The pty echo race in the first full run (same day)
-
-The first seventh-pass full battery had one failure, `tramp-test`'s
-terminal action under parallel load: it saw `"dumb\r\ndumb\n"` instead
-of `"dumb\n"`.  That was a real primitive race, not a test timing issue:
-`forkpty` returns to the parent before the child runs `%child-setup-tty`,
-so input sent immediately is echoed by the line discipline (with ONLCR's
-`\r\n`) and then by `cat` as well.  Emacs closes the window with its
-exec-monitor pipe (`process.c:2369`); `process.scm` now applies
-`%child-setup-tty` to the master in the parent before returning (the
-same termios call the C has at its DONT_REOPEN_PTY location,
-`process.c:2406`).  `test/process-test.scm` gained the immediate pty
-echo test; eight parallel `tramp-test` runs then passed with zero
-failures, and the second full suite is 314 suites, exit 0 (tramp-test
-144, process-test 60).
-
-## Cached geometry, cached line texts, and fewer per-call closures
-## (2026-12-23, eighth pass)
-
-Continues trimming the redisplay's allocations after the optional-argument
-pass. Every change is labelled "Host optimization (not in Emacs;
-DEPARTURES.md, 2026-12-23 eighth pass)" at its site:
-
-- **`ui/gtk/pgtk.scm`**: `pgtk-cell-size` returned a fresh `(WIDTH . HEIGHT)`
-  pair on every call and `face-metrics` a fresh pair for the frame font;
-  both are now immutable pairs cached and refreshed by
-  `pgtk-realize-font!` (the only place the cell/font metrics change). The
-  redisplay asks for them per row and per cursor step.
-- **`xdisp.scm`**: the two internal `define`s in
-  `mark-invisible-current-rows!` (`%mark-invisible-invalidate!`,
-  `%mark-invisible-first-crossing`) and the internal `tag` closure in
-  `%expand-mode-line-string-1` (`%mode-line-tag`) are top-level helpers;
-  they ran for every window on every `update-window!`/expansion and were
-  pure closure allocation.
-- **`subr.scm`**: `run-hook-with-args` has fixed arity clauses for zero,
-  one and two extra arguments (the pre-redisplay hook runs with one
-  window argument per window per redisplay), calling hook functions
-  directly instead of building a rest list and `apply`ing it. It now
-  imports `(scheme case-lambda)`; the rest-only `args` fallback is used
-  because Guile's `case-lambda` rejects dotted formals in a compiled
-  library.
-- **`indentc.scm`**: `line-display-texts` is memoized in the per-render
-  `*line-slices-cache*` table under a key naming buffer, line start, both
-  modification ticks, BEGV/ZV, default text properties and the buffer's
-  invisibility spec. `scroll-to-cursor!`, `display-window!` and the row
-  walks ask for the same line's text vector more than once in one
-  redisplay; each call allocated a fresh vector. Outside a render the
-  cache is `#f` and the wrapper is a plain call.
-
-Benchmark `/tmp/alloc-edit.scm` (compiled offscreen Gtk):
-**28.0 KB/key -> ~25.1 KB/key** (~0.9-1.1 ms/key, load-dependent). The
-day's passes have taken it from 43.9 KB/key to ~25.1 KB/key.
-
-Targeted verification on the settled tree: `subr-test` 148, `indentc-test`
-19, `pgtk-test` 240, `tty-editor-test` 434, `mode-line-test` 106,
-`window-test` 51, `frame-test` 37, `scroll-bar-test` 73, `mouse-test` 92,
-`font-lock-test` 33, `simple-test` 46, `textprop-test` 51; pty
-`imports scratch scroll redisplay mode-line-eol cursor-once
-isearch-multiline region-highlight tab-line tab-bar truecolor narrow
-process-output comint compile shell` 16/16. Full suite on the settled
-tree: **314 suites, exit 0**. Full pty battery not run.
-
-## Cached geometry, line cache and colour lookups (2026-12-23, ninth pass)
-
-Continues the redisplay allocation passes. Every change is labelled
-"Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23 ninth pass)"
-at its code site:
-
-- `xdisp.scm`: `render!` no longer allocates a fresh
-  `*line-slices-cache*` hash table per key. One `<line-cache>` record is
-  created with `make-line-slices-cache` and reused; a top-level render
-  advances it with `line-cache-next-generation!`, and a nested render
-  reuses the outer cache.
-- `indentc.scm`: the cache record is a weak `eq?` table of buffers, each
-  holding `#(generation texts-table slices-table)` with the two tables
-  `eqv?`-keyed by line start. Entries store their state fields beside
-  the answer and are compared/updated in place, so no key list is built
-  per lookup; the stored line-texts vector is reused when the line length
-  is unchanged; stale generations clear a buffer's tables lazily.
-  `%compute-window-line-slices` is the one uncached layout; exports
-  `make-line-slices-cache` and `line-cache-next-generation!` added (and
-  `imports.scm` regenerated/compiled).
-- `ui/gtk/pgtk.scm`: `colour->rgb` caches integer/name answers in a hash
-  table; non-default `face-metrics` returns a pair stored on the
-  face-font record instead of consing one per call.
-
-Benchmark `/tmp/alloc-edit.scm` (compiled offscreen Gtk): **~25.15 KB/key
--> ~21.94 KB/key** (steady after 10 warm keys ~18.8 -> ~18.3 KB/key).
-Targeted suites green: `indentc-test` 23 (four new cache rows), `pgtk-test`
-240, `tty-editor-test` 434, `mode-line-test` 106, `window-test` 51,
-`frame-test` 37, `mouse-test` 92, `scroll-bar-test` 73, `textprop-test` 51,
-`faces-test` 65, `xfaces-test` 19, `loadup-test` 16. Full suite on the
-settled tree: **314 suites, exit 0**; pty subset (imports scratch scroll
-redisplay mode-line-eol cursor-once isearch-multiline region-highlight
-tab-line tab-bar truecolor narrow process-output comint compile shell):
-**16/16**. The full pty battery was not run.
-
-## Mode-line allocation pass (2026-12-23, tenth pass)
-
-Continues the redisplay allocation passes. Every change is labelled
-"Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23 tenth pass)"
-at its site:
-
-- `xdisp.scm`: `%expand-mode-line-string-1`'s unpadded single-construct
-  branch merges the construct's properties and `mode-line-elt-no` into one
-  `propertize` (two copies of the string and its interval tree became
-  one); `mode-line-minor-modes` only accumulates non-empty lighters and
-  returns `""` when none are active; `mode-line-mule-info` returns a
-  prebuilt constant list (`mode-line-mule-info-value`); `mode-line-mode-name`
-  caches its propertized button string by mode-name string
-  (`%mode-line-mode-name-cache`); `mode-line-line-number` calls
-  `%count-lines` directly instead of allocating a per-call closure.
-- `xdisp.scm`: `%mode-line-face-runs` is a direct forward interval-tree
-  walk (`find-interval` then `next-interval`, coalescing equal faces) rather
-  than `text-property-list` followed by two reversed list builds. On the
-  mode-line draw probe `%mode-line-face-runs` fell from ~4,089 to ~418
-  B/call and `draw-mode-line!` from ~10,757 to ~2,240 B/call.
-
-Measured during the pass: `/tmp/alloc-cn.scm` (line movement) fell from
-~53.3 KB/key to ~44.7 KB/key after the face-run walk (mode-line-disabled
-baseline ~11.5 KB/key); `/tmp/alloc-edit.scm` is ~21.7 KB/key (~18.2
-steady after warm keys).
-
-Targeted suites green on the settled tree: `mode-line-test` 106,
-`indentc-test` 23, `faces-test` 65, `textprop-test` 51, `pgtk-test` 240,
-`tty-editor-test` 434, `mouse-test` 92, `tab-line-test` 38, `tab-bar-test`
-56, `window-test` 51, `window-state-test` 65, `loadup-test` 16.
-Full suite battery on the settled tree: **314 suites, exit 0**.
-The full pty battery was not run.
+Next: Phase 1 (glyph/row/matrix structures from dispextern.h, integer
+glyph characters), then the xdisp.c display iterator.

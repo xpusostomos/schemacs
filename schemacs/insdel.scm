@@ -155,7 +155,6 @@
     (only (schemacs buffer-text)
           buffer-text-base buffer-text-z
           buffer-text-beg-unchanged set!buffer-text-beg-unchanged
-          %buf-compute-unchanged!
           buffer-text-modiff set!buffer-text-chars-modiff
           buffer-text-substring buffer-text-delete!
           buffer-text-insert! buffer-text-insert-code-points!)
@@ -352,11 +351,13 @@
       (let ((text (text-editor-text buffer))
             (beg (buffer-text-base (text-editor-text buffer)))
             (z (buffer-text-z (text-editor-text buffer))))
-        ;; `BEG_UNCHANGED`/`END_UNCHANGED` are not touched here: the C's
-        ;; `invalidate_buffer_caches` only invalidates region caches, while
-        ;; the unchanged bounds are computed by `BUF_COMPUTE_UNCHANGED`
-        ;; when the change itself is made (gap moves in `buffer-text', and
-        ;; `modify-text`/`modify-text-properties`/`modify-overlay`).
+        ;; Nothing before the change is known to be unchanged any more -
+        ;; the C's `if (GPT - BEG < BEG_UNCHANGED) BEG_UNCHANGED = GPT -
+        ;; BEG` (`insdel.c:1608'). The `%l` cache reads this to decide
+        ;; whether the line number it remembers is still true.
+        (let ((prefix (- start beg)))
+          (when (< prefix (buffer-text-beg-unchanged text))
+            (set!buffer-text-beg-unchanged text prefix)))
         (let ((cache (%text-editor-newline-cache buffer)))
           (when cache
             (invalidate-region-cache cache beg z
@@ -874,14 +875,14 @@
       ;; (`insert_1_both`). Keeping the two apart is what stops a change
       ;; raising the counter twice.
       ;;
-      ;; **Not carried**: `bset_point_before_scroll`, which is the
+      ;; **Not carried**: `BUF_COMPUTE_UNCHANGED` (this tree keeps
+      ;; `beg_unchanged` but not its sibling `end_unchanged`, whose only
+      ;; readers are a redisplay that recomputes - and
+      ;; `invalidate-buffer-caches` has already shrunk `beg_unchanged` for
+      ;; this same range) and `bset_point_before_scroll`, which is the
       ;; redisplay's own bookkeeping.
       ;;--------------------------------------------------------------
       (prepare-to-modify-buffer start end)
-      ;; `BUF_COMPUTE_UNCHANGED (current_buffer, start - 1, end)`
-      ;; (`insdel.c:2088`), before the counter is raised.
-      (%buf-compute-unchanged! (text-editor-text (current-buffer))
-                               (- start 1) end)
       (record-first-change)
       (let ((text (text-editor-text (current-buffer))))
         (%text-editor-incr-modiff! (current-buffer) (- end start))
@@ -918,10 +919,9 @@
       ;; and one character out is the guard.
       ;;
       ;; **Not carried**: `check_markers` (an `ENABLE_CHECKING`-only walk),
-      ;; the byte lengths and anchors, and `treesit_record_change`, which
-      ;; the C's own comment says is the caller's. `BUF_COMPUTE_UNCHANGED`
-      ;; is done by the store's delete/insert below, as the C's gap moves
-      ;; and explicit checks do.
+      ;; the byte lengths and anchors, `BUF_COMPUTE_UNCHANGED`, and
+      ;; `treesit_record_change`, which the C's own comment says is the
+      ;; caller's.
       ;;--------------------------------------------------------------
       (let* ((buffer (current-buffer))
              (text (text-editor-text buffer))

@@ -20,7 +20,7 @@
   ;;
   ;; See LAYOUT-PLAN.txt for the rule this library is a step of.
   (import (oop goops) (scheme base)
-          (only (guile) make-hash-table make-weak-key-hash-table hash-ref hash-set! hashq-ref hashq-set! delq usleep)
+          (only (guile) make-hash-table hash-ref hash-set! delq usleep)
           (only (schemacs custom) define-custom))
 
   (export
@@ -65,13 +65,6 @@
    ensure-surface!
    update-window-begin!
    update-window-end!
-   ;; `FRAME_RIF (f)->scroll_run_hook` (`dispextern.h:3094`): move a band
-   ;; of already-drawn pixels from FROM-Y to TO-Y, X/WIDTH being the
-   ;; window's horizontal extent. The C takes `(w, struct run *)`; a run's
-   ;; current_y/desired_y are window-relative pixel positions there and
-   ;; this renderer's row y is already frame-relative, so the backend gets
-   ;; the two bands directly.
-   scroll-window-bits!
    draw-window-cursor!
    erase-window-cursor!
    ;; the terminal hooks, which are `struct terminal`'s `*_hook`
@@ -634,20 +627,6 @@ and the other strategic decisions made during redisplay."
     ;; The window being updated is done: Emacs's
     ;; `update_window_end_hook'. `(update-window-end! display)'.
 
-    (define-generic scroll-window-bits!)
-    ;; GNU Emacs's `scroll_run_hook` (`dispextern.h:3094`): copy the pixels
-    ;; of a band of the screen from FROM-Y to TO-Y, as
-    ;; `scrolling_window`'s run describes (`dispnew.c:5567`). The toolkit
-    ;; implementations take a window and a run (`pgtk_scroll_run`,
-    ;; `pgtkterm.c:3138`, copies with `pgtk_copy_bits`); the redisplay
-    ;; has already clipped the band to the window's text box, so the
-    ;; arguments are the frame coordinates of the band: X, WIDTH, FROM-Y,
-    ;; TO-Y, HEIGHT. A display that cannot copy answers #f and the caller
-    ;; draws the rows instead.
-    ;; `(scroll-window-bits! display x from-y to-y width height)`.
-    (define-method (scroll-window-bits! (d <display>) x from-y to-y width height)
-      #f)
-
     (define *mouse-event-keys*
       ;; The mouse events this tree's front ends make, by the symbol at
       ;; their head. GNU Emacs's `mouse-event-p' (`subr.el') answers the
@@ -992,28 +971,17 @@ and the other strategic decisions made during redisplay."
       ;; its cache at `FACE_CACHE_SIZE` and prunes least-used faces,
       ;; which is worth porting if the count ever becomes large.
       ;;--------------------------------------------------------------
-      (let* ((entry (let ((hit (assq display *realized-face-caches*)))
-                      (or hit
-                          (let ((e (cons display
-                                         (cons (make-hash-table)
-                                               (make-weak-key-hash-table)))))
-                            (set! *realized-face-caches*
-                                  (cons e *realized-face-caches*))
-                            e))))
-             (cache (cadr entry))
-             (fast (cddr entry)))
-        ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
-        ;; second pass).** The content table interns equal attribute
-        ;; lists; the fast weak-key table remembers the token for an
-        ;; attribute-list *object* already in it. A cached base (the
-        ;; default face, recomputed every draw) is the same object each
-        ;; call and skips hashing the whole plist.
-        (or (hashq-ref fast face-attrs)
-            (or (hash-ref cache face-attrs)
-                (let ((token (realize-face display face-attrs)))
-                  (hash-set! cache face-attrs token)
-                  (hashq-set! fast face-attrs token)
-                  token)))))
+      (let ((cache (let ((hit (assq display *realized-face-caches*)))
+                     (or (and hit (cdr hit))
+                         (let ((h (make-hash-table)))
+                           (set! *realized-face-caches*
+                                 (cons (cons display h)
+                                       *realized-face-caches*))
+                           h)))))
+        (or (hash-ref cache face-attrs)
+            (let ((token (realize-face display face-attrs)))
+              (hash-set! cache face-attrs token)
+              token))))
 
     (define (clear-realized-face-cache! display)
       ;; Drop DISPLAY's realized faces, so the next `lookup-face` makes

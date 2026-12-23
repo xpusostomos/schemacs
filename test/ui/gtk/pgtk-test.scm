@@ -17,7 +17,7 @@
 ;; chosen from it was wrong. Reading the rendered pixels is what sees it.
 ;;-------------------------------------------------------------
 (import
- (only (schemacs editfns) insert propertize delete-region)
+ (only (schemacs editfns) insert propertize)
  (scheme base)
  (scheme char)
  ;; `bytevector=?` is R7RS's but Guile's `(scheme base)` does not export
@@ -26,8 +26,7 @@
  (only (srfi srfi-13) string-contains)
  (only (guile) setvbuf delete-file getpid)
  (only (srfi 64) test-assert test-equal test-begin test-end)
- (only (oop goops) make compute-applicable-methods slot-set! slot-ref
-       define-class define-method)
+ (only (oop goops) make compute-applicable-methods slot-set!)
  (only (schemacs search) regexp-quote)
  (prefix (only (schemacs ui gtk pgtk)
                <pgtk-display> initialize-pgtk-faces! pgtk-write-screenshot!
@@ -76,15 +75,13 @@
  ;; text-area clip's check below.
  (only (schemacs glyph) make-glyph make-glyph-row
        glyph-row-ascent glyph-row-height glyph-row-y
-       glyph-row-start glyph-row-end
        glyph-row-enabled? glyph-row-displays-text?
        glyph-row-continued? glyph-row-continuation-line?
        glyph-row-glyphs glyph-row-used glyph-row-x glyph-pixel-width
        glyph-row-y glyph-row-height
        set-glyph-row-enabled!)
- (only (schemacs matrix) glyph-matrix-rows glyph-matrix-row-ref
-       window-desired-matrix window-current-matrix make-glyph-matrix
-       matrix-diff-rows)
+ (only (schemacs matrix) glyph-matrix-rows window-desired-matrix
+       window-current-matrix make-glyph-matrix matrix-diff-rows)
  (prefix (schemacs window) window:)
  
  (only (schemacs buffer) buffer-local-value set-buffer-local-value!
@@ -148,25 +145,6 @@
 
 (define (new-display)
   (let ((d (make pt:<pgtk-display>)))
-    (dn:current-display d)
-    (pt:initialize-pgtk-faces! d)
-    d))
-
-;; A display that records the pixel copies `scrolling_window` asks for -
-;; the scroll-copy test below checks both that the copy happened and that
-;; the pixels it produced are what a fresh render shows.
-(define-class <scroll-recording-display> (pt:<pgtk-display>)
-  (scroll-calls #:init-value '()))
-
-(define-method (dn:scroll-window-bits! (d <scroll-recording-display>)
-                                       x from-y to-y width height)
-  (slot-set! d 'scroll-calls
-             (cons (list x from-y to-y width height)
-                   (slot-ref d 'scroll-calls)))
-  (next-method))
-
-(define (new-recording-display)
-  (let ((d (make <scroll-recording-display>)))
     (dn:current-display d)
     (pt:initialize-pgtk-faces! d)
     d))
@@ -3439,149 +3417,3 @@
         (test-assert "C-x 1 on a scaled split paints the whole frame"
           (bytevector=? (cdr ref) (cdr (shot-bytes d))))))))
 (test-end "schemacs_pgtk_window_layout_redraw")
-
-(test-begin "schemacs_pgtk_scroll_copy")
-(let* ((d (new-recording-display))
-       (ed (allocate-buffer))
-       (frame (fr:new-frame-on d ed 24 80)))
-  ;; Fixed-width lines (21 bytes each) so the fifth line's start is
-  ;; arithmetic, and every line's text is distinct so each row has a
-  ;; unique anchor.
-  (with-current-buffer ed
-    (let loop ((i 0))
-      (when (< i 40)
-        (insert (string-append "line "
-                               (if (< i 10) "0" "")
-                               (number->string i)
-                               " abcdefghijkl\n"))
-        (loop (+ i 1)))))
-  (set-point ed 1)
-  ;; Eight one-line scrolls: each reuses the rows already laid out and
-  ;; builds only the newly revealed bottom row. Repeating matters - a
-  ;; reused row whose glyph records were shared rather than copied shows
-  ;; up only after later builds overwrite them.
-  (parameterize ((fr:*current-frame* frame))
-    (xd:redisplay-frames!)
-    (let loop ((i 1))
-      (when (<= i 8)
-        (fr:set-window-start! (fr:frame-selected-window frame)
-                              (+ 1 (* i 21)))
-        (xd:redisplay-frames!)
-        (loop (+ i 1)))))
-  (let ((scrolled (shot-bytes d)))
-    (test-assert "scrolling a window copies rows through scroll-window-bits!"
-      (pair? (slot-ref d 'scroll-calls)))
-    (test-assert "the copied rows' pixels are a fresh render's"
-      (let* ((dref (new-display))
-             (fref (fr:new-frame-on dref ed 24 80)))
-        (parameterize ((fr:*current-frame* fref))
-          (fr:set-window-start! (fr:frame-selected-window fref)
-                                (+ 1 (* 8 21)))
-          (xd:redisplay-frames!))
-        (let ((full (shot-bytes dref)))
-          (bytevector=? (cdr scrolled) (cdr full)))))))
-(test-end "schemacs_pgtk_scroll_copy")
-
-(test-begin "schemacs_pgtk_edit_reuse")
-(let* ((d (new-display))
-       (ed (allocate-buffer))
-       (frame (fr:new-frame-on d ed 24 80)))
-  (with-current-buffer ed
-    (let loop ((i 0))
-      (when (< i 40)
-        (insert (string-append "line "
-                               (if (< i 10) "0" "")
-                               (number->string i)
-                               " abcdefghijkl\n"))
-        (loop (+ i 1)))))
-  (set-point ed 1)
-  (parameterize ((fr:*current-frame* frame))
-    (xd:redisplay-frames!)
-    ;; The first edit moves the gap from the end of the buffer to the edit
-    ;; point; `BUF_COMPUTE_UNCHANGED` then records no unchanged tail, so
-    ;; this display only reuses from the top. It also leaves the gap at
-    ;; the edit point, which is the state ordinary typing is in.
-    (set-point ed 216)
-    (with-current-buffer ed (insert "X"))
-    (xd:redisplay-frames!)
-    ;; Now type one more character at the same place. Both the unchanged
-    ;; rows above the edited line and those below it are reused; only the
-    ;; edited line is laid out again.
-    (set-point ed 217)
-    (with-current-buffer ed (insert "Y"))
-    (xd:redisplay-frames!))
-  (let ((after (shot-bytes d)))
-    (test-assert "editing a line leaves the screen equal to a fresh render"
-      (let* ((dref (new-display))
-             (fref (fr:new-frame-on dref ed 24 80)))
-        (parameterize ((fr:*current-frame* fref))
-          (xd:redisplay-frames!))
-        (let ((full (shot-bytes dref)))
-          (bytevector=? (cdr after) (cdr full)))))
-    ;; The reused bottom rows must have had their buffer positions shifted
-    ;; by the two inserted characters; the screen alone cannot show a
-    ;; stale start position because the glyph content is unchanged.
-    (let* ((w (fr:frame-selected-window frame))
-           (m (window-current-matrix w))
-           (row20 (glyph-matrix-row-ref m 20)))
-      (test-equal "reused bottom rows carry their shifted buffer positions"
-                  423 (glyph-row-start row20)))))
-(test-end "schemacs_pgtk_edit_reuse")
-
-(define (edit-reuse-fresh-equal? ed d)
-  (let ((after (shot-bytes d)))
-    (let* ((dref (new-display))
-           (fref (fr:new-frame-on dref ed 24 80)))
-      (parameterize ((fr:*current-frame* fref))
-        (xd:redisplay-frames!))
-      (bytevector=? (cdr after) (cdr (shot-bytes dref))))))
-
-(test-begin "schemacs_pgtk_edit_reuse_shapes")
-;; Inserting a newline makes the changed region one screen row taller:
-;; the unchanged rows below shift down by a row and are reused.
-(let* ((d (new-display))
-       (ed (allocate-buffer))
-       (frame (fr:new-frame-on d ed 24 80)))
-  (with-current-buffer ed
-    (let loop ((i 0))
-      (when (< i 40)
-        (insert (string-append "line "
-                               (if (< i 10) "0" "")
-                               (number->string i)
-                               " abcdefghijkl\n"))
-        (loop (+ i 1)))))
-  (set-point ed 1)
-  (parameterize ((fr:*current-frame* frame))
-    (xd:redisplay-frames!)
-    (set-point ed 216)
-    (with-current-buffer ed (insert "X"))
-    (xd:redisplay-frames!)
-    (set-point ed 217)
-    (with-current-buffer ed (insert "\n"))
-    (xd:redisplay-frames!))
-  (test-assert "splitting a line leaves the screen equal to a fresh render"
-               (edit-reuse-fresh-equal? ed d)))
-;; Deleting a newline makes the changed region one row shorter; the
-;; fallback rebuilds the rows below the edit normally.
-(let* ((d (new-display))
-       (ed (allocate-buffer))
-       (frame (fr:new-frame-on d ed 24 80)))
-  (with-current-buffer ed
-    (let loop ((i 0))
-      (when (< i 40)
-        (insert (string-append "line "
-                               (if (< i 10) "0" "")
-                               (number->string i)
-                               " abcdefghijkl\n"))
-        (loop (+ i 1)))))
-  (set-point ed 1)
-  (parameterize ((fr:*current-frame* frame))
-    (xd:redisplay-frames!)
-    (set-point ed 231)
-    (with-current-buffer ed (insert "X"))
-    (xd:redisplay-frames!)
-    (with-current-buffer ed (delete-region 232 233))
-    (xd:redisplay-frames!))
-  (test-assert "joining two lines leaves the screen equal to a fresh render"
-               (edit-reuse-fresh-equal? ed d)))
-(test-end "schemacs_pgtk_edit_reuse_shapes")

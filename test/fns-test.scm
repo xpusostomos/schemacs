@@ -160,10 +160,8 @@
 
 ;; `line-number-at-pos' is that walk from `point-min' plus one, so the two
 ;; agree: 2 newlines before `point-max' is line 3.
-;; **The scan crosses the gap.** Inserting in the middle leaves the gap
-;; there, and the direct-store walk reads the text before the gap from
-;; the front of the store and the text after it from past `gpt` - the
-;; C's `display_count_lines` two-segment `memchr` walk.
+;; The scan crosses the gap: inserting in the middle leaves the gap
+;; there, and the count must see the inserted newline on the far side.
 (test-equal 3
   (with-text "a\nb\nc"
     (lambda ()

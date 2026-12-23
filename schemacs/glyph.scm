@@ -51,7 +51,6 @@
    glyph-row-hash set-glyph-row-hash!
    glyph-row-left-margin-text set-glyph-row-left-margin-text!
    glyph-row-right-margin-text set-glyph-row-right-margin-text!
-   glyph-row-has-overlay-strings? set-glyph-row-has-overlay-strings!
    glyph-row-enabled? set-glyph-row-enabled!
    glyph-row-mode-line? set-glyph-row-mode-line!
    glyph-row-truncated-on-right? set-glyph-row-truncated-on-right!
@@ -92,11 +91,8 @@
    glyph-row-cursor-in-fringe? set-glyph-row-cursor-in-fringe!
    glyph-row-start glyph-row-end
    set-glyph-row-start! set-glyph-row-end!
-   ;; `row_equal_p` and the hash it compares first. `row-content-equal?`
-   ;; is the C's own comparison (it does not compare `y`); `row-equal?`
-   ;; adds the y test its callers make, for the diff that skips an
-   ;; unchanged row.
-   row-equal? row-content-equal? row-hash copy-glyph-row!)
+   ;; `row_equal_p` and the hash it compares first
+   row-equal? row-hash)
 
   (begin
 
@@ -265,8 +261,7 @@
                        left-fringe-offset right-fringe-offset
                        fringe-bitmap-periodic overlay-arrow-bitmap
                        redraw-fringe-bitmaps cursor-in-fringe
-                       left-margin-text right-margin-text
-                       has-overlay-strings)
+                       left-margin-text right-margin-text)
       glyph-row?
       (glyphs        glyph-row-glyphs        set-glyph-row-glyphs!)
       (used          glyph-row-used          set-glyph-row-used!)
@@ -345,14 +340,7 @@
       (left-margin-text  glyph-row-left-margin-text
                          set-glyph-row-left-margin-text!)
       (right-margin-text glyph-row-right-margin-text
-                         set-glyph-row-right-margin-text!)
-      ;; This tree's row-level record of `any-strings?` from `build-row!`
-      ;; - whether overlay before/after strings inserted glyphs into the
-      ;; row, so the glyph index is no longer a straight buffer-column
-      ;; offset. The cursor fast path (`cursor-screen-position`) refuses
-      ;; such rows; `set_cursor_from_row` in the C walks glyph charpos.
-      (has-overlay-strings glyph-row-has-overlay-strings?
-                           set-glyph-row-has-overlay-strings!))
+                         set-glyph-row-right-margin-text!))
 
     (define (make-glyph-row glyphs used x y pixel-width ascent height
                             start end continuation-line)
@@ -367,124 +355,7 @@
                        0 0 #f #f
                        0 0 #f #f
                        0 0 #f 0
-                       #f #f #f #f #f))
-
-
-    (define (copy-glyph-row! dst src)
-      ;; GNU Emacs's `copy_row_except_pointers` (`dispnew.c`), plus the
-      ;; glyph storage: a desired row reusing a current row's content is
-      ;; a distinct record. The glyph records are copied too, not shared:
-      ;; `build-row!` passes a row's old glyph vector as its allocation
-      ;; pool and writes into those records (`%reset-glyph!`), so sharing
-      ;; them would let the next line build overwrite the current matrix's
-      ;; glyphs.
-      ;;--------------------------------------------------------------
-      ;; **The destination row's glyph records are reused, not replaced.**
-      ;; A reused row is copied on every keystroke for all the unchanged
-      ;; rows above and below an edit; allocating a fresh glyph record and
-      ;; vector slot for every cell was ~100 KB of garbage per keystroke
-      ;; (measured 545 KB/key overall, with GC half the cost). After the
-      ;; first swap dst's vector holds storage nobody else references -
-      ;; the same pool `build-row!` and `%reset-glyph!` already work over -
-      ;; so write the source's glyph fields into those records and only
-      ;; allocate when dst has no vector or one too short. Source and
-      ;; destination are always distinct rows (current vs desired) after
-      ;; `assign-row`'s pointer swap, so this cannot alias live glyphs.
-      ;;--------------------------------------------------------------
-      (let* ((src-glyphs (glyph-row-glyphs src))
-             (n (vector-length src-glyphs))
-             (old (glyph-row-glyphs dst))
-             (glyphs (if (and (vector? old) (>= (vector-length old) n))
-                         old
-                         (make-vector n #f))))
-        (let loop ((i 0))
-          (when (< i n)
-            (let ((g (vector-ref src-glyphs i))
-                  (slot (vector-ref glyphs i)))
-              (cond
-               ((not (glyph? g))
-                (when (glyph? slot) (vector-set! glyphs i #f)))
-               ((glyph? slot)
-                (set-glyph-char! slot (%glyph-char g))
-                (set-glyph-face-id! slot (glyph-face-id g))
-                (set-glyph-pixel-width! slot (glyph-pixel-width g))
-                (set-glyph-type! slot (glyph-type g))
-                (set-glyph-padding! slot (glyph-padding? g))
-                (set-glyph-voffset! slot (glyph-voffset g)))
-               (else
-                (vector-set! glyphs i
-                             (make-glyph (%glyph-char g)
-                                         (glyph-face-id g)
-                                         (glyph-pixel-width g)
-                                         (glyph-type g)
-                                         (glyph-padding? g)
-                                         (glyph-voffset g))))))
-            (loop (+ i 1))))
-        (set-glyph-row-glyphs! dst glyphs))
-      (set-glyph-row-used! dst (glyph-row-used src))
-      (set-glyph-row-x! dst (glyph-row-x src))
-      (set-glyph-row-y! dst (glyph-row-y src))
-      (set-glyph-row-pixel-width! dst (glyph-row-pixel-width src))
-      (set-glyph-row-ascent! dst (glyph-row-ascent src))
-      (set-glyph-row-height! dst (glyph-row-height src))
-      (set-glyph-row-start! dst (glyph-row-start src))
-      (set-glyph-row-end! dst (glyph-row-end src))
-      (set-glyph-row-hash! dst (glyph-row-hash src))
-      (set-glyph-row-enabled! dst (glyph-row-enabled? src))
-      (set-glyph-row-mode-line! dst (glyph-row-mode-line? src))
-      (set-glyph-row-truncated-on-right!
-       dst (glyph-row-truncated-on-right? src))
-      (set-glyph-row-continued! dst (glyph-row-continued? src))
-      (set-glyph-row-displays-text! dst (glyph-row-displays-text? src))
-      (set-glyph-row-ends-at-zv! dst (glyph-row-ends-at-zv? src))
-      (set-glyph-row-fill-line! dst (glyph-row-fill-line? src))
-      (set-glyph-row-continuation-line!
-       dst (glyph-row-continuation-line? src))
-      (set-glyph-row-visible-height! dst (glyph-row-visible-height src))
-      (set-glyph-row-truncated-on-left! dst (glyph-row-truncated-on-left? src))
-      (set-glyph-row-indicate-bob! dst (glyph-row-indicate-bob? src))
-      (set-glyph-row-indicate-top-line!
-       dst (glyph-row-indicate-top-line? src))
-      (set-glyph-row-indicate-eob! dst (glyph-row-indicate-eob? src))
-      (set-glyph-row-indicate-bottom-line!
-       dst (glyph-row-indicate-bottom-line? src))
-      (set-glyph-row-indicate-empty-line!
-       dst (glyph-row-indicate-empty-line? src))
-      (set-glyph-row-left-user-fringe-bitmap!
-       dst (glyph-row-left-user-fringe-bitmap src))
-      (set-glyph-row-right-user-fringe-bitmap!
-       dst (glyph-row-right-user-fringe-bitmap src))
-      (set-glyph-row-left-user-fringe-face!
-       dst (glyph-row-left-user-fringe-face src))
-      (set-glyph-row-right-user-fringe-face!
-       dst (glyph-row-right-user-fringe-face src))
-      (set-glyph-row-left-fringe-bitmap!
-       dst (glyph-row-left-fringe-bitmap src))
-      (set-glyph-row-right-fringe-bitmap!
-       dst (glyph-row-right-fringe-bitmap src))
-      (set-glyph-row-left-fringe-face!
-       dst (glyph-row-left-fringe-face src))
-      (set-glyph-row-right-fringe-face!
-       dst (glyph-row-right-fringe-face src))
-      (set-glyph-row-left-fringe-offset!
-       dst (glyph-row-left-fringe-offset src))
-      (set-glyph-row-right-fringe-offset!
-       dst (glyph-row-right-fringe-offset src))
-      (set-glyph-row-fringe-bitmap-periodic!
-       dst (glyph-row-fringe-bitmap-periodic? src))
-      (set-glyph-row-overlay-arrow-bitmap!
-       dst (glyph-row-overlay-arrow-bitmap src))
-      (set-glyph-row-redraw-fringe-bitmaps!
-       dst (glyph-row-redraw-fringe-bitmaps? src))
-      (set-glyph-row-cursor-in-fringe!
-       dst (glyph-row-cursor-in-fringe? src))
-      (set-glyph-row-left-margin-text!
-       dst (glyph-row-left-margin-text src))
-      (set-glyph-row-right-margin-text!
-       dst (glyph-row-right-margin-text src))
-      (set-glyph-row-has-overlay-strings!
-       dst (glyph-row-has-overlay-strings? src))
-      dst)
+                       #f #f #f #f))
 
     (define (row-hash row)
       ;; GNU Emacs's `hash_row` (`dispnew.c`): a checksum of the row's
@@ -551,7 +422,7 @@
             v
             (loop (+ i 1) (+ (* v 33) (char->integer (string-ref text i)))))))
 
-    (define (row-content-equal? a b)
+    (define (row-equal? a b)
       ;; GNU Emacs's `row_equal_p` (`dispnew.c:1272`): "Return true if the
       ;; glyph rows A and B have equal contents."
       ;;
@@ -559,17 +430,18 @@
       ;;   else if (a->hash != b->hash) return 0;
       ;;   else { compare each area's glyphs with GLYPH_EQUAL_P }
       ;;
-      ;; The C does not compare `y` here - its callers compare the y
-      ;; positions separately, and `scrolling_window` relies on that: two
-      ;; rows whose only difference is where they sit are equal content
-      ;; that can be copied from one band of the screen to the other.
-      ;; `row-equal?` below is the caller test the diff uses.
+      ;; The C also compares the geometry - `x`, `y`, `pixel_width` - in
+      ;; its caller, because a row that has moved must be redrawn even
+      ;; when its contents did not change. That test is here, for the same
+      ;; reason: it is about the row, and leaving it out is how a window
+      ;; that scrolled without an edit would keep its old picture.
       ;;--------------------------------------------------------------
       (if (eq? a b)
           #t
           (and (eqv? (glyph-row-hash a) (glyph-row-hash b))
                (eqv? (glyph-row-used a) (glyph-row-used b))
                (eqv? (glyph-row-x a) (glyph-row-x b))
+               (eqv? (glyph-row-y a) (glyph-row-y b))
                (eqv? (glyph-row-pixel-width a) (glyph-row-pixel-width b))
                (eq? (glyph-row-mode-line? a) (glyph-row-mode-line? b))
                (eq? (glyph-row-truncated-on-right? a)
@@ -612,8 +484,6 @@
                        (glyph-row-left-margin-text b))
                (equal? (glyph-row-right-margin-text a)
                        (glyph-row-right-margin-text b))
-               (eq? (glyph-row-has-overlay-strings? a)
-                    (glyph-row-has-overlay-strings? b))
                (eq? (glyph-row-indicate-bob? a)
                     (glyph-row-indicate-bob? b))
                (eq? (glyph-row-indicate-top-line? a)
@@ -630,14 +500,5 @@
                                            (vector-ref (glyph-row-glyphs b) i)))
                         #f)
                        (else (loop (+ i 1))))))))
-
-    (define (row-equal? a b)
-      ;; The full test a redisplay diff wants: equal content *and* the
-      ;; same screen y. GNU Emacs's `update_window_line` writes a row
-      ;; whose y moved even when `row_equal_p` says its contents are
-      ;; the same; `scrolling_window` is the one path that may copy
-      ;; such a row instead of writing it.
-      (and (eqv? (glyph-row-y a) (glyph-row-y b))
-           (row-content-equal? a b)))
 
     ))

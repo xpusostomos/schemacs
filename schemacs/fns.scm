@@ -51,9 +51,8 @@
     ;; the whole of `copy-sequence''s string arm - the C calls
     ;; `copy_intervals' and `set_string_intervals' there
     (only (schemacs intervals)
-          compare-string-intervals copy-intervals copy-intervals-with-tail
-          copy-concatenated-intervals
-          set-interval-object! set!string-intervals string-intervals)
+          compare-string-intervals copy-intervals set-interval-object!
+          set!string-intervals string-intervals)
     ;; `line-number-at-pos' is a DEFUN of this file and reads the buffer
     ;; through `point' (`PT') and the bounds, and its POSITION argument
     ;; may be a marker - the C's `MARKERP (position)' branch - so the
@@ -64,8 +63,7 @@
     ;; the characters themselves - `count_lines' is a walk over them, as
     ;; the C's `display_count_lines' is a walk over the buffer's bytes.
     (only (schemacs buffer-text)
-          buffer-text-ref buffer-text-base buffer-text-z buffer-text-for-each
-          buffer-text-store buffer-text-gpt buffer-text-gap-size)
+          buffer-text-ref buffer-text-base buffer-text-z buffer-text-for-each)
     (only (schemacs marker) marker-position markerp)
     ;; `copy-sequence`'s bool-vector arm - the C's `Fcopy_sequence`
     ;; copies one, and `copy-category-table` (category.c) copies the
@@ -80,7 +78,7 @@
     ;; gnulib's `lib/filevercmp.c'.
     (only (schemacs filevercmp) %filevercmp)
     (only (guile) LC_COLLATE LC_CTYPE logxor lognot logand logior ash
-          inexact->exact sin caddr cadddr hash-for-each u32vector-ref
+          inexact->exact sin caddr cadddr hash-for-each
           ;; The hash-table API below. `make-hash-table' and `sort' are
           ;; renamed because the Lisp-facing functions defined here keep
           ;; Emacs's names; the rest are called directly.
@@ -753,41 +751,12 @@
       ;; The answers are identical. `selective-display', the C's other
       ;; branch (where a `\r' also ends a line), is not ported.
       ;;--------------------------------------------------------------
-      ;; **The gap is stepped over, not walked through.** Emacs's
-      ;; `display_count_lines' scans with `memchr` up to `BUFFER_CEILING_OF`
-      ;; and recomputes the address on the other side of the gap; the
-      ;; analogous loop here reads the store directly in two contiguous
-      ;; ranges instead of calling `buffer-text-ref` (and its gap test)
-      ;; for every character. That call was 6% of the profile on a
-      ;; keystroke, because the mode line's `%l` counts from its cached
-      ;; base line to the window start on every redisplay.
-      (let* ((text (text-editor-text ed))
-             (base (buffer-text-base text))
-             (store (buffer-text-store text))
-             (gpt-idx (- (buffer-text-gpt text) base))
-             (gap (buffer-text-gap-size text))
-             (start (- from base))
-             (end (- to base)))
-        (let loop ((i start) (n 0))
+      (let ((text (text-editor-text ed)))
+        (let loop ((pos from) (n 0))
           (cond
-           ((>= i end) n)
-           ((< i gpt-idx)
-            (let ((stop (min end gpt-idx)))
-              (let scan ((k i) (n n))
-                (if (>= k stop)
-                    (loop stop n)
-                    (scan (+ k 1)
-                          (if (= (u32vector-ref store k) #x0a)
-                              (+ n 1)
-                              n))))))
-           (else
-            (let scan ((k i) (n n))
-              (if (>= k end)
-                  n
-                  (scan (+ k 1)
-                        (if (= (u32vector-ref store (+ k gap)) #x0a)
-                            (+ n 1)
-                            n)))))))))
+           ((>= pos to) n)
+           ((= (buffer-text-ref text pos) #x0a) (loop (+ pos 1) (+ n 1)))
+           (else (loop (+ pos 1) n))))))
 
     (define (line-number-at-pos . args)
       ;; GNU Emacs's `line-number-at-pos' (`fns.c:6688'), a DEFUN of this
@@ -884,52 +853,16 @@
           ;; Only a piece that carries properties is copied - the C's
           ;; `textprops' array holds only those - and each is copied at
           ;; the offset it went in at, which is what DELTA is.
-          ;;
-          ;; **The one-piece-at-offset-zero case copies the tree whole**,
-          ;; which is `concat`'s usual shape when padding a propertized
-          ;; string (`mode-line-pad` appends plain spaces to the mode line
-          ;; string). The general loop below walks every interval run and
-          ;; adds it to RESULT separately; copying the tree preserves the
-          ;; same runs and is what `intervals.c`'s `copy_intervals` does.
-          ;; Only a tree with no properties at all - a single default
-          ;; interval - is answered #f by `copy-intervals`, and then there
-          ;; is nothing to copy.
-          (let ((count 0) (first-offset #f) (first-piece #f))
-            (let scan ((ps pieces) (to 0))
-              (when (pair? ps)
-                (let ((piece (car ps)))
-                  (when (string-intervals piece)
-                    (set! count (+ count 1))
-                    (when (not first-piece)
-                      (set! first-piece piece)
-                      (set! first-offset to)))
-                  (scan (cdr ps) (+ to (string-length piece))))))
-            (cond
-             ((= count 0) result)
-             ((and (= count 1) (= first-offset 0))
-              (let* ((piece-length (string-length first-piece))
-                     (tail (- (string-length result) piece-length))
-                     (tree (if (> tail 0)
-                               (copy-intervals-with-tail
-                                (string-intervals first-piece)
-                                0 piece-length tail)
-                               (copy-intervals (string-intervals first-piece)
-                                               0 piece-length))))
-                (when tree
-                  (set-interval-object! tree result)
-                  (set!string-intervals result tree))
-                result))
-             (else
-              ;; **Host optimization (not in Emacs; DEPARTURES.md,
-              ;; 2026-12-23, "concat's interval tree built once" section).**
-              ;; Multiple (or shifted) propertized pieces: build the result
-              ;; tree from the pieces' runs in one pass. Emacs's `concat`
-              ;; adds each piece's `text_property_list` through
-              ;; `add_text_properties_from_list`, splitting and rebalancing
-              ;; the result tree once per run - for `format-mode-line`'s
-              ;; many-piece joins that was thousands of bytes per call.
-              (copy-concatenated-intervals result pieces)
-              result))))))
+          (let loop ((pieces pieces) (to 0))
+            (if (null? pieces)
+                result
+                (let ((piece (car pieces)))
+                  (if (string-intervals piece)
+                      (%add-text-properties-from-list
+                       result
+                       (%text-property-list piece 0 (string-length piece) #f)
+                       to))
+                  (loop (cdr pieces) (+ to (string-length piece)))))))))
 
     (define (vconcat . sequences)
       ;; GNU Emacs's `vconcat` (`fns.c:750`), which is `concat_to_vector`

@@ -28,32 +28,18 @@
     ;; customizable (see the declaration below).
     (only (schemacs custom) define-custom)
     (scheme base)
-    (scheme case-lambda)
     (only (schemacs character) char-width)
-
-    ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23 ninth
-    ;; pass).** The per-render line-texts/slices cache below uses these
-    ;; directly: `eq?` on the buffer, `eqv?` on the line start, and one
-    ;; reused table per buffer. Imported with `%line-` names so the
-    ;; Emacs-facing `make-hash-table` stays `(schemacs fns)`'s.
-    (rename (only (guile) make-hash-table hashq-ref hashq-set!
-                  hashv-ref hashv-set! hash-clear!
-                  make-weak-key-hash-table)
-            (make-hash-table %line-hash-table))
-
+    
     (only (schemacs buffer) buffer-tab-width current-buffer *current-buffer*
           ;; `FETCH_CHAR` (`buffer.h`) - the raw read of a named
           ;; buffer. It has no Lisp name, and it was the engine's
           ;; until 2026-10-13.
-          fetch-char buffer-pt buffer-z buffer-begv buffer-zv
+          fetch-char buffer-pt buffer-z
           ;; The line layout below reads the buffer's own
           ;; `truncate-lines' and `word-wrap', and moves point when
           ;; `vertical-motion' has walked.
           buffer-beg buffer-truncate-lines buffer-word-wrap set-point
-          buffer-modified-tick buffer-overlay-modified-tick
-          buffer-has-overlays?
           buffer-local-value set-buffer-local-value!)
-    (only (schemacs intervals) buffer-intervals *default-text-properties*)
     (only (schemacs editfns)
           delete-region forward-line goto-char insert-char point
           point-min point-max save-excursion
@@ -77,7 +63,7 @@
           char-display-glyph char-display-width display-text-width)
     ;; `%count-lines' is `xdisp.c:29903`'s and is `fns.c`'s here; the row
     ;; walk uses it for the `%l` cache's arithmetic.
-    (only (schemacs fns) %count-lines make-hash-table gethash puthash)
+    (only (schemacs fns) %count-lines)
     (only (schemacs textprop)
           get-text-property get-char-property text-prop-means-invisible
           next-single-property-change next-single-char-property-change
@@ -117,8 +103,6 @@
    *line-text-measure* *line-unit-width*
    *line-measure-function* *line-unit-width-function*
    *line-reserve-width* *line-reserve-width-function*
-   *line-slices-cache*
-   make-line-slices-cache line-cache-next-generation!
    %call-with-line-measure
    )
 
@@ -136,68 +120,6 @@
     ;; ^ One character cell in the same units: 9 on this Gtk display, 1
     ;; on a terminal. The row's right edge and its truncation marker are
     ;; one cell wide whatever the faces on the row are.
-
-    (define *line-slices-cache* (make-parameter #f))
-    ;; ^ `#f`, or a `<line-cache>` for the duration of one frame's redisplay
-    ;; (`render!` binds it). `scroll-to-cursor!` lays the cursor's line out
-    ;; to ask which screen row point is on (`%row-of-position`), and
-    ;; `display-window!` then lays the same line out again to build its
-    ;; slices; both calls happen with the buffer unchanged. Memoizing
-    ;; `%window-line-slices` by (buffer, line start, modification ticks,
-    ;; window geometry) answers the second from the first. A host
-    ;; optimization; the key names every input the slice walk reads.
-    ;;
-    ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23 ninth
-    ;; pass).** The cache is a record with one generation counter and a
-    ;; weak `eq?` table of buffers, each holding two `eqv?` tables keyed
-    ;; by line start. The old design built a nine- or twelve-element key
-    ;; list on every lookup; this reads the state fields off the stored
-    ;; entry and compares them directly. `render!` keeps one cache alive
-    ;; and calls `line-cache-next-generation!` at the start of a
-    ;; top-level render; a buffer's tables are cleared lazily the first
-    ;; time the buffer is touched in the new generation, so entries from
-    ;; earlier redisplays never match the new generation and each
-    ;; buffer's table stays bounded by the lines one render touched.
-    (define-record-type <line-cache>
-      (make-line-cache generation buffers)
-      line-cache?
-      (generation line-cache-generation set-line-cache-generation!)
-      (buffers line-cache-buffers))
-    (define (make-line-slices-cache)
-      ;; A fresh per-redisplay cache. BUFFERS is a weak `eq?` table keyed
-      ;; by the buffer object: `hashq-ref' and `hashq-set!' keep a buffer
-      ;; alive for no longer than it is alive itself, and a buffer reached
-      ;; again in the same generation is the same object with no key list
-      ;; built.
-      (make-line-cache 0 (make-weak-key-hash-table)))
-    (define (line-cache-next-generation! cache)
-      ;; Invalidate the cache's entries logically: every per-buffer table
-      ;; is cleared the next time its buffer is asked for. One increment
-      ;; and no per-buffer walk.
-      (set-line-cache-generation! cache (+ 1 (line-cache-generation cache)))
-      cache)
-    (define (%line-cache-buffer-entry cache ed)
-      ;; The per-buffer entry `#(GENERATION TEXTS-TABLE SLICES-TABLE)',
-      ;; cleared and refreshed when the cache generation has moved.
-      (let* ((buffers (line-cache-buffers cache))
-             (generation (line-cache-generation cache))
-             (entry (hashq-ref buffers ed)))
-        (if entry
-            (if (= (vector-ref entry 0) generation)
-                entry
-                (begin
-                  ;; Host optimization (not in Emacs; DEPARTURES.md,
-                  ;; 2026-12-23 ninth pass): clear in place, reuse both
-                  ;; tables and the entry vector.
-                  (hash-clear! (vector-ref entry 1))
-                  (hash-clear! (vector-ref entry 2))
-                  (vector-set! entry 0 generation)
-                  entry))
-            (let ((entry (vector generation
-                                 (%line-hash-table)
-                                 (%line-hash-table))))
-              (hashq-set! buffers ed entry)
-              entry))))
 
     (define *line-measure-function* (make-parameter #f))
     ;; ^ `(lambda (ed line-start texts) measure-or-#f)`, installed by
@@ -533,17 +455,12 @@
               mincol))))
 
 
-        (define (%line-display-texts-1 ed line-start reuse)
+    (define (line-display-texts ed line-start)
       ;; The line beginning at buffer position LINE-START as the vector of
       ;; texts described above, one entry per buffer column. LINE-START is
       ;; an engine position, which is what `get-text-property' takes; the
       ;; overlay layer is not consulted for `display`, because the C's
       ;; `handle_display_prop' reads the text property.
-      ;;
-      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
-      ;; ninth pass).** REUSE, when it is a vector of the same length as
-      ;; the line, is filled in place instead of allocating a new vector;
-      ;; the per-render cache passes its previous answer here.
       ;;
       ;; **The properties are read once per RUN, not once per
       ;; character.** GNU Emacs's `handle_stop` (`xdisp.c:3790`) computes
@@ -564,49 +481,10 @@
       ;; shows - Emacs's `set_buffer_internal` does the same around a
       ;; window's display (`display_mode_lines` and the row loop).
       (parameterize ((*current-buffer* ed))
-       (let* ((line-end (text-editor-get-end-of-line ed line-start))
-              (line-len (- line-end line-start)))
-        (if (<= line-len 0)
-            ;; A start past this restriction's end (a window on a
-            ;; narrowed buffer still carrying its old start): the old
-            ;; list walk's first test was true at once and answered the
-            ;; empty vector; `make-vector` on the negative difference
-            ;; raised instead.
-            (vector)
-            ;; **Host fast path (not in Emacs; DEPARTURES.md,
-            ;; 2026-12-23 third pass).** A buffer with no interval tree,
-            ;; no overlays and no default text properties has no
-            ;; `display`/`invisible` property anywhere: every column is
-            ;; its own character, so the fill below already knows the
-            ;; answer. The generic walk asks `get-text-property`,
-            ;; `get-char-property` and two `next-…-property-change`
-            ;; functions for the run, which for a plain line is ~0.6 KB
-            ;; of lookups on top of the vector.
-            (if (and (not (buffer-intervals ed))
-                     (not (buffer-has-overlays? ed))
-                     (null? (*default-text-properties*)))
-                (let ((vec (if (and (vector? reuse)
-                                   (= (vector-length reuse) line-len))
-                              reuse
-                              (make-vector line-len #f))))
-                  (let loop ((i 0))
-                    (if (>= i line-len)
-                        vec
-                        (begin
-                          (vector-set! vec i
-                                       (fetch-char ed (+ line-start i)))
-                          (loop (+ i 1))))))
-                (let ((vec (if (and (vector? reuse)
-                                   (= (vector-length reuse) line-len))
-                              reuse
-                              (make-vector line-len #f))))
-        ;; Fill the vector in place. The walk used to cons one cell per
-        ;; character and reverse the list into this vector; a line laid
-        ;; out by the redisplay is 60-100 cells, and the pair cells plus
-        ;; the reverse were ~1.5 KB of a row's build.
-        (let loop ((i 0))
-          (if (>= i line-len)
-              vec
+       (let ((line-end (text-editor-get-end-of-line ed line-start)))
+        (let loop ((i 0) (acc '()))
+          (if (>= (+ line-start i) line-end)
+              (list->vector (reverse acc))
               (let* ((pos (+ line-start i))
                      (prop (get-text-property pos 'display ed))
                      ;; **`invisible` text is zero columns wide.**
@@ -648,7 +526,7 @@
                        ((string? prop) prop)
                        ;; `(left-fringe BITMAP [FACE])' and its right
                        ;; twin: `handle_single_display_spec'
-                       ;; (`xdisp.c:6378`) advances the iterator across
+                       ;; (`xdisp.c:6378') advances the iterator across
                        ;; the covered text and produces no character
                        ;; glyph - the bitmap is a FRINGE_BITMAP glyph for
                        ;; the row's fringe, which `build-row!` puts on the
@@ -668,75 +546,34 @@
                        ((= invisible 1) "")
                        ((= invisible 2) (if ellipsis "..." ""))
                        (else (fetch-char ed pos)))))
-                (vector-set! vec i text)
-                (let fill ((p (+ pos 1)))
-                  (when (< p stop)
-                    (vector-set!
-                     vec (- p line-start)
-                     ;; The rest of the run: the same answer, so only
-                     ;; the character itself is read here.
-                     (cond
-                      ((string? prop) prop)
-                      ((and (pair? prop)
-                            (memq (car prop)
-                                  '(left-fringe right-fringe)))
-                       "")
-                      ((and (pair? prop)
-                            (pair? (car prop))
-                            (eq? (car (car prop)) 'margin))
-                       "")
-                      ((= invisible 1) "")
-                      ((= invisible 2) "")
-                      (else (fetch-char ed p))))
-                    (fill (+ p 1))))
-                (loop (- stop line-start)))))))))))
-    (define (line-display-texts ed line-start)
-      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
-      ;; eighth and ninth passes).** Memoized in the per-render
-      ;; `*line-slices-cache*`: `scroll-to-cursor!`, `display-window!` and
-      ;; the row walks ask for the same line's texts more than once in one
-      ;; redisplay, and each call allocates the line's full vector. The
-      ;; entry keeps the inputs the walk reads (both modification ticks,
-      ;; the accessible bounds, default text properties and the
-      ;; invisibility spec) beside the vector and compares them directly;
-      ;; a stored entry is reused in place. #f outside a render makes this
-      ;; a plain call.
-      ;;--------------------------------------------------------------
-      (let ((cache (*line-slices-cache*)))
-        (if (not cache)
-            (%line-display-texts-1 ed line-start #f)
-            (let* ((entry (%line-cache-buffer-entry cache ed))
-                   (table (vector-ref entry 1))
-                   (stored (hashv-ref table line-start #f))
-                   (mod (buffer-modified-tick ed))
-                   (om (buffer-overlay-modified-tick ed))
-                   (begv (buffer-begv ed))
-                   (zv (buffer-zv ed))
-                   (dtp (*default-text-properties*))
-                   (spec (buffer-local-value ed 'buffer-invisibility-spec #t)))
-              (if (and stored
-                       (= (vector-ref stored 0) mod)
-                       (= (vector-ref stored 1) om)
-                       (= (vector-ref stored 2) begv)
-                       (= (vector-ref stored 3) zv)
-                       (equal? (vector-ref stored 4) dtp)
-                       (equal? (vector-ref stored 5) spec))
-                  (vector-ref stored 6)
-                  (let ((res (%line-display-texts-1 ed line-start
-                                                   (and stored (vector-ref stored 6)))))
-                    (if stored
-                        (begin
-                          (vector-set! stored 0 mod)
-                          (vector-set! stored 1 om)
-                          (vector-set! stored 2 begv)
-                          (vector-set! stored 3 zv)
-                          (vector-set! stored 4 dtp)
-                          (vector-set! stored 5 spec)
-                          (vector-set! stored 6 res))
-                        (hashv-set! table line-start
-                                    (vector mod om begv zv dtp spec res)))
-                    res))))))
-    (define (%buffer-line-texts-at-1 window line-start buffer-arg)
+                (loop (- stop line-start)
+                      (let fill ((p pos) (acc acc))
+                        (if (>= p stop)
+                            acc
+                            (fill (+ p 1)
+                                  (cons
+                                   (if (= p pos)
+                                       text
+                                       ;; The rest of the run: the same
+                                       ;; answer, so only the character
+                                       ;; itself is read here.
+                                       (cond
+                                        ((string? prop) prop)
+                                        ((and (pair? prop)
+                                              (memq (car prop)
+                                                    '(left-fringe
+                                                      right-fringe)))
+                                         "")
+                                        ((and (pair? prop)
+                                              (pair? (car prop))
+                                              (eq? (car (car prop)) 'margin))
+                                         "")
+                                        ((= invisible 1) "")
+                                        ((= invisible 2) "")
+                                        (else (fetch-char ed p))))
+                                   acc)))))))))))
+
+    (define (buffer-line-texts-at window line-start . args)
       ;; The texts of the line beginning at buffer position LINE-START in
       ;; WINDOW. This is the form everything in this file uses: a walk
       ;; that is stepping through a window's lines has the position
@@ -747,16 +584,8 @@
       ;; given as such** (`vertical-motion` measures a buffer that the
       ;; window need not be showing - Emacs's `tab-line-auto-hscroll` is
       ;; the caller that does). Default: the window's own.
-      (line-display-texts buffer-arg
+      (line-display-texts (if (pair? args) (car args) (window-buffer window))
                           line-start))
-    (define buffer-line-texts-at
-      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
-      ;; seventh pass).** Fixed clauses avoid a rest list per call.
-      (case-lambda
-       ((window line-start)
-        (%buffer-line-texts-at-1 window line-start (window-buffer window)))
-       ((window line-start buffer)
-        (%buffer-line-texts-at-1 window line-start buffer))))
 
     (define (buffer-line-texts window line-index)
       ;; The texts of LINE-INDEX's line in WINDOW, or #f when the buffer
@@ -930,7 +759,7 @@
              (= (window-pixel-width window)
                 (window-pixel-width (frame-root-window frame))))))
 
-    (define (%window-truncates-lines-1 window buffer)
+    (define (window-truncates-lines? window . args)
       ;; Whether WINDOW cuts long lines off instead of continuing them:
       ;; the `it->line_wrap' test at the top of GNU Emacs's
       ;; `init_iterator' (`xdisp.c':3414), which asks four things.
@@ -951,7 +780,8 @@
       ;; and it wraps when all four hold, at a word when `word-wrap' is
       ;; set and at the edge otherwise.
       ;;--------------------------------------------------------------
-      (let ((ptw (buffer-local-value buffer
+      (let ((ptw (buffer-local-value (if (pair? args) (car args)
+                                         (window-buffer window))
                                      'truncate-partial-width-windows
                                      (*truncate-partial-width-windows*)))
             (cols (window-width window)))
@@ -959,13 +789,9 @@
             (not (and (or (window-full-width? window)
                           (not ptw)
                           (and (exact-integer? ptw) (<= ptw cols)))
-                      (not (buffer-truncate-lines buffer)))))))
-    (define window-truncates-lines?
-      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
-      ;; seventh pass).** Fixed clauses avoid a rest list per call.
-      (case-lambda
-       ((window) (%window-truncates-lines-1 window (window-buffer window)))
-       ((window buffer) (%window-truncates-lines-1 window buffer))))
+                      (not (buffer-truncate-lines
+                            (if (pair? args) (car args)
+                                (window-buffer window)))))))))
 
     (define (string->texts str)
       ;; STR's characters as a texts vector - what `line-display-texts'
@@ -990,7 +816,7 @@
       ;;--------------------------------------------------------------
       (line-texts-rows (string->texts line-string) width wrap? word-wrap?))
 
-    (define (%line-texts-rows-1 texts width wrap? word-wrap? have-reserve? reserve-arg)
+    (define (line-texts-rows texts width wrap? word-wrap? . args)
       ;; The screen rows TEXTS is drawn on, each a `(FIRST . LAST)'
       ;; pair of *buffer* columns. One row when the line is truncated or
       ;; short enough; several when it wraps.
@@ -1008,8 +834,8 @@
       ;;--------------------------------------------------------------
       (let* ((unit (*line-unit-width*))
              (len (vector-length texts))
-             (reserve (if have-reserve?
-                          reserve-arg
+             (reserve (if (pair? args)
+                          (car args)
                           (or (*line-reserve-width*) unit)))
              (reserve-width (cond ((number? reserve) reserve)
                                   (reserve (or (*line-reserve-width*) unit))
@@ -1044,16 +870,6 @@
                                    (char=? entry #\space))
                               i space)
                           rows))))))))))
-    (define line-texts-rows
-      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
-      ;; seventh pass).** Fixed clauses avoid a rest-list allocation for
-      ;; the common four/five argument calls (`%window-line-slices` asks
-      ;; this per wrapped line).
-      (case-lambda
-       ((texts width wrap? word-wrap?)
-        (%line-texts-rows-1 texts width wrap? word-wrap? #f #f))
-       ((texts width wrap? word-wrap? reserve)
-        (%line-texts-rows-1 texts width wrap? word-wrap? #t reserve))))
 
     (define (hscroll-line-slice window texts)
       ;; The `(FIRST . LAST)' buffer columns an hscrolled window shows of
@@ -1115,16 +931,10 @@
             (cons start i))
            (else (loop (+ i 1) start))))))
 
-    (define window-wraps?
+    (define (window-wraps? window . args)
       ;; Whether WINDOW lays a long line out over several screen rows.
       ;;--------------------------------------------------------------
-      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
-      ;; seventh pass).** Fixed clauses avoid a rest list and the
-      ;; `apply` of the previous implementation.
-      (case-lambda
-       ((window) (not (window-truncates-lines? window)))
-       ((window buffer) (not (window-truncates-lines? window buffer)))
-       ((window buffer . more) (not (window-truncates-lines? window buffer)))))
+      (not (apply window-truncates-lines? window args)))
 
     (define (window-line-rows-at window line-start)
       ;; How many screen rows the line beginning at LINE-START takes in
@@ -1179,7 +989,7 @@
                              (or (*line-reserve-width*) (*line-unit-width*))
                              0))))))))
 
-    (define (%window-line-slices-at-1 window line-start ed)
+    (define (window-line-slices-at window line-start . args)
       ;; The `(FIRST . LAST)' buffer columns of each screen row the line
       ;; beginning at LINE-START takes in WINDOW - the rows to draw, in
       ;; order.
@@ -1195,20 +1005,12 @@
       ;; then end-of-line" report on a Magit status buffer whose section
       ;; was collapsed.
       ;;--------------------------------------------------------------
-      (let ((ed ed))
+      (let ((ed (if (pair? args) (car args) (window-buffer window))))
         (let ((texts (and (= (%visible-line-start ed line-start) line-start)
-                          (buffer-line-texts-at window line-start ed))))
+                          (apply buffer-line-texts-at window line-start args))))
           (if texts
-              (%window-line-slices window texts line-start ed)
+              (apply %window-line-slices window texts line-start args)
               '()))))
-    (define window-line-slices-at
-      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
-      ;; seventh pass).** Fixed clauses avoid a rest list per call.
-      (case-lambda
-       ((window line-start)
-        (%window-line-slices-at-1 window line-start (window-buffer window)))
-       ((window line-start ed)
-        (%window-line-slices-at-1 window line-start ed))))
 
     (define (window-line-slices window line-index)
       ;; `window-line-slices-at' for a caller with a line number and no
@@ -1219,87 +1021,29 @@
             (window-line-slices-at window start)
             '())))
 
-    (define (%compute-window-line-slices window ed line-start texts
-                                         wraps? word-wrap reserve)
-      ;; The layout itself, without the cache. Split out so the cached
-      ;; path does not carry a repeated copy of it; used directly when
-      ;; `*line-slices-cache*` is #f (outside a render).
-      (%call-with-line-measure
-       window ed line-start texts
-       (lambda ()
-         (cond ((and (not wraps?) (> (%window-hscroll window) 0))
-                (list (hscroll-line-slice window texts)))
-               (else
-                (line-texts-rows texts (window-box-width window)
-                                 wraps? word-wrap reserve))))))
-
-    (define (%window-line-slices-1 window texts line-start ed)
+    (define (%window-line-slices window texts line-start . args)
       ;; `window-line-slices' over texts already in hand. The row walk
       ;; computes them itself, beside the line's buffer position, so that
       ;; a line with a `display' property is walked for it once.
-      ;;
-      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
-      ;; ninth pass).** The per-render cache entry keeps the geometry
-      ;; and tick fields beside the slices and is compared in place; the
-      ;; old frozen key list is not built.
       ;;--------------------------------------------------------------
-      (let* ((ed ed)
-             (wraps? (window-wraps? window ed))
-             (word-wrap (buffer-word-wrap ed))
-             (reserve (if (zero? (window-right-fringe-width window))
-                          (or (*line-reserve-width*) (*line-unit-width*))
-                          0))
-             (cache (*line-slices-cache*)))
-        (if (not cache)
-            (%compute-window-line-slices window ed line-start texts
-                                         wraps? word-wrap reserve)
-            (let* ((entry (%line-cache-buffer-entry cache ed))
-                   (table (vector-ref entry 2))
-                   (stored (hashv-ref table line-start #f))
-                   (mod (buffer-modified-tick ed))
-                   (om (buffer-overlay-modified-tick ed))
-                   (boxw (window-box-width window))
-                   (lf (window-left-fringe-width window))
-                   (rf (window-right-fringe-width window))
-                   (hscroll (%window-hscroll window)))
-              (if (and stored
-                       (= (vector-ref stored 0) mod)
-                       (= (vector-ref stored 1) om)
-                       (= (vector-ref stored 2) boxw)
-                       (= (vector-ref stored 3) lf)
-                       (= (vector-ref stored 4) rf)
-                       (eq? (vector-ref stored 5) wraps?)
-                       (eq? (vector-ref stored 6) word-wrap)
-                       (= (vector-ref stored 7) hscroll)
-                       (= (vector-ref stored 8) reserve))
-                  (vector-ref stored 9)
-                  (let ((res
-                         (%compute-window-line-slices
-                          window ed line-start texts wraps? word-wrap reserve)))
-                    (if stored
-                        (begin
-                          (vector-set! stored 0 mod)
-                          (vector-set! stored 1 om)
-                          (vector-set! stored 2 boxw)
-                          (vector-set! stored 3 lf)
-                          (vector-set! stored 4 rf)
-                          (vector-set! stored 5 wraps?)
-                          (vector-set! stored 6 word-wrap)
-                          (vector-set! stored 7 hscroll)
-                          (vector-set! stored 8 reserve)
-                          (vector-set! stored 9 res))
-                        (hashv-set! table line-start
-                                    (vector mod om boxw lf rf wraps? word-wrap
-                                            hscroll reserve res)))
-                    res))))))
-    (define %window-line-slices
-      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
-      ;; seventh pass).** Fixed clauses avoid a rest list per call.
-      (case-lambda
-       ((window texts line-start)
-        (%window-line-slices-1 window texts line-start (window-buffer window)))
-       ((window texts line-start ed)
-        (%window-line-slices-1 window texts line-start ed))))
+      (%call-with-line-measure
+       window (if (pair? args) (car args) (window-buffer window))
+       line-start texts
+       (lambda ()
+         (cond ((and (not (window-wraps? window))
+                     (> (%window-hscroll window) 0))
+                (list (hscroll-line-slice window texts)))
+               (else
+                (line-texts-rows
+                 texts
+                 (window-box-width window)
+                 (apply window-wraps? window args)
+                 (buffer-word-wrap
+                  (if (pair? args) (car args)
+                      (window-buffer window)))
+                 (if (zero? (window-right-fringe-width window))
+                     (or (*line-reserve-width*) (*line-unit-width*))
+                     0)))))))
 
     (define (rows-above window line-start)
       ;; How many screen rows the lines between WINDOW's top and the line
@@ -1326,7 +1070,7 @@
               ((< column (cdr (car rest))) k)
               (else (loop (cdr rest) (+ k 1))))))
 
-    (define (%row-of-position-1 window line-start column ed)
+    (define (%row-of-position window line-start column . args)
       ;; Which screen row of the line beginning at LINE-START the buffer
       ;; column COLUMN is drawn on.
       ;;
@@ -1337,19 +1081,11 @@
       ;; `rows-row-of-column' answers 0 there, which is where the cursor
       ;; never is at the callers it was written for.
       ;;--------------------------------------------------------------
-      (let loop ((rest (window-line-slices-at window line-start ed))
+      (let loop ((rest (apply window-line-slices-at window line-start args))
                  (k 0))
         (cond ((null? rest) (max 0 (- k 1)))
               ((< column (cdr (car rest))) k)
               (else (loop (cdr rest) (+ k 1))))))
-    (define %row-of-position
-      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
-      ;; seventh pass).** Fixed clauses avoid a rest list per call.
-      (case-lambda
-       ((window line-start column)
-        (%row-of-position-1 window line-start column (window-buffer window)))
-       ((window line-start column ed)
-        (%row-of-position-1 window line-start column ed))))
 
     (define (%row-beginning line row-slices k)
       ;; The buffer position of the first character drawn on row K of the
@@ -1523,15 +1259,7 @@
       ;; hidden. A run with ellipsis (value 2) is not skipped: Emacs
       ;; draws its "..." and keeps the line.
       ;;--------------------------------------------------------------
-      ;; **Host fast path (not in Emacs; DEPARTURES.md, 2026-12-23
-      ;; fourth pass).** A plain buffer has no `invisible` property, so
-      ;; no line can be skipped; return POS without asking
-      ;; `get-char-property`.
-      (if (and (not (buffer-intervals ed))
-               (not (buffer-has-overlays? ed))
-               (null? (*default-text-properties*)))
-          pos
-          (let loop ((p pos))
+      (let loop ((p pos))
         (if (>= p (buffer-z ed))
             p
             (let* ((eol (text-editor-get-end-of-line ed p))
@@ -1549,7 +1277,7 @@
                                     p 'invisible ed eol)))
                          (or (not next) (>= next eol))))
                   (loop (+ eol 1))
-                  p))))))
+                  p)))))
 
     (define (line-next-start ed line-start)
       ;; Where the line after the one at LINE-START begins, or #f when it

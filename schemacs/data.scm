@@ -13,7 +13,6 @@
 
   (import
     (scheme base)
-    (scheme case-lambda)
     (scheme char)
     ;; The global value table is a Guile hash table, as the coding system
     ;; registry is - `hashq-get-handle` is the one that tells a stored
@@ -364,7 +363,7 @@
     ;; reads `default-value`, which is what tells one shared value from
     ;; a slot in each buffer's own table (`buffer-local-value`).
 
-    (define default-value
+    (define (default-value symbol . args)
       ;; GNU Emacs's `default-value` (`data.c:2198`): "Return the default
       ;; value of SYMBOL. This is the value that is seen in buffers that
       ;; do not have their own values for this variable."
@@ -375,21 +374,11 @@
       ;; variable registry to name the symbol in the message; a caller
       ;; that has a default to offer - which is every caller here - gets
       ;; it, and the difference is named rather than faked.
-      ;;
-      ;; **Host optimization (not in Emacs; DEPARTURES.md, 2026-12-23
-      ;; seventh pass).** Fixed clauses avoid a rest list per lookup.
       ;;--------------------------------------------------------------
-      (case-lambda
-       ((symbol)
-        (let ((entry (hashq-get-handle *default-values* symbol)))
-          (cond (entry (cdr entry))
-                (else #f))))
-       ((symbol default)
-        (let ((entry (hashq-get-handle *default-values* symbol)))
-          (if entry (cdr entry) default)))
-       ((symbol default . more)
-        (let ((entry (hashq-get-handle *default-values* symbol)))
-          (if entry (cdr entry) default)))))
+      (let ((entry (hashq-get-handle *default-values* symbol)))
+        (cond (entry (cdr entry))
+              ((pair? args) (car args))
+              (else #f))))
 
     (define (set-default symbol value)
       ;; GNU Emacs's `set-default` (`data.c:2213`): "Set the default

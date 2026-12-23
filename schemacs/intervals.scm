@@ -153,8 +153,6 @@
    reproduce-tree
    reproduce-tree-object
    copy-intervals
-   copy-intervals-with-tail
-   copy-concatenated-intervals
    make-buffer-string
    copy-intervals-to-string
    graft-intervals-into-buffer
@@ -627,33 +625,34 @@
       ;; "would the difference after the rotation be smaller than the
       ;; difference now", which is why this is not a height rule.
       ;;--------------------------------------------------------------
-      (let ((old-diff (- (interval-left-total-length i)
-                         (interval-right-total-length i))))
-        (cond
-         ((> old-diff 0)
-          ;; Since the left child is longer, there must be one.
-          (let* ((left (interval-left i))
-                 (new-diff (- (+ (- (interval-total-length i)
-                                    (interval-total-length left))
-                                 (interval-right-total-length left))
-                              (interval-left-total-length left))))
-            (if (>= (abs new-diff) old-diff)
-                i
-                (let ((rotated (rotate-right i)))
-                  (balance-an-interval (interval-right rotated))
-                  (balance-an-interval rotated)))))
-         ((< old-diff 0)
-          (let* ((right (interval-right i))
-                 (new-diff (- (+ (- (interval-total-length i)
-                                    (interval-total-length right))
-                                 (interval-left-total-length right))
-                              (interval-right-total-length right))))
-            (if (>= (abs new-diff) (- old-diff))
-                i
-                (let ((rotated (rotate-left i)))
-                  (balance-an-interval (interval-left rotated))
-                  (balance-an-interval rotated)))))
-         (else i))))
+      (let loop ((i i))
+        (let ((old-diff (- (interval-left-total-length i)
+                           (interval-right-total-length i))))
+          (cond
+           ((> old-diff 0)
+            ;; Since the left child is longer, there must be one.
+            (let* ((left (interval-left i))
+                   (new-diff (- (+ (- (interval-total-length i)
+                                      (interval-total-length left))
+                                   (interval-right-total-length left))
+                                (interval-left-total-length left))))
+              (if (>= (abs new-diff) old-diff)
+                  i
+                  (let ((rotated (rotate-right i)))
+                    (balance-an-interval (interval-right rotated))
+                    (loop rotated)))))
+           ((< old-diff 0)
+            (let* ((right (interval-right i))
+                   (new-diff (- (+ (- (interval-total-length i)
+                                      (interval-total-length right))
+                                   (interval-left-total-length right))
+                                (interval-right-total-length right))))
+              (if (>= (abs new-diff) (- old-diff))
+                  i
+                  (let ((rotated (rotate-left i)))
+                    (balance-an-interval (interval-left rotated))
+                    (loop rotated)))))
+           (else i)))))
 
     (define (balance-possible-root-interval interval)
       ;; GNU Emacs's `balance_possible_root_interval': balance INTERVAL,
@@ -663,25 +662,16 @@
       ;;--------------------------------------------------------------
       (cond
        ((interval-object interval)
-        ;; The root already belongs to its object, and `interval-object`
-        ;; reads that from the weak vector in `up`. When balancing leaves
-        ;; the root in place, re-storing the owner and the tree pointer
-        ;; only allocated (a new weak vector per `find-interval`, ~256
-        ;; bytes a call - `equal-including-properties` and every property
-        ;; lookup pay it). Only a rotation that changed the root needs it.
         (let* ((owner (interval-object interval))
                (balanced (balance-an-interval interval)))
-          (if (eq? balanced interval)
-              balanced
-              (begin
-                (set-interval-object! balanced owner)
-                ;; The rotation may have made a different node the root,
-                ;; so the object has to be told which one it is now - the
-                ;; C's `set_buffer_intervals (XBUFFER (parent), interval)`.
-                ;; Without this the buffer goes on pointing at the old
-                ;; root, and every later lookup starts from the wrong node.
-                (set-object-intervals owner balanced)
-                balanced))))
+          (set-interval-object! balanced owner)
+          ;; The rotation may have made a different node the root, so the
+          ;; object has to be told which one it is now - the C's
+          ;; `set_buffer_intervals (XBUFFER (parent), interval)'. Without
+          ;; this the buffer goes on pointing at the old root, and every
+          ;; later lookup starts from the wrong node.
+          (set-object-intervals owner balanced)
+          balanced))
        ((not (interval-parent? interval)) interval)
        (else (balance-an-interval interval))))
 
@@ -768,35 +758,6 @@
       (let ((object (and source (interval-object source))))
         (if object (object-beg-position object) 0)))
 
-    (define (%find-interval-loop tree relative position)
-      ;; The descent of `find-interval', as a top-level procedure so the
-      ;; per-search recursion allocates no closure (a named `let` here
-      ;; was 80 bytes on every property lookup, and interval lookups run
-      ;; per character through the redisplay).
-      ;;--------------------------------------------------------------
-      (cond
-       ((< relative (interval-left-total-length tree))
-        (%find-interval-loop (interval-left tree) relative position))
-       ((and (interval-right tree)
-             (>= relative
-                 (- (interval-total-length tree)
-                    (interval-right-total-length tree))))
-        (%find-interval-loop
-         (interval-right tree)
-         (- relative
-            (- (interval-total-length tree)
-               (interval-right-total-length tree)))
-         position))
-       (else
-        ;; Settled. `(- position relative)' is the absolute position of
-        ;; the left edge of the subtree we are standing on, since RELATIVE
-        ;; was reduced by exactly the amount each step to the right moved
-        ;; that edge; adding the left subtree's size gives this interval's
-        ;; own first character.
-        (set!interval-position
-         tree (+ (- position relative) (interval-left-total-length tree)))
-        tree)))
-
     (define (find-interval tree position)
       ;; GNU Emacs's `find_interval': the interval containing POSITION.
       ;; A position at the end of the tree gives the interval holding the
@@ -816,27 +777,30 @@
           ;; did, was harmless while the origin was 0 and is not now:
           ;; the position the interval is given below has to be an
           ;; absolute one.
-          ;; `interval-start-pos' must be read before balancing: a
-          ;; rotation can move the object to the new root, leaving TREE
-          ;; (the old root) with an interval as its `up', and Guile does
-          ;; not promise which operand of a call is evaluated first.
-          (let ((relative (- position (interval-start-pos tree))))
-            (%find-interval-loop (balance-possible-root-interval tree)
-                                 relative position))))
-
-    (define (%next-interval-leftmost i position)
-      (if (interval-left i)
-          (%next-interval-leftmost (interval-left i) position)
-          (begin (set!interval-position i position) i)))
-
-    (define (%next-interval-parent i position)
-      (cond
-       ((not (interval-parent? i)) #f)
-       ((interval-left-child-of? i)
-        (let ((parent (interval-up i)))
-          (set!interval-position parent position)
-          parent))
-       (else (%next-interval-parent (interval-up i) position))))
+          (let ((relative-position (- position (interval-start-pos tree))))
+            (let loop ((tree (balance-possible-root-interval tree))
+                       (relative relative-position))
+              (cond
+               ((< relative (interval-left-total-length tree))
+                (loop (interval-left tree) relative))
+               ((and (interval-right tree)
+                     (>= relative
+                         (- (interval-total-length tree)
+                            (interval-right-total-length tree))))
+                (loop (interval-right tree)
+                      (- relative
+                         (- (interval-total-length tree)
+                            (interval-right-total-length tree)))))
+               (else
+                ;; Settled. `(- position relative)' is the absolute
+                ;; position of the left edge of the subtree we are
+                ;; standing on, since RELATIVE was reduced by exactly the
+                ;; amount each step to the right moved that edge; adding
+                ;; the left subtree's size gives this interval's own
+                ;; first character.
+                (set!interval-position
+                 tree (+ (- position relative) (interval-left-total-length tree)))
+                tree))))))
 
     (define (next-interval interval)
       ;; GNU Emacs's `next_interval': the interval after INTERVAL, with
@@ -848,8 +812,18 @@
                                   (interval-length interval))))
             (let ((i interval))
               (if (interval-right i)
-                  (%next-interval-leftmost (interval-right i) next-position)
-                  (%next-interval-parent i next-position))))))
+                  (let loop ((i (interval-right i)))
+                    (if (interval-left i)
+                        (loop (interval-left i))
+                        (begin (set!interval-position i next-position) i)))
+                  (let loop ((i i))
+                    (cond
+                     ((not (interval-parent? i)) #f)
+                     ((interval-left-child-of? i)
+                      (let ((parent (interval-up i)))
+                        (set!interval-position parent next-position)
+                        parent))
+                     (else (loop (interval-up i))))))))))
 
     (define (previous-interval interval)
       ;; GNU Emacs's `previous_interval'.
@@ -1128,51 +1102,6 @@
     ;;----------------------------------------------------------------
     ;; Comparing
 
-    (define (%intervals-find-property i1-val sym val use-equal?)
-      ;; Search i1's property list for SYM and compare its value with VAL.
-      ;; A top-level helper (not a named `let` inside `intervals-equal-1`)
-      ;; because Guile allocates a closure for a named loop on every call
-      ;; and this walk runs once per property of every interval pair -
-      ;; ~8 KB per mode-line equality check when it was a closure.
-      ;;--------------------------------------------------------------
-      (cond
-       ((not (pair? i1-val)) #f)
-       ((eq? (car i1-val) sym)
-        (let ((v (cdr i1-val)))
-          (and (pair? v)
-               (if use-equal?
-                   (equal? (car v) val)
-                   (eq? (car v) val)))))
-       (else
-        (let ((rest (cdr i1-val)))
-          (if (not (pair? rest))
-              #f
-              (%intervals-find-property (cdr rest) sym val use-equal?))))))
-
-    (define (%intervals-equal-loop i0-cdr i1-cdr i1-plist use-equal?)
-      ;; The plist walk of `intervals-equal-1', as a top-level procedure
-      ;; so the recursion allocates no closure. I1-PLIST is the whole
-      ;; plist (searched from its start for each property), while I1-CDR
-      ;; is the position the count check advances two elements at a time
-      ;; - the C's original `i1_cdr` arithmetic.
-      ;;--------------------------------------------------------------
-      (cond
-       ((not (and (pair? i0-cdr) (pair? i1-cdr)))
-        (and (null? i0-cdr) (null? i1-cdr)))
-       (else
-        (let* ((i0-sym (car i0-cdr))
-               (i0-rest (cdr i0-cdr)))
-          (if (not (pair? i0-rest))
-              #f
-              (if (not (%intervals-find-property
-                        i1-plist i0-sym (car i0-rest) use-equal?))
-                  #f
-                  (let ((next-i1 (cdr i1-cdr)))
-                    (if (not (pair? next-i1))
-                        #f
-                        (%intervals-equal-loop
-                         (cdr i0-rest) (cdr next-i1) i1-plist use-equal?)))))))))
-
     (define (intervals-equal-1 i0 i1 use-equal?)
       ;; GNU Emacs's `intervals_equal_1': whether two intervals carry the
       ;; same properties, whatever order the plists are in, comparing
@@ -1182,8 +1111,34 @@
        ((and (interval-default? i0) (interval-default? i1)) #t)
        ((or (interval-default? i0) (interval-default? i1)) #f)
        (else
-        (let ((p1 (interval-plist i1)))
-          (%intervals-equal-loop (interval-plist i0) p1 p1 use-equal?)))))
+        (let loop ((i0-cdr (interval-plist i0)) (i1-cdr (interval-plist i1)))
+          (cond
+           ((not (and (pair? i0-cdr) (pair? i1-cdr)))
+            (and (null? i0-cdr) (null? i1-cdr)))
+           (else
+            (let* ((i0-sym (car i0-cdr))
+                   (i0-cdr (cdr i0-cdr)))
+              (if (not (pair? i0-cdr))
+                  #f
+                  (let find ((i1-val (interval-plist i1)))
+                    (cond
+                     ((null? i1-val) #f)
+                     ((eq? (car i1-val) i0-sym)
+                      (let ((i1-val (cdr i1-val)))
+                        (cond
+                         ((not (pair? i1-val)) #f)
+                         ((if use-equal?
+                              (not (equal? (car i1-val) (car i0-cdr)))
+                              (not (eq? (car i1-val) (car i0-cdr))))
+                          #f)
+                         (else
+                          (let ((i1-cdr (cdr i1-cdr)))
+                            (if (not (pair? i1-cdr))
+                                #f
+                                (loop (cdr i0-cdr) (cdr i1-cdr))))))))
+                     (else
+                      (let ((i1-val (cdr i1-val)))
+                        (if (not (pair? i1-val)) #f (find (cdr i1-val)))))))))))))))
 
     (define (intervals-equal? i0 i1)
       ;; GNU Emacs's `intervals_equal'.
@@ -1201,42 +1156,20 @@
       ;; as a pair, `intervals_equal_1' with USE-EQUAL? t compares that
       ;; pair's plists, and whichever interval ran out is advanced.
       ;;--------------------------------------------------------------
-      (let ((t1 (string-intervals s1))
-            (t2 (string-intervals s2)))
-        ;; The common case: neither string has properties, or each has a
-        ;; single interval covering the whole string (the shape
-        ;; `propertize' makes). Comparing those two roots directly is
-        ;; what `compare_string_intervals' amounts to without the walk,
-        ;; and the redisplay's equality test runs it on every formatted
-        ;; mode line and tab line each key. `find-interval' and
-        ;; `next-interval' each build their own internal loop closure, so
-        ;; the general walk allocated ~1 KB for a string with four
-        ;; properties.
-        (cond
-         ((and (not t1) (not t2)) #t)
-         ((and t1 t2 (interval-only? t1) (interval-only? t2))
-          (intervals-equal-1 t1 t2 #t))
-         ((or (not t1) (not t2))
-          ;; One has properties and the other does not: the first
-          ;; interval on the property side is compared against the
-          ;; default, which fails unless it also carries no properties.
-          (and (or (not t1) (interval-default? t1))
-               (or (not t2) (interval-default? t2))))
-         (else
-          (let* ((end (string-length s1))
-                 (i1 (find-interval t1 0))
-                 (i2 (find-interval t2 0)))
-            (let loop ((pos 0) (i1 i1) (i2 i2))
-              (if (>= pos end)
-                  #t
-                  (let* ((len1 (- (if i1 (interval-last-pos i1) end) pos))
-                         (len2 (- (if i2 (interval-last-pos i2) end) pos))
-                         (distance (min len1 len2)))
-                    (if (not (intervals-equal-1 i1 i2 #t))
-                        #f
-                        (loop (+ pos distance)
-                              (if (= len1 distance) (next-interval i1) i1)
-                              (if (= len2 distance) (next-interval i2) i2)))))))))))
+      (let* ((end (string-length s1))
+             (i1 (find-interval (string-intervals s1) 0))
+             (i2 (find-interval (string-intervals s2) 0)))
+        (let loop ((pos 0) (i1 i1) (i2 i2))
+          (if (>= pos end)
+              #t
+              (let* ((len1 (- (if i1 (interval-last-pos i1) end) pos))
+                     (len2 (- (if i2 (interval-last-pos i2) end) pos))
+                     (distance (min len1 len2)))
+                (if (not (intervals-equal-1 i1 i2 #t))
+                    #f
+                    (loop (+ pos distance)
+                          (if (= len1 distance) (next-interval i1) i1)
+                          (if (= len2 distance) (next-interval i2) i2))))))))
 
     ;;----------------------------------------------------------------
     ;; Inheriting on insertion
@@ -1679,132 +1612,6 @@
                                (prevlen (interval-length i)))
                           (copy-properties i t)
                           (loop i t (+ got prevlen) prevlen)))))))))
-
-    (define (copy-intervals-with-tail tree start length tail)
-      ;; `copy-intervals' for a string that is LENGTH characters of TREE's
-      ;; properties followed by TAIL plain characters: the copied tree is
-      ;; given a default interval for the tail so it still covers the
-      ;; whole result string. `copy-intervals' alone leaves the tree
-      ;; shorter than the string, which interval walks assume cannot
-      ;; happen (`find-interval' past the end is undefined). A host
-      ;; helper for `concat' (Emacs's `concat' builds a full string first
-      ;; and adds each piece's property list at its offset).
-      ;;--------------------------------------------------------------
-      (let ((copy (copy-intervals tree start length)))
-        (if (or (not copy) (<= tail 0))
-            copy
-            (let* ((last (find-interval copy (- length 1)))
-                   (node (split-interval-right
-                          last (interval-length last))))
-              (set!interval-total-length node tail)
-              (let loop ((p (interval-up node)))
-                (when (interval-type? p)
-                  (set!interval-total-length
-                   p (+ (interval-total-length p) tail))
-                  (loop (interval-up p))))
-              (balance-an-interval copy)))))
-
-    (define (%concat-add-run len plist acc)
-      ;; Prepend a run to the reversed run list ACC, coalescing with the
-      ;; previous run when the property lists are equal.
-      ;;--------------------------------------------------------------
-      (cond
-       ((<= len 0) acc)
-       ((and (pair? acc) (equal? (cdar acc) plist))
-        (cons (cons (+ len (caar acc)) (cdar acc)) (cdr acc)))
-       (else
-        (cons (cons len (if (null? plist)
-                            '()
-                            (list-copy plist)))
-              acc))))
-
-    (define (%concat-collect-piece piece acc)
-      ;; Add PIECE's interval runs, as `(LEN . PLIST)' entries with the
-      ;; plain stretches filled in, to reversed list ACC.
-      ;;--------------------------------------------------------------
-      (let ((plen (string-length piece))
-            (tree (string-intervals piece)))
-        (cond
-         ((<= plen 0) acc)
-         ((not tree) (%concat-add-run plen '() acc))
-         (else
-          (let loop ((i (find-interval tree 0)) (pos 0) (acc acc))
-            (cond
-             ((>= pos plen) acc)
-             ((not i) (%concat-add-run (- plen pos) '() acc))
-             (else
-              (let* ((start (interval-position i))
-                     (end (min plen (+ start (interval-length i))))
-                     (len (- end pos)))
-                (if (<= len 0)
-                    (loop (next-interval i) plen acc)
-                    (loop (next-interval i)
-                          end
-                          (%concat-add-run len (interval-plist i) acc)))))))))))
-
-    (define (%concat-build-node starts plists lo hi)
-      ;; One node of the balanced tree over the run arrays STARTS/PLISTS:
-      ;; the middle run, with its left and right subtrees.
-      ;;--------------------------------------------------------------
-      (if (>= lo hi)
-          #f
-          (let* ((mid (quotient (+ lo hi) 2))
-                 (node (make-interval))
-                 (left (%concat-build-node starts plists lo mid))
-                 (right (%concat-build-node starts plists (+ mid 1) hi)))
-            (set!interval-position node (vector-ref starts mid))
-            (set!interval-total-length
-             node (- (vector-ref starts hi) (vector-ref starts lo)))
-            (set!interval-plist node (vector-ref plists mid))
-            (set!interval-left node left)
-            (set!interval-right node right)
-            (when left (set!interval-up left node))
-            (when right (set!interval-up right node))
-            node)))
-
-    (define (%concat-build-tree runs total)
-      ;; Build a balanced interval tree over RUNS, a list of `(LEN .
-      ;; PLIST)' in order covering TOTAL characters, starting at position
-      ;; zero. The root has no object yet; the caller installs it.
-      ;;--------------------------------------------------------------
-      (let* ((n (length runs))
-             (plists (make-vector n '()))
-             (starts (make-vector (+ n 1) 0)))
-        (let fill ((r runs) (i 0) (pos 0))
-          (if (pair? r)
-              (let ((entry (car r)))
-                (vector-set! plists i (cdr entry))
-                (vector-set! starts i pos)
-                (fill (cdr r) (+ i 1) (+ pos (car entry))))
-              (vector-set! starts n pos)))
-        (%concat-build-node starts plists 0 n)))
-
-    (define (copy-concatenated-intervals string pieces)
-      ;; Build STRING's interval tree from the intervals of PIECES,
-      ;; concatenated in order - `concat`'s property half. Plain pieces
-      ;; contribute a default run; adjacent runs with equal plists are
-      ;; coalesced; the tree is built balanced in one pass.
-      ;; **Host helper (not in Emacs; DEPARTURES.md, 2026-12-23,
-      ;; "concat's interval tree built once" section).** Emacs's `concat`
-      ;; adds each piece's `text_property_list`
-      ;; through `add_text_properties_from_list`, splitting and balancing
-      ;; the result tree once per run - for `format-mode-line`'s
-      ;; many-piece joins that was thousands of bytes per call.
-      ;;--------------------------------------------------------------
-      (if (<= (string-length string) 0)
-          #f
-          (let ((rev-runs
-                 (let loop ((ps pieces) (acc '()))
-                   (if (null? ps)
-                       acc
-                       (loop (cdr ps)
-                             (%concat-collect-piece (car ps) acc))))))
-            (let ((tree (%concat-build-tree (reverse rev-runs)
-                                            (string-length string))))
-              (when tree
-                (set-interval-object! tree string)
-                (set!string-intervals string tree))
-              tree))))
 
     (define (make-buffer-string ed start end . rest)
       ;; The buffer's text between the positions START and END, as a
