@@ -222,6 +222,8 @@ Port Emacs's glyph-string driver:
   `truncated_on_left_p`). `move_it_past_eol`, `move_it_to` and the
   previous-line-start helpers (`back_to_previous_line_start`,
   `back_to_previous_visible_line_start`,
-  `reseat_at_previous_visible_line_start`) are in; `auto-hscroll-mode`'s
-  `current-line` mode (`x_incr`), the vertical movers and
-  `line_bottom_y` remain.
+  `reseat_at_previous_visible_line_start`) are in, and so are the
+  vertical movers (`move_it_vertically_backward`, `move_it_vertically`,
+  `move_it_by_lines`, `line_bottom_y`, `default_line_pixel_height`).
+  `auto-hscroll-mode`'s `current-line` mode (`x_incr`), `partial_line_height`
+  and switching the production row builder to the iterator remain.

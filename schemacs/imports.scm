@@ -5081,6 +5081,7 @@
     default-font-height
     default-frame-scroll-bars
     default-indent-new-line
+    default-line-pixel-height
     default-to-grave-quoting-style
     default-value
     defclass
@@ -8762,6 +8763,7 @@
     let-alist--list-to-sexp
     let-alist--remove-dot
     line-beginning-position
+    line-bottom-y
     line-column-mode-menu
     line-display-offsets
     line-display-rows
@@ -9377,10 +9379,13 @@
     mouse-wheel-up-event
     move-beginning-of-line
     move-file-to-trash
+    move-it-by-lines
     move-it-in-display-line
     move-it-in-display-line-to
     move-it-past-eol
     move-it-to
+    move-it-vertically
+    move-it-vertically-backward
     move-line-continued
     move-line-truncated
     move-marker

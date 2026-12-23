@@ -32561,3 +32561,19 @@ indentation branch, composition arm, and range start via
 `previous-single-property-change` instead of `get_property_and_range`.
 Still next: `default_line_pixel_height`, `line_bottom_y`,
 `move_it_vertically_backward`, `move_it_vertically`, `move_it_by_lines`.
+
+# Handoff - redisplay repair Phase 2q: vertical movers
+# (2026-12-23)
+
+`default-line-pixel-height`, `line-bottom-y`, `move-it-by-lines`,
+`move-it-vertically-backward` and `move-it-vertically` are in;
+`test/xdisp-iterator-test.scm` is 90. `last_height` is `%last-height`
+(shared with `move-it-to`), and a test that measures a line after
+earlier movers must reset it the way `move-it-by-lines it 0` does.
+Scheme has no mutable `SAVE_IT` block: keep separate `initial-backup`
+and `saved-adjusted` copies where the C restores different snapshots
+(the backward `move_it_by_lines` branches restore the initial one).
+Named departures: no extra-line-spacing in `default_line_pixel_height`,
+no bidi/long-line optimizations in the movers. Still unported:
+`partial_line_height`, `fast_move_it_horizontally`, `pos_visible_p` and
+the production switch from the bridge row builder.

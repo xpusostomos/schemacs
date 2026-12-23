@@ -46647,3 +46647,32 @@ Named departures:
   separate `original` copy here: `copy-it` mutates a copy, not a saved
   data block, so restoring from the modified `it2` would have kept the
   probed position.
+
+## 2026-12-23 (redisplay repair, Phase 2q) — the vertical iterator movers
+
+`default_line_pixel_height` (`xdisp.c:1595`), `line_bottom_y` (`:1511`),
+`move_it_vertically_backward` (`:11276`), `move_it_vertically`
+(`:11463`) and `move_it_by_lines` (`:11506`) are in `schemacs/xdisp.scm`.
+`%last-height` is shared by `move_it_to`, `line_bottom_y`,
+`move_it_vertically_backward` and `move_it_by_lines` as the C's file
+static `last_height`. `test/xdisp-iterator-test.scm` is 90 (line height,
+`line_bottom_y` advancing the iterator, by-lines +1/-1/0, vertically
++1/-1 on a three-line fixture).
+
+Named departures:
+
+- `default_line_pixel_height` omits the buffer's `extra-line-spacing`
+  and `frame->extra_line_spacing`; the frame's line height is returned.
+- `line_bottom_y`'s no-line case sets both `it->c` and
+  `it->char-to-display` to space, because this tree's `produce-glyphs`
+  reads the latter.
+- `move_it_vertically_backward`'s bidi-only repositioning after the
+  `dy == 0` restore is omitted; `long_line_optimizations_p` /
+  `get_small_narrowing_begv` are not carried.
+- `move_it_by_lines`'s bidi calls and `move_it_vertically`'s
+  `FETCH_BYTE (ZV - 1) != '\n'` check use `fetch-char` at `ZV - 1`.
+- C's `SAVE_IT`/`RESTORE_IT(it, it, data)` is modelled with explicit
+  `initial-backup` and `saved-adjusted` iterator copies, since a Scheme
+  snapshot is itself a mutable record; the backward `move_it_by_lines`
+  path restores the initial copy in the branches where the C does, not
+  the adjusted one.

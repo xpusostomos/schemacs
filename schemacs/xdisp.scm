@@ -681,6 +681,8 @@
    move-it-to
    back-to-previous-line-start back-to-previous-visible-line-start
    reseat-at-previous-visible-line-start
+   default-line-pixel-height line-bottom-y
+   move-it-by-lines move-it-vertically-backward move-it-vertically
    it-glyph-not-available it-dpvec it-dpend it-sp
    ;; the cursor's type, which the tests check without a display
    get-specified-cursor-type
@@ -9913,6 +9915,256 @@ buffer size, the line number and the column number."
           (set! %last-height (+ (it-max-ascent it)
                                 (it-max-descent it))))
         max-current-x))
+
+    (define (default-line-pixel-height window)
+      ;; GNU Emacs's `default_line_pixel_height` (`xdisp.c:1595`).
+      ;; `extra-line-spacing` (the buffer-local property and the frame's
+      ;; slot) is not carried this tree, so the default is the frame's
+      ;; line height.
+      ;;--------------------------------------------------------------
+      (frame-char-height (window-frame window)))
+
+    (define (line-bottom-y it)
+      ;; GNU Emacs's `line_bottom_y` (`xdisp.c:1511`). May modify IT.
+      ;;--------------------------------------------------------------
+      (let* ((line-height (+ (it-max-ascent it) (it-max-descent it)))
+             (line-top-y (it-current-y it)))
+        (when (= line-height 0)
+          (cond
+           ((not (= %last-height 0))
+            (set! line-height %last-height))
+           ((< (it-charpos it) (buffer-zv (current-buffer)))
+            (move-it-by-lines it 1)
+            (set! line-height
+                  (if (or (not (= (it-max-ascent it) 0))
+                          (not (= (it-max-descent it) 0)))
+                      (+ (it-max-ascent it) (it-max-descent it))
+                      %last-height)))
+           (else
+            (let ((row (it-glyph-row it)))
+              (set-it-glyph-row! it #f)
+              (set-it-what! it it-character)
+              (set-it-c! it 32)
+              (set-it-char-to-display! it 32)
+              (set-it-len! it 1)
+              (produce-glyphs it)
+              (set! line-height (+ (it-ascent it) (it-descent it)))
+              (set-it-glyph-row! it row)))))
+        (+ line-top-y line-height)))
+
+    (define (move-it-by-lines it dvpos)
+      ;; GNU Emacs's `move_it_by_lines` (`xdisp.c:11506`): move IT by
+      ;; DVPOS screen lines; DVPOS 0 means the start of the screen line.
+      ;; Bidi is not carried.
+      ;;--------------------------------------------------------------
+      (cond
+       ((= dvpos 0)
+        (move-it-vertically-backward it 0)
+        (set! %last-height 0))
+       ((> dvpos 0)
+        (move-it-to it -1 -1 -1 (+ (it-vpos it) dvpos) move-to-vpos)
+        (when (not (it-pos-valid-after-move? it))
+          (move-it-to it
+                      (+ (it-charpos it)
+                         (if (it-string-from-display-prop it) 1 0))
+                      -1 -1 -1 move-to-pos)))
+       (else
+        (let* ((ed (current-buffer))
+               (begv (buffer-begv ed))
+               (zv (buffer-zv ed))
+               (frame (it-f it))
+               (nchars-per-row
+                (quotient (- (it-last-visible-x it) (it-first-visible-x it))
+                          (frame-char-width frame)))
+               (hit-pos-limit #f)
+               (pos-limit 0)
+               (start-charpos 0)
+               (orig-charpos 0))
+          (set! dvpos (+ dvpos (it-vpos it)))
+          (set! orig-charpos (it-charpos it))
+          (move-it-vertically-backward it 0)
+          (set! dvpos (- dvpos (it-vpos it)))
+          (set! start-charpos (it-charpos it))
+          (if (or (= (it-line-wrap it) truncate) (= nchars-per-row 0))
+              (set! pos-limit begv)
+              (set! pos-limit (max (+ start-charpos (* dvpos nchars-per-row))
+                                   begv)))
+          (let loop ((i (- dvpos)))
+            (if (and (> i 0) (> (it-charpos it) pos-limit))
+                (begin
+                  (back-to-previous-visible-line-start it)
+                  (loop (- i 1)))
+                (when (and (> i 0) (<= (it-charpos it) pos-limit))
+                  (set! hit-pos-limit #t))))
+          (reseat it (display-pos-pos (it-current it)) #t)
+          ;; Move further back if we end up in a string or an image.
+          (let loop ()
+            (when (not (it-pos-valid-after-move? it))
+              (set! dvpos (+ dvpos (it-vpos it)))
+              (move-it-vertically-backward it 0)
+              (set! dvpos (- dvpos (it-vpos it)))
+              (if (not (it-pos-valid-after-move? it))
+                  (begin
+                    (back-to-previous-visible-line-start it)
+                    (reseat it (display-pos-pos (it-current it)) #t)
+                    (set! dvpos (- dvpos 1))
+                    (loop)))))
+          (set-it-current-x! it 0)
+          (set-it-hpos! it 0)
+          (set-it-wrap-prefix-width! it 0)
+          (let ((initial-backup (copy-it it)))
+            (let ((it2 (copy-it it)))
+              (set-it-vpos! it2 0)
+              (set-it-current-y! it2 0)
+              (move-it-to it2 start-charpos -1 -1 -1 move-to-pos)
+              (set-it-vpos! it (- (it-vpos it) (it-vpos it2)))
+              (set-it-current-y! it (- (it-current-y it) (it-current-y it2)))
+              (set-it-current-x! it 0)
+              (set-it-hpos! it 0)
+              (set-it-wrap-prefix-width! it 0)
+              (let ((saved-adjusted (copy-it it)))
+                (cond
+                 ((> (it-vpos it2) (- dvpos))
+                  (let ((delta (+ (it-vpos it2) dvpos)))
+                    (move-it-to it -1 -1 -1 (+ (it-vpos it) delta)
+                                move-to-vpos)
+                    (when (or (> (- (it-vpos it)
+                                    (it-vpos saved-adjusted))
+                                 delta)
+                              (= (it-charpos it) orig-charpos))
+                      (restore-it! it saved-adjusted))))
+                 ((and hit-pos-limit (> pos-limit begv)
+                       (< dvpos 0) (< (it-vpos it2) (- dvpos)))
+                  (set! dvpos (+ dvpos (it-vpos it2)))
+                  (restore-it! it initial-backup)
+                  (let loop ((i (- dvpos)))
+                    (when (> i 0)
+                      (back-to-previous-visible-line-start it)
+                      (set-it-vpos! it (- (it-vpos it) 1))
+                      (loop (- i 1))))
+                  (reseat-1 it (display-pos-pos (it-current it)) #t))
+                 (else
+                  (restore-it! it initial-backup))))))))))
+
+    (define (move-it-vertically-backward it dy)
+      ;; GNU Emacs's `move_it_vertically_backward` (`xdisp.c:11276`).
+      ;; Move IT backward by DY pixels; DY 0 moves to the start of the
+      ;; screen line or BEGV.
+      ;;--------------------------------------------------------------
+      (let ((nchars-per-row
+             (quotient (- (it-last-visible-x it) (it-first-visible-x it))
+                       (frame-char-width (it-f it)))))
+        (let move-further-back ((dy dy))
+          (let* ((ed (current-buffer))
+                 (begv (buffer-begv ed))
+                 (start-pos (it-charpos it))
+                 (nlines (max 1 (quotient dy (default-line-pixel-height
+                                              (it-window it)))))
+                 (pos-limit
+                  (if (or (= (it-line-wrap it) truncate)
+                          (= nchars-per-row 0))
+                      begv
+                      (max (- start-pos (* nlines nchars-per-row)) begv))))
+            (let loop ((n nlines))
+              (when (and (> n 0) (> (it-charpos it) pos-limit))
+                (back-to-previous-visible-line-start it)
+                (loop (- n 1))))
+            (reseat-1 it (display-pos-pos (it-current it)) #t)
+            (set-it-wrap-prefix-width! it 0)
+            (set-it-current-x! it 0)
+            (set-it-hpos! it 0)
+            (set-it-continuation-lines-width! it 0)
+            (let* ((backup-a (copy-it it))
+                   (it2 (copy-it it))
+                   (to-pos start-pos))
+              (set-it-max-ascent! it2 0)
+              (set-it-max-descent! it2 0)
+              (let loop ()
+                (move-it-to it2 to-pos -1 -1 (+ (it-vpos it2) 1)
+                            (if (> to-pos 0)
+                                (logior move-to-pos move-to-vpos)
+                                move-to-vpos))
+                (when (>= (it-charpos it2) start-pos)
+                  (set! to-pos -1))
+                (let ((stop?
+                       (or (it-pos-valid-after-move? it2)
+                           (and (= (it-method it2) get-from-string)
+                                (= (it-charpos it2) start-pos)
+                                (> (it-string-charpos it2) 0)
+                                (let ((str (it-string it2)))
+                                  (and (string? str)
+                                       (< (- (it-string-charpos it2) 1)
+                                          (string-length str))
+                                       (char=? (string-ref
+                                                str
+                                                (- (it-string-charpos it2) 1))
+                                               #\newline)))))))
+                  (unless stop? (loop))))
+              (let* ((it3 (copy-it it2)))
+                (move-it-to it2 start-pos -1 -1 -1 move-to-pos)
+                (let ((h (- (it-current-y it2) (it-current-y it))))
+                  (let ((nlines (- (it-vpos it2) (it-vpos it))))
+                    (set-it-vpos! it (- (it-vpos it) nlines))
+                    (set-it-current-y! it (- (it-current-y it) h))
+                    (if (= dy 0)
+                        (begin
+                          (restore-it! it backup-a)
+                          (when (> nlines 0)
+                            (move-it-by-lines it nlines))
+                          ;; Bidi-only repositioning omitted.
+                          #t)
+                        (let* ((target-y (+ (it-current-y it) h (- dy)))
+                               (y0 (it-current-y it3)))
+                          (set! %last-height 0)
+                          (let* ((y1 (line-bottom-y it3))
+                                 (line-height (- y1 y0)))
+                            (restore-it! it backup-a)
+                            (cond
+                             ((and (< target-y (it-current-y it))
+                                   (> (- (it-current-y it) target-y)
+                                      (min (window-box-height (it-window it))
+                                           (quotient (* line-height 2) 3)))
+                                   (> (it-charpos it) begv))
+                              (move-further-back
+                               (- (it-current-y it) target-y)))
+                             ((and (>= target-y (+ (it-current-y it)
+                                                   line-height))
+                                   (< (it-charpos it) (buffer-zv ed)))
+                              (if (not (it-frame-window-p it))
+                                  (move-it-vertically
+                                   it (- target-y (it-current-y it)))
+                                  (let ((last-pos (copy-it it))
+                                        (last-y (it-current-y it))
+                                        (last-vpos (it-vpos it)))
+                                    (let loop ()
+                                      (move-it-by-lines it 1)
+                                      (when (and (> target-y (it-current-y it))
+                                                 (< (it-charpos it)
+                                                    (buffer-zv ed)))
+                                        (loop)))
+                                    (when (> (it-current-y it) target-y)
+                                      (reseat it
+                                              (display-pos-pos (it-current last-pos))
+                                              #t)
+                                      (set-it-current-y! it last-y)
+                                      (set-it-vpos! it last-vpos)))))
+                             (else #t)))))))))))))
+
+    (define (move-it-vertically it dy)
+      ;; GNU Emacs's `move_it_vertically` (`xdisp.c:11463`): move IT by
+      ;; DY pixels; negative moves backward, 0 to the line start.
+      ;;--------------------------------------------------------------
+      (if (<= dy 0)
+          (move-it-vertically-backward it (- dy))
+          (let ((ed (current-buffer))
+                (zv (buffer-zv (current-buffer))))
+            (move-it-to it zv -1 (+ (it-current-y it) dy) -1
+                        (logior move-to-pos move-to-y))
+            (when (and (= (it-charpos it) zv)
+                       (> zv (buffer-begv ed))
+                       (let ((ch (fetch-char ed (- zv 1))))
+                         (not (and ch (char=? ch #\newline)))))
+              (move-it-by-lines it 0)))))
 
     (define (display-line it cursor-vpos)
       ;; GNU Emacs's `display_line` (`xdisp.c:25880`): fill IT's glyph row

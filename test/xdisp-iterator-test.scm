@@ -37,6 +37,8 @@
               it-hpos set-it-first-visible-x! set-it-last-visible-x!
               move-it-in-display-line-to move-it-in-display-line
               move-it-past-eol move-it-to
+              move-it-by-lines move-it-vertically move-it-vertically-backward
+              line-bottom-y default-line-pixel-height
               back-to-previous-line-start
               back-to-previous-visible-line-start
               reseat-at-previous-visible-line-start
@@ -911,5 +913,65 @@
     (test-equal "reseat_at_previous_visible_line_start reseats at the line start"
       (list 4 0 0)
       (list (it-charpos it) (it-current-x it) (it-hpos it)))))
+
+(with-test-buffer "ab\ncd\nef"
+  (lambda (ed it frame)
+    (test-equal "default-line-pixel-height is the frame line height"
+      1 (default-line-pixel-height (frame-selected-window frame)))
+    (test-equal "line-bottom-y measures the current line and advances the iterator"
+      (list 1 4 1 1)
+      (begin
+        ;; `last_height` is the C's file static too; reset it the way
+        ;; `move_it_by_lines(it, 0)` does.
+        (move-it-by-lines it 0)
+        (let ((r (line-bottom-y it)))
+          (list r (it-charpos it) (it-vpos it)
+                (it-current-y it)))))))
+
+(with-test-buffer "ab\ncd\nef"
+  (lambda (ed it frame)
+    (move-it-by-lines it 1)
+    (test-equal "move_it_by_lines moves down to the next screen line"
+      (list 4 0 0 1 1)
+      (list (it-charpos it) (it-current-x it) (it-hpos it)
+            (it-vpos it) (it-current-y it)))))
+
+(with-test-buffer "ab\ncd\nef"
+  (lambda (ed it frame)
+    (set-it-charpos! it 4)
+    (move-it-by-lines it -1)
+    (test-equal "move_it_by_lines moves back to the previous screen line"
+      ;; The iterator began at pos 4 with vpos 0; move_it_by_lines's
+      ;; backward path keeps the C's absolute vpos/current_y bookkeeping.
+      (list 1 0 0 1 1)
+      (list (it-charpos it) (it-current-x it) (it-hpos it)
+            (it-vpos it) (it-current-y it)))))
+
+(with-test-buffer "ab\ncd\nef"
+  (lambda (ed it frame)
+    (set-it-charpos! it 4)
+    (move-it-by-lines it 0)
+    (test-equal "move_it_by_lines 0 goes to the start of the screen line"
+      (list 4 0 0 1 1)
+      (list (it-charpos it) (it-current-x it) (it-hpos it)
+            (it-vpos it) (it-current-y it)))))
+
+(with-test-buffer "ab\ncd\nef"
+  (lambda (ed it frame)
+    (set-it-charpos! it 4)
+    (move-it-vertically it 1)
+    (test-equal "move_it_vertically moves forward one pixel line"
+      (list 7 0 0 1 1)
+      (list (it-charpos it) (it-current-x it) (it-hpos it)
+            (it-vpos it) (it-current-y it)))))
+
+(with-test-buffer "ab\ncd\nef"
+  (lambda (ed it frame)
+    (set-it-charpos! it 4)
+    (move-it-vertically it -1)
+    (test-equal "move_it_vertically moves back one pixel line"
+      (list 1 0 0 0 0)
+      (list (it-charpos it) (it-current-x it) (it-hpos it)
+            (it-vpos it) (it-current-y it)))))
 
 (test-end "schemacs_editor_display_iterator")
