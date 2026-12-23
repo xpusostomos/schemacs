@@ -158,6 +158,9 @@ Port Emacs's glyph-string driver:
   `reseat_1`, `compute_stop_pos`, `handle_stop` with the fontified and
   face handlers, `next_element_from_buffer`/`_string`/`_display_vector`,
   `get_next_display_element` (control-character translation), and
-  `set_iterator_to_next` (with `it-push!`/`it-pop!`). The bridge row
-  builder remains the production path until `display_line` and the
-  remaining property handlers land.
+  `set_iterator_to_next` (with `it-push!`/`it-pop!`), and the glyph
+  producer (`append_glyph`, `take_vertical_position_into_account`,
+  `produce_glyphs` for characters/newline/tab using the display's
+  `face-text-width`/`face-metrics` and the display face-attribute cache).
+  The bridge row builder remains the production path until `display_line`
+  and the remaining property handlers land.

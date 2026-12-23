@@ -32272,3 +32272,18 @@ tranches, and `build-row!`/`line-display-texts` are removed only when the
 iterator covers their features. Named departures are in DEPARTURES.md's
 Phase 2a section.
 
+# Redisplay repair, Phase 2b: glyph production (2026-12-23)
+
+`append-glyph`, `take-vertical-position-into-account` and
+`produce-glyphs` are ported in the iterator section of `xdisp.scm`.
+`produce-glyphs` follows `gui_produce_glyphs` for characters: face
+metrics from `face-metrics`, advance from `face-text-width` (with the
+dispnew face cache's new `realized-face-attributes` lookup standing in
+for `FACE_FROM_ID`), newline zero-width with face height, and the
+terminal tab branch (space glyphs) until `STRETCH_GLYPH` is carried.
+`append-glyph` writes the full glyph record (charpos, object, frame,
+width/padding, ascent/descent/voffset, box/avoid/overlap/not-available
+flags, face, char) into the row's area vector. `test/xdisp-iterator-test.scm`
+is now 15 (x position, glyphs and widths across a tab, newline width 0).
+The production row builder still uses the bridge path until
+`display_line` lands.

@@ -80,6 +80,7 @@
    resume-display!
    delete-frame-display!
    realize-face
+   realized-face-attributes
    lookup-face
    clear-realized-face-cache!
    menu-show
@@ -946,6 +947,18 @@ and the other strategic decisions made during redisplay."
 
     (define *realized-face-caches* '())
     ;; The realized faces, per display: GNU Emacs's `FRAME_FACE_CACHE'.
+    (define *realized-face-attributes-table* '())
+    ;; ^ The realized attributes behind each token, per display. Emacs's
+    ;; `FACE_FROM_ID` answers a `struct face` carrying the attributes;
+    ;; here the token is opaque to the redisplay, so this is the cache
+    ;; lookup that gives the iterator `it->face_id`'s attributes back.
+
+    (define (realized-face-attributes display token)
+      ;; The realized attributes TOKEN names on DISPLAY, or #f.
+      ;;--------------------------------------------------------------
+      (let ((hit (assq display *realized-face-attributes-table*)))
+        (and hit (hash-ref (cdr hit) token))))
+
 
     (define (lookup-face display face-attrs)
       ;; GNU Emacs's `lookup_face` (`xfaces.c`): "Look up a realized face
@@ -979,8 +992,17 @@ and the other strategic decisions made during redisplay."
                                        *realized-face-caches*))
                            h)))))
         (or (hash-ref cache face-attrs)
-            (let ((token (realize-face display face-attrs)))
+            (let* ((token (realize-face display face-attrs))
+                   (attrs-map
+                    (let ((hit (assq display *realized-face-attributes-table*)))
+                      (or (and hit (cdr hit))
+                          (let ((h (make-hash-table)))
+                            (set! *realized-face-attributes-table*
+                                  (cons (cons display h)
+                                        *realized-face-attributes-table*))
+                            h)))))
               (hash-set! cache face-attrs token)
+              (hash-set! attrs-map token face-attrs)
               token))))
 
     (define (clear-realized-face-cache! display)
@@ -997,7 +1019,11 @@ and the other strategic decisions made during redisplay."
       ;;--------------------------------------------------------------
       (let ((hit (assq display *realized-face-caches*)))
         (when hit
-          (set! *realized-face-caches* (delq hit *realized-face-caches*)))))
+          (set! *realized-face-caches* (delq hit *realized-face-caches*))))
+      (let ((hit (assq display *realized-face-attributes-table*)))
+        (when hit
+          (set! *realized-face-attributes-table*
+                (delq hit *realized-face-attributes-table*)))))
 
     (define-generic menu-show)
     ;; GNU Emacs's `terminal->menu_show_hook` (`termhooks.h`): show the

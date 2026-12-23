@@ -46154,3 +46154,15 @@ Named gaps in this tranche:
 - Production still uses the bridge row builder; `display_line`,
   `display_string`, `produce_glyphs` and the update path follow.
 
+## 2026-12-23 (redisplay repair, Phase 2b) — glyph production
+
+`produce-glyphs` uses the display's `face-metrics`/`face-text-width`
+(now with `realized-face-attributes` in `dispnew.scm` giving a token's
+attributes back) in place of the C's `struct font`/`struct face` reads;
+per-character physical metrics equal the face metrics (no per-character
+pcm). Tabs use Emacs's terminal `produce_glyphs` branch - expanded space
+glyphs - on both front ends until `STRETCH_GLYPH` is carried. A
+character whose advance is zero is given 1 by the C's rule because our
+backend has no zero-width per-character metric path. Display-property
+and stretch/glyphless/image elements are still the next tranche.
+

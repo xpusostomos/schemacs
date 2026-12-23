@@ -10,13 +10,17 @@
               buffer-z)
         (only (schemacs editfns) insert)
         (only (schemacs textprop) put-text-property)
+        (only (schemacs glyph) make-glyph-row glyph-row-used glyph-row-glyphs
+              %glyph-char glyph-pixel-width glyph-padding?)
         (only (schemacs xdisp)
               make-it init-iterator get-next-display-element
               set-iterator-to-next reseat reseat-1 it-push! it-pop!
               it-charpos set-it-charpos! it-what it-c it-len it-char-to-display
               it-face-id it-method it-sp it-position it-string
               it-stop-charpos it-line-wrap it-first-visible-x
-              it-last-visible-x it-at-end? it-at-end-of-line?
+              it-last-visible-x it-at-end? it-at-end-of-line? it-nglyphs
+              it-current-x it-pixel-width it-ascent it-descent
+              produce-glyphs append-glyph
               it-character it-eob window-wrap truncate))
 
 ;; A headless display and frame; the iterator only needs the window's
@@ -108,5 +112,35 @@
     (test-equal "pop_it restores the saved position and method"
       (list 2 0 0)
       (list (it-charpos it) (it-method it) (it-sp it)))))
+
+(with-test-buffer "ab\tc\n"
+  (lambda (ed it frame)
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (let loop ((xs '()) (ng '()))
+        (cond
+         ((or (it-at-end? it) (not (get-next-display-element it)))
+          (test-equal "produce_glyphs advances x by the tab's expanded width"
+            '(1 2 8 9 9)
+            (reverse xs))
+          (test-equal "the tab becomes six spaces on a one-column display"
+            '(1 1 6 1 0)
+            (reverse ng))
+          (test-equal "the row holds the characters and the expanded tab"
+            '(97 98 32 32 32 32 32 32 99)
+            (let ((v (glyph-row-glyphs row))
+                  (n (glyph-row-used row)))
+              (let l ((i 0) (a '()))
+                (if (>= i n)
+                    (reverse a)
+                    (l (+ i 1) (cons (%glyph-char (vector-ref v i)) a))))))
+          (test-equal "the newline consumes no glyph and adds no width"
+            '(0 0) ; current_x unchanged at 9, nglyphs 0
+            (list (- (it-current-x it) 9) (it-nglyphs it))))
+         (else
+          (produce-glyphs it)
+          (set-iterator-to-next it #t)
+          (loop (cons (it-current-x it) xs)
+                (cons (it-nglyphs it) ng))))))))
 
 (test-end "schemacs_editor_display_iterator")

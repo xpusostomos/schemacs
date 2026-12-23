@@ -2528,6 +2528,7 @@
     ansi-osc-window-title-handler
     ansi-term
     any
+    append-glyph
     append-key
     apply-command
     apply-modifiers
@@ -8545,10 +8546,13 @@
     it-current-x
     it-current-y
     it-descent
+    it-dpend
+    it-dpvec
     it-end-charpos
     it-eob
     it-face-id
     it-first-visible-x
+    it-glyph-not-available
     it-glyphless
     it-image
     it-last-visible-x
@@ -9812,6 +9816,7 @@
     process-type
     process-wait-descriptors
     processp
+    produce-glyphs
     prog--text-at-point-or-region-p
     prog--text-at-point-p
     prog-fill-reindent-defun
@@ -10108,6 +10113,7 @@
     read-wait-ms
     realize-face
     realize-tty-face
+    realized-face-attributes
     recenter
     recenter-current-error
     recenter-top-bottom
@@ -12014,6 +12020,7 @@
     tabulated-list-use-header-line
     tabulated-list-widen-current-column
     take
+    take-vertical-position-into-account
     temp-buffer-window-setup
     temp-buffer-window-show
     temporary-file-directory

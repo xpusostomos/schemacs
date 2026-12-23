@@ -79,6 +79,7 @@
           ;; creates, moves and sizes once per window per redisplay.
           display-set-window-scroll-bar display-redeem-scroll-bars
           realize-face
+          realized-face-attributes
           lookup-face
           ;; how many pixels a cell is, which is what turns a mouse
           ;; event's coordinates into the cells the windows are
@@ -410,10 +411,18 @@
           display-pos-string-pos set-display-pos-string-pos!
           display-pos-dpvec-index set-display-pos-dpvec-index!
           <glyph> make-glyph glyph? glyph-type-char
-          %glyph-char glyph-charpos set-glyph-charpos!
+          %glyph-char glyph-char->string
+          glyph-charpos set-glyph-charpos!
           glyph-object set-glyph-object!
+          glyph-frame set-glyph-frame!
           glyph-face-id glyph-pixel-width glyph-voffset
-          glyph-padding?
+          glyph-padding? glyph-ascent glyph-descent
+          glyph-multibyte? glyph-left-box-line? glyph-right-box-line?
+          glyph-overlaps-vertically? glyph-not-available? glyph-avoid-cursor?
+          set-glyph-ascent! set-glyph-descent!
+          set-glyph-multibyte! set-glyph-left-box-line!
+          set-glyph-right-box-line! set-glyph-overlaps-vertically!
+          set-glyph-not-available! set-glyph-avoid-cursor!
           set-glyph-char! set-glyph-face-id! set-glyph-pixel-width!
           set-glyph-type! set-glyph-padding! set-glyph-voffset!
           <glyph-row> make-glyph-row glyph-row?
@@ -439,6 +448,10 @@
           glyph-row-ascent set-glyph-row-ascent!
           glyph-row-height set-glyph-row-height!
           glyph-row-pixel-width set-glyph-row-pixel-width!
+          glyph-row-phys-ascent set-glyph-row-phys-ascent!
+          glyph-row-phys-height set-glyph-row-phys-height!
+          glyph-row-contains-overlapping-glyphs?
+          set-glyph-row-contains-overlapping-glyphs!
           glyph-row-visible-height set-glyph-row-visible-height!
           glyph-row-left-fringe-bitmap set-glyph-row-left-fringe-bitmap!
           glyph-row-right-fringe-bitmap set-glyph-row-right-fringe-bitmap!
@@ -628,6 +641,8 @@
    it-first-visible-x it-last-visible-x it-last-visible-y
    it-current-x it-current-y it-pixel-width it-ascent it-descent
    it-nglyphs it-selective it-ctl-arrow
+   append-glyph produce-glyphs take-vertical-position-into-account
+   it-glyph-not-available it-dpvec it-dpend it-sp
    ;; the cursor's type, which the tests check without a display
    get-specified-cursor-type
    get-window-cursor-type
@@ -7001,6 +7016,206 @@ buffer size, the line number and the column number."
           (set-it-face-id! it base-token)
           (set-it-start! it (copy-display-pos (it-current it)))
           (reseat it (it-charpos it) #t))
+        it))
+
+    (define (take-vertical-position-into-account it)
+      ;; GNU Emacs's `take_vertical_position_into_account`
+      ;; (`xdisp.c:32486`): "Change IT->ascent and IT->height according to
+      ;; the setting of IT->voffset."
+      ;;--------------------------------------------------------------
+      (let ((voffset (it-voffset it)))
+        (when (not (= voffset 0))
+          (if (< voffset 0)
+              (set-it-ascent! it (- (it-ascent it) voffset))
+              (set-it-descent! it (+ (it-descent it) voffset)))))
+      it)
+
+    (define (append-glyph it)
+      ;; GNU Emacs's `append_glyph` (`xdisp.c:32302`, the GUI form) and
+      ;; the terminal form (`term.c:1544`): add one or more glyphs to
+      ;; IT's glyph row in its current area.
+      ;;--------------------------------------------------------------
+      (let* ((row (it-glyph-row it))
+             (area (it-area it))
+             (vec (glyph-row-glyphs row area))
+             (used (glyph-row-used row area)))
+        (when (>= used (vector-length vec))
+          (set! vec (%glyph-vector-ensure! vec (+ used 1)))
+          (set-glyph-row-glyphs! row vec area))
+        (let* ((g (or (vector-ref vec used)
+                      (let ((ng (make-glyph (it-char-to-display it)
+                                            (it-face-id it) 0
+                                            glyph-type-char
+                                            (it-multibyte it) 0)))
+                        (vector-set! vec used ng)
+                        ng))))
+          (set-glyph-charpos! g (it-position it))
+          (set-glyph-object! g (it-object it))
+          (set-glyph-frame! g (it-f it))
+          (let ((pw (it-pixel-width it)))
+            (if (> pw 0)
+                (begin
+                  (set-glyph-pixel-width! g pw)
+                  (set-glyph-padding! g #f))
+                (begin
+                  (set-glyph-pixel-width! g 1)
+                  (set-glyph-padding! g #t))))
+          (set-glyph-ascent! g (it-ascent it))
+          (set-glyph-descent! g (it-descent it))
+          (set-glyph-voffset! g (it-voffset it))
+          (set-glyph-type! g glyph-type-char)
+          (set-glyph-avoid-cursor! g (it-avoid-cursor it))
+          (set-glyph-multibyte! g (it-multibyte it))
+          (set-glyph-left-box-line! g (it-start-of-box-run it))
+          (set-glyph-right-box-line! g (it-end-of-box-run it))
+          (set-glyph-overlaps-vertically!
+           g (or (> (it-phys-ascent it) (it-ascent it))
+                 (> (it-phys-descent it) (it-descent it))))
+          (set-glyph-not-available! g (it-glyph-not-available it))
+          (set-glyph-face-id! g (it-face-id it))
+          (set-glyph-char! g (it-char-to-display it))
+          (set-glyph-row-used! row (+ used 1) area))
+        it))
+
+    (define (produce-glyphs it)
+      ;; GNU Emacs's `gui_produce_glyphs` (`xdisp.c:33774`) and the
+      ;; terminal `produce_glyphs` (`term.c:1640`) for the character
+      ;; elements this tree carries. `face-text-width` and `face-metrics`
+      ;; are the font-driver boundary: they answer the advance and the
+      ;; ascent/descent the C reads from `struct font`/`struct face`.
+      ;; Tabs use the terminal branch (space glyphs) for both displays
+      ;; until `STRETCH_GLYPH` is carried.
+      ;;--------------------------------------------------------------
+      (let* ((display (current-display))
+             (extra-line-spacing (it-extra-line-spacing it))
+             (extra-line-spacing-above (it-extra-line-spacing-above it)))
+        (set-it-glyph-not-available! it #f)
+        (cond
+         ((= (it-what it) it-character)
+          (let ((char (it-char-to-display it)))
+            (cond
+             ((and (not (= char 10)) (not (= char 9)))
+              (set-it-nglyphs! it 1)
+              (let* ((attrs (or (realized-face-attributes
+                                 display (it-face-id it))
+                                (default-face-attrs)))
+                     (metrics (face-metrics display attrs)))
+                (if (>= (it-override-ascent it) 0)
+                    (begin
+                      (set-it-ascent! it (it-override-ascent it))
+                      (set-it-descent! it (it-override-descent it)))
+                    (begin
+                      (set-it-ascent! it (car metrics))
+                      (set-it-descent! it (cdr metrics))))
+                (set-it-phys-ascent! it (it-ascent it))
+                (set-it-phys-descent! it (it-descent it))
+                (let ((w (face-text-width
+                          display attrs
+                          (glyph-char->string char))))
+                  (set-it-pixel-width! it w))
+                (when (it-constrain-row-ascent-descent it)
+                  (when (> (it-descent it) (it-max-descent it))
+                    (set-it-ascent!
+                     it (+ (it-ascent it)
+                           (- (it-descent it) (it-max-descent it))))
+                    (set-it-descent! it (it-max-descent it)))
+                  (when (> (it-ascent it) (it-max-ascent it))
+                    (set-it-descent!
+                     it (min (it-max-descent it)
+                             (+ (it-descent it)
+                                (- (it-ascent it) (it-max-ascent it)))))
+                    (set-it-ascent! it (it-max-ascent it)))
+                  (set-it-phys-ascent!
+                   it (min (it-phys-ascent it) (it-ascent it)))
+                  (set-it-phys-descent!
+                   it (min (it-phys-descent it) (it-descent it)))
+                  (set! extra-line-spacing 0))
+                (take-vertical-position-into-account it)
+                (when (it-glyph-row it)
+                  (append-glyph it))
+                (when (= (it-pixel-width it) 0)
+                  (set-it-pixel-width! it 1))))
+             ((= char 10)
+              (set-it-override-ascent! it -1)
+              (set-it-pixel-width! it 0)
+              (set-it-nglyphs! it 0)
+              (let* ((attrs (or (realized-face-attributes
+                                 display (it-face-id it))
+                                (default-face-attrs)))
+                     (metrics (face-metrics display attrs)))
+                (set-it-ascent! it (if (>= (it-override-ascent it) 0)
+                                       (it-override-ascent it)
+                                       (car metrics)))
+                (set-it-descent! it (if (>= (it-override-ascent it) 0)
+                                        (it-override-descent it)
+                                        (cdr metrics)))
+                (set-it-phys-ascent! it (it-ascent it))
+                (set-it-phys-descent! it (it-descent it))))
+             (else
+              ;; tab (the terminal branch)
+              (let* ((attrs (or (realized-face-attributes
+                                 display (it-face-id it))
+                                (default-face-attrs)))
+                     (space-width
+                      (max 1 (face-text-width display attrs " ")))
+                     (tab-width (* (it-tab-width it) space-width))
+                     (x (+ (it-current-x it)
+                           (if (it-string-from-prefix-prop it)
+                               0
+                               (if (> (it-continuation-lines-width it) 0)
+                                   (- (it-continuation-lines-width it)
+                                      (it-wrap-prefix-width it))
+                                   0))))
+                     (x0 x)
+                     (next-tab-x
+                      (* (quotient (+ 1 x tab-width -1) tab-width)
+                         tab-width))
+                     (next-tab-x
+                      (if (< (- next-tab-x x) space-width)
+                          (+ next-tab-x tab-width)
+                          next-tab-x))
+                     (nspaces (- next-tab-x x0)))
+                (when (it-glyph-row it)
+                  (let ((n nspaces))
+                    (set-it-char-to-display! it 32)
+                    (set-it-pixel-width! it 1)
+                    (set-it-len! it 1)
+                    (let loop ()
+                      (when (> n 0)
+                        (append-glyph it)
+                        (set! n (- n 1))
+                        (loop)))))
+                (set-it-pixel-width! it nspaces)
+                (set-it-nglyphs! it nspaces)
+                (let ((metrics (face-metrics display attrs)))
+                  (set-it-ascent! it (car metrics))
+                  (set-it-descent! it (cdr metrics)))
+                (set-it-phys-ascent! it (it-ascent it))
+                (set-it-phys-descent! it (it-descent it)))))))
+         (else
+          ;; Non-character display elements (stretch, glyphless, images)
+          ;; are the later display-property tranche.
+          (set-it-pixel-width! it 0)
+          (set-it-nglyphs! it 0)))
+        ;; done:
+        (when (= (it-area it) glyph-area-text)
+          (set-it-current-x! it (+ (it-current-x it) (it-pixel-width it)))
+          (when (and (> (it-continuation-lines-width it) 0)
+                     (it-string-from-prefix-prop it))
+            (set-it-wrap-prefix-width! it (it-current-x it))))
+        (when (> extra-line-spacing 0)
+          (set-it-descent!
+           it (+ (it-descent it)
+                 (- extra-line-spacing extra-line-spacing-above)))
+          (set-it-ascent! it (+ (it-ascent it) extra-line-spacing-above))
+          (when (> extra-line-spacing (it-max-extra-line-spacing it))
+            (set-it-max-extra-line-spacing! it extra-line-spacing)))
+        (set-it-max-ascent! it (max (it-max-ascent it) (it-ascent it)))
+        (set-it-max-descent! it (max (it-max-descent it) (it-descent it)))
+        (set-it-max-phys-ascent!
+         it (max (it-max-phys-ascent it) (it-phys-ascent it)))
+        (set-it-max-phys-descent!
+         it (max (it-max-phys-descent it) (it-phys-descent it)))
         it))
 
     (define (display-window! window)
