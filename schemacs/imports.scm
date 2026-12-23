@@ -2250,6 +2250,7 @@
     *y-or-n-p-function*
     *yank-pop-change-selection*
     /=
+    <display-pos>
     <display>
     <eieio-default-superclass>
     <eshell-accumulate-worker>
@@ -2266,6 +2267,7 @@
     <glyph-row>
     <glyph>
     <interval>
+    <it>
     <itree-iterator>
     <itree-node>
     <itree-tree>
@@ -4606,6 +4608,7 @@
     completion-table-with-quoting
     completion-try-completion
     completions-header-string
+    compute-stop-pos
     concat
     cond*
     cond*-and
@@ -4646,6 +4649,7 @@
     copy-char-table
     copy-directory
     copy-directory-create-symlink
+    copy-display-pos
     copy-face
     copy-file
     copy-file-locals-to-dir-locals
@@ -5586,6 +5590,11 @@
     display-pixel-height
     display-pixel-width
     display-popup-menus-p
+    display-pos-dpvec-index
+    display-pos-overlay-string-index
+    display-pos-pos
+    display-pos-string-pos
+    display-pos?
     display-raise-frame
     display-redeem-scroll-bars
     display-ring-bell
@@ -7800,6 +7809,13 @@
     get-free-disk-space
     get-fringe-bitmap-data
     get-fringe-bitmap-name
+    get-from-buffer
+    get-from-c-string
+    get-from-display-vector
+    get-from-image
+    get-from-stretch
+    get-from-string
+    get-from-xwidget
     get-keyelt
     get-largest-window
     get-load-suffixes
@@ -7809,6 +7825,7 @@
     get-lru-window
     get-minibuffer
     get-mru-window
+    get-next-display-element
     get-pos-property
     get-process
     get-scratch-buffer-create
@@ -8051,6 +8068,11 @@
     hack-one-local-variable
     handle-delete-frame
     handle-interrupt
+    handle-stop
+    handled-normally
+    handled-overlay-string-consumed
+    handled-recompute-props
+    handled-return
     hard-newline
     hash-table-contains-p
     hash-table-count
@@ -8325,6 +8347,7 @@
     inhibit-local-variables-p
     inhibit-startup-screen
     init-file-had-error
+    init-iterator
     init-menu-items
     init-path
     init-signals
@@ -8508,6 +8531,48 @@
     iso8601-parse-time
     iso8601-parse-zone
     iso8601-valid-p
+    it-ascent
+    it-at-end-of-line?
+    it-at-end?
+    it-c
+    it-char-to-display
+    it-character
+    it-charpos
+    it-composition
+    it-continuation
+    it-ctl-arrow
+    it-current
+    it-current-x
+    it-current-y
+    it-descent
+    it-end-charpos
+    it-eob
+    it-face-id
+    it-first-visible-x
+    it-glyphless
+    it-image
+    it-last-visible-x
+    it-last-visible-y
+    it-len
+    it-line-wrap
+    it-method
+    it-nglyphs
+    it-object
+    it-pixel-width
+    it-pop!
+    it-position
+    it-push!
+    it-selective
+    it-sp
+    it-stop-charpos
+    it-stretch
+    it-string
+    it-string-charpos
+    it-string-nchars
+    it-truncation
+    it-what
+    it-xwidget
+    it?
     item-property-def
     item-property-enable
     item-property-help
@@ -8915,6 +8980,7 @@
     make-diff-context
     make-directory
     make-directory-internal
+    make-display-pos
     make-display-table
     make-easy-menu-box
     make-empty-face
@@ -8938,6 +9004,7 @@
     make-help-screen
     make-indirect-buffer
     make-instance
+    make-it
     make-keymap
     make-lisp-time
     make-local-variable
@@ -9322,6 +9389,9 @@
     next-buffer
     next-button
     next-char-property-change
+    next-element-from-buffer
+    next-element-from-display-vector
+    next-element-from-string
     next-error
     next-error-buffer-on-selected-frame
     next-error-buffer-p
@@ -10120,6 +10190,8 @@
     reproduce-tree-object
     request-prefix-echo!
     require-final-newline
+    reseat
+    reseat-1
     reset-terminal-modes!
     resize-frame-windows!
     restore-buffer-modified-p
@@ -11056,6 +11128,10 @@
     set-coding-system-map
     set-default
     set-default-file-modes
+    set-display-pos-dpvec-index!
+    set-display-pos-overlay-string-index!
+    set-display-pos-pos!
+    set-display-pos-string-pos!
     set-display-table-slot
     set-face-attribute
     set-face-background
@@ -11188,6 +11264,9 @@
     set-hard-newline-properties
     set-hook-name-value!
     set-interval-object!
+    set-it-charpos!
+    set-it-string-charpos!
+    set-iterator-to-next
     set-justification
     set-justification-center
     set-justification-full
@@ -12621,6 +12700,7 @@
     transpose-sexps-default-function
     transpose-words
     trash--hexify-table
+    truncate
     truncate-line
     truncate-string-ellipsis
     truncate-string-ellipsis-string
@@ -13471,6 +13551,7 @@
     window-wants-tab-line
     window-width
     window-with-parameter
+    window-wrap
     window-wraps?
     windows-or-buffers-changed?
     winner--set-dont-bind-my-keys
@@ -13546,6 +13627,7 @@
     word-run-end
     word-run-start
     word-search-regexp
+    word-wrap
     write-file
     write-file-code-points
     write-glyphs!

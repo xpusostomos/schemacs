@@ -34,7 +34,7 @@
     ;; coordinates arrive as inexact numbers and every cell here
     ;; is an exact one - `pgtk.sld''s `pgtk-ensure-surface!' makes
     ;; the same conversion for the same reason.
-    (only (guile) delq filter sort string<? inexact->exact format cdddr
+    (only (guile) delq filter sort string<? inexact->exact format cdddr logxor
           make-hash-table hashq-set! hashq-ref hashq-remove!
           make-weak-key-hash-table
           ;; `string-pixel-width` measures the widest line of a string
@@ -361,7 +361,7 @@
           ;; `buffer.h:992''s macros and come from their own library, not
           ;; through the engine facade
           *inhibit-read-only*
-          fetch-char buffer-beg buffer-z text-editor-text
+          fetch-char buffer-beg buffer-z text-editor-text buffer-tab-width
           ;; `BEGV'/`ZV' and `b->clip_changed' (`buffer.h:705'): the
           ;; narrowing change the redisplay reconciles per window
           ;; (`reconsider_clip_changes`, `xdisp.c:17293').
@@ -401,6 +401,14 @@
     ;; The row and its glyphs - `struct glyph`/`struct glyph_row`
     ;; (`dispextern.h`), and the two matrices a window keeps.
     (only (schemacs glyph)
+          glyph-area-text glyph-area-left-margin glyph-area-right-margin
+          glyph-area-last glyph-area-any
+          <display-pos> make-display-pos display-pos? copy-display-pos
+          display-pos-pos set-display-pos-pos!
+          display-pos-overlay-string-index
+          set-display-pos-overlay-string-index!
+          display-pos-string-pos set-display-pos-string-pos!
+          display-pos-dpvec-index set-display-pos-dpvec-index!
           <glyph> make-glyph glyph? glyph-type-char
           %glyph-char glyph-charpos set-glyph-charpos!
           glyph-object set-glyph-object!
@@ -600,6 +608,26 @@
    face-at-buffer-position
    overlay-strings-at
    face->attribute
+   ;; the display iterator (`struct it`, `xdisp.c`)
+   it-character it-composition it-glyphless it-image it-stretch it-eob
+   it-truncation it-continuation it-xwidget
+   truncate word-wrap window-wrap
+   get-from-buffer get-from-display-vector get-from-string
+   get-from-c-string get-from-image get-from-stretch get-from-xwidget
+   handled-normally handled-recompute-props handled-overlay-string-consumed
+   handled-return
+   <it> make-it it? init-iterator reseat reseat-1
+   get-next-display-element set-iterator-to-next it-push! it-pop!
+   it-at-end-of-line? it-at-end? it-charpos set-it-charpos!
+   it-string-charpos set-it-string-charpos!
+   compute-stop-pos handle-stop next-element-from-buffer
+   next-element-from-string next-element-from-display-vector
+   it-method it-what it-c it-len it-char-to-display it-face-id
+   it-string it-string-nchars it-end-charpos it-stop-charpos
+   it-position it-object it-current it-sp it-line-wrap
+   it-first-visible-x it-last-visible-x it-last-visible-y
+   it-current-x it-current-y it-pixel-width it-ascent it-descent
+   it-nglyphs it-selective it-ctl-arrow
    ;; the cursor's type, which the tests check without a display
    get-specified-cursor-type
    get-window-cursor-type
@@ -5926,6 +5954,1054 @@ buffer size, the line number and the column number."
             (let* ((ch (max 1 (smallest-font-height display)))
                    (pixels (window-box-height window)))
               (+ (quotient (+ pixels ch -1) ch) 2 3)))))
+
+    ;;----------------------------------------------------------------
+    ;; The display iterator - `struct it` (`dispextern.h:2430`, `xdisp.c`)
+    ;;----------------------------------------------------------------
+    ;;
+    ;; GNU Emacs walks the buffer the redisplay is about to draw with a
+    ;; display iterator (`struct it`): `get_next_display_element` loads
+    ;; the next display element (a character, from a string, from a
+    ;; display table vector or from a stretch), `display_line` lays it
+    ;; out into a glyph row and `set_iterator_to_next` advances it.
+    ;; This section ports that machinery. `display_line` and the
+    ;; `move_it_*` family are the next tranche; the bridge row builder
+    ;; above stays the production path until they cover its features.
+
+    ;; `enum display_element_type` (`dispextern.h:2285`)
+    (define it-character 0)
+    (define it-composition 1)
+    (define it-glyphless 2)
+    (define it-image 3)
+    (define it-stretch 4)
+    (define it-eob 5)
+    (define it-truncation 6)
+    (define it-continuation 7)
+    (define it-xwidget 8)
+
+    ;; `enum line_wrap_method` (`dispextern.h:2338`)
+    (define truncate 0)
+    (define word-wrap 1)
+    (define window-wrap 2)
+
+    ;; `enum it_method` (`dispextern.h:2371`)
+    (define get-from-buffer 0)
+    (define get-from-display-vector 1)
+    (define get-from-string 2)
+    (define get-from-c-string 3)
+    (define get-from-image 4)
+    (define get-from-stretch 5)
+    (define get-from-xwidget 6)
+
+    ;; `enum prop_handled` (`xdisp.c:979`)
+    (define handled-normally 0)
+    (define handled-recompute-props 1)
+    (define handled-overlay-string-consumed 2)
+    (define handled-return 3)
+
+    ;; `enum glyphless_display_method` (`dispextern.h:2347`)
+    (define glyphless-display-thin-space 0)
+    (define glyphless-display-empty-box 1)
+    (define glyphless-display-acronym 2)
+    (define glyphless-display-hex-code 3)
+
+    ;; `TEXT_PROP_DISTANCE_LIMIT` (`xdisp.c:831`)
+    (define text-prop-distance-limit 100)
+
+    ;; `OVERLAY_STRING_CHUNK_SIZE` (`dispextern.h:2565`)
+    (define overlay-string-chunk-size 16)
+    ;; `IT_STACK_SIZE` (`dispextern.h:2389`)
+    (define it-stack-size 5)
+
+    (define-record-type <it-stack-entry>
+      (%make-it-stack-entry string string-nchars end-charpos stop-charpos
+                            prev-stop base-level-stop face-id object
+                            position current from-overlay area method
+                            paragraph-embedding multibyte
+                            string-from-display-prop string-from-prefix-prop
+                            display-ellipsis avoid-cursor from-disp-prop
+                            line-wrap voffset space-width font-height)
+      it-stack-entry?
+      (string it-stack-entry-string set-it-stack-entry-string!)
+      (string-nchars it-stack-entry-string-nchars
+                     set-it-stack-entry-string-nchars!)
+      (end-charpos it-stack-entry-end-charpos
+                   set-it-stack-entry-end-charpos!)
+      (stop-charpos it-stack-entry-stop-charpos
+                    set-it-stack-entry-stop-charpos!)
+      (prev-stop it-stack-entry-prev-stop set-it-stack-entry-prev-stop!)
+      (base-level-stop it-stack-entry-base-level-stop
+                       set-it-stack-entry-base-level-stop!)
+      (face-id it-stack-entry-face-id set-it-stack-entry-face-id!)
+      (object it-stack-entry-object set-it-stack-entry-object!)
+      (position it-stack-entry-position set-it-stack-entry-position!)
+      (current it-stack-entry-current set-it-stack-entry-current!)
+      (from-overlay it-stack-entry-from-overlay
+                    set-it-stack-entry-from-overlay!)
+      (area it-stack-entry-area set-it-stack-entry-area!)
+      (method it-stack-entry-method set-it-stack-entry-method!)
+      (paragraph-embedding it-stack-entry-paragraph-embedding
+                           set-it-stack-entry-paragraph-embedding!)
+      (multibyte it-stack-entry-multibyte
+                 set-it-stack-entry-multibyte!)
+      (string-from-display-prop it-stack-entry-string-from-display-prop
+                                set-it-stack-entry-string-from-display-prop!)
+      (string-from-prefix-prop it-stack-entry-string-from-prefix-prop
+                               set-it-stack-entry-string-from-prefix-prop!)
+      (display-ellipsis it-stack-entry-display-ellipsis
+                        set-it-stack-entry-display-ellipsis!)
+      (avoid-cursor it-stack-entry-avoid-cursor
+                    set-it-stack-entry-avoid-cursor!)
+      (from-disp-prop it-stack-entry-from-disp-prop
+                      set-it-stack-entry-from-disp-prop!)
+      (line-wrap it-stack-entry-line-wrap set-it-stack-entry-line-wrap!)
+      (voffset it-stack-entry-voffset set-it-stack-entry-voffset!)
+      (space-width it-stack-entry-space-width set-it-stack-entry-space-width!)
+      (font-height it-stack-entry-font-height
+                   set-it-stack-entry-font-height!))
+
+    (define (make-it-stack-entry)
+      (%make-it-stack-entry #f 0 0 0 0 0 -1 #f 0 0 #f glyph-area-text
+                            get-from-buffer 0 #f #f #f #f #f #f
+                            truncate 0 #f #f))
+
+    ;; `struct it` (`dispextern.h:2430`). The bidi, composition and
+    ;; image/xwidget sub-structures are omitted - none is carried here -
+    ;; and positions are one-based character positions, since there are
+    ;; no byte positions in this tree.
+    (define-record-type <it>
+      (%make-it
+       window w f method
+       stop-charpos prev-stop base-level-stop end-charpos
+       s string-nchars multibyte tab-line
+       header-line string-from-display-prop string-from-prefix-prop from-disp-prop
+       ellipsis avoid-cursor dp dpvec
+       dpend dpvec-char-len dpvec-face-id saved-face-id
+       ctl-chars start current n-overlay-strings
+       overlay-strings-charpos overlay-strings string-overlays string
+       from-overlay stack sp selective
+       what face-id selective-display-ellipsis ctl-arrow
+       face-box start-of-box-run end-of-box-run overlay-strings-at-end-processed
+       ignore-overlay-strings-at-pos glyph-not-available starts-in-middle-of-char face-before-selective
+       constrain-row-ascent-descent line-number-produced align-visually line-wrap
+       base-face-id c len char-to-display
+       glyphless-method image-id space-width voffset
+       tab-width font-height object position
+       truncation-pixel-width continuation-pixel-width first-visible-x last-visible-x
+       last-visible-y extra-line-spacing extra-line-spacing-above max-extra-line-spacing
+       override-ascent override-descent override-boff glyph-row
+       area nglyphs pixel-width ascent
+       descent max-ascent max-descent phys-ascent
+       phys-descent max-phys-ascent max-phys-descent current-x
+       wrap-prefix-width continuation-lines-width current-y first-vpos
+       vpos hpos lnum lnum-width
+       lnum-pixel-width pt-lnum stretch-adjust left-user-fringe-bitmap
+       right-user-fringe-bitmap left-user-fringe-face-id right-user-fringe-face-id bidi
+       paragraph-embedding min-width-property min-width-start)
+      it?
+      (window it-window set-it-window!)
+      (w it-w set-it-w!)
+      (f it-f set-it-f!)
+      (method it-method set-it-method!)
+      (stop-charpos it-stop-charpos set-it-stop-charpos!)
+      (prev-stop it-prev-stop set-it-prev-stop!)
+      (base-level-stop it-base-level-stop set-it-base-level-stop!)
+      (end-charpos it-end-charpos set-it-end-charpos!)
+      (s it-s set-it-s!)
+      (string-nchars it-string-nchars set-it-string-nchars!)
+      (multibyte it-multibyte set-it-multibyte!)
+      (tab-line it-tab-line set-it-tab-line!)
+      (header-line it-header-line set-it-header-line!)
+      (string-from-display-prop it-string-from-display-prop
+                                set-it-string-from-display-prop!)
+      (string-from-prefix-prop it-string-from-prefix-prop
+                               set-it-string-from-prefix-prop!)
+      (from-disp-prop it-from-disp-prop set-it-from-disp-prop!)
+      (ellipsis it-ellipsis set-it-ellipsis!)
+      (avoid-cursor it-avoid-cursor set-it-avoid-cursor!)
+      (dp it-dp set-it-dp!)
+      (dpvec it-dpvec set-it-dpvec!)
+      (dpend it-dpend set-it-dpend!)
+      (dpvec-char-len it-dpvec-char-len set-it-dpvec-char-len!)
+      (dpvec-face-id it-dpvec-face-id set-it-dpvec-face-id!)
+      (saved-face-id it-saved-face-id set-it-saved-face-id!)
+      (ctl-chars it-ctl-chars set-it-ctl-chars!)
+      (start it-start set-it-start!)
+      (current it-current set-it-current!)
+      (n-overlay-strings it-n-overlay-strings
+                         set-it-n-overlay-strings!)
+      (overlay-strings-charpos it-overlay-strings-charpos
+                               set-it-overlay-strings-charpos!)
+      (overlay-strings it-overlay-strings set-it-overlay-strings!)
+      (string-overlays it-string-overlays set-it-string-overlays!)
+      (string it-string set-it-string!)
+      (from-overlay it-from-overlay set-it-from-overlay!)
+      (stack it-stack set-it-stack!)
+      (sp it-sp set-it-sp!)
+      (selective it-selective set-it-selective!)
+      (what it-what set-it-what!)
+      (face-id it-face-id set-it-face-id!)
+      (selective-display-ellipsis it-selective-display-ellipsis
+                                  set-it-selective-display-ellipsis!)
+      (ctl-arrow it-ctl-arrow set-it-ctl-arrow!)
+      (face-box it-face-box set-it-face-box!)
+      (start-of-box-run it-start-of-box-run set-it-start-of-box-run!)
+      (end-of-box-run it-end-of-box-run set-it-end-of-box-run!)
+      (overlay-strings-at-end-processed it-overlay-strings-at-end-processed
+                                        set-it-overlay-strings-at-end-processed!)
+      (ignore-overlay-strings-at-pos it-ignore-overlay-strings-at-pos
+                                     set-it-ignore-overlay-strings-at-pos!)
+      (glyph-not-available it-glyph-not-available
+                           set-it-glyph-not-available!)
+      (starts-in-middle-of-char it-starts-in-middle-of-char
+                                set-it-starts-in-middle-of-char!)
+      (face-before-selective it-face-before-selective
+                             set-it-face-before-selective!)
+      (constrain-row-ascent-descent it-constrain-row-ascent-descent
+                                    set-it-constrain-row-ascent-descent!)
+      (line-number-produced it-line-number-produced
+                            set-it-line-number-produced!)
+      (align-visually it-align-visually set-it-align-visually!)
+      (line-wrap it-line-wrap set-it-line-wrap!)
+      (base-face-id it-base-face-id set-it-base-face-id!)
+      (c it-c set-it-c!)
+      (len it-len set-it-len!)
+      (char-to-display it-char-to-display set-it-char-to-display!)
+      (glyphless-method it-glyphless-method set-it-glyphless-method!)
+      (image-id it-image-id set-it-image-id!)
+      (space-width it-space-width set-it-space-width!)
+      (voffset it-voffset set-it-voffset!)
+      (tab-width it-tab-width set-it-tab-width!)
+      (font-height it-font-height set-it-font-height!)
+      (object it-object set-it-object!)
+      (position it-position set-it-position!)
+      (truncation-pixel-width it-truncation-pixel-width
+                              set-it-truncation-pixel-width!)
+      (continuation-pixel-width it-continuation-pixel-width
+                                set-it-continuation-pixel-width!)
+      (first-visible-x it-first-visible-x set-it-first-visible-x!)
+      (last-visible-x it-last-visible-x set-it-last-visible-x!)
+      (last-visible-y it-last-visible-y set-it-last-visible-y!)
+      (extra-line-spacing it-extra-line-spacing
+                          set-it-extra-line-spacing!)
+      (extra-line-spacing-above it-extra-line-spacing-above
+                                set-it-extra-line-spacing-above!)
+      (max-extra-line-spacing it-max-extra-line-spacing
+                              set-it-max-extra-line-spacing!)
+      (override-ascent it-override-ascent set-it-override-ascent!)
+      (override-descent it-override-descent set-it-override-descent!)
+      (override-boff it-override-boff set-it-override-boff!)
+      (glyph-row it-glyph-row set-it-glyph-row!)
+      (area it-area set-it-area!)
+      (nglyphs it-nglyphs set-it-nglyphs!)
+      (pixel-width it-pixel-width set-it-pixel-width!)
+      (ascent it-ascent set-it-ascent!)
+      (descent it-descent set-it-descent!)
+      (max-ascent it-max-ascent set-it-max-ascent!)
+      (max-descent it-max-descent set-it-max-descent!)
+      (phys-ascent it-phys-ascent set-it-phys-ascent!)
+      (phys-descent it-phys-descent set-it-phys-descent!)
+      (max-phys-ascent it-max-phys-ascent set-it-max-phys-ascent!)
+      (max-phys-descent it-max-phys-descent set-it-max-phys-descent!)
+      (current-x it-current-x set-it-current-x!)
+      (wrap-prefix-width it-wrap-prefix-width set-it-wrap-prefix-width!)
+      (continuation-lines-width it-continuation-lines-width
+                                set-it-continuation-lines-width!)
+      (current-y it-current-y set-it-current-y!)
+      (first-vpos it-first-vpos set-it-first-vpos!)
+      (vpos it-vpos set-it-vpos!)
+      (hpos it-hpos set-it-hpos!)
+      (lnum it-lnum set-it-lnum!)
+      (lnum-width it-lnum-width set-it-lnum-width!)
+      (lnum-pixel-width it-lnum-pixel-width set-it-lnum-pixel-width!)
+      (pt-lnum it-pt-lnum set-it-pt-lnum!)
+      (stretch-adjust it-stretch-adjust set-it-stretch-adjust!)
+      (left-user-fringe-bitmap it-left-user-fringe-bitmap
+                               set-it-left-user-fringe-bitmap!)
+      (right-user-fringe-bitmap it-right-user-fringe-bitmap
+                                set-it-right-user-fringe-bitmap!)
+      (left-user-fringe-face-id it-left-user-fringe-face-id
+                                set-it-left-user-fringe-face-id!)
+      (right-user-fringe-face-id it-right-user-fringe-face-id
+                                 set-it-right-user-fringe-face-id!)
+      (bidi it-bidi set-it-bidi!)
+      (paragraph-embedding it-paragraph-embedding
+                           set-it-paragraph-embedding!)
+      (min-width-property it-min-width-property set-it-min-width-property!)
+      (min-width-start it-min-width-start set-it-min-width-start!))
+
+    (define (make-it)
+      (%make-it
+       #f #f #f get-from-buffer
+       0 0 0 0
+       #f 0 #t #f
+       #f #f #f #f
+       #f #f #f #f
+       0 0 -1 -1
+       (make-vector 16 0) (make-display-pos 0 -1 -1 -1) (make-display-pos 0 -1 -1 -1) 0
+       0 (make-vector overlay-string-chunk-size #f) (make-vector overlay-string-chunk-size #f) 0
+       0 (make-vector it-stack-size #f) 0 0
+       it-eob -1 0 #t
+       0 0 0 0
+       0 0 0 0
+       0 0 0 truncate
+       -1 0 0 0
+       glyphless-display-thin-space -1 #f 0
+       8 #f #f 0
+       0 0 0 0
+       0 0 0 0
+       -1 0 0 #f
+       glyph-area-text 0 0 0
+       0 0 0 0
+       0 0 0 0
+       0 0 0 0
+       0 0 0 0
+       0 0 0 0
+       0 -1 -1 0
+       0 #f 0))
+
+    (define (it-charpos it)
+      (display-pos-pos (it-current it)))
+
+    (define (set-it-charpos! it pos)
+      (set-display-pos-pos! (it-current it) pos)
+      pos)
+
+    (define (it-string-charpos it)
+      (display-pos-string-pos (it-current it)))
+
+    (define (set-it-string-charpos! it pos)
+      (set-display-pos-string-pos! (it-current it) pos)
+      pos)
+
+    (define (it-at-end-of-line? it)
+      (and (= (it-what it) it-character)
+           (or (= (it-c it) 10)
+               (and (= (it-c it) 13) (it-selective it)))))
+
+    (define (it-at-end? it)
+      (= (it-what it) it-eob))
+
+    (define (it-face-box? it)
+      ;; `it->face_box_p`: whether the current face has a box. The face
+      ;; token's attributes are available through `face-attribute` only
+      ;; for named faces, so the iterator's face is the realized token;
+      ;; `box` is carried through the face's merged attributes by the
+      ;; display's face layer. For now the box run flags are false; the
+      ;; flags are preserved for `display_line`'s drawing rules.
+      (it-face-box it))
+
+    (define (it-push! it . rest)
+      ;; GNU Emacs's `push_it` (`xdisp.c:7327`): save the iterator's
+      ;; current state on its stack before descending into a string, a
+      ;; display property or an overlay string.
+      ;;--------------------------------------------------------------
+      (let* ((position (if (and (pair? rest) (car rest))
+                           (car rest)
+                           (it-position it)))
+             (sp (it-sp it))
+             (p (vector-ref (it-stack it) sp)))
+        (unless p
+          (set! p (make-it-stack-entry))
+          (vector-set! (it-stack it) sp p))
+        (set-it-stack-entry-stop-charpos! p (it-stop-charpos it))
+        (set-it-stack-entry-prev-stop! p (it-prev-stop it))
+        (set-it-stack-entry-base-level-stop! p (it-base-level-stop it))
+        (set-it-stack-entry-face-id! p (it-face-id it))
+        (set-it-stack-entry-string! p (it-string it))
+        (set-it-stack-entry-method! p (it-method it))
+        (set-it-stack-entry-from-overlay! p (it-from-overlay it))
+        (set-it-stack-entry-position! p position)
+        (set-it-stack-entry-current! p (copy-display-pos (it-current it)))
+        (set-it-stack-entry-end-charpos! p (it-end-charpos it))
+        (set-it-stack-entry-string-nchars! p (it-string-nchars it))
+        (set-it-stack-entry-area! p (it-area it))
+        (set-it-stack-entry-multibyte! p (it-multibyte it))
+        (set-it-stack-entry-avoid-cursor! p (it-avoid-cursor it))
+        (set-it-stack-entry-space-width! p (it-space-width it))
+        (set-it-stack-entry-font-height! p (it-font-height it))
+        (set-it-stack-entry-voffset! p (it-voffset it))
+        (set-it-stack-entry-string-from-display-prop!
+         p (it-string-from-display-prop it))
+        (set-it-stack-entry-string-from-prefix-prop!
+         p (it-string-from-prefix-prop it))
+        (set-it-stack-entry-display-ellipsis! p #f)
+        (set-it-stack-entry-line-wrap! p (it-line-wrap it))
+        (set-it-stack-entry-paragraph-embedding!
+         p (it-paragraph-embedding it))
+        (set-it-stack-entry-from-disp-prop! p (it-from-disp-prop it))
+        (set-it-sp! it (+ sp 1))))
+
+    (define (it-pop! it)
+      ;; GNU Emacs's `pop_it` (`xdisp.c:7450`): restore the state saved
+      ;; by `it-push!` and return to the object below.
+      ;;--------------------------------------------------------------
+      (let* ((sp (- (it-sp it) 1))
+             (p (vector-ref (it-stack it) sp))
+             ;; The C saves and restores the box-run flags around the
+             ;; object; the face layer's box state is not carried on the
+             ;; iterator yet, so the flags are left as they are.
+             (from-display-prop (it-from-disp-prop it)))
+        (set-it-sp! it sp)
+        (set-it-stop-charpos! it (it-stack-entry-stop-charpos p))
+        (set-it-prev-stop! it (it-stack-entry-prev-stop p))
+        (set-it-base-level-stop! it (it-stack-entry-base-level-stop p))
+        (set-it-face-id! it (it-stack-entry-face-id p))
+        (set-it-current! it (copy-display-pos (it-stack-entry-current p)))
+        (set-it-position! it (it-stack-entry-position p))
+        (set-it-string! it (it-stack-entry-string p))
+        (set-it-from-overlay! it (it-stack-entry-from-overlay p))
+        (unless (string? (it-string it))
+          (set-it-string-charpos! it -1))
+        (set-it-method! it (it-stack-entry-method p))
+        (cond
+         ((= (it-method it) get-from-buffer)
+          (set-it-object! it (window-buffer (it-window it))))
+         ((= (it-method it) get-from-string)
+          (set-it-object! it (it-string it)))
+         ((= (it-method it) get-from-display-vector)
+          (if (it-s it)
+              (set-it-method! it get-from-c-string)
+              (if (string? (it-string it))
+                  (set-it-method! it get-from-string)
+                  (begin
+                    (set-it-method! it get-from-buffer)
+                    (set-it-object! it (window-buffer (it-window it))))))))
+        (set-it-end-charpos! it (it-stack-entry-end-charpos p))
+        (set-it-string-nchars! it (it-stack-entry-string-nchars p))
+        (set-it-area! it (it-stack-entry-area p))
+        (set-it-multibyte! it (it-stack-entry-multibyte p))
+        (set-it-avoid-cursor! it (it-stack-entry-avoid-cursor p))
+        (set-it-space-width! it (it-stack-entry-space-width p))
+        (set-it-font-height! it (it-stack-entry-font-height p))
+        (set-it-voffset! it (it-stack-entry-voffset p))
+        (set-it-string-from-display-prop!
+         it (it-stack-entry-string-from-display-prop p))
+        (set-it-string-from-prefix-prop!
+         it (it-stack-entry-string-from-prefix-prop p))
+        (set-it-line-wrap! it (it-stack-entry-line-wrap p))
+        (set-it-paragraph-embedding!
+         it (it-stack-entry-paragraph-embedding p))
+        (set-it-from-disp-prop! it (it-stack-entry-from-disp-prop p))
+        (set-it-align-visually! it #f)
+        (when from-display-prop
+          ;; `iterate_out_of_display_property`'s bidi resync is absent
+          ;; (no bidi); nothing else to do without reordering.
+          #t)
+        it))
+
+    (define (reseat-1 it pos set-stop-p)
+      ;; GNU Emacs's `reseat_1` (`xdisp.c:8071`): put IT at POS in the
+      ;; current buffer without looking up properties.
+      ;;--------------------------------------------------------------
+      (let ((ed (current-buffer)))
+        (set-it-current! it (make-display-pos pos -1 -1 -1))
+        (set-it-position! it pos)
+        (set-it-end-charpos! it (buffer-zv ed))
+        (set-it-dpvec! it #f)
+        (set-it-string-charpos! it -1)
+        (set-it-string! it #f)
+        (set-it-method! it get-from-buffer)
+        (set-it-object! it (window-buffer (it-window it)))
+        (set-it-area! it glyph-area-text)
+        (set-it-multibyte! it #t)
+        (set-it-sp! it 0)
+        (set-it-string-from-display-prop! it #f)
+        (set-it-string-from-prefix-prop! it #f)
+        (set-it-from-disp-prop! it #f)
+        (set-it-face-before-selective! it #f)
+        (when set-stop-p
+          (set-it-stop-charpos! it pos)
+          (set-it-base-level-stop! it pos))
+        (set-it-min-width-property! it #f)
+        it))
+
+    (define (handle-face-prop it)
+      ;; GNU Emacs's `handle_face_prop` (`xdisp.c:4910`): recompute the
+      ;; face at the iterator's position. The buffer branch asks
+      ;; `face-at-buffer-position`; a string's face is merged by
+      ;; `face_at_string_position`, which is not carried yet, so a
+      ;; string keeps the face it was pushed with.
+      ;;--------------------------------------------------------------
+      (if (string? (it-string it))
+          handled-normally
+          (let ((new-face-id
+                 (face-at-buffer-position (current-buffer) (it-charpos it))))
+            (when (not (eqv? new-face-id (it-face-id it)))
+              (set-it-face-id! it new-face-id))
+            handled-normally)))
+
+    (define (handle-fontified-prop it)
+      ;; GNU Emacs's `handle_fontified_prop` (`xdisp.c:4666`): text whose
+      ;; `fontified` property is nil is fontified before it is laid out.
+      ;; A handler that changed the property returns
+      ;; `HANDLED_RECOMPUTE_PROPS`; the C also bounds it by the
+      ;; `fontification-functions` hook being non-empty.
+      ;;--------------------------------------------------------------
+      (if (and (not (string? (it-string it)))
+               (not (it-s it))
+               (pair? (fontification-functions))
+               (< (it-charpos it) (buffer-zv (current-buffer)))
+               (not (get-text-property (it-charpos it) 'fontified
+                                       (current-buffer))))
+          (let ((pos (it-charpos it)))
+            (run-fontification-functions pos)
+            (if (get-text-property pos 'fontified (current-buffer))
+                handled-recompute-props
+                handled-normally))
+          handled-normally))
+
+    (define (compute-stop-pos it)
+      ;; GNU Emacs's `compute_stop_pos` (`xdisp.c:4329`): "Compute
+      ;; IT->stop_charpos from text property and overlay change
+      ;; information for IT's current position." No compositions are
+      ;; carried, and the 100-character scan limit of
+      ;; `TEXT_PROP_DISTANCE_LIMIT` applies to the buffer branch.
+      ;;--------------------------------------------------------------
+      (if (string? (it-string it))
+          (begin
+            (set-it-stop-charpos! it (it-end-charpos it))
+            (it-stop-charpos it))
+          (let* ((ed (current-buffer))
+                 (charpos (it-charpos it))
+                 (end (min (it-end-charpos it) (buffer-zv ed)))
+                 (limit (min end (+ charpos text-prop-distance-limit)))
+                 (overlay (let ((p (next-overlay-change charpos)))
+                            (if (and p (> p charpos) (< p end)) p end)))
+                 (prop-stop
+                  (lambda (prop)
+                    (let ((p (next-single-property-change
+                              charpos prop ed limit)))
+                      (if p p limit))))
+                 (stop (min end overlay
+                            (prop-stop 'fontified)
+                            (prop-stop 'face)
+                            (prop-stop 'invisible)
+                            (prop-stop 'display))))
+            (set-it-stop-charpos! it stop) stop)))
+
+    (define (handle-stop it)
+      ;; GNU Emacs's `handle_stop` (`xdisp.c:4189`): "Called when IT
+      ;; reaches IT->stop_charpos. Handle text property and overlay
+      ;; changes. Set IT->stop_charpos to the next position where to
+      ;; stop." The handlers carried so far are the fontified and face
+      ;; handlers; the display, invisible and overlay handler tranche
+      ;; follows.
+      ;;--------------------------------------------------------------
+      (set-it-dpvec! it #f)
+      (set-display-pos-dpvec-index! (it-current it) -1)
+      (set-it-ellipsis! it #f)
+      (when (it-selective-display-ellipsis it)
+        (set-it-saved-face-id! it (it-face-id it)))
+      (let loop ()
+        (let ((handled (handle-fontified-prop it)))
+          (when (= handled handled-normally)
+            (set! handled (handle-face-prop it)))
+          ;; The display, invisible and overlay handlers are the next
+          ;; tranche; returning normally is what Emacs does when none of
+          ;; them finds a property at the stop.
+          (cond
+           ((= handled handled-recompute-props) (loop))
+           ((= handled handled-return) #t)
+           ((= handled handled-normally) (compute-stop-pos it))
+           (else #t))))
+      it)
+
+    (define (reseat it pos force-p)
+      ;; GNU Emacs's `reseat` (`xdisp.c:7997`): "Change IT's current
+      ;; position to POS in current_buffer. If FORCE_P, always check for
+      ;; text properties at the new position. Otherwise, text
+      ;; properties are only looked up if POS >= IT->stop_charpos."
+      ;;--------------------------------------------------------------
+      (let ((original-pos (it-charpos it)))
+        (reseat-1 it pos #f)
+        (when (or force-p
+                  (> pos (it-stop-charpos it))
+                  (< pos original-pos))
+          (handle-stop it)
+          (set-it-prev-stop! it 0)
+          (set-it-base-level-stop! it 0))
+        it))
+
+    (define (next-element-from-display-vector it)
+      ;; GNU Emacs's `next_element_from_display_vector` (`xdisp.c:9353`).
+      ;; The display table is not carried, so a display vector only
+      ;; arises from the control-character translation built by
+      ;; `get-next-display-element`; the entries are character codes and
+      ;; `dpvec-face-id` is the face for the whole vector.
+      ;;--------------------------------------------------------------
+      (set-it-face-id! it (it-saved-face-id it))
+      (let* ((dpvec (it-dpvec it))
+             (index (display-pos-dpvec-index (it-current it)))
+             (len (it-dpend it)))
+        (if (and dpvec (>= index 0) (< index len))
+            (begin
+              (set-it-c! it (vector-ref dpvec index))
+              (set-it-len! it 1)
+              (when (>= (it-dpvec-face-id it) 0)
+                (set-it-face-id! it (it-dpvec-face-id it)))
+              (set-it-what! it it-character)
+              #t)
+            (begin
+              (set-it-c! it 32)
+              (set-it-len! it 1)
+              (set-it-what! it it-character)
+              #t))))
+
+    (define (next-element-from-buffer it)
+      ;; GNU Emacs's `next_element_from_buffer` (`xdisp.c:9833`). No
+      ;; bidi, composition or selective display is carried; overlay
+      ;; strings are read by the overlay handler tranche that follows.
+      ;;--------------------------------------------------------------
+      (let ((charpos (it-charpos it)))
+        (cond
+         ((>= charpos (it-stop-charpos it))
+          (if (>= charpos (it-end-charpos it))
+              (let ((overlay-strings-follow-p
+                     (if (it-overlay-strings-at-end-processed it)
+                         #f
+                         (begin
+                           (set-it-overlay-strings-at-end-processed! it #t)
+                           ;; `get_overlay_strings` - overlay strings are
+                           ;; the next tranche.
+                           #f))))
+                (if overlay-strings-follow-p
+                    (get-next-display-element it)
+                    (begin
+                      (set-it-what! it it-eob)
+                      (set-it-position! it (display-pos-pos (it-current it)))
+                      #f)))
+              (begin
+                (handle-stop it)
+                (set-it-ignore-overlay-strings-at-pos! it #f)
+                (get-next-display-element it))))
+         (else
+          (set-it-ignore-overlay-strings-at-pos! it #f)
+          (let* ((ed (current-buffer))
+                 (ch (fetch-char ed charpos))
+                 (c (if ch (char->integer ch) 0)))
+            (set-it-what! it it-character)
+            (set-it-object! it (window-buffer (it-window it)))
+            (set-it-position! it charpos)
+            (set-it-c! it c)
+            (set-it-len! it 1)
+            #t)))))
+
+    (define (next-element-from-string it)
+      ;; GNU Emacs's `next_element_from_string` (`xdisp.c:9477`) for the
+      ;; parts not involving composition or bidi.
+      ;;--------------------------------------------------------------
+      (let* ((str (it-string it))
+             (spos (it-string-charpos it))
+             (overlay-index
+              (display-pos-overlay-string-index (it-current it))))
+        (if (< spos (it-end-charpos it))
+            (if (>= spos (it-stop-charpos it))
+                (begin
+                  (handle-stop it)
+                  (get-next-display-element it))
+                (let ((position spos))
+                  (cond
+                   ((>= overlay-index 0)
+                    (if (>= spos (string-length str))
+                        (begin
+                          (set-it-what! it it-eob)
+                          #f)
+                        (begin
+                          (set-it-what! it it-character)
+                          (set-it-object! it str)
+                          (set-it-position! it position)
+                          (set-it-c! it (char->integer (string-ref str spos)))
+                          (set-it-len! it 1)
+                          #t)))
+                   ((>= spos (it-string-nchars it))
+                    (set-it-what! it it-character)
+                    (set-it-object! it str)
+                    (set-it-position! it -1)
+                    (set-it-c! it 32)
+                    (set-it-len! it 1)
+                    #t)
+                   (else
+                    (if (and (>= spos 0) (< spos (string-length str)))
+                        (set-it-c! it (char->integer (string-ref str spos)))
+                        (set-it-c! it 32))
+                    (set-it-len! it 1)
+                    (set-it-what! it it-character)
+                    (set-it-object! it str)
+                    (set-it-position! it position)
+                    #t))))
+            (begin
+              (set-it-what! it it-eob)
+              #f))))
+
+    (define (it-control-char-displayed-specially? it c)
+      ;; The control branch of `get_next_display_element`
+      ;; (`xdisp.c:8440`): tabs and newlines are not translated in the
+      ;; text area unless a mode line or `avoid_cursor_p` asks for it.
+      ;;--------------------------------------------------------------
+      (and (or (< c 32) (= c 127))
+           (or (not (= (it-area it) glyph-area-text))
+               (and (it-glyph-row it)
+                    (or (glyph-row-mode-line? (it-glyph-row it))
+                        (it-avoid-cursor it)))
+               (and (not (= c 9)) (not (= c 10))))))
+
+    (define (it-make-control-vector it c)
+      ;; The `ctrl_chars` vector of `get_next_display_element`: either
+      ;; caret notation (`^C`) when `ctl-arrow_p` is true, or the escape
+      ;; glyph and a three-digit octal code (`\001`).
+      ;;--------------------------------------------------------------
+      (let ((vec (it-ctl-chars it)))
+        (cond
+         ((it-ctl-arrow it)
+          (vector-set! vec 0 94)               ; ^
+          (vector-set! vec 1 (logxor c 64))
+          2)
+         (else
+          (let* ((oct (number->string c 8))
+                 (oct (string-append
+                       (make-string (max 0 (- 3 (string-length oct))) #\0)
+                       oct)))
+            (vector-set! vec 0 92)             ; \
+            (vector-set! vec 1 (char->integer (string-ref oct 0)))
+            (vector-set! vec 2 (char->integer (string-ref oct 1)))
+            (vector-set! vec 3 (char->integer (string-ref oct 2)))
+            4)))))
+
+    (define (get-next-display-element it)
+      ;; GNU Emacs's `get_next_display_element` (`xdisp.c:8440`): load
+      ;; IT with the next display element. The display table, glyphless
+      ;; characters, non-ASCII space/hyphen and composition arms are not
+      ;; carried; the control-character translation and display vectors
+      ;; are.
+      ;;--------------------------------------------------------------
+      (let loop ()
+        (let ((success-p
+               (cond
+                ((= (it-method it) get-from-buffer)
+                 (next-element-from-buffer it))
+                ((= (it-method it) get-from-string)
+                 (next-element-from-string it))
+                ((= (it-method it) get-from-display-vector)
+                 (next-element-from-display-vector it))
+                ((= (it-method it) get-from-c-string)
+                 ;; C strings are a display-layer input this tree's
+                 ;; mode line does not use; the method is carried for
+                 ;; the stack's restore rules only.
+                 (begin (set-it-what! it it-eob) #f))
+                (else #f))))
+          ;; If we are at the end of a string with something on the
+          ;; stack, pop and continue with the previous object.
+          (if (and (not success-p) (> (it-sp it) 0))
+              (begin
+                (set-iterator-to-next it #f)
+                (loop))
+              (begin
+                (if (= (it-what it) it-character)
+                    (if (and success-p (not (it-dpvec it)))
+                        (let ((c (it-c it)))
+                          (if (it-control-char-displayed-specially? it c)
+                              (let ((len (it-make-control-vector it c)))
+                                (set-it-dpvec-char-len! it (it-len it))
+                                (set-it-dpvec! it (it-ctl-chars it))
+                                (set-it-dpend! it len)
+                                (set-display-pos-dpvec-index!
+                                 (it-current it) 0)
+                                (set-it-dpvec-face-id! it (it-face-id it))
+                                (set-it-saved-face-id! it (it-face-id it))
+                                (set-it-method! it get-from-display-vector)
+                                (set-it-ellipsis! it #f)
+                                (loop))
+                              (begin
+                                (set-it-char-to-display! it c)
+                                success-p)))
+                        (begin
+                          (set-it-char-to-display! it (it-c it))
+                          success-p))
+                    success-p))))))
+
+    (define (reseat-at-next-visible-line-start it on-newline-p)
+      ;; GNU Emacs's `reseat_at_next_visible_line_start`
+      ;; (`xdisp.c:7916`), without selective display or invisible text
+      ;; (the invisible handler tranche is next). Moves to the start of
+      ;; the next line; when ON-NEWLINE-P, leaves the iterator on the
+      ;; newline that ends the current line.
+      ;;--------------------------------------------------------------
+      (let ((newline-found-p #f))
+        (if (and (= (it-what it) it-character)
+                 (= (it-c it) 10)
+                 (= (it-position it) (it-charpos it)))
+            (begin
+              (set-iterator-to-next it #f)
+              (set-it-c! it 0)
+              (set! newline-found-p #t))
+            (let loop ((n 0))
+              (cond
+               (newline-found-p #t)
+               ((>= n 500) #t)
+               (else
+                (if (not (get-next-display-element it))
+                    #t
+                    (begin
+                      (set! newline-found-p
+                        (and (= (it-what it) it-character)
+                             (= (it-c it) 10)))
+                      (set-iterator-to-next it #f)
+                      (loop (+ n 1))))))))
+        (if (and on-newline-p newline-found-p)
+            (if (string? (it-string it))
+                (when (> (it-string-charpos it) 0)
+                  (set-it-string-charpos!
+                   it (- (it-string-charpos it) 1)))
+                (when (> (it-charpos it) (buffer-begv (current-buffer)))
+                  (set-it-charpos! it (- (it-charpos it) 1))
+                  (reseat it (it-charpos it) #f)))
+            #t)
+        it))
+
+    (define (set-iterator-to-next it reseat-p)
+      ;; GNU Emacs's `set_iterator_to_next` (`xdisp.c:8899`): "Move IT to
+      ;; the next display element." The buffer, string and display
+      ;; vector arms are carried; strings on the stack pop at their end.
+      ;;--------------------------------------------------------------
+      (cond
+       ((= (it-method it) get-from-buffer)
+        (cond
+         ((and (it-at-end-of-line? it) reseat-p)
+          (reseat-at-next-visible-line-start it #f))
+         (else
+          (set-it-charpos! it (+ (it-charpos it) 1)))))
+       ((= (it-method it) get-from-string)
+        (let ((str (it-string it))
+              (overlay-index (display-pos-overlay-string-index (it-current it))))
+          (if (>= overlay-index 0)
+              (if (>= (it-string-charpos it) (string-length str))
+                  (begin
+                    (if (>= (it-string-charpos it) (string-length str))
+                        (set-it-ellipsis! it #f))
+                    ;; `next_overlay_string` is the overlay-string
+                    ;; tranche.
+                    #t)
+                  (set-it-string-charpos!
+                   it (+ (it-string-charpos it) 1)))
+              (if (>= (it-string-charpos it) (it-end-charpos it))
+                  (when (and (= (it-string-charpos it) (string-length str))
+                             (> (it-sp it) 0))
+                    (it-pop! it)
+                    (when (= (it-method it) get-from-string)
+                      (set-iterator-to-next it reseat-p)))
+                  (set-it-string-charpos!
+                   it (+ (it-string-charpos it) 1))))))
+       ((= (it-method it) get-from-display-vector)
+        (let ((index (+ (display-pos-dpvec-index (it-current it)) 1)))
+          (set-display-pos-dpvec-index! (it-current it) index)
+          (set-it-face-id! it (it-saved-face-id it))
+          (when (>= index (it-dpend it))
+            (let ((recheck-faces (it-ellipsis it)))
+              (cond
+               ((it-s it) (set-it-method! it get-from-c-string))
+               ((string? (it-string it)) (set-it-method! it get-from-string))
+               (else
+                (set-it-method! it get-from-buffer)
+                (set-it-object! it (window-buffer (it-window it)))))
+              (set-it-dpvec! it #f)
+              (set-display-pos-dpvec-index! (it-current it) -1)
+              (cond
+               ((< (it-dpvec-char-len it) 0)
+                (reseat-at-next-visible-line-start it #t))
+               ((> (it-dpvec-char-len it) 0)
+                (set-it-len! it (it-dpvec-char-len it))
+                (set-iterator-to-next it reseat-p)))
+              (when recheck-faces
+                (if (= (it-method it) get-from-string)
+                    (set-it-stop-charpos! it (it-string-charpos it))
+                    (set-it-stop-charpos! it (it-charpos it))))))))
+       ((or (= (it-method it) get-from-image)
+            (= (it-method it) get-from-stretch)
+            (= (it-method it) get-from-xwidget))
+        (it-pop! it)
+        (when (= (it-method it) get-from-string)
+          (set-iterator-to-next it reseat-p)))
+       (else #t))
+      it)
+
+    (define (init-iterator it window charpos row base-face-id)
+      ;; GNU Emacs's `init_iterator` (`xdisp.c:3253`): "Initialize IT for
+      ;; displaying the text of window W in window W's frame." CHARPOS
+      ;; is #f for "no buffer position" (the C's negative); ROW is the
+      ;; desired glyph row or #f; BASE-FACE-ID is `'default` for
+      ;; `DEFAULT_FACE_ID` or a realized face token. Bidi, composition,
+      ;; display tables, images and the frame's `no_special_glyphs`
+      ;; slot are not carried.
+      ;;--------------------------------------------------------------
+      (let* ((ed (window-buffer window))
+             (frame (window-frame window))
+             (display (current-display))
+             (default-base? (or (eq? base-face-id 'default)
+                                (eq? base-face-id #f)))
+             (base-token (if default-base?
+                             (lookup-face display (default-face-attrs))
+                             base-face-id))
+             (ptw (buffer-local-value ed 'truncate-partial-width-windows
+                                      (*truncate-partial-width-windows*)))
+             (line-wrap
+              (if (and default-base?
+                       (= (%window-hscroll window) 0)
+                       (or (window-full-width? window)
+                           (not ptw)
+                           (and (exact-integer? ptw)
+                                (<= ptw (window-width window))))
+                       (not (buffer-truncate-lines ed)))
+                  (if (buffer-word-wrap ed) word-wrap window-wrap)
+                  truncate))
+             (display-width (frame-char-width frame))
+             (first-visible-x
+              (if default-base?
+                  (* (%window-hscroll window) display-width)
+                  0))
+             (body-width (window-box-width window))
+             (last-visible-x
+              (if default-base?
+                  (+ first-visible-x body-width)
+                  (window-pixel-width window)))
+             (trunc-width
+              (if (= line-wrap truncate)
+                  (max 1 (face-text-width display (default-face-attrs) "$"))
+                  0))
+             (cont-width
+              (if (not (= line-wrap truncate))
+                  (max 1 (face-text-width display (default-face-attrs) "\\"))
+                  0))
+             (last-visible-x
+              (if (and default-base?
+                       (= (window-right-fringe-width window) 0))
+                  (- last-visible-x
+                     (if (= line-wrap truncate) trunc-width cont-width))
+                  last-visible-x))
+             (tab-line-p (and default-base?
+                              (window-wants-tab-line window)))
+             (tab-height-px (* (if tab-line-p 1 0)
+                               (frame-char-height frame)))
+             (last-visible-y
+              (+ tab-height-px
+                 (if default-base?
+                     (window-box-height window)
+                     (window-pixel-height window)))))
+        (set-it-window! it window)
+        (set-it-w! it window)
+        (set-it-f! it frame)
+        (set-it-method! it get-from-buffer)
+        (set-it-stop-charpos! it 0)
+        (set-it-prev-stop! it 0)
+        (set-it-base-level-stop! it 0)
+        (set-it-end-charpos! it 0)
+        (set-it-s! it #f)
+        (set-it-string-nchars! it 0)
+        (set-it-multibyte! it #t)
+        (set-it-tab-line! it tab-line-p)
+        (set-it-header-line! it #f)
+        (set-it-string-from-display-prop! it #f)
+        (set-it-string-from-prefix-prop! it #f)
+        (set-it-from-disp-prop! it #f)
+        (set-it-ellipsis! it #f)
+        (set-it-avoid-cursor! it #f)
+        (set-it-dp! it #f)
+        (set-it-dpvec! it #f)
+        (set-it-dpend! it 0)
+        (set-it-dpvec-char-len! it 0)
+        (set-it-dpvec-face-id! it -1)
+        (set-it-saved-face-id! it -1)
+        (set-it-start! it (make-display-pos 0 -1 -1 -1))
+        (set-it-current! it (make-display-pos 0 -1 -1 -1))
+        (set-it-n-overlay-strings! it 0)
+        (set-it-overlay-strings-charpos! it 0)
+        (set-it-overlay-strings! it (make-vector overlay-string-chunk-size #f))
+        (set-it-string-overlays! it (make-vector overlay-string-chunk-size #f))
+        (set-it-string! it #f)
+        (set-it-from-overlay! it #f)
+        (set-it-sp! it 0)
+        (set-it-selective! it 0)
+        (set-it-what! it it-character)
+        (set-it-face-id! it -1)
+        (set-it-selective-display-ellipsis! it #f)
+        (set-it-ctl-arrow! it #t)
+        (set-it-face-box! it #f)
+        (set-it-start-of-box-run! it #f)
+        (set-it-end-of-box-run! it #f)
+        (set-it-overlay-strings-at-end-processed! it #f)
+        (set-it-ignore-overlay-strings-at-pos! it #f)
+        (set-it-glyph-not-available! it #f)
+        (set-it-starts-in-middle-of-char! it #f)
+        (set-it-face-before-selective! it #f)
+        (set-it-constrain-row-ascent-descent! it #f)
+        (set-it-line-number-produced! it #f)
+        (set-it-align-visually! it #f)
+        (set-it-line-wrap! it line-wrap)
+        (set-it-base-face-id! it base-token)
+        (set-it-c! it 0)
+        (set-it-len! it 0)
+        (set-it-char-to-display! it 0)
+        (set-it-glyphless-method! it glyphless-display-thin-space)
+        (set-it-image-id! it -1)
+        (set-it-space-width! it #f)
+        (set-it-voffset! it 0)
+        (set-it-tab-width! it (buffer-tab-width ed))
+        (set-it-font-height! it #f)
+        (set-it-object! it ed)
+        (set-it-position! it 0)
+        (set-it-truncation-pixel-width! it trunc-width)
+        (set-it-continuation-pixel-width! it cont-width)
+        (set-it-first-visible-x! it first-visible-x)
+        (set-it-last-visible-x! it last-visible-x)
+        (set-it-last-visible-y! it last-visible-y)
+        (set-it-extra-line-spacing! it 0)
+        (set-it-extra-line-spacing-above! it 0)
+        (set-it-max-extra-line-spacing! it 0)
+        (set-it-override-ascent! it -1)
+        (set-it-override-descent! it 0)
+        (set-it-override-boff! it 0)
+        (set-it-glyph-row! it row)
+        (set-it-area! it glyph-area-text)
+        (set-it-nglyphs! it 0)
+        (set-it-pixel-width! it 0)
+        (set-it-ascent! it 0)
+        (set-it-descent! it 0)
+        (set-it-max-ascent! it 0)
+        (set-it-max-descent! it 0)
+        (set-it-phys-ascent! it 0)
+        (set-it-phys-descent! it 0)
+        (set-it-max-phys-ascent! it 0)
+        (set-it-max-phys-descent! it 0)
+        (set-it-current-x! it 0)
+        (set-it-wrap-prefix-width! it 0)
+        (set-it-continuation-lines-width! it 0)
+        (set-it-current-y! it tab-height-px)
+        (set-it-first-vpos! it 0)
+        (set-it-vpos! it 0)
+        (set-it-hpos! it 0)
+        (set-it-lnum! it 0)
+        (set-it-lnum-width! it 0)
+        (set-it-lnum-pixel-width! it 0)
+        (set-it-pt-lnum! it 0)
+        (set-it-stretch-adjust! it 0)
+        (set-it-left-user-fringe-bitmap! it 0)
+        (set-it-right-user-fringe-bitmap! it 0)
+        (set-it-left-user-fringe-face-id! it -1)
+        (set-it-right-user-fringe-face-id! it -1)
+        (set-it-bidi! it #f)
+        (set-it-paragraph-embedding! it 0)
+        (set-it-min-width-property! it #f)
+        (set-it-min-width-start! it 0)
+        (set-it-face-id! it base-token)
+        (when charpos
+          (set-it-stop-charpos! it charpos)
+          (set-it-end-charpos! it (buffer-zv ed))
+          (set-it-current! it (make-display-pos charpos -1 -1 -1))
+          (set-it-position! it charpos)
+          (set-it-face-id! it base-token)
+          (set-it-start! it (copy-display-pos (it-current it)))
+          (reseat it (it-charpos it) #t))
+        it))
 
     (define (display-window! window)
       ;; GNU Emacs's `redisplay_window` (`xdisp.c`) for one window: bring

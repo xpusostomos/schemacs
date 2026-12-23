@@ -138,6 +138,12 @@
    glyph-row-stipple? set-glyph-row-stipple!
    glyph-row-continuation-lines-width
    set-glyph-row-continuation-lines-width!
+   ;; `struct display_pos` (`dispextern.h:351`), character positions only
+   <display-pos> make-display-pos display-pos? copy-display-pos
+   display-pos-pos set-display-pos-pos!
+   display-pos-overlay-string-index set-display-pos-overlay-string-index!
+   display-pos-string-pos set-display-pos-string-pos!
+   display-pos-dpvec-index set-display-pos-dpvec-index!
    ;; `row_equal_p` and the hash it compares first
    row-equal? row-hash)
 
@@ -333,6 +339,34 @@
     ;; `fringe` face. They are on the row because `update_window_fringes`
     ;; compares them to decide whether the current matrix's fringes need
     ;; redrawing, and `fringe-bitmaps-at-pos` reads them back.
+
+    ;;----------------------------------------------------------------
+    ;; `struct display_pos` (`dispextern.h:351`)
+    ;;----------------------------------------------------------------
+    ;;
+    ;; A position inside the display machinery: the buffer/string
+    ;; position, whether it lies in an overlay string, the position
+    ;; within that string, and the index into a display-table or
+    ;; control-character translation. The C's `struct text_pos` pairs
+    ;; charpos with bytepos; this tree has no byte positions, so each
+    ;; text position is its one-based character position.
+    (define-record-type <display-pos>
+      (%make-display-pos pos overlay-string-index string-pos dpvec-index)
+      display-pos?
+      (pos display-pos-pos set-display-pos-pos!)
+      (overlay-string-index display-pos-overlay-string-index
+                            set-display-pos-overlay-string-index!)
+      (string-pos display-pos-string-pos set-display-pos-string-pos!)
+      (dpvec-index display-pos-dpvec-index set-display-pos-dpvec-index!))
+
+    (define (make-display-pos pos overlay-string-index string-pos dpvec-index)
+      (%make-display-pos pos overlay-string-index string-pos dpvec-index))
+
+    (define (copy-display-pos p)
+      (%make-display-pos (display-pos-pos p)
+                         (display-pos-overlay-string-index p)
+                         (display-pos-string-pos p)
+                         (display-pos-dpvec-index p)))
 
     (define-record-type <glyph-row>
       ;; Fields follow GNU Emacs's `struct glyph_row` (`dispextern.h:930`)

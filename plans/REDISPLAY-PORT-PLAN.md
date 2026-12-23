@@ -153,4 +153,11 @@ Port Emacs's glyph-string driver:
   buffer and restriction bounds. `clear_glyph_matrix` clears enabled
   flags only and desired rows are cleared with `clear_glyph_row` before
   being built, as in `dispnew.c`.
-- Next: Phase 2 (the `xdisp.c` display iterator).
+- Phase 2 has started: the display iterator core is ported - `struct it`
+  and its stack entry, the iterator enums, `init_iterator`, `reseat`/
+  `reseat_1`, `compute_stop_pos`, `handle_stop` with the fontified and
+  face handlers, `next_element_from_buffer`/`_string`/`_display_vector`,
+  `get_next_display_element` (control-character translation), and
+  `set_iterator_to_next` (with `it-push!`/`it-pop!`). The bridge row
+  builder remains the production path until `display_line` and the
+  remaining property handlers land.

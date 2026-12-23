@@ -32246,3 +32246,29 @@ Named departures are in DEPARTURES.md's Phase 1b section. Tests:
 tty-editor (434), mouse (92) pass. Next is Phase 2: the `xdisp.c` display
 iterator.
 
+# Redisplay repair, Phase 2a: the display iterator core (2026-12-23)
+
+The first `xdisp.c` display-iterator tranche is in `schemacs/xdisp.scm`,
+in a section before `display-window!`: `struct it` (`<it>`) and its
+stack entry (`<it-stack-entry>`), the `display_element_type`,
+`line_wrap_method`, `it_method`, `prop_handled` and
+`glyphless_display_method` constants, `init-iterator`, `reseat-1`,
+`reseat`, `compute-stop-pos`, `handle-stop` (with
+`handle-fontified-prop` and `handle-face-prop`), the
+`next-element-from-buffer` / `-string` / `-display-vector` producers,
+`get-next-display-element` (control-character caret/octal translation
+through `it->dpvec`), `set-iterator-to-next` (including the basic next
+line start) and `it-push!` / `it-pop!`. `struct display_pos` is in
+`schemacs/glyph.scm` as `<display-pos>` with character positions only.
+
+Tests: `test/xdisp-iterator-test.scm` (11) pins plain text/tab/newline
+elements, `IT_EOB` at ZV, control-character display vectors, face
+property stops, line-wrap geometry and stack push/pop.
+
+The production row builder is **still the bridge builder**:
+`display_line`, `display_string`, `produce_glyphs`, display/invisible/
+overlay property handlers and the overlay-string stack are the next
+tranches, and `build-row!`/`line-display-texts` are removed only when the
+iterator covers their features. Named departures are in DEPARTURES.md's
+Phase 2a section.
+

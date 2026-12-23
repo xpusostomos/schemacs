@@ -46120,3 +46120,37 @@ now; Phase 2 replaces it with the ported display iterator.
   row builders call `clear_glyph_row` before filling, which is
   `prepare_desired_row`'s clearing half.
 
+## 2026-12-23 (redisplay repair, Phase 2a) — display iterator core
+
+Ported from `xdisp.c`/`dispextern.h`: `struct it` and
+`struct iterator_stack_entry` as `<it>` / `<it-stack-entry>` (the bidi,
+composition, image and xwidget sub-structures omitted; positions are
+one-based character positions, no byte positions), `struct display_pos`
+as `<display-pos>` in `glyph.scm`, the iterator enums, `init_iterator`,
+`reseat`/`reseat_1`, `compute_stop_pos`, `handle_stop` with the fontified
+and face handlers, `next_element_from_buffer`/`_string`/`_display_vector`,
+`get_next_display_element`, `set_iterator_to_next` and push/pop.
+
+Named gaps in this tranche:
+
+- No bidi, composition, image/xwidget, C-string, display-table
+  (`it->dp`) or glyphless handling; `get_next_display_element` carries
+  the control-character `dpvec` path and display-vector read only.
+- The display, invisible and overlay-string property handlers and the
+  overlay-string stack (`get_overlay_strings`, `next_overlay_string`,
+  `handle_overlay_change`) are not ported yet; `handle_stop` runs the
+  fontified/face handlers and computes the next stop (which already
+  includes `display`/`invisible`/`overlay` change positions).
+- `reseat-at-next-visible-line-start` handles a plain buffer/string
+  newline; `foward_to_next_line_start`'s invisible/display-string
+  shortcuts and selective display are not carried.
+- Face recomputation for strings (`face_at_string_position`) and the
+  iterator's box-run flags are not carried; a string keeps the face it
+  was pushed with.
+- `init_iterator`'s geometry uses this tree's window pixel helpers and
+  sets `last_visible_y` to the text box height plus tab-line height;
+  the C's frame `no_special_glyphs`, frame extra line spacing and
+  `current_y` frame-origin adjustments are not carried.
+- Production still uses the bridge row builder; `display_line`,
+  `display_string`, `produce_glyphs` and the update path follow.
+
