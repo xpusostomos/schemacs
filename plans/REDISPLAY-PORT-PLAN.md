@@ -1,0 +1,145 @@
+# Redisplay repair plan: port Emacs's display engine, remove host fast paths
+
+## Why this plan exists
+
+The redisplay drifted from a faithful port of GNU Emacs's C redisplay
+into a host-specific Scheme renderer with its own caches, allocation
+fast paths and row producer. `glyph.scm` and `matrix.scm` mirror
+`struct glyph`, `struct glyph_row` and `struct glyph_matrix`, but the code
+that fills and draws those structures (`build-row!`, `line-slice-glyphs`,
+`write-glyphs!`, line-slice caches, row reuse, mode-line shortcuts) is our
+own design rather than `xdisp.c`'s display iterator and `dispnew.c`'s
+update machinery.  Glyph characters were even changed from Emacs's
+integer character codes to Scheme strings to accommodate that renderer.
+
+This plan removes the speculative departures and replaces the substitute
+redisplay with the actual Emacs architecture, bottom-up.
+
+The general rule is recorded in `AGENTS.md` ("The repair rule: do not
+invent host mechanisms to replace Emacs's own").
+
+## Phase 0 — Back out speculative fast paths
+
+1. Preserve a backup ref at the current state before surgery.
+2. Remove the optimization-only changes from the six commits after the
+   mixed `35df3a2` commit:
+   - `61a8396`: mode-line element shortcuts, cached mule-info/mode-name
+     objects, direct face-run walk
+   - `45292ca`: reused line-cache record, colour/face-metric caches
+   - `0afe915`: fixed-arity hook runners, cached geometry, line-texts
+     memoization, per-call internal define moves
+   - `f88966d`: `case-lambda` rest-list avoidance
+   - `38189a9`: window-cell rest-list avoidance
+   - `a2573fe`: plain-buffer shortcuts, single-run measurement, mode-line
+     key shortcuts, `with-current-buffer` fast path
+3. Remove the host redisplay optimizations mixed into `35df3a2`,
+   preserving the porting work in that commit:
+   - line-slice cache and line-text memoization; plain-buffer shortcuts
+   - row reuse, `try_window_id` adaptation, scroll-copy adaptation,
+     cursor fast path, gap-scan `%count-lines`
+   - `end_unchanged`/unchanged-modiff fields and `BUF_COMPUTE_UNCHANGED`
+     additions made for row reuse
+   - mode-line allocation/formatting shortcuts, interval/concat
+     shortcuts, cached geometry/face objects
+   - `buffer-has-overlays?` fast path if its only use was the row walk
+4. Keep actual correctness fixes:
+   - `cursor-screen-position` out-of-range crash
+   - `remove-text-properties` marker validation and
+     `validate-interval-range` swap fix
+   - forkpty `%child-setup-tty` race fix and its regression test
+   - pty-check/tramp-test robustness fixes
+5. Keep porting work in `35df3a2` (TRAMP, xref, Ediff, Dired search,
+   pulse, color, filelock, etc.) and keep UI backend-hardware adapters
+   isolated in `ui/gtk` only when they do not dictate shared redisplay.
+6. Remove optimization-specific tests/docs and regenerate/compile
+   `schemacs/imports.scm`.
+
+Deliverable: a clean compile and full suite with no speculative redisplay
+fast paths, caches or host row reuse.
+
+## Phase 1 — Correct glyph/row/matrix structures
+
+Port the structures again, strictly from Emacs source:
+
+- `struct glyph` (`src/dispextern.h:472`): `glyph_type` enum as carried,
+  integer `u.ch` for `CHAR_GLYPH` (code point, matching the buffer's
+  integer store), integer `face_id`, `pixel_width`, `padding_p`,
+  `voffset`, box flags as needed.  **Do not store strings in
+  `glyph-char`.**
+- `struct glyph_row` (`dispextern.h:918`) and `struct glyph_matrix`
+  (`dispnew.c`): fields in Emacs order, current/desired matrices,
+  `row_equal_p`, `assign_row`, `swap_glyph_pointers`, matrix allocation
+  and resize rules, glyph pools or equivalent Emacs-owned storage.
+- Display/overlay strings are input to the display iterator and become
+  individual glyphs; special display specs use the appropriate glyph
+  type (`STRETCH_GLYPH`, etc.) as Emacs does.
+- Update terminal/Gtk backends to consume integer glyphs and glyph rows.
+
+Deliverable: glyph/matrix unit tests against Emacs conventions, including
+integer glyph characters and row equality.
+
+## Phase 2 — Port the display iterator from `xdisp.c`
+
+Port in `schemacs/xdisp.scm` in Emacs file order, bottom-up:
+
+- `struct it` and setup: `init_iterator`, `init_from_display_pos`,
+  `setup_iterator`, `push_it`, `pop_it`, display-position state.
+- Property/overlay/invisibility handling: `handle_stop`,
+  `handle_display_prop`, `handle_invisible_prop`,
+  `handle_single_display_spec`, `next_overlay_string`.
+- Element production: `get_next_display_element`,
+  `next_element_from_buffer`, `next_element_from_string`,
+  `next_element_from_display_vector`.
+- Row construction: `display_line`, `display_string`, `append_glyph`,
+  `append_space_for_newline`, stretch/truncation/continuation glyphs,
+  wrapping, truncation, hscroll, tabs, faces, mode/tab/echo lines as
+  carried.
+- Remove `build-row!`/`line-slice-glyphs`/`line-display-texts` as the
+  production row-filling path only when the corresponding Emacs function
+  has been ported and covers the feature.
+
+Start with plain text, faces, tabs, wrapping/truncation, then display
+properties, overlay strings, invisibility, margins/fringes/mode lines.
+No private fast paths in the iterator.
+
+## Phase 3 — Port update and scrolling from `dispnew.c`/`xdisp.c`
+
+Only after rows come from the faithful iterator:
+
+- `update_window`, `update_window_line`, `update_text_area`
+- `scrolling_window`, `scroll_run_hook` (backend copy method)
+- `try_window_reusing_current_matrix`
+- `try_window_id`, `find_last_unchanged_at_beg_row`,
+  `find_first_unchanged_at_end_row`
+- `BUF_COMPUTE_UNCHANGED` / `beg_unchanged` / `end_unchanged` exactly as
+  Emacs maintains them in `insdel.c`/`textprop.c`/`buffer.c`
+- `set_cursor_from_row` and posn/mouse geometry over the matrices
+- `redisplay_window`'s start-position decision path
+
+These replace the removed host row-reuse/scroll/cache code; they must not
+coexist with a parallel Scheme fast path.
+
+## Phase 4 — Port the draw path
+
+Port Emacs's glyph-string driver:
+
+- `draw_glyphs` / `draw_glyph_string` (`xdisp.c`)
+- backend methods corresponding to `pgtk_draw_glyph_string` and
+  `tty_draw_glyph_string`
+- Pango/cairo and ncurses remain only the backend's paint mechanism.
+
+## Verification and performance rule
+
+- Keep the existing suites and add targeted glyph/matrix/iterator tests.
+- Use the pty battery and screen/matrix checks for redisplay features.
+- Do not measure allocation counters as a success criterion; measure
+  wall-clock on a real visible lag only after the faithful path works.
+- Any remaining host adaptation is recorded in `DEPARTURES.md` and is
+  confined to a backend/FFI boundary.
+
+## Current state at the start of this plan
+
+- `master` is at `61a8396` with the speculative fast paths still present.
+- Nothing has been reverted yet when this plan is written.
+- Existing suites pass because they test the host implementation; they
+  are not evidence that the host implementation is faithful.

@@ -97,6 +97,34 @@ If you either make, or find a departure from real emacs when working
 on this project, put as much information as possible in the
 DEPARTURES.md file so that we can return to this work later.
 
+
+**The repair rule: do not invent host mechanisms to replace Emacs's own.**
+When a feature or a slow path exists in Emacs, the answer is to port
+Emacs's functions and data structures, not to write an equivalent Scheme
+mechanism of our own. In particular:
+
+- No speculative optimisation. An optimisation is accepted only when it
+  is a port of an Emacs C/Lisp function or data structure, or when it is
+  a measured, unavoidable host adaptation at a real boundary (Guile FFI,
+  cairo/Pango, ncurses, garbage collection). `case-lambda` rewrites,
+  rest-list avoidance, plain-buffer shortcuts, object caches, line caches,
+  allocation-driven fast paths and similar host inventions are not
+  accepted as redisplay or core logic.
+- A performance change needs a measured user-visible bottleneck (wall
+  clock on a real operation), not just an allocation counter. Measure
+  against the faithful path first.
+- If a fast path is added, it must preserve every observable Emacs
+  behaviour: return values, object identity/mutability where Lisp can see
+  it, invalidation rules, error paths and hook order. If it cannot be
+  proved equivalent, do not add it.
+- When a bug appears, fix the departure from Emacs's source; do not
+  optimise around the departure. When an algorithm is spread across
+  several C/Lisp functions, port those functions in the same shape and
+  order.
+- Host-specific code belongs behind a backend boundary (`ui/gtk`,
+  `ui/tty`, FFI) and must not leak into shared redisplay or editor logic.
+  Any unavoidable adaptation is recorded in `DEPARTURES.md`.
+
 **The convention, settled 2026-11-07: dynamic variables are parameters,
 and their names are `*...*`.**
 
