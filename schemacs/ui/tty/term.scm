@@ -95,7 +95,7 @@
     ;; `write-glyphs!` reads the row and the glyphs it is handed, exactly
     ;; as `tty_write_glyphs_1` reads `struct glyph`.
     (only (schemacs glyph)
-          %glyph-char glyph-face-id glyph-pixel-width glyph-row-y)
+          %glyph-char glyph-char->string glyph-face-id glyph-pixel-width glyph-row-y)
     ;; Opening a terminal runs `startup.el`'s color and face
     ;; initialization against it.
     (only (schemacs term tty-colors) tty-register-default-colors)
@@ -1343,8 +1343,8 @@
                              (if (or (>= j end) (>= n room))
                                  (reverse acc)
                                  (build (+ j 1)
-                                        (cons (%glyph-char
-                                               (vector-ref glyphs j))
+                                        (cons (glyph-char->string (%glyph-char
+                                         (vector-ref glyphs j)))
                                               acc)
                                         (+ n (glyph-pixel-width
                                               (vector-ref glyphs j))))))))

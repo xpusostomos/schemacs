@@ -402,7 +402,9 @@
     ;; (`dispextern.h`), and the two matrices a window keeps.
     (only (schemacs glyph)
           <glyph> make-glyph glyph? glyph-type-char
-          %glyph-char glyph-face-id glyph-pixel-width glyph-voffset
+          %glyph-char glyph-charpos set-glyph-charpos!
+          glyph-object set-glyph-object!
+          glyph-face-id glyph-pixel-width glyph-voffset
           glyph-padding?
           set-glyph-char! set-glyph-face-id! set-glyph-pixel-width!
           set-glyph-type! set-glyph-padding! set-glyph-voffset!
@@ -3786,7 +3788,9 @@ buffer size, the line number and the column number."
              (token (lookup-face display attrs))
              (unit (car (display-cell-size display)))
              (w (max 1 (face-text-width display attrs glyph)))
-             (g (make-glyph glyph token w 'char #f 0))
+             (g (%new-char-glyph 0 #f (char->integer
+                                       (string-ref glyph 0))
+                                 token w))
              (vec (vector g))
              (r (make-glyph-row vec 1 x (glyph-row-y row) 1
                                 (glyph-row-ascent row)
@@ -4213,13 +4217,13 @@ buffer size, the line number and the column number."
          ((not (and row (> n 0)))
           ;; A row with no glyphs has nothing under the cursor to draw
           ;; back; the space beyond the text is what Emacs shows.
-          (cons " " (face->attribute 'default)))
+          (cons 32 (face->attribute 'default)))
          ((or (< hpos 0) (>= hpos n))
           ;; `append_space_for_newline` gives a text row a space past its
           ;; last character, so this is the cell beyond the text - or the
           ;; one an hscrolled row gave up to the left truncation glyph -
           ;; and the default face is what fills it.
-          (cons " " (face->attribute 'default)))
+          (cons 32 (face->attribute 'default)))
          (else
           (let ((g (vector-ref (glyph-row-glyphs row) hpos)))
             (cons (%glyph-char g) (glyph-face-id g)))))))
@@ -4845,17 +4849,26 @@ buffer size, the line number and the column number."
 
     (define (%row-pixel-x-of-position row position)
       ;; The pixel x, relative to ROW's left edge, at which POSITION is
-      ;; drawn: the sum of the advances of the glyphs before it. The
-      ;; glyphs are one per buffer column for text rows.
+      ;; drawn: the sum of the advances of the glyphs whose `charpos`
+      ;; precedes POSITION. A display string expands to several glyphs
+      ;; sharing its column's charpos.
       ;;--------------------------------------------------------------
       (let* ((glyphs (glyph-row-glyphs row))
-             (used (glyph-row-used row))
-             (idx (min (- position (glyph-row-start row)) used)))
+             (used (glyph-row-used row)))
+        ;; A glyph carries the buffer position it came from (`charpos`), so
+        ;; the glyphs before POSITION are those with a smaller charpos;
+        ;; a display string's several glyphs all share their column's
+        ;; position and are summed together once POSITION is past that
+        ;; column.
         (let loop ((j 0) (x 0))
-          (if (>= j idx)
+          (if (>= j used)
               x
-              (loop (+ j 1)
-                    (+ x (glyph-pixel-width (vector-ref glyphs j))))))))
+              (let ((cp (glyph-charpos (vector-ref glyphs j))))
+                (if (and (integer? cp) (> cp 0) (>= cp position))
+                    x
+                    (loop (+ j 1)
+                          (+ x (glyph-pixel-width
+                                (vector-ref glyphs j))))))))))
 
     (define (%window-position-pixel-coords window position)
       ;; The frame pixel `(Y . X)` at which POSITION is drawn in WINDOW,
@@ -4998,7 +5011,7 @@ buffer size, the line number and the column number."
     ;; is not in the drawing, it is in not drawing the rows that did not
     ;; change.
 
-    (define (%reset-glyph! g text token width)
+    (define (%reset-glyph! g charpos object code token width)
       ;; Write one glyph into an existing `<glyph>`: the fields
       ;; `append_glyph` (`xdisp.c:6973') sets as it fills
       ;; `row->glyphs[area][row->used[area]++]`.
@@ -5013,13 +5026,40 @@ buffer size, the line number and the column number."
       ;; storage, and after `assign-row` swapped it out of the current
       ;; matrix it is nobody else's.
       ;;--------------------------------------------------------------
-      (set-glyph-char! g text)
+      (set-glyph-charpos! g charpos)
+      (set-glyph-object! g object)
+      (set-glyph-char! g code)
       (set-glyph-face-id! g token)
       (set-glyph-pixel-width! g width)
       (set-glyph-type! g glyph-type-char)
       (set-glyph-padding! g #f)
       (set-glyph-voffset! g 0)
       g)
+
+    (define (%new-char-glyph charpos object code token width)
+      ;; A fresh `<glyph>` for CODE at CHARPOS in OBJECT, with the token,
+      ;; width and Emacs's remaining zero defaults.
+      (let ((g (make-glyph code token width glyph-type-char #f 0)))
+        (set-glyph-charpos! g charpos)
+        (set-glyph-object! g object)
+        g))
+
+    (define (%glyph-vector-ensure! vec needed)
+      ;; Return VEC with room for at least NEEDED glyphs; copies the old
+      ;; contents and doubles when it grows. The row builder's pool is
+      ;; normally already large enough; this is for rows whose display
+      ;; strings expand to more glyphs than buffer columns.
+      ;;--------------------------------------------------------------
+      (if (>= (vector-length vec) needed)
+          vec
+          (let* ((old-len (vector-length vec))
+                 (new-len (max needed (if (= old-len 0) 1 (* 2 old-len))))
+                 (new (make-vector new-len #f)))
+            (let loop ((i 0))
+              (when (< i old-len)
+                (vector-set! new i (vector-ref vec i))
+                (loop (+ i 1))))
+            new)))
 
     (define (%string-face-runs text base-attrs)
       ;; TEXT as maximal runs of its own `face` text properties, each
@@ -5062,107 +5102,77 @@ buffer size, the line number and the column number."
                         (+ total (face-text-width display
                                                   (caddr run) chunk))))))))
 
-    (define (line-slice-glyphs texts from to x0 line-start pool width)
+    (define (line-slice-glyphs ed texts from to x0 line-start pool width)
       ;; The `<glyph>`s of one screen row: the slice [FROM, TO) of the
       ;; line's TEXTS, started at cell X0.
       ;;
-      ;; **FROM and TO are column offsets into the line**, which is what
-      ;; `line-texts-glyphs` and `line-texts-offsets` take; LINE-START is
-      ;; the buffer position the line begins at, so the buffer position of
-      ;; column I is `(+ line-start from i)`. The face is asked about that
-      ;; position - `face_at_buffer_position` takes a buffer position, and
-      ;; passing the column offset instead asked about position 0, which
-      ;; is out of range.
-      ;;
-      ;; **One glyph per buffer column, built in one walk**, which is
-      ;; what `append_glyph` does for a character: `texts-glyph` and
-      ;; `texts-width` already know display strings, tabs and wide
-      ;; characters, so each column's string and width come straight from
-      ;; them. This used to build two lists first - `line-texts-glyphs`
-      ;; and `line-texts-offsets` - and walk those; Emacs's `display_line`
-      ;; appends each glyph as it produces it and builds neither, and the
-      ;; lists were ~18% of this redisplay's allocation (measured: 10.3 MB
-      ;; against 8.4 MB for 50 keystrokes).
-      ;;
-      ;; **The walk stays here rather than in `indentc`**, where the two
-      ;; accessors live. Moving it there would make their calls
-      ;; same-library and the two lists disappear *and* keep the calls
-      ;; cheap; but the accessors would then have to write `<glyph>`
-      ;; records, and `indentc` is text layout, not display. Measured on
-      ;; a loaded machine, this walk and the list-building one are the
-      ;; same wall time; the allocation is the difference.
-      ;;
-      ;; **The face is realized once per RUN, not once per glyph.** That
-      ;; is `line-face-runs`' rule and its own note says why: realizing is
-      ;; ~15us on GTK against ~1.2us for the attribute lookup, twelve
-      ;; times the cost, "to intern a face a run is about to hand over
-      ;; unchanged". Asked per glyph it is 24 rows by 80 columns of
-      ;; realizes on every keystroke - measured here at 15.2ms of a 19.8ms
-      ;; `render!`, which is the whole reason a keystroke was slow. The
-      ;; comparison that splits a run is on the *unrealized* attributes
-      ;; (the C's `face_id` is likewise resolved when the row is built,
-      ;; from a face already interned), so consecutive glyphs sharing a
-      ;; face share the token the first one paid for.
+      ;; **One glyph per character**, as Emacs's `display_line` appends
+      ;; through `append_glyph`: a `display` string, a tab expansion or a
+      ;; control-character notation is split into its characters, each a
+      ;; `CHAR_GLYPH` whose `u.ch` is an integer code point. The glyph's
+      ;; `charpos` is the buffer position of the column it came from
+      ;; (every glyph expanded from one column shares that position), and
+      ;; its `object` is ED.
       ;;--------------------------------------------------------------
-      (let* ((n (- to from))
-             ;; **The row's own glyph storage, kept across redisplays.**
-             ;; `POOL` is what the desired row held - after `assign-row`
-             ;; swapped it out of the current matrix, storage nobody else
-             ;; references - and it is written over in place, as Emacs's
-             ;; glyph pool is. Its length is a *capacity*: a row needs
-             ;; room for the window's whole width, because
-             ;; `extend-face-to-end-of-line` fills the rest of the row
-             ;; with space glyphs, and it must be able to do that in the
-             ;; same vector. `used` (below, `n`) is what is drawn; the
-             ;; length never is.
-             (capacity (max n width))
-             (vec (if (and pool (>= (vector-length pool) capacity))
+      (let* ((ncols (- to from))
+             (initial (max ncols width 0))
+             (vec (if (and pool (>= (vector-length pool) initial))
                       pool
-                      (make-vector capacity #f)))
-             ;; **The faces come from the runs, not from an ask per
-             ;; glyph.** `line-face-runs` walks by `face-change-limit`,
-             ;; so a row of one face costs one attribute merge and one
-             ;; realize however wide it is; asking `attrs-at-buffer-position`
-             ;; at every glyph was ~13us a character (measured) and ran
-             ;; the whole row's cost up with the window's width. A
-             ;; `display` string stands for the column it starts on, and
-             ;; a run is in buffer columns, so the two line up: glyph I
-             ;; is character FROM+I.
+                      (make-vector initial #f)))
              (runs (line-face-runs (current-buffer)
-                                   (+ line-start from) (- to from)))
+                                   (+ line-start from) ncols))
              (display (current-display))
              (unit (car (display-cell-size display))))
-        ;; **The walk**: column by column from FROM, carrying the
-        ;; screen x in the display's *units* so a tab expands where it is
-        ;; drawn; the runs are consumed in step - the first run still
-        ;; covering column I is this glyph's face, and its attributes
-        ;; measure the glyph's advance in that face's font.
-        (let loop ((i 0) (col 0) (rs runs))
-          (when (< i n)
-            (let* ((rs (let skip ((rs rs))
-                         (if (and (pair? rs) (pair? (cdr rs))
-                                  (>= i (cadr (car rs))))
-                             (skip (cdr rs))
-                             rs)))
-                   (text-index (+ from i))
-                   (attrs (if (pair? rs)
-                              (car (cdddr (car rs)))
-                              (attrs-at-buffer-position
-                               (current-buffer)
-                               (+ line-start text-index))))
-                   (token (if (pair? rs)
-                              (caddr (car rs))
-                              (lookup-face display attrs)))
-                   (text (texts-glyph texts text-index (quotient col unit)))
-                   (w (max 0 (%text-advance display attrs text))))
-              (let ((slot (vector-ref vec i)))
-                (if (glyph? slot)
-                    (%reset-glyph! slot text token w)
-                    (vector-set! vec i
-                                 (make-glyph text token w
-                                             glyph-type-char #f 0))))
-              (loop (+ i 1) (+ col w) rs))))
-        (cons vec n)))
+        (let loop ((i 0) (col 0) (rs runs) (gi 0))
+          (if (>= i ncols)
+              (cons vec gi)
+              (let* ((rs (let skip ((rs rs))
+                           (if (and (pair? rs) (pair? (cdr rs))
+                                    (>= i (cadr (car rs))))
+                               (skip (cdr rs))
+                               rs)))
+                     (text-index (+ from i))
+                     (attrs (if (pair? rs)
+                                (car (cdddr (car rs)))
+                                (attrs-at-buffer-position
+                                 (current-buffer)
+                                 (+ line-start text-index))))
+                     (token (if (pair? rs)
+                                (caddr (car rs))
+                                (lookup-face display attrs)))
+                     (text (texts-glyph texts text-index (quotient col unit)))
+                     (len (string-length text))
+                     (pos (+ line-start text-index))
+                     (text-runs (if (<= len 1)
+                                    (list (list 0 len attrs))
+                                    (%string-face-runs text attrs))))
+                (let emit-runs ((trs text-runs) (col col) (gi gi))
+                  (if (null? trs)
+                      (loop (+ i 1) col rs gi)
+                      (let* ((run (car trs))
+                             (r0 (car run))
+                             (r1 (cadr run))
+                             (rattrs (caddr run))
+                             (rtoken (lookup-face display rattrs)))
+                        (let emit-chars ((k r0) (col col) (gi gi))
+                          (if (>= k r1)
+                              (emit-runs (cdr trs) col gi)
+                              (let* ((ch (string-ref text k))
+                                     (code (char->integer ch))
+                                     (ch-str (string ch))
+                                     (w (max 0 (face-text-width
+                                                display rattrs ch-str)))
+                                     (vec (if (>= gi (vector-length vec))
+                                              (%glyph-vector-ensure!
+                                               vec (+ gi 1))
+                                              vec))
+                                     (slot (vector-ref vec gi)))
+                                (if (glyph? slot)
+                                    (%reset-glyph! slot pos ed code rtoken w)
+                                    (vector-set! vec gi
+                                                 (%new-char-glyph
+                                                  pos ed code rtoken w)))
+                                (emit-chars (+ k 1) (+ col w) (+ gi 1)))))))))))))
 
     (define (%fringe-display-at text i)
       ;; The `(left-fringe BITMAP [FACE])' / `(right-fringe ...)' display
@@ -5267,11 +5277,11 @@ buffer size, the line number and the column number."
               (loop (+ i 1)))))
         (cons left right)))
 
-    (define (%push-overlay-string! push! display ov+str)
+    (define (%push-overlay-string! push! display ov+str pos)
       ;; Push one overlay string's characters through PUSH!, each run in
       ;; its own face: the overlay's face merged with the string's own
       ;; `face` properties, which is `display_string`'s rule for an
-      ;; overlay string. PUSH! takes (TEXT TOKEN WIDTH).
+      ;; overlay string. PUSH! takes (CODE TOKEN WIDTH POSITION OBJECT).
       ;;--------------------------------------------------------------
       (let* ((ov (car ov+str))
              (text (cdr ov+str))
@@ -5289,9 +5299,11 @@ buffer size, the line number and the column number."
                  (if (or (%fringe-display-at text i)
                          (%margin-display-at text i))
                      #f
-                     (let ((ch (string (string-ref text i))))
-                       (push! ch token
-                              (max 1 (face-text-width display attrs ch)))))
+                     (let* ((ch (string-ref text i))
+                            (ch-str (string ch)))
+                       (push! (char->integer ch) token
+                              (max 0 (face-text-width display attrs ch-str))
+                              pos text)))
                  (loop (+ i 1))))))
          (%string-face-runs text base))))
 
@@ -5305,52 +5317,69 @@ buffer size, the line number and the column number."
       ;; iterator by `get_overlay_strings` and appended by `append_glyph`
       ;; like any other character, so the row diff sees them and the
       ;; matrix carries them - which is why this builds glyphs rather
-      ;; than drawing.
-      ;;
-      ;; **A second walk, and only for rows that have strings.** The
-      ;; pool-reusing walk in `line-slice-glyphs` is what makes a
-      ;; keystroke allocation-free, and a row with an overlay string is
-      ;; rare enough (the echo row while a message shows) to pay for a
-      ;; fresh vector. The strings' characters advance the screen column
-      ;; as they go, so a tab after one expands from where the string
-      ;; left off.
+      ;; than drawing. Each character is one integer-code `<glyph>`.
       ;;--------------------------------------------------------------
       (let* ((n (- to from))
              (display (current-display))
              (unit (car (display-cell-size display)))
              (specs '())
              (col 0)
-             (push! (lambda (text token w)
-                      (set! specs (cons (list text token w) specs))
+             (push! (lambda (code token w pos object)
+                      (set! specs (cons (list code token w pos object) specs))
                       (set! col (+ col w))))
-             (push-string! (lambda (ov+str)
-                             (%push-overlay-string! push! display ov+str))))
+             (push-string! (lambda (ov+str pos)
+                             (%push-overlay-string! push! display ov+str pos))))
         (let loop ((i 0))
           (when (< i n)
             (let* ((linecol (+ from i))
+                   (pos (+ line-start linecol))
                    (entry (and ovs (< linecol (vector-length ovs))
                                (vector-ref ovs linecol))))
               ;; an entry is `(HEADS . TAILS)' or the empty list
-              (when (pair? entry) (for-each push-string! (car entry)))
+              (when (pair? entry)
+                (for-each (lambda (s) (push-string! s pos)) (car entry)))
               (let* ((text (texts-glyph texts linecol (quotient col unit)))
                      (attrs (attrs-at-buffer-position
-                             ed (+ line-start linecol)))
-                     (w (max 1 (%text-advance display attrs text))))
-                (push! text (lookup-face display attrs) w))
-              (when (pair? entry) (for-each push-string! (cdr entry)))
+                             ed pos))
+                     (len (string-length text))
+                     (text-runs (if (<= len 1)
+                                    (list (list 0 len attrs))
+                                    (%string-face-runs text attrs))))
+                (for-each
+                 (lambda (run)
+                   (let ((r0 (car run))
+                         (r1 (cadr run))
+                         (rattrs (caddr run))
+                         (rtoken (lookup-face display (caddr run))))
+                     (let loop ((k r0))
+                       (when (< k r1)
+                         (let* ((ch (string-ref text k))
+                                (ch-str (string ch)))
+                           (push! (char->integer ch) rtoken
+                                  (max 0 (face-text-width
+                                          display rattrs ch-str))
+                                  pos ed))
+                         (loop (+ k 1))))))
+                 text-runs))
+              (when (pair? entry)
+                (for-each (lambda (s) (push-string! s pos)) (cdr entry)))
               (loop (+ i 1)))))
         ;; "The entry at LEN is the row's *end*" - the `after-string` of
         ;; an overlay that ends where the row does.
         (let ((entry (and ovs (< to (vector-length ovs)) (vector-ref ovs to))))
-          (when (pair? entry) (for-each push-string! (cdr entry))))
+          (when (pair? entry)
+            (for-each (lambda (s) (push-string! s (+ line-start to)))
+                      (cdr entry))))
         (let* ((specs (reverse specs))
                (made (length specs))
                (vec (make-vector (max made width) #f)))
           (let loop ((rest specs) (i 0))
             (when (pair? rest)
               (let ((spec (car rest)))
-                (vector-set! vec i (make-glyph (car spec) (cadr spec) (caddr spec)
-                                               glyph-type-char #f 0)))
+                (vector-set! vec i
+                             (%new-char-glyph (cadddr spec) (car (cddddr spec))
+                                              (car spec) (cadr spec)
+                                              (caddr spec))))
               (loop (cdr rest) (+ i 1))))
           (cons vec made))))
 
@@ -5485,10 +5514,9 @@ buffer size, the line number and the column number."
               (when (< i need)
                 (let ((slot (vector-ref vec i)))
                   (if (glyph? slot)
-                      (%reset-glyph! slot " " token unit)
+                      (%reset-glyph! slot end ed 32 token unit)
                       (vector-set! vec i
-                                   (make-glyph " " token unit
-                                               glyph-type-char #f 0))))
+                                   (%new-char-glyph end ed 32 token unit))))
                 (loop (+ i 1))))
             (set-glyph-row-glyphs! row vec)
             (set-glyph-row-used! row need)))))
@@ -5589,9 +5617,9 @@ buffer size, the line number and the column number."
               ;; the fill's start all follow it.
               (advance (max 1 (face-text-width (current-display) attrs " "))))
           (if (glyph? slot)
-              (%reset-glyph! slot " " token advance)
-              (vector-set! vec n (make-glyph " " token advance
-                                             glyph-type-char #f 0))))
+              (%reset-glyph! slot line-end ed 32 token advance)
+              (vector-set! vec n (%new-char-glyph
+                                  line-end ed 32 token advance))))
         (set-glyph-row-glyphs! row vec)
         (set-glyph-row-used! row need)
         need))
@@ -5697,7 +5725,7 @@ buffer size, the line number and the column number."
                            (quotient width
                                      (car (display-cell-size
                                            (current-display))))))
-                       (line-slice-glyphs texts from to x0 line-start
+                       (line-slice-glyphs ed texts from to x0 line-start
                                           (glyph-row-glyphs row)
                                           (+ (- to from)
                                              (quotient
@@ -6415,22 +6443,24 @@ buffer size, the line number and the column number."
         (when text
           (let loop ((k 0))
             (when (< k (string-length text))
-              (let* ((ch (string (string-ref text k)))
-                     (w (max 1 (face-text-width display attrs ch))))
+              (let* ((ch (string-ref text k))
+                     (ch-str (string ch))
+                     (w (max 1 (face-text-width display attrs ch-str))))
                 (if (> (+ col w) width)
                     #f
                     (begin
                       (vector-set! vec i
-                                   (make-glyph ch token w 'char #f 0))
+                                   (%new-char-glyph 0 #f (char->integer ch)
+                                                    token w))
                       (set! i (+ i 1))
                       (set! col (+ col w))
                       (loop (+ k 1))))))))
         (let fill ((j i))
           (when (< j width)
             (vector-set! vec j
-                         (make-glyph " " token
-                                     (max 1 (face-text-width display attrs " "))
-                                     'char #f 0))
+                         (%new-char-glyph
+                          0 #f 32 token
+                          (max 1 (face-text-width display attrs " "))))
             (fill (+ j 1))))
         vec))
 
@@ -6685,21 +6715,22 @@ buffer size, the line number and the column number."
       (let* ((cells (let loop ((rest glyphs) (acc '()))
                       (cond ((null? rest) (reverse acc))
                             ((string? (car rest))
-                             (if (= (string-length (car rest)) 1)
-                                 (loop (cdr rest) (cons (car rest) acc))
-                                 (loop (cdr rest)
-                                       (append (reverse
-                                                (map string
-                                                     (string->list
-                                                      (car rest))))
-                                               acc))))
+                             (loop (cdr rest)
+                                   (append (reverse
+                                            (map char->integer
+                                                 (string->list (car rest))))
+                                           acc)))
+                            ((char? (car rest))
+                             (loop (cdr rest)
+                                   (cons (char->integer (car rest)) acc)))
                             (else (loop (cdr rest) (cons (car rest) acc))))))
              (n (length cells))
              (unit (car (display-cell-size display)))
              (vec (if (= n 0)
                       (vector)
                       (list->vector
-                       (map (lambda (g) (make-glyph g token unit 'char #f 0))
+                       (map (lambda (code)
+                              (%new-char-glyph 0 #f code token unit))
                             cells)))))
         (when (> n 0)
           ;; **The fragment's row carries the frame's metrics.** The
@@ -8271,12 +8302,10 @@ buffer size, the line number and the column number."
       ;; advance, so a click in a proportional or scaled row lands on the
       ;; character actually under the pointer.
       ;;
-      ;; The row's glyphs are one per buffer column for text this
-      ;; redisplay builds, so the glyph index is the column offset from
-      ;; `row->start`. Overlay-string glyphs are the exception: they are
-      ;; additional glyphs with no buffer column of their own, and a click
-      ;; in one answers through the index it lands on (named in
-      ;; DEPARTURES.md).
+      ;; Every glyph carries the buffer position it came from in its
+      ;; `charpos`, so a click lands on that position whether the glyph is
+      ;; an ordinary character or one character of an expanded display or
+      ;; overlay string.
       ;;--------------------------------------------------------------
       (let ((row (%window-row-at-pixel-y window y)))
         (if (not row)
@@ -8295,7 +8324,10 @@ buffer size, the line number and the column number."
                      ((>= i used) end)
                      ((< local (+ cum (glyph-pixel-width
                                        (vector-ref glyphs i))))
-                      (+ start i))
+                      (let ((cp (glyph-charpos (vector-ref glyphs i))))
+                        (if (and (integer? cp) (> cp 0))
+                            cp
+                            (+ start i))))
                      (else
                       (loop (+ i 1)
                             (+ cum (glyph-pixel-width

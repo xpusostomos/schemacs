@@ -68,7 +68,7 @@
     ;; the one the row builder would give.
     (only (schemacs disp-table) display-text-width)
     (only (schemacs glyph)
-          %glyph-char glyph-face-id glyph-pixel-width glyph-row-y)
+          %glyph-char glyph-char->string glyph-face-id glyph-pixel-width glyph-row-y)
     (only (schemacs dispnew)
           <display>
           clear-frame-area! clear-end-of-line! ensure-surface!
@@ -223,8 +223,9 @@
                             (if (>= j end)
                                 (reverse acc)
                                 (build (+ j 1)
-                                       (cons (%glyph-char
-                                              (vector-ref glyphs j))
+                                       (cons (glyph-char->string
+                                             (%glyph-char
+                                              (vector-ref glyphs j)))
                                              acc)))))
                    (cells (let sum ((j i) (n 0))
                             (if (>= j end)

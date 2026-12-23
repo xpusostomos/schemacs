@@ -32173,9 +32173,9 @@ What was preserved from the mixed work:
 - the UI-local backend adapters inside `ui/gtk` (GDK/GLib FFI and Pango
   run caching); the shared scroll-copy method was removed with its generic.
 - `%glyph-char` stays the accessor name in `(schemacs glyph)` to avoid a
-  clash with `disp-table.el`'s `glyph-char`; it still holds a string for
-  now. Phase 1 of the plan changes it to Emacs's integer character code
-  and ports `struct it`/`display_line`.
+  clash with `disp-table.el`'s `glyph-char`. Phase 1a (below) changed its
+  value to Emacs's integer character code; `struct it`/`display_line`
+  remains the next step.
 
 Verified on this tree: targeted display/redisplay suites (31 suites,
 including `tty-editor-test` 434, `pgtk-test` 234, `mode-line-test` 98,
@@ -32184,3 +32184,32 @@ including `tty-editor-test` 434, `pgtk-test` 234, `mode-line-test` 98,
 
 Next: Phase 1 (glyph/row/matrix structures from dispextern.h, integer
 glyph characters), then the xdisp.c display iterator.
+
+# Redisplay repair, Phase 1a: integer glyph characters (2026-12-23)
+
+`schemacs/glyph.scm` now carries the Emacs `struct glyph` fields in
+Emacs's order (`charpos`, `object`, `frame`, `pixel-width`, `ascent`,
+`descent`, `voffset`, `type`, box/padding/availability flags, bidi/face/
+font fields, and an integer character `u.ch`). `%glyph-char` is an
+integer code point; the short `make-glyph` constructor keeps its old
+argument shape for the builder and the redisplay fills `charpos`/`object`
+as it appends glyphs. `glyph-char->string` is the backend-boundary
+conversion (with U+FFFD for code points outside a Scheme character).
+
+The current row builder was adapted without changing the editor's public
+behaviour: `line-slice-glyphs` and `line-slice-glyphs-with-strings` now
+expand a one-column string (a `display` property, tab expansion, control
+notation or overlay string) into one integer-code glyph per character,
+all sharing the source column's `charpos`; fills and spaces are integer
+32 glyphs; pixel-to-position mapping reads `glyph-charpos` rather than
+assuming glyph index == column. The Gtk/tty/test-display backends convert
+at the draw boundary (`glyph-char->string`); mode-line/fragment rows and
+cursor text use the same integer representation.
+
+Tests: `test/glyph-test.scm` (new, 5) pins the integer character,
+defaults, writability and comparison; the display suites pass
+(`tty-editor-test` 434, `pgtk-test` 234, `mode-line-test` 98,
+`mouse-test` 92, `fns-test` 96, `editfns-test` 107, `loadup-test` 16).
+This is a bridge: the row builder still constructs rows in its own way;
+Phase 1b/2 replaces it with the ported `struct glyph_row`/`glyph_matrix`
+and `xdisp.c` display iterator.

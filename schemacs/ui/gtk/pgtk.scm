@@ -277,7 +277,7 @@
     ;; A glyph and a glyph row, which `write-glyphs!` now reads: the
     ;; pixel y is the row's, and each glyph carries its own face.
     (only (schemacs glyph)
-          %glyph-char glyph-face-id glyph-pixel-width glyph-row-y
+          %glyph-char glyph-char->string glyph-face-id glyph-pixel-width glyph-row-y
           glyph-row-ascent glyph-row-height)
     ;; The Lisp half of a *read* of a selection this process owns:
     ;; `pgtk-get-local-selection' looks the requested target up in
@@ -4004,7 +4004,7 @@
                                 (if (or (>= j end) (>= n room))
                                     (reverse acc)
                                     (let* ((gj (vector-ref glyphs j))
-                                           (s (%glyph-char gj))
+                                           (s (glyph-char->string (%glyph-char gj)))
                                            (w (glyph-pixel-width gj)))
                                       ;; a zero-width glyph - a combining
                                       ;; mark - joins the previous
@@ -4301,7 +4301,10 @@
       ;; thickness, an hbar's height. Emacs clamps both to the glyph's
       ;; advance (`pgtkterm.c`).
       ;;--------------------------------------------------------------
-      (let ((cr (pgtk-cr d)))
+      (let ((cr (pgtk-cr d))
+            (text (if (integer? text)
+                      (glyph-char->string text)
+                      text)))
         (when cr
           (with-pgtk-clip
            d (pgtk-text-area-clip d window)
@@ -4405,7 +4408,10 @@
       ;; surface again only if this puts it there: the row the cursor
       ;; sits on is usually one the diff did not select.
       ;;--------------------------------------------------------------
-      (let ((cr (pgtk-cr d)))
+      (let ((cr (pgtk-cr d))
+            (text (if (integer? text)
+                      (glyph-char->string text)
+                      text)))
         (when cr
           (with-pgtk-clip
            d (pgtk-text-area-clip d window)

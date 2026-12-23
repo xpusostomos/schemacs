@@ -143,5 +143,8 @@ Port Emacs's glyph-string driver:
   and the host redisplay fast paths inside `35df3a2` are backed out;
   porting work and correctness fixes are preserved. See the Phase 0
   handoff at the end of `AGENTS.md`.
-- Next: Phase 1, the glyph/row/matrix structures with integer glyph
-  characters, then Phase 2, the `xdisp.c` display iterator.
+- Phase 1a is done: glyph fields/charpos/object and integer glyph
+  characters are in place and the bridge row builder expands strings to
+  one glyph per character. The current row builder is still temporary.
+- Next: Phase 1b (exact row/matrix structures) and Phase 2 (the `xdisp.c`
+  display iterator).

@@ -7850,19 +7850,34 @@
     global-xref-mouse-mode
     global-xref-mouse-mode-variable
     glyph-area-text
+    glyph-ascent
+    glyph-avoid-cursor?
+    glyph-bidi-type
     glyph-char
+    glyph-char->string
     glyph-char-and-face-equal?
+    glyph-charpos
+    glyph-descent
     glyph-equal?
     glyph-face
     glyph-face-id
+    glyph-font-type
+    glyph-frame
+    glyph-left-box-line?
     glyph-matrix-height
     glyph-matrix-row
     glyph-matrix-row-ref
     glyph-matrix-rows
     glyph-matrix-width
     glyph-matrix?
+    glyph-multibyte?
+    glyph-not-available?
+    glyph-object
+    glyph-overlaps-vertically?
     glyph-padding?
     glyph-pixel-width
+    glyph-resolved-level
+    glyph-right-box-line?
     glyph-row-ascent
     glyph-row-continuation-line?
     glyph-row-continued?
@@ -11015,13 +11030,27 @@
     set-fringe-mode-1
     set-fringe-mode-value!
     set-fringe-style
+    set-glyph-ascent!
+    set-glyph-avoid-cursor!
+    set-glyph-bidi-type!
     set-glyph-char!
+    set-glyph-charpos!
+    set-glyph-descent!
     set-glyph-face-id!
+    set-glyph-font-type!
+    set-glyph-frame!
+    set-glyph-left-box-line!
     set-glyph-matrix-height!
     set-glyph-matrix-rows!
     set-glyph-matrix-width!
+    set-glyph-multibyte!
+    set-glyph-not-available!
+    set-glyph-object!
+    set-glyph-overlaps-vertically!
     set-glyph-padding!
     set-glyph-pixel-width!
+    set-glyph-resolved-level!
+    set-glyph-right-box-line!
     set-glyph-row-ascent!
     set-glyph-row-continuation-line!
     set-glyph-row-continued!

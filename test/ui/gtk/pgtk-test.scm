@@ -1859,7 +1859,7 @@
        ;; **A glyph's pixel width is in display units now** - pixels on
        ;; this display - so the cell is borrowed from the font rather
        ;; than the old `1'.
-       (g (make-glyph "X" token (car (pt:pgtk-cell-size)) 'char #f 0))
+       (g (make-glyph (char->integer #\X) token (car (pt:pgtk-cell-size)) 'char #f 0))
        (row (make-glyph-row (vector g) 1 0 y 1 1 1 0 0 #f)))
   (parameterize ((fr:*current-frame* frame))
     (xd:render! frame))

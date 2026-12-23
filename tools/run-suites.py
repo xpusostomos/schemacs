@@ -52,6 +52,7 @@ SUITES = [
     'test/casetab-test.scm',
     'test/category-test.scm',
     'test/character-test.scm',
+    'test/glyph-test.scm',
     'test/charset-test.scm',
     'test/chartab-test.scm',
     'test/cmds-test.scm',

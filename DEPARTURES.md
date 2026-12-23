@@ -46083,3 +46083,13 @@ redisplay is the pre-optimisation Scheme row builder plus the genuine
 Emacs functions and bug fixes preserved in the Phase 0 handoff in
 `AGENTS.md`; `(schemacs glyph)`'s `%glyph-char` still uses strings until
 Phase 1 replaces it with Emacs's integer character code.
+
+## 2026-12-23 (redisplay repair, Phase 1a) — integer glyph characters
+
+`struct glyph` now uses Emacs's integer character code (`u.ch`) rather
+than a Scheme string. A column whose displayed text is a string expands
+into one glyph per character, all carrying the source column's buffer
+position in `glyph-charpos`; backends convert code points to strings at
+the draw boundary (`glyph-char->string`). The old string-glyph departure
+is gone. The row builder is still the pre-iterator Scheme builder for
+now; Phase 2 replaces it with the ported display iterator.

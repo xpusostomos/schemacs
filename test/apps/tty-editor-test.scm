@@ -4263,7 +4263,7 @@
 ;; from the buffer's newline instead - the default face - and a blank
 ;; line inside a region lost its first cell with the cursor parked on it.
 (test-equal "a blank line's row carries the newline in the region's face"
-  '(5 5 80 " " #t #t)
+  '(5 5 80 32 #t #t)
   (parameterize ((*buffer-list* '()) (*current-buffer* #f)
                  (*echo-area-buffer* #f) (*this-command* #f)
                  (*last-command* #f))

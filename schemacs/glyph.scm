@@ -34,10 +34,27 @@
    glyph-type-char glyph-area-text
    ;; `struct glyph`
    <glyph> make-glyph glyph?
-   %glyph-char glyph-face-id glyph-pixel-width glyph-type
-   glyph-padding? glyph-voffset
-   set-glyph-char! set-glyph-face-id! set-glyph-pixel-width!
-   set-glyph-type! set-glyph-padding! set-glyph-voffset!
+   glyph-charpos set-glyph-charpos!
+   glyph-object set-glyph-object!
+   glyph-frame set-glyph-frame!
+   glyph-pixel-width set-glyph-pixel-width!
+   glyph-ascent set-glyph-ascent!
+   glyph-descent set-glyph-descent!
+   glyph-voffset set-glyph-voffset!
+   glyph-type set-glyph-type!
+   glyph-multibyte? set-glyph-multibyte!
+   glyph-left-box-line? set-glyph-left-box-line!
+   glyph-right-box-line? set-glyph-right-box-line!
+   glyph-overlaps-vertically? set-glyph-overlaps-vertically!
+   glyph-padding? set-glyph-padding!
+   glyph-not-available? set-glyph-not-available!
+   glyph-avoid-cursor? set-glyph-avoid-cursor!
+   glyph-resolved-level set-glyph-resolved-level!
+   glyph-bidi-type set-glyph-bidi-type!
+   glyph-face-id set-glyph-face-id!
+   glyph-font-type set-glyph-font-type!
+   %glyph-char set-glyph-char!
+   glyph-char->string
    ;; `GLYPH_EQUAL_P` and `GLYPH_CHAR_AND_FACE_EQUAL_P`
    glyph-equal? glyph-char-and-face-equal?
    ;; `struct glyph_row`
@@ -151,15 +168,55 @@
     ;; whose `ch` member is `char` here and whose other members belong to
     ;; the glyph kinds the enum does not carry.
 
+    ;; The carried fields of `struct glyph` (`dispextern.h:472`), in
+    ;; Emacs's order. The bidi fields and font_type are carried as
+    ;; zeros/UNKNOWN; slice/u's image, composition and stretch members
+    ;; are not carried (there are no images, compositions or widgets in
+    ;; this tree), so the character member is the `char` field below.
     (define-record-type <glyph>
-      (make-glyph char face-id pixel-width type padding? voffset)
+      (%make-glyph charpos object frame pixel-width ascent descent voffset
+                   type multibyte? left-box-line? right-box-line?
+                   overlaps-vertically? padding? not-available? avoid-cursor?
+                   resolved-level bidi-type face-id font-type char)
       glyph?
-      (char        %glyph-char        set-glyph-char!)
-      (face-id     glyph-face-id     set-glyph-face-id!)
-      (pixel-width glyph-pixel-width set-glyph-pixel-width!)
-      (type        glyph-type        set-glyph-type!)
-      (padding?    glyph-padding?    set-glyph-padding!)
-      (voffset     glyph-voffset     set-glyph-voffset!))
+      (charpos        glyph-charpos        set-glyph-charpos!)
+      (object         glyph-object         set-glyph-object!)
+      (frame          glyph-frame          set-glyph-frame!)
+      (pixel-width    glyph-pixel-width    set-glyph-pixel-width!)
+      (ascent         glyph-ascent         set-glyph-ascent!)
+      (descent        glyph-descent        set-glyph-descent!)
+      (voffset        glyph-voffset        set-glyph-voffset!)
+      (type           glyph-type           set-glyph-type!)
+      (multibyte?     glyph-multibyte?     set-glyph-multibyte!)
+      (left-box-line? glyph-left-box-line? set-glyph-left-box-line!)
+      (right-box-line? glyph-right-box-line? set-glyph-right-box-line!)
+      (overlaps-vertically? glyph-overlaps-vertically?
+                            set-glyph-overlaps-vertically!)
+      (padding?       glyph-padding?       set-glyph-padding!)
+      (not-available? glyph-not-available? set-glyph-not-available!)
+      (avoid-cursor?  glyph-avoid-cursor?  set-glyph-avoid-cursor!)
+      (resolved-level glyph-resolved-level set-glyph-resolved-level!)
+      (bidi-type      glyph-bidi-type      set-glyph-bidi-type!)
+      (face-id        glyph-face-id        set-glyph-face-id!)
+      (font-type      glyph-font-type      set-glyph-font-type!)
+      (char           %glyph-char          set-glyph-char!))
+
+    (define (make-glyph char face-id pixel-width type padding? voffset)
+      ;; The builder's short constructor; the fields not given here are
+      ;; Emacs's zero/nil defaults and are filled by the redisplay as the
+      ;; C's `append_glyph` fills its glyph.
+      (%make-glyph 0 #f #f pixel-width 0 0 voffset type #t #f #f #f
+                   padding? #f #f 0 0 face-id 0 char))
+
+    (define (glyph-char->string code)
+      ;; Host boundary: `struct glyph.u.ch` is an integer code point, and
+      ;; a Scheme backend needs a string to paint. A code point outside
+      ;; Guile's character range (an eight-bit byte character) is U+FFFD,
+      ;; as everywhere else a byte character reaches a character.
+      (string (if (and (integer? code) (>= code 0) (< code #x110000)
+                       (not (<= #xD800 code #xDFFF)))
+                  (integer->char code)
+                  #\xfffd)))
 
     (define (glyph-equal? x y)
       ;; GNU Emacs's `GLYPH_EQUAL_P` (`dispextern.h:671`): "Are glyphs *X
@@ -183,18 +240,12 @@
       ;; the six that decide what appears.
       ;;--------------------------------------------------------------
       (and (eq? (glyph-type x) (glyph-type y))
-           ;; **`equal?`, not `eqv?`.** The C's `u.val` is an integer
-           ;; character code, so `GLYPH_EQUAL_P`'s `==` works; this
-           ;; tree's `%glyph-char` is the cell's whole *string* (a
-           ;; `display` property can make one cell several characters),
-           ;; and `eqv?` on two equal strings is #f unless they are the
-           ;; same object. Every rebuilt row therefore compared unequal
-           ;; with the one on the screen, `update_window` redrew all of
-           ;; them, and the matrix diff never matched - which is what
-           ;; made a keystroke cost the whole window.
-           (equal? (%glyph-char x) (%glyph-char y))
+           (eqv? (%glyph-char x) (%glyph-char y))
            (eqv? (glyph-face-id x) (glyph-face-id y))
+           (eq? (glyph-frame x) (glyph-frame y))
            (eq? (glyph-padding? x) (glyph-padding? y))
+           (eq? (glyph-left-box-line? x) (glyph-left-box-line? y))
+           (eq? (glyph-right-box-line? x) (glyph-right-box-line? y))
            (eqv? (glyph-voffset x) (glyph-voffset y))
            (eqv? (glyph-pixel-width x) (glyph-pixel-width y))))
 
@@ -204,8 +255,9 @@
       ;; The weaker test `update_text_area` uses to decide that a run can
       ;; be left as it stands.
       ;;--------------------------------------------------------------
-      (and (equal? (%glyph-char x) (%glyph-char y))
+      (and (eqv? (%glyph-char x) (%glyph-char y))
            (eqv? (glyph-face-id x) (glyph-face-id y))
+           (eq? (glyph-frame x) (glyph-frame y))
            (eq? (glyph-padding? x) (glyph-padding? y))))
 
     ;;----------------------------------------------------------------
@@ -409,18 +461,10 @@
                                             (else 1))))
                                  #x7fffffff)))))))
 
-    (define (glyph-text-hash text)
-      ;; A glyph's text hashed to one integer, so `row-hash` can fold it in
-      ;; with `+`. **This tree's `%glyph-char` holds a string** - the run of
-      ;; characters that one cell draws, which may be several for a `display`
-      ;; property - where the C's holds a single character code. Adding the
-      ;; string itself is "Wrong type argument in position 2: \"1\""; the
-      ;; string's own rolling hash is the same number for the same text.
+    (define (glyph-text-hash code)
+      ;; A glyph's character code, ready for `row-hash` to fold in.
       ;;--------------------------------------------------------------
-      (let loop ((i 0) (v 5381))
-        (if (>= i (string-length text))
-            v
-            (loop (+ i 1) (+ (* v 33) (char->integer (string-ref text i)))))))
+      (if (integer? code) code 0))
 
     (define (row-equal? a b)
       ;; GNU Emacs's `row_equal_p` (`dispnew.c:1272`): "Return true if the
