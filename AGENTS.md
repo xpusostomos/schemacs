@@ -32607,3 +32607,18 @@ display-vector indices; overlay strings use the tree's global
 starts carrying a full display position rather than an integer. Next:
 `init_to_row_start` / `pos_visible_p` and the production row-builder
 switch.
+
+# Handoff - redisplay repair Phase 2u: row display positions, init_to_row_start/end
+# (2026-12-23)
+
+`<glyph-row>`'s `start` and `end` are `<display-pos>` records now,
+matching `struct display_pos`, and `init_to_row_start` /
+`init_to_row_end` are in; `test/xdisp-iterator-test.scm` is 116.
+`display_line` stores `it->start` / `it->current` into the row, the
+bridge builder and readers use `display-pos-pos`, and
+`init_to_row_end` omits the C's bidi/composition refusal (always `#t`
+when initialization succeeds). The display suites (glyph, fringe,
+iterator, mouse, window, window-state, scroll-bar, mode-line,
+window-display, tty-editor, pgtk, loadup) pass. Next: `pos_visible_p`,
+`auto-hscroll-mode`'s `current-line` (`x_incr`), then the production
+row-builder switch.

@@ -46737,3 +46737,38 @@ Named departures:
 - `init_to_row_start` is not ported yet: this tree's glyph row `start`
   is an integer position, not a full `struct display_pos`, so its
   `w->start` copy needs a row-start display position first.
+
+## 2026-12-23 (redisplay repair, Phase 2u) — row display positions and `init_to_row_start`/`init_to_row_end`
+
+`<glyph-row>`'s `start` and `end` fields are now `struct display_pos`
+records (`<display-pos>`, character positions only) instead of integer
+character positions. `display_line` stores `it->start` and `it->current`
+into them as the C does (`row->start = it->start`, `row->end =
+it->current`), `clear_glyph_row` resets them to a plain position at 0
+with absent overlay/string/dpvec indices (`-1`, the tree's convention
+where the C zeroes its structs), and `assign_row` copies them as values
+(`copy-display-pos`). The bridge row builder and the production readers
+(`fringe.scm`, `xdisp.scm`'s `%buffer-posn-from-pixels`,
+`%window-position-pixel-coords`, `rows-above-in-window`, the hscroll
+pre-pass's `%this-line-min-pos`, etc.) read `(display-pos-pos
+(glyph-row-start ...))`; `minpos`/`maxpos` remain one-based character
+positions (the C's `struct text_pos` without byte positions).
+
+`init_to_row_start` (`xdisp.c:4132`) and `init_to_row_end` (`:4148`) are
+ported in `schemacs/xdisp.scm`: the first calls
+`init_from_display_pos` with `row->start`, copies `it->start` and the
+row's continuation width; the second initialises from `row->end`, adds
+the row's pixel width when the row is continued, and calls
+`get_next_display_element` for its iterator setup. Its C refusal for
+reordered rows with compositions is omitted (bidi and composition are
+not carried; the C's condition is always false here), so it answers
+`#t` whenever `init_from_display_pos` succeeds.
+
+`test/xdisp-iterator-test.scm` is 116 (row start/end display positions,
+`init_to_row_start` on a normal row and on a hand-set display-vector row
+start, `init_to_row_end` on a newline row and on a continued row);
+`test/glyph-test.scm` (14) and `test/apps/tty-editor-test.scm` (434)
+were updated to compare `display-pos-pos` of row start/end. The display
+suites were re-run green (`glyph`, `fringe`, `xdisp-iterator`, `mouse`,
+`window`, `window-state`, `scroll-bar`, `mode-line`, `window-display`,
+`tty-editor`, `pgtk`, `loadup`).

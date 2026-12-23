@@ -373,12 +373,13 @@
       ;; Fields follow GNU Emacs's `struct glyph_row` (`dispextern.h:930`)
       ;; in the C's order. The C's `glyphs[1 + LAST_AREA]` and
       ;; `used[1 + LAST_AREA]` are one vector and one count here until
-      ;; the display iterator (Phase 2) partitions the three areas; the
-      ;; start/end/minpos/maxpos positions are one-based character
-      ;; positions because this tree has no byte positions and no
-      ;; overlay-string index. The margin strings at the end are the two
-      ;; display-margin carriers this tree draws outside the row's glyphs
-      ;; (Emacs keeps them as glyphs in the margin areas).
+      ;; the display iterator (Phase 2) partitions the three areas.
+      ;; `start` and `end` are `struct display_pos` records (character
+      ;; positions only - no byte positions); `minpos`/`maxpos` are the
+      ;; C's `struct text_pos` as one-based character positions. The
+      ;; margin strings at the end are the two display-margin carriers
+      ;; this tree draws outside the row's glyphs (Emacs keeps them as
+      ;; glyphs in the margin areas).
       (%make-glyph-row
        glyphs-areas used-areas hash x
        y pixel-width ascent height
@@ -441,9 +442,12 @@
                             start end continuation-line)
       ;; The bridge constructor: every field of `struct glyph_row` is set
       ;; to the value `clear_glyph_row` leaves or to the row's own
-      ;; geometry. `visible_height` is the row height until clipping says
-      ;; otherwise (`display_line`, `xdisp.c`), and the physical height
-      ;; starts as the logical one.
+      ;; geometry. START and END are integer character positions (the
+      ;; bridge's one-field view of `struct display_pos`); they are
+      ;; wrapped into plain `<display-pos>` records because the C's
+      ;; `row->start`/`row->end` are `struct display_pos`. `visible_height`
+      ;; is the row height until clipping says otherwise (`display_line`,
+      ;; `xdisp.c`), and the physical height starts as the logical one.
       ;;--------------------------------------------------------------
       (%make-glyph-row
        (vector (vector) glyphs (vector) (vector))
@@ -459,8 +463,8 @@
        height
        0
        0
-       start
-       end
+       (make-display-pos start -1 -1 -1)
+       (make-display-pos end -1 -1 -1)
        start
        end
        0

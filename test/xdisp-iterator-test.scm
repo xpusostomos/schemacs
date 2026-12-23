@@ -16,12 +16,14 @@
         (only (schemacs textprop) put-text-property)
         (only (schemacs glyph) make-glyph-row glyph-row-used glyph-row-glyphs
               glyph-row-start glyph-row-end glyph-row-minpos glyph-row-maxpos
+              set-glyph-row-start!
               glyph-row-continued? glyph-row-truncated-on-right?
+              glyph-row-continuation-lines-width glyph-row-pixel-width
               glyph-row-displays-text? glyph-row-ends-at-zv?
               glyph-row-left-user-fringe-bitmap
               glyph-row-truncated-on-left? glyph-row-truncated-on-right?
               glyph-face-id
-              make-display-pos
+              make-display-pos display-pos-pos
               %glyph-char glyph-pixel-width glyph-padding? glyph-voffset)
         (only (schemacs xdisp)
               make-it init-iterator get-next-display-element
@@ -43,6 +45,8 @@
               start-display partial-line-height fast-move-it-horizontally
               in-display-vector-p string-from-display-spec
               window-hscroll-limited init-from-display-pos
+              init-to-row-start init-to-row-end
+              it-start it-continuation-lines-width
               back-to-previous-line-start
               back-to-previous-visible-line-start
               reseat-at-previous-visible-line-start
@@ -229,8 +233,8 @@
         (display-line it 0))
       (test-equal "a line ending in a newline ends at the next line's start"
         (list 79 1 5 #t #f)
-        (list (glyph-row-used row) (glyph-row-start row)
-              (glyph-row-end row)
+        (list (glyph-row-used row) (display-pos-pos (glyph-row-start row))
+              (display-pos-pos (glyph-row-end row))
               (glyph-row-displays-text? row)
               (glyph-row-ends-at-zv? row)))
       (test-equal "the first glyphs are the text, the newline space and fill"
@@ -245,8 +249,8 @@
       (display-line it 0)
       (test-equal "a buffer without a final newline ends its row at ZV"
         (list 4 1 4 #t)
-        (list (glyph-row-used row) (glyph-row-start row)
-              (glyph-row-end row) (glyph-row-ends-at-zv? row)))
+        (list (glyph-row-used row) (display-pos-pos (glyph-row-start row))
+              (display-pos-pos (glyph-row-end row)) (glyph-row-ends-at-zv? row)))
       (test-equal "the appended newline space is the last glyph"
         32 (%glyph-char (vector-ref (glyph-row-glyphs row) 3))))))
 
@@ -258,8 +262,8 @@
         (not (display-line it 0)))
       (test-equal "the empty row is one space ending at ZV"
         (list 1 1 1 #f #t)
-        (list (glyph-row-used row) (glyph-row-start row)
-              (glyph-row-end row) (glyph-row-displays-text? row)
+        (list (glyph-row-used row) (display-pos-pos (glyph-row-start row))
+              (display-pos-pos (glyph-row-end row)) (glyph-row-displays-text? row)
               (glyph-row-ends-at-zv? row))))))
 
 (with-test-buffer-size "abcdefghijklmnop" 10
@@ -269,8 +273,8 @@
       (display-line it 0)
       (test-equal "a wrapped row keeps nine characters and a continuation glyph"
         (list 10 1 10 #t #f 92)
-        (list (glyph-row-used row) (glyph-row-start row)
-              (glyph-row-end row) (glyph-row-continued? row)
+        (list (glyph-row-used row) (display-pos-pos (glyph-row-start row))
+              (display-pos-pos (glyph-row-end row)) (glyph-row-continued? row)
               (glyph-row-truncated-on-right? row)
               (%glyph-char (vector-ref (glyph-row-glyphs row) 9)))))))
 
@@ -282,8 +286,8 @@
       (display-line it 0)
       (test-equal "a truncated row ends in the truncation glyph"
         (list 10 1 17 #f #t 36)
-        (list (glyph-row-used row) (glyph-row-start row)
-              (glyph-row-end row) (glyph-row-continued? row)
+        (list (glyph-row-used row) (display-pos-pos (glyph-row-start row))
+              (display-pos-pos (glyph-row-end row)) (glyph-row-continued? row)
               (glyph-row-truncated-on-right? row)
               (%glyph-char (vector-ref (glyph-row-glyphs row) 9)))))))
 
@@ -359,8 +363,8 @@
               (set! seen
                     (cons (list (glyph-row-used row)
                                 (row-char-list row)
-                                (glyph-row-start row)
-                                (glyph-row-end row)
+                                (display-pos-pos (glyph-row-start row))
+                                (display-pos-pos (glyph-row-end row))
                                 (glyph-row-continued? row)
                                 (it-charpos it))
                           seen))
@@ -845,7 +849,7 @@
       (test-equal "display_line skips hscrolled glyphs and marks the left truncation"
         (list 9 1 11 #t #f #f 11
               '(36 100 101 102 103 104 105 106 32))
-        (list (glyph-row-used row) (glyph-row-start row) (glyph-row-end row)
+        (list (glyph-row-used row) (display-pos-pos (glyph-row-start row)) (display-pos-pos (glyph-row-end row))
               (glyph-row-truncated-on-left? row)
               (glyph-row-truncated-on-right? row)
               (glyph-row-continued? row) (it-charpos it)
@@ -1067,5 +1071,55 @@
       (test-equal "the restored display-vector position yields the second glyph"
         65
         (begin (get-next-display-element it2) (it-c it2))))))
+
+(with-test-buffer "abc\ndef"
+  (lambda (ed it frame)
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (display-line it 0)
+      (test-equal "a built row's start and end are display positions"
+        (list 1 5)
+        (list (display-pos-pos (glyph-row-start row))
+              (display-pos-pos (glyph-row-end row))))
+      (let ((it2 (make-it)))
+        (init-to-row-start it2 (frame-selected-window frame) row)
+        (test-equal "init-to-row-start starts at the row's start position"
+          (list 1 get-from-buffer 0 1)
+          (list (it-charpos it2) (it-method it2)
+                (it-continuation-lines-width it2)
+                (display-pos-pos (it-start it2))))
+        (test-equal "the restored iterator yields the row's first character"
+          97 (begin (get-next-display-element it2) (it-c it2))))
+      (let ((it3 (make-it)))
+        (test-equal "init-to-row-end succeeds at a row ending on a newline"
+          #t (init-to-row-end it3 (frame-selected-window frame) row))
+        (test-equal "init-to-row-end starts at the row's end position"
+          (list 5 get-from-buffer)
+          (list (it-charpos it3) (it-method it3)))
+        (test-equal "the iterator at the row end yields the next line's character"
+          100 (begin (get-next-display-element it3) (it-c it3)))))))
+
+(with-test-buffer "\x01A"
+  (lambda (ed it frame)
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (set-glyph-row-start! row (make-display-pos 1 -1 -1 1))
+      (let ((it2 (make-it)))
+        (init-to-row-start it2 (frame-selected-window frame) row)
+        (get-next-display-element it2)
+        (test-equal "init-to-row-start restores a display-vector index from the row start"
+          65 (it-c it2))))))
+
+(with-test-buffer-size "abcdefghijklmnop" 10
+  (lambda (ed it frame)
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (display-line it 0)
+      (test-assert "the row is continued" (glyph-row-continued? row))
+      (let ((it2 (make-it)))
+        (init-to-row-end it2 (frame-selected-window frame) row)
+        (test-equal "init-to-row-end adds the continued row's pixel width"
+          (+ (glyph-row-continuation-lines-width row)
+             (glyph-row-pixel-width row))
+          (it-continuation-lines-width it2))))))
 
 (test-end "schemacs_editor_display_iterator")

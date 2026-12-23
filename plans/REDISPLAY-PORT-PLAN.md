@@ -230,6 +230,8 @@ Port Emacs's glyph-string driver:
   `pos_visible_p` prerequisites `window_hscroll_limited`,
   `string_from_display_spec` and
   `in_ellipses_for_invisible_text_p`, and `init_from_display_pos` (with
-  its vector/plain-position tests). `auto-hscroll-mode`'s `current-line`
-  mode (`x_incr`), `init_to_row_start`, `pos_visible_p` and switching the
-  production row builder to the iterator remain.
+  its vector/plain-position tests). `init_to_row_start`/`init_to_row_end`
+  are in too, with `<glyph-row>`'s `start`/`end` now `struct display_pos`
+  records (`<display-pos>`). `auto-hscroll-mode`'s `current-line` mode
+  (`x_incr`), `pos_visible_p` and switching the production row builder to
+  the iterator remain.

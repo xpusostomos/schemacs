@@ -8373,6 +8373,8 @@
     init-menu-items
     init-path
     init-signals
+    init-to-row-end
+    init-to-row-start
     initial-buffer-choice
     initial-environment
     inotify-add-watch
@@ -8563,6 +8565,7 @@
     it-charpos
     it-composition
     it-continuation
+    it-continuation-lines-width
     it-ctl-arrow
     it-current
     it-current-x
@@ -8592,6 +8595,7 @@
     it-push!
     it-selective
     it-sp
+    it-start
     it-stop-charpos
     it-stretch
     it-string

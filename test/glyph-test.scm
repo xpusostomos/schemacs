@@ -101,7 +101,7 @@
     (list 0 0 0 0 0 0 0 0 0 #f #f (list 0 0 0 0) 1)
     (list (glyph-row-used row) (glyph-row-x row) (glyph-row-y row)
           (glyph-row-height row) (glyph-row-phys-height row)
-          (glyph-row-start row) (glyph-row-minpos row)
+          (display-pos-pos (glyph-row-start row)) (glyph-row-minpos row)
           (glyph-row-continuation-lines-width row)
           (glyph-row-left-fringe-bitmap row)
           (glyph-row-left-margin-text row)
@@ -146,7 +146,7 @@
   (clear-glyph-matrix m)
   (test-assert "clear-glyph-matrix clears only enabled_p and no_scrolling_p"
     (list (glyph-row-enabled? r1) (glyph-row-enabled? r2)
-          (glyph-row-used r1) (glyph-row-start r1)
+          (glyph-row-used r1) (display-pos-pos (glyph-row-start r1))
           (glyph-matrix-no-scrolling? m)))
   (set-glyph-row-enabled! r1 #t)
   (set-glyph-row-enabled! r2 #t)
@@ -155,7 +155,8 @@
     (list 1 2 #t 5 (vector-length (glyph-row-glyphs r2)) 1
           0)
     (list (glyph-row-x r2) (glyph-row-y r2) (glyph-row-enabled? r2)
-          (glyph-row-start r2) (vector-length (glyph-row-glyphs r2))
+          (display-pos-pos (glyph-row-start r2))
+          (vector-length (glyph-row-glyphs r2))
           (glyph-row-used r2) (glyph-row-used r1))))
 
 (test-end "schemacs_editor_glyph_struct")

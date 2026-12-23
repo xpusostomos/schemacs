@@ -667,7 +667,7 @@
    it-first-visible-x it-last-visible-x it-last-visible-y
    it-current-x it-current-y it-pixel-width it-ascent it-descent
    it-nglyphs it-selective it-ctl-arrow it-hpos it-vpos it-current-y
-   it-char-to-display
+   it-char-to-display it-start it-continuation-lines-width
    set-it-first-visible-x! set-it-last-visible-x!
    append-glyph produce-glyphs take-vertical-position-into-account
    copy-it display-line compute-line-metrics produce-special-glyphs
@@ -686,6 +686,7 @@
    start-display partial-line-height fast-move-it-horizontally
    in-display-vector-p string-from-display-spec window-hscroll-limited
    in-ellipses-for-invisible-text-p init-from-display-pos
+   init-to-row-start init-to-row-end
    it-glyph-not-available it-dpvec it-dpend it-sp
    ;; the cursor's type, which the tests check without a display
    get-specified-cursor-type
@@ -4501,9 +4502,11 @@ buffer size, the line number and the column number."
                     (let loop ((i 0))
                       (cond ((>= i (vector-length rows)) #f)
                             ((not (vector-ref rows i)) #f)
-                            ((= (glyph-row-start (vector-ref rows i)) line-start)
+                            ((= (display-pos-pos (glyph-row-start (vector-ref rows i)))
+                                line-start)
                              i)
-                            ((> (glyph-row-start (vector-ref rows i)) line-start)
+                            ((> (display-pos-pos (glyph-row-start (vector-ref rows i)))
+                                line-start)
                              #f)
                             (else (loop (+ i 1))))))))))
 
@@ -4974,8 +4977,8 @@ buffer size, the line number and the column number."
                      (let ((row (vector-ref rows i)))
                        (if (and row
                                 (glyph-row-enabled? row)
-                                (>= position (glyph-row-start row))
-                                (<= position (glyph-row-end row)))
+                                (>= position (display-pos-pos (glyph-row-start row)))
+                                (<= position (display-pos-pos (glyph-row-end row))))
                            (cons (glyph-row-y row)
                                  (+ (glyph-row-x row)
                                     (%row-pixel-x-of-position row position)))
@@ -5895,8 +5898,8 @@ buffer size, the line number and the column number."
         (set-glyph-row-ascent! row (car metrics))
         (set-glyph-row-height! row (cdr metrics))
         (set-glyph-row-pixel-width! row width)
-        (set-glyph-row-start! row (+ line-start from))
-        (set-glyph-row-end! row (+ line-start to))
+        (set-glyph-row-start! row (make-display-pos (+ line-start from) -1 -1 -1))
+        (set-glyph-row-end! row (make-display-pos (+ line-start to) -1 -1 -1))
         (set-glyph-row-mode-line! row #f)
         (set-glyph-row-continued! row more?)
         ;; `MATRIX_ROW_CONTINUATION_LINE_P` (`dispextern.h:1300`): the
@@ -5954,8 +5957,8 @@ buffer size, the line number and the column number."
       (set-glyph-row-ascent! row (car metrics))
       (set-glyph-row-height! row (cdr metrics))
       (set-glyph-row-pixel-width! row width)
-      (set-glyph-row-start! row (buffer-z ed))
-      (set-glyph-row-end! row (buffer-z ed))
+      (set-glyph-row-start! row (make-display-pos (buffer-z ed) -1 -1 -1))
+      (set-glyph-row-end! row (make-display-pos (buffer-z ed) -1 -1 -1))
       (set-glyph-row-mode-line! row #f)
       (set-glyph-row-continued! row #f)
       (set-glyph-row-continuation-line! row #f)
@@ -10277,6 +10280,38 @@ buffer size, the line number and the column number."
            (it-current it) (display-pos-dpvec-index pos)))
         (not overlay-strings-with-newlines)))
 
+    (define (init-to-row-start it window row)
+      ;; GNU Emacs's `init_to_row_start` (`xdisp.c:4132`): "Initialize IT
+      ;; for stepping through current_buffer in window W starting at
+      ;; ROW->start." CHECK_IT is a debug assertion with no counterpart.
+      ;;--------------------------------------------------------------
+      (init-from-display-pos it window (glyph-row-start row))
+      (set-it-start! it (copy-display-pos (glyph-row-start row)))
+      (set-it-continuation-lines-width!
+       it (glyph-row-continuation-lines-width row))
+      it)
+
+    (define (init-to-row-end it window row)
+      ;; GNU Emacs's `init_to_row_end` (`xdisp.c:4148`): "Initialize IT
+      ;; for stepping through current_buffer in window W starting in the
+      ;; line following ROW, i.e. starting at ROW->end. Value is false if
+      ;; there are overlay strings with newlines at ROW's end position,
+      ;; or if the following row begins with bidi-reordered characters
+      ;; that could be composed." Bidi and composition are not carried,
+      ;; so the C's second refusal cannot arise; the
+      ;; `get_next_display_element` call is kept because it sets up the
+      ;; iterator's next element.
+      ;;--------------------------------------------------------------
+      (let ((success #f))
+        (when (init-from-display-pos it window (glyph-row-end row))
+          (if (glyph-row-continued? row)
+              (set-it-continuation-lines-width!
+               it (+ (glyph-row-continuation-lines-width row)
+                     (glyph-row-pixel-width row))))
+          (get-next-display-element it)
+          (set! success #t))
+        success))
+
     (define (start-display it window pos)
       ;; GNU Emacs's `start_display` (`xdisp.c:3846`): initialize IT for
       ;; stepping through the current buffer in WINDOW starting at POS.
@@ -10436,12 +10471,12 @@ buffer size, the line number and the column number."
                 ;; (`xdisp.c:26768`).
                 (when (and (> first-visible-x 0)
                            (not (= (it-charpos it)
-                                   (glyph-row-start row))))
+                                   (display-pos-pos (glyph-row-start row)))))
                   (when (or (not (it-frame-window-p it))
                             (= (window-left-fringe-width window) 0))
                     (insert-left-trunc-glyphs it))
                   (set-glyph-row-truncated-on-left! row #t))
-                (set-glyph-row-end! row (it-charpos it))
+                (set-glyph-row-end! row (copy-display-pos (it-current it)))
                 (set-glyph-row-minpos! row (display-pos-pos (it-start it)))
                 (set-glyph-row-maxpos! row (it-charpos it))
                 (compute-line-metrics it)
@@ -10698,7 +10733,7 @@ buffer size, the line number and the column number."
               (clear-glyph-row row)
               (set-glyph-row-enabled! row #t)
               (set-glyph-row-y! row (it-current-y it))
-              (set-glyph-row-start! row (display-pos-pos (it-start it)))
+              (set-glyph-row-start! row (copy-display-pos (it-start it)))
               (set-glyph-row-continuation-lines-width!
                row (it-continuation-lines-width it))
               (set-glyph-row-displays-text! row #t)
@@ -10714,7 +10749,8 @@ buffer size, the line number and the column number."
               (if (< (it-current-x it) first-visible-x)
                   (let ((move-result
                          (begin
-                           (set! %this-line-min-pos (glyph-row-start row))
+                           (set! %this-line-min-pos
+                                 (display-pos-pos (glyph-row-start row)))
                            (move-it-in-display-line-to
                             it (buffer-zv (current-buffer))
                             first-visible-x
@@ -13445,8 +13481,8 @@ buffer size, the line number and the column number."
             ;; No matrix (first display): fall back to the window's start,
             ;; which is the only position known to be there.
             (window-start window)
-            (let* ((start (glyph-row-start row))
-                   (end (glyph-row-end row))
+            (let* ((start (display-pos-pos (glyph-row-start row)))
+                   (end (display-pos-pos (glyph-row-end row)))
                    (glyphs (glyph-row-glyphs row))
                    (used (glyph-row-used row))
                    (local (- x (glyph-row-x row))))

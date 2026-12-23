@@ -223,8 +223,8 @@
       (set-glyph-row-visible-height! row 0)
       (set-glyph-row-extra-line-spacing! row 0)
       (set-glyph-row-extra-line-spacing-above! row 0)
-      (set-glyph-row-start! row 0)
-      (set-glyph-row-end! row 0)
+      (set-glyph-row-start! row (make-display-pos 0 -1 -1 -1))
+      (set-glyph-row-end! row (make-display-pos 0 -1 -1 -1))
       (set-glyph-row-minpos! row 0)
       (set-glyph-row-maxpos! row 0)
       (set-glyph-row-overlay-arrow-bitmap! row 0)
@@ -328,8 +328,8 @@
        current (glyph-row-extra-line-spacing desired))
       (set-glyph-row-extra-line-spacing-above!
        current (glyph-row-extra-line-spacing-above desired))
-      (set-glyph-row-start! current (glyph-row-start desired))
-      (set-glyph-row-end! current (glyph-row-end desired))
+      (set-glyph-row-start! current (copy-display-pos (glyph-row-start desired)))
+      (set-glyph-row-end! current (copy-display-pos (glyph-row-end desired)))
       (set-glyph-row-minpos! current (glyph-row-minpos desired))
       (set-glyph-row-maxpos! current (glyph-row-maxpos desired))
       (set-glyph-row-overlay-arrow-bitmap!

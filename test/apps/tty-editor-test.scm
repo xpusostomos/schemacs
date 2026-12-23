@@ -253,7 +253,7 @@
  ;; M-k, M-C-k), which is why the M-h test below presses a key at all.
  (only (schemacs glyph)
        %glyph-char glyph-face-id glyph-row-start glyph-row-end
-       glyph-row-used glyph-row-glyphs)
+       display-pos-pos glyph-row-used glyph-row-glyphs)
  (only (schemacs matrix)
        window-current-matrix glyph-matrix-row-ref glyph-matrix-rows)
  (only (schemacs textprop)
@@ -4280,8 +4280,8 @@
                (row (let loop ((i 0))
                       (let ((r (glyph-matrix-row-ref m i)))
                         (if (and r
-                                 (<= (glyph-row-start r) 5)
-                                 (<= 5 (glyph-row-end r)))
+                                 (<= (display-pos-pos (glyph-row-start r)) 5)
+                                 (<= 5 (display-pos-pos (glyph-row-end r))))
                             r
                             (loop (+ i 1))))))
                (vec (glyph-row-glyphs row))
@@ -4289,7 +4289,8 @@
                (g0 (vector-ref vec 0))
                (gl (vector-ref vec (- n 1)))
                (rt (face->attribute 'region)))
-          (list (glyph-row-start row) (glyph-row-end row)
+          (list (display-pos-pos (glyph-row-start row))
+                (display-pos-pos (glyph-row-end row))
                 ;; the newline's own space glyph, then the fill to the
                 ;; window's edge
                 n
