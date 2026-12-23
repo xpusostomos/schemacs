@@ -46455,3 +46455,38 @@ Named departures:
 - `handle_single_display_spec`'s display-spec list and vector walk now
   carries `enable_eval_p` as the C does, and `handle_display_spec`
   strips `(disable-eval PROP)`.
+
+## 2026-12-23 (redisplay repair, Phase 2k) — `line-prefix` and `wrap-prefix`
+
+`push_prefix_prop`, `get_it_property`, `get_line_prefix_it_property` and
+`handle_line_prefix` (`xdisp.c:25097`-`:25263`) are ported, and
+`display_line` calls `handle_line_prefix` at the start of a text-area
+row (and, as the C does, after a leading marginal-area element has
+finished via `pending_handle_line_prefix`). The `line-prefix` and
+`wrap-prefix` properties and variables are read through
+`get-char-property`; a string, `(space ...)` prefix is supported, the
+prefix sets `line_wrap` to `TRUNCATE` and `avoid_cursor_p` true, and a
+wrap `(space ...)` prefix sets `align_visually_p`. The C's
+`this_line_subject_to_line_prefix` allowance (the iterator must produce
+one actual glyph next to a prefix even when it reaches the edge) is
+carried in `display_line`'s fit test and glyph-overflow test.
+
+The two variables are `DEFVAR_LISP` + `make-variable-buffer-local` in
+Emacs; here the globals are the parameters `*line-prefix*` and
+`*wrap-prefix*`, with buffer-local accessor pairs
+(`line-prefix`/`set!line-prefix`, `wrap-prefix`/`set!wrap-prefix`), and
+`handle_line_prefix` reads the window's buffer slot with the parameter
+as default, as `mode-line-format` does.
+
+Named departures:
+
+- `push_prefix_prop`'s image arm is not carried (no images).
+- The hscrolled-line path (`display_line`'s pre-pass through
+  `move_it_in_display_line_to`, which calls `handle_line_prefix` while
+  skipping hscroll) is not carried; prefixes are handled at the row's
+  normal start and after a leading margin element.
+- `line-prefix`/`wrap-prefix` computed from a display string on the
+  stack falls back to the underlying window buffer at the buffer
+  position, matching the C's `get_line_prefix_it_property` call.
+- Line numbers are not carried, so the C's "line numbers precede the
+  prefix" ordering has nothing to order yet.

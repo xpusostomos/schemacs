@@ -201,5 +201,9 @@ Port Emacs's glyph-string driver:
   `face_with_height`), `(slice ...)`, `(min-width (WIDTH))` (with
   `display_min_width` and its end checks), `(when FORM . VALUE)` and
   `(disable-eval PROP)`; the `+`/`-` head symbols of
-  `it-calc-pixel-width-or-height` are fixed. Prefixes/line numbers,
-  `display_string`/mode lines and `move_it_*` remain.
+  `it-calc-pixel-width-or-height` are fixed.
+- Phase 2k is done: `line-prefix` / `wrap-prefix` properties and
+  buffer-local variables, `push_prefix_prop`, `get_it_property`,
+  `get_line_prefix_it_property` and `handle_line_prefix`, wired into
+  `display_line` at row start and after a leading margin element.
+  Line numbers, `display_string`/mode lines and `move_it_*` remain.

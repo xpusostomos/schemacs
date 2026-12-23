@@ -32443,3 +32443,20 @@ never realized the default face height.
 The production row path is still the bridge builder; `display_string`,
 line/wrap prefixes, line numbers, `move_it_*` and the update/draw phases
 remain.
+
+# Handoff - redisplay repair Phase 2k: line-prefix and wrap-prefix
+# (2026-12-23)
+
+`push-prefix-prop`, `get-it-property`, `get-line-prefix-it-property`
+and `handle-line-prefix` are ported (`xdisp.c:25097`-`:25263`) and
+called by `display-line` at the start of a text-area row and after a
+leading marginal element (`pending-handle-line-prefix`). The two
+variables live in xdisp as `*line-prefix*` / `*wrap-prefix*` with
+buffer-local accessor pairs (`line-prefix`/`set!line-prefix`,
+`wrap-prefix`/`set!wrap-prefix`). String and `(space ...)` prefixes are
+carried; images, hscroll's `move_it_in_display_line_to` prefix pass and
+line-number ordering remain gaps (DEPARTURES.md, Phase 2k).
+
+`test/xdisp-iterator-test.scm` is 59 (line-prefix property and
+buffer-local variable, stretch prefix, wrap-prefix on a continuation
+row). Production still uses the bridge row builder.

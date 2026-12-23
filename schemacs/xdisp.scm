@@ -349,6 +349,7 @@
           previous-single-property-change text-properties-at)
     (only (schemacs fileio) find-file-name-handler)
     (only (schemacs buffer)
+          bufferp
           *transient-mark-mode*
           ;; `mark_window_display_accurate_1` records what the rows were
           ;; built from, and `window_outdated` asks for the same two ticks.
@@ -622,6 +623,8 @@
    ;; Exported for the test that pins Emacs's `extend_face_id` rule.
    extend-fill-token
    *mode-line-format* mode-line-format set!mode-line-format
+   *line-prefix* line-prefix set!line-prefix
+   *wrap-prefix* wrap-prefix set!wrap-prefix
    ;; `files.el`'s, here for the mode line's `%@`; `read-file-name` uses
    ;; it too, to stay on the minibuffer for a remote name.
    file-remote-p
@@ -9042,6 +9045,127 @@ buffer size, the line number and the column number."
                 (it-max-extra-line-spacing it)))
       row)
 
+    ;;----------------------------------------------------------------
+    ;; `line-prefix` and `wrap-prefix` (`xdisp.c:39140`-`:39164`) and
+    ;; the display-time prefix machinery (`:25088`-`:25263`).
+    ;;----------------------------------------------------------------
+    ;;
+    ;; Both are `DEFVAR_LISP` + `make-variable-buffer-local` in Emacs: a
+    ;; parameter is the global value (`*line-prefix*`), and the accessor
+    ;; reads the buffer's own slot first, as `mode-line-format` above.
+    (define *line-prefix* (make-parameter #f))
+    (define (line-prefix)
+      (buffer-local-value (current-buffer) 'line-prefix (*line-prefix*)))
+    (define (set!line-prefix value)
+      (set-buffer-local-value! (current-buffer) 'line-prefix value))
+    (define *wrap-prefix* (make-parameter #f))
+    (define (wrap-prefix)
+      (buffer-local-value (current-buffer) 'wrap-prefix (*wrap-prefix*)))
+    (define (set!wrap-prefix value)
+      (set-buffer-local-value! (current-buffer) 'wrap-prefix value))
+
+    (define (push-prefix-prop it prop from-buffer)
+      ;; GNU Emacs's `push_prefix_prop` (`xdisp.c:25097`): push the string,
+      ;; stretch or image PROP so it renders at the current position.
+      ;; Images are not carried here.
+      ;;--------------------------------------------------------------
+      (let ((phony-display-string
+             (and from-buffer (string? (it-string it))
+                  (it-string-from-display-prop it))))
+        (it-push! it)
+        (when phony-display-string
+          (set-it-string-from-display-prop! it #f))
+        (cond
+         ((string? prop)
+          (if (= (string-length prop) 0)
+              (begin (it-pop! it) #f)
+              (begin
+                (set-it-string! it prop)
+                (set-it-string-from-prefix-prop! it #t)
+                (set-it-multibyte! it #t)
+                (set-display-pos-overlay-string-index! (it-current it) -1)
+                (set-it-string-charpos! it 0)
+                (set-it-end-charpos! it (string-length prop))
+                (set-it-string-nchars! it (string-length prop))
+                (set-it-method! it get-from-string)
+                (set-it-stop-charpos! it 0)
+                (set-it-prev-stop! it 0)
+                (set-it-base-level-stop! it 0)
+                (set-it-paragraph-embedding! it 0)
+                #t)))
+         ((and (pair? prop) (eq? (car prop) 'space))
+          (set-it-method! it get-from-stretch)
+          (set-it-object! it prop)
+          (set-it-string-from-prefix-prop! it #t)
+          #t)
+         (else
+          (it-pop! it)
+          #f))))
+
+    (define (get-it-property it prop)
+      ;; GNU Emacs's `get_it_property` (`xdisp.c:25179`): the char
+      ;; property PROP at IT's current position in its object.
+      ;;--------------------------------------------------------------
+      (let ((object (it-object it)))
+        (cond
+         ((string? object)
+          (get-char-property (it-string-charpos it) prop object))
+         ((bufferp object)
+          (get-char-property (it-charpos it) prop (it-window it)))
+         (else #f))))
+
+    (define (get-line-prefix-it-property it prop)
+      ;; GNU Emacs's `get_line_prefix_it_property` (`xdisp.c:25211`):
+      ;; the property at IT's position, and whether it came from buffer
+      ;; text. Checks the underlying buffer too when IT is showing a
+      ;; string on the stack. Answers `(values PREFIX FROM-BUFFER)`.
+      ;;--------------------------------------------------------------
+      (let* ((prefix (get-it-property it prop))
+             (from-buffer (bufferp (it-object it))))
+        (if (and (emacs-nil? prefix) (> (it-sp it) 0)
+                 (string? (it-object it)))
+            (values (get-char-property (it-charpos it) prop
+                                       (window-buffer (it-window it)))
+                    #t)
+            (values prefix from-buffer))))
+
+    (define (handle-line-prefix it)
+      ;; GNU Emacs's `handle_line_prefix` (`xdisp.c:25232`): see if
+      ;; there is a line- or wrap-prefix and push it on IT.
+      ;;--------------------------------------------------------------
+      (let* ((wrap-prop (> (it-continuation-lines-width it) 0))
+             (prefix #f)
+             (from-buffer #f))
+        (if wrap-prop
+            (let-values (((p fb)
+                          (get-line-prefix-it-property it 'wrap-prefix)))
+              (set! prefix p)
+              (set! from-buffer fb)
+              (when (emacs-nil? prefix)
+                (set! prefix
+                      (buffer-local-value (window-buffer (it-window it))
+                                          'wrap-prefix (*wrap-prefix*)))))
+            (let-values (((p fb)
+                          (get-line-prefix-it-property it 'line-prefix)))
+              (set! prefix p)
+              (set! from-buffer fb)
+              (when (emacs-nil? prefix)
+                (set! prefix
+                      (buffer-local-value (window-buffer (it-window it))
+                                          'line-prefix (*line-prefix*))))))
+        (when (and (not (emacs-nil? prefix))
+                   (push-prefix-prop it prefix from-buffer))
+          ;; "If the prefix is wider than the window, and we try to wrap
+          ;; it, it would acquire its own wrap prefix, and so on till the
+          ;; iterator stack overflows. So, don't wrap the prefix."
+          (set-it-line-wrap! it truncate)
+          (set-it-avoid-cursor! it #t)
+          ;; "Interpreting :align-to relative to the beginning of the
+          ;; logical line effectively renders this feature unusable, so
+          ;; we make an exception for this use of :align-to."
+          (when (and wrap-prop (pair? prefix) (eq? (car prefix) 'space))
+            (set-it-align-visually! it #t)))))
+
     (define (display-line it cursor-vpos)
       ;; GNU Emacs's `display_line` (`xdisp.c:25880`): fill IT's glyph row
       ;; from the buffer/string elements the iterator produces. This
@@ -9056,12 +9180,13 @@ buffer size, the line number and the column number."
       (let* ((row (it-glyph-row it))
              (window (it-window it))
              (display (current-display))
-             (line-wrap (it-line-wrap it))
              (first-visible-x (it-first-visible-x it))
              (last-visible-x (it-last-visible-x it)))
         (if (not row)
             #f
             (let ((may-wrap #f)
+                  (pending-handle-line-prefix #f)
+                  (this-line-subject-to-line-prefix #f)
                   (wrap-it (copy-it it))
                   (prev-it (copy-it it))
                   (wrap-x 0)
@@ -9120,7 +9245,7 @@ buffer size, the line number and the column number."
                       (finish-row!))
                     (begin
                       (set-iterator-to-next it #t)
-                      (if (and (= line-wrap truncate)
+                      (if (and (= (it-line-wrap it) truncate)
                                (if (window-system-display? display)
                                    (>= (it-current-x it) last-visible-x)
                                    (> (it-current-x it) last-visible-x)))
@@ -9191,7 +9316,7 @@ buffer size, the line number and the column number."
                       ;; Word-wrap wrap-point bookkeeping
                       ;; (`xdisp.c:26140`-`:26170`), done before the
                       ;; element is produced.
-                      (when (and (= line-wrap word-wrap)
+                      (when (and (= (it-line-wrap it) word-wrap)
                                  (= (it-area it) glyph-area-text))
                         (when (and may-wrap (char-can-wrap-before? it))
                           (restore-it! wrap-it it)
@@ -9224,12 +9349,21 @@ buffer size, the line number and the column number."
                                          (< (glyph-row-used row area-after)
                                             (+ n-before ng)))
                                 (set-glyph-row-used! row n-before area-after)))
+                            (when (and pending-handle-line-prefix
+                                       (= (it-area it) glyph-area-text))
+                              (set! pending-handle-line-prefix #f)
+                              (handle-line-prefix it)
+                              (set! this-line-subject-to-line-prefix
+                                    (it-string-from-prefix-prop it)))
                             (element-loop))
                       (let* ((vec (glyph-row-glyphs row glyph-area-text))
                              (nglyphs (- (glyph-row-used row glyph-area-text)
                                          n-before)))
                         (if (and (> nglyphs 0)
-                                 (< (it-current-x it) last-visible-x))
+                                 (or (< (it-current-x it) last-visible-x)
+                                     (and (not (= (it-line-wrap it) truncate))
+                                          (= nglyphs 1)
+                                          this-line-subject-to-line-prefix)))
                             (begin
                               (set-it-hpos! it (+ hpos-before nglyphs))
                               (update-row-metrics-from-it! row it)
@@ -9246,8 +9380,11 @@ buffer size, the line number and the column number."
                                     (update-row-metrics-from-it! row it)
                                     (let* ((glyph (vector-ref vec (+ n-before i)))
                                            (new-x (+ gx (glyph-pixel-width glyph))))
-                                      (if (and (not (= line-wrap truncate))
-                                               (> new-x last-visible-x))
+                                      (if (and (not (= (it-line-wrap it) truncate))
+                                               (> new-x last-visible-x)
+                                               (or (not this-line-subject-to-line-prefix)
+                                                   (and (> i 0)
+                                                        (> gx last-visible-x))))
                                           (begin
                                             (if (or (= (it-hpos it) 0)
                                                     (<= wrap-row-used 0))
@@ -9336,6 +9473,12 @@ buffer size, the line number and the column number."
                row (+ (it-max-phys-ascent it) (it-max-phys-descent it)))
               (set-glyph-row-extra-line-spacing!
                row (it-max-extra-line-spacing it))
+              (if (= (it-area it) glyph-area-text)
+                  (begin
+                    (handle-line-prefix it)
+                    (set! this-line-subject-to-line-prefix
+                          (it-string-from-prefix-prop it)))
+                  (set! pending-handle-line-prefix #t))
               (element-loop)
               (glyph-row-displays-text? row)))))
 

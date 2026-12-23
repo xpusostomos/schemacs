@@ -1531,6 +1531,7 @@
     *line-move-visual*
     *line-number-display-limit*
     *line-number-display-limit-width*
+    *line-prefix*
     *line-reserve-width*
     *line-reserve-width-function*
     *line-text-measure*
@@ -2220,6 +2221,7 @@
     *word-separating-categories*
     *word-wrap-by-category*
     *words-include-escapes*
+    *wrap-prefix*
     *write-file-functions*
     *write-region-inhibit-fsync*
     *x-bitmap-file-path-files-function*
@@ -8769,6 +8771,7 @@
     line-number-at-pos
     line-number-mode
     line-number-mode-variable
+    line-prefix
     line-texts-column
     line-texts-glyphs
     line-texts-offsets
@@ -10969,6 +10972,7 @@
     set!itree-node-red
     set!itree-node-right
     set!jit-lock-contextually!
+    set!line-prefix
     set!local-abbrev-table
     set!log-edit-callback
     set!log-edit-comment-ring
@@ -11127,6 +11131,7 @@
     set!window-parent
     set!window-top
     set!window-width
+    set!wrap-prefix
     set!xref-mouse-mode-variable!
     set-auto-coding
     set-auto-mode
@@ -13650,6 +13655,7 @@
     word-run-start
     word-search-regexp
     word-wrap
+    wrap-prefix
     write-file
     write-file-code-points
     write-glyphs!

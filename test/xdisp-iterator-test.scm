@@ -647,4 +647,50 @@
         '(32 32 32 32 32 32)
         (row-char-list row)))))
 
+(with-test-buffer "ab"
+  (lambda (ed it frame)
+    (put-text-property 1 3 'line-prefix "> " ed)
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (display-line it 0)
+      (test-equal "a line-prefix property is prepended to the line"
+        '(62 32 97 98 32)
+        (row-char-list row)))))
+
+(with-test-buffer "ab"
+  (lambda (ed it frame)
+    (set-buffer-local-value! ed 'line-prefix "# ")
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (display-line it 0)
+      (test-equal "the buffer-local line-prefix variable is used"
+        '(35 32 97 98 32)
+        (row-char-list row)))))
+
+(with-test-buffer "ab"
+  (lambda (ed it frame)
+    (put-text-property 1 3 'line-prefix '(space :width 2) ed)
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (display-line it 0)
+      (test-equal "a (space ...) line-prefix is a stretch prefix"
+        '(32 32 97 98 32)
+        (row-char-list row)))))
+
+(with-test-buffer-size "abcdefghijklmnop" 10
+  (lambda (ed it frame)
+    (put-text-property 1 17 'wrap-prefix "> " ed)
+    (let ((rows '()))
+      (let loop ((n 0))
+        (if (= n 2)
+            (test-equal "wrap-prefix is prepended to the continuation row"
+              '((97 98 99 100 101 102 103 104 105 92)
+                (62 32 106 107 108 109 110 111 112 32))
+              (map row-char-list (reverse rows)))
+            (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+              (set-it-glyph-row! it row)
+              (display-line it 0)
+              (set! rows (cons row rows))
+              (loop (+ n 1))))))))
+
 (test-end "schemacs_editor_display_iterator")
