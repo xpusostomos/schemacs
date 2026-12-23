@@ -219,5 +219,5 @@ Port Emacs's glyph-string driver:
 - Phase 2n is done: `display_line`'s hscroll pre-pass through
   `move_it_in_display_line_to`, the `move_it`-owned `handle_line_prefix`
   branch, and the left-truncation block (`insert_left_trunc_glyphs` plus
-  `truncated_on_left_p`). `auto-hscroll-mode`'s `current-line` mode
-  (`x_incr`) remains.
+  `truncated_on_left_p`). `move_it_past_eol` is in; `auto-hscroll-mode`'s
+  `current-line` mode (`x_incr`) remains.

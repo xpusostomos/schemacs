@@ -9376,6 +9376,7 @@
     move-file-to-trash
     move-it-in-display-line
     move-it-in-display-line-to
+    move-it-past-eol
     move-line-continued
     move-line-truncated
     move-marker

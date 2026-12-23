@@ -32507,6 +32507,8 @@ What the next session needs:
   C's `memclear` does; `display-string` tests that need hscroll must
   init with `#f` (the mode-line caller's shape), not position 1, or
   `get_it_property` asks the buffer at 0 and raises (`Args out of range`).
+- `move-it-past-eol` is in (the Z, not ZV, stop; `set_iterator_to_next`
+  with reseat-p false).
 - Still not carried: bidi/composition, line numbers, and the wider
   `move_it_*` family (`move_it_to`, `move_it_vertically_backward`,
   `move_it_vertically`, `move_it_past_eol`, `move_it_by_lines`,

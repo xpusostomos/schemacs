@@ -676,7 +676,7 @@
    move-undefined move-pos-match-or-zv move-x-reached
    move-line-continued move-line-truncated move-newline-or-cr
    move-to-x move-to-y move-to-vpos move-to-pos
-   move-it-in-display-line-to move-it-in-display-line
+   move-it-in-display-line-to move-it-in-display-line move-it-past-eol
    it-glyph-not-available it-dpvec it-dpend it-sp
    ;; the cursor's type, which the tests check without a display
    get-specified-cursor-type
@@ -9582,6 +9582,17 @@ buffer size, the line number and the column number."
                   (restore-it! it save-it)
                   (move-it-in-display-line-to it -1 prev-x move-to-x)))))
           (move-it-in-display-line-to it to-charpos to-x op)))
+
+    (define (move-it-past-eol it)
+      ;; GNU Emacs's `move_it_past_eol` (`xdisp.c:11487`): move IT past
+      ;; the end of the text line it is in. The stop position is the
+      ;; buffer's Z (end of text), as the C uses, not ZV.
+      ;;--------------------------------------------------------------
+      (let ((rc (move-it-in-display-line-to
+                 it (buffer-text-z (text-editor-text (current-buffer)))
+                 0 move-to-pos)))
+        (when (= rc move-newline-or-cr)
+          (set-iterator-to-next it #f))))
 
     (define (display-line it cursor-vpos)
       ;; GNU Emacs's `display_line` (`xdisp.c:25880`): fill IT's glyph row

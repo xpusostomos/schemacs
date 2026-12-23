@@ -46595,3 +46595,10 @@ Named departures:
   is not carried.
 - The image-glyph guard on `insert_left_trunc_glyphs` is omitted (no
   images). The `row->reversed_p` R2L arm is omitted (no bidi).
+
+### Phase 2m follow-up: `move_it_past_eol`
+
+`move_it_past_eol` (`xdisp.c:11487`) is now in too: it calls
+`move_it_in_display_line_to` with the buffer's `Z` (full text end, not
+`ZV`) and `to_x` 0 with `MOVE_TO_POS`, then advances with
+`set_iterator_to_next(it, false)` on `MOVE_NEWLINE_OR_CR`.

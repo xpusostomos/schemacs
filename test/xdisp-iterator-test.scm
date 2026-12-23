@@ -36,6 +36,7 @@
               insert-left-trunc-glyphs pad-mode-line
               it-hpos set-it-first-visible-x! set-it-last-visible-x!
               move-it-in-display-line-to move-it-in-display-line
+              move-it-past-eol
               move-pos-match-or-zv move-x-reached move-line-continued
               move-line-truncated move-newline-or-cr
               move-to-x move-to-pos))
@@ -839,5 +840,14 @@
               (glyph-row-truncated-on-right? row)
               (glyph-row-continued? row) (it-charpos it)
               (row-char-list row))))))
+
+(with-test-buffer "ab\ncd"
+  (lambda (ed it frame)
+    (test-equal "move_it_past_eol moves over the newline to the next line"
+      (list 4 99)
+      (begin
+        (move-it-past-eol it)
+        (get-next-display-element it)
+        (list (it-charpos it) (it-c it))))))
 
 (test-end "schemacs_editor_display_iterator")
