@@ -32460,3 +32460,22 @@ line-number ordering remain gaps (DEPARTURES.md, Phase 2k).
 `test/xdisp-iterator-test.scm` is 59 (line-prefix property and
 buffer-local variable, stretch prefix, wrap-prefix on a continuation
 row). Production still uses the bridge row builder.
+
+# Handoff - redisplay repair Phase 2l: display_string and truncation
+# (2026-12-23)
+
+`reseat-to-string`, `display-string`, `insert-left-trunc-glyphs` and
+`pad-mode-line` are in xdisp, L2R only; `test/xdisp-iterator-test.scm`
+is 66 (basic string, field-width padding, precision, max_x cutting,
+left truncation overwriting the first glyph, pad-mode-line).
+
+**Bug fixed under it**: `compute-stop-pos`'s string branch clamped
+`stop-charpos` to the string length, so a field-width-padded string
+re-entered `handle-stop` at every padding position and hung. It now
+answers `end-charpos` unless a property change lies before the string
+ends, as the C does.
+
+Named departures (DEPARTURES.md, Phase 2l): C-string arms treated as
+Lisp strings; hscroll skip (`move_it_in_display_line_to`) not carried;
+`insert_left_trunc_glyphs` R2L absent; mode-line row identity is
+`glyph-row-mode-line?`; mode/echo/tab callers still on the bridge writer.

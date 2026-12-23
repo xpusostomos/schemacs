@@ -5616,6 +5616,7 @@
     display-set-window-scroll-bar
     display-show-tip
     display-startup-screen
+    display-string
     display-supports-face-attributes-p
     display-table-slot
     display-text-width
@@ -8391,6 +8392,7 @@
     insert-from-string
     insert-from-string-1
     insert-into-buffer
+    insert-left-trunc-glyphs
     insert-newline
     insert-pair
     insert-pair-alist
@@ -9556,6 +9558,7 @@
     overwrite-mode
     overwrite-mode-hook
     pad-line
+    pad-mode-line
     page-delimiter
     paragraph-ignore-fill-prefix
     paragraph-separate
@@ -10214,6 +10217,7 @@
     require-final-newline
     reseat
     reseat-1
+    reseat-to-string
     reset-terminal-modes!
     resize-frame-windows!
     restore-buffer-modified-p

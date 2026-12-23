@@ -206,4 +206,7 @@ Port Emacs's glyph-string driver:
   buffer-local variables, `push_prefix_prop`, `get_it_property`,
   `get_line_prefix_it_property` and `handle_line_prefix`, wired into
   `display_line` at row start and after a leading margin element.
-  Line numbers, `display_string`/mode lines and `move_it_*` remain.
+- Phase 2l is done: `reseat_to_string`, `display_string`,
+  `insert_left_trunc_glyphs` and `pad_mode_line` (L2R), with the string
+  `compute_stop_pos` padding bug fixed. The hscroll `move_it` skip and
+  the mode-line callers remain.

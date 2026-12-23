@@ -46490,3 +46490,45 @@ Named departures:
   position, matching the C's `get_line_prefix_it_property` call.
 - Line numbers are not carried, so the C's "line numbers precede the
   prefix" ordering has nothing to order yet.
+
+## 2026-12-23 (redisplay repair, Phase 2l) — `reseat_to_string`, `display_string` and truncation
+
+`reseat_to_string`, `display_string`, `insert_left_trunc_glyphs` and
+`pad_mode_line` (`xdisp.c:8141`, `:30068`, `:23908`, `:33412`) are in
+`schemacs/xdisp.scm`. `display_string` takes the C's arguments
+(`string lisp-string face-string face-string-pos start it field-width
+precision max-x multibyte`), reseats the iterator over the string,
+honours `field_width`/`precision`, stops at `max_x` or an end-of-line,
+adds the terminal truncation/`pad_mode_line` glyphs at the right edge,
+runs `insert_left_trunc_glyphs` at the left when `first_visible_x` is
+non-zero, restores the saved face and returns the columns displayed.
+`pad_mode_line`, `produce_special_glyphs` and `insert_left_trunc_glyphs`
+are L2R-only (no bidi).
+
+**A real bug in `compute_stop_pos` was found and fixed here**:
+`compute_stop_pos`'s string branch clamped `stop_charpos` to the string
+length (`min end (string-length str)`). A field-width-padded string
+(`end_charpos > string length`) therefore recomputed
+`stop_charpos = spos` for every padding position and `handle_stop` +
+`next_element_from_string` looped for ever - `display_string` with a
+field width hung the iterator. The C sets `stop_charpos = end_charpos`
+initially and only lowers it for a property change before the string
+ends; the port now does the same.
+
+Named departures:
+
+- The C-string arms (`s != NULL` in `reseat_to_string`, `string != NULL`
+  in `display_string`) are not carried as unibyte C strings; a non-#f
+  `string` is treated as a Lisp string, and when both are given
+  `lisp-string`'s properties are ignored by stopping at the end, as
+  `display_string` does.
+- `display_string`'s hscroll skip (`move_it_in_display_line_to`) is not
+  carried - it is the `move_it_*` tranche; a call with
+  `first_visible_x > current_x` does not skip the hidden prefix.
+- `insert_left_trunc_glyphs`' R2L arm is not carried.
+- `display_string`'s terminal truncation uses `glyph-row-mode-line?` to
+  pick `pad_mode_line` (`-`) over the truncation glyph (`$`) because the
+  desired matrix's mode-line row identity is not carried on the tree's
+  `<glyph-row>` yet.
+- The mode/echo/tab line callers still use the bridge writer; only the
+  iterator function is ported so far.

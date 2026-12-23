@@ -416,7 +416,7 @@
           set-display-pos-overlay-string-index!
           display-pos-string-pos set-display-pos-string-pos!
           display-pos-dpvec-index set-display-pos-dpvec-index!
-          <glyph> make-glyph glyph? glyph-type-char glyph-type-stretch
+          <glyph> make-glyph glyph? glyph-type glyph-type-char glyph-type-stretch
           %glyph-char glyph-char->string
           glyph-charpos set-glyph-charpos!
           glyph-object set-glyph-object!
@@ -439,6 +439,7 @@
           glyph-row-right-margin-text set-glyph-row-right-margin-text!
           glyph-row-enabled? set-glyph-row-enabled!
           glyph-row-mode-line? set-glyph-row-mode-line!
+          glyph-row-truncated-on-left? set-glyph-row-truncated-on-left!
           glyph-row-truncated-on-right?
           set-glyph-row-truncated-on-right!
           glyph-row-continued? set-glyph-row-continued!
@@ -665,6 +666,7 @@
    it-nglyphs it-selective it-ctl-arrow
    append-glyph produce-glyphs take-vertical-position-into-account
    copy-it display-line compute-line-metrics produce-special-glyphs
+   display-string reseat-to-string insert-left-trunc-glyphs pad-mode-line
    append-space-for-newline
    it-glyph-not-available it-dpvec it-dpend it-sp
    ;; the cursor's type, which the tests check without a display
@@ -7667,18 +7669,28 @@ buffer size, the line number and the column number."
           (let* ((str (it-string it))
                  (spos (it-string-charpos it))
                  (end (it-end-charpos it))
-                 (limit (min end (string-length str)))
+                 (slen (string-length str))
+                 (limit (min end slen))
                  (prop-stop
                   (lambda (prop)
                     (let ((p (next-single-property-change
                               spos prop str limit)))
                       (if p p limit))))
-                 (stop (min limit
-                            (or (next-property-change spos str limit) limit)
-                            (prop-stop 'fontified)
-                            (prop-stop 'face)
-                            (prop-stop 'invisible)
-                            (prop-stop 'display))))
+                 (candidates
+                  (list (next-property-change spos str limit)
+                        (prop-stop 'fontified)
+                        (prop-stop 'face)
+                        (prop-stop 'invisible)
+                        (prop-stop 'display)))
+                 (stop
+                  (let loop ((cs candidates) (best #f))
+                    (if (not (pair? cs))
+                        (if best best end)
+                        (let ((p (car cs)))
+                          (if (and p (< p limit))
+                              (loop (cdr cs)
+                                    (if (or (not best) (< p best)) p best))
+                              (loop (cdr cs) best)))))))
             (set-it-stop-charpos! it (max spos stop))
             (it-stop-charpos it))
           (let* ((ed (current-buffer))
@@ -9481,6 +9493,313 @@ buffer size, the line number and the column number."
                   (set! pending-handle-line-prefix #t))
               (element-loop)
               (glyph-row-displays-text? row)))))
+
+    (define (reseat-to-string it s string charpos precision field-width
+                              multibyte)
+      ;; GNU Emacs's `reseat_to_string` (`xdisp.c:8141`): initialize IT
+      ;; for iterating a string from CHARPOS, with PRECISION and
+      ;; FIELD-WIDTH. The C-string arms are not carried: when S is
+      ;; non-false it is treated as the string (this tree has no unibyte
+      ;; C strings), and when both S and STRING are given STRING's text
+      ;; properties are ignored by stopping at END_CHARPOS, as the C's
+      ;; `display_string` does.
+      ;;--------------------------------------------------------------
+      (let* ((str (or string s))
+             (len (string-length str)))
+        (set-it-stop-charpos! it -1)
+        (set-it-current! it (make-display-pos 0 -1 charpos -1))
+        (set-display-pos-overlay-string-index! (it-current it) -1)
+        (set-display-pos-dpvec-index! (it-current it) -1)
+        (when (>= multibyte 0)
+          (set-it-multibyte! it (> multibyte 0)))
+        (set-it-string! it str)
+        (set-it-s! it #f)
+        (set-it-end-charpos! it len)
+        (set-it-string-nchars! it len)
+        (set-it-method! it get-from-string)
+        (set-it-end-charpos! it len)
+        (when (and (> precision 0)
+                   (> (- (it-end-charpos it) charpos) precision))
+          (set-it-end-charpos! it (+ charpos precision))
+          (set-it-string-nchars! it (+ charpos precision)))
+        (when (< field-width 0)
+          (set! field-width 10000000))
+        (when (> field-width (- (it-end-charpos it) charpos))
+          (set-it-end-charpos! it (+ charpos field-width)))
+        (set-it-stop-charpos! it charpos)
+        (set-it-prev-stop! it charpos)
+        (set-it-base-level-stop! it 0)
+        it))
+
+    (define (copy-glyph-into! dst src)
+      ;; Copy one `<glyph>`'s fields into another, C's struct assignment in
+      ;; `insert_left_trunc_glyphs`.
+      ;;--------------------------------------------------------------
+      (set-glyph-charpos! dst (glyph-charpos src))
+      (set-glyph-object! dst (glyph-object src))
+      (set-glyph-frame! dst (glyph-frame src))
+      (set-glyph-pixel-width! dst (glyph-pixel-width src))
+      (set-glyph-ascent! dst (glyph-ascent src))
+      (set-glyph-descent! dst (glyph-descent src))
+      (set-glyph-voffset! dst (glyph-voffset src))
+      (set-glyph-type! dst (glyph-type src))
+      (set-glyph-multibyte! dst (glyph-multibyte? src))
+      (set-glyph-left-box-line! dst (glyph-left-box-line? src))
+      (set-glyph-right-box-line! dst (glyph-right-box-line? src))
+      (set-glyph-overlaps-vertically! dst (glyph-overlaps-vertically? src))
+      (set-glyph-padding! dst (glyph-padding? src))
+      (set-glyph-not-available! dst (glyph-not-available? src))
+      (set-glyph-avoid-cursor! dst (glyph-avoid-cursor? src))
+      (set-glyph-face-id! dst (glyph-face-id src))
+      (set-glyph-char! dst (%glyph-char src))
+      dst)
+
+    (define (insert-left-trunc-glyphs it)
+      ;; GNU Emacs's `insert_left_trunc_glyphs` (`xdisp.c:23908`): insert
+      ;; truncation glyphs at the start of IT's row. The R2L arm is not
+      ;; carried (no bidi).
+      ;;--------------------------------------------------------------
+      (let* ((window (it-window it))
+             (row (it-glyph-row it))
+             (display (current-display))
+             (scratch (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f))
+             (truncate-it (copy-it it)))
+        (set-it-current-x! truncate-it 0)
+        (set-it-wrap-prefix-width! truncate-it 0)
+        (set-it-face-id! truncate-it (lookup-face display (default-face-attrs)))
+        (set-it-glyph-row! truncate-it scratch)
+        (set-it-area! truncate-it glyph-area-text)
+        (set-glyph-row-used! scratch 0 glyph-area-text)
+        (set-it-position! truncate-it -1)
+        (set-it-object! truncate-it #f)
+        (produce-special-glyphs truncate-it it-truncation)
+        (let* ((svec (glyph-row-glyphs scratch glyph-area-text))
+               (tused (glyph-row-used scratch glyph-area-text))
+               (vec (glyph-row-glyphs row glyph-area-text))
+               (used (glyph-row-used row glyph-area-text))
+               (gui? (window-system-display? display)))
+          (when gui?
+            (set-glyph-row-x! row 0)
+            (let ((w 0) (g 0))
+              (let loop ()
+                (when (and (< g used)
+                           (< w (it-truncation-pixel-width it)))
+                  (set! w (+ w (glyph-pixel-width (vector-ref vec g))))
+                  (set! g (+ g 1))
+                  (loop)))
+              (when (> (- g tused) 0)
+                (let ((move-by (- g tused)))
+                  (let shift ((i g))
+                    (when (< i used)
+                      (let* ((dst (- i move-by))
+                             (dg (or (vector-ref vec dst)
+                                     (make-glyph 32 0 1 glyph-type-char #f 0))))
+                        (vector-set! vec dst dg)
+                        (copy-glyph-into! dg (vector-ref vec i))
+                        (shift (+ i 1)))))
+                  (set! used (- used move-by))
+                  (set-glyph-row-used! row used glyph-area-text)))
+              (when (and (glyph-row-truncated-on-right? row)
+                         (zero? (window-right-fringe-width window))
+                         (>= used 2))
+                (let ((gl (vector-ref vec (- used 2))))
+                  (when (and gl
+                             (eq? (glyph-type gl) glyph-type-stretch))
+                    (set-glyph-pixel-width!
+                     gl (+ (glyph-pixel-width gl)
+                           (- w (it-truncation-pixel-width it)))))))))
+          (when (< (vector-length vec) (max used tused))
+            (let ((nvec (%glyph-vector-ensure! vec (max used tused))))
+              (set-glyph-row-glyphs! row nvec glyph-area-text)
+              (set! vec nvec)))
+          (let loop ((i 0))
+            (when (< i tused)
+              (let ((dg (or (vector-ref vec i)
+                            (make-glyph 32 0 1 glyph-type-char #f 0))))
+                (vector-set! vec i dg)
+                (copy-glyph-into! dg (vector-ref svec i))
+                (loop (+ i 1)))))
+          (set! used (max used tused))
+          (set-glyph-row-used! row used glyph-area-text)
+          (when (not gui?)
+            (let ploop ((to tused))
+              (when (< to used)
+                (let ((tg (vector-ref vec to)))
+                  (when (and tg (glyph-padding? tg))
+                    (let inner ((j 0) (dest to))
+                      (when (< j tused)
+                        (when (>= dest (vector-length vec))
+                          (let ((nvec (%glyph-vector-ensure! vec (+ dest 1))))
+                            (set-glyph-row-glyphs! row nvec glyph-area-text)
+                            (set! vec nvec)))
+                        (let ((dg (or (vector-ref vec dest)
+                                      (make-glyph 32 0 1 glyph-type-char #f 0))))
+                          (vector-set! vec dest dg)
+                          (copy-glyph-into! dg (vector-ref svec j))
+                          (inner (+ j 1) (+ dest 1)))))
+                    (set! used (max used (+ to tused)))
+                    (set-glyph-row-used! row used glyph-area-text)
+                    (ploop (+ to tused))))))))
+          row))
+
+
+    (define (pad-mode-line it mode-line-p)
+      ;; GNU Emacs's `pad_mode_line` (`xdisp.c:33412`): append one `-` or
+      ;; space glyph in the base face for a truncated terminal mode line.
+      ;;--------------------------------------------------------------
+      (let* ((temp (copy-it it))
+             (ch (if mode-line-p 45 32)))
+        (set-it-object! temp #f)
+        (set-it-current! temp (make-display-pos 0 -1 -1 -1))
+        (set-it-position! temp -1)
+        (set-it-what! temp it-character)
+        (set-it-c! temp ch)
+        (set-it-char-to-display! temp ch)
+        (set-it-face-id! temp (it-base-face-id it))
+        (set-it-len! temp 1)
+        (produce-glyphs temp)
+        (set-it-pixel-width! it (it-pixel-width temp))
+        (set-it-nglyphs! it (it-nglyphs temp))
+        it))
+
+    (define (display-string string lisp-string face-string face-string-pos
+                            start it field-width precision max-x multibyte)
+      ;; GNU Emacs's `display_string` (`xdisp.c:30068`): display a string
+      ;; into IT's glyph row, returning the number of columns displayed.
+      ;; The C-string `string` argument is treated as a Lisp string here
+      ;; (no unibyte strings); `face_string` sets up the iterator's face;
+      ;; the hscroll skip through `move_it_in_display_line_to` is not
+      ;; carried yet (DEPARTURES.md, Phase 2l).
+      ;;--------------------------------------------------------------
+      (let* ((display (current-display))
+             (row (it-glyph-row it))
+             (hpos-at-start (it-hpos it))
+             (saved-face-id (it-face-id it)))
+        (reseat-to-string it string lisp-string start precision field-width
+                          multibyte)
+        (when string
+          (set-it-stop-charpos! it (it-end-charpos it)))
+        (when (string? face-string)
+          (set-it-face-id!
+           it (face-at-string-position it face-string face-string-pos
+                                       (it-base-face-id it)))
+          (when (emacs-nil? lisp-string)
+            (let* ((disp (get-text-property 0 'display face-string))
+                   (mw (%find-display-property disp 'min-width)))
+              (when mw
+                (display-min-width it 0 face-string mw)))))
+        (if (<= max-x 0)
+            (set! max-x (it-last-visible-x it))
+            (set! max-x (min max-x (it-last-visible-x it))))
+        ;; The C's hscroll skip calls move_it_in_display_line_to here; it
+        ;; is a named gap until move_it is ported.
+        (set-glyph-row-ascent! row (it-max-ascent it))
+        (set-glyph-row-height!
+         row (+ (it-max-ascent it) (it-max-descent it)))
+        (set-glyph-row-phys-ascent! row (it-max-phys-ascent it))
+        (set-glyph-row-phys-height!
+         row (+ (it-max-phys-ascent it) (it-max-phys-descent it)))
+        (set-glyph-row-extra-line-spacing!
+         row (it-max-extra-line-spacing it))
+        (let ((it-charpos (if (string? (it-string it))
+                              (it-string-charpos it)
+                              (it-charpos it))))
+          (let loop ()
+            (when (< (it-current-x it) max-x)
+              (if (not (get-next-display-element it))
+                  #t
+                  (let* ((x-before (it-current-x it))
+                         (n-before (glyph-row-used row glyph-area-text)))
+                    (produce-glyphs it)
+                    (let* ((vec (glyph-row-glyphs row glyph-area-text))
+                           (nglyphs (- (glyph-row-used row glyph-area-text)
+                                       n-before))
+                           (i 0)
+                           (x x-before))
+                      (let gloop ()
+                        (if (>= i nglyphs)
+                            #t
+                            (let* ((glyph (vector-ref vec (+ n-before i)))
+                                   (w (glyph-pixel-width glyph))
+                                   (new-x (+ x w)))
+                              (if (and (not (= (it-line-wrap it) truncate))
+                                       (> new-x max-x))
+                                  (begin
+                                    (if (glyph-padding? glyph)
+                                        (begin
+                                          (set-glyph-row-used!
+                                           row n-before glyph-area-text)
+                                          (set-it-current-x! it x-before))
+                                        (begin
+                                          (set-glyph-row-used!
+                                           row (+ n-before i) glyph-area-text)
+                                          (set-it-current-x! it x)))
+                                    #f)
+                                  (begin
+                                    (when (< new-x (it-first-visible-x it))
+                                      (error "Glyph is off the left margin"))
+                                    (set-it-hpos! it (+ (it-hpos it) 1))
+                                    (when (< x (it-first-visible-x it))
+                                      (set-glyph-row-x!
+                                       row (- x (it-first-visible-x it))))
+                                    (update-row-metrics-from-it! row it)
+                                    (set! x new-x)
+                                    (set! i (+ i 1))
+                                    (gloop))))))
+                      (when (= i nglyphs)
+                        (if (it-at-end-of-line? it)
+                            (begin
+                              (set-it-continuation-lines-width! it 0)
+                              #t)
+                            (begin
+                              (set-iterator-to-next it #t)
+                              (set! it-charpos
+                                    (if (string? (it-string it))
+                                        (it-string-charpos it)
+                                        (it-charpos it)))
+                              (if (and (= (it-line-wrap it) truncate)
+                                       (>= (it-current-x it)
+                                           (it-last-visible-x it)))
+                                  (begin
+                                    (when (<= it-charpos (it-string-nchars it))
+                                      (when (not (window-system-display? display))
+                                        (when (> (it-current-x it)
+                                                 (it-last-visible-x it))
+                                          (let* ((used
+                                                  (glyph-row-used row
+                                                                  glyph-area-text))
+                                                 (mode-line-p
+                                                  (glyph-row-mode-line? row)))
+                                            (let find ((ii (- used 1)))
+                                              (if (and (> ii 0)
+                                                       (glyph-padding?
+                                                        (vector-ref
+                                                         (glyph-row-glyphs
+                                                          row glyph-area-text)
+                                                         ii)))
+                                                  (find (- ii 1))
+                                                  (let fill ((ii ii))
+                                                    (if (< ii used)
+                                                        (begin
+                                                          (set-glyph-row-used!
+                                                           row ii glyph-area-text)
+                                                          (if mode-line-p
+                                                              (pad-mode-line
+                                                               it mode-line-p)
+                                                              (produce-special-glyphs
+                                                               it it-truncation))
+                                                          (fill (+ ii 1)))))))))
+                                        (produce-special-glyphs it it-truncation))
+                                      (set-glyph-row-truncated-on-right! row #t))
+                                    #t)
+                                  (loop))))))))
+          (when (and (> (it-first-visible-x it) 0) (> it-charpos 0))
+            (when (or (not (window-system-display? display))
+                      (zero? (window-left-fringe-width (it-window it))))
+              (insert-left-trunc-glyphs it))
+            (set-glyph-row-truncated-on-left! row #t)))
+        (set-it-face-id! it saved-face-id)
+        (- (it-hpos it) hpos-at-start)))))
 
     (define (it-displays-text row)
       (glyph-row-displays-text? row))

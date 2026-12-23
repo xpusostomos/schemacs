@@ -30,7 +30,8 @@
               it-current-x it-pixel-width it-ascent it-descent
               produce-glyphs append-glyph display-line
               it-character it-eob window-wrap word-wrap truncate
-              set-it-glyph-row!))
+              set-it-glyph-row! display-string reseat-to-string
+              insert-left-trunc-glyphs pad-mode-line))
 
 ;; A headless display and frame; the iterator only needs the window's
 ;; geometry and the buffer's text.
@@ -692,5 +693,64 @@
               (display-line it 0)
               (set! rows (cons row rows))
               (loop (+ n 1))))))))
+
+(with-test-buffer "xyz"
+  (lambda (ed it frame)
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (test-equal "display-string displays a string into the row and returns columns"
+        3
+        (display-string #f "abc" #f 0 0 it 0 0 0 1))
+      (test-equal "display-string's glyphs are its characters"
+        '(97 98 99)
+        (row-char-list row)))))
+
+(with-test-buffer "xyz"
+  (lambda (ed it frame)
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (test-equal "display-string pads to field-width with spaces"
+        (list 5 '(97 98 99 32 32))
+        (list (display-string #f "abc" #f 0 0 it 5 0 0 1)
+              (row-char-list row))))))
+
+(with-test-buffer "xyz"
+  (lambda (ed it frame)
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (test-equal "display-string's precision limits characters"
+        (list 2 '(97 98))
+        (list (display-string #f "abcdef" #f 0 0 it 0 2 0 1)
+              (row-char-list row))))))
+
+(with-test-buffer "xyz"
+  (lambda (ed it frame)
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (test-equal "insert-left-trunc-glyphs overwrites the first glyph with the truncation glyph"
+        '(36 98 99)
+        (begin
+          (display-string #f "abc" #f 0 0 it 0 0 0 1)
+          (insert-left-trunc-glyphs it)
+          (row-char-list row))))))
+
+(with-test-buffer "xyz"
+  (lambda (ed it frame)
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (test-equal "display-string stops at max_x and cuts the row there"
+        (list 2 '(97 98))
+        (list (display-string #f "abcdef" #f 0 0 it 0 0 2 1)
+              (row-char-list row))))))
+
+(with-test-buffer "xyz"
+  (lambda (ed it frame)
+    (let ((row (make-glyph-row (vector) 0 0 0 0 0 0 1 1 #f)))
+      (init-iterator it (frame-selected-window frame) 1 row 'default)
+      (set-it-glyph-row! it row)
+      (pad-mode-line it #t)
+      (test-equal "pad-mode-line appends a dash in the base face"
+        '(45)
+        (row-char-list row)))))
 
 (test-end "schemacs_editor_display_iterator")
