@@ -517,7 +517,8 @@
           ensure-window-matrices! window-current-matrix window-desired-matrix
           matrix-diff-rows matrix-mark-current! assign-row clear-glyph-matrix
           clear-glyph-row glyph-matrix-no-scrolling?
-          glyph-matrix-tab-line? glyph-matrix-header-line?)
+          glyph-matrix-tab-line? glyph-matrix-header-line?
+          rotate-matrix increment-row-positions increment-matrix-positions)
 
     ;; `overwrite-mode''s two mode-line lighters are `simple.el''s and
     ;; live beside the commands that set the variable; `minor-mode-alist'
@@ -812,6 +813,11 @@
    window-start
    window-truncates-lines?
    vertical-motion
+   ;; Phase 3 row reuse helpers (`dispnew.c`, `xdisp.c`)
+   adjust-window-ends find-last-row-displaying-text
+   row-containing-pos
+   find-last-unchanged-at-beg-row
+   find-first-unchanged-at-end-row
    )
 
   (begin
@@ -4673,7 +4679,9 @@ buffer size, the line number and the column number."
       (let ((ed (window-buffer window))
             (vheight (window-body-height window)))
         (if (%window-end-valid? window)
-            (- (buffer-z ed) (%window-end-pos window))
+            ;; `BUF_Z (b) - w->window_end_pos` (`window.c:1898`): the
+            ;; text's Z, not the restriction's ZV.
+            (- (buffer-text-z (text-editor-text ed)) (%window-end-pos window))
             (let loop ((pos (window-start window)) (row 0))
               (if (>= row vheight)
                   pos
@@ -11479,6 +11487,218 @@ buffer size, the line number and the column number."
     (define (it-displays-text row)
       (glyph-row-displays-text? row))
 
+    ;;----------------------------------------------------------------
+    ;; Row reuse helpers (`dispnew.c` / `xdisp.c`)
+    ;;----------------------------------------------------------------
+
+    (define (adjust-window-ends window row current?)
+      ;; GNU Emacs's `adjust_window_ends` (`xdisp.c:3064`): record where
+      ;; the last row displaying text ends. POS is the distance from
+      ;; the buffer text's Z (not the restriction's ZV), as the C uses
+      ;; `Z' here; VPOS is the row's index in the matrix that was just
+      ;; built (desired unless CURRENT?).
+      ;;--------------------------------------------------------------
+      (let* ((ed (window-buffer window))
+             (text (text-editor-text ed))
+             (matrix (if current?
+                         (window-current-matrix window)
+                         (window-desired-matrix window)))
+             (rows (and matrix (glyph-matrix-rows matrix)))
+             (n (if rows (vector-length rows) 0))
+             (vpos (let loop ((i 0))
+                     (cond ((>= i n) #f)
+                           ((eq? (vector-ref rows i) row) i)
+                           (else (loop (+ i 1)))))))
+        (set!%window-end-pos
+         window
+         (- (buffer-text-z text)
+            (display-pos-pos (glyph-row-end row))))
+        (set!%window-end-vpos window (or vpos 0))))
+
+    (define (find-last-row-displaying-text matrix it . rest)
+      ;; GNU Emacs's `find_last_row_displaying_text` (`xdisp.c:22215`):
+      ;; the last row in MATRIX displaying text, optionally starting at
+      ;; the row REST's first element. IT gives the dimensions of the
+      ;; display. Answers #f if MATRIX is empty.
+      ;;--------------------------------------------------------------
+      (let* ((rows (glyph-matrix-rows matrix))
+             (n (vector-length rows))
+             (start-i
+              (if (pair? rest)
+                  (let ((start (car rest)))
+                    (let loop ((i 0))
+                      (cond
+                       ((>= i n) n)
+                       ((eq? (vector-ref rows i) start) i)
+                       (else (loop (+ i 1))))))
+                  0))
+             (last-y (+ (window-pixel-top (it-window it))
+                        (it-last-visible-y it))))
+        (let loop ((i start-i) (row-found #f))
+          (if (>= i n)
+              row-found
+              (let ((row (vector-ref rows i)))
+                (if (and row (glyph-row-displays-text? row))
+                    (let ((found row))
+                      (if (>= (+ (glyph-row-y row) (glyph-row-height row))
+                              last-y)
+                          found
+                          (loop (+ i 1) found)))
+                    row-found))))))
+
+    (define (row-containing-pos window charpos start-row end-row dy)
+      ;; GNU Emacs's `row_containing_pos` (`xdisp.c:22490`): the glyph
+      ;; row in WINDOW's current matrix containing CHARPOS, searching
+      ;; rows [START-ROW, END-ROW) (END-ROW #f means to the end).
+      ;; Rows are identified by their matrix index here (the C walks
+      ;; pointers); DY shifts the window bottom the same way. The C
+      ;; branches on `bidi-display-reordering`; this tree has no bidi
+      ;; reordering, so its Emacs default t is used and the glyph scan
+      ;; picks the nearest glyph row among overlapping continued rows.
+      ;;--------------------------------------------------------------
+      (let* ((matrix (window-current-matrix window))
+             (rows (and matrix (glyph-matrix-rows matrix)))
+             (n (if rows (vector-length rows) 0))
+             (start-i (let loop ((i 0))
+                        (cond ((>= i n) #f)
+                              ((eq? (vector-ref rows i) start-row) i)
+                              (else (loop (+ i 1))))))
+             (end-i (if end-row
+                        (let loop ((i 0))
+                          (cond ((>= i n) n)
+                                ((eq? (vector-ref rows i) end-row) i)
+                                (else (loop (+ i 1)))))
+                        n)))
+        (if (not start-i)
+            #f
+            (let ((last-y (- (+ (window-box-top window)
+                                (window-box-height window))
+                             dy)))
+              (if (or (>= start-i end-i)
+                      (not (glyph-row-enabled? (vector-ref rows start-i))))
+                  #f
+                  (let loop ((i start-i)
+                             (best-row #f)
+                             (mindif (+ (buffer-zv (window-buffer window)) 1)))
+                    (if (or (>= i n) (>= i end-i))
+                        #f
+                        (let ((row (vector-ref rows i)))
+                          (if (or (not row) (not (glyph-row-enabled? row)))
+                              #f
+                              (if (> (+ (glyph-row-y row) (glyph-row-height row))
+                                     last-y)
+                                  #f
+                                  (let ((endpos (display-pos-pos (glyph-row-end row)))
+                                        (startpos (display-pos-pos (glyph-row-start row))))
+                                    (if (and (not (or (< endpos charpos)
+                                                      (and (= endpos charpos)
+                                                           (not (glyph-row-for-charpos-p
+                                                                 row charpos)))))
+                                             (>= charpos startpos))
+                                        (if (and (not best-row)
+                                                 (not (glyph-row-continued? row)))
+                                            row
+                                            ;; Glyph scan of continued/bidi rows.
+                                            (let* ((vec (glyph-row-glyphs row))
+                                                   (used (glyph-row-used row)))
+                                              (let glyph-loop ((gi 0)
+                                                               (mi mindif)
+                                                               (br best-row))
+                                                (if (>= gi used)
+                                                    (loop (+ i 1) br mi)
+                                                    (let* ((g (vector-ref vec gi))
+                                                           (obj (glyph-object g)))
+                                                      (if (and (not (string? obj))
+                                                               (> (glyph-charpos g) 0)
+                                                               (< (abs (- (glyph-charpos g)
+                                                                          charpos))
+                                                                  mi))
+                                                          (let ((mi2 (abs (- (glyph-charpos g)
+                                                                             charpos))))
+                                                            (if (= mi2 0)
+                                                                row
+                                                                (glyph-loop (+ gi 1)
+                                                                            mi2 row)))
+                                                          (glyph-loop (+ gi 1) br mi)))))))
+                                        (if (and best-row
+                                                 (not (glyph-row-continued? row)))
+                                            best-row
+                                            (loop (+ i 1) best-row mindif))))))))))))))
+
+    (define (find-last-unchanged-at-beg-row w)
+      ;; GNU Emacs's `find_last_unchanged_at_beg_row` (`xdisp.c:22243`):
+      ;; the last row in W's current matrix not affected by changes at
+      ;; the beginning of the buffer since the matrix was built.
+      ;;--------------------------------------------------------------
+      (let* ((ed (window-buffer w))
+             (text (text-editor-text ed))
+             (first-changed-pos (+ (buffer-text-base text)
+                                   (buffer-text-beg-unchanged text)))
+             (zv (buffer-zv ed))
+             (matrix (window-current-matrix w))
+             (rows (and matrix (glyph-matrix-rows matrix)))
+             (n (if rows (vector-length rows) 0))
+             (yb (+ (window-box-top w) (window-box-height w))))
+        (let loop ((i 0) (row-found #f))
+          (if (>= i n)
+              row-found
+              (let ((row (vector-ref rows i)))
+                (if (and row
+                         (glyph-row-displays-text? row)
+                         (< (display-pos-pos (glyph-row-start row))
+                            first-changed-pos))
+                    (let* ((endpos (display-pos-pos (glyph-row-end row)))
+                           (row-found
+                            (if (and (<= endpos first-changed-pos)
+                                     (not (glyph-row-ends-at-zv? row))
+                                     (not (and (= endpos first-changed-pos)
+                                               (or (glyph-row-continued? row)
+                                                   (glyph-row-exact-window-width-line? row))))
+                                     (<= endpos zv))
+                                row row-found)))
+                      (if (>= (+ (glyph-row-y row) (glyph-row-height row)) yb)
+                          row-found
+                          (loop (+ i 1) row-found)))
+                    row-found))))))
+
+    (define (find-first-unchanged-at-end-row w)
+      ;; GNU Emacs's `find_first_unchanged_at_end_row` (`xdisp.c:22344`),
+      ;; answering `(values ROW DELTA DELTA-BYTES)`. Byte positions are
+      ;; not carried, so DELTA-BYTES is always 0 (named departure).
+      ;;--------------------------------------------------------------
+      (let* ((ed (window-buffer w))
+             (text (text-editor-text ed))
+             (z (buffer-text-z text))
+             (beg (buffer-text-base text))
+             (end-unchanged (buffer-text-end-unchanged text))
+             (window-end-pos (%window-end-pos w)))
+        (if (>= window-end-pos end-unchanged)
+            (values #f 0 0)
+            (let* ((matrix (window-current-matrix w))
+                   (rows (and matrix (glyph-matrix-rows matrix)))
+                   (n (if rows (vector-length rows) 0))
+                   (vpos (%window-end-vpos w))
+                   (row (and rows (>= vpos 0) (< vpos n) (vector-ref rows vpos))))
+              (if (not (and row (glyph-row-displays-text? row)))
+                  (values #f 0 0)
+                  (let* ((row-end (display-pos-pos (glyph-row-end row)))
+                         (z-old (+ row-end window-end-pos))
+                         (delta (- z z-old))
+                         (last-unchanged-pos (+ (- z end-unchanged) beg))
+                         (last-unchanged-pos-old (- last-unchanged-pos delta)))
+                    (let loop ((i vpos) (found #f))
+                      (if (<= i 0)
+                          (values found delta 0)
+                          (let ((r (vector-ref rows i)))
+                            (if (or (not r)
+                                    (not (glyph-row-enabled? r))
+                                    (not (glyph-row-displays-text? r)))
+                                (values found delta 0)
+                                (loop (- i 1)
+                                      (if (>= (display-pos-pos (glyph-row-start r))
+                                              last-unchanged-pos-old)
+                                          r found))))))))))))
+
     (define (display-window! window)
       ;; GNU Emacs's `redisplay_window` (`xdisp.c`) for one window: bring
       ;; the desired matrix up to date with the buffer.
@@ -11597,18 +11817,14 @@ buffer size, the line number and the column number."
                     (>= row vheight)
                     (>= (it-current-y it) (it-last-visible-y it)))
                 (begin
-                  ;; `adjust_window_ends` (`xdisp.c:1690`): the end of the
+                  ;; `adjust_window_ends` (`xdisp.c:3064`): the end of the
                   ;; last row that displays text.
                   (if last-text-row
+                      (adjust-window-ends window last-text-row #f)
                       (begin
                         (set!%window-end-pos
-                         window
-                         (- (buffer-z ed)
-                            (display-pos-pos (glyph-row-end last-text-row))))
-                        (set!%window-end-vpos window last-text-vpos))
-                      (begin
-                        (set!%window-end-pos
-                         window (- (buffer-z ed) (buffer-zv ed)))
+                         window (- (buffer-text-z (text-editor-text ed))
+                                   (buffer-zv ed)))
                         (set!%window-end-vpos window 0)))
                   (set!%window-end-valid? window #t)
                   #t)

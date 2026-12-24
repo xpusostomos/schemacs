@@ -47114,3 +47114,42 @@ Departures and host adaptations:
   this tree's extra row flags, where the C `after_update` condition is a
   subset; that is conservative (at most an extra decoration repaint when
   a flag changes).
+
+## 2026-12-24 (redisplay repair, Phase 3d) — matrix rotation, row positions, unchanged-row finders
+
+Ported the row-reuse helpers from `dispnew.c` and `xdisp.c`:
+
+- `(schemacs matrix)`: `reverse-rows!`, `rotate-matrix`
+  (`dispnew.c:678`), `increment-row-positions` (`:931`) and
+  `increment-matrix-positions` (`:702`). Rows are swapped in the
+  matrix's row vector (the C swaps row structs); character positions
+  and glyph charpositions are advanced, byte positions are not carried
+  so `delta-bytes` is accepted and ignored (named departure).
+- `(schemacs xdisp)`: `adjust-window-ends` (`xdisp.c:3064`),
+  `find-last-row-displaying-text` (`:22215`), `row-containing-pos`
+  (`:22490`), `find-last-unchanged-at-beg-row` (`:22243`) and
+  `find-first-unchanged-at-end-row` (`:22344`, returning
+  `(values ROW DELTA DELTA-BYTES)` with `DELTA-BYTES` always 0).
+  `display-window!` now calls `adjust-window-ends` and stores
+  `window_end_pos` as a distance from the text's **Z** (as the C's
+  `adjust_window_ends` does), and `window-end`'s accurate branch reads
+  it back with `BUF_Z`; the old code used `ZV` on both sides, which
+  agreed only without narrowing. The empty-window case stores `Z - ZV`
+  as in the C.
+- Named departure in `row-containing-pos`: `bidi-display-reordering` is
+  not a buffer-local here (no bidi renderer), so its Emacs default `t`
+  is used and the C's glyph scan picks the nearest row among continued
+  rows; the row pointers are matrix indices, and rows are text rows only
+  (no tab/header/mode-line rows to skip).
+- `find-first-unchanged-at-end-row` follows the C's `window_end_pos >=
+  END_UNCHANGED` early answer and the `Z - END_UNCHANGED + BEG` threshold
+  directly.
+
+Tests: new `test/xdisp-reuse-test.scm` (25 assertions, registered in
+`tools/run-suites.py`) covers rotation left/right/sub-range, position
+increments (buffer vs string glyphs, disabled rows, empty text row,
+range walk), `row-containing-pos` (interior, row-end belongs to next row,
+continued boundary glyph scan, end-row exclusive, dy clipped), both
+unchanged-row finders (threshold, ZV/end cases, delta), and
+`adjust-window-ends` on current and desired matrices. `imports.scm` is
+regenerated and compiled (278 libraries, 13,599 names).

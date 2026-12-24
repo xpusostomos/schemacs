@@ -2438,6 +2438,7 @@
     adjust-overlays-for-delete
     adjust-overlays-for-insert
     adjust-point
+    adjust-window-ends
     adjust-window-trailing-edge
     advice--add-function
     advice--car
@@ -7572,11 +7573,14 @@
     find-file-read-only
     find-file-visit-truename
     find-file-wildcards
+    find-first-unchanged-at-end-row
     find-function--read-history-library
     find-generic
     find-image
     find-image--cache
     find-interval
+    find-last-row-displaying-text
+    find-last-unchanged-at-beg-row
     find-library-suffixes
     find-newline
     find-not
@@ -8345,6 +8349,8 @@
     in-ellipses-for-invisible-text-p
     in-string-p
     incf
+    increment-matrix-positions
+    increment-row-positions
     indent-according-to-mode
     indent-code-rigidly
     indent-for-comment
@@ -10271,6 +10277,7 @@
     reveal-open-spots
     reveal-post-command
     reverse-region
+    reverse-rows!
     revert-buffer
     revert-buffer--default
     revert-buffer-restore-read-only
@@ -10307,6 +10314,8 @@
     risky-local-variable-p
     rmc--add-key-description
     rmc--show-help
+    rotate-matrix
+    row-containing-pos
     row-content-equal?
     row-equal?
     row-hash

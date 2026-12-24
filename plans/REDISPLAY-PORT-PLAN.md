@@ -282,3 +282,13 @@ Port Emacs's glyph-string driver:
   `try_window_reusing_current_matrix`, `try_window_id`, the
   `find_last/first_unchanged` helpers, `set_cursor_from_row`, and the
   start-position decision.
+- Phase 3d is done: `rotate-matrix`, `increment-row-positions`/
+  `increment-matrix-positions` (matrix.scm), `adjust-window-ends`,
+  `find-last-row-displaying-text`, `row-containing-pos`,
+  `find-last-unchanged-at-beg-row` and
+  `find-first-unchanged-at-end-row` (xdisp.scm); `display-window!` and
+  `window-end` use `adjust-window-ends`'s text-Z convention.
+  `test/xdisp-reuse-test.scm` (25). Next in Phase 3:
+  `set_cursor_from_row` with the window cursor state, then
+  `try_window_reusing_current_matrix` and `try_window_id`, and the
+  start-position decision.

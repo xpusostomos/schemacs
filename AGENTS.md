@@ -32831,3 +32831,32 @@ What the next session needs:
 Next in Phase 3: `try_window_reusing_current_matrix`, `try_window_id`
 with the find-unchanged helpers, `set_cursor_from_row`, start-position
 decision.
+
+# Handoff - redisplay repair Phase 3d: row-reuse helpers (2026-12-24)
+
+Ported the lower-level pieces of `try_window_reusing_current_matrix` /
+`try_window_id` (production callers not yet wired):
+
+- `(schemacs matrix)`: `reverse-rows!`, `rotate-matrix`,
+  `increment-row-positions`, `increment-matrix-positions` (exports
+  added; `matrix.scm` now imports `bufferp` from buffer to test BUFFERP
+  on glyph objects). `delta-bytes` is accepted and ignored (no byte
+  positions carried).
+- `(schemacs xdisp)`: `adjust-window-ends`, `find-last-row-displaying-text`,
+  `row-containing-pos`, `find-last-unchanged-at-beg-row`,
+  `find-first-unchanged-at-end-row` (exports added; `imports.scm`
+  regenerated/compiled: 278 libraries, 13,599 names). `display-window!`
+  now calls `adjust-window-ends` and stores `window_end_pos` as Z minus
+  row end (not ZV); `window-end` reads it with text Z.
+- Named departures: no byte positions (`delta-bytes` 0);
+  `row-containing-pos` treats `bidi-display-reordering` as its Emacs
+  default t (no buffer-local here) and uses matrix row indices rather
+  than pointers; matrices hold text rows only so tab/header skipping is
+  implicit.
+- New suite `test/xdisp-reuse-test.scm` (25 assertions) registered in
+  `tools/run-suites.py`; every expectation follows the C port's
+  arithmetic (rotation, increments, containment, unchanged threshold,
+  delta, adjust window ends).
+- Next: window cursor state + `set_cursor_from_row`, then
+  `try_window_reusing_current_matrix` and `try_window_id`, then the
+  start-position decision.

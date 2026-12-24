@@ -54,6 +54,7 @@ SUITES = [
     'test/character-test.scm',
     'test/glyph-test.scm',
     'test/xdisp-iterator-test.scm',
+    'test/xdisp-reuse-test.scm',
     'test/charset-test.scm',
     'test/chartab-test.scm',
     'test/cmds-test.scm',

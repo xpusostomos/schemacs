@@ -27,7 +27,9 @@
           ;; `caddr` is not resolved through `(scheme base)` by the
           ;; library compiler, as elsewhere in this tree.
           (only (guile) caddr)
-          (schemacs glyph))
+          (schemacs glyph)
+          ;; `increment_row_positions` tests BUFFERP on a glyph's object.
+          (only (schemacs buffer) bufferp))
 
   (export
    <glyph-matrix> make-glyph-matrix glyph-matrix?
@@ -61,6 +63,9 @@
    clear-glyph-row
    ;; the update, `update_window`
    matrix-diff-rows assign-row matrix-mark-current!
+   ;; `dispnew.c`'s row/position movers
+   reverse-rows! rotate-matrix
+   increment-row-positions increment-matrix-positions
    ;; `w->current_matrix` / `w->desired_matrix` on a window
    window-current-matrix window-desired-matrix
    set-window-current-matrix! set-window-desired-matrix!
@@ -404,6 +409,79 @@
        current (glyph-row-left-margin-text desired))
       (set-glyph-row-right-margin-text!
        current (glyph-row-right-margin-text desired)))
+
+    (define (reverse-rows! matrix start end)
+      ;; GNU Emacs's `reverse_rows` (`dispnew.c:646`): reverse the rows
+      ;; in [START, END) - swapping the row records in the matrix's row
+      ;; vector, which is the C's struct assignment through `temp`.
+      ;;--------------------------------------------------------------
+      (let ((rows (glyph-matrix-rows matrix)))
+        (let loop ((i start) (j (- end 1)))
+          (when (< i j)
+            (let ((tmp (vector-ref rows i)))
+              (vector-set! rows i (vector-ref rows j))
+              (vector-set! rows j tmp))
+            (loop (+ i 1) (- j 1))))))
+
+    (define (rotate-matrix matrix first last by)
+      ;; GNU Emacs's `rotate_matrix` (`dispnew.c:678`): rotate rows
+      ;; FIRST .. LAST-1 by BY positions; negative BY rotates towards
+      ;; lower indices (up), positive towards higher (down). Kernighan's
+      ;; three-reversal construction, as the C has it.
+      ;;--------------------------------------------------------------
+      (cond
+       ((< by 0)
+        (let ((n (- by)))
+          (reverse-rows! matrix first (+ first n))
+          (reverse-rows! matrix (+ first n) last)
+          (reverse-rows! matrix first last)))
+       ((> by 0)
+        (reverse-rows! matrix (- last by) last)
+        (reverse-rows! matrix first (- last by))
+        (reverse-rows! matrix first last))))
+
+    (define (increment-row-positions row delta delta-bytes)
+      ;; GNU Emacs's `increment_row_positions` (`dispnew.c:931`): add
+      ;; DELTA to the row's start and end positions and to the charpos of
+      ;; every glyph that came from a buffer. Byte positions are not
+      ;; carried here, so DELTA-BYTES is ignored (named departure).
+      ;;--------------------------------------------------------------
+      (set-display-pos-pos! (glyph-row-start row)
+                            (+ (display-pos-pos (glyph-row-start row))
+                               delta))
+      (set-display-pos-pos! (glyph-row-end row)
+                            (+ (display-pos-pos (glyph-row-end row))
+                               delta))
+      (when (glyph-row-enabled? row)
+        (let area-loop ((area 0))
+          (when (< area 4)
+            (let* ((vec (glyph-row-glyphs row area))
+                   (used (glyph-row-used row area)))
+              (let glyph-loop ((i 0))
+                (when (< i used)
+                  (let ((g (vector-ref vec i)))
+                    (when (and (bufferp (glyph-object g))
+                               (> (glyph-charpos g) 0))
+                      (set-glyph-charpos! g (+ (glyph-charpos g) delta))))
+                  (glyph-loop (+ i 1)))))
+            (area-loop (+ area 1))))
+        ;; Capture the case of rows displaying a line end.
+        (when (and (= (glyph-row-used row glyph-area-text) 0)
+                   (glyph-row-displays-text? row))
+          (let* ((vec (glyph-row-glyphs row glyph-area-text)))
+            (when (> (vector-length vec) 0)
+              (set-glyph-charpos! (vector-ref vec 0)
+                                  (+ (glyph-charpos (vector-ref vec 0))
+                                     delta)))))))
+
+    (define (increment-matrix-positions matrix start end delta delta-bytes)
+      ;; GNU Emacs's `increment_matrix_positions` (`dispnew.c:702`).
+      ;;--------------------------------------------------------------
+      (let loop ((i start))
+        (when (< i end)
+          (increment-row-positions (glyph-matrix-row-ref matrix i)
+                                   delta delta-bytes)
+          (loop (+ i 1)))))
 
     (define (matrix-diff-rows current desired)
       ;; GNU Emacs's `update_window` (`dispnew.c:4400`) reduced to what it
