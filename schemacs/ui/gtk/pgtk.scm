@@ -3954,7 +3954,7 @@
             (cairo-fill cr)))))
 
     (define-method (write-glyphs! (d <pgtk-display>) window row area x
-                                  glyphs len)
+                                  glyphs len . rest)
       ;; Draw LEN glyphs of ROW, from cell column X - GNU Emacs's
       ;; `write_glyphs` (`dispextern.h`), whose `fill_glyph_string`
       ;; (`xdisp.c:31157`) does the same split this does:
@@ -3975,7 +3975,9 @@
       ;; pixel offset and not a screen row, since rows differ in height
       ;; once a buffer is scaled.
       ;;--------------------------------------------------------------
-      (let* ((y (glyph-row-y row))
+      (let* ((start (if (pair? rest) (car rest) 0))
+             (end-all (+ start len))
+             (y (glyph-row-y row))
              (row-ascent (glyph-row-ascent row))
              (row-height (glyph-row-height row))
              ;; A *fragment* row - a mode-line segment, an overlay string,
@@ -4026,12 +4028,12 @@
          (lambda ()
         (if (= len 0)
             (clear-end-of-line! d window row area (quotient x unit) 0 0)
-            (let loop ((i 0) (col x0))
-              (when (and (< i len) (< col right))
+            (let loop ((i start) (col x0))
+              (when (and (< i end-all) (< col right))
                 (let* ((g (vector-ref glyphs i))
                        (token (glyph-face-id g))
                        (end (let scan ((j (+ i 1)))
-                              (if (and (< j len)
+                              (if (and (< j end-all)
                                        (eqv? (glyph-face-id
                                               (vector-ref glyphs j))
                                              token))

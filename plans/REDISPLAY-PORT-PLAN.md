@@ -272,3 +272,13 @@ Port Emacs's glyph-string driver:
   `try_window_reusing_current_matrix`, `try_window_id` +
   `find_last/first_unchanged`, `set_cursor_from_row` and the
   start-position decision.
+- Phase 3c is done: `update_text_area`, `update_window_line` and
+  `make_current` are ported; `update-window!` loops enabled desired rows
+  through `update-window-line`, which skips equal glyphs and writes only
+  changed stretches, applies the C's tail-clear rules and makes each
+  row current. `write-glyphs!` takes an optional glyph START index on
+  every backend; `%draw-row-decorations!` is shared by the full-row
+  fallback and the partial update. Next in Phase 3:
+  `try_window_reusing_current_matrix`, `try_window_id`, the
+  `find_last/first_unchanged` helpers, `set_cursor_from_row`, and the
+  start-position decision.

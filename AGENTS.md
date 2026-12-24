@@ -32793,3 +32793,41 @@ What the next session needs:
 Next in Phase 3: `update_text_area` / `update_window_line` proper,
 `try_window_reusing_current_matrix`, `try_window_id` with the
 find-unchanged helpers, `set_cursor_from_row`, start-position decision.
+
+# Handoff - redisplay repair Phase 3c: `update_text_area` / `update_window_line` (2026-12-24)
+
+`update-window!` now follows the C `update_window` row loop: every
+enabled desired row goes through `update-window-line`
+(`dispnew.c:5000`) -> `update-text-area` (`dispnew.c:4739`) and
+`%make-current-row!` (`make_current`, `:2798`). `update-text-area`
+writes the whole row when geometry/enabled differs and clears to the
+window edge, otherwise skips equal glyphs, resynchronises and writes
+only changed glyph runs, then applies the C tail-clear rules. The
+partial update was exercised in `tty-editor-test`'s
+`schemacs_ncurses_editor_update_text_area` group (3; changing one
+character writes only that glyph's run at its column).
+
+What the next session needs:
+
+- `write-glyphs!` backends (`test-display.scm`, `ui/tty/term.scm`,
+  `ui/gtk/pgtk.scm`) accept an optional START index for the C glyph
+  pointer; existing calls omit it and start at 0.
+- `%draw-row-decorations!` holds `$`/`\` markers and fringes; used by
+  both `draw-glyph-row!` (full fallback) and `update-window-line`
+  (when changed or `row-equal?` false).
+- `update-window!` no longer calls `matrix-diff-rows` or
+  `matrix-mark-current!`; rows are made current inside
+  `update-window-line` (mouse facet preserved, stipple preserved on
+  partial update). The scrolling path is unchanged.
+- Named departures (DEPARTURES.md Phase 3c): no glyph overhang
+  branches, cursor-at-end xlim guard approximated with current-row end,
+  margins drawn together before text, non-text decorations redrawn on
+  the conservative `row-equal?` test.
+- Tests: `tty-editor-test` 437 (new group 3; margin removal test now
+  checks blank margin writes rather than requiring text to be rewritten,
+  since partial update skips unchanged glyphs); pgtk-test 236 direct.
+  `imports.scm` unchanged in this tranche (no exports added).
+
+Next in Phase 3: `try_window_reusing_current_matrix`, `try_window_id`
+with the find-unchanged helpers, `set_cursor_from_row`, start-position
+decision.

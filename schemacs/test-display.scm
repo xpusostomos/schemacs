@@ -201,20 +201,24 @@
     (define-method (display-color-cells (d <test-display>)) (test-display-color-cells d))
 
     (define-method (write-glyphs! (d <test-display>) window row area x
-                                  glyphs len)
+                                  glyphs len . rest)
       ;; Nothing is drawn anywhere; each run's cells and where they would
       ;; have gone are kept, newest first - joined, so that what a test
       ;; reads back is the run's text as a device would write it. The split
       ;; is the backend's, as it is in Emacs: a run is a maximal stretch of
       ;; one `face_id` (`fill_glyph_string`, `xdisp.c:31157`).
       ;;--------------------------------------------------------------
-      (let ((y (glyph-row-y row)))
-        (let loop ((i 0) (col x))
-          (when (< i len)
+      ;; The optional START is the C's `glyph *string` pointer into the
+      ;; row's glyph array: draw LEN glyphs beginning at index START.
+      (let* ((start (if (pair? rest) (car rest) 0))
+             (end-all (+ start len))
+             (y (glyph-row-y row)))
+        (let loop ((i start) (col x))
+          (when (< i end-all)
             (let* ((g (vector-ref glyphs i))
                    (token (glyph-face-id g))
                    (end (let scan ((j (+ i 1)))
-                          (if (and (< j len)
+                          (if (and (< j end-all)
                                    (eqv? (glyph-face-id (vector-ref glyphs j))
                                          token))
                               (scan (+ j 1))

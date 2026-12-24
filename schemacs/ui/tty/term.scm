@@ -1276,7 +1276,7 @@
     ;;------------------------------------------------------------------
 
     (define-method (write-glyphs! (d <tty-display>) window row area x
-                                  glyphs len)
+                                  glyphs len . rest)
       ;; GNU Emacs's `tty_write_glyphs` (`term.c:973`).
       ;;
       ;; **The run split is here**, as `tty_write_glyphs_1`'s own loop has
@@ -1296,7 +1296,9 @@
       ;; buffer line on the same screen row as the wrapped tail. The clip
       ;; is where the C's guarantee is enforced instead.
       ;;--------------------------------------------------------------
-      (let* ((caps %terminal)
+      (let* ((start (if (pair? rest) (car rest) 0))
+             (end-all (+ start len))
+             (caps %terminal)
              (cm (tty-cm %terminal))
              ;; **The window's body rectangle, not just the frame's last
              ;; column.** A row that overflows its window must not paint
@@ -1321,12 +1323,12 @@
                                 (+ (window-left window)
                                    (window-width window))))
                        (cm-cols cm))))
-        (let loop ((i 0) (col x))
-          (when (and (< i len) (< col right))
+        (let loop ((i start) (col x))
+          (when (and (< i end-all) (< col right))
             (let* ((g (vector-ref glyphs i))
                    (face (glyph-face-id g))
                    (end (let scan ((j (+ i 1)))
-                          (if (and (< j len)
+                          (if (and (< j end-all)
                                    (eq? (glyph-face-id
                                          (vector-ref glyphs j))
                                         face))

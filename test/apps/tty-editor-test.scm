@@ -7147,13 +7147,59 @@
     (parameterize ((*current-frame* frame))
       (render! frame)
       (test-assert "a removed margin string is not left on the row"
-        (let loop ((rs (test-display-glyphs *test-display*)) (row? #f) (bad #f))
-          (cond ((null? rs) (and row? (not bad)))
-                ((string-contains (car (car rs)) "XYZ") (loop (cdr rs) row? #t))
-                ((string-contains (car (car rs)) "abcdef")
+        ;; `update_text_area` skips glyphs both rows share, so the unchanged
+        ;; text area is not written again; what this render writes for the
+        ;; row is its margin areas' blanks, and no "XYZ".
+        (let loop ((rs (test-display-glyphs *test-display*)) (blank? #f)
+                   (bad #f))
+          (cond ((null? rs) (and blank? (not bad)))
+                ((string-contains (car (car rs)) "XYZ")
+                 (loop (cdr rs) blank? #t))
+                ((string=? (car (car rs)) "   ")
                  (loop (cdr rs) #t bad))
-                (else (loop (cdr rs) row? bad)))))))))
+                (else (loop (cdr rs) blank? bad)))))))))
 (test-end "schemacs_ncurses_editor_display_margins")
+
+
+;;--------------------------------------------------------------------
+;; `update_text_area` skips glyphs both rows share (`dispnew.c:4817`)
+;;--------------------------------------------------------------------
+;; The second redisplay of a line with one changed character writes that
+;; character's run, not the whole row: the common prefix and suffix are
+;; equal glyphs and are left on the screen.
+(test-begin "schemacs_ncurses_editor_update_text_area")
+(let* ((frame (test-frame (allocate-buffer)))
+       (ed (frame-editor frame)))
+  (with-current-buffer ed (insert "abcdef\n"))
+  (parameterize ((*current-frame* frame))
+    (render! frame)
+    (set!test-display-glyphs *test-display* '())
+    (with-current-buffer ed
+      (delete-region 4 5)
+      (goto-char 4)
+      (insert "X"))
+    (render! frame)
+    (let ((runs (test-display-glyphs *test-display*)))
+      ;; The mode line is redrawn too (the buffer became modified); the
+      ;; changed character is the run "X" on the text row.
+      (let ((x-run (let loop ((rs runs))
+                     (cond ((null? rs) #f)
+                           ((string-contains (car (car rs)) "X") (car rs))
+                           (else (loop (cdr rs)))))))
+        (test-equal "only the changed glyph is written"
+          "X"
+          (and x-run (car x-run)))
+        (test-equal "at the changed buffer column"
+          3
+          (and x-run (caddr x-run)))
+        (test-assert "the common prefix and suffix are not rewritten"
+          (let loop ((rs runs))
+            (cond ((null? rs) #t)
+                  ((or (string-contains (car (car rs)) "abc")
+                       (string-contains (car (car rs)) "def"))
+                   #f)
+                  (else (loop (cdr rs))))))))))
+(test-end "schemacs_ncurses_editor_update_text_area")
 
 
 ;;--------------------------------------------------------------------

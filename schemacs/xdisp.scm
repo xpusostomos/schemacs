@@ -499,11 +499,15 @@
           glyph-row-overlay-arrow-bitmap
           set-glyph-row-overlay-arrow-bitmap!
           glyph-row-for-charpos-p
-          glyph-row-stipple?
+          glyph-row-stipple? set-glyph-row-stipple!
           glyph-row-redraw-fringe-bitmaps?
           set-glyph-row-redraw-fringe-bitmaps!
           glyph-row-overlapped? set-glyph-row-overlapped!
-          row-content-equal?
+          glyph-row-full-width? glyph-row-reversed?
+          glyph-row-cursor-in-fringe?
+          glyph-row-mouse-face? set-glyph-row-mouse-face!
+          glyph-equal?
+          row-content-equal? row-equal?
           row-hash)
     (only (schemacs matrix)
           glyph-matrix-row-ref glyph-matrix-height glyph-matrix-width
@@ -512,7 +516,8 @@
           glyph-matrix-rows
           ensure-window-matrices! window-current-matrix window-desired-matrix
           matrix-diff-rows matrix-mark-current! assign-row clear-glyph-matrix
-          clear-glyph-row glyph-matrix-no-scrolling?)
+          clear-glyph-row glyph-matrix-no-scrolling?
+          glyph-matrix-tab-line? glyph-matrix-header-line?)
 
     ;; `overwrite-mode''s two mode-line lighters are `simple.el''s and
     ;; live beside the commands that set the variable; `minor-mode-alist'
@@ -12174,19 +12179,208 @@ buffer size, the line number and the column number."
                     (reverse active)))
                  (return (if (> nruns 0) 1 0)))))))))
 
+    (define (%clear-row-tail! window row from-x to-x)
+      ;; `clear_end_of_line` from FROM-X to TO-X (frame pixels) on ROW.
+      ;;--------------------------------------------------------------
+      (when (> to-x from-x)
+        (clear-end-of-line-row! (current-display) window 0 (glyph-row-y row)
+                                from-x (- to-x from-x)
+                                (face->attribute 'default)
+                                (cons (glyph-row-ascent row)
+                                      (- (glyph-row-height row)
+                                         (glyph-row-ascent row))))))
+
+    (define (update-text-area window current desired vpos)
+      ;; GNU Emacs's `update_text_area` (`dispnew.c:4739`): update the
+      ;; text area of one row, answering `(values CHANGED PARTIAL)`.
+      ;; The geometry-differs arm writes the whole desired row and clears
+      ;; to the window's edge; the other arm skips glyphs both rows share
+      ;; and writes the changed stretches, resynchronising where the rows
+      ;; agree again (`dispnew.c:4817`-`:4960`). The C's output cursor is
+      ;; the X variable here (rows carry frame pixel x).
+      ;;--------------------------------------------------------------
+      (let* ((display (current-display))
+             (cur-vec (glyph-row-glyphs current))
+             (cur-used (glyph-row-used current))
+             (des-vec (glyph-row-glyphs desired))
+             (des-used (glyph-row-used desired))
+             (limit (+ (window-box-left window) (window-box-width window))))
+        (if (or (not (glyph-row-enabled? current))
+                (not (= (glyph-row-y desired) (glyph-row-y current)))
+                (not (= (glyph-row-ascent desired)
+                        (glyph-row-ascent current)))
+                (not (= (glyph-row-phys-ascent desired)
+                        (glyph-row-phys-ascent current)))
+                (not (= (glyph-row-phys-height desired)
+                        (glyph-row-phys-height current)))
+                (not (= (glyph-row-visible-height desired)
+                        (glyph-row-visible-height current)))
+                (glyph-row-overlapped? current)
+                (and (glyph-row-mouse-face? current)
+                     (not (and (glyph-row-mode-line? current)
+                               (> vpos (if (and (glyph-matrix-tab-line? current)
+                                                (glyph-matrix-header-line? current))
+                                           1 0)))))
+                (not (= (glyph-row-x desired) (glyph-row-x current))))
+            (let* ((x (glyph-row-x desired))
+                   (end (+ x (%row-glyph-width des-vec des-used))))
+              (when (> des-used 0)
+                (write-glyphs! display window desired 'text x
+                               des-vec des-used))
+              (%clear-row-tail! window desired end limit)
+              (values #t #f))
+            ;; Same geometry: skip equal glyphs and write only changes.
+            (let ((desired-stop des-used)
+                  (i 0)
+                  (x (glyph-row-x desired))
+                  (partial? #f)
+                  (changed? #f)
+                  (broke? #f))
+              ;; If the desired row extends its face to the text area end,
+              ;; and the current row does not do so at the same position,
+              ;; write at least one glyph so the extension takes place.
+              (when (and (glyph-row-fill-line? desired)
+                         (or (< desired-stop cur-used)
+                             (and (= desired-stop cur-used)
+                                  (not (glyph-row-fill-line? current)))))
+                (set! desired-stop (- desired-stop 1)))
+              (let ((stop (min cur-used desired-stop)))
+                (let outer ()
+                  (unless broke?
+                    (when (< i stop)
+                      ;; Skip glyphs that both rows have in common.
+                      (let skip ()
+                        (when (and (< i stop)
+                                   (glyph-equal? (vector-ref des-vec i)
+                                                 (vector-ref cur-vec i)))
+                          (set! x (+ x (glyph-pixel-width
+                                        (vector-ref des-vec i))))
+                          (set! i (+ i 1))
+                          (set! partial? #t)
+                          (skip)))
+                      ;; Look for a resync point or write a changed run.
+                      (when (< i des-used)
+                        (let* ((start-x x)
+                               (start-hpos i)
+                               (current-x x))
+                          (let resync ((skip-first? #f))
+                            (when (and (< i stop)
+                                       (or skip-first?
+                                           (not (glyph-equal?
+                                                 (vector-ref des-vec i)
+                                                 (vector-ref cur-vec i))))
+                                       (= x current-x))
+                              (set! x (+ x (glyph-pixel-width
+                                            (vector-ref des-vec i))))
+                              (set! current-x
+                                    (+ current-x
+                                       (glyph-pixel-width
+                                        (vector-ref cur-vec i))))
+                              (set! i (+ i 1))
+                              (resync #f)))
+                          (if (or (= i start-hpos) (not (= x current-x)))
+                              ;; No resync: write the rest and stop.
+                              (begin
+                                (set! i start-hpos)
+                                (set! x start-x)
+                                (set! broke? #t))
+                              (begin
+                                (write-glyphs! display window desired 'text
+                                               start-x des-vec
+                                               (- i start-hpos) start-hpos)
+                                (set! changed? #t)
+                                (set! partial? #t)))))
+                      (outer)))))
+              (when (= i 0) (set! partial? #f))
+              ;; Write the rest.
+              (when (< i des-used)
+                (write-glyphs! display window desired 'text x
+                               des-vec (- des-used i) i)
+                (set! changed? #t))
+              ;; Maybe clear to end of line.
+              (let* ((des-end (+ (glyph-row-x desired)
+                                 (%row-glyph-width des-vec des-used)))
+                     (des-width (glyph-row-pixel-width desired))
+                     (cur-width (glyph-row-pixel-width current)))
+                (cond
+                 ((glyph-row-fill-line? desired)
+                  ;; Extending face: the fill already covers the tail.
+                  #t)
+                 ((glyph-row-fill-line? current)
+                  (%clear-row-tail! window desired des-end limit)
+                  (set! changed? #t))
+                 ((< des-width cur-width)
+                  (let* ((cur-end (+ (glyph-row-x current)
+                                     (%row-glyph-width cur-vec cur-used)))
+                         ;; The C sets xlim to -1 (clear to the window's
+                         ;; edge) when the cursor was at the end of the
+                         ;; old row; this renderer erases the cursor
+                         ;; before the update, so the conservative
+                         ;; current-row end is used (named departure).
+                         (to cur-end))
+                    (%clear-row-tail! window desired des-end to)
+                    (set! changed? #t))))
+              (values changed? partial?))))))
+
+    (define (%make-current-row! current desired)
+      ;; GNU Emacs's `make_current` (`dispnew.c:2798`): `assign_row` and
+      ;; mark the current row enabled, keeping the current row's
+      ;; `mouse_face_p` (the desired row does not know it).
+      ;;--------------------------------------------------------------
+      (let ((mouse-face? (glyph-row-mouse-face? current)))
+        (assign-row current desired)
+        (set-glyph-row-enabled! current #t)
+        (set-glyph-row-mouse-face! current mouse-face?)))
+
+    (define (update-window-line window current desired vpos)
+      ;; GNU Emacs's `update_window_line` (`dispnew.c:5000`): update one
+      ;; row's margins and text, redraw its fringes/special glyphs when
+      ;; the row changed, then make the desired row current. Answers
+      ;; whether the display changed.
+      ;;--------------------------------------------------------------
+      (let* ((current-row (glyph-matrix-row-ref current vpos))
+             (desired-row (glyph-matrix-row-ref desired vpos))
+             (changed? #f)
+             (partial? #f))
+        (when (and current-row desired-row)
+          (when (or (glyph-row-mode-line? desired-row)
+                    (> (glyph-row-visible-height desired-row) 0))
+            ;; Left and right margin areas (`update_marginal_area`).
+            (unless (glyph-row-full-width? desired-row)
+              (when (or (> (%window-left-margin-cols window) 0)
+                        (> (%window-right-margin-cols window) 0))
+                (set! changed? #t)
+                (draw-row-margins! window desired-row)))
+            ;; Update the text area.
+            (let-values (((ta-changed ta-partial)
+                          (update-text-area window current-row desired-row
+                                            vpos)))
+              (set! changed? (or changed? ta-changed))
+              (set! partial? ta-partial))
+            ;; `after_update_window_line_hook` and our special glyphs /
+            ;; fringes. The C's condition and the old row diff agree on
+            ;; every row whose geometry or flags moved; a row whose
+            ;; text changed also needs its markers repainted.
+            (when (or changed?
+                      (not (row-equal? current-row desired-row)))
+              (%draw-row-decorations! window desired-row)))
+          ;; Update current row from desired row.
+          (let ((was-stipple (glyph-row-stipple? current-row)))
+            (%make-current-row! current-row desired-row)
+            (when (and partial? was-stipple)
+              (set-glyph-row-stipple! current-row #t))))
+        changed?))
+
     (define (update-window! window)
-      ;; GNU Emacs's `update_window` (`dispnew.c:4400`): draw the rows the
-      ;; desired matrix has that the current one does not.
+      ;; GNU Emacs's `update_window` (`dispnew.c:4400`): update the rows
+      ;; of one window from its desired matrix to its current matrix.
       ;;
-      ;; **Rows that match are not drawn at all**, which is the whole
-      ;; point: `row_equal?` compares the hash first, so an unchanged row
-      ;; costs one integer comparison.
-      ;;
-      ;; The C order is kept: note the rows to update, try
-      ;; `scrolling_window` to copy rows that only moved vertically,
-      ;; update the rest, mark the invisible rows below the bottom
-      ;; invalid, then assign the updated desired rows to the current
-      ;; matrix. This tree clears the uncovered band below the laid-out
+      ;; The C order is kept: try `scrolling_window` to copy rows that
+      ;; only moved vertically, update every remaining enabled desired
+      ;; row through `update_window_line` (which calls
+      ;; `update_text_area`, skips unchanged glyphs and makes the row
+      ;; current), mark the invisible rows below the bottom invalid, and
+      ;; finish. This tree clears the uncovered band below the laid-out
       ;; rows (the frame's own clear in the C); its top is read before
       ;; the scroll disables the reused desired rows, and it is painted
       ;; after the copies so the clear cannot erase a run's source.
@@ -12203,7 +12397,6 @@ buffer size, the line number and the column number."
           ;; wrong face.
           (with-current-buffer (window-buffer window)
             (let* ((display (current-display))
-                   (diffs (matrix-diff-rows current desired))
                    (uncovered-top (%uncovered-window-top window desired))
                    (has-enabled?
                     (let loop ((i 0))
@@ -12229,28 +12422,33 @@ buffer size, the line number and the column number."
                               (glyph-matrix-height desired))))
                   (let loop ((i 0))
                     (when (< i n)
-                      (let ((d (glyph-matrix-row-ref desired i)))
-                        (when (and d (glyph-row-enabled? d))
-                          (draw-glyph-row! window d)))
+                      (let ((d (glyph-matrix-row-ref desired i))
+                            (c (glyph-matrix-row-ref current i)))
+                        (when (and d c (glyph-row-enabled? d))
+                          (draw-glyph-row! window d)
+                          (%make-current-row! c d)))
                       (loop (+ i 1))))))
                ((and (integer? scrolled) (< scrolled 0))
                 ;; All rows were found equal; `scrolling_window` already
-                ;; assigned them to the current matrix.
+                ;; assigned them to the current matrix (`goto set_cursor`
+                ;; in the C skips the row loop and the invalidation).
                 #f)
                (else
-                (for-each (lambda (i)
-                            (let ((d (glyph-matrix-row-ref desired i)))
-                              (when (and d (glyph-row-enabled? d))
-                                (draw-glyph-row! window d))))
-                          diffs)))
+                (let ((n (min (glyph-matrix-height current)
+                              (glyph-matrix-height desired))))
+                  (let loop ((i 0))
+                    (when (< i n)
+                      (let ((d (glyph-matrix-row-ref desired i)))
+                        (when (and d (glyph-row-enabled? d))
+                          (update-window-line window current desired i)))
+                      (loop (+ i 1)))))))
               ;; **Rows below the last visible one are no longer on the
               ;; screen**, whatever the current matrix claimed - the C's
               ;; `update_window` invalidation for variable line heights.
               ;; The all-equal answer skips the row loop and this step,
               ;; as the C's `goto set_cursor` does.
               (unless (and (integer? scrolled) (< scrolled 0))
-                (mark-invisible-current-rows! window current desired)))
-            (matrix-mark-current! current desired))
+                (mark-invisible-current-rows! window current desired))))
           (update-window-end! (current-display)))))
 
     (define (blank-glyph-row! window index desired-row)
@@ -12339,6 +12537,73 @@ buffer size, the line number and the column number."
                              (%margin-glyph-vector display attrs token rc right)
                              rc)))))))
 
+    (define (%row-glyph-width glyphs n . rest)
+      ;; Sum of glyph pixel widths for N glyphs starting at START (the
+      ;; C's pointer walk over a row's glyph array).
+      ;;--------------------------------------------------------------
+      (let ((start (if (pair? rest) (car rest) 0))
+            (end (+ (if (pair? rest) (car rest) 0) n)))
+        (let loop ((i start) (w 0))
+          (if (>= i end)
+              w
+              (loop (+ i 1) (+ w (glyph-pixel-width (vector-ref glyphs i))))))))
+
+    (define (%draw-row-decorations! window row)
+      ;; The row's non-text painting: the left hscroll `$`, the right
+      ;; continuation/truncation marker when there is no right fringe
+      ;; (`produce_special_glyphs` / `display_line`), and the fringe
+      ;; gutters. `write-glyphs!` has just painted the text area.
+      ;;--------------------------------------------------------------
+      (let* ((glyphs (glyph-row-glyphs row))
+             (n (glyph-row-used row))
+             (x0 (glyph-row-x row))
+             (display (current-display))
+             (box-left (window-box-left window))
+             (limit (+ box-left (window-box-width window)))
+             (end (+ x0 (%row-glyph-width glyphs n)))
+             (truncation-glyph-width
+              (max 1 (face-text-width display (default-face-attrs) "$")))
+             (continuation-glyph-width
+              (max 1 (face-text-width display (default-face-attrs) "\\"))))
+        ;; The left truncation glyph, when the row was drawn one cell in
+        ;; from the window's left edge - what `display-window!` does for
+        ;; an hscrolled line. `$` fills the cell at the hscroll column
+        ;; rather than pushing the text right (`insert_left_trunc_glyphs`,
+        ;; `xdisp.c:23908`). The test is in pixels: `x0` is the row's
+        ;; pixel x, so comparing it with the body's *cell* column drew a
+        ;; `$` in every window that did not start at column 0.
+        (when (and (zero? (window-left-fringe-width window))
+                   (> x0 box-left))
+          (draw-special-glyph! window row box-left "$"))
+        ;; **The special glyph follows the text, at the face's size.**
+        ;; `display_line` cuts the row where the next character would
+        ;; cross `last_visible_x` and calls `produce_special_glyphs`
+        ;; there; a continued row is then filled with continuation
+        ;; glyphs to the row's edge (`xdisp.c:26411`), so a
+        ;; `text-scale-mode` buffer shows scaled `\`s across the gap, not
+        ;; one frame-sized glyph in the last cell.
+        ;; **The fringes are a gutter, so the glyph does not eat text.**
+        ;; `init_iterator` subtracts the continuation glyph's width from
+        ;; `last_visible_x` only when the window has *no* right fringe
+        ;; (`xdisp.c:3510`); with one, the marker is a fringe bitmap and
+        ;; the text uses the whole text area. A terminal has no fringes
+        ;; and keeps the `$`/`\` glyphs.
+        (when (zero? (window-right-fringe-width window))
+          (let ((token (face->attribute 'default)))
+            (cond ((glyph-row-continued? row)
+                   (let ((advance continuation-glyph-width))
+                     (let loop ((x end))
+                       (when (< x limit)
+                         (draw-special-glyph! window row x "\\")
+                         (loop (+ x advance))))))
+                  ((glyph-row-truncated-on-right? row)
+                   (draw-special-glyph! window row
+                                        (min end (- limit truncation-glyph-width))
+                                        "$")))))
+        ;; The gutters, in the fringe face: a curved arrow at the end of a
+        ;; continued line and at the start of the row that continues it.
+        (draw-row-fringes! window row)))
+
     (define (draw-glyph-row! window row)
       ;; Draw a built row: one `write-glyphs!` per run of glyphs that share
       ;; a face - the C's `fill_glyph_string` run rule, which is exactly
@@ -12413,49 +12678,9 @@ buffer size, the line number and the column number."
                                     (cons (glyph-row-ascent row)
                                           (- (glyph-row-height row)
                                              (glyph-row-ascent row))))))
-        ;; The left truncation glyph, when the row was drawn one cell in
-        ;; from the window's left edge - what `display-window!` does for
-        ;; an hscrolled line. `$` fills the cell at the hscroll column
-        ;; rather than pushing the text right (`insert_left_trunc_glyphs`,
-        ;; `xdisp.c:23908`). The test is in pixels: `x0` is the row's
-        ;; pixel x, so comparing it with the body's *cell* column drew a
-        ;; `$` in every window that did not start at column 0.
-        (when (and (zero? (window-left-fringe-width window))
-                   (> x0 box-left))
-          (draw-special-glyph! window row box-left "$"))
-        ;; **The special glyph follows the text, at the face's size.**
-        ;; `display_line` cuts the row where the next character would
-        ;; cross `last_visible_x` and calls `produce_special_glyphs`
-        ;; there; a continued row is then filled with continuation
-        ;; glyphs to the row's edge (`xdisp.c:26411`), so a
-        ;; `text-scale-mode` buffer shows scaled `\`s across the gap, not
-        ;; one frame-sized glyph in the last cell.
-        ;; **The fringes are a gutter, so the glyph does not eat text.**
-        ;; `init_iterator` subtracts the continuation glyph's width from
-        ;; `last_visible_x` only when the window has *no* right fringe
-        ;; (`xdisp.c:3510`); with one, the marker is a fringe bitmap and
-        ;; the text uses the whole text area. A terminal has no fringes
-        ;; and keeps the `$`/`\` glyphs.
-        (when (zero? (window-right-fringe-width window))
-          (let ((end (+ x0 (let sum ((i 0) (n2 0))
-                              (if (>= i n) n2
-                                  (sum (+ i 1)
-                                       (+ n2 (glyph-pixel-width
-                                              (vector-ref glyphs i))))))))
-                (token (face->attribute 'default)))
-            (cond ((glyph-row-continued? row)
-                   (let ((advance continuation-glyph-width))
-                     (let loop ((x end))
-                       (when (< x limit)
-                         (draw-special-glyph! window row x "\\")
-                         (loop (+ x advance))))))
-                  ((glyph-row-truncated-on-right? row)
-                   (draw-special-glyph! window row
-                                        (min end (- limit truncation-glyph-width))
-                                        "$")))))
-        ;; The gutters, in the fringe face: a curved arrow at the end of a
-        ;; continued line and at the start of the row that continues it.
-        (draw-row-fringes! window row)))
+        ;; The left-truncation `$`, the right `\'/$` markers and the
+        ;; gutters, shared with `update-window-line`'s partial update.
+        (%draw-row-decorations! window row)))
 
     (define (clear-end-of-line-row! display window index y x width token . args)
       ;; Blank [X, X+WIDTH) - in display units - of the row at pixel Y:

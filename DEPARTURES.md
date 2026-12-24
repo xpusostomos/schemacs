@@ -47048,3 +47048,69 @@ Departures and host adaptations:
   `scrolling_window` (matching Emacs's separate terminal frame-update
   path; this tree's `update-window!` terminal path draws rows through
   the diff as before).
+
+## 2026-12-24 (redisplay repair, Phase 3c) — `update_text_area` and `update_window_line`
+
+`update-window!` now follows `update_window`'s row loop: every enabled
+desired row is updated through `update-window-line` (`dispnew.c:5000`),
+which calls `update-text-area` (`dispnew.c:4739`) and ends with
+`make_current` (`%make-current-row!`, `dispnew.c:2798`). `update-text-area`
+has the C's two arms: when the row is new or its geometry changed it
+writes the whole desired text row and clears to the window edge; when
+the geometry matches it walks both glyph vectors, skips equal glyphs,
+resynchronises at the first later equal glyph and writes only the
+changed runs (`dispnew.c:4817-4960`), then applies the C's three
+tail-clear rules (`fill_line_p` of either row, or the shorter desired
+row). `matrix-diff-rows` is left exported for its tests but is no longer
+the production row decision.
+
+Supporting changes:
+
+- **`write-glyphs!` takes an optional START index** for every backend
+  (`<display>` generic documented in `dispnew.scm`; `test-display.scm`,
+  `ui/tty/term.scm`, `ui/gtk/pgtk.scm`). It is the C's `struct glyph
+  *start` pointer into the row's glyph array: Emacs advances a pointer,
+  this tree indexes the same vector from START. All existing callers
+  pass no START and draw from 0.
+- **`%draw-row-decorations!`** is factored out of `draw-glyph-row!`:
+  the left hscroll `$`, the right continuation/truncation glyphs when
+  there is no right fringe and the fringe gutters. `draw-glyph-row!`
+  stays as the full-row fallback path (used when a host copy fails);
+  `update-window-line` calls the decoration helper after the text
+  update whenever the text changed or `row-equal?` says the rows differ.
+- `update-window!` no longer calls `matrix-diff-rows` or
+  `matrix-mark-current!`; `update-window-line` makes each row current
+  itself (keeping the current row's `mouse_face_p`, setting
+  `enabled_p` true, preserving `stipple_p` on a partial update, as the
+  C does).
+
+Departures and host adaptations:
+
+- **Glyph overhangs are not carried**: the iterator never sets
+  `contains_overlapping_glyphs_p` (no `get_glyph_overhangs`
+  implementation here), so the C's overlapping-glyph branches in
+  `update_text_area` are absent and `can_skip_p` is always true.
+- **Cursor-at-end clear guard**: the C sets `xlim = -1` (clear to the
+  window edge) when the erased cursor was at the end of the old row.
+  This renderer erases the cursor before the update and does not keep
+  the C's `phys_cursor.vpos/hpos` state, so the conservative current-row
+  end is used.
+- **Margins**: the C updates the left margin area before and the right
+  margin area after the text; this renderer's `draw-row-margins!`
+  paints both margin carriers in one call before the text update (the
+  two areas do not overlap).
+- **Non-text painting** (`$`, `\`, fringes) is redrawn when the row
+  changed by the existing `row-equal?` test (which also covers this
+  tree's fringe bitmap flags and row flags that the C's
+  `after_update_window_line_hook` condition tests explicitly); the
+  backend-specific `after_update_window_line_hook` is represented by
+  `%draw-row-decorations!`.
+- **Row width convention**: `update_text_area` uses the row glyph
+  vector widths for the output cursor advance and the stored
+  `glyph-row-pixel-width` for the C `desired_row->pixel_width <
+  current_row->pixel_width` test, matching how this tree's
+  `compute-line-metrics` defines that field for Gtk and terminal rows.
+- The `row-equal?` decoration test still compares y and pixel width and
+  this tree's extra row flags, where the C `after_update` condition is a
+  subset; that is conservative (at most an extra decoration repaint when
+  a flag changes).
