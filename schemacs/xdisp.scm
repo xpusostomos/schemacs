@@ -12291,6 +12291,59 @@ buffer size, the line number and the column number."
       ;; did, because the minibuffer's buffer is current while a prompt is
       ;; up and the window is showing the file.
       (with-current-buffer (window-buffer window)
+      ;; Start-position decision (`redisplay_window`, `xdisp.c:21022`-
+      ;; `:21380`), then the rows of `try_window` or the reused ones of
+      ;; `try_window_id`/`try_window_reusing_current_matrix`.
+      ;;--------------------------------------------------------------
+      (let* ((ed (window-buffer window))
+             (desired (window-desired-matrix window)))
+        (when desired (clear-glyph-matrix desired))
+        (let ((start (window-start window)))
+          (unless (and (>= start (point-min)) (<= start (point-max)))
+            (recenter-window-on-cursor!
+             window ed
+             (max (buffer-beg ed) (min (buffer-pt ed) (buffer-z ed)))
+             ;; The frame's line count, not the matrix's capacity: the
+             ;; matrix has extra rows for a smaller font, and Emacs's
+             ;; centring walks back `window_box_height / 2` pixels - the
+             ;; body, not the spare slots.
+             (window-body-height window))))
+        ;; Start-position decision. `try_window_id` first (the buffer
+        ;; changed under the same window start), then
+        ;; `try_window_reusing_current_matrix` when the buffer is
+        ;; unchanged and the window start moved, then `try_window` from
+        ;; scratch. `try_window_id` answers #f on a give-up; 1 and 2 mean
+        ;; the display is unchanged (only positions or the cursor moved)
+        ;; and the caller must not update rows; 3 means it built the
+        ;; middle rows in the desired matrix and reused the rest.
+        (let ((tem (try-window-id window)))
+          (cond
+           ((and tem (or (= tem 1) (= tem 2))) tem)
+           ((and tem (= tem 3)) 3)
+           ((and (not (window-minibuffer-p window))
+                 (%current-matrix-up-to-date-p window)
+                 (let ((start (window-start window))
+                       (pt (window-point window)))
+                   (and (>= start (buffer-begv ed))
+                        (<= start (buffer-zv ed))
+                        (>= pt start)
+                        (or (< start (buffer-zv ed))
+                            (= start (buffer-begv ed))
+                            (not (window-outdated? window)))))
+                 (try-window-reusing-current-matrix window))
+            #t)
+           (else
+            (when desired (clear-glyph-matrix desired))
+            (try-window! window))))))))
+    (define (try-window! window)
+      ;; GNU Emacs's `try_window` (`xdisp.c:21687`): "Try to display
+      ;; window W in its entirety. Set W->start to the place where
+      ;; display starts. Move PT to the end of the window." This
+      ;; renderer's answer is the rows in the desired matrix; the caller
+      ;; decides about the start position. `check_margins` is not
+      ;; carried (this renderer does not reject a cursor row in the
+      ;; scroll margin here).
+      ;;--------------------------------------------------------------
       (let* ((ed (window-buffer window))
              ;; **The text area in pixels**, GNU Emacs's `window_box':
              ;; its left offset (scroll bar + left fringe), its width
@@ -12337,45 +12390,6 @@ buffer size, the line number and the column number."
              (y-limit (+ (window-box-top window)
                          (window-box-height window)))
              (desired (window-desired-matrix window)))
-        ;; **The desired matrix starts empty**, as `redisplay_window`
-        ;; clears it (`clear_glyph_matrix (w->desired_matrix)`) before a
-        ;; from-scratch layout. A row this redisplay does not reach - and
-        ;; with variable row heights a tall line can keep the walk from
-        ;; reaching the bottom slots - must not stay enabled from the
-        ;; previous one: `update_window` would draw its stale pixels over
-        ;; the rows above it.
-        (when desired (clear-glyph-matrix desired))
-        ;; **A window start outside [BEGV, ZV] goes to `recenter:`.**
-        ;; `redisplay_window` cannot call `start_display` there: every
-        ;; optimization it tries is guarded with `CHARPOS (startp) >=
-        ;; BEGV && <= ZV`, so an out-of-range start falls through them
-        ;; all to the `recenter:` label (`xdisp.c:21158`), which seats
-        ;; the iterator on **PT** - the buffer's point, not this
-        ;; window's - and walks back half a window's height. That is
-        ;; what scrolls every window showing a narrowed buffer to the
-        ;; narrowed text: a narrowing moves BEGV/ZV and leaves each
-        ;; window's start *marker* where it was (markers are not
-        ;; clipped by narrowing - measured on Emacs 31.1, `window-start`
-        ;; is still 1 after narrowing to 9..15). Clamping the start to
-        ;; ZV instead and laying out from there drew a window that had
-        ;; been scrolled past the restriction as blank rows, which is
-        ;; what the user saw.
-        ;;
-        ;; The force_start case's clamp (`xdisp.c:20781`) is the other
-        ;; branch and is `scroll-to-cursor!`'s.
-        (let ((start (window-start window)))
-          (unless (and (>= start (point-min)) (<= start (point-max)))
-            (recenter-window-on-cursor!
-             window ed
-             (max (buffer-beg ed) (min (buffer-pt ed) (buffer-z ed)))
-             ;; The frame's line count, not the matrix's capacity: the
-             ;; matrix has extra rows for a smaller font, and Emacs's
-             ;; centring walks back `window_box_height / 2` pixels - the
-             ;; body, not the spare slots.
-             (window-body-height window))))
-        ;; `try_window` (`xdisp.c:21687`): `start_display` at the window's
-        ;; start, then `display_line` for every row while its top is
-        ;; above the text area's bottom.
         (let* ((it (make-it))
                ;; `try_window` (`xdisp.c:21693`): remember the old cursor
                ;; vpos for display_line's current-line hscroll check, then
@@ -12412,7 +12426,8 @@ buffer size, the line number and the column number."
                           (%finish-displayed-row! window slot ed x0)
                           (loop (+ row 1)
                                 (if displays-text slot last-text-row)
-                                (if displays-text row last-text-vpos)))))))))))))
+                                (if displays-text row last-text-vpos)))))))))))
+
     (define (%uncovered-window-top window desired)
       ;; The bottom pixel of the last row DESIRED laid out (the C's frame
       ;; clear covers everything below the last enabled row). `scrolling_window`
@@ -14866,6 +14881,25 @@ buffer size, the line number and the column number."
            ;; compared above.
            )))
 
+    (define (%current-matrix-up-to-date-p window)
+      ;; GNU Emacs's `current_matrix_up_to_date_p` (`xdisp.c:20576`):
+      ;; the window's matrices still describe the buffer's text, the
+      ;; restriction and the window geometry. `windows_or_buffers_changed`
+      ;; and a garbaged frame also make it wrong (the C sets the flag
+      ;; false there, `xdisp.c:20633-20645`).
+      ;;--------------------------------------------------------------
+      (let ((buffer (window-buffer window)))
+        (and buffer
+             (%window-end-valid? window)
+             (not (buffer-clip-changed buffer))
+             (not (window-outdated? window))
+             (not (windows-or-buffers-changed?))
+             (not (frame-garbaged-p (window-frame window)))
+             (not (hscrolling-current-line? window))
+             (= (window-body-width window) (window-last-width window))
+             (= (window-body-height window) (window-last-height window))
+             (= (%window-hscroll window) (window-last-hscroll window)))))
+
     (define (mark-window-display-accurate-1 window accurate-p)
       ;; GNU Emacs's `mark_window_display_accurate_1` (`xdisp.c:18304`):
       ;; "Mark the display of leaf window W as accurate or inaccurate. If
@@ -14939,7 +14973,18 @@ buffer size, the line number and the column number."
                 (set-glyph-matrix-begv! cm (buffer-begv buffer))
                 (set-glyph-matrix-zv! cm (buffer-zv buffer))
                 (set-glyph-matrix-tab-line! cm (window-wants-tab-line window))
-                (set-glyph-matrix-header-line! cm #f)))
+                (set-glyph-matrix-header-line! cm #f)
+                ;; `w->window_end_valid = true` (`xdisp.c:18412-18419`):
+                ;; valid when the recorded end row is usable.
+                (let ((vpos (%window-end-vpos window)))
+                  (when (and (>= vpos 0)
+                             (< vpos (glyph-matrix-nrows cm)))
+                    (let ((row (glyph-matrix-row-ref cm vpos)))
+                      (when (or (not row)
+                                (not (glyph-row-enabled? row))
+                                (glyph-row-displays-text? row)
+                                (= vpos 0))
+                        (set!%window-end-valid? window #t)))))))
             ;; `BUF_UNCHANGED_MODIFIED`, `BUF_OVERLAY_UNCHANGED_MODIFIED`,
             ;; `BUF_BEG_UNCHANGED` and `BUF_END_UNCHANGED` (`xdisp.c:18328`):
             ;; this redisplay has seen the current text.
@@ -15868,21 +15913,32 @@ buffer size, the line number and the column number."
                         ;; the row and the echo-area block below is what
                         ;; paints there.
                         (if (window-buffer w)
-                            (begin
-                              (display-window! w)
+                            (let ((status (display-window! w)))
                               ;; A smaller face can be realized *while*
                               ;; the rows are built; Emacs notices
                               ;; (`fonts_changed`) and lays the window out
                               ;; again in the larger matrix
                               ;; (`need_larger_matrices`, `xdisp.c:21610`).
                               (let ((need (%required-matrix-rows w)))
-                                (when (> need rows)
+                                (when (and (> need rows)
+                                           (not (and (integer? status)
+                                                     (or (= status 1)
+                                                         (= status 2)))))
                                   (ensure-window-matrices! w cols need)
-                                  (display-window! w)))
-                              (mark-window-display-accurate-1 w #t))
-                            (let ((m (window-current-matrix w)))
-                              (when m (clear-glyph-matrix m))))
-                        (update-window! w)))
+                                  (set! status (display-window! w))))
+                              (mark-window-display-accurate-1 w #t)
+                              ;; `try_window_id` answering 1 or 2 leaves
+                              ;; the display unchanged: the desired matrix
+                              ;; is empty and `update_window` must not run
+                              ;; (it would blank the window below the last
+                              ;; laid-out row).
+                              (unless (and (integer? status)
+                                           (or (= status 1) (= status 2)))
+                                (update-window! w)))
+                            (begin
+                              (let ((m (window-current-matrix w)))
+                                (when m (clear-glyph-matrix m)))
+                              (update-window! w)))))
                     ;; **The scroll bar is updated for every window, fresh
                     ;; or not.** GNU Emacs's early paths out of
                     ;; `redisplay_window` jump to `finish_scroll_bars`

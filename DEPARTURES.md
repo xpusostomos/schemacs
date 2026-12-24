@@ -47347,3 +47347,73 @@ at their C sites:
 `row_containing-pos` accepts an integer `end-row` (an exclusive matrix
 index) for the C's `last_unchanged_at_beg_row + 1` pointer arithmetic in
 the top-row cursor search.
+
+## 2026-12-24 (redisplay repair, Phase 3h) — the start-position decision and `try_window!`
+
+`display-window!` now follows `redisplay_window`'s start-position decision
+(`xdisp.c:21022`-`:21380`), with the full layout factored out as
+`try-window!` (`try_window`, `xdisp.c:21687`):
+
+- Loads `try-window-id` first. Its 1 and 2 mean the display is unchanged
+  (positions or the cursor moved), so `render!` marks the window accurate
+  and **skips `update-window!`** - the desired matrix is empty and
+  `update_window` would blank the window below the last laid-out row. Its
+  3 means the middle rows were built in the desired matrix and the rest
+  reused; the normal update runs.
+- If `try-window-id` gives up, the C's reuse branch is taken when the
+  window is not the minibuffer, `%current-matrix-up-to-date-p` is true,
+  the start is in `[BEGV, ZV]`, point is at or after the start, and
+  `(start < ZV || start == BEGV || !window-outdated)`. A successful
+  `try-window-reusing-current-matrix` answers #t and the update runs.
+- Otherwise the desired matrix is cleared and `try-window!` builds every
+  row from the window start.
+- A window start outside `[BEGV, ZV]` still goes to
+  `recenter-window-on-cursor!` before the decision, as the previous
+  `display-window!` did.
+
+Port notes and departures:
+
+- **`try_window!` is the previous `display-window!` body** (the iterator
+  setup, the row loop, `adjust-window-ends` and the `window_end_valid`
+  set). `check_margins` is not carried: this renderer does not reject a
+  cursor row in the scroll margin in `try_window`.
+- **`%current-matrix-up-to-date-p`** ports the C's `current_matrix_up_to_date_p`
+  (`xdisp.c:20576`) with `windows_or_buffers_changed` and a garbaged frame
+  folded in (the C clears the flag in `redisplay_window`), and adds the
+  window's last width/height/hscroll equality because this tree's matrices
+  are resized by `ensure-window-matrices!` and hold the geometry used to
+  lay them out.
+- **`try_cursor_movement` is not ported.** `render!` still skips a window
+  whose `window-matrix-valid?` is true instead of running a cursor
+  movement inside `display-window!`; cursor painting remains the separate
+  `cursor-screen-position` walk. A window that only moved its point is
+  therefore left alone, while the C would run `try_cursor_movement` and
+  update `w->cursor`.
+- `window_start_acceptable_p` and `compute_window_start_on_continuation_line`
+  are not ported; the existing recentring of an out-of-range start stays.
+- **`mark_window_display_accurate_1` now sets `window_end_valid`** under
+  the C's condition (`xdisp.c:18412-18419`: the recorded end row is
+  disabled, displays text, or is row 0). Without it a successful
+  `try_window_id` returning 3 (which clears `window_end_valid` as the C's
+  tail does) would leave the next redisplay unable to use
+  `try_window_id` at all.
+- **A Guile `call/cc` re-entry bug in `with-current-buffer`**:
+  `try-window-id`'s `return` escape is captured inside `display-window!`'s
+  `with-current-buffer`, and Guile's `call/cc` unwinds all
+  `dynamic-wind` frames to the evaluator prompt and re-enters them, so
+  `save-current-buffer`'s no-op `before` thunk left the minibuffer
+  window's display with the previous buffer current (and `face-at-buffer-position`
+  then asked the wrong buffer at position 1, "Args out of range").
+  `with-current-buffer` now wraps its body in a `parameterize` of
+  `*current-buffer*` to the buffer `set-buffer` resolved (i.e.
+  `(current-buffer)` after the `set-buffer` call), so re-entry restores
+  the buffer. This is a host adaptation for Guile's
+  continuation behaviour, recorded here; `test/buffer-test.scm` has the
+  nested-escape regression (65 tests).
+
+`test/xdisp-reuse-test.scm` gained `schemacs_editor_render_start_decision`
+(7 assertions) driving `render!` through the below-window shortcut and the
+reuse path and checking that the desired matrix is clear after the update;
+the file is 83 assertions. The pgtk scale tests read the current matrix
+after `redisplay-frames!` because `update_window` clears the desired matrix
+(see Phase 3g).

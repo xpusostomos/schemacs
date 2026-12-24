@@ -791,10 +791,21 @@
       ;;--------------------------------------------------------------
       (syntax-rules ()
         ((with-current-buffer buffer body ...)
-         (save-current-buffer
-          (lambda ()
-            (set-buffer buffer)
-            body ...)))))
+         (let ((%buffer buffer))
+           (save-current-buffer
+            (lambda ()
+              (set-buffer %buffer)
+              ;; Guile's `call/cc` unwinds and re-enters `dynamic-wind`
+              ;; frames; a continuation captured inside this body and
+              ;; invoked from inside a nested call would re-enter it
+              ;; through `save-current-buffer`'s no-op before thunk
+              ;; and leave the buffer that `set-buffer` set outside the
+              ;; body. `parameterize` restores this binding on
+              ;; re-entry, so `with-current-buffer` stays true across
+              ;; the escape.
+              (let ((%resolved (current-buffer)))
+                (parameterize ((*current-buffer* %resolved))
+                  body ...))))))))
     (define (record-buffer! buffer)
       ;; Move BUFFER to the front of the list, it having just been shown or
       ;; selected: GNU Emacs's `record_buffer' in `window.c'.

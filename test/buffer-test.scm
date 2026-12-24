@@ -736,3 +736,37 @@
          (list (with-current-buffer base (mark #t))
                (with-current-buffer ind (mark #t))))))))
 (test-end "schemacs_editor_buffer_indirect_clone")
+
+;; Guile's `call/cc` re-enters `dynamic-wind` frames when a continuation
+;; captured inside one is invoked from inside a nested one; `with-current-buffer`
+;; has to still be current when it resumes.
+(test-begin "schemacs_editor_buffer_with_current_buffer_escape")
+(let ((outer (get-buffer-create "*wcb-outer*"))
+      (inner (get-buffer-create "*wcb-inner*")))
+  (with-current-buffer outer
+    (let ((seen
+           (call/cc
+            (lambda (return)
+              (with-current-buffer inner
+                (return (list (eq? (current-buffer) inner)
+                              (eq? (current-buffer) outer))))))))
+      (test-equal "inside the nested with-current-buffer is the inner buffer"
+        (list #t #f)
+        seen)
+      (test-equal "after the escape the outer with-current-buffer is current again"
+        #t
+        (eq? (current-buffer) outer)))))
+(let ((named (get-buffer-create "*wcb-named*")))
+  (with-current-buffer "*wcb-named*"
+    (test-equal "a buffer name resolves to the buffer object"
+      named (current-buffer))
+    (let ((seen
+           (call/cc
+            (lambda (return)
+              (with-current-buffer "*wcb-named*"
+                (return (eq? (current-buffer) named)))))))
+      (test-equal "and the escape keeps it current"
+        #t seen)
+      (test-equal "as the buffer object, not the name"
+        named (current-buffer)))))
+(test-end "schemacs_editor_buffer_with_current_buffer_escape")

@@ -318,3 +318,14 @@ Port Emacs's glyph-string driver:
   `test/xdisp-reuse-test.scm` is 76 assertions. Not yet wired into
   `display-window!`/`render!` (the start-position decision).
   Next: the start-position decision and posn/mouse geometry.
+- Phase 3h is done: `display-window!` runs the start-position decision
+  (`try-window-id`, `try-window-reusing-current-matrix`, else
+  `try-window!` factored out of the old body), `render!` skips
+  `update-window!` for `try_window_id`'s 1/2, and
+  `mark-window-display-accurate-1` sets `window_end_valid` under the C
+  condition. `with-current-buffer` wraps its body in a `parameterize` so
+  Guile's `call/cc` re-entry keeps the buffer current. Phase 3 is
+  complete except for the named departures (`try_cursor_movement`,
+  window-start acceptability, posn/mouse geometry over matrices still
+  pending under its own item). `test/xdisp-reuse-test.scm` is 83.
+  Next: posn/mouse geometry over the matrices, then Phase 4 (draw path).

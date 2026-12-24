@@ -32973,3 +32973,52 @@ trailing-whitespace/overlay-arrow guards omitted;
 `cursor_row_fully_visible_p` reduced to its default-preference false
 arm. **Not wired into `display-window!`/`render!` yet** - the
 start-position decision is the next phase.
+
+# Handoff - redisplay repair Phase 3h: the start-position decision (2026-12-24)
+
+`display-window!` now makes `redisplay_window`'s start-position choice:
+`try-window-id` first (1 and 2 mean the display is unchanged, so `render!`
+skips `update-window!`; 3 means middle rows built in the desired matrix),
+then `try-window-reusing-current-matrix` when the buffer is unchanged and
+the window is not the minibuffer, `%current-matrix-up-to-date-p` holds and
+the start/point conditions match, and otherwise `try-window!` - the old
+full layout body, factored out under `try_window`'s name. An
+out-of-range start still recentres with `recenter-window-on-cursor!`
+before the choice.
+
+Two supporting fixes:
+
+- `mark-window-display-accurate-1` sets `window_end_valid` under the C's
+  condition (`xdisp.c:18412-18419`), so a `try_window_id` return 3 (which
+  clears it) becomes valid again after the update.
+- **`with-current-buffer` had to survive Guile's `call/cc`.** Guile's
+  `call/cc` unwinds and re-enters `dynamic-wind` frames; `try-window-id`'s
+  `return` escape is captured inside `display-window!`'s
+  `with-current-buffer`, so `save-current-buffer`'s no-op before thunk
+  left the wrong buffer current on re-entry - the minibuffer window's
+  display then called `face-at-buffer-position` on the narrowed other
+  buffer at position 1. `with-current-buffer` now wraps its body in a `parameterize` of
+  `*current-buffer*` to the buffer `set-buffer` resolved (i.e.
+  `(current-buffer)` after the `set-buffer` call), so re-entry restores
+  the buffer.
+  `test/buffer-test.scm` has the nested-escape regression (65).
+
+Named departures (DEPARTURES.md has the full list): `try_cursor_movement`
+is not ported (render! skips a fresh window via `window-matrix-valid?` and
+cursor painting uses `cursor-screen-position`), `window_start_acceptable_p`
+and the continuation-line start recompute are absent, `try-window!` does
+not carry `check_margins`, and `%current-matrix-up-to-date-p` folds in
+`windows_or_buffers_changed`, a garbaged frame and the window's last
+geometry/hscroll.
+
+Tests: `test/xdisp-reuse-test.scm` is 83 assertions (+7:
+`schemacs_editor_render_start_decision`, driving `render!` through the
+below-window shortcut and the reuse path and asserting the desired matrix
+is clear after the update); `buffer-test` 65. Targeted display suites and
+`pgtk-test` (236) pass on the compiled tree; the full suite battery on
+the settled tree was green except `process-test.scm` failing one
+`process-test` row under parallel load (60/60 when run alone; the row is
+a chunking race unrelated to the redisplay). The pty battery is owed and
+runs alone, on request. `make -j8 all` built the whole tree after the
+`with-current-buffer` macro change. **A running editor keeps its code** -
+restart and reinstall before judging.

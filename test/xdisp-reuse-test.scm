@@ -659,3 +659,52 @@
         #f (try-window-id w))
       (set-windows-or-buffers-changed! #f))))
 (test-end "schemacs_editor_try_window_id")
+
+;; The start-position decision in `display-window!`, driven through
+;; `render!`: a change below the window takes the `try_window_id`
+;; shortcut (2); a new window start on an unchanged buffer takes
+;; `try_window_reusing_current_matrix`; the desired matrix is clear
+;; after the update.
+(test-begin "schemacs_editor_render_start_decision")
+(let ((display (make <reuse-test-display>)))
+  (with-id-window display (reuse-test-lines 50) 1 (+ (reuse-line-start 10) 2)
+    (lambda (ed frame w)
+      (set-windows-or-buffers-changed! #f)
+      (test-equal "the first render leaves the display accurate"
+        #t (%window-end-valid? w))
+      (let ((old-end-pos (%window-end-pos w))
+            (pt (buffer-pt ed)))
+        (set-point ed (buffer-z ed))
+        (insert "tail\n")
+        (set-point ed pt)
+        (render! frame)
+        (test-equal "a change below the window updates window_end_pos"
+          (+ old-end-pos 5) (%window-end-pos w))
+        (test-equal "and leaves the window end valid"
+          #t (%window-end-valid? w))
+        (test-equal "the cursor stays on line 10"
+          (list 2 9 2 9)
+          (list (window-cursor-hpos w) (window-cursor-vpos w)
+                (window-cursor-x w) (window-cursor-y w))))
+      ;; A new start with an unchanged buffer goes through
+      ;; `try_window_reusing_current_matrix` inside display-window!.
+      (set-point ed (+ (reuse-line-start 10) 2))
+      (set-windows-or-buffers-changed! #f)
+      (%window-start-set! w (reuse-line-start 4))
+      (render! frame)
+      (test-equal "a new start reuses the current matrix rows"
+        (list (reuse-line-start 4) 0)
+        (let ((r (vector-ref (glyph-matrix-rows (window-current-matrix w)) 0)))
+          (list (glyph-row-minpos r) (glyph-row-y r))))
+      (test-equal "the desired matrix is cleared after the update"
+        #f
+        (let ((des (glyph-matrix-rows (window-desired-matrix w))))
+          (let loop ((i 0))
+            (cond ((>= i (vector-length des)) #f)
+                  ((glyph-row-enabled? (vector-ref des i)) #t)
+                  (else (loop (+ i 1)))))))
+      (test-equal "the cursor is placed on line 10"
+        (list 2 6 2 6)
+        (list (window-cursor-hpos w) (window-cursor-vpos w)
+              (window-cursor-x w) (window-cursor-y w))))))
+(test-end "schemacs_editor_render_start_decision")
