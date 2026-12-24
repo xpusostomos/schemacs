@@ -40,6 +40,7 @@
    ;; other display-facing flags rather than in `xdisp`.
    underline-line-scaling-flag
    write-glyphs!
+   draw-glyph-string
    draw-box!
    ;; The fringes: `draw_fringe_bitmap` (`fringe.c`), whose BITS are an
    ;; 8-row bitmap chosen by the redisplay and whose rectangle is one
@@ -471,6 +472,14 @@ and the other strategic decisions made during redisplay."
     ;; One glyph is one buffer column: a character, or the string the
     ;; display table draws in its place.
     ;; `(write-glyphs! display window row area x glyphs len)`.
+
+    (define-generic draw-glyph-string)
+    ;; Draw one filled glyph string - GNU Emacs's
+    ;; `FRAME_RIF (f)->draw_glyph_string (s)` (`dispextern.h:3147`):
+    ;; `draw_glyphs` builds the list of `<glyph-string>` runs and each
+    ;; display backend paints a string. A window-system backend has
+    ;; `pgtk_draw_glyph_string`; a terminal paints its runs through the
+    ;; terminal's own writer. `(draw-glyph-string display glyph-string)`.
 
     (define-generic cursor-to!)
     ;; Put the cursor at screen row / cell column VPOS, HPOS - GNU Emacs's

@@ -58,7 +58,7 @@
           ;; to be recomputed. Set by a window or buffer switch; cleared
           ;; with the other one at the end of `redisplay-frames!`.
           update-mode-lines? set-update-mode-lines!
-          write-glyphs! draw-box! draw-fringe!
+          write-glyphs! draw-glyph-string draw-box! draw-fringe!
           make-fringe-draw-params
           face-metrics face-text-width smallest-font-height display-cell-size clear-frame-area!
           fill-frame-remainder!
@@ -447,6 +447,30 @@
           set-glyph-not-available! set-glyph-avoid-cursor!
           set-glyph-char! set-glyph-face-id! set-glyph-pixel-width!
           set-glyph-type! set-glyph-padding! set-glyph-voffset!
+          glyph-row-glyphs-areas glyph-row-used-areas
+          draw-normal-text draw-inverse-video draw-cursor draw-mouse-face
+          draw-image-raised draw-image-sunken
+          overlaps-pred overlaps-succ overlaps-both overlaps-erased-cursor
+          <glyph-string> make-glyph-string glyph-string?
+          glyph-string-x set-glyph-string-x!
+          glyph-string-y set-glyph-string-y!
+          glyph-string-ybase set-glyph-string-ybase!
+          glyph-string-width set-glyph-string-width!
+          glyph-string-background-width set-glyph-string-background-width!
+          glyph-string-height set-glyph-string-height!
+          glyph-string-f glyph-string-w glyph-string-row glyph-string-area
+          glyph-string-char2b set-glyph-string-char2b!
+          glyph-string-nchars set-glyph-string-nchars!
+          glyph-string-hl glyph-string-face set-glyph-string-face!
+          glyph-string-font glyph-string-extends-to-end-of-line?
+          set-glyph-string-extends-to-end-of-line!
+          glyph-string-background-filled? glyph-string-font-not-found?
+          glyph-string-stippled? glyph-string-for-overlaps
+          set-glyph-string-for-overlaps! glyph-string-padding?
+          set-glyph-string-padding! glyph-string-first-glyph
+          glyph-string-clip-head glyph-string-clip-tail
+          glyph-string-next set-glyph-string-next!
+          glyph-string-prev set-glyph-string-prev!
           <glyph-row> make-glyph-row glyph-row?
           glyph-row-glyphs set-glyph-row-glyphs!
           glyph-row-used set-glyph-row-used!
@@ -809,7 +833,7 @@
    fit-frame-to-buffer-margins fit-frame-to-buffer-sizes
    window-default-font-height window-default-line-height
    fit-window-to-buffer-horizontally
-   posn-at-x-y buffer-posn-from-coords
+   posn-at-x-y buffer-posn-from-coords draw-glyphs
    ;; the mouse face: `note_mouse_highlight`, `mouse-highlight`, and the
    ;; two the renderer's face walk splits on (`*drawing-window*` is the
    ;; binding that says which window's rows are being built)
@@ -14182,6 +14206,251 @@ buffer size, the line number and the column number."
         ;; The gutters, in the fringe face: a curved arrow at the end of a
         ;; continued line and at the start of the row that continues it.
         (draw-row-fringes! window row)))
+
+    ;;----------------------------------------------------------------
+    ;; Glyph strings and `draw_glyphs` - `xdisp.c:31199-32295`
+    ;;----------------------------------------------------------------
+    ;;
+    ;; These are the first draw-path tranche: the C's glyph-string
+    ;; records, `fill_glyph_string`/`fill_stretch_glyph_string`,
+    ;; `set_glyph_string_background_width` and `draw_glyphs` for the
+    ;; ordinary left-to-right path (character and stretch glyphs). The
+    ;; backend paints each filled string through the new
+    ;; `draw-glyph-string` generic. Overhang handling, mouse-face
+    ;; switching, image/composition/glyphless strings and bidi are not
+    ;; carried (DEPARTURES.md); production callers still use
+    ;; `write-glyphs!` until the backend methods and the remaining
+    ;; draw_glyphs branches land.
+
+    (define (%row-area-glyphs row area)
+      (vector-ref (glyph-row-glyphs-areas row) area))
+
+    (define (%row-area-used row area)
+      (vector-ref (glyph-row-used-areas row) area))
+
+    (define (%window-box-left-area window area)
+      ;; `window_box_left (w, area)` (`xdisp.c:1430`) for the areas this
+      ;; tree's rows carry: text, left margin and right margin.
+      ;;
+      ;; A named departure for `ANY_AREA`: the C subtracts the scroll
+      ;; bar and divider and starts at the window's box edge; the tree's
+      ;; callers only ask for the three text/margin areas today.
+      ;;--------------------------------------------------------------
+      (let* ((frame (window-frame window))
+             (cell-w (max 1 (frame-char-width frame))))
+        (cond
+         ((= area glyph-area-text) (window-box-left window))
+         ((= area glyph-area-left-margin)
+          (- (window-box-left window)
+             (* (%window-left-margin-cols window) cell-w)))
+         ((= area glyph-area-right-margin)
+          (+ (window-box-left window) (window-box-width window)))
+         (else (window-pixel-left window)))))
+
+    (define (%window-box-width-area window area)
+      ;; `window_box_width (w, area)` (`xdisp.c:1279`).
+      ;;--------------------------------------------------------------
+      (let* ((frame (window-frame window))
+             (cell-w (max 1 (frame-char-width frame))))
+        (cond
+         ((= area glyph-area-text) (window-box-width window))
+         ((= area glyph-area-left-margin)
+          (* (%window-left-margin-cols window) cell-w))
+         ((= area glyph-area-right-margin)
+          (* (%window-right-margin-cols window) cell-w))
+         (else (window-pixel-width window)))))
+
+    (define (%init-glyph-string window row area start hl char2b)
+      ;; GNU Emacs's `init_glyph_string` (`xdisp.c:30807`): the fields
+      ;; every glyph string starts with. The row's y and ascent are
+      ;; frame pixels in this tree (the C adds WINDOW_TO_FRAME_PIXEL_Y
+      ;; to its window-relative row->y).
+      ;;--------------------------------------------------------------
+      (let* ((vec (%row-area-glyphs row area))
+             (first (and vec (vector-ref vec start)))
+             (y (glyph-row-y row))
+             (ybase (+ y (glyph-row-ascent row))))
+        (make-glyph-string 0 y ybase 0 (glyph-row-height row)
+                           (window-frame window) window row area
+                           char2b 0 hl
+                           (and first (glyph-face-id first))
+                           first)))
+
+    (define (fill-glyph-string s face-id start end overlaps)
+      ;; GNU Emacs's `fill_glyph_string` (`xdisp.c:31201`): fill S from
+      ;; a run of character glyphs sharing FACE-ID, voffset, padding and
+      ;; availability; answer the index of the first glyph not in S.
+      ;;
+      ;; Tree departures: a glyph's `char2b` entry is its code point
+      ;; (not a font-encoded 16-bit glyph code), `face` is the display's
+      ;; face token (there is no C face/font struct), and mouse-face
+      ;; switching is not carried here.
+      ;;--------------------------------------------------------------
+      (let* ((row (glyph-string-row s))
+             (area (glyph-string-area s))
+             (vec (%row-area-glyphs row area))
+             (first (vector-ref vec start))
+             (voffset (glyph-voffset first))
+             (padding (glyph-padding? first))
+             (not-available (glyph-not-available? first))
+             (char2b (glyph-string-char2b s)))
+        (set-glyph-string-for-overlaps! s overlaps)
+        (set-glyph-string-padding! s padding)
+        (let loop ((i start) (n 0) (width 0) (last-face-id face-id))
+          (if (and (< i end)
+                   (let ((g (vector-ref vec i)))
+                     (and (eq? (glyph-type g) glyph-type-char)
+                          (= (glyph-voffset g) voffset)
+                          (= (glyph-face-id g) face-id)
+                          (eq? (glyph-not-available? g) not-available))))
+              (let* ((g (vector-ref vec i))
+                     (i1 (+ i 1))
+                     (n1 (+ n 1))
+                     (w1 (+ width (glyph-pixel-width g))))
+                (vector-set! char2b (- i start) (%glyph-char g))
+                (if (not (eq? (glyph-padding? g) padding))
+                    (begin
+                      (set-glyph-string-nchars! s n1)
+                      (set-glyph-string-width! s w1)
+                      (set-glyph-string-face! s (glyph-face-id g))
+                      (set-glyph-string-ybase!
+                       s (+ (glyph-string-ybase s) voffset))
+                      i1)
+                    (loop i1 n1 w1 (glyph-face-id g))))
+              (begin
+                (set-glyph-string-nchars! s n)
+                (set-glyph-string-width! s width)
+                (set-glyph-string-face! s last-face-id)
+                (set-glyph-string-ybase!
+                 s (+ (glyph-string-ybase s) voffset))
+                i)))))
+
+    (define (fill-stretch-glyph-string s start end)
+      ;; GNU Emacs's `fill_stretch_glyph_string` (`xdisp.c:31333`): a
+      ;; stretch run is all adjacent stretch glyphs with the same
+      ;; voffset and face id; answer the index after it.
+      ;;--------------------------------------------------------------
+      (let* ((row (glyph-string-row s))
+             (area (glyph-string-area s))
+             (vec (%row-area-glyphs row area))
+             (first (vector-ref vec start))
+             (face-id (glyph-face-id first))
+             (voffset (glyph-voffset first))
+             (padding (glyph-padding? first)))
+        (set-glyph-string-face! s face-id)
+        (set-glyph-string-nchars! s 1)
+        (set-glyph-string-padding! s padding)
+        (let loop ((i (+ start 1)) (w (glyph-pixel-width first)))
+          (if (and (< i end)
+                   (let ((g (vector-ref vec i)))
+                     (and (eq? (glyph-type g) glyph-type-stretch)
+                          (= (glyph-voffset g) voffset)
+                          (= (glyph-face-id g) face-id))))
+              (let ((g (vector-ref vec i)))
+                (loop (+ i 1) (+ w (glyph-pixel-width g))))
+              (begin
+                (set-glyph-string-width! s w)
+                (set-glyph-string-ybase!
+                 s (+ (glyph-string-ybase s) voffset))
+                i)))))
+
+    (define (%set-glyph-string-background-width s start last-x)
+      ;; GNU Emacs's `set_glyph_string_background_width` (`xdisp.c:31642`):
+      ;; the last string of a row whose face extends to the line's end
+      ;; (a normal or image fill-line row, or mouse face) gets its
+      ;; `background_width` up to LAST-X.
+      ;;--------------------------------------------------------------
+      (let ((row (glyph-string-row s))
+            (hl (glyph-string-hl s)))
+        (when (and (= start (%row-area-used row (glyph-string-area s)))
+                   (or (and (glyph-row-fill-line? row)
+                            (or (= hl draw-normal-text)
+                                (= hl draw-image-raised)
+                                (= hl draw-image-sunken)))
+                       (= hl draw-mouse-face)))
+          (set-glyph-string-extends-to-end-of-line! s #t))
+        (if (glyph-string-extends-to-end-of-line? s)
+            (set-glyph-string-background-width!
+             s (+ (- last-x (glyph-string-x s)) 1))
+            (set-glyph-string-background-width! s (glyph-string-width s)))))
+
+    (define (draw-glyphs window x row area start end hl overlaps)
+      ;; GNU Emacs's `draw_glyphs` (`xdisp.c:32021`): build the list of
+      ;; glyph strings for glyphs START..END of ROW's AREA - starting at
+      ;; X, relative to AREA - and call the display backend's
+      ;; `draw_glyph_string` on each. Returns the x position reached,
+      ;; relative to AREA.
+      ;;
+      ;; The ordinary left-to-right path of the C only: character and
+      ;; stretch glyphs; overhangs and the mouse-face overlap lists are
+      ;; deferred (rows here have no overlapping glyphs yet), as are
+      ;; composition, images, glyphless glyphs, bidi and the
+      ;; cursor-overwrite notice.
+      ;;--------------------------------------------------------------
+      (let* ((display (current-display))
+             (full-width? (glyph-row-full-width? row))
+             (area-left (if full-width?
+                            (window-pixel-left window)
+                            (%window-box-left-area window area)))
+             (last-x (if full-width?
+                         (+ (window-pixel-left window)
+                            (window-pixel-width window))
+                         (+ area-left (%window-box-width-area window area))))
+             (end (min end (%row-area-used row area)))
+             (start (max 0 (min start end)))
+             (x (+ x area-left))
+             (head #f)
+             (tail #f))
+        (define (append-string! s)
+          (set-glyph-string-next! s #f)
+          (set-glyph-string-prev! s tail)
+          (if tail
+              (set-glyph-string-next! tail s)
+              (set! head s))
+          (set! tail s))
+        (let loop ((i start) (xx x))
+          (if (>= i end)
+              (set! x xx)
+              (let* ((vec (%row-area-glyphs row area))
+                     (first (vector-ref vec i))
+                     (type (glyph-type first)))
+                (cond
+                 ((eq? type glyph-type-char)
+                  (let* ((face-id (glyph-face-id first))
+                         (char2b (make-vector (- end i) 0))
+                         (s (%init-glyph-string window row area i hl char2b)))
+                    (set-glyph-string-x! s xx)
+                    (append-string! s)
+                    (let ((next-i (fill-glyph-string s face-id i end overlaps)))
+                      (%set-glyph-string-background-width s next-i last-x)
+                      (loop next-i (+ xx (glyph-string-width s))))))
+                 ((eq? type glyph-type-stretch)
+                  (let* ((s (%init-glyph-string window row area i hl #f)))
+                    (set-glyph-string-x! s xx)
+                    (append-string! s)
+                    (let ((next-i (fill-stretch-glyph-string s i end)))
+                      (%set-glyph-string-background-width s next-i last-x)
+                      (loop next-i (+ xx (glyph-string-width s))))))
+                 (else
+                  ;; Types this first tranche does not build (images,
+                  ;; compositions, glyphless glyphs); skip rather than
+                  ;; misdraw.
+                  (loop (+ i 1) xx))))))
+        (when head
+          (let loop ((s head))
+            (when s
+              (draw-glyph-string display s)
+              (loop (glyph-string-next s)))))
+        (let* ((last-s (or tail head))
+               (x-reached
+                (if last-s
+                    (+ (glyph-string-x last-s)
+                       (glyph-string-background-width last-s))
+                    x)))
+          (if full-width?
+              (- x-reached (window-pixel-left window))
+              (- x-reached area-left)))))
+
 
     (define (draw-glyph-row! window row)
       ;; Draw a built row: one `write-glyphs!` per run of glyphs that share

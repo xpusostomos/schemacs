@@ -342,3 +342,12 @@ Port Emacs's glyph-string driver:
   arms). `test/mouse-test.scm` 97, `tty-editor-test` 437,
   `xdisp-reuse-test` 83. Next: Phase 4 (draw path) - `draw_glyphs` /
   `draw_glyph_string` and the backend methods.
+- Phase 4a is done: `<glyph-string>` and the draw face/overlap enums are
+  in `glyph.scm`; `draw-glyph-string` is a `dispnew` generic;
+  `fill-glyph-string`, `fill-stretch-glyph-string`,
+  `set_glyph_string_background_width` and the ordinary left-to-right
+  `draw-glyphs` are in `xdisp.scm`, with `test/xdisp-draw-test.scm`
+  (11). Production still calls `write-glyphs!`. Next: backend
+  `draw-glyph-string` methods (tty, Gtk), route production draw calls
+  through `draw_glyphs`, then the deferred overhang/mouse-face/
+  composition branches.

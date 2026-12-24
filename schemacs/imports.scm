@@ -2270,6 +2270,7 @@
     <fringe-draw-params>
     <glyph-matrix>
     <glyph-row>
+    <glyph-string>
     <glyph>
     <interval>
     <it>
@@ -5650,7 +5651,15 @@
     doxygen-font-lock-doc-comments
     doxygen-font-lock-keywords
     draw-box!
+    draw-cursor
     draw-fringe!
+    draw-glyph-string
+    draw-glyphs
+    draw-image-raised
+    draw-image-sunken
+    draw-inverse-video
+    draw-mouse-face
+    draw-normal-text
     draw-window-cursor!
     drop
     drop-while
@@ -8015,6 +8024,35 @@
     glyph-row-x
     glyph-row-y
     glyph-row?
+    glyph-string-area
+    glyph-string-background-filled?
+    glyph-string-background-width
+    glyph-string-char2b
+    glyph-string-clip-head
+    glyph-string-clip-tail
+    glyph-string-extends-to-end-of-line?
+    glyph-string-f
+    glyph-string-face
+    glyph-string-first-glyph
+    glyph-string-font
+    glyph-string-font-not-found?
+    glyph-string-for-overlaps
+    glyph-string-height
+    glyph-string-hl
+    glyph-string-left-overhang
+    glyph-string-nchars
+    glyph-string-next
+    glyph-string-padding?
+    glyph-string-prev
+    glyph-string-right-overhang
+    glyph-string-row
+    glyph-string-stippled?
+    glyph-string-w
+    glyph-string-width
+    glyph-string-x
+    glyph-string-y
+    glyph-string-ybase
+    glyph-string?
     glyph-type
     glyph-type-char
     glyph-type-stretch
@@ -9050,6 +9088,7 @@
     make-glyph-code
     make-glyph-matrix
     make-glyph-row
+    make-glyph-string
     make-hash-table
     make-help-screen
     make-indirect-buffer
@@ -9584,6 +9623,10 @@
     other-window
     other-window-prefix
     overflow-newline-into-fringe
+    overlaps-both
+    overlaps-erased-cursor
+    overlaps-pred
+    overlaps-succ
     overlay-arrow-position
     overlay-arrow-string
     overlay-buffer
@@ -11349,6 +11392,34 @@
     set-glyph-row-visible-height!
     set-glyph-row-x!
     set-glyph-row-y!
+    set-glyph-string-area!
+    set-glyph-string-background-filled!
+    set-glyph-string-background-width!
+    set-glyph-string-char2b!
+    set-glyph-string-clip-head!
+    set-glyph-string-clip-tail!
+    set-glyph-string-extends-to-end-of-line!
+    set-glyph-string-f!
+    set-glyph-string-face!
+    set-glyph-string-first-glyph!
+    set-glyph-string-font!
+    set-glyph-string-font-not-found!
+    set-glyph-string-for-overlaps!
+    set-glyph-string-height!
+    set-glyph-string-hl!
+    set-glyph-string-left-overhang!
+    set-glyph-string-nchars!
+    set-glyph-string-next!
+    set-glyph-string-padding!
+    set-glyph-string-prev!
+    set-glyph-string-right-overhang!
+    set-glyph-string-row!
+    set-glyph-string-stippled!
+    set-glyph-string-w!
+    set-glyph-string-width!
+    set-glyph-string-x!
+    set-glyph-string-y!
+    set-glyph-string-ybase!
     set-glyph-type!
     set-glyph-voffset!
     set-goal-column

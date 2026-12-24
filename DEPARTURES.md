@@ -47490,3 +47490,43 @@ window-from-coordinates, and margin/text click posns) and is 97;
 `tab-line-test` 38, `tab-bar-test` 56, `scroll-bar-test` 73,
 `window-test` 51, `window-display-test` 38, `fringe-test` 33. The pty
 battery is owed and runs alone, on request.
+
+## 2026-12-25 (redisplay repair, Phase 4a) — glyph strings and `draw_glyphs` first tranche
+
+The draw path's first faithful structures: `struct glyph_string` and
+the C's left-to-right character/stretch run builder.
+
+- `glyph.scm` gains `enum draw_glyphs_face` (`draw-normal-text` ...
+  `draw-image-sunken`), the `overlaps_*` constants and `<glyph-string>`
+  with the C fields this tree's drawing reaches: `x y ybase width
+  background-width height left/right-overhang f w row area char2b
+  nchars hl face font extends-to-end-of-line? background-filled?
+  font-not-found? stippled? for-overlaps padding? first-glyph
+  clip-head clip-tail next prev`. Not carried: composition (`cmp`),
+  images, xwidgets, slice, clip rectangle arrays/num-clips, underline
+  position/thickness. `char2b` entries are Unicode code points (not font
+  16-bit codes), `face` is the display's face token rather than a C
+  `struct face *`, and `font` is #f (no C font objects).
+- `xdisp.scm` gains `%window-box-left-area`/`%window-box-width-area`
+  (text and left/right margin; ANY_AREA uses the window pixel width),
+  `%init-glyph-string`, `fill-glyph-string` (`xdisp.c:31201`),
+  `fill-stretch-glyph-string` (`:31333`),
+  `%set-glyph-string-background-width` (`:31642`) and `draw-glyphs`
+  (`:32021`) for character and stretch glyphs, returning the x position
+  reached. Not yet carried in `draw_glyphs`: the overlapping-glyph
+  overhang lists, mouse-face switching inside `fill_glyph_string`,
+  image/composition/glyphless/xwidget strings, bidi, and
+  `notice_overwritten_cursor`.
+- `dispnew.scm` gains the `draw-glyph-string` generic (the backend
+  `FRAME_RIF (f)->draw_glyph_string` seam). The production draw calls
+  still go through `write-glyphs!`; their switch to `draw-glyphs` and
+  the `draw-glyph-string` methods on the tty and Gtk backends are the
+  next tranche.
+
+Tests: `test/xdisp-draw-test.scm` (11, new and in the runner) covers
+character runs by face, stretch runs, width/x/ybase, linked-list order,
+face override and overlaps propagation, subrange/x origin and the
+fill-line background-extension rule. Targeted display suites pass:
+`xdisp-reuse` 83, `xdisp-iterator` 131, `tty-editor` 437, `pgtk` 236,
+`mouse` 97, `mode-line` 98, `loadup` 16. `imports.scm` regenerated and
+compiled.

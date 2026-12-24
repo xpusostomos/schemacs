@@ -59,6 +59,42 @@
    glyph-char->string
    ;; `GLYPH_EQUAL_P` and `GLYPH_CHAR_AND_FACE_EQUAL_P`
    glyph-equal? glyph-char-and-face-equal?
+   ;; `enum draw_glyphs_face` and `for_overlaps` (`dispextern.h`)
+   draw-normal-text draw-inverse-video draw-cursor draw-mouse-face
+   draw-image-raised draw-image-sunken
+   overlaps-pred overlaps-succ overlaps-both overlaps-erased-cursor
+   ;; `struct glyph_string` (`dispextern.h:1362`)
+   <glyph-string> make-glyph-string glyph-string?
+   glyph-string-x set-glyph-string-x!
+   glyph-string-y set-glyph-string-y!
+   glyph-string-ybase set-glyph-string-ybase!
+   glyph-string-width set-glyph-string-width!
+   glyph-string-background-width set-glyph-string-background-width!
+   glyph-string-height set-glyph-string-height!
+   glyph-string-left-overhang set-glyph-string-left-overhang!
+   glyph-string-right-overhang set-glyph-string-right-overhang!
+   glyph-string-f set-glyph-string-f!
+   glyph-string-w set-glyph-string-w!
+   glyph-string-row set-glyph-string-row!
+   glyph-string-area set-glyph-string-area!
+   glyph-string-char2b set-glyph-string-char2b!
+   glyph-string-nchars set-glyph-string-nchars!
+   glyph-string-hl set-glyph-string-hl!
+   glyph-string-face set-glyph-string-face!
+   glyph-string-font set-glyph-string-font!
+   glyph-string-extends-to-end-of-line?
+   set-glyph-string-extends-to-end-of-line!
+   glyph-string-background-filled?
+   set-glyph-string-background-filled!
+   glyph-string-font-not-found? set-glyph-string-font-not-found!
+   glyph-string-stippled? set-glyph-string-stippled!
+   glyph-string-for-overlaps set-glyph-string-for-overlaps!
+   glyph-string-padding? set-glyph-string-padding!
+   glyph-string-first-glyph set-glyph-string-first-glyph!
+   glyph-string-clip-head set-glyph-string-clip-head!
+   glyph-string-clip-tail set-glyph-string-clip-tail!
+   glyph-string-next set-glyph-string-next!
+   glyph-string-prev set-glyph-string-prev!
    ;; `struct glyph_row`
    <glyph-row> make-glyph-row glyph-row?
    glyph-row-glyphs-areas glyph-row-used-areas
@@ -301,6 +337,83 @@
            (eqv? (glyph-face-id x) (glyph-face-id y))
            (eq? (glyph-frame x) (glyph-frame y))
            (eq? (glyph-padding? x) (glyph-padding? y))))
+
+    ;;----------------------------------------------------------------
+    ;; Glyph strings - `dispextern.h:1348-1507`
+    ;;----------------------------------------------------------------
+    ;;
+    ;; `struct glyph_string` is a run of glyphs drawn in one face: the
+    ;; redisplay builds a list of them in `draw_glyphs` and the display
+    ;; backend paints each one (`draw_glyph_string`). This is the
+    ;; subset of the C record this tree's drawing reaches: the C's
+    ;; `cmp`, `img`, `xwidget`, `slice`, `clip` and underline fields
+    ;; belong to composition, images, widgets and clipping that are not
+    ;; carried, and `font` is #f (faces here are display tokens, not C
+    ;; face/font structs).
+    (define draw-normal-text 0)
+    (define draw-inverse-video 1)
+    (define draw-cursor 2)
+    (define draw-mouse-face 3)
+    (define draw-image-raised 4)
+    (define draw-image-sunken 5)
+    (define overlaps-pred 1)
+    (define overlaps-succ 2)
+    (define overlaps-both 3)
+    (define overlaps-erased-cursor 4)
+
+    (define-record-type <glyph-string>
+      (%make-glyph-string x y ybase width background-width height
+                          left-overhang right-overhang f w row area
+                          char2b nchars hl face font
+                          extends-to-end-of-line? background-filled?
+                          font-not-found? stippled? for-overlaps padding?
+                          first-glyph clip-head clip-tail next prev)
+      glyph-string?
+      (x glyph-string-x set-glyph-string-x!)
+      (y glyph-string-y set-glyph-string-y!)
+      (ybase glyph-string-ybase set-glyph-string-ybase!)
+      (width glyph-string-width set-glyph-string-width!)
+      (background-width glyph-string-background-width
+                        set-glyph-string-background-width!)
+      (height glyph-string-height set-glyph-string-height!)
+      (left-overhang glyph-string-left-overhang
+                     set-glyph-string-left-overhang!)
+      (right-overhang glyph-string-right-overhang
+                      set-glyph-string-right-overhang!)
+      (f glyph-string-f set-glyph-string-f!)
+      (w glyph-string-w set-glyph-string-w!)
+      (row glyph-string-row set-glyph-string-row!)
+      (area glyph-string-area set-glyph-string-area!)
+      (char2b glyph-string-char2b set-glyph-string-char2b!)
+      (nchars glyph-string-nchars set-glyph-string-nchars!)
+      (hl glyph-string-hl set-glyph-string-hl!)
+      (face glyph-string-face set-glyph-string-face!)
+      (font glyph-string-font set-glyph-string-font!)
+      (extends-to-end-of-line? glyph-string-extends-to-end-of-line?
+                               set-glyph-string-extends-to-end-of-line!)
+      (background-filled? glyph-string-background-filled?
+                          set-glyph-string-background-filled!)
+      (font-not-found? glyph-string-font-not-found?
+                       set-glyph-string-font-not-found!)
+      (stippled? glyph-string-stippled? set-glyph-string-stippled!)
+      (for-overlaps glyph-string-for-overlaps
+                    set-glyph-string-for-overlaps!)
+      (padding? glyph-string-padding? set-glyph-string-padding!)
+      (first-glyph glyph-string-first-glyph set-glyph-string-first-glyph!)
+      (clip-head glyph-string-clip-head set-glyph-string-clip-head!)
+      (clip-tail glyph-string-clip-tail set-glyph-string-clip-tail!)
+      (next glyph-string-next set-glyph-string-next!)
+      (prev glyph-string-prev set-glyph-string-prev!))
+
+    (define (make-glyph-string x y ybase width height f w row area
+                               char2b nchars hl face first-glyph)
+      ;; The fields `init_glyph_string` fills; the rest are the C's
+      ;; zero/false defaults.
+      (%make-glyph-string x y ybase width 0 height
+                          0 0 f w row area
+                          char2b nchars hl face #f
+                          #f #f #f #f 0 #f
+                          first-glyph #f #f #f #f))
 
     ;;----------------------------------------------------------------
     ;; `struct glyph_row`

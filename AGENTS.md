@@ -33059,3 +33059,33 @@ regenerated (`coordinates-in-window`, `window-from-coordinates`) and
 compiled. **The pty battery is owed** and runs alone, on request. A
 running editor keeps its code - restart and `make install-local` before
 judging.
+
+# Handoff - redisplay repair Phase 4a: glyph strings and `draw_glyphs` (2026-12-25)
+
+Phase 4's first tranche is in: the glyph-string structures and the C's
+character/stretch run builder, on a new backend seam.
+
+- `schemacs/glyph.scm`: `draw_*` face constants, `overlaps_*` constants,
+  and `<glyph-string>` with the C fields this tree's drawing reaches
+  (no composition/images/widgets/clip arrays/underline fields; code
+  points in `char2b`, face tokens in `face`, no font objects).
+- `schemacs/dispnew.scm`: `draw-glyph-string` generic - the
+  backend `draw_glyph_string` hook.
+- `schemacs/xdisp.scm`: geometry area helpers, `%init-glyph-string`,
+  `fill-glyph-string`, `fill-stretch-glyph-string`,
+  `%set-glyph-string-background-width`, and `draw-glyphs` for ordinary
+  character and stretch glyphs; returns the x reached relative to the
+  area.
+- `test/xdisp-draw-test.scm` (11) is in `tools/run-suites.py`.
+
+**Production is not switched yet**: `draw-glyph-row!` and
+`update-text-area` still call `write-glyphs!`. The next tranche adds
+`draw-glyph-string` methods to the tty and Gtk backends and routes the
+production draw calls through `draw-glyphs`, then fills in the deferred
+`draw_glyphs` branches (overhang lists, mouse face, composition/image/
+glyphless, `notice_overwritten_cursor`). Targeted display suites pass
+(`xdisp-draw` 11, `xdisp-reuse` 83, `xdisp-iterator` 131, `tty-editor`
+437, `pgtk` 236, `mouse` 97, `mode-line` 98, `loadup` 16);
+`imports.scm` regenerated and compiled. The full suite battery was last
+run green at 317 suites before this additive tranche. A running editor
+keeps its code - restart before looking.
