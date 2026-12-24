@@ -32754,3 +32754,42 @@ xdisp-iterator 131, mode-line 98, mouse 92, indentc 19, simple 46.
 Full suite battery not run yet on this tranche. Next: Phase 3's
 `update_window`, `update_window_line`, `update_text_area`, scrolling and
 row reuse.
+
+# Handoff - redisplay repair Phase 3b: `scrolling_window` (2026-12-24)
+
+`schemacs/xdisp.scm` ports `scrolling_window` (`dispnew.c:5277`) and
+its `scroll_run_hook` (`dispnew.c:5567`); `row-content-equal?` in
+`schemacs/glyph.scm` is the C's `row_equal_p` without the y test;
+`scroll-window-bits!` is a `dispnew` generic with the PGTK method from
+`pgtk_scroll_run`. `update-window!` runs the C order: diffs and covered
+bottom noted, `scrolling_window` for window-system displays with an
+enabled desired row, clear/blank uncovered from the bottom recorded
+before the scroll, draw remaining enabled desired rows,
+`mark-invisible-current-rows!` unless all equal, then
+`matrix-mark-current!`.
+
+What the next session needs:
+
+* `row-content-equal?` is `row_equal_p` with the C's fields plus this
+  tree's row flags/margin carriers; `row-equal?` still includes y and
+  pixel width for the diff.
+* The C's `nrows - 1` bounds (no mode-line row) are `glyph-matrix-nrows`
+  here; rows y is frame-relative, so the copy band uses window box
+  coordinates directly (clipped in `%scroll-run-hook!`).
+* A backend copy returning `#f` makes `scrolling_window` return `#f`
+  before the moved runs are assigned; `update-window!` then draws every
+  enabled desired row. Top equal rows are already assigned/disabled as
+  in the C.
+* Named gaps in DEPARTURES: mouse-face state cleared before a moved
+  copy but not synchronously repainted; terminal has no scroll hook;
+  C's row-entry pool/bucket table are local allocations here.
+* Tests: `schemacs_pgtk_scroll_copy` in `test/ui/gtk/pgtk-test.scm` (2)
+  drives eight one-line scrolls through a recording PGTK display and
+  pins both that `scroll-window-bits!` was called and that the surface
+  equals a fresh frame byte for byte.
+* `imports.scm` regenerated and compiled (278 libraries, 13590 names).
+  Targeted display suites pass; the full battery has not been rerun.
+
+Next in Phase 3: `update_text_area` / `update_window_line` proper,
+`try_window_reusing_current_matrix`, `try_window_id` with the
+find-unchanged helpers, `set_cursor_from_row`, start-position decision.

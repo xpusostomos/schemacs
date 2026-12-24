@@ -63,7 +63,7 @@
           face-metrics face-text-width smallest-font-height display-cell-size clear-frame-area!
           fill-frame-remainder!
           clear-end-of-line! ensure-surface!
-          update-window-begin! update-window-end!
+          update-window-begin! update-window-end! scroll-window-bits!
           update-begin! update-end!
           cursor-to! set-terminal-cursor!
           window-system-display?
@@ -499,14 +499,20 @@
           glyph-row-overlay-arrow-bitmap
           set-glyph-row-overlay-arrow-bitmap!
           glyph-row-for-charpos-p
+          glyph-row-stipple?
+          glyph-row-redraw-fringe-bitmaps?
+          set-glyph-row-redraw-fringe-bitmaps!
+          glyph-row-overlapped? set-glyph-row-overlapped!
+          row-content-equal?
           row-hash)
     (only (schemacs matrix)
           glyph-matrix-row-ref glyph-matrix-height glyph-matrix-width
+          glyph-matrix-nrows
           ;; the row vector, which `rows-above-in-window` walks
           glyph-matrix-rows
           ensure-window-matrices! window-current-matrix window-desired-matrix
-          matrix-diff-rows matrix-mark-current! clear-glyph-matrix
-          clear-glyph-row)
+          matrix-diff-rows matrix-mark-current! assign-row clear-glyph-matrix
+          clear-glyph-row glyph-matrix-no-scrolling?)
 
     ;; `overwrite-mode''s two mode-line lighters are `simple.el''s and
     ;; live beside the commands that set the variable; `minor-mode-alist'
@@ -11650,7 +11656,23 @@ buffer size, the line number and the column number."
                           (loop (+ row 1)
                                 (if displays-text slot last-text-row)
                                 (if displays-text row last-text-vpos)))))))))))))
-    (define (blank-uncovered-window-area! window desired)
+    (define (%uncovered-window-top window desired)
+      ;; The bottom pixel of the last row DESIRED laid out (the C's frame
+      ;; clear covers everything below the last enabled row). `scrolling_window`
+      ;; disables the desired rows it reuses, so the caller must read this
+      ;; BEFORE the scroll runs and pass it to the blanking below.
+      ;;--------------------------------------------------------------
+      (let ((rows (glyph-matrix-rows desired)))
+        (let loop ((i 0) (y (window-box-top window)))
+          (if (>= i (vector-length rows))
+              y
+              (let ((row (vector-ref rows i)))
+                (loop (+ i 1)
+                      (if (and row (glyph-row-enabled? row))
+                          (+ (glyph-row-y row) (glyph-row-height row))
+                          y)))))))
+
+    (define (blank-uncovered-window-area! window desired . rest)
       ;; Clear the physical pixels of WINDOW below the last row it laid
       ;; out, in the default face. GNU Emacs does not blank a *disabled
       ;; matrix row by its index*: `update_window` only draws enabled
@@ -11667,16 +11689,9 @@ buffer size, the line number and the column number."
              (cell (cdr (display-cell-size display)))
              (metrics (face-metrics display #f))
              (bottom (+ (window-box-top window) (window-box-height window)))
-             (rows (glyph-matrix-rows desired))
-             (top (let loop ((i 0) (y (window-box-top window)))
-                    (if (>= i (vector-length rows))
-                        y
-                        (let ((row (vector-ref rows i)))
-                          (loop (+ i 1)
-                                (if (and row (glyph-row-enabled? row))
-                                    (+ (glyph-row-y row)
-                                       (glyph-row-height row))
-                                    y)))))))
+             (top (if (pair? rest)
+                      (car rest)
+                      (%uncovered-window-top window desired))))
         (let loop ((y top))
           (when (< y bottom)
             (clear-end-of-line-row! display window 0 y
@@ -11756,6 +11771,409 @@ buffer size, the line number and the column number."
               (let ((c (first-crossing current)))
                 (when c (invalidate-below! c)))))))
 
+    ;;----------------------------------------------------------------
+    ;; `scrolling_window` (`dispnew.c:5277`) and `scroll_run_hook`
+    ;;----------------------------------------------------------------
+    ;;
+    ;; Rows that only moved vertically are copied on the display instead
+    ;; of being drawn. `row_entry` and `run` are the C's two helper
+    ;; structs; the hash table is a vector of buckets keyed by the row
+    ;; hash, the same scheme as the C's `row_table`.
+
+    (define-record-type <scroll-entry>
+      (%make-scroll-entry row old-uses new-uses new-line-number)
+      scroll-entry?
+      (row scroll-entry-row)
+      (old-uses scroll-entry-old-uses set-scroll-entry-old-uses!)
+      (new-uses scroll-entry-new-uses set-scroll-entry-new-uses!)
+      (new-line-number scroll-entry-new-line-number
+                       set-scroll-entry-new-line-number!))
+
+    (define-record-type <scroll-run>
+      (%make-scroll-run current-vpos current-y desired-vpos desired-y
+                        nrows height)
+      scroll-run?
+      (current-vpos scroll-run-current-vpos set-scroll-run-current-vpos!)
+      (current-y scroll-run-current-y set-scroll-run-current-y!)
+      (desired-vpos scroll-run-desired-vpos set-scroll-run-desired-vpos!)
+      (desired-y scroll-run-desired-y set-scroll-run-desired-y!)
+      (nrows scroll-run-nrows set-scroll-run-nrows!)
+      (height scroll-run-height set-scroll-run-height!))
+
+    (define (%scroll-run-hook! window run)
+      ;; GNU Emacs's `scroll_run_hook` (`dispnew.c:5567`) as the PGTK
+      ;; backend implements it in `pgtk_scroll_run` (`pgtkterm.c:3138`):
+      ;; clip the run's band to the window's text area (without the mode
+      ;; line, and without dragging a tab line from above) and hand the
+      ;; frame-pixel rectangle to the display's `scroll-window-bits!`.
+      ;; This tree's row y is already a frame pixel; Emacs's is
+      ;; window-relative and its hook converts with
+      ;; WINDOW_TO_FRAME_PIXEL_Y.
+      ;;--------------------------------------------------------------
+      (let* ((display (current-display))
+             (sb (if (window-vertical-scroll-bar-type window)
+                     (window-config-scroll-bar-width window)
+                     0))
+             (left-bar? (eq? (window-vertical-scroll-bar-type window) 'left))
+             (x (+ (window-pixel-left window) (if left-bar? sb 0)))
+             (width (max 0 (- (window-pixel-width window) sb)))
+             (box-top (window-box-top window))
+             (box-bottom (+ box-top (window-box-height window)))
+             (from-y (scroll-run-current-y run))
+             (to-y (scroll-run-desired-y run))
+             (height (scroll-run-height run)))
+        (let ((height (if (< to-y from-y)
+                          (let ((h (if (> (+ from-y height) box-bottom)
+                                       (- box-bottom from-y)
+                                       height)))
+                            (if (< to-y box-top)
+                                (let ((d (- box-top to-y)))
+                                  (set! from-y (+ from-y d))
+                                  (set! to-y (+ to-y d))
+                                  (- h d))
+                                h))
+                          (if (> (+ to-y height) box-bottom)
+                              (- box-bottom to-y)
+                              height))))
+          (if (or (<= width 0) (<= height 0))
+              #t
+              (scroll-window-bits! display x from-y to-y width height)))))
+
+    (define (scrolling-window window)
+      ;; GNU Emacs's `scrolling_window` (`dispnew.c:5277`): "Try to reuse
+      ;; part of the current display of W by scrolling lines."
+      ;;
+      ;; Value: -1 if all rows were found equal, 0 if nothing was
+      ;; scrolled, 1 if the display was scrolled. A host display whose
+      ;; `scroll-window-bits!` answers #f partway through is the one
+      ;; addition: the algorithm has not assigned the moved runs to the
+      ;; current matrix yet when a copy fails, so the answer #f tells the
+      ;; caller to draw every enabled row instead (the C's toolkit hook
+      ;; cannot fail).
+      ;;--------------------------------------------------------------
+      (call/cc
+       (lambda (return)
+         (let* ((current (window-current-matrix window))
+                (desired (window-desired-matrix window))
+                (yb (+ (window-box-top window) (window-box-height window)))
+                (nrows-c (glyph-matrix-nrows current))
+                (nrows-d (glyph-matrix-nrows desired))
+                (row-at (lambda (matrix i) (glyph-matrix-row-ref matrix i)))
+                (enabled? (lambda (row)
+                            (and row (glyph-row-enabled? row))))
+                (row-bottom (lambda (row)
+                              (+ (glyph-row-y row) (glyph-row-height row))))
+                (row-match? (lambda (a b) (row-content-equal? a b #t)))
+                (first-new #f)
+                (first-old #f))
+           ;; Skip over rows equal at the start (`dispnew.c:5290`).
+           (let top ((i 0))
+             (if (>= i nrows-c)
+                 (begin (set! first-new i) (set! first-old i))
+                 (let ((d (row-at desired i))
+                       (c (row-at current i)))
+                   (if (and c (glyph-row-stipple? c))
+                       (return 0)
+                       (if (and c d
+                                (glyph-row-enabled? c)
+                                (glyph-row-enabled? d)
+                                (not (glyph-row-redraw-fringe-bitmaps? d))
+                                (= (glyph-row-y c) (glyph-row-y d))
+                                (<= (row-bottom c) yb)
+                                (<= (row-bottom d) yb)
+                                (row-match? c d))
+                           (begin
+                             (assign-row c d)
+                             (set-glyph-row-enabled! d #f)
+                             (top (+ i 1)))
+                           (begin
+                             (set! first-new i)
+                             (set! first-old i)))))))
+           ;; Give up if some rows in the desired matrix are not enabled.
+           (unless (and (< first-new nrows-d)
+                        (enabled? (row-at desired first-new)))
+             (return -1))
+           ;; If there is a stipple after the first change, give up as
+           ;; well.
+           (let scan ((i first-new))
+             (when (< i nrows-c)
+               (let ((c (row-at current i)))
+                 (when (and c (glyph-row-stipple? c))
+                   (return 0)))
+               (scan (+ i 1))))
+           ;; last_new: index + 1 of the desired row that reaches the
+           ;; bottom boundary. Give up if a disabled row appears before
+           ;; it (`dispnew.c:5342`).
+           (let ((last-new
+                  (let scan ((i (+ first-new 1)))
+                    (cond
+                     ((>= i nrows-d) i)
+                     ((not (enabled? (row-at desired i)))
+                      (return 0))
+                     (else
+                      (let* ((b (row-bottom (row-at desired i)))
+                             (i2 (if (<= b yb) (+ i 1) i)))
+                        (if (>= b yb) i2 (scan i2))))))))
+             ;; last_old: the same boundary in the current matrix, not
+             ;; looking at the enabled flag.
+             (let ((last-old
+                    (let scan ((i (+ first-old 1)))
+                      (if (>= i nrows-c)
+                          i
+                          (let* ((c (row-at current i))
+                                 (b (if c (row-bottom c) 0))
+                                 (i2 (if (<= b yb) (+ i 1) i)))
+                            (if (>= b yb) i2 (scan i2)))))))
+               ;; Skip over rows equal at the bottom (`dispnew.c:5377`).
+               (let bottom ((i last-new) (j last-old))
+                 (if (and (> (- i 1) first-new)
+                          (> (- j 1) first-old)
+                          (let ((c (row-at current (- j 1)))
+                                (d (row-at desired (- i 1))))
+                            (and c d
+                                 (glyph-row-enabled? c)
+                                 (= (glyph-row-y c) (glyph-row-y d))
+                                 (not (glyph-row-redraw-fringe-bitmaps? d))
+                                 (row-match? d c))))
+                     (bottom (- i 1) (- j 1))
+                     (begin
+                       (set! last-new i)
+                       (set! last-old j))))
+               ;; Nothing to do if all rows are equal.
+               (when (= last-new first-new)
+                 (return 0))
+               (let* ((table-size
+                       (max 1 (+ 1 (* 3 (+ nrows-c nrows-d)))))
+                      (buckets (make-vector table-size '()))
+                      (old-lines (make-vector nrows-c #f))
+                      (new-lines (make-vector nrows-d #f))
+                      (run-slots (make-vector (max 1 (+ nrows-c nrows-d)) #f))
+                      (nruns 0))
+                 (define (add-entry row)
+                   (let* ((bucket (modulo (glyph-row-hash row) table-size))
+                          (chain (vector-ref buckets bucket)))
+                     (let find ((es chain))
+                       (if (pair? es)
+                           (if (row-match? (scroll-entry-row (car es)) row)
+                               (car es)
+                               (find (cdr es)))
+                           (let ((e (%make-scroll-entry row 0 0 0)))
+                             (vector-set! buckets bucket (cons e chain))
+                             e)))))
+                 (define (insert-run! run)
+                   (let loop ((p 0))
+                     (if (and (< p nruns)
+                              (> (scroll-run-height
+                                  (vector-ref run-slots p))
+                                 (scroll-run-height run)))
+                         (loop (+ p 1))
+                         (begin
+                           (let shift ((q nruns))
+                             (when (> q p)
+                               (vector-set! run-slots q
+                                            (vector-ref run-slots (- q 1)))
+                               (shift (- q 1))))
+                           (vector-set! run-slots p run)
+                           (set! nruns (+ nruns 1))))))
+                 ;; Add rows from the current and desired matrix to the
+                 ;; hash table (`dispnew.c:5470`).
+                 (let loop ((i first-old))
+                   (when (< i last-old)
+                     (let ((c (row-at current i)))
+                       (if (enabled? c)
+                           (let ((e (add-entry c)))
+                             (vector-set! old-lines i e)
+                             (set-scroll-entry-old-uses!
+                              e (+ (scroll-entry-old-uses e) 1)))
+                           (vector-set! old-lines i #f)))
+                     (loop (+ i 1))))
+                 (let loop ((i first-new))
+                   (when (< i last-new)
+                     (let* ((d (row-at desired i))
+                            (e (add-entry d)))
+                       (set-scroll-entry-new-uses!
+                        e (+ (scroll-entry-new-uses e) 1))
+                       (set-scroll-entry-new-line-number! e i)
+                       (vector-set! new-lines i e))
+                     (loop (+ i 1))))
+                 ;; Identify moves based on rows unique and equal in both
+                 ;; matrices (`dispnew.c:5480`).
+                 (let loop ((i first-old))
+                   (cond
+                    ((>= i last-old) #f)
+                    ((let ((ol (vector-ref old-lines i)))
+                       (and ol
+                            (= (scroll-entry-old-uses ol) 1)
+                            (= (scroll-entry-new-uses ol) 1)))
+                     (let* ((ol (vector-ref old-lines i))
+                            (new-line (scroll-entry-new-line-number ol))
+                            (c (row-at current i))
+                            (d (row-at desired new-line))
+                            (run (%make-scroll-run
+                                  i (glyph-row-y c)
+                                  new-line (glyph-row-y d)
+                                  1 (glyph-row-height c))))
+                       ;; Extend backward.
+                       (let back ((p (- i 1)) (q (- new-line 1)))
+                         (when (and (> p first-old) (> q first-new)
+                                    (eq? (vector-ref old-lines p)
+                                         (vector-ref new-lines q)))
+                           (let ((h (glyph-row-height (row-at current p))))
+                             (set-scroll-run-current-vpos!
+                              run (- (scroll-run-current-vpos run) 1))
+                             (set-scroll-run-desired-vpos!
+                              run (- (scroll-run-desired-vpos run) 1))
+                             (set-scroll-run-nrows!
+                              run (+ (scroll-run-nrows run) 1))
+                             (set-scroll-run-height!
+                              run (+ (scroll-run-height run) h))
+                             (set-scroll-run-desired-y!
+                              run (- (scroll-run-desired-y run) h))
+                             (set-scroll-run-current-y!
+                              run (- (scroll-run-current-y run) h)))
+                           (back (- p 1) (- q 1))))
+                       ;; Extend forward.
+                       (let fwd ((p (+ i 1)) (q (+ new-line 1)))
+                         (when (and (< p last-old) (< q last-new)
+                                    (eq? (vector-ref old-lines p)
+                                         (vector-ref new-lines q)))
+                           (let ((h (glyph-row-height (row-at current p))))
+                             (set-scroll-run-nrows!
+                              run (+ (scroll-run-nrows run) 1))
+                             (set-scroll-run-height!
+                              run (+ (scroll-run-height run) h)))
+                           (fwd (+ p 1) (+ q 1))))
+                       (insert-run! run)
+                       (loop (+ i (scroll-run-nrows run)))))
+                    (else (loop (+ i 1)))))
+                 ;; Do the moves largest-first, truncating or invalidating
+                 ;; runs that overlap where a moved run was copied
+                 ;; (`dispnew.c:5532`). The row assignments are collected
+                 ;; and done after every copy succeeds, so a host display
+                 ;; whose copy fails can fall back without corrupting the
+                 ;; matrices.
+                 (let ((active '())
+                       (copy-ok? #t))
+                   (let loop ((i 0))
+                     (when (< i nruns)
+                       (let ((r (vector-ref run-slots i)))
+                         (when (> (scroll-run-nrows r) 0)
+                           (set! active (cons r active))
+                           (when copy-ok?
+                             (when (not (= (scroll-run-current-y r)
+                                           (scroll-run-desired-y r)))
+                               (when (eq? %mouse-face-window window)
+                                 (clear-mouse-face!))
+                               (unless (%scroll-run-hook! window r)
+                                 (set! copy-ok? #f)))
+                             ;; Truncate runs that copy to where we copied
+                             ;; to, and invalidate runs that copy from
+                             ;; where we copied to.
+                             (let jloop ((j (- nruns 1)))
+                               (when (> j i)
+                                 (let ((p (vector-ref run-slots j)))
+                                   (when (> (scroll-run-nrows p) 0)
+                                     (let ((truncated? #f))
+                                       (when (and
+                                              (< (scroll-run-desired-y p)
+                                                 (+ (scroll-run-desired-y r)
+                                                    (scroll-run-height r)))
+                                              (> (+ (scroll-run-desired-y p)
+                                                    (scroll-run-height p))
+                                                 (scroll-run-desired-y r)))
+                                         (if (< (scroll-run-desired-y p)
+                                                (scroll-run-desired-y r))
+                                             (begin
+                                               (set-scroll-run-nrows!
+                                                p (- (scroll-run-desired-vpos r)
+                                                     (scroll-run-desired-vpos p)))
+                                               (set-scroll-run-height!
+                                                p (- (scroll-run-desired-y r)
+                                                     (scroll-run-desired-y p)))
+                                               (set! truncated? #t))
+                                             (let ((nrows-copied
+                                                    (- (+ (scroll-run-desired-vpos r)
+                                                          (scroll-run-nrows r))
+                                                       (scroll-run-desired-vpos p))))
+                                               (if (<= (scroll-run-nrows p)
+                                                       nrows-copied)
+                                                   (set-scroll-run-nrows! p 0)
+                                                   (let ((height-copied
+                                                          (- (+ (scroll-run-desired-y r)
+                                                                (scroll-run-height r))
+                                                             (scroll-run-desired-y p))))
+                                                     (set-scroll-run-current-vpos!
+                                                      p (+ (scroll-run-current-vpos p)
+                                                           nrows-copied))
+                                                     (set-scroll-run-desired-vpos!
+                                                      p (+ (scroll-run-desired-vpos p)
+                                                           nrows-copied))
+                                                     (set-scroll-run-nrows!
+                                                      p (- (scroll-run-nrows p)
+                                                           nrows-copied))
+                                                     (set-scroll-run-current-y!
+                                                      p (+ (scroll-run-current-y p)
+                                                           height-copied))
+                                                     (set-scroll-run-desired-y!
+                                                      p (+ (scroll-run-desired-y p)
+                                                           height-copied))
+                                                     (set-scroll-run-height!
+                                                      p (- (scroll-run-height p)
+                                                           height-copied))
+                                                     (set! truncated? #t))))))
+                                       (when (and
+                                              (not (= (scroll-run-current-y r)
+                                                      (scroll-run-desired-y r)))
+                                              (< (scroll-run-current-y p)
+                                                 (+ (scroll-run-desired-y r)
+                                                    (scroll-run-height r)))
+                                              (> (+ (scroll-run-current-y p)
+                                                    (scroll-run-height p))
+                                                 (scroll-run-desired-y r)))
+                                         (set-scroll-run-nrows! p 0))
+                                       ;; Reorder runs by copied pixel lines
+                                       ;; if truncated.
+                                       (when (and truncated?
+                                                  (> (scroll-run-nrows p) 0))
+                                         (let ((k (- nruns 1)))
+                                           (let find-k ()
+                                             (let ((rk (vector-ref run-slots k)))
+                                               (when (or (= 0 (scroll-run-nrows rk))
+                                                         (< (scroll-run-height rk)
+                                                            (scroll-run-height p)))
+                                                 (set! k (- k 1))
+                                                 (find-k))))
+                                           (when (< j k)
+                                             (let shift ((t j))
+                                               (when (< t k)
+                                                 (vector-set! run-slots t
+                                                              (vector-ref run-slots (+ t 1)))
+                                                 (shift (+ t 1)))))
+                                           (vector-set! run-slots k p))))))
+                                 (jloop (- j 1)))))))
+                       (loop (+ i 1))))
+                   (unless copy-ok?
+                     (return #f))
+                   ;; Assign matrix rows for the runs.
+                   (for-each
+                    (lambda (r)
+                      (let ((dv (scroll-run-desired-vpos r))
+                            (n (scroll-run-nrows r)))
+                        (let loopj ((j 0))
+                          (when (< j n)
+                            (let* ((to (row-at current (+ dv j)))
+                                   (from (row-at desired (+ dv j)))
+                                   (to-overlapped-p
+                                    (glyph-row-overlapped? to)))
+                              (set-glyph-row-redraw-fringe-bitmaps!
+                               from (glyph-row-fringe-bitmap-periodic? from))
+                              (assign-row to from)
+                              (set-glyph-row-enabled! from #f)
+                              (set-glyph-row-overlapped! to to-overlapped-p))
+                            (loopj (+ j 1))))))
+                    (reverse active)))
+                 (return (if (> nruns 0) 1 0)))))))))
+
     (define (update-window! window)
       ;; GNU Emacs's `update_window` (`dispnew.c:4400`): draw the rows the
       ;; desired matrix has that the current one does not.
@@ -11763,6 +12181,15 @@ buffer size, the line number and the column number."
       ;; **Rows that match are not drawn at all**, which is the whole
       ;; point: `row_equal?` compares the hash first, so an unchanged row
       ;; costs one integer comparison.
+      ;;
+      ;; The C order is kept: note the rows to update, try
+      ;; `scrolling_window` to copy rows that only moved vertically,
+      ;; update the rest, mark the invisible rows below the bottom
+      ;; invalid, then assign the updated desired rows to the current
+      ;; matrix. This tree clears the uncovered band below the laid-out
+      ;; rows (the frame's own clear in the C); its top is read before
+      ;; the scroll disables the reused desired rows, and it is painted
+      ;; after the copies so the clear cannot erase a run's source.
       ;;--------------------------------------------------------------
       (let ((current (window-current-matrix window))
             (desired (window-desired-matrix window)))
@@ -11773,29 +12200,57 @@ buffer size, the line number and the column number."
           ;; the buffer's (its `face-remapping-alist` is what a
           ;; text-scaled buffer changes), and a split whose other buffer
           ;; is at a different scale cleared this window's tails in the
-          ;; wrong face. Emacs realizes faces per buffer for the same
-          ;; reason.
+          ;; wrong face.
           (with-current-buffer (window-buffer window)
-          (let ((diffs (matrix-diff-rows current desired)))
-            ;; **The area below the last laid-out row is cleared every
-            ;; time**, not only when a diffed row is disabled. A row that
-            ;; the *current* matrix has not enabled either is no diff at
-            ;; all, so after a big zoom followed by a shrink the pixels
-            ;; the old layout put below the new one survived both lists -
-            ;; the slivers between rows at the previous zoom level.
-            (blank-uncovered-window-area! window desired)
-            (for-each (lambda (i)
-                        (let ((d (glyph-matrix-row-ref desired i)))
-                          (when (and d (glyph-row-enabled? d))
-                            (draw-glyph-row! window d))))
-                      diffs)))
-          ;; **Rows below the last visible one are no longer on the
-          ;; screen**, whatever the current matrix claimed - the C's
-          ;; `update_window` invalidation for variable line heights.
-          ;; Without it a shrink after a zoom skips exactly the rows the
-          ;; zoom painted over. See the comment on the helper.
-          (mark-invisible-current-rows! window current desired)
-          (matrix-mark-current! current desired)
+            (let* ((display (current-display))
+                   (diffs (matrix-diff-rows current desired))
+                   (uncovered-top (%uncovered-window-top window desired))
+                   (has-enabled?
+                    (let loop ((i 0))
+                      (cond ((>= i (glyph-matrix-nrows desired)) #f)
+                            ((let ((d (glyph-matrix-row-ref desired i)))
+                               (and d (glyph-row-enabled? d))) #t)
+                            (else (loop (+ i 1))))))
+                   ;; `scrolling_window` runs for a window-system frame
+                   ;; with an enabled row and scrolling not suppressed.
+                   ;; The terminal's update path does not scroll.
+                   (scrolled (if (and has-enabled?
+                                      (window-system-display? display)
+                                      (not (glyph-matrix-no-scrolling? desired)))
+                                 (scrolling-window window)
+                                 0)))
+              (blank-uncovered-window-area! window desired uncovered-top)
+              (cond
+               ((eq? scrolled #f)
+                ;; A host copy failed partway: draw every enabled row
+                ;; so the surface is whole whatever pixels the failed
+                ;; copies touched.
+                (let ((n (min (glyph-matrix-height current)
+                              (glyph-matrix-height desired))))
+                  (let loop ((i 0))
+                    (when (< i n)
+                      (let ((d (glyph-matrix-row-ref desired i)))
+                        (when (and d (glyph-row-enabled? d))
+                          (draw-glyph-row! window d)))
+                      (loop (+ i 1))))))
+               ((and (integer? scrolled) (< scrolled 0))
+                ;; All rows were found equal; `scrolling_window` already
+                ;; assigned them to the current matrix.
+                #f)
+               (else
+                (for-each (lambda (i)
+                            (let ((d (glyph-matrix-row-ref desired i)))
+                              (when (and d (glyph-row-enabled? d))
+                                (draw-glyph-row! window d))))
+                          diffs)))
+              ;; **Rows below the last visible one are no longer on the
+              ;; screen**, whatever the current matrix claimed - the C's
+              ;; `update_window` invalidation for variable line heights.
+              ;; The all-equal answer skips the row loop and this step,
+              ;; as the C's `goto set_cursor` does.
+              (unless (and (integer? scrolled) (< scrolled 0))
+                (mark-invisible-current-rows! window current desired)))
+            (matrix-mark-current! current desired))
           (update-window-end! (current-display)))))
 
     (define (blank-glyph-row! window index desired-row)

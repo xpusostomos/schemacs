@@ -261,3 +261,14 @@ Port Emacs's glyph-string driver:
   `mark_window_display_accurate_1`). Next in Phase 3:
   `update_window`/`update_window_line`/`update_text_area`, scrolling and
   row reuse, `set_cursor_from_row`, start-position decision.
+- Phase 3b is done: `scrolling_window` and `scroll_run_hook` are ported
+  (`<scroll-entry>`/`<scroll-run>`, top/bottom equal skip, unique
+  anchors, run extension/sorting/overlap truncation, matrix assignment),
+  `row-content-equal?` is the C's `row_equal_p` without the y test, and
+  `scroll-window-bits!` is restored as a `dispnew` generic with the PGTK
+  method (deferred run assignment gives a failed host copy a fallback
+  draw-every-enabled-row path). `update-window!` follows the C order
+  around it. Next in Phase 3: `update_text_area`/`update_window_line`,
+  `try_window_reusing_current_matrix`, `try_window_id` +
+  `find_last/first_unchanged`, `set_cursor_from_row` and the
+  start-position decision.

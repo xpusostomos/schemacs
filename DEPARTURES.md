@@ -46978,3 +46978,73 @@ branch, a gap move marking its range, `del_range_2`'s two-end update, and
 an insertion in the unchanged tail). 70 passes; affected suites
 `buffer`, `textprop`, `editfns`, `marker`, `tty-editor`,
 `xdisp-iterator`, `mode-line`, `mouse`, `indentc`, `simple` pass.
+
+## 2026-12-24 (redisplay repair, Phase 3b) — `scrolling_window` and `scroll_run_hook`
+
+`schemacs/xdisp.scm` now carries a port of `scrolling_window`
+(`dispnew.c:5277`) and `scroll_run_hook` (`dispnew.c:5567`):
+`<scroll-entry>`/`<scroll-run>` are the C's `row_entry`/`run`
+structures, rows equal at the top and bottom are skipped and assigned,
+rows unique and equal in both matrices are anchors, runs are extended,
+sorted by copied height, copied largest-first with the C's
+truncation/invalidation overlap rules, and the moved runs are assigned
+to the current matrix. `row-content-equal?` in `schemacs/glyph.scm` is
+the C's `row_equal_p` (`dispnew.c:1272`) without the y test: hash,
+optional mouse-face flag, area used counts and glyphs with
+`GLYPH_EQUAL_P`, and the C's row fields through `visible_height`. The
+row flags and margin carriers that stand in for C fields this tree keeps
+outside the glyph rows (mode-line/tab-line, display text, margin
+strings, endpoint indicators) are compared too so a row whose drawn
+output differs is never copied.
+
+`scroll-window-bits!` is a `(schemacs dispnew)` generic with a default
+`<display>` method answering `#f`; the PGTK method is the port of
+`pgtk_scroll_run`/`pgtk_copy_bits` (`pgtkterm.c:3138`, `:3103`) - a
+temporary image surface, `CAIRO_OPERATOR_SOURCE`, device-pixel scaling
+cancelled around the copy. The clipping arithmetic from
+`pgtk_scroll_run` (window box with scroll bar area excluded, mode line
+and tab line clipped) is `%scroll-run-hook!` in `xdisp.scm`.
+
+`update-window!` runs in the C's order: note the diffs and the covered
+bottom, call `scrolling_window` for a window-system display with an
+enabled desired row and `no_scrolling_p` false, clear the uncovered band
+from the bottom recorded before the scroll (the host's frame clear),
+draw the remaining enabled desired rows, run `mark-invisible-current-rows!`
+unless all rows were found equal, and assign enabled desired rows to the
+current matrix with `matrix-mark-current!`.
+
+Departures and host adaptations:
+
+- **No mode-line row in this tree's matrices**: the C's loops bounded by
+  `nrows - 1` (excluding the mode-line row) are bounded by this matrix's
+  `nrows`, its text rows only.
+- **Row y is frame-relative** here; the C's row y is window-relative and
+  `pgtk_scroll_run` converts with `WINDOW_TO_FRAME_PIXEL_Y`. `yb` and
+  the copy band use the window box's absolute pixel top/height directly.
+- **Deferred run assignment and the copy-failure fallback**: a toolkit's
+  `scroll_run_hook` in the C cannot fail; this tree's backend answers
+  `#f` on a display without a copy method (the terminal has none, and
+  `update-window!` only calls scrolling on window-system displays). If a
+  copy fails, `scrolling_window` returns `#f` before assigning the moved
+  runs, and `update-window!` draws every enabled desired row instead.
+  Rows equal at the top were already assigned by the C's own step and
+  stay disabled; their pixels are never a copy destination.
+- **Mouse face clearing**: the C's `clear_window_mouse_face` also
+  repaints the highlighted region in normal text before the copy
+  (`show_mouse_face (DRAW_NORMAL_TEXT, true)`); this tree's
+  `clear-mouse-face!` clears the state and marks the window's display
+  inaccurate but does not repaint synchronously before the copy, because
+  the mouse highlight is stored in this renderer's desired glyph faces
+  rather than painted in a post-pass. A row scrolled while it carries a
+  mouse highlight therefore copies the highlighted pixels until the next
+  redisplay rebuilds the row. Named gap for the Phase 4 draw path.
+- `scrolling_window` compares row geometry through `row-content-equal?`
+  (C `row_equal_p`); the diff path's `row-equal?` keeps comparing y and
+  pixel width because it is the simplified `update_text_area` test.
+- The C's static row-entry pool and reusable bucket table are local
+  Scheme vectors/hash buckets per call; the algorithm and its use counts
+  are the same.
+- The terminal has no `scroll_run_hook` equivalent and does not call
+  `scrolling_window` (matching Emacs's separate terminal frame-update
+  path; this tree's `update-window!` terminal path draws rows through
+  the diff as before).

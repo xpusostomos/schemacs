@@ -65,6 +65,7 @@
    ensure-surface!
    update-window-begin!
    update-window-end!
+   scroll-window-bits!
    draw-window-cursor!
    erase-window-cursor!
    ;; the terminal hooks, which are `struct terminal`'s `*_hook`
@@ -627,6 +628,17 @@ and the other strategic decisions made during redisplay."
     (define-generic update-window-end!)
     ;; The window being updated is done: Emacs's
     ;; `update_window_end_hook'. `(update-window-end! display)'.
+
+    (define-generic scroll-window-bits!)
+    ;; GNU Emacs's `scroll_run_hook` (`dispextern.h:3094`), the toolkit
+    ;; callback `scrolling_window` calls to copy a band of rows that only
+    ;; moved vertically (`dispnew.c:5567`). Each graphical backend
+    ;; implements it (`pgtk_scroll_run`, `pgtkterm.c:3138`); a display
+    ;; that cannot copy answers #f and the redisplay draws the rows
+    ;; instead. `(scroll-window-bits! display x from-y to-y width height)`.
+    (define-method (scroll-window-bits! (d <display>)
+                                        x from-y to-y width height)
+      #f)
 
     (define *mouse-event-keys*
       ;; The mouse events this tree's front ends make, by the symbol at

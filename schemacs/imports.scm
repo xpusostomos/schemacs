@@ -10307,6 +10307,7 @@
     risky-local-variable-p
     rmc--add-key-description
     rmc--show-help
+    row-content-equal?
     row-equal?
     row-hash
     rows-above
@@ -10404,6 +10405,7 @@
     scroll-to-cursor!
     scroll-up
     scroll-up-command
+    scroll-window-bits!
     search-backward
     search-backward-regexp
     search-default-mode

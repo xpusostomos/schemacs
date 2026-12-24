@@ -145,7 +145,7 @@
    display-pos-string-pos set-display-pos-string-pos!
    display-pos-dpvec-index set-display-pos-dpvec-index!
    ;; `row_equal_p` and the hash it compares first
-   row-equal? row-hash
+   row-equal? row-content-equal? row-hash
    glyph-row-for-charpos-p)
 
   (begin
@@ -594,6 +594,97 @@
                         (glyph-row-continued? row))
                     (glyph-row-ends-at-zv? row)))
             #t)))
+
+    (define (row-content-equal? a b . rest)
+      ;; GNU Emacs's `row_equal_p` (`dispnew.c:1272`): "Return true if the
+      ;; glyph rows A and B have equal contents." The optional third
+      ;; argument is the C's MOUSE_FACE_P. Unlike `row-equal?`, this is
+      ;; the C comparison itself: it does not compare `y` or `pixel_width`
+      ;; (the row hash covers every glyph field including the advance),
+      ;; and `scrolling_window` leans on that - two rows equal in content
+      ;; but at different y positions are exactly what it copies. The
+      ;; extra comparisons beyond the C's list are this tree's row flags
+      ;; and margin carriers, which stand in for row fields the C keeps
+      ;; in its glyphs or draws without a hash of their own.
+      ;;--------------------------------------------------------------
+      (let ((mouse-face? (and (pair? rest) (car rest))))
+        (if (eq? a b)
+            #t
+            (and (eqv? (glyph-row-hash a) (glyph-row-hash b))
+                 (if mouse-face?
+                     (eq? (glyph-row-mouse-face? a)
+                          (glyph-row-mouse-face? b))
+                     #t)
+                 (eqv? (glyph-row-x a) (glyph-row-x b))
+                 (eq? (glyph-row-mode-line? a) (glyph-row-mode-line? b))
+                 (eq? (glyph-row-truncated-on-right? a)
+                      (glyph-row-truncated-on-right? b))
+                 (eq? (glyph-row-continued? a) (glyph-row-continued? b))
+                 (eq? (glyph-row-displays-text? a)
+                      (glyph-row-displays-text? b))
+                 (eq? (glyph-row-ends-at-zv? a) (glyph-row-ends-at-zv? b))
+                 (eq? (glyph-row-fill-line? a) (glyph-row-fill-line? b))
+                 (eq? (glyph-row-exact-window-width-line? a)
+                      (glyph-row-exact-window-width-line? b))
+                 (eq? (glyph-row-overlapped? a) (glyph-row-overlapped? b))
+                 (eq? (glyph-row-reversed? a) (glyph-row-reversed? b))
+                 (eqv? (glyph-row-continuation-lines-width a)
+                       (glyph-row-continuation-lines-width b))
+                 (eqv? (glyph-row-visible-height a)
+                       (glyph-row-visible-height b))
+                 (eq? (glyph-row-truncated-on-left? a)
+                      (glyph-row-truncated-on-left? b))
+                 (eq? (glyph-row-cursor-in-fringe? a)
+                      (glyph-row-cursor-in-fringe? b))
+                 (eqv? (glyph-row-left-fringe-bitmap a)
+                       (glyph-row-left-fringe-bitmap b))
+                 (equal? (glyph-row-left-fringe-face a)
+                         (glyph-row-left-fringe-face b))
+                 (eqv? (glyph-row-left-fringe-offset a)
+                       (glyph-row-left-fringe-offset b))
+                 (eqv? (glyph-row-right-fringe-bitmap a)
+                       (glyph-row-right-fringe-bitmap b))
+                 (equal? (glyph-row-right-fringe-face a)
+                         (glyph-row-right-fringe-face b))
+                 (eqv? (glyph-row-right-fringe-offset a)
+                       (glyph-row-right-fringe-offset b))
+                 (eq? (glyph-row-fringe-bitmap-periodic? a)
+                      (glyph-row-fringe-bitmap-periodic? b))
+                 (eqv? (glyph-row-overlay-arrow-bitmap a)
+                       (glyph-row-overlay-arrow-bitmap b))
+                 (equal? (glyph-row-left-margin-text a)
+                         (glyph-row-left-margin-text b))
+                 (equal? (glyph-row-right-margin-text a)
+                         (glyph-row-right-margin-text b))
+                 (eq? (glyph-row-indicate-bob? a)
+                      (glyph-row-indicate-bob? b))
+                 (eq? (glyph-row-indicate-top-line? a)
+                      (glyph-row-indicate-top-line? b))
+                 (eq? (glyph-row-indicate-eob? a)
+                      (glyph-row-indicate-eob? b))
+                 (eq? (glyph-row-indicate-bottom-line? a)
+                      (glyph-row-indicate-bottom-line? b))
+                 (eq? (glyph-row-indicate-empty-line? a)
+                      (glyph-row-indicate-empty-line? b))
+                 (eqv? (glyph-row-ascent a) (glyph-row-ascent b))
+                 (eqv? (glyph-row-phys-ascent a)
+                       (glyph-row-phys-ascent b))
+                 (eqv? (glyph-row-phys-height a)
+                       (glyph-row-phys-height b))
+                 (let area-loop ((area glyph-area-left-margin))
+                   (if (>= area glyph-area-last)
+                       #t
+                       (let ((ua (glyph-row-used a area))
+                             (ub (glyph-row-used b area)))
+                         (and (eqv? ua ub)
+                              (let glyph-loop ((i 0))
+                                (cond ((>= i ua)
+                                       (area-loop (+ area 1)))
+                                      ((not (glyph-equal?
+                                             (vector-ref (glyph-row-glyphs a area) i)
+                                             (vector-ref (glyph-row-glyphs b area) i)))
+                                       #f)
+                                      (else (glyph-loop (+ i 1)))))))))))))
 
     (define (row-equal? a b . rest)
       ;; GNU Emacs's `row_equal_p` (`dispnew.c:1272`): "Return true if the

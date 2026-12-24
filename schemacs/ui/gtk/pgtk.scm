@@ -258,7 +258,7 @@
           display-default-scroll-bar-width
           display-set-window-scroll-bar display-redeem-scroll-bars
           set-selection! suspend-display! update-window-begin!
-          glyphs->text update-window-end! write-glyphs!
+          glyphs->text update-window-end! scroll-window-bits! write-glyphs!
           ;; the terminal hooks and the row the Emacs-shaped
           ;; `write-glyphs!` takes (`define-generic`d beside it)
           cursor-to! raw-cursor-to! clear-to-end! clear-frame!
@@ -3729,6 +3729,44 @@
 
     (define-method (update-window-begin! (d <pgtk-display>)) #t)
     (define-method (update-window-end! (d <pgtk-display>)) #t)
+
+    (define-method (scroll-window-bits! (d <pgtk-display>)
+                                        x from-y to-y width height)
+      ;; GNU Emacs's `pgtk_scroll_run` (`pgtkterm.c:3138`) and
+      ;; `pgtk_copy_bits` (`:3103`), the toolkit half of
+      ;; `scroll_run_hook`: copy a band of the surface through a
+      ;; temporary similar surface so overlapping source and destination
+      ;; are safe, then paint the destination with CAIRO_OPERATOR_SOURCE.
+      ;; Coordinates are frame-relative logical pixels; the surface and
+      ;; its context are device-scaled, so the copy cancels the scale and
+      ;; works in device pixels, as `pgtk-present!` does.
+      ;;--------------------------------------------------------------
+      (let* ((surface (pgtk-surface d))
+             (scale (max 1 (pgtk-scale d)))
+             (sx (inexact->exact (round (* x scale))))
+             (sfy (inexact->exact (round (* from-y scale))))
+             (sty (inexact->exact (round (* to-y scale))))
+             (sw (max 1 (inexact->exact (round (* width scale)))))
+             (sh (max 1 (inexact->exact (round (* height scale))))))
+        (and surface (> height 0) (> width 0)
+             (let ((tmp (cairo-image-surface-create 'argb32 sw sh)))
+               (let ((tcr (cairo-create tmp)))
+                 (cairo-set-source-surface tcr surface (- sx) (- sfy))
+                 (cairo-rectangle tcr 0 0 sw sh)
+                 (cairo-clip tcr)
+                 (cairo-paint tcr)
+                 (cairo-destroy tcr))
+               (let ((cr (pgtk-cr d)))
+                 (cairo-save cr)
+                 (cairo-scale cr (/ 1.0 scale) (/ 1.0 scale))
+                 (cairo-set-source-surface cr tmp sx sty)
+                 (cairo-set-operator cr 'source)
+                 (cairo-rectangle cr sx sty sw sh)
+                 (cairo-clip cr)
+                 (cairo-paint cr)
+                 (cairo-restore cr))
+               (cairo-surface-destroy tmp)
+               #t))))
 
     (define (text-cells text)
       ;; How many cells TEXT occupies in this editor's model: the sum of

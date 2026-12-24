@@ -26,7 +26,8 @@
  (only (srfi srfi-13) string-contains)
  (only (guile) setvbuf delete-file getpid)
  (only (srfi 64) test-assert test-equal test-begin test-end)
- (only (oop goops) make compute-applicable-methods slot-set!)
+ (only (oop goops) make compute-applicable-methods slot-set! slot-ref
+       define-class define-method)
  (only (schemacs search) regexp-quote)
  (prefix (only (schemacs ui gtk pgtk)
                <pgtk-display> initialize-pgtk-faces! pgtk-write-screenshot!
@@ -145,6 +146,25 @@
 
 (define (new-display)
   (let ((d (make pt:<pgtk-display>)))
+    (dn:current-display d)
+    (pt:initialize-pgtk-faces! d)
+    d))
+
+;; A display that records the pixel copies `scrolling_window` asks for -
+;; the scroll-copy test below checks both that the copy happened and that
+;; the pixels it produced are what a fresh render shows.
+(define-class <scroll-recording-display> (pt:<pgtk-display>)
+  (scroll-calls #:init-value '()))
+
+(define-method (dn:scroll-window-bits! (d <scroll-recording-display>)
+                                       x from-y to-y width height)
+  (slot-set! d 'scroll-calls
+             (cons (list x from-y to-y width height)
+                   (slot-ref d 'scroll-calls)))
+  (next-method))
+
+(define (new-recording-display)
+  (let ((d (make <scroll-recording-display>)))
     (dn:current-display d)
     (pt:initialize-pgtk-faces! d)
     d))
@@ -3417,3 +3437,54 @@
         (test-assert "C-x 1 on a scaled split paints the whole frame"
           (bytevector=? (cdr ref) (cdr (shot-bytes d))))))))
 (test-end "schemacs_pgtk_window_layout_redraw")
+
+
+;;------------------------------------------------------------------
+;; `scrolling_window` reuses rows that only moved vertically
+;;
+;; GNU Emacs's `scrolling_window` (`dispnew.c:5277`) finds rows whose
+;; content is unchanged at a new y and copies their pixels through the
+;; toolkit's `scroll_run_hook` instead of rebuilding and drawing them.
+;; The reference is a fresh frame showing the same window start; the
+;; scrolled frame's surface must be that surface byte for byte.
+;;------------------------------------------------------------------
+(test-begin "schemacs_pgtk_scroll_copy")
+(let* ((d (new-recording-display))
+       (ed (allocate-buffer))
+       (frame (fr:new-frame-on d ed 24 80)))
+  ;; Fixed-width lines so each line's start is arithmetic, and every
+  ;; line's text distinct so each row is a unique anchor.
+  (with-current-buffer ed
+    (let loop ((i 0))
+      (when (< i 40)
+        (insert (string-append "line "
+                               (if (< i 10) "0" "")
+                               (number->string i)
+                               " abcdefghijklmn\n"))
+        (loop (+ i 1)))))
+  (set-point ed 1)
+  ;; Eight one-line scrolls: each reuses the rows already laid out and
+  ;; builds only the newly revealed bottom row. Repeating matters - a
+  ;; reused row whose glyph records were shared rather than copied shows
+  ;; up only after later builds overwrite them.
+  (parameterize ((fr:*current-frame* frame))
+    (xd:redisplay-frames!)
+    (let loop ((i 1))
+      (when (<= i 8)
+        (fr:set-window-start! (fr:frame-selected-window frame)
+                              (+ 1 (* i 21)))
+        (xd:redisplay-frames!)
+        (loop (+ i 1)))))
+  (let ((scrolled (shot-bytes d)))
+    (test-assert "scrolling a window copies rows through scroll-window-bits!"
+      (pair? (slot-ref d 'scroll-calls)))
+    (test-assert "the copied rows' pixels are a fresh render's"
+      (let* ((dref (new-display))
+             (fref (fr:new-frame-on dref ed 24 80)))
+        (parameterize ((fr:*current-frame* fref))
+          (fr:set-window-start! (fr:frame-selected-window fref)
+                                (+ 1 (* 8 21)))
+          (xd:redisplay-frames!))
+        (let ((full (shot-bytes dref)))
+          (bytevector=? (cdr scrolled) (cdr full)))))))
+(test-end "schemacs_pgtk_scroll_copy")
