@@ -33022,3 +33022,40 @@ a chunking race unrelated to the redisplay). The pty battery is owed and
 runs alone, on request. `make -j8 all` built the whole tree after the
 `with-current-buffer` macro change. **A running editor keeps its code** -
 restart and reinstall before judging.
+
+# Handoff - redisplay repair Phase 3i: posn/mouse geometry and `try_cursor_movement` (2026-12-25)
+
+Phase 3 of `plans/REDISPLAY-PORT-PLAN.md` is complete apart from its
+named departures: the mouse/posn geometry is over glyph matrices and the
+window cursor state, and point-only movement uses the ported
+`try_cursor_movement`.
+
+What landed, in one line each (DEPARTURES.md's 2026-12-25 section has
+the C references and named departures):
+
+- `pos-visible-in-window-p` is Emacs's `Fpos_visible_in_window_p` over
+  `pos-visible-p`; the old `%pos-visible-geometry` /
+  `%last-visible-row-position` helpers are gone.
+- `coordinates-in-window` and `window-from-coordinates` are in
+  `frame.scm` and drive `posn-at-x-y`'s part classification, including
+  `left-margin`/`right-margin` with margin string info.
+- `buffer-posn-from-coords` is matrix-backed when the matrix is valid
+  (`%buffer-posn-from-pixels`); the old walk is fallback only.
+- `render!`'s cursor painting uses `window-cursor-vpos`/`-x`/`-y`/`-hpos`
+  (set by `set_cursor_from_row`) and the current matrix row.
+- `try-cursor-movement` is ported; `render!` calls it for a valid
+  matrix, marks accurate on `success`, and falls through to the full
+  display path on `cannot-use`/`must-scroll` - which is what made the
+  tall-cell cursor test pass after a previous `update-mode-lines` flag.
+
+`test/mouse-test.scm` is 97 (a new `schemacs_editor_posn_geometry`
+group: text/margin/mode-line classification, `window-from-coordinates`,
+margin-string and text click posns). Other display suites:
+`tty-editor-test` 437, `pgtk-test` 236, `xdisp-reuse-test` 83,
+`xdisp-iterator-test` 131, `mode-line-test` 98, `tab-line-test` 38,
+`tab-bar-test` 56, `scroll-bar-test` 73, `window-test` 51,
+`window-display-test` 38, `fringe-test` 33. `schemacs/imports.scm` was
+regenerated (`coordinates-in-window`, `window-from-coordinates`) and
+compiled. **The pty battery is owed** and runs alone, on request. A
+running editor keeps its code - restart and `make install-local` before
+judging.

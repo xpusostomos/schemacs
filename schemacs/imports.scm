@@ -4658,6 +4658,7 @@
     constrain-to-field
     continue-process
     convert-standard-filename
+    coordinates-in-window
     copy-abbrev-table
     copy-alist
     copy-category-table
@@ -13509,6 +13510,7 @@
     window-frame
     window-fringe-cols
     window-fringes
+    window-from-coordinates
     window-full-height-p
     window-full-width-p
     window-full-width?

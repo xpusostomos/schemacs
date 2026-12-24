@@ -64,7 +64,11 @@
        new-frame window-last-mode-line
        set-window-start!
        window-body-height window-body-left window-buffer window-edges
-       window-height window-left window-width)
+       window-height window-left window-width window-top
+       window-pixel-left window-pixel-top window-pixel-width window-pixel-height
+       window-box-left window-box-top window-box-width window-box-height
+       window-body-top set-window-margins
+       coordinates-in-window window-from-coordinates)
  (only (schemacs xdisp)
        posn-at-x-y posn-at-point render! track-mouse vertical-motion
        window-end window-start
@@ -93,7 +97,7 @@
  ;; current buffer's properties.
  (only (schemacs buffer) *current-buffer*)
 (only (schemacs subr) event-start posn-window posn-area posn-string
-       posn-point)
+       posn-point posn-x-y)
  (only (schemacs fns) equal-including-properties)
  (only (schemacs window) other-window split-window
        adjust-window-trailing-edge)
@@ -1166,3 +1170,58 @@
         (mouse-key? 'mouse-movement)))
 
 (test-end "schemacs_editor_mouse")
+
+;;----------------------------------------------------------------------
+;; `coordinates_in_window` and the posn's part geometry
+;;
+;; The window part a click lands in comes from `coordinates_in_window`
+;; (`window.c:1349`) over the pixel geometry the redisplay drew. The
+;; margin click answers `left-margin`/`right-margin` and carries the
+;; margin's string and character position as `mode_line_string`-style
+;; string info, and coordinates are relative to the part's own corner
+;; (`make_lispy_position`, `keyboard.c:5900`).
+;;----------------------------------------------------------------------
+(test-begin "schemacs_editor_posn_geometry")
+
+(let* ((ed (allocate-buffer))
+       (f (new-frame ed 12 40))
+       (w (frame-selected-window f)))
+  (with-current-buffer ed
+    (insert "abcdef\n")
+    (put-text-property 2 3 'display
+                       (list (list 'margin 'right-margin) "XYZ")))
+  (parameterize ((*current-frame* f) (*current-buffer* ed) (*echo-area-buffer* #f))
+    (set-window-margins w 3 3)
+    (render! f)
+    (let* ((px (window-pixel-left w))
+           (py (window-pixel-top w))
+           (bx (window-box-left w))
+           (by (window-box-top w))
+           (bw (window-box-width w))
+           (mode-row (- (+ (window-pixel-top w) (window-pixel-height w)) 1)))
+      (test-equal "coordinates-in-window classifies the text, margins and mode line"
+        '(text left-margin right-margin mode-line nothing)
+        (list (coordinates-in-window w (+ bx 1) (+ by 0))
+              (coordinates-in-window w (+ px 1) (+ by 0))
+              (coordinates-in-window w (+ bx bw 1) (+ by 0))
+              (coordinates-in-window w (+ px 1) mode-row)
+              (coordinates-in-window w (+ px 1)
+                                     (+ (window-pixel-top w)
+                                        (window-pixel-height w) 5))))
+      (test-equal "window-from-coordinates answers the window and that part"
+        (list w 'right-margin)
+        (let ((hit (window-from-coordinates f (+ bx bw 1) (+ by 0))))
+          (list (car hit) (cdr hit))))
+      (let ((left (posn-at-x-y (+ px 1) (+ by 0) f))
+            (right (posn-at-x-y (+ bx bw 1) (+ by 0) f))
+            (text (posn-at-x-y bx (+ by 0) f)))
+        (test-equal "a left-margin click answers the left-margin area"
+          (list 'left-margin #f (cons 1 0))
+          (list (posn-area left) (posn-string left) (posn-x-y left)))
+        (test-equal "a right-margin click carries the margin string at its character"
+          (list 'right-margin '("XYZ" . 1) (cons (+ bx bw 1) 0))
+          (list (posn-area right) (posn-string right) (posn-x-y right)))
+        (test-equal "a text click stays in the text area with text-relative coordinates"
+          (list #f 1 (cons 0 0))
+          (list (posn-area text) (posn-point text) (posn-x-y text)))))))
+(test-end "schemacs_editor_posn_geometry")

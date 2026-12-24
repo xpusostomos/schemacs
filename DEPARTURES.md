@@ -47417,3 +47417,76 @@ reuse path and checking that the desired matrix is clear after the update;
 the file is 83 assertions. The pgtk scale tests read the current matrix
 after `redisplay-frames!` because `update_window` clears the desired matrix
 (see Phase 3g).
+
+## 2026-12-25 (redisplay repair, Phase 3i) — posn/mouse geometry over the matrices and `try_cursor_movement`
+
+The last Phase 3 item: the mouse and position geometry now reads the
+matrix and the window's cursor state the redisplay actually built, and
+point-only movement uses Emacs's `try_cursor_movement`.
+
+- **`pos-visible-in-window-p` is `Fpos_visible_in_window_p`**
+  (`window.c:1978`) over the ported `pos-visible-p` (`pos_visible_p`,
+  `xdisp.c:1693`) instead of the old hand geometry:
+  `%last-visible-row-position`, `%pos-visible-geometry` and
+  `%pos-visible-answer` are removed. POS nil is the window's point, a
+  marker is coerced, the bounds test is the C's, a fully visible row
+  answers `t` (or `(X Y)` with PARTIALLY) and a cut-off row answers
+  `(X Y RTOP RBOT ROWH VPOS)`.
+- **`coordinates-in-window`** (`window.c:1349`) and
+  **`window-from-coordinates`** (`:1687`) are in `frame.scm`, over the
+  window's pixel geometry and box macros. There are no dividers,
+  horizontal scroll bars, header line or toolkit menu/tab/tool-bar
+  windows in this tree, and the fringe/margin order is the tree's
+  fringes-outside-margins order (`window-box-left` adds fringe then
+  margin). The C's asymmetric grabbable-edge tests are kept except the
+  mode/tab-line right-edge band includes its last pixel (`<=` for a
+  right edge at `x` coordinate of the last cell; with `ux` 1 the C's
+  strict `<` missed the only border column the tree's cell model has).
+- **`posn-at-x-y`** (`keyboard.c:13594`) calls those instead of its own
+  rectangle tests: text, mode line, tab line, left/right margin,
+  fringes, vertical scroll bar and vertical line are classified by
+  `coordinates-in-window`, with the C's part-relative coordinates
+  (`window-relative` for non-text parts, text-area-relative for text)
+  and the window-relative posn stored. The top-margin menu/tab-bar
+  branch remains the frame-level check this tree has no separate bar
+  windows for. Margin clicks answer `left-margin`/`right-margin` and
+  carry `(STRING . CHARPOS)` for the row's margin string through
+  `%margin-string-position-at`, which reads the row's margin-text
+  carrier because this renderer builds margin glyphs at draw time
+  rather than storing `row->glyphs[LEFT/RIGHT_MARGIN_AREA]` (the
+  existing display-margin departure). Mode/tab-line string positions
+  remain cell offsets from the drawn row's origin. The posn shape stays
+  this tree's four fields plus optional string-info.
+- **`buffer-posn-from-coords`** uses the current matrix when it is
+  valid: the requested enabled row's real pixel y and glyph advances
+  through `%buffer-posn-from-pixels`. The old cell/line-slice walk is
+  kept as the fallback for a window whose matrix has not been built
+  (`%buffer-posn-from-coords-walk`).
+- **Cursor painting reads `w->cursor`**: `render!` uses
+  `window-cursor-vpos`/`-x`/`-y`/`-hpos` (set by `set_cursor_from_row`)
+  and the current matrix row to feed `draw-window-cursor!`, as
+  `dispnew.c`'s `update_window` reads `w->cursor`; the old
+  `cursor-screen-position` walk remains only when no matrix row holds a
+  cursor (and remains the public geometry oracle the cursor tests call
+  without a redisplay).
+- **`try-cursor-movement`** (`xdisp.c:19899`) is ported for the
+  point-only case: `render!` calls it when the matrix is valid; success
+  places the cursor in the current matrix and updates the accurate
+  mark, while `cannot-use`/`must-scroll` falls through to the full
+  display path as `redisplay_window` does. Named departures: no bidi,
+  line numbers, overlay arrow, `show-trailing-whitespace`,
+  `cursor_type_changed` or `update_mode_lines`-triggered row rebuilds
+  beyond the fall-through; the partially-visible-row branch treats a
+  cut-off row as `must-scroll` instead of reproducing
+  `cursor_row_fully_visible_p`'s preference arithmetic, and the start
+  row is the window's stored cursor vpos rather than a separate
+  `last_cursor_vpos` field.
+
+Tests: `test/mouse-test.scm` gained `schemacs_editor_posn_geometry` (5:
+coordinates-in-window on text/margins/mode line/outside,
+window-from-coordinates, and margin/text click posns) and is 97;
+`test/apps/tty-editor-test.scm` 437, `pgtk-test` 236,
+`xdisp-reuse-test` 83, `xdisp-iterator-test` 131, `mode-line-test` 98,
+`tab-line-test` 38, `tab-bar-test` 56, `scroll-bar-test` 73,
+`window-test` 51, `window-display-test` 38, `fringe-test` 33. The pty
+battery is owed and runs alone, on request.

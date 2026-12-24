@@ -329,3 +329,16 @@ Port Emacs's glyph-string driver:
   window-start acceptability, posn/mouse geometry over matrices still
   pending under its own item). `test/xdisp-reuse-test.scm` is 83.
   Next: posn/mouse geometry over the matrices, then Phase 4 (draw path).
+- Phase 3i is done: `pos-visible-in-window-p` is
+  `Fpos_visible_in_window_p` over `pos-visible-p`;
+  `coordinates-in-window`/`window-from-coordinates` are in `frame.scm`
+  and `posn-at-x-y` uses them including margins; `buffer-posn-from-coords`
+  is matrix-backed; `render!` paints the cursor from
+  `window-cursor-vpos`/`-x`/`-y`/`-hpos`; and `try-cursor-movement` is
+  ported and called for a valid matrix in `render!` (falling through to
+  the full display path otherwise). Phase 3 is complete apart from the
+  named departures (`window_start_acceptable_p`, full
+  `cursor_row_fully_visible_p` preference arithmetic, bidi/line-number
+  arms). `test/mouse-test.scm` 97, `tty-editor-test` 437,
+  `xdisp-reuse-test` 83. Next: Phase 4 (draw path) - `draw_glyphs` /
+  `draw_glyph_string` and the backend methods.

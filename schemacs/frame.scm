@@ -435,6 +435,7 @@
    ;; `window_box'/'window_box_width'/'window_box_height'
    ;; (`xdisp.c:1214', `:1279', `:1291'): the text area in pixels.
    window-box-left window-box-width window-box-top window-box-height
+   coordinates-in-window window-from-coordinates
    ;; The exact pixel setters `window_resize_apply' needs (`window.c`).
    set-window-pixel-left! set-window-pixel-top!
    set-window-pixel-width! set-window-pixel-height!
@@ -1844,6 +1845,151 @@
                   0)
               (* (window-tab-line-height window)
                  (window-cell-height window)))))
+
+    ;;----------------------------------------------------------------
+    ;; Pixel coordinates -> window part - `coordinates_in_window'
+    ;; (`window.c:1349') and `window_from_coordinates' (`:1687')
+    ;;----------------------------------------------------------------
+
+    (define (coordinates-in-window window x y)
+      ;; GNU Emacs's `coordinates_in_window` (`window.c:1349`): which
+      ;; part of WINDOW the frame pixel (X, Y) is on. The answer is a
+      ;; symbol naming the part (`text', `mode-line', `tab-line',
+      ;; `left-fringe', `right-fringe', `left-margin', `right-margin',
+      ;; `vertical-line', `vertical-scroll-bar'), or `nothing' for a
+      ;; point outside the window. A window's scroll bar, dividers,
+      ;; horizontal scroll bars, header line and fringes-outside-margins
+      ;; are read through the same helpers the C macros use; this tree
+      ;; has no dividers or horizontal scroll bars, so those widths are
+      ;; zero.
+      ;;
+      ;; The coordinates are frame pixels and the window's edges and
+      ;; box are the pixel geometry `frame.scm` keeps as the authority
+      ;; (`window-pixel-left-of'/`-width-of', `window-box-left'/`-width'
+      ;; and the fringes), so rows, margins and scroll bars land where
+      ;; the redisplay actually draws them.
+      ;;--------------------------------------------------------------
+      (let* ((frame (window-frame window))
+             (ux (max 1 (frame-char-width frame)))
+             (left-x (window-pixel-left-of window))
+             (right-x (+ left-x (window-pixel-width-of window)))
+             (top-y (window-pixel-top-of window))
+             (bottom-y (+ top-y (window-pixel-height-of window)))
+             (cell-h (window-cell-height window))
+             (cell-w (window-cell-width window))
+             (tab-height (* (window-tab-line-height window) cell-h))
+             (mode-line-height (if (window-wants-mode-line window)
+                                   cell-h
+                                   0))
+             (rightmost? (not (window-right-border? window)))
+             (leftmost? (window-leftmost? window))
+             (scroll-bar-type (window-vertical-scroll-bar-type window))
+             (left-scrollbar? (eq? scroll-bar-type 'left))
+             (right-scrollbar? (eq? scroll-bar-type 'right))
+             (grabbable-width ux))
+        (cond
+         ;; Outside any interesting row or column?
+         ((or (< y top-y) (>= y bottom-y)
+              (< x left-x) (>= x right-x))
+          'nothing)
+         ;; `WINDOW_BOTTOM_DIVIDER_WIDTH' and `WINDOW_RIGHT_DIVIDER_WIDTH'
+         ;; are zero in this tree, and `USE_HORIZONTAL_SCROLL_BARS' is
+         ;; false; the mode, tab and header lines are tested next.
+         ((or (and (> mode-line-height 0)
+                   (>= y (- bottom-y mode-line-height))
+                   (<= y bottom-y)
+                   'mode-line)
+              (and (> tab-height 0)
+                   (< y (+ top-y tab-height))
+                   'tab-line)
+              ;; `WINDOW_WANTS_HEADER_LINE_P' is false everywhere here.
+              #f)
+          (let ((part (if (and (> mode-line-height 0)
+                               (>= y (- bottom-y mode-line-height))
+                               (<= y bottom-y))
+                          'mode-line
+                          'tab-line)))
+            ;; If it's under/over the scroll bar portion of the
+            ;; mode/header line, say it's on the vertical line, so the
+            ;; window can be resized horizontally when toolkit scroll
+            ;; bars are used (`window.c:1407'-`:1419`).
+            (if (and (not rightmost?)
+                     (or (and left-scrollbar?
+                              (not leftmost?)
+                              (< (abs (- x left-x)) grabbable-width))
+                         (and (not left-scrollbar?)
+                              (<= (abs (- x right-x)) grabbable-width))))
+                'vertical-line
+                part)))
+         (else
+          (let* ((left-scroll-width
+                  (if left-scrollbar?
+                      (window-config-scroll-bar-width window)
+                      0))
+                 (right-scroll-width
+                  (if right-scrollbar?
+                      (window-config-scroll-bar-width window)
+                      0))
+                 (box-left (+ left-x left-scroll-width))
+                 (box-right (- right-x right-scroll-width))
+                 (right-inclusive (- box-right 1))
+                 (graphical? (frame-graphical? frame)))
+            ;; Outside any interesting column?
+            (if (or (< x box-left) (> x right-inclusive))
+                'vertical-scroll-bar
+                (let* ((lmargin-width (* (%window-left-margin-cols window)
+                                         cell-w))
+                       (rmargin-width (* (%window-right-margin-cols window)
+                                         cell-w))
+                       (text-left (window-box-left window))
+                       (text-right (+ text-left (window-box-width window)))
+                       (left-fringe (window-left-fringe-width window))
+                       (right-fringe (window-right-fringe-width window)))
+                  (cond
+                   ;; A graphical frame draws a window's edge border for
+                   ;; a non-rightmost window without scroll bars within
+                   ;; one character width of the right edge.
+                   ((and graphical?
+                         (not right-scrollbar?)
+                         (not left-scrollbar?)
+                         (not rightmost?)
+                         (< (abs (- x right-inclusive)) grabbable-width))
+                    'vertical-line)
+                   ;; A text terminal's vertical border is the last
+                   ;; character cell of a non-rightmost window.
+                   ((and (not graphical?)
+                         (not rightmost?)
+                         (> x (- right-inclusive ux)))
+                    'vertical-line)
+                   ((< x text-left)
+                    (if (and (> lmargin-width 0)
+                             ;; Fringes are outside margins in this tree
+                             ;; (`window-box-left` adds fringe then margin).
+                             (>= x (+ box-left left-fringe)))
+                        'left-margin
+                        'left-fringe))
+                   ((>= x text-right)
+                    (if (and (> rmargin-width 0)
+                             (< x (- right-inclusive right-fringe)))
+                        'right-margin
+                        'right-fringe))
+                   (else 'text)))))))))
+
+    (define (window-from-coordinates frame x y)
+      ;; GNU Emacs's `window_from_coordinates` (`window.c:1687`) without
+      ;; the toolkit menu/tab toolbar windows this tree does not have:
+      ;; the first window of FRAME whose rectangle contains pixel (X, Y),
+      ;; with the part of that window the point is on. Answers
+      ;; `(WINDOW . PART)', or `(#f . nothing)' when no window contains
+      ;; the point (the frame's top margin and outside every window).
+      ;;--------------------------------------------------------------
+      (let loop ((rest (window-list frame)))
+        (if (null? rest)
+            (cons #f 'nothing)
+            (let ((part (coordinates-in-window (car rest) x y)))
+              (if (eq? part 'nothing)
+                  (loop (cdr rest))
+                  (cons (car rest) part))))))
 
     (define (%frame-total-scroll-bar-cols frame)
       ;; Every bar column in FRAME's window tree - what this tree's

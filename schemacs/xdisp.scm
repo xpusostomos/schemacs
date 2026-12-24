@@ -187,6 +187,7 @@
          ;; separator is drawn between side-by-side windows at all.
          frame-has-vertical-scroll-bars?
          frame-top-margin
+         coordinates-in-window window-from-coordinates
          *current-buffer*
          frame-menu-bar-items set!frame-menu-bar-items
          frame-menu-bar-items-used set!frame-menu-bar-items-used
@@ -4725,271 +4726,58 @@ buffer size, the line number and the column number."
                         ;; window: the last row that fits ends it
                         (+ pos (cdr (list-ref slices (- fits 1)))))))))))
 
-    (define (%last-visible-row-position window start tab-y last-visible-y)
-      ;; GNU Emacs's POS t for `pos-visible-in-window-p`: "the first
-      ;; position displayed on the last visible screen line in WINDOW, or
-      ;; the end-of-buffer position, whichever comes first."
-      ;;
-      ;; The walk is this renderer's own, a row at a time from the
-      ;; window's start, accumulating the heights the rows are drawn at.
-      ;; The answer is the first position of the last row whose top is
-      ;; above the text area's bottom - or ZV, when the buffer ends
-      ;; before the window does, because then the end of the text is on
-      ;; that last row. Measured on Emacs 31.1 in a window with 16 text
-      ;; rows: a 100-line buffer answers the start of row 15, and a
-      ;; five-line buffer answers `point-max'.
-      ;;--------------------------------------------------------------
-      (let ((ed (window-buffer window)))
-        (let loop ((line-start start) (y tab-y) (last #f))
-          (if (not line-start)
-              (buffer-z ed)
-              (let* ((texts (line-display-texts ed line-start))
-                     (slices (%window-line-slices window texts line-start)))
-                (if (null? slices)
-                    (buffer-z ed)
-                    (let inner ((rest slices) (row-y y) (row-start line-start)
-                                (last last))
-                      (cond
-                       ((null? rest)
-                        (let ((next (line-next-start ed line-start)))
-                          (if next
-                              (loop next row-y last)
-                              (buffer-z ed))))
-                       ((>= row-y last-visible-y)
-                        (or last (buffer-beg ed)))
-                       (else
-                        (let* ((slice (car rest))
-                               (metrics (row-metrics
-                                         ed (+ line-start (car slice))
-                                         (- (cdr slice) (car slice))
-                                         (null? (cdr rest)))))
-                          (inner (cdr rest)
-                                 (+ row-y (cdr metrics))
-                                 (if (null? (cdr rest))
-                                     #f
-                                     (+ line-start (car (cadr rest))))
-                                 row-start)))))))))))
-
-    (define (%pos-visible-geometry window pos cw ch tab-y window-top-y)
-      ;; X, Y and the row's geometry for POS in WINDOW - the numbers
-      ;; `pos_visible_p` (`xdisp.c:1693`) computes and
-      ;; `pos-visible-in-window-p` returns, as
-      ;; `(X Y TOP-Y BOTTOM-Y ROW-ASCENT SCREEN-ROW)`.
-      ;;
-      ;; **The matrix answers when it can.** A drawn row carries the y it
-      ;; was laid out at and its own height (`w->current_matrix`), which
-      ;; is what Emacs reads; `window-pixel-y` lays the rows above out
-      ;; again to reach the same numbers when the matrix is not current.
-      ;;
-      ;; The row's own metrics are needed either way: a row is as tall
-      ;; as its tallest face (`compute_line_metrics`), which is what
-      ;; `row-metrics` answers, and `text-scale-mode` is what makes that
-      ;; differ from the frame's character height. X is the glyph's
-      ;; display column within its *row* (a continuation row starts at
-      ;; column zero) times the frame's character width; a hscrolled
-      ;; window subtracts its scroll from the display column, which is
-      ;; what `pos_visible_p` does at the end. The y of the glyph itself
-      ;; is the row's top plus the row's ascent less the glyph's own -
-      ;; zero when the row has one face.
-      ;;
-      ;; **Not carried**: line-number glyphs (`display-line-numbers` is
-      ;; not ported), display vectors, and bidi reordering, so a
-      ;; position inside a `display` property that is several glyphs
-      ;; long is measured at the text's own column rather than at the
-      ;; vector's last glyph. Named in DEPARTURES.md.
-      ;;--------------------------------------------------------------
-      (let* ((ed (window-buffer window))
-             (line-start (text-editor-get-start-of-line ed pos))
-             ;; a window start inside this line - see the same binding in
-             ;; `cursor-screen-position`
-             (layout-start (window-layout-start window line-start))
-             (column (- pos layout-start))
-             (texts (line-display-texts ed layout-start))
-             (slices (%window-line-slices window texts layout-start)))
-        (if (null? slices)
-            #f
-            (let* ((k (%row-of-position window layout-start column))
-                   (slice (and (< k (length slices))
-                               (list-ref slices k))))
-              (if (not slice)
-                  #f
-                  (let* ((from (car slice))
-                         (to (cdr slice))
-                         (metrics (row-metrics ed (+ layout-start from)
-                                               (- to from)
-                                               (= k (- (length slices) 1))))
-                         (base-row (rows-above-in-window window line-start))
-                         (screen-row (+ (or base-row
-                                            (rows-above window line-start))
-                                        k))
-                         ;; **The matrix gives the pixel position.** A
-                         ;; glyph row carries the y it was laid out at and
-                         ;; its own height; the old walk multiplied a row
-                         ;; index by the frame's line height, which is a
-                         ;; different number once a face has scaled the
-                         ;; row or the allocation has a partial row.
-                         (coords (%window-position-pixel-coords window pos))
-                         (row (and coords
-                                   (%window-row-at-pixel-y window (car coords))))
-                         (top-y (if coords
-                                    (- (car coords)
-                                       (window-pixel-top window))
-                                    (+ tab-y
-                                       (window-pixel-y window screen-row))))
-                         (row-height (if row
-                                         (glyph-row-height row)
-                                         (cdr metrics)))
-                         (row-ascent (if row
-                                         (glyph-row-ascent row)
-                                         (car metrics)))
-                         (bottom-y (+ top-y row-height))
-                         (h (%window-hscroll window))
-                         (x (if coords
-                                (- (cdr coords)
-                                   (window-box-left window))
-                                (if (> h 0)
-                                    (* (- (list-ref
-                                           (line-texts-offsets
-                                            texts 0 (vector-length texts))
-                                           column)
-                                          h)
-                                       cw)
-                                    (let ((offsets (line-texts-offsets
-                                                    texts from to)))
-                                      (* (list-ref offsets
-                                                   (max 0 (min (- column from)
-                                                               (- to from))))
-                                         cw)))))
-                         (char-ascent
-                          (if (and (>= column from) (< column to)
-                                   (< pos (buffer-z ed)))
-                              (car (face-metrics
-                                    (frame-output (window-frame window))
-                                    (attrs-at-buffer-position ed pos)))
-                              row-ascent))
-                         (y (max (+ top-y (max 0 (- row-ascent char-ascent)))
-                                 window-top-y)))
-                    (list x y top-y bottom-y row-ascent screen-row)))))))
-
-    (define (%pos-visible-answer window pos cw ch tab-y window-top-y
-                                 last-visible-y partially)
-      ;; The answer `Fpos_visible_in_window_p` builds (`window.c:2046`):
-      ;; nil for a position out of view, `t` for a fully visible one
-      ;; without PARTIALLY, and otherwise the coordinates - two elements
-      ;; when the character is fully visible, six when its row is cut off
-      ;; at the top or bottom, which is the case
-      ;; `show-paren-context-when-offscreen` asks about.
-      ;;--------------------------------------------------------------
-      (let ((geometry (%pos-visible-geometry window pos cw ch tab-y
-                                             window-top-y)))
-        (and geometry
-             (let* ((x (list-ref geometry 0))
-                    (y (list-ref geometry 1))
-                    (top-y (list-ref geometry 2))
-                    (bottom-y (list-ref geometry 3))
-                    (screen-row (list-ref geometry 5))
-                    (rtop (max 0 (- window-top-y top-y)))
-                    (rbot (max 0 (- bottom-y last-visible-y)))
-                    (rowh (max 0 (- (min bottom-y last-visible-y)
-                                    (max top-y window-top-y))))
-                    (visible? (if (< top-y window-top-y)
-                                  (> bottom-y window-top-y)
-                                  (< top-y last-visible-y)))
-                    (fully? (and (= rtop 0) (= rbot 0))))
-               (cond ((not visible?) #f)
-                     ((not partially) (and fully? #t))
-                     (fully? (list x y))
-                     (else (list x y rtop rbot rowh screen-row)))))))
-
     (define (pos-visible-in-window-p position . args)
       ;; GNU Emacs's `pos-visible-in-window-p` (`window.c:1977`): "Return
       ;; non-nil if position POS is currently on the frame in WINDOW."
       ;;
-      ;; POS defaults to WINDOW's point and WINDOW to the selected one.
-      ;; A position is visible when its *row* is - fully visible when
-      ;; the row lies wholly inside the text area (`it.last_visible_y`,
-      ;; the window's pixel height less its mode line), and with
-      ;; PARTIALLY non-nil a row cut off at the bottom answers its
-      ;; coordinates with the off-window heights as four more elements.
-      ;; PARTIALLY nil answers nil for a row that is only partly visible,
-      ;; as the C's `fully_p` test does (`window.c:2040`):
-      ;;
-      ;;     fully_p = !rtop && !rbot;
-      ;;     if (!NILP (partially) || fully_p) in_window = Qt;
-      ;;
-      ;; **POS t is the position the docstring describes**: the first
-      ;; position of the last visible screen line, or the end of the
-      ;; buffer when it comes first, and its answer is that position's
-      ;; visibility.
-      ;;
-      ;; **A position is visible although horizontally scrolled out**
-      ;; (`pos_visible_p`'s final `*x -= hscroll * column_width` only
-      ;; moves X; it does not test it) - POS 1 of a window scrolled ten
-      ;; columns right answers `(-10 0)` in Emacs 31.1, measured.
+      ;; This is the C's whole body: POS t becomes -1, POS nil is the
+      ;; window's point, a marker is coerced with `fix_position`, the
+      ;; bounds test is the C's, and the geometry comes from the ported
+      ;; `pos_visible_p` iterator walk in `pos-visible-p`. PARTIALLY
+      ;; non-nil answers `(X Y)` when the character is fully visible and
+      ;; `(X Y RTOP RBOT ROWH VPOS)` when its row is cut off; PARTIALLY
+      ;; nil answers `t` only for a fully visible character.
       ;;
       ;; **No frame is Emacs's no-redisplay answer**: a batch run has a
-      ;; frame but has never laid glyphs out, so its answer is nil.
-      ;; This tree's headless processes (the suites) have no current
-      ;; frame at all, and asking `(selected-window)' on `#f' was an
-      ;; error before. `blink-matching-open' asks this from cc-mode's
-      ;; electric commands, which run in exactly such a process, so the
-      ;; nil answer is what Emacs gives and what callers can rely on.
-      ;;
-      ;; **The crossing row is laid out and clipped**, as Emacs does
-      ;; it: `display-window!` builds the row whose top is above the
-      ;; text area's bottom and whose bottom crosses it (`try_window`'s
-      ;; loop), and `write-glyphs!`/`clear-end-of-line!` clip a text
-      ;; row's ink to the window's text area. So the six-element answer
-      ;; describes a sliver the screen really shows. The Gtk backend
-      ;; draws every row one cell high today (per-face fonts are named
-      ;; in DEPARTURES.md); a terminal's rows cannot cross.
+      ;; frame but has never laid glyphs out, so `pos-visible-p` answers
+      ;; #f; this tree's headless processes (the suites) have no current
+      ;; frame at all, so the nil answer comes from the missing window,
+      ;; as `selected-window` on #f would have raised before.
       ;;--------------------------------------------------------------
       (let* ((window (if (and (pair? args) (car args))
                          (car args)
                          (and (*current-frame*) (selected-window))))
              (partially (and (pair? args) (pair? (cdr args)) (cadr args))))
         (and window
-             (let* ((frame (window-frame window))
-                    (ed (window-buffer window))
-                    (cw (frame-char-width frame))
-                    (ch (frame-char-height frame))
-                    (tab-y (* (window-tab-line-height window) ch))
-                    (window-top-y tab-y)
-                    ;; `window_text_bottom_y`: the window's pixel height
-                    ;; less its mode line. Measured on a 16-row window:
-                    ;; rows 0..15 are inside, row 16 is not.
-                    (last-visible-y (+ tab-y (window-box-height window)))
+             (let* ((ed (window-buffer window))
                     (start (window-start window))
-                    (beg (buffer-beg ed))
-                    (zv (buffer-z ed)))
-               ;; A frame with no display has never laid a glyph out -
-               ;; Emacs's `FRAME_INITIAL_P` answers nil before any of
-               ;; this (`xdisp.c:1703`), which is the batch frame's
-               ;; answer; a frame that a suite makes without a display
-               ;; has the same nothing behind it.
-               (and (frame-output frame)
-                    (>= start beg)
-                    (<= start zv)
-                    (let ((pos (cond ((eq? position #t)
-                                      (%last-visible-row-position
-                                       window start tab-y last-visible-y))
-                                     ((not position) (window-point window))
-                                     ((markerp position)
-                                      (marker-position position))
-                                     ((integer? position) position)
-                                     (else
-                                      (error "Wrong type argument: integer-or-marker-p")))))
-                      ;; `pos_visible_p` also resets a window start
-                      ;; outside [BEGV, ZV] to BEGV, but the C's caller
-                      ;; has already refused that window
-                      ;; (`window.c:2011`), so a position below the
-                      ;; start is simply not visible.
-                      (and (integer? pos)
-                           (>= pos start)
-                           (<= pos zv)
-                           (%pos-visible-answer window pos cw ch tab-y
-                                                window-top-y last-visible-y
-                                                partially))))))))
+                    (posint (cond ((eq? position #t) -1)
+                                  ((emacs-nil? position)
+                                   (window-point window))
+                                  ((markerp position)
+                                   (marker-position position))
+                                  ((integer? position) position)
+                                  (else
+                                   (error "Wrong type argument: integer-or-marker-p")))))
+               (and (or (eq? position #t)
+                        (and (>= posint start)
+                             (<= posint (buffer-zv ed))))
+                    (>= start (buffer-begv ed))
+                    (<= start (buffer-zv ed))
+                    (let ((answer (pos-visible-p window posint)))
+                      (and answer
+                           (let* ((x (list-ref answer 0))
+                                  (y (list-ref answer 1))
+                                  (rtop (list-ref answer 2))
+                                  (rbot (list-ref answer 3))
+                                  (rowh (list-ref answer 4))
+                                  (vpos (list-ref answer 5))
+                                  (fully? (and (= rtop 0) (= rbot 0))))
+                             (if (not partially)
+                                 (and fully? #t)
+                                 (if fully?
+                                     (list x y)
+                                     (list x y rtop rbot rowh vpos)))))))))))
 
     (define (%row-pixel-x-of-position row position)
       ;; The pixel x, relative to ROW's left edge, at which POSITION is
@@ -15609,6 +15397,211 @@ buffer size, the line number and the column number."
                            (grow-mini-window window (- height old))))
                     (not (= old (window-height window))))))))
 
+    (define (try-cursor-movement window)
+      ;; GNU Emacs's `try_cursor_movement` (`xdisp.c:19899`): "Try cursor
+      ;; movement in case text has not changed in window WINDOW, with
+      ;; window start STARTP." Returns `success', `cannot-use' or
+      ;; `must-scroll` (the C's enum). The common case is a command that
+      ;; only moved point: the rows in the current matrix are still right,
+      ;; so the cursor is placed in one of them and nothing is rebuilt.
+      ;;
+      ;; Named departures: no bidi, line numbers, overlay arrow,
+      ;; `show-trailing-whitespace' or `cursor_type_changed' checks - none
+      ;; exist in this tree's redisplay - and the partially-visible-row
+      ;; branch treats a row cut off at the edge as `must-scroll' rather
+      ;; than reproducing `cursor_row_fully_visible_p`'s preference
+      ;; arithmetic (its default arm is false for the same rows).
+      ;;--------------------------------------------------------------
+      (let* ((buffer (window-buffer window))
+             (matrix (window-current-matrix window))
+             (pt (window-point window))
+             (startp (let ((s (%window-start window)))
+                       (and s (marker-position s)))))
+        (if (or (not matrix)
+                (not startp)
+                (< pt startp)
+                (buffer-clip-changed buffer)
+                (update-mode-lines?)
+                (windows-or-buffers-changed?)
+                (window-minibuffer-p window)
+                ;; No overlay-arrow in this tree's redisplay.
+                )
+            'cannot-use
+            (with-current-buffer buffer
+              (let* ((rows (glyph-matrix-rows matrix))
+                     (nrows (glyph-matrix-nrows matrix))
+                     (frame (window-frame window))
+                     (cell-h (max 1 (frame-char-height frame)))
+                     (this-scroll-margin (%window-scroll-margin-pixels window))
+                     (top-margin-y (+ (window-box-top window)
+                                      this-scroll-margin))
+                     (last-y (- (+ (window-box-top window)
+                                   (window-box-height window))
+                                this-scroll-margin))
+                     (row-at (lambda (i)
+                               (and (>= i 0) (< i nrows)
+                                    (glyph-matrix-row-ref matrix i))))
+                     (row-bottom (lambda (row)
+                                   (+ (glyph-row-y row)
+                                      (glyph-row-height row))))
+                     (last-point (window-last-point window))
+                     (start-vpos (window-cursor-vpos window))
+                     (rc 'cannot-use)
+                     (scroll-p #f)
+                     (must-scroll #f)
+                     (row-index #f)
+                     (row #f))
+                ;; Start with the row the cursor was displayed during the
+                ;; last accurate redisplay. Give up if that row is not
+                ;; valid.
+                (if (or (< start-vpos 0) (>= start-vpos nrows))
+                    (set! rc 'must-scroll)
+                    (let ((r (row-at start-vpos)))
+                      (if (or (not r) (not (glyph-row-enabled? r)))
+                          (set! rc 'must-scroll)
+                          (begin
+                            (set! row-index start-vpos)
+                            (set! row r)))))
+                (when (eq? rc 'cannot-use)
+                  (cond
+                   ((> pt last-point)
+                    ;; Point has moved forward.
+                    (let loop ((i row-index))
+                      (let ((r (row-at i)))
+                        (if (and r
+                                 (< (glyph-row-maxpos r) pt)
+                                 (< (row-bottom r) last-y))
+                            (loop (+ i 1))
+                            (begin (set! row-index i) (set! row r)))))
+                    ;; If the end position of a row equals the start
+                    ;; position of the next row, and PT is at that
+                    ;; position, prefer the next line.
+                    (let loop ((i row-index))
+                      (let ((r (row-at i))
+                            (next (row-at (+ i 1))))
+                        (if (and r next
+                                 (< (row-bottom r) last-y)
+                                 (= (glyph-row-maxpos r) pt)
+                                 (>= (glyph-row-minpos next) pt)
+                                 (not (cursor-row-p r pt)))
+                            (loop (+ i 1))
+                            (begin (set! row-index i) (set! row r)))))
+                    (let ((r (row-at row-index)))
+                      (when (and r
+                                 (or (> (row-bottom r) last-y)
+                                     (> pt (glyph-row-maxpos r))
+                                     (and (= (row-bottom r) last-y)
+                                          (= pt (glyph-row-maxpos r))
+                                          (not (glyph-row-ends-at-zv? r))
+                                          (not (glyph-row-ends-in-middle-of-char? r)))))
+                        (set! scroll-p #t))))
+                   ((< pt last-point)
+                    ;; Cursor has to be moved backward. PT >= STARTP
+                    ;; because of the outer test.
+                    (let loop ((i row-index))
+                      (let ((r (row-at i))
+                            (prev (row-at (- i 1))))
+                        (if (and r
+                                 (or (> (glyph-row-minpos r) pt)
+                                     (and (= (glyph-row-minpos r) pt)
+                                          (or (glyph-row-starts-in-middle-of-char? r)
+                                              (and prev
+                                                   (glyph-row-ends-in-newline-from-string? prev)))))
+                                 (or (> (glyph-row-y r) top-margin-y)
+                                     (= startp (buffer-begv buffer)))
+                                 (> i 0)
+                                 prev)
+                            (loop (- i 1))
+                            (begin (set! row-index i) (set! row r)))))
+                    ;; If we walked off the first row, restart there.
+                    (when (or (not row) (< row-index 0))
+                      (set! row-index 0)
+                      (set! row (row-at 0)))
+                    ;; Due to newlines in overlay strings, skip forward
+                    ;; over overlay strings.
+                    (let loop ((i row-index))
+                      (let ((r (row-at i))
+                            (next (row-at (+ i 1))))
+                        (if (and r next
+                                 (< (row-bottom r) last-y)
+                                 (= (glyph-row-maxpos r) pt)
+                                 (not (cursor-row-p r pt)))
+                            (loop (+ i 1))
+                            (begin (set! row-index i) (set! row r)))))
+                    (let ((r (row-at row-index)))
+                      (when (and r
+                                 (or (and (< (glyph-row-y r) top-margin-y)
+                                          (not (= startp (buffer-begv buffer))))
+                                     (> (row-bottom r) last-y)
+                                     (> pt (glyph-row-maxpos r))
+                                     (and (= (row-bottom r) last-y)
+                                          (= pt (glyph-row-maxpos r))
+                                          (not (glyph-row-ends-at-zv? r))
+                                          (not (glyph-row-ends-in-middle-of-char? r)))))
+                        (set! scroll-p #t))))
+                   (else
+                    ;; Cursor did not move. So don't scroll even if the
+                    ;; cursor line is partially visible, as it was so
+                    ;; before.
+                    (set! rc 'success)))
+                  (if (or (not row)
+                          (and (< pt (glyph-row-minpos row))
+                               (or (= row-index 0)
+                                   (= (glyph-row-maxpos (row-at (- row-index 1)))
+                                      (glyph-row-minpos row))))
+                          (> pt (glyph-row-maxpos row)))
+                      (begin
+                        (set! rc 'must-scroll)
+                        (set! must-scroll #t))
+                      #f)
+                  (cond
+                   (must-scroll #f)
+                   ((and (not (eq? rc 'success))
+                         (row-partially-visible-p
+                          window row
+                          (+ (window-box-top window)
+                             (window-box-height window)))
+                         (not (and (>= (glyph-row-y row) top-margin-y)
+                                   (<= (row-bottom row) last-y))))
+                    ;; The cursor's row is cut off at an edge. The C
+                    ;; decides by `cursor_row_fully_visible_p' and the
+                    ;; scroll margin; with the default preferences that
+                    ;; means scroll, except for a row taller than the
+                    ;; window where it tries `set_cursor_from_row' first.
+                    (if (and (= pt (glyph-row-maxpos row))
+                             (not (glyph-row-ends-at-zv? row))
+                             (not (glyph-row-ends-in-middle-of-char? row)))
+                        (set! rc 'must-scroll)
+                        (if (> (glyph-row-height row) (window-box-height window))
+                            (set! rc 'must-scroll)
+                            (if (set-cursor-from-row window row matrix 0 0 0 0)
+                                (if (and (>= (glyph-row-y row) top-margin-y)
+                                         (<= (row-bottom row) last-y))
+                                    (set! rc 'success)
+                                    (set! rc 'must-scroll))
+                                (set! rc 'must-scroll)))))
+                   (scroll-p
+                    (set! rc 'must-scroll))
+                   (else
+                    ;; Place the cursor in this row (or the next rows
+                    ;; that start at PT).
+                    (let loop ((i row-index))
+                      (let ((r (row-at i)))
+                        (if (not r)
+                            (set! rc 'must-scroll)
+                            (if (set-cursor-from-row window r matrix 0 0 0 0)
+                                (set! rc 'success)
+                                (let ((ni (+ i 1))
+                                      (nr (row-at (+ i 1))))
+                                  (if (and nr
+                                           (< (row-bottom r) last-y)
+                                           (= (glyph-row-minpos nr) pt)
+                                           (cursor-row-p nr pt))
+                                      (loop ni)
+                                      (set! rc 'must-scroll))))))))))
+                rc)))))
+
+
     (define (render! frame)
       ;; Draw every window, then the echo area, then place the terminal
       ;; cursor at the selected window's point. Each window has its own
@@ -15894,7 +15887,22 @@ buffer size, the line number and the column number."
                     ;; A window with no buffer is never fresh - there is
                     ;; nothing to be fresh *about* - and `window-outdated?`
                     ;; has no buffer to ask either.
-                    (unless (and (window-buffer w) (window-matrix-valid? w))
+                    (if (and (window-buffer w)
+                             (window-matrix-valid? w)
+                             ;; Text unchanged and the matrix up to date:
+                             ;; the cursor may still have moved.
+                             ;; `try_cursor_movement` places it in the
+                             ;; current matrix's rows and updates the
+                             ;; window's accurate mark; only when it cannot
+                             ;; (or says a scroll is needed) does the full
+                             ;; path below run, as in `redisplay_window`.
+                             (let ((rc (try-cursor-movement w)))
+                               (if (eq? rc 'success)
+                                   (begin
+                                     (mark-window-display-accurate-1 w #t)
+                                     #t)
+                                   #f)))
+                        #f
                       ;; **The matrix has room for the smallest font**
                       ;; (`required_matrix_height`): a buffer scaled down
                       ;; fits more lines in the same pixels than the
@@ -16013,46 +16021,65 @@ buffer size, the line number and the column number."
           ;; unset marker - and the line scan raised "Wrong type argument
           ;; in position 2: #f".
           (when (and selected (window-buffer selected))
-            (let ((at (cursor-screen-position selected)))
-              (when at
+            (let* ((matrix (window-current-matrix selected))
+                   ;; **The cursor's own matrix coordinates** - the C's
+                   ;; `w->cursor` (set by `set_cursor_from_row`), which
+                   ;; `update_window` copies into the output cursor and
+                   ;; `display_and_set_cursor` paints. Only fall back to
+                   ;; the old screen-position walk when no row claimed
+                   ;; the cursor (a matrix the redisplay did not build
+                   ;; in this pass).
+                   (vpos (window-cursor-vpos selected))
+                   (m-row (and matrix
+                               (>= vpos 0)
+                               (< vpos (glyph-matrix-nrows matrix))
+                               (glyph-matrix-row-ref matrix vpos)))
+                   (state
+                    (cond
+                     ((and m-row (glyph-row-enabled? m-row))
+                      (list (window-cursor-x selected)
+                            (window-cursor-y selected)
+                            vpos
+                            (window-cursor-hpos selected)))
+                     (else
+                      (let ((at (cursor-screen-position selected)))
+                        (when at
+                          (let* ((index (- (car at)
+                                           (window-body-top selected)))
+                                 (row (and matrix
+                                           (glyph-matrix-row-ref matrix index)))
+                                 (column (cdr at)))
+                            (list column
+                                  (or (and row (glyph-row-y row))
+                                      (window-to-frame-pixel-y
+                                       selected
+                                       (window-pixel-y selected index)))
+                                  index
+                                  (phys-cursor-hpos row column)))))))))
+              (when state
                 (let* ((buffer (window-buffer selected))
                        (cursor (get-window-cursor-type selected))
-                       ;; the row the cursor's point is on, in the matrix
-                       ;; `update-window!` has just marked current
-                       (index (- (car at) (window-body-top selected)))
-                       (matrix (window-current-matrix selected))
+                       (column (car state))
+                       (cursor-y (cadr state))
+                       (index (caddr state))
+                       (hpos (cadddr state))
                        (row (and matrix (glyph-matrix-row-ref matrix index)))
-                       (column (cdr at))
-                       ;; **`w->phys_cursor.hpos`**: the glyph the cursor
-                       ;; sits on, which is the one whose advance contains
-                       ;; the cursor's pixel x - an *index*, where this
-                       ;; used to hand the pixel offset on as one.
-                       (hpos (phys-cursor-hpos row column))
                        ;; the glyph under the cursor is the *row's*
-                       ;; (`get_phys_cursor_glyph`) - the row
-                       ;; `update-window!` has just marked current for
-                       ;; this window
+                       ;; (`get_phys_cursor_glyph`)
                        (glyph (phys-cursor-glyph row hpos))
                        ;; **`w->phys_cursor_width`, and the row's
                        ;; metrics**: `display_and_set_cursor`
                        ;; (`xdisp.c:35379`) sets `phys_cursor_ascent` and
                        ;; `phys_cursor_height` from the glyph *row* and
                        ;; leaves the width `draw_phys_cursor_glyph`'s
-                       ;; answer - the glyph's own advance. Frame-cell
-                       ;; sizes here are what made the cursor absurdly
-                       ;; small at a big text scale and absurdly big at a
-                       ;; small one.
+                       ;; answer - the glyph's own advance.
                        (cursor-width (phys-cursor-width row hpos))
                        (metrics (or (and row
                                          (cons (glyph-row-ascent row)
                                                (glyph-row-height row)))
                                     (let ((m (face-metrics (current-display)
                                                            (default-face-attrs))))
-                                      (cons (car m) (+ (car m) (cdr m))))))
-                       (cursor-y (or (and row (glyph-row-y row))
-                                     (window-to-frame-pixel-y
-                                      selected
-                                      (window-pixel-y selected index)))))
+                                      (cons (car m) (+ (car m) (cdr m)))))))
                   (note-phys-cursor!
                    frame
                    (current-display)
@@ -16254,7 +16281,7 @@ buffer size, the line number and the column number."
                             (+ cum (glyph-pixel-width
                                     (vector-ref glyphs i))))))))))))
 
-    (define (buffer-posn-from-coords window row column)
+    (define (%buffer-posn-from-coords-walk window row column)
       ;; GNU Emacs's `buffer_posn_from_coords' (`xdisp.c'): the buffer
       ;; position of the character at ROW and COLUMN within WINDOW, both
       ;; counted from the window's own top-left corner. This tree counts
@@ -16299,6 +16326,45 @@ buffer size, the line number and the column number."
                 (loop (+ r (length slices))
                       (line-next-start ed line-start)
                       (text-editor-get-end-of-line ed line-start))))))))))
+
+    (define (buffer-posn-from-coords window row column)
+      ;; GNU Emacs's `buffer_posn_from_coords` (`dispnew.c:6253`): the
+      ;; buffer position under window coordinates `(ROW, COLUMN)`. The
+      ;; coordinates given to this wrapper are window rows and columns
+      ;; from the top-left of the text area's first row; the geometry is
+      ;; the glyph matrix's when it is current - the row's real pixel y
+      ;; (`row->y` accounts for scaled faces) and the glyph advances of
+      ;; its row (`%buffer-posn-from-pixels`) - so a click in a tall or
+      ;; proportional row lands on the glyph actually under it.
+      ;;
+      ;; A window whose matrix has not been built falls back to the line
+      ;; walk (`%buffer-posn-from-coords-walk`), which is the same rule
+      ;; over the text layout for a headless or not-yet-drawn window.
+      ;;--------------------------------------------------------------
+      (let* ((matrix (and (window-current-matrix window)
+                          (window-matrix-valid? window)
+                          (window-current-matrix window)))
+             (rows (and matrix (glyph-matrix-rows matrix)))
+             (nrows (if rows (vector-length rows) 0)))
+        (if (and rows (integer? row) (>= row 0) (integer? column) (>= column 0))
+            (let loop ((i 0) (r 0) (last-end #f))
+              (cond
+               ((>= i nrows)
+                (or last-end (window-start window)))
+               (else
+                (let ((prow (vector-ref rows i)))
+                  (if (and prow (glyph-row-enabled? prow))
+                      (if (= r row)
+                          (let* ((unit (max 1 (frame-char-width (window-frame window))))
+                                 (x (+ (glyph-row-x prow) (* column unit))))
+                            (%buffer-posn-from-pixels
+                             window (glyph-row-y prow) x))
+                          (loop (+ i 1) (+ r 1)
+                                (or (and (display-pos-pos (glyph-row-end prow))
+                                         (display-pos-pos (glyph-row-end prow)))
+                                    last-end)))
+                      (loop (+ i 1) r last-end))))))
+            (%buffer-posn-from-coords-walk window row column))))
 
     (define (%tab-line-string-at line pos)
       ;; The tab line's string that POS was drawn from, and POS's index in
@@ -16377,237 +16443,145 @@ buffer size, the line number and the column number."
                                                 #f))))
         (or explicit 'left-to-right)))
 
-    (define (posn-at-x-y x y frame)
-      ;; GNU Emacs's `posn-at-x-y' (`keyboard.c:13009'), which is
-      ;; `make_lispy_position' with a timestamp of 0 and the frame's
-      ;; default text area: the *position list* a mouse event carries,
-      ;;
-      ;;   (WINDOW AREA-OR-POS (X . Y) TIMESTAMP)
-      ;;
-      ;; which the `posn-' accessors in `subr.sld' walk.
-      ;;
-      ;; **X and Y are pixels, and everything below is cells**, so this
-      ;; is where the display is asked how big a cell is. Emacs's
-      ;; `window_from_coordinates' takes pixels and converts against each
-      ;; window's own edges; a cell is one column and one row of the
-      ;; frame here, for every window in it.
-      ;;
-      ;; The window is found by its own screen rectangle, which every
-      ;; window carries (`window-top', `window-left', `window-width',
-      ;; `window-height' - Emacs's `w->top_line' and its neighbours). A
-      ;; response on its last row is the mode line, which is the one
-      ;; non-text area this tree has: a press on a border, a fringe or a
-      ;; scroll bar has no window here to be on, and Emacs's other area
-      ;; symbols are not answered.
+    (define (%line-string-position-at window line x-pixel)
+      ;; The character position of the glyph under X-PIXEL in a mode line
+      ;; or tab line string LINE drawn by `write-run!` for WINDOW, or #f
+      ;; when the pixel is outside the string. `write_run` draws one
+      ;; glyph per frame cell from `(window-left window)` cells, so the
+      ;; index is the cell offset from that origin - the C's
+      ;; `mode_line_string` glyph walk over a one-glyph-per-character
+      ;; row.
       ;;--------------------------------------------------------------
-      (let ((column (quotient (inexact->exact (round x))
-                              (column-width (current-display))))
-            (row (quotient (inexact->exact (round y))
-                           (line-height (current-display))))
-            (x-pixel (inexact->exact (round x)))
-            (y-pixel (inexact->exact (round y))))
-        (let loop ((rest (window-list frame)))
-          (cond
-           ((< row (frame-top-margin frame))
-            ;; **The menu bar and the tab bar.** GNU Emacs's
-            ;; `make_lispy_position` answers `(FRAME menu-bar (X . Y)
-            ;; TIME)' for a position in the frame's top margin, which is
-            ;; what `menu-bar-open-mouse` and `popup-menu` read - and
-            ;; `tab-bar` for the rows the tab bar occupies, which is what
-            ;; `tab-bar--event-to-item` reads. **The tab bar's rows are
-            ;; below the menu bar's** - `display_tab_bar` starts its
-            ;; iterator at `FRAME_MENU_BAR_LINES` (`xdisp.c:14717`).
-            (list frame
-                  (if (< row (- (frame-top-margin frame)
-                                (%frame-tab-bar-lines frame)))
-                      'menu-bar
-                      'tab-bar)
-                  (cons x y) 0))
-           ((null? rest)
-            ;; Outside every window: Emacs answers the frame, and the
-            ;; position of a frame is the frame.
-            (list frame #f (cons x y) 0))
-           (else
-            (let* ((w (car rest))
-                   (left (window-left w))
-                   (width (window-width w))
-                   (w-top-px (window-pixel-top w))
-                   (w-left-px (window-pixel-left w))
-                   (w-height-px (window-pixel-height w))
-                   (w-width-px (window-pixel-width w))
-                   (bar-px (if (window-vertical-scroll-bar-type w)
-                               (window-config-scroll-bar-width w)
-                               0))
-                   (bar-left (if (eq? (window-vertical-scroll-bar-type w) 'left)
-                                 w-left-px
-                                 (- (+ w-left-px w-width-px) bar-px))))
-              (if (and (>= y-pixel w-top-px)
-                       (< y-pixel (+ w-top-px w-height-px))
-                       (>= x-pixel w-left-px)
-                       (< x-pixel (+ w-left-px w-width-px)))
-                  ;; **The posn stores coordinates RELATIVE to the
-                  ;; window**, which is what `make_lispy_position` does
-                  ;; (`keyboard.c:5896`: "Pixel coordinates relative to
-                  ;; the window corner") and what `x_popup_menu_1` adds
-                  ;; the window's pixel edges back to; a text-area click
-                  ;; is relative to the text area's own corner
-                  ;; (`:5909`). Storing the frame pixels instead makes
-                  ;; every reader that adds an origin count them twice -
-                  ;; a mode-line menu opened a whole cell-size away from
-                  ;; the click.
-                  (cond
-                   ;; **`ON_VERTICAL_BORDER`: a line row's grabbable edge.**
-                   ;; `coordinates_in_window` tests the mode, header and
-                   ;; tab line rows *before* the scroll bar columns, and
-                   ;; answers `ON_VERTICAL_BORDER` for the one-column strip
-                   ;; at the window's edge - the part of the line that sits
-                   ;; over a toolkit scroll bar - "to be able to resize
-                   ;; windows horizontally in case we're using toolkit
-                   ;; scroll bars" (`window.c:1405-1418`). `note_mouse_
-                   ;; highlight` answers the horizontal-drag cursor for it
-                   ;; and the help string "drag-mouse-1: resize"
-                   ;; (`xdisp.c:37257`), and `[vertical-line down-mouse-1]`
-                   ;; is `mouse-drag-vertical-line`.
-                   ((and (or (and (> (window-tab-line-height w) 0)
-                                  (>= y-pixel w-top-px)
-                                  (< y-pixel (window-box-top w)))
-                             (and (>= y-pixel (+ (window-box-top w)
-                                                 (window-box-height w)))
-                                  (< y-pixel (+ w-top-px w-height-px))
-                                  (not (window-minibuffer-p w))))
-                         (let ((side (window-vertical-scroll-bar-type w)))
-                           (or (and (memq side '(#f right))
-                                    (window-right-border? w)
-                                    (= column (+ left width -1)))
-                               (and (eq? side 'left)
-                                    (not (window-leftmost? w))
-                                    (= column left)))))
-                    (list w 'vertical-line
-                          (cons (- x-pixel w-left-px) (- y-pixel w-top-px)) 0))
-                   ;; **The tab line.** GNU Emacs's `coordinates_in_window`
-                   ;; tests `WINDOW_WANTS_TAB_LINE_P` before the mode line
-                   ;; and answers `(WINDOW tab-line (X . Y) TIME OBJECT)`,
-                   ;; where OBJECT is the string drawn there and the
-                   ;; character in it - the same `posn-string` shape a click
-                   ;; on a display string gives, and the reason a tab can be
-                   ;; clicked at all: `current_active_maps` reads the
-                   ;; string's `keymap' property from it.
-                   ;;
-                   ;; The string is the one the last redisplay drew
-                   ;; (`window-last-tab-line`, this renderer's record of it),
-                   ;; so the answer agrees with what is on the screen.
-                   ((and (> (window-tab-line-height w) 0)
-                         (>= y-pixel w-top-px)
-                         (< y-pixel (window-box-top w)))
-                    (let* ((record (window-last-tab-line w))
-                           (line (and record (car record)))
-                           ;; The tab line is drawn across the window's
-                           ;; whole width from its left edge, fringes
-                           ;; included (`display_tab_bar`), so the
-                           ;; character under the pointer is measured
-                           ;; from there and not from the text area.
-                           (pos (- column left)))
-                      (if (and line (string? line)
-                               (>= pos 0) (< pos (string-length line)))
-                          (list w 'tab-line
-                                (cons (- x-pixel w-left-px)
-                                      (- y-pixel w-top-px)) 0
-                                (%tab-line-string-at line pos))
-                          (list w 'tab-line
-                                (cons (- x-pixel w-left-px)
-                                      (- y-pixel w-top-px)) 0))))
-                   ((and (>= y-pixel (+ (window-box-top w)
-                                        (window-box-height w)))
-                         (< y-pixel (+ w-top-px w-height-px))
-                           ;; **A minibuffer window has no mode line**, so
-                           ;; its one row is text - GNU Emacs's
-                           ;; `coordinates_in_window` asks
-                           ;; `WINDOW_WANTS_MODELINE_P`, which is false for
-                           ;; `MINI_WINDOW_P`. Reporting `mode-line` here
-                           ;; is what made a click on the prompt a click on
-                           ;; nothing: `posn-point` is nil for that area, so
-                           ;; the prompt was selected but point never moved
-                           ;; in it.
-                           (not (window-minibuffer-p w)))
-                    ;; **The mode line's string is the event's object**,
-                    ;; which is GNU Emacs's `store_mode_line_string`
-                    ;; (`xdisp.c`): the redisplay records each string it
-                    ;; lays down in the glyph row, so a click's position
-                    ;; carries `(STRING . CHARPOS)` and
-                    ;; `current_active_maps` can read that string's
-                    ;; `keymap`/`local-map` properties. Without it every
-                    ;; mode-line item looked like plain mode line and
-                    ;; nothing in `bindings.el` was clickable.
-                    (let* ((record (window-last-mode-line w))
-                           (line (and record (car record)))
-                           ;; The mode line spans the window's pixels
-                           ;; (`display_mode_line`), fringes and all.
-                           (pos (- column left)))
-                      (if (and line (string? line)
-                               (>= pos 0) (< pos (string-length line)))
-                          (list w 'mode-line
-                                (cons (- x-pixel w-left-px)
-                                      (- y-pixel w-top-px)) 0
-                                (cons line pos))
-                          (list w 'mode-line
-                                (cons (- x-pixel w-left-px)
-                                      (- y-pixel w-top-px)) 0))))
-                   ;; **The scroll bar columns answer the bar only below
-                   ;; the lines above.** `coordinates_in_window` tests
-                   ;; the mode line and tab line *first*
-                   ;; (`window.c:1396-1418`) and the scroll bar columns
-                   ;; after them (`:1466`), so a point in the bar columns
-                   ;; on the mode line row is a mode-line point - the
-                   ;; mode line is drawn across the bar area, and clicking
-                   ;; there drags the window edge. The toolkit widget
-                   ;; really is over the body columns, so a real click
-                   ;; never reaches here; a posn asked for from Lisp does.
-                   ((and (> bar-px 0)
-                         (>= x-pixel bar-left)
-                         (< x-pixel (+ bar-left bar-px)))
-                    (list w 'vertical-scroll-bar
-                          (cons (- x-pixel w-left-px) (- y-pixel w-top-px))
-                          0))
-                   ;; **A text row's border column.** With no scroll
-                   ;; bars the vertical border is the window's last
-                   ;; column, and `coordinates_in_window` answers
-                   ;; `ON_VERTICAL_BORDER` for it (`window.c:1448-1453`) -
-                   ;; the horizontal-drag handle.
-                   ((and (not (window-vertical-scroll-bar-type w))
-                         (window-right-border? w)
-                         (let* ((display (frame-output (window-frame w)))
-                                (graphical (and display
-                                                (window-system-display? display)))
-                                (border-x
-                                 (if graphical
-                                     (+ (window-box-left w)
-                                        (window-box-width w))
-                                     (- (+ w-left-px w-width-px) 1))))
-                           (and (>= x-pixel border-x)
-                                (< x-pixel (+ border-x 1)))))
-                    (list w 'vertical-line
-                          (cons (- x-pixel w-left-px) (- y-pixel w-top-px))
-                          0))
-                   ;; **The fringes.** `coordinates_in_window`
-                   ;; answers `ON_LEFT_FRINGE`/`ON_RIGHT_FRINGE` for the
-                   ;; gutter pixels (`window.c:1465`), before the text
-                   ;; area's own mapping. They are pixels, not columns:
-                   ;; an 8-pixel fringe is narrower than a zoomed cell.
-                   ((< x-pixel (window-box-left w))
-                    (list w 'left-fringe
-                          (cons (- x-pixel w-left-px)
-                                (- y-pixel (window-box-top w))) 0))
-                   ((>= x-pixel (+ (window-box-left w)
-                                   (window-box-width w)))
-                    (list w 'right-fringe
-                          (cons (- x-pixel w-left-px)
-                                (- y-pixel (window-box-top w))) 0))
-                   (else
-                    (list w (%buffer-posn-from-pixels w y-pixel x-pixel)
-                          (cons (- x-pixel (window-box-left w))
-                                (- y-pixel (window-box-top w)))
-                          0)))
-                  (loop (cdr rest)))))))))
+      (let* ((display (current-display))
+             (unit (max 1 (column-width display)))
+             (origin (* (window-left window) unit))
+             (pos (quotient (- x-pixel origin) unit)))
+        (and line (string? line)
+             (>= pos 0) (< pos (string-length line))
+             pos)))
+
+    (define (%margin-string-position-at window side x-pixel y-pixel)
+      ;; The string and character position at X-PIXEL in WINDOW's
+      ;; left/right margin area, or #f: the margin strings are drawn by
+      ;; `draw-row-margins!` from the row's `left-margin'/'right-margin'
+      ;; text one glyph per character, and the C's
+      ;; `marginal_area_string` returns the string object and glyph
+      ;; index for clicks on those glyphs. The answer is
+      ;; `(STRING . CHARPOS)`.
+      ;;--------------------------------------------------------------
+      (let* ((row (%window-row-at-pixel-y window y-pixel))
+             (text (and row
+                        (if (eq? side 'left-margin)
+                            (glyph-row-left-margin-text row)
+                            (glyph-row-right-margin-text row)))))
+        (and row text
+             (let* ((display (current-display))
+                    (unit (max 1 (frame-char-width (window-frame window))))
+                    (lc (%window-left-margin-cols window))
+                    (rc (%window-right-margin-cols window))
+                    (attrs (merge-face-ref 'margin (face-attributes-empty)))
+                    (origin (if (eq? side 'left-margin)
+                                (- (window-box-left window) (* lc unit))
+                                (+ (window-box-left window)
+                                   (window-box-width window))))
+                    (local (- x-pixel origin)))
+               (let loop ((k 0) (cum 0))
+                 (if (>= k (string-length text))
+                     #f
+                     (let ((w (max 1 (face-text-width display attrs
+                                                       (string (string-ref text k))))))
+                       (if (< local (+ cum w))
+                           (cons text k)
+                           (loop (+ k 1) (+ cum w))))))))))
+
+    (define (posn-at-x-y x y frame)
+      ;; GNU Emacs's `posn-at-x-y' (`keyboard.c:13594') -> `posn_at_x_y'
+      ;; -> `make_lispy_position' (`keyboard.c:5809`): the *position
+      ;; list* a mouse event carries,
+      ;;
+      ;;   (WINDOW AREA-OR-POS (X . Y) TIMESTAMP [STRING-INFO])
+      ;;
+      ;; which the `posn-' accessors in `subr.scm' walk.
+      ;;
+      ;; **The window and its part come from `coordinates-in-window`**
+      ;; (`window.c:1349`), over the pixel geometry the redisplay draws
+      ;; with: a click's part is text, mode line, tab line, fringe,
+      ;; margin, scroll bar or vertical border, and the coordinates
+      ;; stored are relative to that part's own corner exactly as the C
+      ;; builds them (window corner for non-text parts, text-area corner
+      ;; for text). The buffer position for text comes from the glyph
+      ;; matrix (`%buffer-posn-from-pixels`); mode/tab-line clicks carry
+      ;; the drawn string and character position, and margin clicks the
+      ;; margin string, as `mode_line_string`/`marginal_area_string` do.
+      ;;
+      ;; The posn shape is this tree's four fields plus an optional
+      ;; string-info object, a named departure from the C's full
+      ;; object/size fields (DEPARTURES.md).
+      ;;--------------------------------------------------------------
+      (let* ((x-pixel (inexact->exact (round x)))
+             (y-pixel (inexact->exact (round y)))
+             (display (current-display))
+             (line-h (max 1 (line-height display)))
+             (top-margin-px (* (frame-top-margin frame) line-h)))
+        (cond
+         ;; The tab bar (and, on a terminal, the menu bar) above every
+         ;; window: `make_lispy_position` answers the frame with the
+         ;; area symbol, as its toolkit/tab_bar branches do.
+         ((< y-pixel top-margin-px)
+          (list frame
+                (if (< y-pixel (* (- (frame-top-margin frame)
+                                     (%frame-tab-bar-lines frame))
+                                  line-h))
+                    'menu-bar
+                    'tab-bar)
+                (cons x y) 0))
+         (else
+          (let* ((hit (window-from-coordinates frame x-pixel y-pixel))
+                 (w (car hit))
+                 (part (cdr hit)))
+            (cond
+             ((not w)
+              ;; Outside every window: the frame and its own pixel
+              ;; coordinates, as the C's no-window arm.
+              (list frame #f (cons x y) 0))
+             (else
+              (let* ((wx (- x-pixel (window-pixel-left w)))
+                     (wy (- y-pixel (window-pixel-top w)))
+                     (text-x (- x-pixel (window-box-left w)))
+                     (text-y (- y-pixel (window-box-top w))))
+                (case part
+                  ((text)
+                   (list w (%buffer-posn-from-pixels w y-pixel x-pixel)
+                         (cons text-x text-y) 0))
+                  ((mode-line)
+                   (let* ((record (window-last-mode-line w))
+                          (line (and record (car record)))
+                          (pos (%line-string-position-at w line x-pixel)))
+                     (if pos
+                         (list w 'mode-line (cons wx wy) 0 (cons line pos))
+                         (list w 'mode-line (cons wx wy) 0))))
+                  ((tab-line)
+                   (let* ((record (window-last-tab-line w))
+                          (line (and record (car record)))
+                          (pos (%line-string-position-at w line x-pixel)))
+                     (if pos
+                         (list w 'tab-line (cons wx wy) 0
+                               (%tab-line-string-at line pos))
+                         (list w 'tab-line (cons wx wy) 0))))
+                  ((left-margin right-margin)
+                   (let ((info (%margin-string-position-at w part x-pixel y-pixel)))
+                     (if info
+                         (list w part (cons wx text-y) 0 info)
+                         (list w part (cons wx text-y) 0))))
+                  ((left-fringe right-fringe)
+                   (list w part (cons wx text-y) 0))
+                  ((vertical-scroll-bar)
+                   (list w 'vertical-scroll-bar (cons wx wy) 0))
+                  (else
+                   ;; `vertical-line` (the window edge) and anything else
+                   ;; a part symbol names: coordinates relative to the
+                   ;; window's corner.
+                   (list w part (cons wx wy) 0)))))))))))
 
     ;;----------------------------------------------------------------
     ;; What the pointer is over - `note_mouse_highlight` (`xdisp.c:37061`)
