@@ -8037,6 +8037,7 @@
     glyph-string-font
     glyph-string-font-not-found?
     glyph-string-for-overlaps
+    glyph-string-glyph-range
     glyph-string-height
     glyph-string-hl
     glyph-string-left-overhang

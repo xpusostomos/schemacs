@@ -13822,8 +13822,9 @@ buffer size, the line number and the column number."
             (let* ((x (glyph-row-x desired))
                    (end (+ x (%row-glyph-width des-vec des-used))))
               (when (> des-used 0)
-                (write-glyphs! display window desired 'text x
-                               des-vec des-used))
+                (draw-glyphs window (- x (window-box-left window))
+                             desired glyph-area-text 0 des-used
+                             draw-normal-text 0))
               (%clear-row-tail! window desired end limit)
               (values #t #f))
             ;; Same geometry: skip equal glyphs and write only changes.
@@ -13882,17 +13883,19 @@ buffer size, the line number and the column number."
                                 (set! x start-x)
                                 (set! broke? #t))
                               (begin
-                                (write-glyphs! display window desired 'text
-                                               start-x des-vec
-                                               (- i start-hpos) start-hpos)
+                                (draw-glyphs
+                                 window (- start-x (window-box-left window))
+                                 desired glyph-area-text start-hpos i
+                                 draw-normal-text 0)
                                 (set! changed? #t)
                                 (set! partial? #t)))))
                       (outer)))))
               (when (= i 0) (set! partial? #f))
               ;; Write the rest.
               (when (< i des-used)
-                (write-glyphs! display window desired 'text x
-                               des-vec (- des-used i) i)
+                (draw-glyphs window (- x (window-box-left window))
+                             desired glyph-area-text i des-used
+                             draw-normal-text 0)
                 (set! changed? #t))
               ;; Maybe clear to end of line.
               (let* ((des-end (+ (glyph-row-x desired)
@@ -14506,7 +14509,8 @@ buffer size, the line number and the column number."
         ;; opinion it should not have had.
         (draw-row-margins! window row)
         (when (> n 0)
-          (write-glyphs! (current-display) window row 'text x0 glyphs n))
+          (draw-glyphs window (- x0 (window-box-left window))
+                       row glyph-area-text 0 n draw-normal-text 0))
         ;; the cells past the text, blanked in the default face
         (let ((end (+ x0 (let sum ((i 0) (n2 0))
                             (if (>= i n) n2

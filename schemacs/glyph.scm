@@ -95,6 +95,7 @@
    glyph-string-clip-tail set-glyph-string-clip-tail!
    glyph-string-next set-glyph-string-next!
    glyph-string-prev set-glyph-string-prev!
+   glyph-string-glyph-range
    ;; `struct glyph_row`
    <glyph-row> make-glyph-row glyph-row?
    glyph-row-glyphs-areas glyph-row-used-areas
@@ -414,6 +415,36 @@
                           char2b nchars hl face #f
                           #f #f #f #f 0 #f
                           first-glyph #f #f #f #f))
+
+    (define (glyph-string-glyph-range s)
+      ;; The host spelling of the C's `s->first_glyph` pointer plus a
+      ;; count: this tree's rows are vectors, so a backend asked to paint
+      ;; glyph string S reconstructs `(FIRST-INDEX . NGLYPHS)` in its row
+      ;; area. A character string covers NCHARS glyphs; a stretch string
+      ;; covers the adjacent stretch glyphs `fill_stretch_glyph_string`
+      ;; grouped (its NCHARS is 1, as in the C).
+      ;;--------------------------------------------------------------
+      (let* ((row (glyph-string-row s))
+             (area (glyph-string-area s))
+             (vec (vector-ref (glyph-row-glyphs-areas row) area))
+             (used (vector-ref (glyph-row-used-areas row) area))
+             (first (glyph-string-first-glyph s)))
+        (let loop ((i 0))
+          (cond
+           ((>= i used) (cons 0 (glyph-string-nchars s)))
+           ((eq? (vector-ref vec i) first)
+            (let ((g (vector-ref vec i)))
+              (if (eq? (glyph-type g) 'stretch)
+                  (let scan ((j (+ i 1)))
+                    (if (and (< j used)
+                             (let ((g2 (vector-ref vec j)))
+                               (and (eq? (glyph-type g2) 'stretch)
+                                    (= (glyph-face-id g2) (glyph-face-id g))
+                                    (= (glyph-voffset g2) (glyph-voffset g)))))
+                        (scan (+ j 1))
+                        (cons i (- j i))))
+                  (cons i (glyph-string-nchars s)))))
+           (else (loop (+ i 1)))))))
 
     ;;----------------------------------------------------------------
     ;; `struct glyph_row`

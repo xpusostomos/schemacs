@@ -259,6 +259,7 @@
           display-set-window-scroll-bar display-redeem-scroll-bars
           set-selection! suspend-display! update-window-begin!
           glyphs->text update-window-end! scroll-window-bits! write-glyphs!
+          draw-glyph-string
           ;; the terminal hooks and the row the Emacs-shaped
           ;; `write-glyphs!` takes (`define-generic`d beside it)
           cursor-to! raw-cursor-to! clear-to-end! clear-frame!
@@ -278,7 +279,10 @@
     ;; pixel y is the row's, and each glyph carries its own face.
     (only (schemacs glyph)
           %glyph-char glyph-char->string glyph-face-id glyph-pixel-width glyph-row-y
-          glyph-row-ascent glyph-row-height)
+          glyph-row-ascent glyph-row-height glyph-row-glyphs-areas
+          glyph-area-left-margin glyph-area-right-margin
+          glyph-string-row glyph-string-w glyph-string-area glyph-string-x
+          glyph-string-glyph-range)
     ;; The Lisp half of a *read* of a selection this process owns:
     ;; `pgtk-get-local-selection' looks the requested target up in
     ;; `selection-converter-alist' - the C's `Vselection_converter_alist'
@@ -4080,6 +4084,23 @@
                   (if (and (> cells 0) (= cells full))
                       (loop end (+ col cells))
                       #t)))))))))
+
+    (define-method (draw-glyph-string (d <pgtk-display>) s)
+      ;; GNU Emacs's Gtk glyph-string painter (`pgtk_draw_glyph_string`,
+      ;; reached from `draw_glyphs` through `FRAME_RIF (f)->draw_glyph_string`).
+      ;; The string is already one face; its slice of the row is
+      ;; painted by the existing cairo run writer, which applies the
+      ;; window clip and the face's box/underline/background rules.
+      ;;--------------------------------------------------------------
+      (let* ((row (glyph-string-row s))
+             (area-num (glyph-string-area s))
+             (area (cond ((= area-num glyph-area-left-margin) 'left-margin)
+                         ((= area-num glyph-area-right-margin) 'right-margin)
+                         (else 'text)))
+             (range (glyph-string-glyph-range s))
+             (vec (vector-ref (glyph-row-glyphs-areas row) area-num)))
+        (write-glyphs! d (glyph-string-w s) row area (glyph-string-x s)
+                       vec (cdr range) (car range))))
 
     (define-method (cursor-to! (d <pgtk-display>) window vpos hpos)
       ;; A window system has no terminal cursor to move: the cursor is

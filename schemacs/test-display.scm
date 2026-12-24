@@ -68,7 +68,11 @@
     ;; the one the row builder would give.
     (only (schemacs disp-table) display-text-width)
     (only (schemacs glyph)
-          %glyph-char glyph-char->string glyph-face-id glyph-pixel-width glyph-row-y)
+          %glyph-char glyph-char->string glyph-face-id glyph-pixel-width glyph-row-y
+          glyph-row-glyphs-areas
+          glyph-area-left-margin glyph-area-right-margin
+          glyph-string-row glyph-string-w glyph-string-area glyph-string-x
+          glyph-string-glyph-range)
     (only (schemacs dispnew)
           <display>
           clear-frame-area! clear-end-of-line! ensure-surface!
@@ -86,7 +90,7 @@
           key-event->key line-height
           read-input-event realize-face resume-display! screen-size
           suspend-display! update-window-begin! update-window-end!
-          write-glyphs!))
+          write-glyphs! draw-glyph-string))
 
   ;; `(make <test-display> #:rows 24)' is the constructor - GOOPS gives
   ;; `<class>' and keyword arguments rather than the `make<...>' names the
@@ -241,6 +245,21 @@
                d (cons (list (apply string-append parts) y col token)
                        (test-display-glyphs d)))
               (loop end (+ col cells)))))))
+
+    (define-method (draw-glyph-string (d <test-display>) s)
+      ;; The recording backend's glyph-string painter: hand the string's
+      ;; row slice to `write-glyphs!`, which records the run instead of
+      ;; drawing it.
+      ;;--------------------------------------------------------------
+      (let* ((row (glyph-string-row s))
+             (area-num (glyph-string-area s))
+             (area (cond ((= area-num glyph-area-left-margin) 'left-margin)
+                         ((= area-num glyph-area-right-margin) 'right-margin)
+                         (else 'text)))
+             (range (glyph-string-glyph-range s))
+             (vec (vector-ref (glyph-row-glyphs-areas row) area-num)))
+        (write-glyphs! d (glyph-string-w s) row area (glyph-string-x s)
+                       vec (cdr range) (car range))))
 
     (define-method (ensure-surface! (d <test-display>)) #t)
 

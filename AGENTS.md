@@ -33089,3 +33089,31 @@ glyphless, `notice_overwritten_cursor`). Targeted display suites pass
 `imports.scm` regenerated and compiled. The full suite battery was last
 run green at 317 suites before this additive tranche. A running editor
 keeps its code - restart before looking.
+
+# Handoff - redisplay repair Phase 4b: backend `draw-glyph-string` and the production switch (2026-12-25)
+
+The production draw path is now `draw-glyphs` -> backend
+`draw-glyph-string`:
+
+- `glyph-string-glyph-range` in `glyph.scm` answers
+  `(FIRST-INDEX . NGLYPHS)` for a `<glyph-string>` from its row vector.
+- `term.scm`, `pgtk.scm` and `test-display.scm` implement
+  `draw-glyph-string` by handing the string's row slice to the backend's
+  existing `write-glyphs!` run writer (which keeps clipping, face/box/
+  underline painting and terminal control); this is a host adapter
+  until `pgtk_draw_glyph_string` itself is ported into the Gtk method.
+- `xdisp.scm`'s `update-text-area` and `draw-glyph-row!` call
+  `draw-glyphs` now; margin rows and `write-run!` fragments stay on
+  `write-glyphs!`.
+
+Still deferred in `draw_glyphs`: overhang lists, mouse-face switching,
+image/composition/glyphless strings, bidi and
+`notice_overwritten_cursor`. Display suites all pass including the Gtk
+pixel tests (`pgtk-test` 236, `tty-editor-test` 437, `xdisp-draw-test`
+11, `mode-line-test` 98, `tab-line-test` 38, `tab-bar-test` 56,
+`mouse-test` 97, `scroll-bar-test` 73, `fringe-test` 33,
+`xdisp-reuse-test` 83, `xdisp-iterator-test` 131, `window-test` 51,
+`window-display-test` 38, `loadup-test` 16); `imports.scm` regenerated
+and compiled. The full suite battery was last run green at 317 suites
+before the draw-path addendum. A running editor keeps its code - restart
+before looking.

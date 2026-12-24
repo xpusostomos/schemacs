@@ -47530,3 +47530,41 @@ fill-line background-extension rule. Targeted display suites pass:
 `xdisp-reuse` 83, `xdisp-iterator` 131, `tty-editor` 437, `pgtk` 236,
 `mouse` 97, `mode-line` 98, `loadup` 16. `imports.scm` regenerated and
 compiled.
+
+## 2026-12-25 (redisplay repair, Phase 4b) — backend `draw-glyph-string` and the production switch
+
+The draw path now goes through `draw_glyphs` and the backend
+`draw-glyph-string` method instead of calling `write-glyphs!` with raw
+row slices:
+
+- `glyph-string-glyph-range` (in `glyph.scm`) reconstructs
+  `(FIRST-INDEX . NGLYPHS)` for a glyph string from its row area vector
+  and first-glyph pointer; character strings cover `nchars`, stretch
+  strings their adjacent stretch run. This is the host spelling of the
+  C's `first_glyph` pointer into a vector row.
+- `term.scm` and `pgtk.scm` implement `draw-glyph-string`: each maps the
+  glyph string's numeric area back to this tree's area symbol and hands
+  the string's slice of the row to the backend's existing run writer
+  (`write-glyphs!`), which retains window clipping, per-face painting,
+  box/underline rules and terminal face toggling. `test-display.scm`
+  implements the recording backend method the same way.
+- `xdisp.scm`'s production calls in `update-text-area` and
+  `draw-glyph-row!` now call `draw-glyphs` (subtracting the text area's
+  left edge and passing indices), so the face/voffset/padding run split
+  happens above the backend boundary as `fill_glyph_string` does.
+  Margins (`draw-row-margins!`) and synthesized fragments (`write-run!`)
+  remain on `write-glyphs!` until their structures are ported.
+
+Named departures: the backend methods here are adapters over the
+existing run writer, not yet the direct port of
+`pgtk_draw_glyph_string` / the terminal writer; `draw_glyphs` still
+omits the overhang lists, mouse-face switching inside
+`fill_glyph_string`, images/compositions/glyphless glyphs, bidi and
+`notice_overwritten_cursor`. Those are the next draw-path tranche.
+`imports.scm` regenerated and compiled.
+
+Tests on the switched tree: `pgtk-test` 236, `tty-editor-test` 437,
+`xdisp-draw-test` 11, `mode-line-test` 98, `tab-line-test` 38,
+`tab-bar-test` 56, `mouse-test` 97, `scroll-bar-test` 73,
+`fringe-test` 33, `xdisp-reuse-test` 83, `xdisp-iterator-test` 131,
+`window-test` 51, `window-display-test` 38, `loadup-test` 16.

@@ -351,3 +351,11 @@ Port Emacs's glyph-string driver:
   `draw-glyph-string` methods (tty, Gtk), route production draw calls
   through `draw_glyphs`, then the deferred overhang/mouse-face/
   composition branches.
+- Phase 4b is done: `glyph-string-glyph-range` is in `glyph.scm`;
+  `term.scm`, `pgtk.scm` and `test-display.scm` implement
+  `draw-glyph-string` as an adapter over their row run writer; and
+  `update-text-area`/`draw-glyph-row!` call `draw_glyphs` in
+  production. All display suites, pgtk pixel tests included, pass.
+  Next: replace the backend run-writer adapter with the direct
+  `pgtk_draw_glyph_string`/terminal painting port, then fill
+  `draw_glyphs`'s overhang/mouse-face/composition branches.

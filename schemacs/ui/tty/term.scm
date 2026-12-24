@@ -95,7 +95,11 @@
     ;; `write-glyphs!` reads the row and the glyphs it is handed, exactly
     ;; as `tty_write_glyphs_1` reads `struct glyph`.
     (only (schemacs glyph)
-          %glyph-char glyph-char->string glyph-face-id glyph-pixel-width glyph-row-y)
+          %glyph-char glyph-char->string glyph-face-id glyph-pixel-width glyph-row-y
+          glyph-row-glyphs-areas
+          glyph-area-left-margin glyph-area-right-margin
+          glyph-string-row glyph-string-w glyph-string-area glyph-string-x
+          glyph-string-glyph-range)
     ;; Opening a terminal runs `startup.el`'s color and face
     ;; initialization against it.
     (only (schemacs term tty-colors) tty-register-default-colors)
@@ -1359,6 +1363,24 @@
               (%cm-plus taken)
               (cmcheckmagic cm)
               (loop end (+ col taken)))))))
+
+    (define-method (draw-glyph-string (d <tty-display>) s)
+      ;; GNU Emacs's terminal glyph-string painter (`struct
+      ;; redisplay_interface`'s `draw_glyph_string`, the `tty_draw_glyph_string`
+      ;; side of the draw path). `draw_glyphs` has already split the
+      ;; row into one-face glyph strings, so this hands the string's
+      ;; slice of the row to the terminal's row writer - which clips it
+      ;; to the window and brackets the face exactly as `term.c` does.
+      ;;--------------------------------------------------------------
+      (let* ((row (glyph-string-row s))
+             (area-num (glyph-string-area s))
+             (area (cond ((= area-num glyph-area-left-margin) 'left-margin)
+                         ((= area-num glyph-area-right-margin) 'right-margin)
+                         (else 'text)))
+             (range (glyph-string-glyph-range s))
+             (vec (vector-ref (glyph-row-glyphs-areas row) area-num)))
+        (write-glyphs! d (glyph-string-w s) row area (glyph-string-x s)
+                       vec (cdr range) (car range))))
 
     (define (%cm-plus n)
       ;; `cmplus (tty, n)` (`cm.h`) - where the cursor is now that N
