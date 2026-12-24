@@ -252,3 +252,12 @@ Port Emacs's glyph-string driver:
   `%window-line-slices`, `row-metrics` until Phase 3. Phase 2 is
   complete; next is Phase 3 (`update_window`, scrolling, row reuse,
   `set_cursor_from_row`, start-position decision).
+- Phase 3a is done: `BUF_COMPUTE_UNCHANGED`, `beg_unchanged`,
+  `end_unchanged`, `unchanged_modified` and
+  `overlay_unchanged_modified` are on `struct buffer_text` with the C's
+  maintenance in `insdel.c`/`textprop.c`/`buffer.c`/`xdisp.c`
+  (`buffer-text-compute-unchanged!`, the gap moves, inserts, deletes,
+  `modify_text`, `modify_text_properties`, `modify_overlay`, and
+  `mark_window_display_accurate_1`). Next in Phase 3:
+  `update_window`/`update_window_line`/`update_text_area`, scrolling and
+  row reuse, `set_cursor_from_row`, start-position decision.

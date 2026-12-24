@@ -81,6 +81,7 @@
           buffer-text-overlay-modiff
           buffer-text-markers set!buffer-text-markers
           buffer-text-beg-unchanged set!buffer-text-beg-unchanged
+          buffer-text-compute-unchanged!
           set!buffer-text-overlay-modiff
           set!buffer-text-modiff  set!buffer-text-chars-modiff)
     ;; The overlays' interval tree - GNU Emacs's `itree.c', which
@@ -1734,10 +1735,9 @@ Lisp programs may give this variable certain special values:
       ;; `region-highlight`, `isearch-highlight` and `isearch-multiline`
       ;; failed on the terminal when it was tried there too.
       ;;
-      ;; Three parts of the C are not carried, each because nothing here
+      ;; Two parts of the C are not carried, each because nothing here
       ;; reads what it writes: `BUF_LAST_MODIFIED_POS` and the
-      ;; `BUF_SAVE_MODIFF` clamp, `END_UNCHANGED` (the `%l` cache reads
-      ;; only `BEG_UNCHANGED`), and `bset_redisplay` (`BUF_REDISPLAY`),
+      ;; `BUF_SAVE_MODIFF` clamp, and `bset_redisplay` (`BUF_REDISPLAY`),
       ;; whose one reader is `redisplay_window`'s "this buffer was
       ;; flagged" branch - the raised tick is this tree's statement of the
       ;; same fact.
@@ -1746,11 +1746,9 @@ Lisp programs may give this variable certain special values:
         (let ((temp start))
           (set! start end)
           (set! end temp)))
-      ;; `BUF_COMPUTE_UNCHANGED (buf, start, end)` - the part `%l` reads.
-      (set!buffer-text-beg-unchanged
-       (text-editor-text buffer)
-       (min (buffer-text-beg-unchanged (text-editor-text buffer))
-            (- start (buffer-beg buffer))))
+      ;; `BUF_COMPUTE_UNCHANGED (buf, start, end)` (`buffer.c:3710`).
+      (buffer-text-compute-unchanged!
+       (text-editor-text buffer) start end)
       ;; `modiff_incr (&BUF_OVERLAY_MODIFF (buf), 1)`: a change of one
       ;; character, so the counter rises by `elogb (1) + 1` = 1.
       (set!buffer-text-overlay-modiff

@@ -74,6 +74,11 @@
    buffer-text-to-code-points
    buffer-text-clear!
    buffer-text-beg-unchanged  set!buffer-text-beg-unchanged
+   buffer-text-end-unchanged  set!buffer-text-end-unchanged
+   buffer-text-unchanged-modified set!buffer-text-unchanged-modified
+   buffer-text-overlay-unchanged-modified
+   set!buffer-text-overlay-unchanged-modified
+   buffer-text-compute-unchanged!
    buffer-text-markers set!buffer-text-markers
    buffer-text-intervals set!buffer-text-intervals
    buffer-text-modiff  buffer-text-chars-modiff buffer-text-overlay-modiff
@@ -89,6 +94,8 @@
 
     (define-record-type <buffer-text-type>
       (make<buffer-text> base store gpt z gap-size beg-unchanged
+                        end-unchanged unchanged-modified
+                        overlay-unchanged-modified
                         modiff chars-modiff overlay-modiff
                         markers intervals)
       buffer-text-type?
@@ -107,6 +114,23 @@
       ;; ^ The number of unused elements - Emacs's `GAP_SIZE'.
       (beg-unchanged buffer-text-beg-unchanged
                      set!buffer-text-beg-unchanged)
+      (end-unchanged buffer-text-end-unchanged
+                     set!buffer-text-end-unchanged)
+      ;; ^ `beg_unchanged` and `end_unchanged` (`buffer.h:271`, `:274`):
+      ;; "Minimum value of GPT - BEG since last redisplay that finished"
+      ;; and "Minimum value of Z - GPT since last redisplay that
+      ;; finished" - how many characters at the start and the end of the
+      ;; text are known to be unchanged since the last redisplay.
+      (unchanged-modified buffer-text-unchanged-modified
+                          set!buffer-text-unchanged-modified)
+      (overlay-unchanged-modified buffer-text-overlay-unchanged-modified
+                                  set!buffer-text-overlay-unchanged-modified)
+      ;; ^ `unchanged_modified` and `overlay_unchanged_modified`
+      ;; (`buffer.h:278`, `:283`): the MODIFF and overlay_modiff the
+      ;; two counts above are relative to. When they match the current
+      ;; counters the counts carry no useful information (the next
+      ;; `BUF_COMPUTE_UNCHANGED` starts them afresh), which is the C's
+      ;; `BUF_COMPUTE_UNCHANGED` test.
       (markers buffer-text-markers set!buffer-text-markers)
       ;; ^ GNU Emacs's `struct buffer_text''s marker chain
       ;; (`buffer.h:142`: `BUF_MARKERS (buf) == buf->text->markers').
@@ -210,7 +234,11 @@
         ;; `modiff' and `chars_modiff' both start at 1, not 0: that is
         ;; what Emacs reports for a buffer that has just been made
         ;; (`(buffer-modified-tick)' on a fresh buffer is 1).
+        ;; The C's `allocate_buffer` (`buffer.c:634`): modiff,
+        ;; chars_modiff and overlay_modiff start at 1, and so do the two
+        ;; "unchanged" ticks; the two counts start at 0.
         (make<buffer-text> base (make-typed-array 'u32 0 size) base base size 0
+                           0 1 1
                            1 1 1
                            (make-weak-key-hash-table) #f)
         )))
@@ -277,6 +305,32 @@
                                     shortfall))
           )))
 
+    (define (buffer-text-compute-unchanged! bt start end)
+      ;; GNU Emacs's `BUF_COMPUTE_UNCHANGED` (`buffer.h:1007`): "Compute
+      ;; how many characters at the top and bottom of BUF are unchanged
+      ;; when the range START..END is modified. This computation must be
+      ;; done each time BUF is modified."
+      ;;
+      ;; When the two tick fields still hold the values from the last
+      ;; finished redisplay, the counts before it are no longer useful
+      ;; and are set afresh; otherwise the new values can only shrink
+      ;; them. START and END are positions, in this text's coordinates.
+      ;;--------------------------------------------------------------
+      (let ((base (buffer-text-base bt))
+            (z (buffer-text-z bt)))
+        (if (and (= (buffer-text-unchanged-modified bt)
+                    (buffer-text-modiff bt))
+                 (= (buffer-text-overlay-unchanged-modified bt)
+                    (buffer-text-overlay-modiff bt)))
+            (begin
+              (set!buffer-text-beg-unchanged bt (- start base))
+              (set!buffer-text-end-unchanged bt (- z end)))
+            (begin
+              (when (< (- z end) (buffer-text-end-unchanged bt))
+                (set!buffer-text-end-unchanged bt (- z end)))
+              (when (< (- start base) (buffer-text-beg-unchanged bt))
+                (set!buffer-text-beg-unchanged bt (- start base)))))))
+
     ;;----------------------------------------------------------------
     ;; Moving the gap
     ;;
@@ -296,13 +350,19 @@
         (cond
          ((= pos-i gpt-i) (values))
          ((< pos-i gpt-i)
-          ;; gap_left: the characters between POS and the gap move up
-          ;; to sit just past the gap's new end.
+          ;; gap_left (`insdel.c:117'): the gap move marks the range
+          ;; from POS to the old gap as changed, before the copy.
+          (buffer-text-compute-unchanged! bt pos (buffer-text-gpt bt))
+          ;; The characters between POS and the gap move up to sit just
+          ;; past the gap's new end.
           (%array-copy-range! store (+ pos-i gap) store pos-i gpt-i)
           )
          (else
-          ;; gap_right: the characters between the gap's end and POS
-          ;; move down to sit just after the gap's new start.
+          ;; gap_right (`insdel.c:179'): the same range marking. The C
+          ;; passes (charpos, GPT) in this order too.
+          (buffer-text-compute-unchanged! bt pos (buffer-text-gpt bt))
+          ;; The characters between the gap's end and POS move down to
+          ;; sit just after the gap's new start.
           (%array-copy-range! store gpt-i store (+ gpt-i gap) (+ pos-i gap))
           ))
         (set!buffer-text-gpt bt (%position bt pos-i))
@@ -444,6 +504,11 @@
             (set!buffer-text-gpt bt (+ (buffer-text-gpt bt) n))
             (set!buffer-text-z bt (+ (buffer-text-z bt) n))
             (set!buffer-text-gap-size bt (- (buffer-text-gap-size bt) n))
+            ;; "The insert may have been in the unchanged region, so
+            ;; check again" (`insdel.c:945`).
+            (let ((tail (- (buffer-text-z bt) (buffer-text-gpt bt))))
+              (when (< tail (buffer-text-end-unchanged bt))
+                (set!buffer-text-end-unchanged bt tail)))
             )))))
 
     (define (buffer-text-insert-code-points! bt pos points)
@@ -476,6 +541,9 @@
             (set!buffer-text-gpt bt (+ (buffer-text-gpt bt) n))
             (set!buffer-text-z bt (+ (buffer-text-z bt) n))
             (set!buffer-text-gap-size bt (- (buffer-text-gap-size bt) n))
+            (let ((tail (- (buffer-text-z bt) (buffer-text-gpt bt))))
+              (when (< tail (buffer-text-end-unchanged bt))
+                (set!buffer-text-end-unchanged bt tail)))
             )))))
 
     (define (buffer-text-delete! bt from to)
@@ -493,6 +561,15 @@
           (%move-gap! bt from)
           (set!buffer-text-gap-size bt (+ (buffer-text-gap-size bt) n))
           (set!buffer-text-z bt (- (buffer-text-z bt) n))
+          ;; `del_range_2` (`insdel.c:2060`): both ends are checked
+          ;; after the deletion.
+          (let ((base (buffer-text-base bt))
+                (gpt (buffer-text-gpt bt))
+                (z (buffer-text-z bt)))
+            (when (< (- gpt base) (buffer-text-beg-unchanged bt))
+              (set!buffer-text-beg-unchanged bt (- gpt base)))
+            (when (< (- z gpt) (buffer-text-end-unchanged bt))
+              (set!buffer-text-end-unchanged bt (- z gpt))))
           ))))
 
     (define (buffer-text-clear! bt)

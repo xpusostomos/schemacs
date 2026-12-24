@@ -32714,3 +32714,43 @@ failures and no DID NOT RUN. `schemacs/imports.scm` regenerated
 on this tree; run it alone when needed. Next: Phase 3 of
 `plans/REDISPLAY-PORT-PLAN.md` (`update_window`, scrolling, row reuse,
 `set_cursor_from_row`, start-position decision).
+
+# Handoff - redisplay repair Phase 3a: `BUF_COMPUTE_UNCHANGED`
+# (2026-12-24)
+
+Phase 3 started with the four `struct buffer_text` unchanged fields and
+their maintenance, since row reuse and `try_window_id` depend on them:
+`beg_unchanged`, `end_unchanged`, `unchanged_modified`,
+`overlay_unchanged_modified` (`buffer.h:271-283`).
+`buffer-text-compute-unchanged!` is `BUF_COMPUTE_UNCHANGED` (`:1007`).
+The counts reset when both tick fields equal the live counters, else
+shrink.
+
+Maintenance is where the C has it:
+- `%move-gap!` (`gap_left`/`gap_right`, `insdel.c:117`/`:179`) computes
+  with `(pos, old GPT)` before the copy - same arg order in both
+  directions.
+- both inserts shrink `end_unchanged` to `Z - GPT` (`:945`, `:1084`,
+  `:1344`); `buffer-text-delete!` shrinks both (`del_range_2`, `:2060`).
+- `modify_text` (`insdel.c:2088`) is `(start - 1, end)`;
+  `modify_text_properties` (`textprop.c:87`) `(b - 1, e)`;
+  `modify_overlay` (`buffer.c:3710`) `(start, end)`.
+- `invalidate_buffer_caches` no longer shrinks `beg_unchanged` by hand -
+  the C's does not; the old comment quoted `insdel.c:1608` wrongly and
+  used `BEGV` instead of the text's `BEG`.
+- `mark_window_display_accurate_1`'s accurate branch (`xdisp.c:18328`)
+  resets all four from the text's `modiff`/`overlay_modiff` and
+  `GPT`/`Z`; `allocate_buffer`'s initial values are 1/1/1 ticks and
+  0/0 counts.
+
+Record change: `<buffer-text>` gained three fields - clear
+`~/.cache/guile/ccache` before trusting a test or compile. The
+intervals.scm O2 Guile miscompile stands: compile it at
+`#:optimization-level 1`.
+
+Tests: `buffer-text-test` 70 (new `unchanged` group, 6 rows), plus
+buffer 60, textprop 54, editfns 107, marker 26, tty-editor 434,
+xdisp-iterator 131, mode-line 98, mouse 92, indentc 19, simple 46.
+Full suite battery not run yet on this tranche. Next: Phase 3's
+`update_window`, `update_window_line`, `update_text_area`, scrolling and
+row reuse.

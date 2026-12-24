@@ -3021,7 +3021,9 @@
     buffer-text-beg-unchanged
     buffer-text-chars-modiff
     buffer-text-clear!
+    buffer-text-compute-unchanged!
     buffer-text-delete!
+    buffer-text-end-unchanged
     buffer-text-for-each
     buffer-text-gap-size
     buffer-text-gpt
@@ -3032,12 +3034,14 @@
     buffer-text-markers
     buffer-text-modiff
     buffer-text-overlay-modiff
+    buffer-text-overlay-unchanged-modified
     buffer-text-ref
     buffer-text-set!
     buffer-text-store
     buffer-text-substring
     buffer-text-to-code-points
     buffer-text-type?
+    buffer-text-unchanged-modified
     buffer-text-z
     buffer-truncate-lines
     buffer-visited-file-modtime
@@ -10607,10 +10611,13 @@
     set!buffer-tab-width
     set!buffer-text-beg-unchanged
     set!buffer-text-chars-modiff
+    set!buffer-text-end-unchanged
     set!buffer-text-intervals
     set!buffer-text-markers
     set!buffer-text-modiff
     set!buffer-text-overlay-modiff
+    set!buffer-text-overlay-unchanged-modified
+    set!buffer-text-unchanged-modified
     set!buffer-truncate-lines
     set!buffer-word-wrap
     set!buffer-zv

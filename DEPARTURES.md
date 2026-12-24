@@ -46927,3 +46927,54 @@ Fixes and host adaptations this switch required, and the C each follows:
 (the blank-line row test now selects its row with the C's containment
 rule and pins `row->end` 6 rather than 5), and the full suite battery ran
 green (316 suites, exit 0).
+
+## 2026-12-24 (redisplay repair, Phase 3a) — `BUF_COMPUTE_UNCHANGED`
+
+The four `struct buffer_text` fields from `buffer.h:271-283` are back,
+this time with the C's full maintenance: `beg_unchanged`,
+`end_unchanged`, `unchanged_modified`, `overlay_unchanged_modified`
+(`<buffer-text>` gained the last three; `beg_unchanged` was the only one
+carried). `buffer-text-compute-unchanged!` is `BUF_COMPUTE_UNCHANGED`
+(`buffer.h:1007`): when both ticks still equal the live `modiff` and
+`overlay_modiff` the counts are reset to `start - BEG` and `Z - end`,
+otherwise each can only shrink.
+
+Maintenance sites follow the C:
+
+- `%move-gap!` (gap_left/gap_right `insdel.c:117`, `:179`) calls
+  `BUF_COMPUTE_UNCHANGED (bt, pos, old-GPT)` before copying; the same
+  order of args as the C, even for gap_right where `pos > GPT`.
+- `buffer-text-insert!`/`buffer-text-insert-code-points!` shrink
+  `end_unchanged` to `Z - GPT` after updating the sizes
+  (`insdel.c:945`, `:1084`, `:1344`).
+- `buffer-text-delete!` shrinks both counts after the deletion
+  (`del_range_2`, `insdel.c:2060`).
+- `replace_range`/`replace_range_2` are covered by the delete/insert
+  primitives above; the C's own pre-insertion shrink (`:1607`, `:1749`)
+  is the same min.
+- `modify_text` (`insdel.c:2088`) calls it with `(start - 1, end)`;
+  `modify_text_properties` (`textprop.c:87`) calls it with `(b - 1, e)`;
+  `modify_overlay` (`buffer.c:3710`) with `(start, end)`.
+- `invalidate_buffer_caches` no longer shrinks `beg_unchanged` by hand:
+  the C's `invalidate_buffer_caches` does not, and the old note
+  attributing it to `insdel.c:1608` was wrong (the shrink happens in
+  the edit primitives and the gap moves, as above). The manual update
+  also used `BEGV` where the C uses the text's `BEG`.
+- `mark_window_display_accurate_1`'s accurate branch
+  (`xdisp.c:18328`) resets all four fields from the current text's
+  `modiff`/`overlay_modiff` and `GPT`/`Z`.
+
+Departure: `buffer-text-compute-unchanged!` lives in `(schemacs
+buffer-text)` rather than a C header macro, and the gap move's call is
+inside `%move-gap!` (the struct's own gap_left/gap_right) rather than in
+`buffer_text` callers; the fields and formulas are the C's. A new
+buffer's initial values are `allocate_buffer`'s: modiff/chars_modiff/
+overlay_modiff = 1, unchanged_modified/overlay_unchanged_modified = 1,
+beg/end unchanged = 0.
+
+Tests: `test/buffer-text-test.scm` grew the `unchanged` group (6
+assertions: a new text's fields, the reset branch, the shrink-only
+branch, a gap move marking its range, `del_range_2`'s two-end update, and
+an insertion in the unchanged tail). 70 passes; affected suites
+`buffer`, `textprop`, `editfns`, `marker`, `tty-editor`,
+`xdisp-iterator`, `mode-line`, `mouse`, `indentc`, `simple` pass.

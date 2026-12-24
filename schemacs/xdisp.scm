@@ -399,6 +399,11 @@
     ;; accessors below are the only readers and writers of it here.
     (only (schemacs buffer-text)
           buffer-text-beg-unchanged set!buffer-text-beg-unchanged
+          buffer-text-end-unchanged set!buffer-text-end-unchanged
+          buffer-text-unchanged-modified set!buffer-text-unchanged-modified
+          buffer-text-overlay-unchanged-modified
+          set!buffer-text-overlay-unchanged-modified
+          buffer-text-gpt buffer-text-modiff buffer-text-overlay-modiff
           ;; `BUF_BEG`/`BUF_Z` - the whole text's ends, which is what
           ;; `note_mouse_highlight` falls back to for a run with no
           ;; change at either edge.
@@ -12468,7 +12473,19 @@ buffer size, the line number and the column number."
           (when buffer
             (set!buffer-clip-changed buffer #f)
             (set!window-last-begv window (buffer-begv buffer))
-            (set!window-last-zv window (buffer-zv buffer)))
+            (set!window-last-zv window (buffer-zv buffer))
+            ;; `BUF_UNCHANGED_MODIFIED`, `BUF_OVERLAY_UNCHANGED_MODIFIED`,
+            ;; `BUF_BEG_UNCHANGED` and `BUF_END_UNCHANGED` (`xdisp.c:18328`):
+            ;; this redisplay has seen the current text.
+            (let ((text (text-editor-text buffer)))
+              (set!buffer-text-unchanged-modified
+               text (buffer-text-modiff text))
+              (set!buffer-text-overlay-unchanged-modified
+               text (buffer-text-overlay-modiff text))
+              (set!buffer-text-beg-unchanged
+               text (- (buffer-text-gpt text) (buffer-text-base text)))
+              (set!buffer-text-end-unchanged
+               text (- (buffer-text-z text) (buffer-text-gpt text)))))
           (let ((start (%window-start window)))
             (set!window-last-buffer window buffer)
             (set!window-last-start window (and start (marker-position start)))

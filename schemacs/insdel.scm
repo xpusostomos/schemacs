@@ -154,8 +154,8 @@
     ;; so they are read and written where the text is.
     (only (schemacs buffer-text)
           buffer-text-base buffer-text-z
-          buffer-text-beg-unchanged set!buffer-text-beg-unchanged
           buffer-text-modiff set!buffer-text-chars-modiff
+          buffer-text-compute-unchanged!
           buffer-text-substring buffer-text-delete!
           buffer-text-insert! buffer-text-insert-code-points!)
     ;; The line-break cache is the one cache this tree keeps. The C's
@@ -340,8 +340,11 @@
       ;;
       ;; The C's first half is the `bidi_paragraph_cache`, which is not
       ;; ported - and that half is the whole reason it calls
-      ;; `find_newline_no_quit`. What is left is the `BEG_UNCHANGED`
-      ;; update and the newline cache.
+      ;; `find_newline_no_quit`. What is left is the newline cache; the
+      ;; C's `BEG_UNCHANGED`/`END_UNCHANGED` shrink is not part of this
+      ;; function (`invalidate_buffer_caches` does not touch them in the
+      ;; C) - it belongs to the edit primitives (`insdel.c:945`, `:1607`,
+      ;; `:2060`, `modify_text`, and the gap moves).
       ;;--------------------------------------------------------------
       ;; **Text coordinates, not the accessible range.** `BUF_BEG_UNCHANGED`
       ;; and `BUF_Z_UNCHANGED` count from the *text*'s `BEG` and `Z`
@@ -351,13 +354,6 @@
       (let ((text (text-editor-text buffer))
             (beg (buffer-text-base (text-editor-text buffer)))
             (z (buffer-text-z (text-editor-text buffer))))
-        ;; Nothing before the change is known to be unchanged any more -
-        ;; the C's `if (GPT - BEG < BEG_UNCHANGED) BEG_UNCHANGED = GPT -
-        ;; BEG` (`insdel.c:1608'). The `%l` cache reads this to decide
-        ;; whether the line number it remembers is still true.
-        (let ((prefix (- start beg)))
-          (when (< prefix (buffer-text-beg-unchanged text))
-            (set!buffer-text-beg-unchanged text prefix)))
         (let ((cache (%text-editor-newline-cache buffer)))
           (when cache
             (invalidate-region-cache cache beg z
@@ -875,14 +871,12 @@
       ;; (`insert_1_both`). Keeping the two apart is what stops a change
       ;; raising the counter twice.
       ;;
-      ;; **Not carried**: `BUF_COMPUTE_UNCHANGED` (this tree keeps
-      ;; `beg_unchanged` but not its sibling `end_unchanged`, whose only
-      ;; readers are a redisplay that recomputes - and
-      ;; `invalidate-buffer-caches` has already shrunk `beg_unchanged` for
-      ;; this same range) and `bset_point_before_scroll`, which is the
+      ;; **Not carried**: `bset_point_before_scroll`, which is the
       ;; redisplay's own bookkeeping.
       ;;--------------------------------------------------------------
       (prepare-to-modify-buffer start end)
+      (buffer-text-compute-unchanged! (text-editor-text (current-buffer))
+                                      (- start 1) end)
       (record-first-change)
       (let ((text (text-editor-text (current-buffer))))
         (%text-editor-incr-modiff! (current-buffer) (- end start))

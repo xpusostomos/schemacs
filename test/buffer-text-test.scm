@@ -245,4 +245,88 @@
 (test-equal '()
   (buffer-text-to-code-points (new-buffer-text 1 16)))
 
+;;----------------------------------------------------------------------
+;; `BUF_COMPUTE_UNCHANGED` (`buffer.h:1007`) and the four fields it
+;; maintains: `beg_unchanged`, `end_unchanged`, `unchanged_modified`
+;; and `overlay_unchanged_modified` (`buffer.h:271-283`).
+
+(test-begin "schemacs_editor_buffer_text_unchanged")
+
+;; A new text, as `allocate_buffer` (`buffer.c:634`) makes one.
+(test-equal '(0 0 1 1)
+  (let ((bt (new-buffer-text 1 32)))
+    (list (buffer-text-beg-unchanged bt)
+          (buffer-text-end-unchanged bt)
+          (buffer-text-unchanged-modified bt)
+          (buffer-text-overlay-unchanged-modified bt))))
+
+;; When both ticks still match the counters, the counts are set afresh:
+;; `start - BEG` and `Z - end`.
+(test-equal '(2 3)
+  (let ((bt (new-buffer-text 1 32)))
+    (buffer-text-insert! bt 1 "abcdefghij")       ; z = 11
+    (set!buffer-text-unchanged-modified bt 1)
+    (set!buffer-text-overlay-unchanged-modified bt 1)
+    (buffer-text-compute-unchanged! bt 3 8)
+    (list (buffer-text-beg-unchanged bt)
+          (buffer-text-end-unchanged bt))))
+
+;; Otherwise they can only shrink.
+(test-equal '(3 1)
+  (let ((bt (new-buffer-text 1 32)))
+    (buffer-text-insert! bt 1 "abcdefghij")       ; z = 11
+    (set!buffer-text-beg-unchanged bt 5)
+    (set!buffer-text-end-unchanged bt 1)
+    (set!buffer-text-unchanged-modified bt 0)     ; differs from modiff 1
+    (set!buffer-text-overlay-unchanged-modified bt 1)
+    (buffer-text-compute-unchanged! bt 4 8)
+    (list (buffer-text-beg-unchanged bt)
+          (buffer-text-end-unchanged bt))))
+
+;; Moving the gap marks the range between it and its old position,
+;; before the insertion (`insdel.c:117`, `:179`).
+(test-equal '("abXYcdef" (2 0))
+  (let ((bt (new-buffer-text 1 64)))
+    (buffer-text-insert! bt 1 "abcdef")           ; gpt = z = 7
+    (set!buffer-text-beg-unchanged bt 6)
+    (set!buffer-text-end-unchanged bt 0)
+    (set!buffer-text-unchanged-modified bt 1)
+    (set!buffer-text-overlay-unchanged-modified bt 1)
+    (buffer-text-insert! bt 3 "XY")               ; gap 7 -> 3
+    (list (contents bt)
+          (list (buffer-text-beg-unchanged bt)
+                (buffer-text-end-unchanged bt)))))
+
+;; `del_range_2` checks both ends after the deletion; the tail shrinks.
+(test-equal '("abXYefghij" (4 6))
+  (let ((bt (new-buffer-text 1 64)))
+    (buffer-text-insert! bt 1 "abcdefghij")       ; gpt = z = 11
+    (buffer-text-insert! bt 3 "XY")               ; gpt = 5, z = 13
+    (set!buffer-text-beg-unchanged bt (- (buffer-text-gpt bt)
+                                         (buffer-text-base bt))) ; 4
+    (set!buffer-text-end-unchanged bt (- (buffer-text-z bt)
+                                         (buffer-text-gpt bt)))  ; 8
+    (buffer-text-delete! bt 5 7)                  ; gap already at 5
+    (list (contents bt)
+          (list (buffer-text-beg-unchanged bt)
+                (buffer-text-end-unchanged bt)))))
+
+;; An insertion in the unchanged tail checks `Z - GPT` again
+;; (`insdel.c:945`, `:1084`): moving the gap first sets `end_unchanged`
+;; from the old gap, then the insert shrinks it to the new tail.
+(test-equal '("abXYcdZefghij" (6 6))
+  (let ((bt (new-buffer-text 1 64)))
+    (buffer-text-insert! bt 1 "abcdefghij")
+    (buffer-text-insert! bt 3 "XY")               ; gpt = 5, z = 13
+    (set!buffer-text-beg-unchanged bt 4)
+    (set!buffer-text-end-unchanged bt 8)
+    (set!buffer-text-unchanged-modified bt 1)
+    (set!buffer-text-overlay-unchanged-modified bt 1)
+    (buffer-text-insert! bt 7 "Z")                ; gap 5 -> 7, then insert
+    (list (contents bt)
+          (list (buffer-text-beg-unchanged bt)
+                (buffer-text-end-unchanged bt)))))
+
+(test-end "schemacs_editor_buffer_text_unchanged")
+
 (test-end "schemacs_editor_buffer_text")
