@@ -452,6 +452,12 @@
       (set-display-pos-pos! (glyph-row-end row)
                             (+ (display-pos-pos (glyph-row-end row))
                                delta))
+      ;; GNU Emacs's `MATRIX_ROW_START_CHARPOS`/`END_CHARPOS` are
+      ;; `row->minpos`/`row->maxpos` (`dispextern.h:1212`, `:1220`), a
+      ;; separate pair from `row->start.pos`/`end.pos`; the C's
+      ;; `increment_row_positions` moves both pairs.
+      (set-glyph-row-minpos! row (+ (glyph-row-minpos row) delta))
+      (set-glyph-row-maxpos! row (+ (glyph-row-maxpos row) delta))
       (when (glyph-row-enabled? row)
         (let area-loop ((area 0))
           (when (< area 4)

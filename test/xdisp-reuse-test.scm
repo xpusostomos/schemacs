@@ -21,7 +21,7 @@
               %window-start-set! window-start window-box-left)
         (only (schemacs buffer) allocate-buffer with-current-buffer
               buffer-beg buffer-z buffer-begv buffer-zv text-editor-text
-              set-point)
+              set-point buffer-pt)
         (only (schemacs editfns) insert propertize)
         (only (schemacs textprop) put-text-property get-text-property)
         (only (schemacs buffer-text)
@@ -59,7 +59,7 @@
               single-display-spec-string-p display-prop-string-p
               string-buffer-position-lim string-buffer-position
               cursor-row-p set-cursor-from-row
-              try-window-reusing-current-matrix))
+              try-window-reusing-current-matrix try-window-id))
 
 (define *test-display* (make <test-display>))
 (current-display *test-display*)
@@ -503,3 +503,159 @@
           (list (window-cursor-hpos w) (window-cursor-vpos w)
                 (window-cursor-y w)))))))
 (test-end "schemacs_editor_try_window_reusing")
+
+
+;; `try_window_id` (`xdisp.c:22603`), driven through a real `render!` on
+;; a window-system test display: the current matrix is an actual layout
+;; and `update-window!` has cleared the desired matrix, as the C's
+;; `update_window` does.
+(define (with-id-window display text start-pos point-pos proc)
+  (let* ((ed (allocate-buffer))
+         (frame (new-frame ed 24 80)))
+    (with-current-buffer ed (insert text))
+    (parameterize ((current-display display)
+                   (*current-frame* frame) (*current-buffer* ed)
+                   (*echo-area-buffer* #f) (*frame-list* (list frame)))
+      (let ((w (frame-selected-window frame)))
+        (set-point ed point-pos)
+        (%window-start-set! w start-pos)
+        (render! frame)
+        (set-windows-or-buffers-changed! #f)
+        (proc ed frame w)))))
+
+(define (id-gap4-window display proc)
+  ;; The text has had "XYZ" inserted at position 1 before the render,
+  ;; so the gap sits at position 4 and the window's unchanged counts
+  ;; describe a real unchanged tail. The window starts at line 5 and
+  ;; point is on line 10 (both shifted by the 3 inserted characters).
+  (let* ((ed (allocate-buffer))
+         (frame (new-frame ed 24 80)))
+    (with-current-buffer ed (insert (reuse-test-lines 50)))
+    (parameterize ((current-display display)
+                   (*current-frame* frame) (*current-buffer* ed)
+                   (*echo-area-buffer* #f) (*frame-list* (list frame)))
+      (let ((w (frame-selected-window frame)))
+        (set-point ed 1)
+        (insert "XYZ")
+        (set-point ed (+ (reuse-line-start 10) 2 3))
+        (%window-start-set! w (+ (reuse-line-start 5) 3))
+        (render! frame)
+        (set-windows-or-buffers-changed! #f)
+        (proc ed frame w)))))
+
+(test-begin "schemacs_editor_try_window_id")
+(let ((display (make <reuse-test-display>)))
+  ;; Changes all below the displayed window, point in the window:
+  ;; shortcut 2 updates window_end_pos and finds the cursor.
+  (with-id-window display (reuse-test-lines 50) 1 (+ (reuse-line-start 10) 2)
+    (lambda (ed frame w)
+      (let ((old-end-pos (%window-end-pos w))
+            (pt (buffer-pt ed)))
+        (set-point ed (buffer-z ed))
+        (insert "tail\n")
+        (set-point ed pt)
+        (test-equal "changes below the window answer 2"
+          2 (try-window-id w))
+        (test-equal "window_end_pos moves with the added text"
+          (+ old-end-pos 5) (%window-end-pos w))
+        (test-equal "window_end_valid stays true"
+          #t (%window-end-valid? w))
+        (test-equal "the cursor is unchanged"
+          (list 2 9 2 9)
+          (list (window-cursor-hpos w) (window-cursor-vpos w)
+                (window-cursor-x w) (window-cursor-y w))))))
+  ;; Stealth changes in front of the window, no text added: shortcut 1
+  ;; returns 1 without moving positions.
+  (id-gap4-window display
+    (lambda (ed frame w)
+      (test-equal "the cursor starts on line 10"
+        (list 2 5 2 5)
+        (list (window-cursor-hpos w) (window-cursor-vpos w)
+              (window-cursor-x w) (window-cursor-y w)))
+      (with-current-buffer ed (put-text-property 5 7 'face 'bold))
+      (test-equal "a property change in front of the window answers 1"
+        1 (try-window-id w))
+      (test-equal "a property change leaves window_end_valid true"
+        #t (%window-end-valid? w))
+      (test-equal "the rows keep their positions"
+        28 (glyph-row-minpos
+            (vector-ref (glyph-matrix-rows (window-current-matrix w)) 0)))
+      (test-equal "the cursor is unchanged"
+        (list 2 5 2 5)
+        (list (window-cursor-hpos w) (window-cursor-vpos w)
+              (window-cursor-x w) (window-cursor-y w)))))
+  ;; Stealth insertion at the gap in front of the window: Z grew by one,
+  ;; so the whole current matrix shifts by z-delta 1.
+  (id-gap4-window display
+    (lambda (ed frame w)
+      (let ((pt (buffer-pt ed)))
+        (set-point ed 4)
+        (insert "Q")
+        (set-point ed (+ pt 1)))
+      (test-equal "an insertion in front of the window answers 1"
+        1 (try-window-id w))
+      (let ((cur (glyph-matrix-rows (window-current-matrix w))))
+        (test-equal "the first row shifted by z-delta"
+          29 (glyph-row-minpos (vector-ref cur 0)))
+        (test-equal "a later row shifted by z-delta"
+          87 (glyph-row-minpos (vector-ref cur 9))))
+      (test-equal "the cursor is unchanged"
+        (list 2 5 2 5)
+        (list (window-cursor-hpos w) (window-cursor-vpos w)
+              (window-cursor-x w) (window-cursor-y w)))))
+  ;; Full path: a second insertion at point, with the gap already there,
+  ;; rebuilds the middle row and reuses the rows below with delta 1.
+  (id-gap4-window display
+    (lambda (ed frame w)
+      (with-current-buffer ed (insert "A"))
+      (render! frame)
+      (set-windows-or-buffers-changed! #f)
+      (with-current-buffer ed (insert "B"))
+      (test-equal "an insertion in the middle answers 3"
+        3 (try-window-id w))
+      (test-equal "window_end_valid is cleared"
+        #f (%window-end-valid? w))
+      (test-equal "window_end_pos and vpos come from the reused last row"
+        (list 168 21)
+        (list (%window-end-pos w) (%window-end-vpos w)))
+      (test-equal "the desired matrix has only the rebuilt middle row"
+        (list (list 5 58 5))
+        (let ((des (glyph-matrix-rows (window-desired-matrix w)))
+              (out '()))
+          (let loop ((i 0))
+            (when (< i (vector-length des))
+              (let ((r (vector-ref des i)))
+                (when (glyph-row-enabled? r)
+                  (set! out (cons (list i (glyph-row-minpos r)
+                                        (glyph-row-y r)) out))))
+              (loop (+ i 1))))
+          (reverse out)))
+      (test-equal "the rows above keep their positions"
+        (list 28 58)
+        (let ((cur (glyph-matrix-rows (window-current-matrix w))))
+          (list (glyph-row-minpos (vector-ref cur 0))
+                (glyph-row-minpos (vector-ref cur 5)))))
+      (test-equal "the reused rows below shifted by delta"
+        (list 67 172)
+        (let ((cur (glyph-matrix-rows (window-current-matrix w))))
+          (list (glyph-row-minpos (vector-ref cur 6))
+                (glyph-row-minpos (vector-ref cur 21)))))
+      (test-equal "the cursor is on line 10 after the insert"
+        (list 4 5 4 5)
+        (list (window-cursor-hpos w) (window-cursor-vpos w)
+              (window-cursor-x w) (window-cursor-y w)))
+      (test-equal "the desired matrix suppresses scrolling"
+        #t (glyph-matrix-no-scrolling? (window-desired-matrix w)))))
+  ;; A point before the window start gives up.
+  (with-id-window display (reuse-test-lines 50) (reuse-line-start 5)
+    (+ (reuse-line-start 10) 2)
+    (lambda (ed frame w)
+      (set-point ed 1)
+      (test-equal "point before the window start gives up"
+        #f (try-window-id w))
+      (set-point ed (+ (reuse-line-start 10) 2))
+      (set-windows-or-buffers-changed! #t)
+      (test-equal "windows_or_buffers_changed gives up"
+        #f (try-window-id w))
+      (set-windows-or-buffers-changed! #f))))
+(test-end "schemacs_editor_try_window_id")

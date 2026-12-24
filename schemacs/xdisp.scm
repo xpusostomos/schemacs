@@ -377,6 +377,7 @@
           ;; `buffer.h:992''s macros and come from their own library, not
           ;; through the engine facade
           *inhibit-read-only*
+          text-editor-save-modiff
           fetch-char buffer-beg buffer-z text-editor-text buffer-tab-width
           ;; `BEGV'/`ZV' and `b->clip_changed' (`buffer.h:705'): the
           ;; narrowing change the redisplay reconciles per window
@@ -480,6 +481,8 @@
           glyph-row-extra-line-spacing set-glyph-row-extra-line-spacing!
           glyph-row-starts-in-middle-of-char?
           set-glyph-row-starts-in-middle-of-char!
+          glyph-row-ends-in-middle-of-char?
+          set-glyph-row-ends-in-middle-of-char!
           glyph-row-ends-in-newline-from-string?
           set-glyph-row-ends-in-newline-from-string!
           glyph-row-ends-in-ellipsis? set-glyph-row-ends-in-ellipsis!
@@ -527,6 +530,11 @@
           clear-glyph-row glyph-matrix-no-scrolling?
           set-glyph-matrix-no-scrolling!
           glyph-matrix-tab-line? glyph-matrix-header-line?
+          glyph-matrix-zv
+          set-glyph-matrix-tab-line! set-glyph-matrix-header-line!
+          set-glyph-matrix-buffer! set-glyph-matrix-begv!
+          set-glyph-matrix-zv!
+          clear-glyph-matrix-rows
           rotate-matrix increment-row-positions increment-matrix-positions)
 
     ;; `overwrite-mode''s two mode-line lighters are `simple.el''s and
@@ -832,7 +840,7 @@
    string-buffer-position-lim string-buffer-position
    cursor-row-p set-cursor-from-row
    ;; Reusing the current matrix for a new window start (`xdisp.c:21796`)
-   row-partially-visible-p try-window-reusing-current-matrix
+   row-partially-visible-p try-window-reusing-current-matrix try-window-id
    )
 
   (begin
@@ -12068,12 +12076,18 @@ buffer size, the line number and the column number."
                         (cond ((>= i n) #f)
                               ((eq? (vector-ref rows i) start-row) i)
                               (else (loop (+ i 1))))))
-             (end-i (if end-row
-                        (let loop ((i 0))
-                          (cond ((>= i n) n)
-                                ((eq? (vector-ref rows i) end-row) i)
-                                (else (loop (+ i 1)))))
-                        n)))
+             (end-i (cond
+                     ((not end-row) n)
+                     ;; An integer is an exclusive matrix index; the
+                     ;; C's `row + 1` pointer arithmetic for the one
+                     ;; caller (`try_window_id`'s top-row cursor search)
+                     ;; that has no row object to name the bound.
+                     ((integer? end-row) (min n end-row))
+                     (else
+                      (let loop ((i 0))
+                        (cond ((>= i n) n)
+                              ((eq? (vector-ref rows i) end-row) i)
+                              (else (loop (+ i 1)))))))))
         (if (not start-i)
             #f
             (let ((last-y (- (+ (window-box-top window)
@@ -13049,6 +13063,557 @@ buffer size, the line number and the column number."
                                                                (return #t)))))))))
                                          (return #f)))))))))))))))
 
+    (define (%matrix-row-index matrix row)
+      ;; The index of ROW in MATRIX's row vector, or #f. The C's row
+      ;; pointers are indices into `matrix->rows`; this tree keeps the
+      ;; rows in a Scheme vector and identifies them by identity.
+      ;;--------------------------------------------------------------
+      (and matrix row
+           (let* ((rows (glyph-matrix-rows matrix))
+                  (n (vector-length rows)))
+             (let loop ((i 0))
+               (cond ((>= i n) #f)
+                     ((eq? (vector-ref rows i) row) i)
+                     (else (loop (+ i 1))))))))
+
+    (define (%window-scroll-margin-pixels window)
+      ;; GNU Emacs's `window_scroll_margin` (`window.c:6207`) for
+      ;; `MARGIN_IN_PIXELS`. A named placement departure: the C function
+      ;; is window.c's and this tree keeps the two options it reads in
+      ;; xdisp; the arithmetic is the C's.
+      ;;--------------------------------------------------------------
+      (let ((sm (*scroll-margin*)))
+        (if (> sm 0)
+            (let* ((frame-line-height (default-line-pixel-height window))
+                   (window-lines (quotient (window-box-height window)
+                                           frame-line-height))
+                   (maxsm (*maximum-scroll-margin*))
+                   (ratio (if (and (number? maxsm) (inexact? maxsm))
+                              (min 0.5 (max 0.0 maxsm))
+                              0.25))
+                   (max-margin (min (quotient (- window-lines 1) 2)
+                                    (inexact->exact
+                                     (truncate (* window-lines ratio)))))
+                   (margin (max 0 (min sm max-margin))))
+              (* margin frame-line-height))
+            0)))
+
+    (define (try-window-id w)
+      ;; GNU Emacs's `try_window_id` (`xdisp.c:22603`): "Try to redisplay
+      ;; the current window W. Value is 1 if display is unchanged, 2 if
+      ;; only a small region changed, 3 if the display was redisplayed
+      ;; with the help of the current matrix, and false if the function
+      ;; gave up."
+      ;;
+      ;; This tree's matrices hold text rows only and in frame pixels;
+      ;; the C matrix has tab/header/mode-line rows and window-relative
+      ;; coordinates, so row indices and Y values are converted at the
+      ;; seams. Byte positions are not carried (`delta-bytes` is always
+      ;; 0), bidi, composition, line numbers, `show-trailing-whitespace`,
+      ;; the overlay arrow and extra line spacing are not carried, and
+      ;; the terminal's `ins_del_lines` scroll path is not carried (a
+      ;; non-window frame gives up, as in
+      ;; `try-window-reusing-current-matrix`). The C returns 0 on a
+      ;; give-up; this tree answers #f, because 0 is true in Scheme.
+      ;;--------------------------------------------------------------
+      (call/cc
+       (lambda (return)
+         (with-current-buffer (window-buffer w)
+           (let* ((display (current-display))
+                  (f (window-frame w))
+                  (ed (window-buffer w))
+                  (top (window-pixel-top w))
+                  (current (window-current-matrix w))
+                  (desired (window-desired-matrix w))
+                  (text (text-editor-text ed))
+                  (start-marker (%window-start w))
+                  (start (and start-marker (marker-position start-marker)))
+                  (pt (min (buffer-zv ed)
+                           (max (buffer-begv ed) (window-point w))))
+                  (rows (and current (glyph-matrix-rows current)))
+                  (nrows (if rows (vector-length rows) 0))
+                  (row-ref (lambda (m i)
+                             (and m (>= i 0)
+                                  (< i (vector-length (glyph-matrix-rows m)))
+                                  (glyph-matrix-row-ref m i)))))
+             (if (or (not (window-system-display? display))
+                     (window-minibuffer-p w)
+                     (windows-or-buffers-changed?)
+                     (not (= (window-last-overlay-modified w)
+                             (buffer-text-overlay-modiff text)))
+                     (buffer-clip-changed ed)
+                     (not current)
+                     (not desired)
+                     (not start)
+                     (< pt start)
+                     (= (window-last-modified w) 0)
+                     (not (= (%window-hscroll w) 0))
+                     (not (%window-end-valid? w))
+                     (buffer-word-wrap ed))
+                 (return #f))
+             (let* ((yb (+ (window-box-top w) (window-box-height w)))
+                    (beg (buffer-text-base text))
+                    (z (buffer-text-z text))
+                    (gpt (buffer-text-gpt text))
+                    (beg-unchanged (buffer-text-beg-unchanged text))
+                    (end-unchanged (buffer-text-end-unchanged text)))
+               (when (or (> (buffer-text-modiff text)
+                            (text-editor-save-modiff ed))
+                         (> (+ beg-unchanged end-unchanged) (- z beg)))
+                 (when (< (- gpt beg) beg-unchanged)
+                   (set! beg-unchanged (- gpt beg))
+                   (set!buffer-text-beg-unchanged text beg-unchanged))
+                 (when (< (- z gpt) end-unchanged)
+                   (set! end-unchanged (- z gpt))
+                   (set!buffer-text-end-unchanged text end-unchanged)))
+               (let ((first-changed-charpos (+ beg beg-unchanged))
+                     (last-changed-charpos (- z end-unchanged))
+                     (row (row-ref current (%window-end-vpos w))))
+                 (if (not row)
+                     (return #f)
+                     (begin
+                       ;; Stealth fontification: changes in front of the
+                       ;; window do not affect the display, only positions.
+                       (if (and (glyph-row-displays-text? row)
+                                (or (and (< last-changed-charpos start)
+                                         (= start (buffer-begv ed)))
+                                    (and (< last-changed-charpos (- start 1))
+                                         (let ((ch (fetch-char ed (- start 1))))
+                                           (and ch (char=? ch #\newline))))))
+                           (let* ((row-end (glyph-row-maxpos row))
+                                  (z-old (+ row-end (%window-end-pos w)))
+                                  (z-delta (- z z-old)))
+                             (if (>= pt (+ row-end z-delta))
+                                 (return #f)
+                                 (let* ((r0 (row-ref current 0))
+                                        (partial
+                                         (and (>= pt (+ (glyph-row-minpos row)
+                                                        z-delta))
+                                              (> (+ (glyph-row-y row)
+                                                    (glyph-row-height row))
+                                                 yb))))
+                                   (when (and r0
+                                              (= start (+ (glyph-row-minpos r0) z-delta))
+                                              (not partial))
+                                     (unless (= z-delta 0)
+                                       (increment-matrix-positions
+                                        current 0 nrows z-delta 0))
+                                     (let ((r (row-containing-pos w pt r0 #f 0)))
+                                       (when r
+                                         (set-cursor-from-row
+                                          w r current 0 0 0 0)))
+                                     (return 1)))))
+                           #f)
+                       ;; Changes all below the displayed window, and PT in
+                       ;; the window.
+                       (if (and (>= first-changed-charpos
+                                    (glyph-row-maxpos row))
+                                (or (> (glyph-matrix-zv current)
+                                       (glyph-row-maxpos row))
+                                    (= first-changed-charpos
+                                       last-changed-charpos)))
+                           (let ((row-end (glyph-row-maxpos row)))
+                             (if (>= pt row-end)
+                                 (return #f)
+                                 (let* ((r0 (row-ref current 0))
+                                        (partial
+                                         (and (>= pt (glyph-row-minpos row))
+                                              (> (+ (glyph-row-y row)
+                                                    (glyph-row-height row))
+                                                 yb))))
+                                   (when (and r0
+                                              (= start (glyph-row-minpos r0))
+                                              (not partial))
+                                     (set!%window-end-pos w (- z row-end))
+                                     (let ((r (row-containing-pos w pt r0 #f 0)))
+                                       (when r
+                                         (set-cursor-from-row
+                                          w r current 0 0 0 0)))
+                                     (return 2)))))
+                           #f)
+                       ;; Window start in the changed area.
+                       (if (and (>= start first-changed-charpos)
+                                (<= start last-changed-charpos))
+                           (return #f)
+                           #f)
+                       (let ((r0 (row-ref current 0)))
+                         (if (or (not r0) (not (= start (glyph-row-minpos r0))))
+                             (return #f)
+                             #f))
+                       (let ((end-row (row-ref current (%window-end-vpos w))))
+                         (if (or (not end-row)
+                                 (= (glyph-row-minpos end-row)
+                                    (glyph-row-maxpos end-row)))
+                             (return #f)
+                             #f))
+                       (let ((it (make-it))
+                             (last-unchanged-at-beg-row #f)
+                             (last-unchanged-idx 0)
+                             (start-pos 0)
+                             (first-unchanged-at-end-row #f)
+                             (delta 0)
+                             (stop-pos 0)
+                             (first-unchanged-at-end-vpos 0)
+                             (dvpos 0)
+                             (dy 0)
+                             (run-current-y 0)
+                             (run-desired-y 0)
+                             (run-height 0)
+                             (last-text-row #f)
+                             (last-text-row-at-end #f))
+                         (set! last-unchanged-at-beg-row
+                               (find-last-unchanged-at-beg-row w))
+                         (if last-unchanged-at-beg-row
+                             (let ((r last-unchanged-at-beg-row)
+                                   (idx (%matrix-row-index
+                                         current last-unchanged-at-beg-row)))
+                               (let loop ((r r) (idx idx))
+                                 (if (and (or (glyph-row-ends-in-middle-of-char? r)
+                                              (glyph-row-ends-in-newline-from-string?
+                                               r))
+                                          (> idx 0))
+                                     (let ((ni (- idx 1)))
+                                       (loop (row-ref current ni) ni))
+                                     (begin
+                                       (set! last-unchanged-at-beg-row r)
+                                       (set! last-unchanged-idx idx)
+                                       (if (glyph-row-ends-in-middle-of-char? r)
+                                           (return #f)
+                                           #f)
+                                       (if (not (init-to-row-end it w r))
+                                           (return #f)
+                                           #f)
+                                       (if (or (and (> (it-sp it) 1)
+                                                    (= (it-method it) get-from-image)
+                                                    (= (it-image-id it) -1))
+                                               (and (= (it-sp it) 1)
+                                                    (= (it-method it) get-from-string)
+                                                    (not (it-string-from-prefix-prop it))
+                                                    (or (not (emacs-nil?
+                                                              (get-char-property
+                                                               (it-charpos it)
+                                                               'line-prefix ed)))
+                                                        (not (emacs-nil?
+                                                              (get-char-property
+                                                               (it-charpos it)
+                                                               'wrap-prefix ed))))))
+                                           (return #f)
+                                           #f)
+                                       (set! start-pos
+                                             (display-pos-pos (it-current it)))
+                                       (let ((vpos (+ idx 1)))
+                                         (set-it-vpos! it vpos)
+                                         (set-it-glyph-row! it (row-ref desired vpos))
+                                         (set-it-current-y!
+                                          it (- (+ (glyph-row-y r)
+                                                   (glyph-row-height r))
+                                                top)))))))
+                             (begin
+                               (start-display it w start)
+                               ;; Matrices hold text rows only: the first
+                               ;; text row is index 0.
+                               (set-it-vpos! it 0)
+                               (set! start-pos
+                                     (display-pos-pos (it-current it)))))
+                         (if (not (%window-end-valid? w))
+                             (begin
+                               (clear-glyph-matrix desired)
+                               (return #f))
+                             #f)
+                         (let-values (((fer d db)
+                                       (find-first-unchanged-at-end-row w)))
+                           (set! first-unchanged-at-end-row fer)
+                           (set! delta d))
+                         (set! stop-pos 0)
+                         (if first-unchanged-at-end-row
+                             (let ((start-idx (%matrix-row-index
+                                               current first-unchanged-at-end-row)))
+                               (let skip ((idx start-idx) (r first-unchanged-at-end-row))
+                                 (if (and r (< idx nrows)
+                                          (glyph-row-continued? r)
+                                          (glyph-row-displays-text? r)
+                                          (< (+ (glyph-row-y r)
+                                                (glyph-row-height r))
+                                             (+ top (it-last-visible-y it))))
+                                     (let ((ni (+ idx 1)))
+                                       (skip ni (row-ref current ni)))
+                                     (if (or (not r)
+                                             (not (glyph-row-displays-text? r))
+                                             (>= (+ (glyph-row-y r)
+                                                    (glyph-row-height r))
+                                                 (+ top (it-last-visible-y it))))
+                                         (set! first-unchanged-at-end-row #f)
+                                         (begin
+                                           (set! stop-pos
+                                                 (+ (display-pos-pos
+                                                     (glyph-row-start r))
+                                                    delta))
+                                           (set! first-unchanged-at-end-vpos idx)
+                                           (set! first-unchanged-at-end-row r))))))
+                             (if (not last-unchanged-at-beg-row)
+                                 (return #f)
+                                 #f))
+                         (let ((last-y (+ top (it-last-visible-y it))))
+                           ;; Display new lines.
+                           (set!window-cursor-vpos w -1)
+                           (let loop ()
+                             (when (and (< (it-current-y it) (it-last-visible-y it))
+                                        (or (not first-unchanged-at-end-row)
+                                            (< (it-charpos it) stop-pos)))
+                               (let* ((vpos (it-vpos it))
+                                      (slot (row-ref desired vpos)))
+                                 (if slot
+                                     (begin
+                                       (set-it-glyph-row! it slot)
+                                       (set-glyph-row-reversed! slot #f)
+                                       (let ((displays (display-line it -1)))
+                                         (%finish-displayed-row! w slot ed
+                                                                 (window-box-left w))
+                                         (when displays (set! last-text-row slot)))
+                                       (loop))
+                                     #f))))
+                           (if (not (%window-end-valid? w))
+                               (begin
+                                 (clear-glyph-matrix desired)
+                                 (return #f))
+                               #f)
+                           ;; Lines reused at the bottom.
+                           (if (and first-unchanged-at-end-row
+                                    (< (it-current-y it) (it-last-visible-y it)))
+                               (let ((fer first-unchanged-at-end-row))
+                                 (set! dvpos (- (it-vpos it)
+                                                (%matrix-row-index current fer)))
+                                 (set! dy (- (+ top (it-current-y it))
+                                             (glyph-row-y fer)))
+                                 (set! run-current-y (glyph-row-y fer))
+                                 (set! run-desired-y (+ run-current-y dy))
+                                 (set! run-height
+                                       (- last-y (max run-current-y run-desired-y))))
+                               (begin
+                                 (set! delta 0)
+                                 (set! dvpos 0)
+                                 (set! dy 0)
+                                 (set! run-current-y 0)
+                                 (set! run-desired-y 0)
+                                 (set! run-height 0)
+                                 (set! first-unchanged-at-end-row #f)))
+                           ;; Find the cursor if not already found.
+                           (when (< (window-cursor-vpos w) 0)
+                             (cond
+                              ((and (< pt start-pos) last-unchanged-at-beg-row)
+                               (let* ((row0 (row-ref current 0))
+                                      (row (and row0
+                                                (row-containing-pos
+                                                 w pt row0
+                                                 (+ last-unchanged-idx 1)
+                                                 0))))
+                                 (when row
+                                   (set-cursor-from-row w row current 0 0 0 0))))
+                              (first-unchanged-at-end-row
+                               (let ((row (row-containing-pos
+                                           w (- pt delta)
+                                           first-unchanged-at-end-row #f 0)))
+                                 (when row
+                                   (set-cursor-from-row
+                                    w row current delta 0 dy dvpos)))))
+                             (when (< (window-cursor-vpos w) 0)
+                               (clear-glyph-matrix desired)
+                               (return #f)))
+                           ;; Don't let the cursor end in the scroll margins.
+                           (let* ((cursor-row (row-ref desired (window-cursor-vpos w)))
+                                  (cursor-height (if cursor-row
+                                                     (glyph-row-height cursor-row)
+                                                     0))
+                                  (top-scroll-margin
+                                   (%window-scroll-margin-pixels w))
+                                  (bot-scroll-margin top-scroll-margin))
+                             ;; `cursor_row_fully_visible_p (w, false, true,
+                             ;; true)': with `make-cursor-line-fully-visible'
+                             ;; at its default t, the just-test-preference
+                             ;; arm answers false (the variable is not
+                             ;; carried).
+                             (if (or (and (< (window-cursor-y w)
+                                             (+ (window-box-top w)
+                                                top-scroll-margin))
+                                          (> start (buffer-begv ed)))
+                                     (> (+ (window-cursor-y w) cursor-height
+                                           bot-scroll-margin)
+                                        last-y))
+                                 (begin
+                                   (set!window-cursor-vpos w -1)
+                                   (clear-glyph-matrix desired)
+                                   (return #f))
+                                 #f))
+                           ;; Scroll the display before changing the matrix.
+                           (when (and (not (= dy 0)) (> run-height 0))
+                             (update-window-begin! display)
+                             (when (eq? %mouse-face-window w)
+                               (clear-mouse-face!))
+                             (let* ((run (%make-scroll-run
+                                          0 run-current-y 0 run-desired-y
+                                          0 run-height))
+                                    (ok (%scroll-run-hook! w run)))
+                               (update-window-end! display)
+                               (unless ok
+                                 (clear-glyph-matrix desired)
+                                 (return #f))))
+                           ;; Shift reused rows of the current matrix.
+                           (let ((bottom-vpos nrows))
+                             (cond
+                              ((< dvpos 0)
+                               (rotate-matrix current
+                                              (+ first-unchanged-at-end-vpos dvpos)
+                                              bottom-vpos dvpos)
+                               (clear-glyph-matrix-rows
+                                current (+ bottom-vpos dvpos) bottom-vpos))
+                              ((> dvpos 0)
+                               (rotate-matrix current
+                                              first-unchanged-at-end-vpos
+                                              bottom-vpos dvpos)
+                               (clear-glyph-matrix-rows
+                                current first-unchanged-at-end-vpos
+                                (+ first-unchanged-at-end-vpos dvpos))))
+                             (when (not (= delta 0))
+                               (increment-matrix-positions
+                                current (+ first-unchanged-at-end-vpos dvpos)
+                                bottom-vpos delta 0))
+                             (when (not (= dy 0))
+                               (let ((start-i
+                                      (+ first-unchanged-at-end-vpos dvpos)))
+                                 (let loop ((i start-i))
+                                   (when (< i bottom-vpos)
+                                     (let ((row (row-ref current i)))
+                                       (when row
+                                         (set-glyph-row-y!
+                                          row (+ (glyph-row-y row) dy))
+                                         (set-glyph-row-visible-height!
+                                          row (glyph-row-height row))
+                                         (when (< (glyph-row-y row)
+                                                  (window-box-top w))
+                                           (set-glyph-row-visible-height!
+                                            row
+                                            (- (glyph-row-visible-height row)
+                                               (- (window-box-top w)
+                                                  (glyph-row-y row)))))
+                                         (when (> (+ (glyph-row-y row)
+                                                     (glyph-row-height row))
+                                                  yb)
+                                           (set-glyph-row-visible-height!
+                                            row
+                                            (- (glyph-row-visible-height row)
+                                               (- (+ (glyph-row-y row)
+                                                     (glyph-row-height row))
+                                                  yb))))
+                                         (when (glyph-row-fringe-bitmap-periodic? row)
+                                           (set-glyph-row-redraw-fringe-bitmaps!
+                                            row #t))))
+                                     (loop (+ i 1)))))))
+                           (when first-unchanged-at-end-row
+                             (set! first-unchanged-at-end-row
+                                   (row-ref current
+                                            (+ first-unchanged-at-end-vpos dvpos)))
+                             (let ((r first-unchanged-at-end-row))
+                               (when (or (not r)
+                                         (>= (glyph-row-y r) last-y)
+                                         (not (glyph-row-displays-text? r)))
+                                 (set! first-unchanged-at-end-row #f))))
+                           ;; If scrolling up, display lines at the window end.
+                           (when (< dy 0)
+                             (let* ((last-vpos (+ (%window-end-vpos w) dvpos))
+                                    (last-row (row-ref current last-vpos)))
+                               (if (not last-row)
+                                   (return #f)
+                                   (begin
+                                     (if (>= (- (+ (glyph-row-y last-row)
+                                                   (glyph-row-height last-row))
+                                                dy)
+                                             last-y)
+                                         (begin
+                                           (init-to-row-start it w last-row)
+                                           (set-it-vpos! it last-vpos)
+                                           (set-it-current-y!
+                                            it (- (glyph-row-y last-row) top)))
+                                         (begin
+                                           (init-to-row-end it w last-row)
+                                           (set-it-vpos! it (+ last-vpos 1))
+                                           (set-it-current-y!
+                                            it (- (+ (glyph-row-y last-row)
+                                                     (glyph-row-height last-row))
+                                                  top))
+                                           (set! last-row
+                                                 (row-ref current (+ last-vpos 1)))))
+                                     (set-it-continuation-lines-width!
+                                      it (if last-row
+                                             (glyph-row-continuation-lines-width
+                                              last-row)
+                                             0))
+                                     (set-it-hpos! it 0)
+                                     (set-it-current-x! it 0)
+                                     (set-it-wrap-prefix-width! it 0)
+                                     (set-it-glyph-row!
+                                      it (row-ref desired (it-vpos it)))
+                                     (let loop ()
+                                       (when (< (it-current-y it)
+                                                (it-last-visible-y it))
+                                         (let* ((vpos (it-vpos it))
+                                                (crow (row-ref current vpos))
+                                                (slot (row-ref desired vpos)))
+                                           (when crow
+                                             (set-glyph-row-enabled! crow #f))
+                                           (if (not slot)
+                                               #f
+                                               (begin
+                                                 (set-it-glyph-row! it slot)
+                                                 (set-glyph-row-reversed! slot #f)
+                                                 (let ((displays
+                                                        (display-line
+                                                         it (window-cursor-vpos w))))
+                                                   (%finish-displayed-row!
+                                                    w slot ed (window-box-left w))
+                                                   (when displays
+                                                     (set! last-text-row-at-end slot)))
+                                                 (loop))))))))))
+                           ;; Update window_end_pos and window_end_vpos.
+                           (cond
+                            ((and first-unchanged-at-end-row
+                                  (not last-text-row-at-end))
+                             (let ((r (find-last-row-displaying-text
+                                       current it first-unchanged-at-end-row)))
+                               (if r
+                                   (adjust-window-ends w r #t)
+                                   (begin
+                                     (set!%window-end-pos
+                                      w (- z (buffer-zv ed)))
+                                     (set!%window-end-vpos w 0)))))
+                            (last-text-row-at-end
+                             (adjust-window-ends w last-text-row-at-end #f))
+                            (last-text-row
+                             (adjust-window-ends w last-text-row #f))
+                            (else
+                             ;; Displayed to window end, no row with text.
+                             (let loop ((vpos (%window-end-vpos w)))
+                               (let* ((dr (row-ref desired vpos))
+                                      (cr (row-ref current vpos))
+                                      (found
+                                       (cond
+                                        ((and dr (glyph-row-enabled? dr))
+                                         (if (glyph-row-displays-text? dr)
+                                             dr
+                                             #f))
+                                        ((and cr (glyph-row-displays-text? cr))
+                                         cr)
+                                        (else #f))))
+                                 (cond
+                                  (found
+                                   (set!%window-end-vpos w (+ vpos 1))
+                                   (set!%window-end-pos
+                                    w (- z (display-pos-pos
+                                            (glyph-row-end found)))))
+                                  ((> vpos 0) (loop (- vpos 1))))))))
+                           (set!%window-end-valid? w #f)
+                           (set-glyph-matrix-no-scrolling! desired #t)
+                           (return 3))))))))))))
+
     (define (scrolling-window window)
       ;; GNU Emacs's `scrolling_window` (`dispnew.c:5277`): "Try to reuse
       ;; part of the current display of W by scrolling lines."
@@ -13654,7 +14219,13 @@ buffer size, the line number and the column number."
               ;; as the C's `goto set_cursor` does.
               (unless (and (integer? scrolled) (< scrolled 0))
                 (mark-invisible-current-rows! window current desired))))
-          (update-window-end! (current-display)))))
+          (update-window-end! (current-display))
+          ;; `update_window`'s last statement (`dispnew.c:4620`):
+          ;; `clear_glyph_matrix (desired_matrix)`. The next redisplay
+          ;; expects the desired matrix empty; `try_window_id` in
+          ;; particular writes only the rows it rebuilds and leaves the
+          ;; reused rows from the current matrix.
+          (clear-glyph-matrix (window-desired-matrix window)))))
 
     (define (blank-glyph-row! window index desired-row)
       ;; Blank one row of WINDOW: the cells are written as spaces in the
@@ -14359,6 +14930,16 @@ buffer size, the line number and the column number."
             (set!buffer-clip-changed buffer #f)
             (set!window-last-begv window (buffer-begv buffer))
             (set!window-last-zv window (buffer-zv buffer))
+            ;; `w->current_matrix->buffer`, `->begv` and `->zv`
+            ;; (`xdisp.c:18331-18334`): `try_window_id` reads the
+            ;; matrix's `zv` for its "changes below the window" shortcut.
+            (let ((cm (window-current-matrix window)))
+              (when cm
+                (set-glyph-matrix-buffer! cm buffer)
+                (set-glyph-matrix-begv! cm (buffer-begv buffer))
+                (set-glyph-matrix-zv! cm (buffer-zv buffer))
+                (set-glyph-matrix-tab-line! cm (window-wants-tab-line window))
+                (set-glyph-matrix-header-line! cm #f)))
             ;; `BUF_UNCHANGED_MODIFIED`, `BUF_OVERLAY_UNCHANGED_MODIFIED`,
             ;; `BUF_BEG_UNCHANGED` and `BUF_END_UNCHANGED` (`xdisp.c:18328`):
             ;; this redisplay has seen the current text.

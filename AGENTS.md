@@ -32933,3 +32933,43 @@ Next in Phase 3: `try_window_id` (using `find-last-unchanged-at-beg-row`,
 `find-first-unchanged-at-end-row`, `rotate-matrix`,
 `increment-matrix-positions`), then the start-position decision and
 posn/mouse geometry over the matrices.
+
+# Handoff - redisplay repair Phase 3g: `try_window_id` (2026-12-24)
+
+Phase 3g ports `try_window_id` (`xdisp.c:22603`), with
+`%window-scroll-margin-pixels` (`window_scroll_margin`, `window.c:6207`)
+and `%matrix-row-index`. `test/xdisp-reuse-test.scm` is now 76
+assertions (new `schemacs_editor_try_window_id` group: shortcut 2 for
+changes below the window, shortcut 1 for stealth property changes and
+for a z-delta insertion in front of the window, the full path rebuilding
+a middle row and reusing shifted bottom rows with delta 1, and the
+point-before-start / `windows_or_buffers_changed` give-ups).
+
+Two shared bugs were fixed under it, both departures from the C that no
+full redisplay had exposed:
+
+- `increment-row-positions` now moves `glyph-row-minpos`/`maxpos`
+  (`MATRIX_ROW_START_CHARPOS`/`END_CHARPOS` in C) as well as
+  `row->start.pos`/`end.pos`; the Phase 3d port moved only the display
+  positions.
+- `update-window!` ends by clearing the desired matrix, as
+  `update_window` does (`dispnew.c:4620`); previously desired rows stayed
+  enabled after a `render!`, so `try_window_id` saw stale desired rows
+  above the rows it rebuilt. `mark-window-display-accurate-1` also writes
+  the current matrix's `buffer`/`begv`/`zv`/`tab_line`/`header_line`
+  fields now (the changes-below shortcut reads `zv`). The pgtk scale
+  tests had read the desired matrix after `redisplay-frames!`; with the
+  C's clear they now read the current matrix. `pgtk-test` (236),
+  `xdisp-reuse-test` (76), `xdisp-iterator-test` (131),
+  `tty-editor-test` (437), `mode-line-test` (98), `mouse-test` (92),
+  `window-display-test` (38), `window-test` (51), `scroll-bar-test`
+  (73) and `loadup-test` (16) pass on the settled tree.
+
+Departures (full list in DEPARTURES.md's 2026-12-24 Phase 3g section):
+`#f` for the C's 0 on give-up; text-rows-only/frame-pixel conversions;
+no byte positions; non-window frames give up (no terminal
+`ins_del_lines` scroll path); bidi/line-number/extra-line-spacing/
+trailing-whitespace/overlay-arrow guards omitted;
+`cursor_row_fully_visible_p` reduced to its default-preference false
+arm. **Not wired into `display-window!`/`render!` yet** - the
+start-position decision is the next phase.

@@ -12807,6 +12807,7 @@
     truncate-string-to-width
     truncated-partial-width-window-p
     try-completion
+    try-window-id
     try-window-reusing-current-matrix
     tty-capable-p
     tty-color-24bit

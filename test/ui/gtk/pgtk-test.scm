@@ -2245,8 +2245,11 @@
            (body (fr:window-body-height window))
            (text-rows
             (lambda ()
-              ;; (TEXT-ROWS . BOTTOM), over the desired matrix.
-              (let* ((m (window-desired-matrix window))
+              ;; (TEXT-ROWS . BOTTOM), over the current matrix: after
+              ;; `redisplay` the desired matrix is cleared, as
+              ;; `update_window` ends by clearing it (`dispnew.c:4620`),
+              ;; and the current matrix holds the rows that were laid out.
+              (let* ((m (window-current-matrix window))
                      (rows (glyph-matrix-rows m)))
                 (let loop ((i 0) (n 0) (bottom 0))
                   (if (>= i (vector-length rows))
@@ -3127,15 +3130,16 @@
       (parameterize ((fr:*current-frame* frame))
         (scale:text-scale-increase 4))
       (parameterize ((fr:*current-frame* frame)) (xd:redisplay-frames!))
-      (let* ((desired-rows (glyph-matrix-rows (window-desired-matrix window)))
-             (current-rows (glyph-matrix-rows (window-current-matrix window)))
+      (let* ((current-rows (glyph-matrix-rows (window-current-matrix window)))
              (yb (+ (fr:window-box-top window) (fr:window-box-height window)))
-             (n (min (vector-length desired-rows)
-                     (vector-length current-rows)))
+             (n (vector-length current-rows))
              (crossing
+              ;; `update_window` clears the desired matrix at its end
+              ;; (`dispnew.c:4620`), so the rows of the layout are read
+              ;; from the current matrix.
               (let loop ((i 0))
                 (cond ((>= i n) #f)
-                      ((let ((r (vector-ref desired-rows i)))
+                      ((let ((r (vector-ref current-rows i)))
                          (and r
                               (glyph-row-enabled? r)
                               (>= (+ (glyph-row-y r) (glyph-row-height r))

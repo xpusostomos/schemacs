@@ -308,3 +308,13 @@ Port Emacs's glyph-string driver:
   frame-pixel coordinates. `test/xdisp-reuse-test.scm` is 53 assertions.
   Not yet wired into `display-window!`/`render!` (that is the
   start-position decision). Next: `try_window_id`.
+- Phase 3g is done: `try-window-id` is ported with
+  `%window-scroll-margin-pixels`, `%matrix-row-index` and the
+  integer-end-row arm of `row-containing-pos`. It also fixed
+  `increment-row-positions` to move `minpos`/`maxpos` and
+  `update-window!` to clear the desired matrix at the end as
+  `update_window` does; `mark-window-display-accurate-1` records
+  `buffer`/`begv`/`zv`/tab/header flags on the current matrix.
+  `test/xdisp-reuse-test.scm` is 76 assertions. Not yet wired into
+  `display-window!`/`render!` (the start-position decision).
+  Next: the start-position decision and posn/mouse geometry.

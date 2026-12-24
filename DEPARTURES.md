@@ -47278,3 +47278,72 @@ building new bottom rows (lines, Y positions, cursor Y/HPOS/VPOS/X,
 matrix cleared), and branch 1 displaying new top rows and shifting the
 reused rows down. The helper `%finish-displayed-row!` and the frame-cursor
 adjustment keep the Phase 3e cursor assertions green.
+
+## 2026-12-24 (redisplay repair, Phase 3g) — `try_window_id`, and two row-bookkeeping fixes
+
+`try_window_id` (`xdisp.c:22603`) is ported, with `%window-scroll-margin-pixels`
+(`window_scroll_margin`, `window.c:6207` for `MARGIN_IN_PIXELS`) and
+`%matrix-row-index`. `test/xdisp-reuse-test.scm` grew a
+`schemacs_editor_try_window_id` group driven through real `render!` layouts.
+
+- **Return values.** The C returns 0 on a give-up and 1, 2 or 3 on
+  success. This tree answers `#f` on a give-up, because 0 is true in
+  Scheme and callers test the answer for truth.
+- **Coordinates and rows.** Matrices hold text rows only and in frame
+  pixels: `it.vpos` is a 0-based text-row index (the C's vpos includes
+  tab/header rows), the first text row is index 0, the bottom bound is
+  the matrix's row count, and every row Y comparison is against
+  `(+ (window-pixel-top w) (it-last-visible-y it))` (the frame bottom)
+  rather than the C's window-relative values. `start_display` sets
+  `it.first_vpos` to 1 when a tab line is wanted; this function resets
+  it to 0 for its text-row matrix indexing.
+- **Byte positions are absent**: `delta_bytes` is always 0 and
+  `window_end_bytepos` is not written.
+- **Terminal frames give up early.** The C's non-window `ins_del_lines`
+  scroll path is not carried, and the terminal has no `scroll_run_hook`;
+  a non-window display returns #f, as `try-window-reusing-current-matrix`
+  does. The C's `FRAME_INITIAL_P` / `FRAME_LINE_INS_DEL_OK` /
+  `WINDOW_FULL_WIDTH_P` guard is folded into that test.
+- **Omitted guards**, each named in the docstring:
+  `is_tty_root_frame_with_visible_child`, `cursor_type_changed`,
+  `prevent_redisplay_optimizations_p`, `show_trailing_whitespace`,
+  `overlay_arrows_changed_p`, bidi reordering/paragraph-direction,
+  `extra_line_spacing`, `display_line_numbers`,
+  `composition_break_at_point` and `fonts_changed`.
+- **Scroll margins.** `%window-scroll-margin-pixels` is a local port of
+  `window_scroll_margin` for `MARGIN_IN_PIXELS` (a named placement
+  departure: the C function is window.c's, and this tree keeps the two
+  options it reads in xdisp). `cursor_row_fully_visible_p (w, false,
+  true, true)` is written as the `just_test_user_preference_p` false
+  arm, which is what `make-cursor-line-fully-visible`'s default t
+  produces; that variable and the Lisp-function arm are not carried.
+- **Host scroll failure**: a `%scroll-run-hook!` answering #f clears the
+  desired matrix and gives up before the current matrix is mutated (the
+  C toolkit hook cannot fail).
+- **Not wired into `display-window!`/`render!` yet** — the start-position
+  decision is the next phase.
+
+Two row-bookkeeping bugs found while testing `try_window_id` and fixed
+at their C sites:
+
+1. `increment_row_positions` (`dispnew.c:931`) moves **`row->minpos` and
+   `row->maxpos`** (`MATRIX_ROW_START_CHARPOS`/`END_CHARPOS`) as well as
+   `row->start.pos`/`end.pos`. The Phase 3d port updated only the
+   display positions, so after `increment_matrix_positions` the two views
+   disagreed (`glyph-row-minpos` stayed at the old position). The matrix
+   port now updates both pairs.
+2. `update_window` ends with `clear_glyph_matrix (desired_matrix)`
+   (`dispnew.c:4620`). The Phase 3c `update-window!` left the desired
+   rows enabled, so `try_window_id` saw stale enabled rows above the rows
+   it rebuilt (a full redisplay always cleared desired itself and masked
+   this). `update-window!` now clears the desired matrix at the end.
+   `mark_window_display_accurate-1` (`xdisp.c:18331-35`) also records
+   `buffer`, `begv`, `zv`, `tab_line_p` and `header_line_p` on the
+   current matrix now; the changes-below-window shortcut reads the
+   matrix's `zv`. The pgtk scale tests had read the desired matrix after
+   `redisplay-frames!` (a row layout now cleared by the C's rule); they
+   read the current matrix instead.
+
+`row_containing-pos` accepts an integer `end-row` (an exclusive matrix
+index) for the C's `last_unchanged_at_beg_row + 1` pointer arithmetic in
+the top-row cursor search.
