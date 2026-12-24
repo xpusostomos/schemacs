@@ -3,8 +3,10 @@
 ;; finders and `adjust_window_ends`.
 (import (scheme base)
         (only (srfi 64) test-begin test-end test-equal test-assert)
-        (only (oop goops) make)
-        (only (schemacs dispnew) current-display)
+        (only (oop goops) make define-class define-method)
+        (only (schemacs dispnew) current-display
+              window-system-display? scroll-window-bits!
+              set-windows-or-buffers-changed!)
         (only (schemacs test-display) <test-display>)
         (only (schemacs frame)
               *current-frame* *current-buffer* *echo-area-buffer*
@@ -15,7 +17,8 @@
               %window-end-valid? set!%window-end-valid?
               window-cursor-x window-cursor-y
               window-cursor-hpos set!window-cursor-hpos
-              window-cursor-vpos set!window-cursor-vpos)
+              window-cursor-vpos set!window-cursor-vpos
+              %window-start-set! window-start window-box-left)
         (only (schemacs buffer) allocate-buffer with-current-buffer
               buffer-beg buffer-z buffer-begv buffer-zv text-editor-text
               set-point)
@@ -36,12 +39,15 @@
               set-glyph-row-enabled! glyph-row-enabled?
               glyph-row-visible-height set-glyph-row-visible-height!
               glyph-row-x glyph-row-y
+              glyph-row-minpos glyph-row-maxpos
               set-glyph-row-start! set-glyph-row-end!
               glyph-charpos set-glyph-charpos! glyph-object set-glyph-object!
               glyph-pixel-width
               display-pos-pos)
         (only (schemacs matrix)
               make-glyph-matrix glyph-matrix-rows
+              window-current-matrix window-desired-matrix
+              glyph-matrix-no-scrolling?
               set-window-current-matrix!
               set-window-desired-matrix!
               rotate-matrix increment-row-positions increment-matrix-positions)
@@ -52,7 +58,8 @@
               adjust-window-ends
               single-display-spec-string-p display-prop-string-p
               string-buffer-position-lim string-buffer-position
-              cursor-row-p set-cursor-from-row))
+              cursor-row-p set-cursor-from-row
+              try-window-reusing-current-matrix))
 
 (define *test-display* (make <test-display>))
 (current-display *test-display*)
@@ -386,3 +393,113 @@
       (test-equal "cursor-row-p refuses the row end"
         #f (cursor-row-p r 3)))))
 (test-end "schemacs_editor_cursor_helpers")
+
+;; `try_window_reusing_current_matrix` (`xdisp.c:21796`), driven through a
+;; real `render!` on a window-system test display so the current matrix is
+;; an actual layout.
+(define-class <reuse-test-display> (<test-display>))
+(define-method (window-system-display? (d <reuse-test-display>)) #t)
+(define-method (scroll-window-bits! (d <reuse-test-display>) x from-y to-y
+                                    width height)
+  #t)
+
+(define (reuse-test-lines n)
+  (let loop ((i 1) (acc ""))
+    (if (> i n)
+        acc
+        (loop (+ i 1)
+              (string-append acc "line" (number->string i) "\n")))))
+
+(define (reuse-line-start n)
+  ;; The start position of line N in `reuse-test-lines` output: lines
+  ;; 1..9 are six characters each ("lineN\n"), line 10 on seven.
+  (if (<= n 9)
+      (+ 1 (* (- n 1) 6))
+      (+ 55 (* (- n 10) 7))))
+
+(define (with-reuse-window display text start-pos point-pos proc)
+  (let* ((ed (allocate-buffer))
+         (frame (new-frame ed 24 80)))
+    (with-current-buffer ed (insert text))
+    (parameterize ((current-display display)
+                   (*current-frame* frame) (*current-buffer* ed)
+                   (*echo-area-buffer* #f) (*frame-list* (list frame)))
+      (let ((w (frame-selected-window frame)))
+        (set-point ed point-pos)
+        (%window-start-set! w start-pos)
+        (render! frame)
+        (set-windows-or-buffers-changed! #f)
+        (proc ed frame w)))))
+
+(test-begin "schemacs_editor_try_window_reusing")
+(let ((display (make <reuse-test-display>))
+      (text (reuse-test-lines 50)))
+  ;; The new start is after the current start: reuse the old rows from the
+  ;; row starting at the new start and display new rows at the bottom.
+  (with-reuse-window display text 1 (+ (reuse-line-start 10) 2)
+    (lambda (ed frame w)
+      (%window-start-set! w (reuse-line-start 3))
+      (test-assert "branch 2 succeeds"
+        (try-window-reusing-current-matrix w))
+      (test-assert "branch 2 sets no_scrolling_p"
+        (glyph-matrix-no-scrolling? (window-desired-matrix w)))
+      (let ((cur (glyph-matrix-rows (window-current-matrix w)))
+            (des (glyph-matrix-rows (window-desired-matrix w))))
+        (test-equal "the first reused current row is line 3 at y 0"
+          (list (reuse-line-start 3) 0 #t)
+          (list (glyph-row-minpos (vector-ref cur 0))
+                (glyph-row-y (vector-ref cur 0))
+                (glyph-row-enabled? (vector-ref cur 0))))
+        (test-equal "the new desired rows are lines 22..24 at y 19..21"
+          (list (list (reuse-line-start 22) 19)
+                (list (reuse-line-start 23) 20)
+                (list (reuse-line-start 24) 21))
+          (let loop ((i 19) (out '()))
+            (if (>= i 22)
+                (reverse out)
+                (let ((r (vector-ref des i)))
+                  (loop (+ i 1)
+                        (if (glyph-row-enabled? r)
+                            (cons (list (glyph-row-minpos r) (glyph-row-y r))
+                                  out)
+                            out))))))
+        (test-equal "the cursor is on line 10's row and keeps its column"
+          (list 2 7 7 (+ (window-box-left w) 2))
+          (list (window-cursor-hpos w) (window-cursor-vpos w)
+                (window-cursor-y w) (window-cursor-x w))))
+      ;; Point above the new start is not in any reused or displayed row.
+      (set-point ed 3)
+      (%window-start-set! w (reuse-line-start 3))
+      (test-equal "a point outside the rows makes branch 2 decline" #f
+        (try-window-reusing-current-matrix w))
+      (test-equal "the declined desired matrix is cleared"
+        #f (glyph-matrix-no-scrolling? (window-desired-matrix w)))))
+  ;; The new start is before the current start: display new rows at the
+  ;; top until they align with a reusable old row.
+  (with-reuse-window display text (reuse-line-start 4)
+    (+ (reuse-line-start 10) 2)
+    (lambda (ed frame w)
+      (%window-start-set! w (reuse-line-start 2))
+      (test-assert "branch 1 succeeds"
+        (try-window-reusing-current-matrix w))
+      (let ((cur (glyph-matrix-rows (window-current-matrix w)))
+            (des (glyph-matrix-rows (window-desired-matrix w))))
+        (test-equal "the old first row moves to index 2 at y 2"
+          (list (reuse-line-start 4) 2 #t)
+          (list (glyph-row-minpos (vector-ref cur 2))
+                (glyph-row-y (vector-ref cur 2))
+                (glyph-row-enabled? (vector-ref cur 2))))
+        (test-equal "the new desired rows are lines 2 and 3 at y 0 and 1"
+          (list (list (reuse-line-start 2) 0 #t)
+                (list (reuse-line-start 3) 1 #t))
+          (list (let ((r (vector-ref des 0)))
+                  (list (glyph-row-minpos r) (glyph-row-y r)
+                        (glyph-row-enabled? r)))
+                (let ((r (vector-ref des 1)))
+                  (list (glyph-row-minpos r) (glyph-row-y r)
+                        (glyph-row-enabled? r)))))
+        (test-equal "the cursor is on line 10's row after the shift"
+          (list 2 8 8)
+          (list (window-cursor-hpos w) (window-cursor-vpos w)
+                (window-cursor-y w)))))))
+(test-end "schemacs_editor_try_window_reusing")

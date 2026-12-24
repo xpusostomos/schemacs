@@ -32896,3 +32896,40 @@ Next in Phase 3: `try_window_reusing_current_matrix`, `try_window_id`
 (calling the ported find-unchanged helpers), the start-position decision,
 and posn/mouse geometry over the matrices. `render!`'s cursor painting
 still uses `cursor-screen-position` until those land.
+
+# Handoff - redisplay repair Phase 3f: `try_window_reusing_current_matrix`
+# (2026-12-24)
+
+Phase 3f ports `try_window_reusing_current_matrix` (`xdisp.c:21796`),
+`row-partially-visible-p` (`MATRIX_ROW_PARTIALLY_VISIBLE_P`) and factors
+the post-`display_line` row finishing out of `display-window!` as
+`%finish-displayed-row!`, which the reuse path's freshly built rows now
+share.
+
+- **Coordinates**: matrix rows are frame pixels in this tree (C's are
+  window-relative). The port converts iterator Y with
+  `window-pixel-top` against the frame bottom
+  `(+ (window-box-top w) (window-box-height w))`, and gives
+  `%scroll-run-hook!` frame-pixel run yards. `%finish-displayed-row!`
+  also moves `window-cursor-x`/`-y` into frame pixels when
+  `display-line` placed the cursor on that row, so cursor and row
+  coordinates agree.
+- **Matrices are text rows only**: first text row index is 0, bottom
+  bound is `nrows`, and the C's last-row guard becomes `(- nrows 1)`.
+- **Not carried** (named in DEPARTURES.md): bidi (takes the default
+  `set_cursor_from_row` arm of the cursor re-scan), `cursor_type_changed`,
+  `show-trailing-whitespace`, line numbers, overlay arrow, tab/header
+  visibility checks, `fonts_changed`. `%scroll-run-hook!` returning #f
+  clears the desired matrix and returns #f before touching the current
+  matrix.
+- **Not wired into `display-window!`/`render!` yet** - the start-position
+  decision is the next phase.
+- **Tests**: `test/xdisp-reuse-test.scm` is 53 assertions (+11,
+  `schemacs_editor_try_window_reusing`), driven through a real `render!`
+  on a `<reuse-test-display>`. `imports.scm` regenerated and compiled.
+  Targeted display suites pass.
+
+Next in Phase 3: `try_window_id` (using `find-last-unchanged-at-beg-row`,
+`find-first-unchanged-at-end-row`, `rotate-matrix`,
+`increment-matrix-positions`), then the start-position decision and
+posn/mouse geometry over the matrices.

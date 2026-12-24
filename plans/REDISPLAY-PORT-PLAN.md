@@ -302,3 +302,9 @@ Port Emacs's glyph-string driver:
   Next in Phase 3: `try_window_reusing_current_matrix` and `try_window_id`,
   then the start-position decision and posn/mouse geometry over the
   matrices.
+- Phase 3f is done: `try-window-reusing-current-matrix` and
+  `row-partially-visible-p` are ported, with `%finish-displayed-row!`
+  factored out of `display-window!`; cursor x/y now share the matrices'
+  frame-pixel coordinates. `test/xdisp-reuse-test.scm` is 53 assertions.
+  Not yet wired into `display-window!`/`render!` (that is the
+  start-position decision). Next: `try_window_id`.

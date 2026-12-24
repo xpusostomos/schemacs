@@ -47217,3 +47217,64 @@ and `schemacs_editor_cursor_helpers` (`single_display_spec_string_p`,
 `schemacs/xdisp.scm` exports the new helpers and `(schemacs frame)` exports
 the four cursor accessors/setters; `schemacs/imports.scm` is regenerated
 and compiled (278 libraries, 13,613 names).
+
+## 2026-12-24 (redisplay repair, Phase 3f) — `try_window_reusing_current_matrix`
+
+`try_window_reusing_current_matrix` (`xdisp.c:21796`) is ported, with
+`row_partially_visible_p` (`MATRIX_ROW_PARTIALLY_VISIBLE_P`,
+`dispextern.h:1269`) and a factored `%finish-displayed-row!` (the
+post-`display_line` row finishing `display-window!` already did, reused
+by the new rows the reuse path builds).
+
+- **Row coordinates are this tree's frame pixels.** C's matrices store
+  row Y relative to the window's top and X relative to the text area;
+  this tree's rows are frame pixels (`display-window!` adds the box
+  origin after `display_line`). The port converts at every seam: rows
+  are compared and positioned in frame pixels against
+  `window-box-top + window-box-height`, iterator `it.current_y` is
+  converted with `window-pixel-top` for `row_partially_visible_p` and
+  the reused-row Y walk, and the `%scroll-run-hook!` run is given frame
+  pixel `current_y`/`desired_y` (the hook already expects them). The
+  `set_cursor_from_row` calls on current-matrix rows also work in frame
+  pixels.
+- **Cursor state follows that same convention**: `%finish-displayed-row!`
+  moves `window-cursor-x`/`-y` by the row's box-left/pixel-top offsets
+  when `display_line` set the cursor on that row, so after every path
+  (`display-window!`, `try_window_reusing_current_matrix`) the cursor's
+  x and y are in the same frame-pixel units as the row's
+  `glyph-row-x`/`glyph-row-y`. The C keeps `w->cursor.x` relative to the
+  text area and `y` relative to the window (named departure; Phase 3e's
+  tests, which used a frame at the origin, were unaffected and continue
+  to pass).
+- **Text rows only.** This tree's glyph matrices do not carry tab,
+  header or mode-line rows (`matrix.scm`), so `MATRIX_FIRST_TEXT_ROW` is
+  index 0, `MATRIX_BOTTOM_TEXT_ROW` is the matrix's `nrows`, and the C's
+  "no more rows to try" test `start_row == MATRIX_MODE_LINE_ROW - 1`
+  translates to the last vector index `(- nrows 1)`.
+- **Omitted guards**, each named in the function's docstring:
+  `cursor_type_changed`, `show-trailing-whitespace`,
+  `display-line-numbers`, `overlay_arrow_in_current_buffer_p`,
+  `display_line_numbers`, the tab/header-line matrix visibility tests,
+  `fonts_changed`, and the `HAVE_NTGUI` visible-caret arm. Bidi is not
+  carried: the C's `bidi_display_reordering` test (default non-nil in
+  Emacs) takes its `set_cursor_from_row` arm; the non-bidi glyph scan
+  arm is omitted.
+- **Host scroll failure**: `%scroll-run-hook!` answers #f for a display
+  that cannot copy pixels (unlike the C toolkit hook, which cannot fail).
+  The reuse path gives up in that case - clears the desired matrix and
+  returns #f before rotating or adjusting the current matrix - so the
+  caller's full redraw fallback still has a consistent display.
+- The function is not yet called by `display-window!`/`render!`: wiring
+  the start-position decision (`try_window_reusing_current_matrix` vs
+  `try_window` vs `try_window_id`) is the next phase of
+  `plans/REDISPLAY-PORT-PLAN.md`.
+
+Tests: `test/xdisp-reuse-test.scm` grew
+`schemacs_editor_try_window_reusing` (11 assertions, on a
+`<reuse-test-display>` that reports a window system and implements
+`scroll-window-bits!`): branch 2 rotating the current matrix left and
+building new bottom rows (lines, Y positions, cursor Y/HPOS/VPOS/X,
+`no_scrolling_p`), its decline for a point above the new start (desired
+matrix cleared), and branch 1 displaying new top rows and shifting the
+reused rows down. The helper `%finish-displayed-row!` and the frame-cursor
+adjustment keep the Phase 3e cursor assertions green.

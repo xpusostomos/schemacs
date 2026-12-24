@@ -10321,6 +10321,7 @@
     row-content-equal?
     row-equal?
     row-hash
+    row-partially-visible-p
     rows-above
     rows-row-of-column
     run-at-time
@@ -12806,6 +12807,7 @@
     truncate-string-to-width
     truncated-partial-width-window-p
     try-completion
+    try-window-reusing-current-matrix
     tty-capable-p
     tty-color-24bit
     tty-color-alist
