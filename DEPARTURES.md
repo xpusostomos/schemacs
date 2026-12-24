@@ -47153,3 +47153,67 @@ continued boundary glyph scan, end-row exclusive, dy clipped), both
 unchanged-row finders (threshold, ZV/end cases, delta), and
 `adjust-window-ends` on current and desired matrices. `imports.scm` is
 regenerated and compiled (278 libraries, 13,599 names).
+
+## 2026-12-24 (redisplay repair, Phase 3e) — `set_cursor_from_row` and `w->cursor`
+
+`set_cursor_from_row` (`xdisp.c:18634`) and its helpers are ported: the
+cursor position for a window is now computed from the glyph matrix while
+the desired rows are built. The pieces:
+
+- **`w->cursor`** (`window.h:91`, `struct cursor_pos`: `x`, `y`, `hpos`,
+  `vpos`) is kept as slot 11 of `(schemacs frame)`'s per-window slot
+  vector, `#(x y hpos vpos)`, zero-initialized as `allocate_window`
+  zeroes the C struct. The C's `w->last_cursor` and
+  `w->last_cursor_vpos` (read by `try_cursor_movement`) are not carried
+  until that function is ported. `x` and `y` have the C's coordinates:
+  `x` is relative to the left edge of the text area (the row's `x`
+  before `display-window!` adds the box left offset), and `y` is
+  `row->y + dy` while the row is still in window-relative pixels.
+- **`set_cursor_from_row`** — the left-to-right path of the C function.
+  Bidi reordering is not carried anywhere in this tree, so no row is
+  reversed and the `row->reversed_p` branches are omitted. The
+  `this_line_*` file statics the C sets when `W` is the selected window
+  are omitted until `try_cursor_movement`/`redisplay_internal` exist to
+  read them. Glyph pointers are index arithmetic over the row's text
+  glyph vector; the indices are guarded where the C's pointer arithmetic
+  would step outside the vector (a `-1` glyph-before, for example), and
+  out-of-range glyphs are treated as nil-object glyphs with charpos 0.
+- **`cursor_row_p`** — `row_for_charpos_p(row, PT)`. This tree's
+  redisplay does not set the buffer's `PT` to a non-selected window's
+  `w->pointm` as `redisplay_window` does (`TEMP_SET_PT_BOTH`), so the
+  port takes the point as an optional argument and `display-line` /
+  `set-cursor-from-row` pass `(window-point w)` clamped to `[BEGV, ZV]`.
+- **`string_buffer_position_lim`** (`xdisp.c:6755`) and
+  **`string_buffer_position`** (`:6810`) are ported over
+  `get-char-property` and the `next`/`previous-single-char-property-change`
+  walks with the current buffer object explicit; the zero answer stays
+  the C's "not found" sentinel. **`display_prop_string_p`** (`:6724`)
+  and **`single_display_spec_string_p`** (`:6680`) follow the C's
+  `when`/`margin` wrappers and list/vector sub-spec shapes, comparing
+  strings with `eq?` as the C's `EQ` does.
+- **`display-line`** now carries the C's "Maybe set the cursor" block
+  (`xdisp.c:26907`) after the element loop: when the window's cursor
+  `vpos` is still negative, `PT` is within the row's `minpos`..`maxpos`
+  and `cursor_row_p` accepts the row, it calls `set_cursor_from_row` on
+  the desired matrix. The C's `it->bidi_p` alternative is omitted with
+  bidi. `display-window!` saves the old `cursor.vpos`, sets it to `-1`
+  before `start_display` (as `try_window` does at `xdisp.c:21693`) and
+  passes the saved value as `display-line`'s `cursor-vpos` for
+  current-line hscrolling.
+- Note that `render!`'s cursor *painting* still uses the existing
+  `cursor-screen-position` walk; the cursor state computed here is the
+  matrix-based state that the mouse/posn and `try_cursor_movement` work
+  will consume. On a window whose matrix is fresh and therefore not
+  rebuilt by `render!`, the state is the one computed when the matrix
+  was built, as in Emacs after `try_cursor_movement` has not run.
+
+Tests: `test/xdisp-reuse-test.scm` gained `schemacs_editor_cursor_from_row`
+(synthetic glyph rows: exact glyph, previous-candidate refusal, new exact
+match wins), `schemacs_editor_cursor_from_row_render` (real `render!` and
+`display-window!` rows for line 1, end of line, line 2 and an empty line)
+and `schemacs_editor_cursor_helpers` (`single_display_spec_string_p`,
+`display_prop_string_p`, `string_buffer_position_lim`,
+`string-buffer-position` forward/backward and `cursor-row-p`).
+`schemacs/xdisp.scm` exports the new helpers and `(schemacs frame)` exports
+the four cursor accessors/setters; `schemacs/imports.scm` is regenerated
+and compiled (278 libraries, 13,613 names).

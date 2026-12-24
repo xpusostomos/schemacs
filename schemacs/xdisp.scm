@@ -250,6 +250,12 @@
          window-frame
          selected-window *selected-window-override* *old-selected-window*
          window-point window-right-border? window-leftmost?
+         ;; `w->cursor` (`window.h:91`): the four `struct cursor_pos`
+         ;; fields `set_cursor_from_row` writes and the redisplay reads.
+         window-cursor-x set!window-cursor-x
+         window-cursor-y set!window-cursor-y
+         window-cursor-hpos set!window-cursor-hpos
+         window-cursor-vpos set!window-cursor-vpos
          window-top
          window-width
          ;; `w->start' and everything stored beside it: where the window's
@@ -818,6 +824,10 @@
    row-containing-pos
    find-last-unchanged-at-beg-row
    find-first-unchanged-at-end-row
+   ;; Cursor placement from the glyph matrix (`xdisp.c:18634`)
+   single-display-spec-string-p display-prop-string-p
+   string-buffer-position-lim string-buffer-position
+   cursor-row-p set-cursor-from-row
    )
 
   (begin
@@ -10741,6 +10751,478 @@ buffer size, the line number and the column number."
             (reseat it new-pos #f)
             move-result))))
 
+    ;;----------------------------------------------------------------
+    ;; Cursor placement from the glyph matrix (`set_cursor_from_row`)
+    ;;----------------------------------------------------------------
+
+    (define (single-display-spec-string-p prop string)
+      ;; GNU Emacs's `single_display_spec_string_p` (`xdisp.c:6680`):
+      ;; whether the display specification PROP displays exactly STRING,
+      ;; skipping a leading `when FORM' and a `(margin LOCATION ...)'
+      ;; wrapper. The comparison is `eq?`, as the C's `EQ` compares the
+      ;; glyph's string object with the property's.
+      ;;--------------------------------------------------------------
+      (cond
+       ((eq? prop string) #t)
+       (else
+        (let* ((p1 (if (and (pair? prop) (eq? (car prop) 'when))
+                       (let ((rest (cdr prop)))
+                         (if (pair? rest)
+                             (cons 'ok (cdr rest))
+                             #f))
+                       (cons 'ok prop))))
+          (if (not p1)
+              #f
+              (let ((p (cdr p1)))
+                (if (and (pair? p) (eq? (car p) 'margin))
+                    (let* ((rest (cdr p))
+                           (rest2 (and (pair? rest) (cdr rest))))
+                      (if (and (pair? rest) (pair? rest2))
+                          (or (eq? rest2 string)
+                              (and (pair? rest2) (eq? (car rest2) string)))
+                          #f))
+                    (or (eq? p string)
+                        (and (pair? p) (eq? (car p) string))))))))))
+
+    (define (display-prop-string-p prop string)
+      ;; GNU Emacs's `display_prop_string_p` (`xdisp.c:6724`): "Return
+      ;; true if STRING appears in the `display' property PROP." A cons
+      ;; that is neither a `when' form nor a `((margin ...) ...)' spec is
+      ;; a list of sub-properties; a vector is a vector of them.
+      ;;--------------------------------------------------------------
+      (cond
+       ((and (pair? prop)
+             (not (eq? (car prop) 'when))
+             (not (and (pair? (car prop))
+                       (eq? (car (car prop)) 'margin))))
+        (let loop ((p prop))
+          (cond ((not (pair? p)) #f)
+                ((single-display-spec-string-p (car p) string) #t)
+                (else (loop (cdr p))))))
+       ((vector? prop)
+        (let loop ((i 0))
+          (cond ((>= i (vector-length prop)) #f)
+                ((single-display-spec-string-p (vector-ref prop i) string) #t)
+                (else (loop (+ i 1))))))
+       (else (single-display-spec-string-p prop string))))
+
+    (define (string-buffer-position-lim string from to back-p)
+      ;; GNU Emacs's `string_buffer_position_lim` (`xdisp.c:6755`): "Look
+      ;; for STRING in overlays and text properties in the current
+      ;; buffer, between character positions FROM and TO (excluding TO).
+      ;; ... Value is the first character position where STRING was
+      ;; found, or zero if it wasn't found before hitting TO."
+      ;;--------------------------------------------------------------
+      (let* ((ed (current-buffer))
+             (begv (buffer-begv ed))
+             (zv (buffer-zv ed))
+             (pos (max from begv))
+             (limit (if back-p (max to begv) (min to zv)))
+             (found #f))
+        (if (not back-p)
+            (let loop ()
+              (when (and (not found) (not (= pos limit)))
+                (let ((prop (get-char-property pos 'display ed)))
+                  (if (and (not (emacs-nil? prop))
+                           (display-prop-string-p prop string))
+                      (set! found #t)
+                      (begin
+                        (set! pos (next-single-char-property-change
+                                   pos 'display ed limit))
+                        (loop))))))
+            (let loop ()
+              (when (and (not found) (not (= pos limit)))
+                (let ((prop (get-char-property pos 'display ed)))
+                  (if (and (not (emacs-nil? prop))
+                           (display-prop-string-p prop string))
+                      (set! found #t)
+                      (begin
+                        (set! pos (previous-single-char-property-change
+                                   pos 'display ed limit))
+                        (loop)))))))
+        (if found pos 0)))
+
+    (define (string-buffer-position string around-charpos)
+      ;; GNU Emacs's `string_buffer_position` (`xdisp.c:6810`):
+      ;; "Determine which buffer position in current buffer STRING comes
+      ;; from. AROUND_CHARPOS is an approximate position where it could
+      ;; come from. Value is the buffer position or 0 if it couldn't be
+      ;; determined."
+      ;;--------------------------------------------------------------
+      (let* ((ed (current-buffer))
+             (zv (buffer-zv ed))
+             (begv (buffer-begv ed))
+             (forward-limit (min (+ around-charpos 1000) zv))
+             (found (string-buffer-position-lim string around-charpos
+                                                forward-limit #f)))
+        (if (not (= found 0))
+            found
+            (let ((backward-limit (max (- around-charpos 1000) begv)))
+              (string-buffer-position-lim string around-charpos
+                                          backward-limit #t)))))
+
+    (define (cursor-row-p row . rest)
+      ;; GNU Emacs's `cursor_row_p` (`xdisp.c:25077`): "Return true if
+      ;; glyph row ROW is a good candidate for displaying the cursor."
+      ;; This tree's redisplay does not set the buffer point to the
+      ;; window's point while building a window's rows, so the point is
+      ;; an optional argument; without one the current buffer's point is
+      ;; read, as `PT` is in C.
+      ;;--------------------------------------------------------------
+      (let ((pt (if (pair? rest)
+                    (car rest)
+                    (buffer-pt (current-buffer)))))
+        (glyph-row-for-charpos-p row pt)))
+
+    (define (set-cursor-from-row window row matrix delta delta-bytes dy dvpos)
+      ;; GNU Emacs's `set_cursor_from_row` (`xdisp.c:18634`): "Set the
+      ;; cursor in window W to the glyph in ROW that corresponds to PT."
+      ;;
+      ;; This is the left-to-right path of the C function. Bidi
+      ;; reordering is not carried anywhere in this tree, so no row is
+      ;; reversed and the `row->reversed_p` branches are omitted; the
+      ;; `this_line_*` statics the C sets for the selected window are
+      ;; left to the `try_cursor_movement`/`redisplay_internal`
+      ;; optimisation that is not ported yet. `window`'s own point is
+      ;; this window's `PT` (the C has temporarily set PT to `w->pointm`
+      ;; for a window that is not the selected one).
+      ;;--------------------------------------------------------------
+      (call/cc
+       (lambda (return)
+         (let* ((vec (glyph-row-glyphs row))
+                (used (glyph-row-used row))
+                (end used)
+                (glyphs-end used)
+                (glyph 0)
+                (x (glyph-row-x row))
+                (ed (current-buffer))
+                (pt (min (buffer-zv ed)
+                         (max (buffer-begv ed) (window-point window))))
+                (pt-old (- pt delta))
+                (last-pos (+ (glyph-row-minpos row) delta))
+                (pos-before (+ (glyph-row-minpos row) delta))
+                (pos-after (+ (glyph-row-maxpos row) delta))
+                (glyph-before -1)
+                (glyph-after end)
+                (cursor #f)
+                (match-with-avoid-cursor #f)
+                (string-seen #f)
+                (bpos-max pos-before)
+                (bpos-min pos-after)
+                (bpos-covered 0)
+                (string-from-text-prop #f))
+           (if (glyph-row-mode-line? row)
+               #f
+               (begin
+                 ;; Skip over glyphs not having an object at the start
+                 ;; and the end of the row. These are special glyphs
+                 ;; like truncation marks on terminal frames.
+                 (when (glyph-row-displays-text? row)
+                   (let loop ()
+                     (when (and (< glyph end)
+                                (emacs-nil? (glyph-object (vector-ref vec glyph)))
+                                (< (glyph-charpos (vector-ref vec glyph)) 0))
+                       (set! x (+ x (glyph-pixel-width (vector-ref vec glyph))))
+                       (set! glyph (+ glyph 1))
+                       (loop)))
+                   (let loop ()
+                     (when (and (> end glyph)
+                                (emacs-nil? (glyph-object (vector-ref vec (- end 1))))
+                                (<= (glyph-charpos (vector-ref vec (- end 1))) 0))
+                       (set! end (- end 1))
+                       (loop)))
+                   (set! glyph-before (- glyph 1))
+                   (set! glyph-after end))
+                 ;; Step 1: find the glyph whose character position
+                 ;; corresponds to point, or the two closest glyphs.
+                 (let ((stopped #f))
+                   (let loop ()
+                     (when (and (not stopped)
+                                (< glyph end)
+                                (not (emacs-nil? (glyph-object
+                                                  (vector-ref vec glyph)))))
+                       (let* ((g (vector-ref vec glyph))
+                              (obj (glyph-object g)))
+                         (cond
+                          ((bufferp obj)
+                           (let ((dpos (- (glyph-charpos g) pt-old)))
+                             (when (> (glyph-charpos g) bpos-max)
+                               (set! bpos-max (glyph-charpos g)))
+                             (when (< (glyph-charpos g) bpos-min)
+                               (set! bpos-min (glyph-charpos g)))
+                             (if (not (glyph-avoid-cursor? g))
+                                 (cond
+                                  ((= dpos 0)
+                                   (set! match-with-avoid-cursor #f)
+                                   (set! stopped #t))
+                                  ((and (< dpos 0)
+                                        (> dpos (- pos-before pt-old)))
+                                   (set! pos-before (glyph-charpos g))
+                                   (set! glyph-before glyph))
+                                  ((and (> dpos 0)
+                                        (< dpos (- pos-after pt-old)))
+                                   (set! pos-after (glyph-charpos g))
+                                   (set! glyph-after glyph))
+                                  (else #f))
+                                 (when (= dpos 0)
+                                   (set! match-with-avoid-cursor #t)))))
+                          ((and (string? obj) (not (glyph-avoid-cursor? g)))
+                           (let* ((glyph-pos (glyph-charpos g))
+                                  (chprop (get-char-property
+                                           glyph-pos 'cursor obj)))
+                             (if (not (emacs-nil? chprop))
+                                 (let ((prop-pos
+                                        (string-buffer-position-lim
+                                         obj pos-before pos-after #f)))
+                                   (when (>= prop-pos pos-before)
+                                     (set! bpos-max prop-pos))))
+                             (if (and (integer? chprop) (exact? chprop))
+                                 (begin
+                                   (set! bpos-covered (+ bpos-max chprop))
+                                   (if (and (<= bpos-max pt-old)
+                                            (>= bpos-covered pt-old))
+                                       (begin
+                                         (set! cursor glyph)
+                                         (set! stopped #t))
+                                       (set! string-seen #t)))
+                                 (set! string-seen #t))))
+                          (else #f))
+                         (unless stopped
+                           (set! x (+ x (glyph-pixel-width g)))
+                           (set! glyph (+ glyph 1))
+                           (loop))))))
+                 ;; Step 2: if no exact match for point, find a proper
+                 ;; place among the glyphs between GLYPH-BEFORE and
+                 ;; GLYPH-AFTER.
+                 (if (not (or (and (>= glyph 0)
+                                   (< glyph glyphs-end)
+                                   (bufferp (glyph-object (vector-ref vec glyph)))
+                                   (= (glyph-charpos (vector-ref vec glyph))
+                                      pt-old))
+                              (and (<= bpos-max pt-old)
+                                   (<= pt-old bpos-covered))))
+                     (let* ((cur-glyph (and (>= glyph 0)
+                                            (< glyph (vector-length vec))
+                                            (vector-ref vec glyph)))
+                            (cur-obj (and cur-glyph (glyph-object cur-glyph)))
+                            (empty-line-p
+                             (and (< glyph glyphs-end)
+                                  (emacs-nil? cur-obj)
+                                  (> (glyph-charpos cur-glyph) 0)
+                                  (not (or (glyph-row-continued? row)
+                                           (glyph-row-truncated-on-right? row))))))
+                       (cond
+                        ((and (glyph-row-ends-in-ellipsis? row)
+                              (= pos-after last-pos))
+                         (let ((ellipsis-pos
+                                (glyph-charpos (vector-ref vec (- glyph 1)))))
+                           (let loop ()
+                             (when (and (> glyph 0)
+                                        (= (glyph-charpos
+                                            (vector-ref vec (- glyph 1)))
+                                           ellipsis-pos))
+                               (set! glyph (- glyph 1))
+                               (set! x (- x (glyph-pixel-width
+                                             (vector-ref vec glyph))))
+                               (loop)))
+                           (set! x (+ x (glyph-pixel-width
+                                         (vector-ref vec glyph))))
+                           (set! glyph (+ glyph 1))))
+                        (match-with-avoid-cursor
+                         (set! cursor glyph-after)
+                         (set! x -1))
+                        (string-seen
+                         (let ((pos pos-before)
+                               (row-end-pos (+ (glyph-row-maxpos row) delta))
+                               (incr 1)
+                               (goto-compute? #f))
+                           (set! x -1)
+                           (when (glyph-row-ends-in-newline-from-string? row)
+                             (set! glyph-after end)
+                             (set! pos-after row-end-pos))
+                           (let* ((start (min glyph-before glyph-after))
+                                  (stop (max glyph-before glyph-after)))
+                             (set! glyph (+ start incr))
+                             (let outer ()
+                               (when (< glyph stop)
+                                 (let ((g (and (>= glyph 0)
+                                               (< glyph (vector-length vec))
+                                               (vector-ref vec glyph))))
+                                   (if (and g
+                                            (string? (glyph-object g))
+                                            (not (glyph-avoid-cursor? g)))
+                                       (let* ((str (glyph-object g))
+                                              (lim (+ pos-after
+                                                      (if (= pos-after row-end-pos)
+                                                          1 0))))
+                                         (set! string-from-text-prop #f)
+                                         (let ((tem (string-buffer-position-lim
+                                                     str pos lim #f)))
+                                           (if (or (= tem 0) (<= pos tem))
+                                               (if (or (= tem 0)
+                                                       (= tem pt-old)
+                                                       (and (> (- tem pt-old) 0)
+                                                            (< tem pos-after)))
+                                                   (let ((strpos (glyph-charpos g)))
+                                                     (when (not (= tem 0))
+                                                       (set! cursor glyph)
+                                                       (set! string-from-text-prop #t))
+                                                     (let inner ()
+                                                       (if (not
+                                                            (and (< glyph stop)
+                                                                 (let ((gg (and
+                                                                            (>= glyph 0)
+                                                                            (< glyph (vector-length vec))
+                                                                            (vector-ref vec glyph))))
+                                                                   (and gg
+                                                                        (eq? (glyph-object gg) str)))))
+                                                           #t
+                                                           (let* ((gg (vector-ref vec glyph))
+                                                                  (gpos (glyph-charpos gg))
+                                                                  (cprop (get-char-property
+                                                                          gpos 'cursor
+                                                                          (glyph-object gg))))
+                                                             (cond
+                                                              ((not (emacs-nil? cprop))
+                                                               (set! cursor glyph))
+                                                              (else
+                                                               (when (and (not (= tem 0))
+                                                                          (< (glyph-charpos gg) strpos))
+                                                                 (set! strpos (glyph-charpos gg))
+                                                                 (set! cursor glyph))
+                                                               (set! glyph (+ glyph incr))
+                                                               (inner))))))
+                                                     (if (or (= tem pt-old)
+                                                             (and (> (- tem pt-old) 0)
+                                                                  (< tem pos-after)))
+                                                         (set! goto-compute? #t)
+                                                         (when (not (= tem 0))
+                                                           (set! pos (+ tem 1)))))
+                                                   #f)
+                                               #f))
+                                         (if goto-compute?
+                                             #t
+                                             (begin
+                                               (let skip ()
+                                                 (when (and (< glyph stop)
+                                                            (let ((gg (and
+                                                                       (>= glyph 0)
+                                                                       (< glyph (vector-length vec))
+                                                                       (vector-ref vec glyph))))
+                                                              (and gg
+                                                                   (eq? (glyph-object gg) str))))
+                                                   (set! glyph (+ glyph incr))
+                                                   (skip)))
+                                               (outer))))
+                                       (begin
+                                         (set! glyph (+ glyph incr))
+                                         (outer)))))
+                             (if (not goto-compute?)
+                                 (let* ((end-glyph (and (>= end 0)
+                                                        (< end (vector-length vec))
+                                                        (vector-ref vec end)))
+                                        (end-obj (and end-glyph
+                                                      (glyph-object end-glyph))))
+                                   (if (and (not cursor)
+                                            (>= glyph end)
+                                            (< end glyphs-end)
+                                            (string? end-obj)
+                                            (glyph-row-continued? row))
+                                       (return #f)
+                                       #f))
+                                 #f)))))
+                        ((and (glyph-row-truncated-on-left? row)
+                              (< pt-old bpos-min))
+                         (set! cursor glyph-before)
+                         (set! x -1))
+                        ((or (and (glyph-row-truncated-on-right? row)
+                                  (> pt-old bpos-max))
+                             (and (not empty-line-p)
+                                  (< glyph-after glyphs-end)))
+                         (set! cursor glyph-after)
+                         (set! x -1)))))
+                 ;; compute_x:
+                 (when cursor
+                   (set! glyph cursor))
+                 (when (and (= glyph glyphs-end)
+                            (= pos-before pos-after)
+                            (> (vector-length vec) 0)
+                            (string? (glyph-object (vector-ref vec 0))))
+                   (set! glyph 0))
+                 (when (< x 0)
+                   (let loop ((g 0) (xx (glyph-row-x row)))
+                     (if (< g glyph)
+                         (loop (+ g 1)
+                               (+ xx (glyph-pixel-width (vector-ref vec g))))
+                         (set! x xx))))
+                 ;; ROW could be part of a continued line: only replace
+                 ;; a previously examined candidate row when this one is
+                 ;; closer to point or comes from a cursor-property
+                 ;; string, as the C's candidate comparison does.
+                 (let ((cvpos (window-cursor-vpos window)))
+                   (when (and (>= cvpos 0)
+                              (< cvpos (vector-length (glyph-matrix-rows matrix)))
+                              (let ((cand (glyph-matrix-row-ref matrix cvpos)))
+                                (and cand
+                                     (not (eq? cand row))
+                                     (<= (glyph-row-minpos cand) pt-old)
+                                     (<= pt-old (glyph-row-maxpos cand))
+                                     (cursor-row-p cand pt))))
+                     (let* ((cand (glyph-matrix-row-ref matrix cvpos))
+                            (cand-hpos (window-cursor-hpos window))
+                            (cand-used (glyph-row-used cand))
+                            (g1 (and (>= cand-hpos 0)
+                                     (< cand-hpos cand-used)
+                                     (vector-ref (glyph-row-glyphs cand)
+                                                 cand-hpos)))
+                            (new-glyph (and (>= glyph 0)
+                                            (< glyph glyphs-end)
+                                            (< glyph (vector-length vec))
+                                            (vector-ref vec glyph)))
+                            (new-obj (and new-glyph (glyph-object new-glyph))))
+                       (when (or (not (and (>= glyph 0)
+                                           (< glyph glyphs-end)))
+                                 (and g1
+                                      (>= cand-hpos 0)
+                                      (< cand-hpos cand-used)
+                                      (let ((cand-obj (glyph-object g1)))
+                                        (or (and (bufferp cand-obj)
+                                                 (or (= (glyph-charpos g1) pt-old)
+                                                     (and (bufferp new-obj)
+                                                          (< (abs (- (glyph-charpos g1) pt-old))
+                                                             (abs (- (glyph-charpos new-glyph)
+                                                                     pt-old))))))
+                                            (and (string? cand-obj)
+                                                 (or (not (emacs-nil? (get-char-property
+                                                                       (glyph-charpos g1)
+                                                                       'cursor cand-obj)))
+                                                     (and (eq? cand-obj new-obj)
+                                                          string-from-text-prop)
+                                                     (and (emacs-nil? new-obj)
+                                                          (not (= (if new-glyph (glyph-charpos new-glyph) 0)
+                                                                  pt-old)))))))))
+                         (return #f))
+                       (when (and (not (or (and (bufferp new-obj)
+                                                (= (glyph-charpos new-glyph) pt-old))
+                                           (and (not (glyph-row-continued? row))
+                                                (emacs-nil? new-obj)
+                                                (= (if new-glyph (glyph-charpos new-glyph) 0) 0)
+                                                (= pt-old (- (glyph-row-maxpos row) 1)))))
+                                  (< (- (glyph-row-maxpos cand) (glyph-row-minpos cand))
+                                     (- (glyph-row-maxpos row) (glyph-row-minpos row))))
+                         (return #f))))
+                 (set!window-cursor-hpos window glyph)
+                 (set!window-cursor-x window x)
+                 (let ((row-vpos
+                        (let loop ((i 0))
+                          (cond ((>= i (vector-length (glyph-matrix-rows matrix))) 0)
+                                ((eq? (glyph-matrix-row-ref matrix i) row) i)
+                                (else (loop (+ i 1)))))))
+                   (set!window-cursor-vpos window (+ row-vpos dvpos)))
+                 (set!window-cursor-y window (+ (glyph-row-y row) dy))
+                 #t)))))))
+
+
     (define (in-display-vector-p it)
       ;; GNU Emacs's `in_display_vector_p` (`xdisp.c:11733`).
       ;;--------------------------------------------------------------
@@ -10754,9 +11236,11 @@ buffer size, the line number and the column number."
       ;; from the buffer/string elements the iterator produces. This
       ;; first tranche carries plain text, faces, tabs, newlines,
       ;; window-wrap and truncation on the text area, and
-      ;; `auto-hscroll-mode` = `current-line`'s `x_incr`. Not carried
-      ;; yet: bidi and R2L rows, line numbers, cursor placement.
-      ;; `it->glyph_row` is not advanced (no matrix pointer arithmetic;
+      ;; `auto-hscroll-mode` = `current-line`'s `x_incr`, and the
+      ;; cursor placement at the end of the function (`set_cursor_from_row`,
+      ;; `xdisp.c:26907`). Not carried yet: bidi and R2L rows and line
+      ;; numbers. `it->glyph_row` is not advanced (no matrix pointer
+      ;; arithmetic; the caller supplies the next row).
       ;; the caller supplies the next row).
       ;;--------------------------------------------------------------
       (let* ((row (it-glyph-row it))
@@ -11167,6 +11651,22 @@ buffer size, the line number and the column number."
               (set-glyph-row-extra-line-spacing!
                row (it-max-extra-line-spacing it))
               (element-loop)
+              ;; Maybe set the cursor (`xdisp.c:26907`): "In bidi-reordered
+              ;; rows, keep checking for proper cursor position even if one
+              ;; has been found already" is omitted with bidi; the
+              ;; `cvpos < 0` arm is the C's ordinary one.
+              (let* ((w (it-window it))
+                     (cvpos (window-cursor-vpos w))
+                     (ed (current-buffer))
+                     (pt-row (min (buffer-zv ed)
+                                  (max (buffer-begv ed) (window-point w)))))
+                (when (and (< cvpos 0)
+                           (>= pt-row (glyph-row-minpos row))
+                           (<= pt-row (glyph-row-maxpos row))
+                           (cursor-row-p row pt-row))
+                  (set-cursor-from-row w row
+                                       (window-desired-matrix w)
+                                       0 0 0 0)))
               (let ((result (glyph-row-displays-text? row)))
                 ;; Restore the first and last visible X if they were
                 ;; adjusted for current-line hscrolling (`xdisp.c:26932`).
@@ -11808,7 +12308,12 @@ buffer size, the line number and the column number."
         ;; `try_window` (`xdisp.c:21687`): `start_display` at the window's
         ;; start, then `display_line` for every row while its top is
         ;; above the text area's bottom.
-        (let* ((it (make-it)))
+        (let* ((it (make-it))
+               ;; `try_window` (`xdisp.c:21693`): remember the old cursor
+               ;; vpos for display_line's current-line hscroll check, then
+               ;; mark the cursor unknown until a row claims it.
+               (cursor-vpos (window-cursor-vpos window)))
+          (set!window-cursor-vpos window -1)
           (start-display it window (window-start window))
           (let loop ((row 0)
                      (last-text-row #f)
@@ -11835,7 +12340,7 @@ buffer size, the line number and the column number."
                         #t)
                       (begin
                         (set-it-glyph-row! it slot)
-                        (let ((displays-text (display-line it -1)))
+                        (let ((displays-text (display-line it cursor-vpos)))
                           ;; The iterator's x/y are relative to the window
                           ;; and its text area; the draw path wants frame
                           ;; pixels.

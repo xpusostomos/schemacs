@@ -12,10 +12,15 @@
               frame-selected-window
               %window-end-pos set!%window-end-pos
               %window-end-vpos set!%window-end-vpos
-              %window-end-valid? set!%window-end-valid?)
+              %window-end-valid? set!%window-end-valid?
+              window-cursor-x window-cursor-y
+              window-cursor-hpos set!window-cursor-hpos
+              window-cursor-vpos set!window-cursor-vpos)
         (only (schemacs buffer) allocate-buffer with-current-buffer
-              buffer-beg buffer-z buffer-begv buffer-zv text-editor-text)
-        (only (schemacs editfns) insert)
+              buffer-beg buffer-z buffer-begv buffer-zv text-editor-text
+              set-point)
+        (only (schemacs editfns) insert propertize)
+        (only (schemacs textprop) put-text-property get-text-property)
         (only (schemacs buffer-text)
               buffer-text-beg-unchanged set!buffer-text-beg-unchanged
               buffer-text-end-unchanged set!buffer-text-end-unchanged
@@ -23,25 +28,31 @@
         (only (schemacs glyph)
               make-glyph make-glyph-row glyph-type-char
               make-display-pos
-              glyph-row-start glyph-row-end glyph-row-y glyph-row-height
+              glyph-row-start glyph-row-end glyph-row-height
               glyph-row-used glyph-row-displays-text? set-glyph-row-displays-text!
               glyph-row-continued? set-glyph-row-continued!
               glyph-row-ends-at-zv? set-glyph-row-ends-at-zv!
               glyph-row-exact-window-width-line?
               set-glyph-row-enabled! glyph-row-enabled?
               glyph-row-visible-height set-glyph-row-visible-height!
+              glyph-row-x glyph-row-y
               set-glyph-row-start! set-glyph-row-end!
-              glyph-charpos set-glyph-charpos! set-glyph-object!
+              glyph-charpos set-glyph-charpos! glyph-object set-glyph-object!
+              glyph-pixel-width
               display-pos-pos)
         (only (schemacs matrix)
               make-glyph-matrix glyph-matrix-rows
-              set-window-current-matrix! set-window-desired-matrix!
+              set-window-current-matrix!
+              set-window-desired-matrix!
               rotate-matrix increment-row-positions increment-matrix-positions)
         (only (schemacs xdisp)
               render! row-containing-pos
               find-last-unchanged-at-beg-row
               find-first-unchanged-at-end-row
-              adjust-window-ends))
+              adjust-window-ends
+              single-display-spec-string-p display-prop-string-p
+              string-buffer-position-lim string-buffer-position
+              cursor-row-p set-cursor-from-row))
 
 (define *test-display* (make <test-display>))
 (current-display *test-display*)
@@ -255,3 +266,123 @@
         2
         (%window-end-pos w)))))
 (test-end "schemacs_editor_adjust_window_ends")
+
+;; `set_cursor_from_row` (`xdisp.c:18634`) and the helpers it uses.
+(test-begin "schemacs_editor_cursor_from_row")
+(let* ((ed (allocate-buffer))
+       (_ (with-current-buffer ed (insert "abcdefghij")))
+       (g0 (make-glyph 97 0 5 glyph-type-char #f 0))
+       (g1 (make-glyph 98 0 5 glyph-type-char #f 0))
+       (g2 (make-glyph 99 0 5 glyph-type-char #f 0))
+       (g3 (make-glyph 100 0 5 glyph-type-char #f 0))
+       (g4 (make-glyph 101 0 5 glyph-type-char #f 0))
+       (row (make-glyph-row (vector g0 g1 g2 g3 g4) 5 2 10 25 1 1 1 6 #f))
+       (matrix (make-glyph-matrix (vector row) 80 1))
+       (frame (new-frame ed 24 80))
+       (w (frame-selected-window frame)))
+  (parameterize ((*current-frame* frame) (*current-buffer* ed)
+                 (*echo-area-buffer* #f) (*frame-list* (list frame)))
+    (for-each (lambda (g pos)
+                (set-glyph-charpos! g pos)
+                (set-glyph-object! g ed))
+              (list g0 g1 g2 g3 g4) '(1 2 3 4 5))
+    (set-glyph-row-displays-text! row #t)
+    (set-glyph-row-enabled! row #t)
+    (set-window-desired-matrix! w matrix)
+    (set!window-cursor-vpos w -1)
+    (set-point ed 3)
+    (test-assert "set_cursor_from_row answers true on a plain row"
+      (set-cursor-from-row w row matrix 0 0 0 0))
+    (test-equal "point on the third glyph: hpos, x, vpos and y"
+      (list 2 12 0 10)
+      (list (window-cursor-hpos w) (window-cursor-x w)
+            (window-cursor-vpos w) (window-cursor-y w)))
+    ;; A previous candidate row that already holds an exact match is kept.
+    (let* ((r0 (make-glyph-row (vector g0 g1 g2 g3 g4) 5 2 10 25 1 1 1 6 #f))
+           (r1 (make-glyph-row (vector g0 g1 g2 g3 g4) 5 2 26 25 1 1 1 6 #f))
+           (m2 (make-glyph-matrix (vector r0 r1) 80 2)))
+      (for-each (lambda (r)
+                  (set-glyph-row-displays-text! r #t)
+                  (set-glyph-row-enabled! r #t))
+                (list r0 r1))
+      (set-window-desired-matrix! w m2)
+      (set!window-cursor-vpos w 0)
+      (set!window-cursor-hpos w 1)
+      (set-point ed 2)
+      (test-equal "an exact previous candidate makes set_cursor_from_row decline"
+        #f
+        (set-cursor-from-row w r1 m2 0 0 0 0))
+      ;; A closer (exact) match in the new row replaces the old candidate.
+      (set!window-cursor-hpos w 0)
+      (set-point ed 3)
+      (set-glyph-row-start! r0 (make-display-pos 1 -1 -1 -1))
+      (set-glyph-charpos! g0 1)
+      (test-assert "an exact match in the new row wins"
+        (set-cursor-from-row w r1 m2 0 0 0 0))
+      (test-equal "the new candidate is row 1"
+        (list 1 2)
+        (list (window-cursor-vpos w) (window-cursor-hpos w))))))
+(test-end "schemacs_editor_cursor_from_row")
+
+(test-begin "schemacs_editor_cursor_from_row_render")
+(let ((cases (list (list "abcdef\nghij\nklmno\n" 4 '(3 0 3 0))
+                   (list "abcdef\nghij\nklmno\n" 7 '(6 0 6 0))
+                   (list "abcdef\nghij\nklmno\n" 11 '(3 1 3 1))
+                   (list "ab\n\ncd\n" 4 '(0 1 0 1)))))
+  (for-each
+   (lambda (case)
+     (let* ((text (car case)) (pt (cadr case)) (expected (caddr case))
+            (ed (allocate-buffer))
+            (frame (new-frame ed 24 80)))
+       (with-current-buffer ed (insert text))
+       (parameterize ((*current-frame* frame) (*current-buffer* ed)
+                      (*echo-area-buffer* #f) (*frame-list* (list frame)))
+         (set-point ed pt)
+         (render! frame)
+         (let ((w (frame-selected-window frame)))
+           (test-equal (format #f "cursor for ~s at ~a" text pt)
+             expected
+             (list (window-cursor-x w) (window-cursor-y w)
+                   (window-cursor-hpos w) (window-cursor-vpos w)))))))
+   cases))
+(test-end "schemacs_editor_cursor_from_row_render")
+
+(test-begin "schemacs_editor_cursor_helpers")
+(test-equal "single display spec string identity"
+  (list #t #t #f)
+  (let ((s "XY"))
+    (list (single-display-spec-string-p s s)
+          (single-display-spec-string-p (list 'when #t s) s)
+          (single-display-spec-string-p s "other"))))
+(test-equal "a vector of display specs holds the string"
+  #t
+  (let ((s "XY"))
+    (display-prop-string-p (vector s (list 'when #t "Z")) s)))
+(with-window "abcdef"
+  (lambda (ed frame w)
+    (with-current-buffer ed
+      (let ((s (propertize "XXXX" 'cursor 2)))
+        (put-text-property 2 3 'display s)
+        (test-equal "display-prop-string-p sees a buffer display property"
+          #t (display-prop-string-p (get-text-property 2 'display ed) s))
+        (test-equal "string-buffer-position-lim finds the property's position"
+          2 (string-buffer-position-lim s 2 5 #f))
+        (test-equal "string-buffer-position walks forward and back"
+          (list 2 2)
+          (list (string-buffer-position s 2)
+                (string-buffer-position-lim s 4 1 #t)))
+        (test-equal "no match answers zero"
+          0 (string-buffer-position-lim "nope" 1 6 #f))))))
+(let* ((ed (allocate-buffer))
+       (frame (new-frame ed 24 80))
+       (w (frame-selected-window frame)))
+  (with-current-buffer ed (insert "abc"))
+  (parameterize ((*current-frame* frame) (*current-buffer* ed)
+                 (*echo-area-buffer* #f) (*frame-list* (list frame)))
+    (let ((r (row-with-pos 1 3 0)))
+      (set-point ed 2)
+      (test-equal "cursor-row-p accepts a position inside the row"
+        #t (cursor-row-p r 2))
+      (test-equal "cursor-row-p refuses the row end"
+        #f (cursor-row-p r 3)))))
+(test-end "schemacs_editor_cursor_helpers")

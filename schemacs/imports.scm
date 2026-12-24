@@ -4721,6 +4721,7 @@
     current-time-zone
     current-window-configuration
     cursor-intangible-mode
+    cursor-row-p
     cursor-screen-position
     cursor-sensor--detect
     cursor-sensor--intangible-p
@@ -5613,6 +5614,7 @@
     display-pos-pos
     display-pos-string-pos
     display-pos?
+    display-prop-string-p
     display-raise-frame
     display-redeem-scroll-bars
     display-ring-bell
@@ -11163,7 +11165,11 @@
     set!window-buffer
     set!window-change-stamp
     set!window-children
+    set!window-cursor-hpos
     set!window-cursor-off?
+    set!window-cursor-vpos
+    set!window-cursor-x
+    set!window-cursor-y
     set!window-frame
     set!window-height
     set!window-last-begv
@@ -11208,6 +11214,7 @@
     set-char-table-parent
     set-char-table-range
     set-coding-system-map
+    set-cursor-from-row
     set-default
     set-default-file-modes
     set-display-pos-dpvec-index!
@@ -11598,6 +11605,7 @@
     signal-process
     signal-quit
     signal-quit-p
+    single-display-spec-string-p
     single-key-description
     single-keymap-panes
     single-menu-item
@@ -11753,6 +11761,8 @@
     string->re-text
     string->texts
     string-blank-p
+    string-buffer-position
+    string-buffer-position-lim
     string-chop-newline
     string-clean-whitespace
     string-collate-lessp
@@ -13478,7 +13488,11 @@
     window-configuration-frame
     window-configuration-p
     window-current-matrix
+    window-cursor-hpos
     window-cursor-off?
+    window-cursor-vpos
+    window-cursor-x
+    window-cursor-y
     window-dedicated-p
     window-default-font-height
     window-default-line-height

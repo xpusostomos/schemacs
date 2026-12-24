@@ -32860,3 +32860,39 @@ Ported the lower-level pieces of `try_window_reusing_current_matrix` /
 - Next: window cursor state + `set_cursor_from_row`, then
   `try_window_reusing_current_matrix` and `try_window_id`, then the
   start-position decision.
+
+# Handoff - redisplay repair Phase 3e: `set_cursor_from_row` (2026-12-24)
+
+Phase 3e of `plans/REDISPLAY-PORT-PLAN.md` is in: `w->cursor` is tracked
+on windows and `set_cursor_from_row` (`xdisp.c:18634`) is ported, with
+the helpers it needs.
+
+- **Window cursor state** is slot 11 of `(schemacs frame)`'s
+  `*window-slots*` vector: `#(x y hpos vpos)` with accessors
+  `window-cursor-x/y/hpos/vpos` and `set!` counterparts (exported from
+  `frame.scm`, imported by `xdisp.scm`). The C's `last_cursor` /
+  `last_cursor_vpos` are not carried (no `try_cursor_movement` yet).
+- **`schemacs/xdisp.scm`** now has `single-display-spec-string-p`,
+  `display-prop-string-p`, `string-buffer-position-lim`,
+  `string-buffer-position`, `cursor-row-p` and `set-cursor-from-row`,
+  defined just before `display-line`. `display-line` ends with the C's
+  "Maybe set the cursor" block (`xdisp.c:26907`), calling
+  `set-cursor-from-row` on the desired matrix when `cursor.vpos < 0`,
+  `PT` is in the row's minpos..maxpos and `cursor-row-p` accepts the
+  row; `display-window!` saves the old `cursor-vpos`, sets
+  `cursor.vpos` to `-1` before `start-display` and passes the saved
+  value to `display-line`.
+- `set-cursor-from-row` uses `(window-point window)` clamped to
+  `[BEGV, ZV]` as this window's PT (the tree's redisplay does not set
+  the buffer's PT to a non-selected window's point as the C's
+  `TEMP_SET_PT_BOTH` does). Bidi/R2L branches and the `this_line_*`
+  statics are named departures in DEPARTURES.md.
+- **Tests**: `test/xdisp-reuse-test.scm` is **42** assertions (new
+  `schemacs_editor_cursor_from_row`, `..._render`, and
+  `..._helpers` groups). `imports.scm` regenerated and compiled (278
+  libraries, 13,613 names). Targeted display suites pass.
+
+Next in Phase 3: `try_window_reusing_current_matrix`, `try_window_id`
+(calling the ported find-unchanged helpers), the start-position decision,
+and posn/mouse geometry over the matrices. `render!`'s cursor painting
+still uses `cursor-screen-position` until those land.

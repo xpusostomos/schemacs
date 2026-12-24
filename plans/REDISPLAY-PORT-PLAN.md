@@ -292,3 +292,13 @@ Port Emacs's glyph-string driver:
   `set_cursor_from_row` with the window cursor state, then
   `try_window_reusing_current_matrix` and `try_window_id`, and the
   start-position decision.
+- Phase 3e is done: `w->cursor` (`x`, `y`, `hpos`, `vpos`) is kept in the
+  per-window slot vector; `set_cursor_from_row`, `cursor_row_p`,
+  `string_buffer_position_lim`, `string_buffer_position`,
+  `display_prop_string_p` and `single_display_spec_string_p` are ported;
+  `display-line` calls `set_cursor_from_row` at the end of a row and
+  `display-window!` sets `cursor.vpos = -1` before building rows, as
+  `try_window` does. `test/xdisp-reuse-test.scm` grows the cursor tests.
+  Next in Phase 3: `try_window_reusing_current_matrix` and `try_window_id`,
+  then the start-position decision and posn/mouse geometry over the
+  matrices.

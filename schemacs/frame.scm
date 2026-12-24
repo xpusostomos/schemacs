@@ -361,6 +361,12 @@
    ;; `w->force_start`: set by `set-window-start!`, read and cleared by
    ;; the redisplay (`xdisp.c:20746`).
    window-force-start? set-window-force-start?!
+   ;; `w->cursor`: the `struct cursor_pos` fields (`window.h:91`) the
+   ;; redisplay computes in `set_cursor_from_row`.
+   window-cursor-x set!window-cursor-x
+   window-cursor-y set!window-cursor-y
+   window-cursor-hpos set!window-cursor-hpos
+   window-cursor-vpos set!window-cursor-vpos
    ;; the pair `set-window-start!` is, without the mode-line flag - what
    ;; the redisplay's own scrolling writes (see its definition).
    %window-start-set!
@@ -2033,6 +2039,37 @@
 
     (define (set-window-force-start?! window value)
       (vector-set! (%window-slots window) 9 value)
+      value)
+
+    ;; `w->cursor` (`window.h:91`): `struct cursor_pos`'s X, Y, HPOS and
+    ;; VPOS, set by `set_cursor_from_row`. The four live in slot 11 as one
+    ;; vector `#(x y hpos vpos)`, zeroed like `allocate_window`'s
+    ;; `struct window`; VPOS is -1 while no row has been found.
+    (define (%window-cursor window)
+      (vector-ref (%window-slots window) 11))
+
+    (define (window-cursor-x window)
+      (vector-ref (%window-cursor window) 0))
+    (define (set!window-cursor-x window value)
+      (vector-set! (%window-cursor window) 0 value)
+      value)
+
+    (define (window-cursor-y window)
+      (vector-ref (%window-cursor window) 1))
+    (define (set!window-cursor-y window value)
+      (vector-set! (%window-cursor window) 1 value)
+      value)
+
+    (define (window-cursor-hpos window)
+      (vector-ref (%window-cursor window) 2))
+    (define (set!window-cursor-hpos window value)
+      (vector-set! (%window-cursor window) 2 value)
+      value)
+
+    (define (window-cursor-vpos window)
+      (vector-ref (%window-cursor window) 3))
+    (define (set!window-cursor-vpos window value)
+      (vector-set! (%window-cursor window) 3 value)
       value)
 
     (define *window-scroll-function*
@@ -5622,7 +5659,7 @@ first (leftmost) menu-bar item; you can select other items by typing
     ;; ^ The per-window fields kept beside the record - see the note
     ;; above. `#(dedicated combination-limit new-pixel new-total
     ;; new-normal margins vertical-scroll-bar-type scroll-bar-width
-    ;; scroll-bars-persistent)`.
+    ;; scroll-bars-persistent force-start combination-axis cursor)`.
     ;;
     ;; The last four are `struct window`'s `vertical_scroll_bar_type`
     ;; (a Lisp value: t means the frame's, nil none, `left`/`right` a
@@ -5648,7 +5685,9 @@ first (leftmost) menu-bar item; you can select other items by typing
                                ;; it called a one-child vertical
                                ;; combination horizontal, and a drag then
                                ;; resized a frame-wide window.
-                               #f)))
+                               #f
+                               ;; 11: `w->cursor` - `#(x y hpos vpos)`.
+                               (vector 0 0 0 0))))
             (hashq-set! *window-slots* window slots)
             slots)))
 
