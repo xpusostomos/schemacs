@@ -272,9 +272,7 @@
       (set-glyph-row-indicate-bottom-line! row #f)
       (set-glyph-row-reversed! row #f)
       (set-glyph-row-stipple! row #f)
-      (set-glyph-row-continuation-lines-width! row 0)
-      (set-glyph-row-left-margin-text! row #f)
-      (set-glyph-row-right-margin-text! row #f))
+      (set-glyph-row-continuation-lines-width! row 0))
 
     ;; `clear_glyph_row` under the name the matrix API already exported.
     (define clear-glyph-matrix-row clear-glyph-row)
@@ -404,11 +402,7 @@
       (set-glyph-row-reversed! current (glyph-row-reversed? desired))
       (set-glyph-row-stipple! current (glyph-row-stipple? desired))
       (set-glyph-row-continuation-lines-width!
-       current (glyph-row-continuation-lines-width desired))
-      (set-glyph-row-left-margin-text!
-       current (glyph-row-left-margin-text desired))
-      (set-glyph-row-right-margin-text!
-       current (glyph-row-right-margin-text desired)))
+       current (glyph-row-continuation-lines-width desired)))
 
     (define (reverse-rows! matrix start end)
       ;; GNU Emacs's `reverse_rows` (`dispnew.c:646`): reverse the rows

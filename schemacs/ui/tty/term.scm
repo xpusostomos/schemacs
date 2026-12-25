@@ -128,7 +128,9 @@
           ;; `write-glyphs!` and `clear-end-of-line!` clip to the window's
           ;; body rectangle, not just the frame's last column: a row that
           ;; overflows its window must not paint over its neighbour.
-          window-body-left window-body-width window-left window-width)
+          window-body-left window-body-width window-left window-width
+          window-box-left window-box-width
+          %window-left-margin-cols %window-right-margin-cols)
     ;; `init_signals` and the quit flag (`keyboard.c`): C-g and C-\ are the
     ;; terminal's interrupt characters, so they arrive as signals.
     (only (schemacs keyboard)
@@ -1317,16 +1319,19 @@
             ;; frame.
             (right (if window
                        (min (cm-cols cm)
-                            ;; **The margin areas are outside the text
-                            ;; box's body columns** now that margins are
-                            ;; carried (`window-body-left` is the text
-                            ;; box's left). A margin run must reach the
-                            ;; window's own right edge.
-                            (if (eq? area 'text)
-                                (+ (window-body-left window)
-                                   (window-body-width window))
-                                (+ (window-left window)
-                                   (window-width window))))
+                            (cond
+                             ((eq? area 'text)
+                              (+ (window-body-left window)
+                                 (window-body-width window)))
+                             ((eq? area 'left-margin)
+                              (window-box-left window))
+                             ((eq? area 'right-margin)
+                              (+ (window-box-left window)
+                                 (window-box-width window)
+                                 (%window-right-margin-cols window)))
+                             (else
+                              (+ (window-left window)
+                                 (window-width window)))))
                        (cm-cols cm))))
         (let loop ((i start) (col x))
           (when (and (< i end-all) (< col right))
@@ -1413,11 +1418,19 @@
              (cm (tty-cm %terminal))
              (right (if window
                         (min (cm-cols cm)
-                             (if (eq? area 'text)
-                                 (+ (window-body-left window)
-                                    (window-body-width window))
-                                 (+ (window-left window)
-                                    (window-width window))))
+                             (cond
+                              ((eq? area 'text)
+                               (+ (window-body-left window)
+                                  (window-body-width window)))
+                              ((eq? area 'left-margin)
+                               (window-box-left window))
+                              ((eq? area 'right-margin)
+                               (+ (window-box-left window)
+                                  (window-box-width window)
+                                  (%window-right-margin-cols window)))
+                              (else
+                               (+ (window-left window)
+                                  (window-width window)))))
                         (cm-cols cm)))
              (room (max 0 (- right x)))
              (taken (let sum ((j first) (n 0))
@@ -1458,8 +1471,19 @@
              ;; `write-glyphs!`
              (right (if window
                         (min (cm-cols cm)
-                             (+ (window-body-left window)
-                                (window-body-width window)))
+                             (cond
+                              ((eq? area 'text)
+                               (+ (window-body-left window)
+                                  (window-body-width window)))
+                              ((eq? area 'left-margin)
+                               (window-box-left window))
+                              ((eq? area 'right-margin)
+                               (+ (window-box-left window)
+                                  (window-box-width window)
+                                  (%window-right-margin-cols window)))
+                              (else
+                               (+ (window-left window)
+                                  (window-width window)))))
                         (cm-cols cm)))
              (first-unused (min (+ x width) right)))
         (cursor-to! d window y x)

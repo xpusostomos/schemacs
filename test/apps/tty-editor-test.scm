@@ -7138,7 +7138,8 @@
                                            (string=? (car run) "   "))))))
           (and r (caddr r)))))
     ;; Removing the display spec clears the margin string: the row's
-    ;; margin text is part of what the row diff compares.
+    ;; margin-area glyphs are part of the row, and `update_marginal_area`
+    ;; clears the area to its edge.
     (with-current-buffer ed
       (remove-list-of-text-properties 2 3 '(display))
       ;; The display's record accumulates; start the second render from an

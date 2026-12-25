@@ -1880,6 +1880,52 @@
 
 (test-end "schemacs_pgtk_face_box")
 
+;; Margin areas are drawn through `draw_glyphs` now
+;; (`update_marginal_area`): the right margin's display string is real
+;; glyphs and the uncovered part of each margin is cleared with the
+;; default face.
+(test-begin "schemacs_pgtk_margins")
+
+(define (render-with-margin-spec spec?)
+  (let* ((d (new-display))
+         (ed (allocate-buffer)))
+    (with-current-buffer ed
+      (insert "abcdef\n")
+      (when spec?
+        (put-text-property 2 3 'display
+                           '((margin right-margin) "XYZ") ed)))
+    (let ((frame (fr:new-frame ed 24 80)))
+      (parameterize ((fr:*current-frame* frame))
+        (fr:set-window-margins (fr:frame-selected-window frame) 3 3)
+        (xd:render! frame)))
+    d))
+
+(define margin-shot (shot-of (render-with-margin-spec #t)))
+(define no-margin-shot (shot-of (render-with-margin-spec #f)))
+
+(define (pixels-in-rect-ink? pix x0 x1 y0 y1)
+  (let loop-y ((y y0))
+    (cond ((>= y y1) #f)
+          (else
+           (let loop-x ((x x0))
+             (cond ((>= x x1) (loop-y (+ y 1)))
+                   ((not (equal? (pix x y) white)) #t)
+                   (else (loop-x (+ x 1)))))))))
+
+(test-equal '(#f #t #t #f)
+  (list
+   ;; the left margin is blank
+   (pixels-in-rect-ink? margin-shot 0 (* 3 cell-w) 0 cell-h)
+   ;; the text starts after the three-column left margin
+   (pixels-in-rect-ink? margin-shot (* 3 cell-w) (* 4 cell-w) 0 cell-h)
+   ;; the right margin displays "XYZ"
+   (pixels-in-rect-ink? margin-shot (* 77 cell-w) (* 80 cell-w) 0 cell-h)
+   ;; without the display spec the right margin is cleared
+   (pixels-in-rect-ink? no-margin-shot (* 77 cell-w) (* 80 cell-w)
+                        0 cell-h)))
+
+(test-end "schemacs_pgtk_margins")
+
 ;;----------------------------------------------------------------
 ;; The pointer queries are methods of the display interface's generics
 ;;----------------------------------------------------------------

@@ -98,14 +98,12 @@
   (set-glyph-row-phys-height! row 13)
   (clear-glyph-row row)
   (test-equal "clear-glyph-row zeroes every field except the glyph storage"
-    (list 0 0 0 0 0 0 0 0 0 #f #f (list 0 0 0 0) 1)
+    (list 0 0 0 0 0 0 0 0 0 (list 0 0 0 0) 1)
     (list (glyph-row-used row) (glyph-row-x row) (glyph-row-y row)
           (glyph-row-height row) (glyph-row-phys-height row)
           (display-pos-pos (glyph-row-start row)) (glyph-row-minpos row)
           (glyph-row-continuation-lines-width row)
           (glyph-row-left-fringe-bitmap row)
-          (glyph-row-left-margin-text row)
-          (glyph-row-right-margin-text row)
           (map (lambda (a) (glyph-row-used row a)) '(0 1 2 3))
           (vector-length (glyph-row-glyphs row)))))
 

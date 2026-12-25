@@ -47639,3 +47639,132 @@ and text-row box pixel checks), `tty-editor-test` 437,
 `mode-line-test` 98, `mouse-test` 97, `loadup-test` 16; `imports.scm`
 regenerated (278 libraries, 13691 names) and compiled. The last full
 battery was 317 suites before Phase 4.
+
+## 2026-12-25 (redisplay repair, Phase 4d) — marginal areas are glyph rows
+
+The left and right display margins are now drawn from their row glyph
+areas, as GNU Emacs's `update_marginal_area` (`dispnew.c:4711`) does,
+instead of from the row's `left-margin-text`/`right-margin-text`
+carriers:
+
+- `display_line` already produced the `(margin SIDE STRING)` glyphs in
+  `row->glyphs[LEFT_MARGIN_AREA]` / `row->glyphs[RIGHT_MARGIN_AREA]`
+  (Phase 2i); `update_marginal_area` in `xdisp.scm` now draws them
+  through `draw_glyphs` (the C's `write_glyphs` on a window system is
+  `gui_write_glyphs`, which calls `draw_glyphs`) and clears the rest of
+  the area through `clear_end_of_line`'s backend method with the
+  default face, as `gui_clear_end_of_line` and `tty_clear_end_of_line`
+  do. `update_window_line` calls it before and after `update_text_area`
+  when the row is not full width and the corresponding margin width is
+  positive, and marks the current row's fringe bitmaps for redraw after
+  the left margin update.
+- The backend clip/clear paths (`write-glyphs!`, `draw-glyph-string`,
+  `clear-end-of-line!` in `term.scm` and `pgtk.scm`) now bound each
+  area separately: the text box for `text`, the left margin's right edge
+  at `window-box-left`, and the right margin's edge at
+  `window-box-left + window-box-width + right-margin-cols x cell width`.
+  Before this a margin run could clip at the window's right edge instead
+  of its own area.
+- `posn-at-x-y`'s margin arm is `marginal_area_string`
+  (`dispnew.c:6511`): it walks the current row's margin glyphs rather
+  than approximating horizontal positions from the carrier string, and
+  answers the glyph's string object and charpos (or nil when the click
+  is not on a string glyph).
+- The bridge-only `left-margin-text`/`right-margin-text` fields on
+  `<glyph-row>` are gone from `glyph.scm`, `matrix.scm` and `xdisp.scm`,
+  along with `row-margin-texts`, `%margin-glyph-vector` and
+  `draw-row-margins!`. The record layout changed, so clear
+  `~/.cache/guile/ccache` before judging any redisplay test.
+- `blank-uncovered-window-area!` clears a band's margin areas through
+  `update_marginal_area` with an empty row (default face) instead of
+  synthesizing `margin`-face space runs.
+
+Named departures still in this area:
+
+- Emacs's newer GUI `extend_face_to_end_of_line` margin-fill optimization
+  (the `margin_fill_face_id` stretch glyph when the margin face's
+  background differs from the frame's) is not carried. With the default
+  `margin` face the result is identical: the area is cleared with the
+  default face, which is the frame background. A user who customizes the
+  margin background sees the background only where the row has margin
+  glyphs, not across the empty part of the area.
+- The terminal `extend_face_to_end_of_line` non-window branch that fills
+  partial margin areas when the text face or margin face background
+  differs is likewise not carried.
+- `draw_glyphs` still does not carry overhang lists, mouse-face
+  switching, images/compositions/glyphless glyphs or bidi; mode-line and
+  overlay-string fragments still use `write-glyphs!`/`write-run!`.
+
+Tests: `test/ui/gtk/pgtk-test.scm` gained a `schemacs_pgtk_margins`
+group (4 pixel assertions: blank left margin, text after the left
+margin, `XYZ` in the right margin, and the cleared right margin once the
+display spec is removed); `tty-editor-test` 437, `pgtk-test` 244,
+`mouse-test` 97, `glyph-test` 14, `xdisp-iterator-test` 131,
+`xdisp-reuse-test` 83, `xdisp-draw-test` 11, `mode-line-test` 98,
+`scroll-bar-test` 73, `window-display-test` 38, `fringe-test` 33,
+`tab-line-test` 38, `tab-bar-test` 56, `window-state-test` 65 and
+`loadup-test` 16 pass. Full pty battery on the settled tree: **139/139
+checks passed**, exit 0. A full suite run on the tree before the
+terminal face-token fixes had 318 suites with only the known
+parallel-load `comint-test` flake (one assertion failed when run with
+other suites; 60/60 alone); after the fixes the affected suites
+(`glyph`, `tty-editor`, `pgtk`, `mouse`, `xdisp-*`, `mode-line`,
+`textprop`, `loadup`, `comint`) were re-run and pass.
+
+### Terminal face tokens in the glyph-string painter and iterator
+
+The pty battery had not been run since production moved to `draw_glyphs`,
+and it found three places where a C `face_id` integer was compared as one
+while this tree's terminal token is the folded plist `realize-tty-face`
+answers:
+
+- `fill-glyph-string` and `fill-stretch-glyph-string` compared
+  `glyph-face-id` with `=`. Any terminal redisplay with a margin or a
+  face hit `Wrong type argument in position 1: (:bold ...)`. The two
+  comparisons (and `glyph-char-and-face-equal?`'s stretch-arm
+  comparison in `glyph.scm`) are `eqv?`, matching `glyph-equal?`;
+  `lookup-face` interns tokens so equal faces are the same object.
+- `setup-for-ellipsis` and `next-element-from-display-vector` tested the
+  `saved_face_id`/`dpvec_face_id` sentinel as `(>= ... 0)`; the `-1`
+  sentinel is not an ordering against a token either. They are
+  `(not (eqv? ... -1))`. The first was reached by Dired's second `$`
+  (unhiding a subdirectory runs in invisible/ellipsis text).
+- These are latent bugs from the Phase 4b/4c switch; the terminal pty
+  checks `margins`, `scroll`, `dired`, `region-highlight`,
+  `switch-buffer`, `cursor-once`, `save-y-n`, `isearch-highlight`,
+  `completion-ui`, `tab-bar`, `magit`, `help-bindings` and `tty-menu`
+  now pass.
+
+The pty harness itself had assertions that read the raw byte stream and
+assumed a whole face run is written. `update_text_area`'s partial update
+(the C's resync loop, `dispnew.c:4885`) writes only a changed glyph run,
+and ncurses puts a face reset between runs, so `[Confirm]`, Dired's
+`* `, the region's `visib`, a completing M-x name suffix, the echo
+message `Replaced N occurrences` and the isearch prompt/mode-line text
+are no longer contiguous bytes. `tools/pty-check.py` now:
+
+- makes `WAIT` match the reconstructed `screen_of` text as well as the
+  raw stream, so prompt waits work when partial redraw splits the
+  prompt;
+- reads `screen_of` for the Dired marks, `[Confirm]`, M-x completion
+  (`read-on`, `global-text-s`), query-replace's `Replaced N occurrences`
+  and its `pear` text, the query-replace-pair counts, C-h k/C-h c's
+  sentences, TAB completion in the abbreviated prompt, `isearch-highlight-row`'s
+  first line, and the M-: result in `imports`;
+- waits for `or uncompress` after the possible one-glyph split of the Z
+  prompt;
+- accepts either a whole-word or per-character face run for the region
+  (both `region-highlight` and `escape-quit`), and for `load-theme`
+  checks that each typed character (`a`, `b`, `c`) carries the theme's
+  default face rather than looking for `/tmp/abc` as one run;
+- fixes `row_attrs` to advance its row on newline and to accumulate the
+  attribute sets seen on a row (show-paren's later draw of `(`/`)` was
+  overwriting the font-lock attributes and made a `.scm` row compare
+  equal to a `.txt` one), and `isearch-highlight-row` compares row 1's
+  attributes against the plain file;
+- initializes `row` in `isearch-scroll` and rewrites
+  `isearch-line-end` to assert that no padding space on the text row is
+  drawn with a face active, rather than looking for `888` followed by a
+  reset in the raw stream.
+
+No editor behavior changed.

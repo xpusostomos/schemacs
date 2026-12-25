@@ -7992,7 +7992,6 @@
     glyph-row-left-fringe-bitmap
     glyph-row-left-fringe-face
     glyph-row-left-fringe-offset
-    glyph-row-left-margin-text
     glyph-row-left-user-fringe-bitmap
     glyph-row-left-user-fringe-face
     glyph-row-maxpos
@@ -8010,7 +8009,6 @@
     glyph-row-right-fringe-bitmap
     glyph-row-right-fringe-face
     glyph-row-right-fringe-offset
-    glyph-row-right-margin-text
     glyph-row-right-user-fringe-bitmap
     glyph-row-right-user-fringe-face
     glyph-row-start
@@ -11362,7 +11360,6 @@
     set-glyph-row-left-fringe-bitmap!
     set-glyph-row-left-fringe-face!
     set-glyph-row-left-fringe-offset!
-    set-glyph-row-left-margin-text!
     set-glyph-row-left-user-fringe-bitmap!
     set-glyph-row-left-user-fringe-face!
     set-glyph-row-maxpos!
@@ -11380,7 +11377,6 @@
     set-glyph-row-right-fringe-bitmap!
     set-glyph-row-right-fringe-face!
     set-glyph-row-right-fringe-offset!
-    set-glyph-row-right-margin-text!
     set-glyph-row-right-user-fringe-bitmap!
     set-glyph-row-right-user-fringe-face!
     set-glyph-row-start!

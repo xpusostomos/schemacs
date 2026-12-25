@@ -368,4 +368,10 @@ Port Emacs's glyph-string driver:
   background inset, cursor/mouse/inverse draw modes, stipple/alpha,
   overhangs/images/compositions/bidi, and `notice_overwritten_cursor`.
   Next: `draw_glyphs`'s remaining branches (overhang lists, mouse-face
-  switching, glyphless/composition) and the margin/fragment path.
+  switching, glyphless/composition) and the margin/fragment path.- Phase 4d is done: marginal areas draw from the row's margin glyph
+  areas through `update_marginal_area` (`draw_glyphs` + area-aware
+  `clear_end_of_line`), `marginal_area_string` reads margin glyphs for
+  mouse position info, and the `<glyph-row>` margin-text carrier fields
+  are removed. Named gaps left: the margin-face fill optimization of
+  `extend_face_to_end_of_line`, overhang/mouse-face/glyphless branches,
+  and synthesized fragment rows still using `write-glyphs!`.

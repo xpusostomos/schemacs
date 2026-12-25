@@ -323,6 +323,7 @@
           window-body-left window-body-width window-left window-width
           window-pixel-left window-pixel-width
           window-box-left window-box-width window-box-top window-box-height
+          %window-left-margin-cols %window-right-margin-cols
           ;; ...and vertically to the text area: a row taller than the
           ;; frame's cell (the per-face fonts this backend does not draw
           ;; yet, but which `xdisp.c` lays out) stops at the mode line
@@ -3837,8 +3838,19 @@
              ;; count rounds up, or a font change that moved the columns
              ;; without the pixels - has to be cut at the frame's edge.
              (right (if window
-                        (+ (window-box-left window)
-                           (window-box-width window))
+                        (cond
+                         ((eq? area 'text)
+                          (+ (window-box-left window)
+                             (window-box-width window)))
+                         ((eq? area 'left-margin)
+                          (window-box-left window))
+                         ((eq? area 'right-margin)
+                          (+ (window-box-left window)
+                             (window-box-width window)
+                             (* unit (%window-right-margin-cols window))))
+                         (else
+                          (+ (window-box-left window)
+                             (window-box-width window))))
                         (car (pgtk-allocated-pixels d))))
              (width (min width (- right x))))
         (when (and cr (> width 0))
@@ -4199,12 +4211,19 @@
             ;; the frame's last *pixel*, as `write-glyphs!` explains -
             ;; the remainder of its last cell belongs to the row
             (right (if window
-                       (if (eq? area 'text)
-                           (+ (window-box-left window)
-                              (window-box-width window))
-                           ;; a margin area runs to the window's edge
-                           (* unit (+ (window-left window)
-                                      (window-width window))))
+                       (cond
+                        ((eq? area 'text)
+                         (+ (window-box-left window)
+                            (window-box-width window)))
+                        ((eq? area 'left-margin)
+                         (window-box-left window))
+                        ((eq? area 'right-margin)
+                         (+ (window-box-left window)
+                            (window-box-width window)
+                            (* unit (%window-right-margin-cols window))))
+                        (else
+                         (* unit (+ (window-left window)
+                                    (window-width window)))))
                        (car (pgtk-allocated-pixels d))))
             (clip (and (eq? area 'text) (pgtk-text-area-clip d window))))
         (with-pgtk-clip
@@ -4332,11 +4351,19 @@
                                    (not (= (glyph-string-hl next) hl))))))
              (unit *cell-width*)
              (right (if window
-                        (if (eq? area 'text)
-                            (+ (window-box-left window)
-                               (window-box-width window))
-                            (* unit (+ (window-left window)
-                                       (window-width window))))
+                        (cond
+                         ((eq? area 'text)
+                          (+ (window-box-left window)
+                             (window-box-width window)))
+                         ((eq? area 'left-margin)
+                          (window-box-left window))
+                         ((eq? area 'right-margin)
+                          (+ (window-box-left window)
+                             (window-box-width window)
+                             (* unit (%window-right-margin-cols window))))
+                         (else
+                          (* unit (+ (window-left window)
+                                     (window-width window)))))
                         (car (pgtk-allocated-pixels d))))
              (clip (and (eq? area 'text)
                         (pgtk-text-area-clip d window))))

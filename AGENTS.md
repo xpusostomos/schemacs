@@ -33163,3 +33163,75 @@ green except `process-test`'s known parallel-load chunking race
 (58 passed, 2 failed; alone 60/60). The pty battery is owed and runs
 alone, on request. A running editor keeps its code - restart and
 `make install-local` before judging.
+
+# Handoff — marginal areas draw from their row glyphs (2026-12-25)
+
+Phase 4d of `plans/REDISPLAY-PORT-PLAN.md` closes the margin half of the
+"margin/fragment path": the display margins now draw from the row's
+`LEFT_MARGIN_AREA`/`RIGHT_MARGIN_AREA` glyph vectors, which `display_line`
+already fills for `(margin SIDE STRING)` display specs and overlay
+strings, rather than from the separate row text carriers that had been
+synthesized at draw time.
+
+- `xdisp.scm`'s `update-marginal-area` ports `update_marginal_area`
+  (`dispnew.c:4711`): it draws the row's margin glyphs through
+  `draw_glyphs` (on a window system C's `write_glyphs` is
+  `gui_write_glyphs`, which calls `draw_glyphs`) and clears the rest of
+  the area with `clear_end_of_line` in the default face.
+  `update-window-line` calls it for the left margin before
+  `update_text_area` and for the right margin after, when the desired
+  row is not full width and the margin width is positive; the left-margin
+  update marks the current row's fringe bitmaps for redraw. `draw-glyph-row!`
+  follows the same ordering.
+- `write-glyphs!`, `draw-glyph-string` and `clear-end-of-line!` in both
+  backends now clip each area separately (text box, left margin's edge
+  at `window-box-left`, right margin's edge at
+  `window-box-left + window-box-width + right-margin-cols`).
+- `posn-at-x-y`'s margin arm is `marginal_area_string`
+  (`dispnew.c:6511`): it walks the current row's margin glyphs and
+  answers the glyph's string object and charpos.
+- The bridge-only `left-margin-text`/`right-margin-text` fields were
+  removed from `<glyph-row>` (and `clear-glyph-row`/`assign-row`), along
+  with `row-margin-texts`, `%margin-glyph-vector` and
+  `draw-row-margins!`. **Record layout changed: clear
+  `~/.cache/guile/ccache` before trusting a run.**
+- `blank-uncovered-window-area!` clears a band's margin areas through
+  `update-marginal-area` with an empty row and the default face.
+
+Named gaps still open in DEPARTURES.md's Phase 4d section: the
+margin-face fill optimization in Emacs's GUI/terminal
+`extend_face_to_end_of_line` (custom margin backgrounds are painted only
+where the row has glyphs), overhang/mouse-face/glyphless branches of
+`draw_glyphs`, and synthesized mode-line/overlay fragments still using
+`write-glyphs!`/`write-run!`.
+
+Tests: `test/ui/gtk/pgtk-test.scm` gained a `schemacs_pgtk_margins` pixel
+group (blank left margin, text after it, right-margin `XYZ`, cleared
+right margin without the display spec); `glyph-test` was updated for the
+removed fields; `tty-editor-test` and the display suites pass.
+After the pty battery was run, three terminal-only face-token bugs
+from Phase 4b/4c were fixed: `fill-glyph-string`,
+`fill-stretch-glyph-string` and `glyph-char-and-face-equal?` compared
+`glyph-face-id` with `=` where a terminal token is a plist (now
+`eqv?`, and `lookup-face` interns so equal faces share an object);
+`setup-for-ellipsis`/`next-element-from-display-vector` tested the
+`-1` face sentinel with `>=` (now `(not (eqv? ... -1))`). The pty
+harness's raw-byte assertions were adjusted for faithful partial
+redraws: `WAIT` also matches the reconstructed `screen_of` text, Dired
+marks / `[Confirm]` / M-x completion / query-replace messages read
+`screen_of`, the Z prompt waits for `or uncompress`, the region check
+accepts per-character face runs, `row_attrs` advances on newline and
+accumulates a row's attribute sets (show-paren had overwritten it), and
+`isearch-line-end` checks that no padding space is drawn with a face
+active. Details are in DEPARTURES.md's 2026-12-25 Phase 4d correction
+section.
+
+Final verification: `pgtk-test` 244, `tty-editor-test` 437,
+`glyph-test` 14, `mouse-test` 97, `xdisp-iterator-test` 131,
+`xdisp-reuse-test` 83, `xdisp-draw-test` 11, `mode-line-test` 98,
+`textprop-test` 54, `loadup-test` 16 and `comint-test` 60 pass; the
+full pty battery is **139/139**, exit 0, run alone on the settled tree.
+A full suite run before the terminal face-token fixes had 318 suites
+with only the known parallel-load `comint-test` flake (60/60 alone).
+A running editor keeps its code - restart and `make install-local`
+before judging user-visible results.

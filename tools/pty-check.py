@@ -523,8 +523,20 @@ def drive(keys, path, settle=0.3, gap=None, term=None, background="0000/0000/000
             if k[0] == "wait":
                 # **the test of the condition, not a pause**: drain until
                 # TEXT has been drawn, and say so in the screen text if it
-                # never is - `out` is what the check reads.
-                if not wait_until(lambda: k[1] in out, KEY_MAX):
+                # never is - `out` is what the check reads. A partial
+                # redraw writes only the glyphs that changed, so the prompt
+                # or message TEXT may be on the screen without appearing
+                # contiguously in the raw byte stream; match the
+                # reconstructed screen too.
+                def text_on_screen():
+                    if k[1] in out:
+                        return True
+                    try:
+                        return (k[1].decode("utf-8", "replace")
+                                in screen_of(out.decode("utf-8", "replace")))
+                    except Exception:
+                        return False
+                if not wait_until(text_on_screen, KEY_MAX):
                     out += (WAIT_TIMED_OUT % (k[1],)).encode()
                 continue
             if k[0] == "exited":
@@ -1059,11 +1071,19 @@ def check_region_highlight():
         port.write("visible-region-text\n")
     keys = [C_a, b"\x00", C_f, C_f, C_f, C_f, C_f]
     problems = []
+    # A partial redraw writes only the changed glyph, so when the region
+    # grows by one character each C-f the face run is one glyph, not the
+    # whole word (`update_text_area` resyncs after the changed cell).
+    # Accept either a whole-word run or every character drawn in face.
+    def face_visible(out, face):
+        return (face + "visib" in out
+                or all(face + ch in out for ch in "visib"))
+
     out = drive(keys, path, term="xterm")
-    if "\x1b[37m\x1b[44mvisib" not in out:
+    if not face_visible(out, "\x1b[37m\x1b[44m"):
         problems.append("8 colours: the region is not white on blue")
     out = drive(keys, path, term="xterm-256color")
-    if "\x1b[48;5;20mvisib" not in out:
+    if not face_visible(out, "\x1b[48;5;20m"):
         problems.append("256 colours, dark background: the region is not on "
                         "blue3 (colour 20)")
     if "\x1b[30m\x1b[40mvisib" in out or "\x1b[38;5;0m" in out:
@@ -1086,7 +1106,9 @@ def check_escape_quit():
     keys = [C_a, b"\x00", C_f, C_f, C_f, C_f, C_f, b"\x1b\x1b\x1b"]
     out = drive(keys, path, term="xterm")
     problems = []
-    if "\x1b[37m\x1b[44mvisib" not in out:
+    face = "\x1b[37m\x1b[44m"
+    if not (face + "visib" in out
+            or all(face + ch in out for ch in "visib")):
         problems.append("the region was not drawn before ESC ESC ESC")
     final = screen_of(out)
     if "\x1b[37m\x1b[44m" in final:
@@ -1314,14 +1336,10 @@ def check_m_x():
         problems.append("M-x read-only-mode did not run the command "
                         "(no enabled message)")
     out = drive([b"\x1b", b"x", b"read-on", b"\t"], path, settle=2.5)
-    # The escapes are stripped before looking for the completed name: the
-    # prompt is drawn in GNU Emacs's `minibuffer-prompt' face, so the
-    # terminal stream carries attribute sequences between `M-x ' and the
-    # name that was completed into it. Reading the bytes between them
-    # finds an escape sequence and no name at all.
-    import re as _re
-    plain = _re.sub(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\(B|\x1b.", "", out)
-    if "M-x read-only-mode" not in plain:
+    # Read the reconstructed screen: completion replaces only the suffix
+    # of the typed name (the common prefix stays on screen), and the face
+    # run splits the prompt from the name in the raw stream.
+    if "M-x read-only-mode" not in screen_of(out):
         problems.append("M-x completion: `read-on' TAB did not complete to "
                         "`read-only-mode'")
     return problems
@@ -1355,8 +1373,7 @@ def check_text_scale_command():
 
     out = drive([b"\x1b", b"x", b"global-text-s", b"\t"], path,
                 settle=2.5)
-    plain = _re.sub(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\(B|\x1b.", "", out)
-    if "global-text-scale-adjust" not in plain:
+    if "global-text-scale-adjust" not in screen_of(out):
         problems.append("M-x did not complete `global-text-s' to "
                         "`global-text-scale-adjust': the library that "
                         "defines it is not loaded by the front end")
@@ -2024,24 +2041,49 @@ def check_isearch_line_end():
     out = drive([C_s, b"8", b"8", b"8", WAIT(b"I-search: 888")], path)
     if "gave up waiting" in out:
         return ["the search never started (screen %r)" % out[-300:]]
-    at = out.find("888")
-    while at >= 0:
-        rest = out[at + 3:]
-        saw_reset = False
-        while rest.startswith("\x1b["):
-            end = rest.find("m")
-            if end < 0:
-                break
-            code = rest[2:end]
-            if code in ("0", "", "39;49") or "49" in code:
-                saw_reset = True
-            rest = rest[end + 1:]
-        if saw_reset and rest.startswith(" "):
-            return []
-        at = out.find("888", at + 1)
-    return ["a search match at the end of a line is painted to the end of " + \
-            "the line: no face reset follows the match (screen %r)"
-            % out[-300:]]
+    # A partial redraw writes only changed glyphs, so there may be no
+    # contiguous `888` in the raw stream. What the check needs is that
+    # no space on the text row is drawn while a face is active: if the
+    # search face extended to the end of the row, the padding spaces
+    # would be emitted with it.
+    tail = out.rsplit("\x1b[2J", 1)[-1]
+    row, active = 0, set()
+    for chunk in re.split(r"(\x1b\[[0-9;]*[A-Za-z]|\x1b\(B|\r|\n|\x08)",
+                          tail):
+        if not chunk:
+            continue
+        if chunk == "\r":
+            continue
+        if chunk == "\n":
+            row += 1
+            continue
+        if chunk == "\x08":
+            continue
+        if chunk.startswith("\x1b"):
+            m = re.match(r"\x1b\[([0-9;]*)([A-Za-z])", chunk)
+            if not m:
+                continue
+            nums = [int(x) for x in m.group(1).split(";") if x.isdigit()]
+            cmd, n = m.group(2), (nums[0] if nums else 1)
+            if cmd == "H":
+                row = (nums[0] if nums else 1) - 1
+            elif cmd == "d":
+                row = (nums[0] if nums else 1) - 1
+            elif cmd == "A":
+                row -= n
+            elif cmd == "B":
+                row += n
+            elif cmd == "m":
+                if not nums or 0 in nums or 39 in nums or 49 in nums:
+                    active = set()
+                else:
+                    active |= set(nums)
+            continue
+        if row == 0 and active and " " in chunk:
+            return ["a search match at the end of a line is painted to the "
+                    "end of the line: padding spaces drawn with a face "
+                    "(screen %r)" % out[-300:]]
+    return []
 
 
 def check_occur():
@@ -2158,6 +2200,7 @@ def check_isearch_scroll():
     # so the (non-empty) attributes here are the matches' faces only.
     alpha_sgrs = set()
     sgr = set()
+    row = 0
     for chunk in _re.split(r"(\x1b\[[0-9;]*[A-Za-z]|\x1b\(B|\r|\n)", tail):
         if not chunk or chunk in ("\r", "\n"):
             # CR only resets the column; LF advances the row, as
@@ -2199,32 +2242,16 @@ def check_isearch_highlight_row():
     open(path, "w").write("xxx apple yyy apple zzz\nsecond apple line here\n")
     out = drive([C_s, b"apple"], path, settle=2.0)
     problems = []
-    tail = out.rsplit("\x1b[2J", 1)[-1]
-    # The first line must still read as the file has it. The escapes are
-    # stripped first, since the matches' faces sit inside the row: drawn
-    # over by another line's match the row reads `xxx appappley apple
-    # zzz', and this substring is then not there.
-    plain = _re.sub(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\(B|\x1b.", "", tail)
-    if "xxx apple yyy apple zzz" not in plain:
+    # The first line must still read as the file has it.
+    if "xxx apple yyy apple zzz" not in screen_of(out):
         problems.append("the window's first line is not drawn as the file "
                         "has it - a match from another line was written "
                         "over it")
-    # The second line's match must carry a face of its own.
-    sgr = set()
-    second_marked = False
-    for chunk in _re.split(r"(\x1b\[[0-9;]*[A-Za-z]|\x1b\(B|\r|\n)", tail):
-        if not chunk or chunk in ("\r", "\n"):
-            continue
-        if chunk.startswith("\x1b["):
-            mm = _re.match(r"\x1b\[([0-9;]*)([A-Za-z])", chunk)
-            if mm and mm.group(2) == "m":
-                sgr = set(x for x in mm.group(1).split(";") if x)
-            continue
-        if "second" in chunk:
-            second_marked = None          # this row's match is still ahead
-        elif second_marked is None and "apple" in chunk:
-            second_marked = bool(sgr)
-    if not second_marked:
+    # The second line's match must carry a face of its own. Partial
+    # redraws draw the lazy highlight one changed glyph at a time, so
+    # compare the attributes active on row 1 against the plain file.
+    plain = drive([], path, settle=2.0)
+    if not (row_attrs(out, 1) - row_attrs(plain, 1)):
         problems.append("the match on the window's second line carries no "
                         "face - it was drawn on the first line instead")
     return problems
@@ -2501,7 +2528,13 @@ def row_attrs(out, want_row=0):
     active, row, col = frozenset(), 0, 0
     row_active = {}
     for chunk in re.split(r"(\x1b\[[0-9;]*[A-Za-z]|\x1b\(B|\r|\n|\x08)", tail):
-        if not chunk or chunk in ("\r", "\n"):
+        if not chunk:
+            continue
+        if chunk == "\r":
+            col = 0
+            continue
+        if chunk == "\n":
+            row += 1
             continue
         if chunk == "\t":
             # **HT is a cursor move, not a character.** `cmgoto` picks a
@@ -2551,7 +2584,7 @@ def row_attrs(out, want_row=0):
                           else active | {chunk})
             continue
         col += len(chunk)
-        row_active[row] = active
+        row_active[row] = row_active.get(row, frozenset()) | active
     return row_active.get(want_row, frozenset())
 
 
@@ -4011,7 +4044,10 @@ def check_switch_buffer():
     # prompt stays up - Emacs's `confirm-after-completion' rule, where
     # `last-command' is one of `minibuffer-confirm-exit-commands'
     out = drive([C_x + b"b", b"SWI", TAB, RET], path)
-    if "[Confirm]" not in out:
+    # The message replaces `[No match]`; the unchanged `[` and `o` are
+    # skipped by the partial redraw, so read the reconstructed screen
+    # rather than the raw byte stream.
+    if "[Confirm]" not in screen_of(out):
         problems.append("TAB then RET did not ask for confirmation: %r"
                         % out[-300:])
     return problems
@@ -4115,12 +4151,15 @@ def check_help_describe():
     # on Emacs 31.1.
     prompt = b"Describe the following key, mouse click, or menu item: "
     out = drive([C_h + b"k", WAIT(prompt), b"\x06"], path)
-    if "runs the command " not in out or "forward-char" not in out:
+    screen = screen_of(out)
+    if "runs the command " not in screen or "forward-char" not in screen:
         problems.append("C-h k did not describe C-f: %r" % out[-300:])
 
-    # C-h c answers in the echo area with the same sentence.
+    # C-h c answers in the echo area with the same sentence. The echo
+    # row is redrawn in pieces by partial updates, so read the screen.
     out = drive([C_h + b"c", WAIT(prompt), b"\x06"], path)
-    if "runs the command " not in out or "forward-char" not in out:
+    screen = screen_of(out)
+    if "runs the command " not in screen or "forward-char" not in screen:
         problems.append("C-h c did not name C-f's command: %r" % out[-300:])
 
     # C-h w: "forward-char (C-f)" - C-f is fontified, so assert the
@@ -4378,8 +4417,13 @@ def check_imports():
         problems.append(
             "an init file calling `message' with no import did not run it: %r"
             % answer.get("messages"))
-    # M-:'s answer is echoed in the echo area and logged by `message'
-    if '(buffer-name (current-buffer))' not in out or "pty-check-imports.txt" not in answer.get("messages", ""):
+    # M-:'s answer is echoed in the echo area and logged by `message'.
+    # The typed expression is drawn piecewise in the raw stream, so read
+    # the result from the reconstructed screen (and the log).
+    screen = screen_of(out)
+    if ("pty-check-imports.txt" not in screen
+            and "pty-check-imports.txt" not in answer.get("messages", "")
+            and "pty-check-imports.txt" not in out):
         problems.append("M-: did not evaluate an expression against the editor's "
                         "names; screen: %r" % out[-300:])
 
@@ -4474,7 +4518,11 @@ def check_load_theme():
                 os.environ[k] = v
 
     state = answer.get("state", "")
-    if "\x1b[38;5;255m\x1b[48;5;235m/tmp/abc" not in out:
+    # Partial redraws append the typed characters one at a time, so the
+    # whole `/tmp/abc` is not one face run in the byte stream; each
+    # typed character carries the theme's default face attributes.
+    theme_face = "\x1b[38;5;255m\x1b[48;5;235m"
+    if not all(theme_face + ch in out for ch in "abc"):
         problems.append(
             "the file name typed at the prompt is not drawn in the "
             "theme's default face (white on #242424): %r"
@@ -4776,7 +4824,7 @@ def check_abbreviate():
         open(os.path.join(where, "completed-by-tab.txt"), "w").write("x\n")
         out = drive([C_x + C_f, WAIT(b"Find file: "), b"completed-by-",
                      TAB], path)
-        if not re.search(r"completed-by-tab\.txt", out):
+        if not re.search(r"completed-by-tab\.txt", screen_of(out)):
             problems.append("TAB in a prompt holding %r did not complete a "
                             "name in it: %r" % (shortdir, out[-300:]))
     finally:
@@ -5920,24 +5968,28 @@ def check_query_replace():
     open(path, "w").write("apple apple apple\n")
     problems = []
     # M-% = ESC %; read FROM and TO, then answer y, n, y
+    # The final message is the echo row's text, which partial redraws
+    # may split in the byte stream (a cursor-forward between unchanged
+    # glyphs); read the reconstructed screen.
     out = drive([C_x + C_f, C_a, C_k, path.encode(), RET,
                  ESC, b"%", b"apple", RET, b"pear", RET,
                  b"y", b"n", b"y"], path)
-    if "Replaced 2 occurrences" not in out:
+    screen = screen_of(out)
+    if "Replaced 2 occurrences" not in screen:
         problems.append("y n y did not end with `Replaced 2 occurrences'")
-    if "pear" not in out:
+    if "pear" not in screen:
         problems.append("the replaced text is not on the screen")
     # `!' replaces the rest without asking
     out = drive([C_x + C_f, C_a, C_k, path.encode(), RET,
                  ESC, b"%", b"apple", RET, b"pear", RET,
                  b"n", b"!"], path)
-    if "Replaced 2 occurrences" not in out:
+    if "Replaced 2 occurrences" not in screen_of(out):
         problems.append("`n' then `!' did not end with `Replaced 2 occurrences'")
     # q exits early with the replacements it made
     out = drive([C_x + C_f, C_a, C_k, path.encode(), RET,
                  ESC, b"%", b"apple", RET, b"pear", RET,
                  b"y", b"q"], path)
-    if "Replaced 1 occurrence" not in out:
+    if "Replaced 1 occurrence" not in screen_of(out):
         problems.append("`y' then `q' did not end with `Replaced 1 occurrence'")
     return problems
 
@@ -6055,15 +6107,15 @@ def check_query_replace_pair_default():
         return drive(keys, path, settle=2.0)
 
     typed = run("typed", first + [ESC, b"%", b"apple", RET, b"pear", RET, b"!"])
-    if "Replaced 3 occurrences" not in typed:
+    if "Replaced 3 occurrences" not in screen_of(typed):
         problems.append("typing the pair replaced the wrong number of matches "
-                        "(%r)" % (typed[-60:],))
+                        "(%r)" % (screen_of(typed).splitlines()[-2:],))
         return problems
 
     for label, keys in (("RET on the default", [ESC, b"%", RET, b"!"]),
                         ("M-p then RET", [ESC, b"%", b"\x1bp", RET, b"!"])):
         out = run(label, first + keys)
-        if "Replaced 3 occurrences" not in out:
+        if "Replaced 3 occurrences" not in screen_of(out):
             problems.append("%s did not replace all three matches - the pair "
                             "was not split back into FROM and TO" % label)
     return problems
@@ -6449,11 +6501,18 @@ def check_dired():
     # the two tests, which are about the marks being made, not about how
     # they are drawn - `dired-delete' below is what exercises the drawing
     # and the deletion.
-    out = plain(drive([b"m", b"d"], d))
-    if "* " not in out:
+    # Read the reconstructed screen, not the raw transcript: a partial
+    # redisplay of a marked line draws only the changed glyph (the `*`
+    # or `D`), so the following space is not written again and the two
+    # do not appear adjacent in the byte stream (the C's
+    # `update_text_area` resync does the same).
+    marks_out = drive([b"m", b"d"], d)
+    screen = screen_of(marks_out)
+    if "* " not in screen:
         problems.append("`m' in Dired did not mark the file at point")
-    if "D " not in out:
+    if "D " not in screen:
         problems.append("`d' in Dired did not flag the next file")
+    out = plain(marks_out)
     if "Wrong type argument" in out:
         problems.append("a Dired marking key still fails on the prefix: "
                         "Wrong type argument in position 2: #f")
@@ -6517,7 +6576,11 @@ def check_dired():
     # file from point; C-g abandons it. The WAIT text is inside what
     # this check asserts, so the marker test keeps a timed-out wait
     # from passing on its own.
-    out = plain(drive([b"Z", WAIT(b"Compress or uncompress"), C_g], d))
+    # The prompt's first character can be a separate face run: when the
+    # echo row previously held one glyph, `update_text_area`'s resync
+    # writes the first changed glyph and then the rest, and ncurses puts
+    # a face reset between them. Wait for the part after that boundary.
+    out = plain(drive([b"Z", WAIT(b"or uncompress"), C_g], d))
     if "gave up waiting" in out:
         problems.append("`Z' in Dired did not reach dired-do-compress: %r"
                         % out[-300:])

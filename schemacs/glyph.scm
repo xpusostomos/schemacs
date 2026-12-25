@@ -107,8 +107,6 @@
    glyph-row-x glyph-row-y glyph-row-ascent glyph-row-height
    glyph-row-pixel-width
    glyph-row-hash set-glyph-row-hash!
-   glyph-row-left-margin-text set-glyph-row-left-margin-text!
-   glyph-row-right-margin-text set-glyph-row-right-margin-text!
    glyph-row-enabled? set-glyph-row-enabled!
    glyph-row-mode-line? set-glyph-row-mode-line!
    glyph-row-truncated-on-right? set-glyph-row-truncated-on-right!
@@ -437,7 +435,7 @@
                     (if (and (< j used)
                              (let ((g2 (vector-ref vec j)))
                                (and (eq? (glyph-type g2) 'stretch)
-                                    (= (glyph-face-id g2) (glyph-face-id g))
+                                    (eqv? (glyph-face-id g2) (glyph-face-id g))
                                     (= (glyph-voffset g2) (glyph-voffset g)))))
                         (scan (+ j 1))
                         (cons i (- j i))))
@@ -538,12 +536,12 @@
        starts-in-middle-of-char overlapping mouse-face ends-in-newline-from-string
        exact-window-width-line cursor-in-fringe ends-in-ellipsis indicate-bob
        indicate-top-line indicate-eob indicate-bottom-line reversed
-       stipple continuation-lines-width left-margin-text right-margin-text
+       stipple continuation-lines-width
       )
       glyph-row?
       (glyphs-areas glyph-row-glyphs-areas set-glyph-row-glyphs-areas!)
       (used-areas glyph-row-used-areas set-glyph-row-used-areas!)
-      (hash glyph-row-hash set-glyph-row-hash!)      (x glyph-row-x set-glyph-row-x!)      (y glyph-row-y set-glyph-row-y!)      (pixel-width glyph-row-pixel-width set-glyph-row-pixel-width!)      (ascent glyph-row-ascent set-glyph-row-ascent!)      (height glyph-row-height set-glyph-row-height!)      (phys-ascent glyph-row-phys-ascent set-glyph-row-phys-ascent!)      (phys-height glyph-row-phys-height set-glyph-row-phys-height!)      (visible-height glyph-row-visible-height set-glyph-row-visible-height!)      (extra-line-spacing glyph-row-extra-line-spacing set-glyph-row-extra-line-spacing!)      (extra-line-spacing-above glyph-row-extra-line-spacing-above set-glyph-row-extra-line-spacing-above!)      (start glyph-row-start set-glyph-row-start!)      (end glyph-row-end set-glyph-row-end!)      (minpos glyph-row-minpos set-glyph-row-minpos!)      (maxpos glyph-row-maxpos set-glyph-row-maxpos!)      (overlay-arrow-bitmap glyph-row-overlay-arrow-bitmap set-glyph-row-overlay-arrow-bitmap!)      (left-user-fringe-bitmap glyph-row-left-user-fringe-bitmap set-glyph-row-left-user-fringe-bitmap!)      (right-user-fringe-bitmap glyph-row-right-user-fringe-bitmap set-glyph-row-right-user-fringe-bitmap!)      (left-fringe-bitmap glyph-row-left-fringe-bitmap set-glyph-row-left-fringe-bitmap!)      (right-fringe-bitmap glyph-row-right-fringe-bitmap set-glyph-row-right-fringe-bitmap!)      (left-user-fringe-face glyph-row-left-user-fringe-face set-glyph-row-left-user-fringe-face!)      (right-user-fringe-face glyph-row-right-user-fringe-face set-glyph-row-right-user-fringe-face!)      (left-fringe-face glyph-row-left-fringe-face set-glyph-row-left-fringe-face!)      (right-fringe-face glyph-row-right-fringe-face set-glyph-row-right-fringe-face!)      (left-fringe-offset glyph-row-left-fringe-offset set-glyph-row-left-fringe-offset!)      (right-fringe-offset glyph-row-right-fringe-offset set-glyph-row-right-fringe-offset!)      (fringe-bitmap-periodic glyph-row-fringe-bitmap-periodic? set-glyph-row-fringe-bitmap-periodic!)      (redraw-fringe-bitmaps glyph-row-redraw-fringe-bitmaps? set-glyph-row-redraw-fringe-bitmaps!)      (enabled glyph-row-enabled? set-glyph-row-enabled!)      (truncated-on-left glyph-row-truncated-on-left? set-glyph-row-truncated-on-left!)      (truncated-on-right glyph-row-truncated-on-right? set-glyph-row-truncated-on-right!)      (continued glyph-row-continued? set-glyph-row-continued!)      (displays-text glyph-row-displays-text? set-glyph-row-displays-text!)      (ends-at-zv glyph-row-ends-at-zv? set-glyph-row-ends-at-zv!)      (fill-line glyph-row-fill-line? set-glyph-row-fill-line!)      (indicate-empty-line glyph-row-indicate-empty-line? set-glyph-row-indicate-empty-line!)      (contains-overlapping-glyphs glyph-row-contains-overlapping-glyphs? set-glyph-row-contains-overlapping-glyphs!)      (full-width glyph-row-full-width? set-glyph-row-full-width!)      (mode-line glyph-row-mode-line? set-glyph-row-mode-line!)      (tab-line glyph-row-tab-line? set-glyph-row-tab-line!)      (overlapped glyph-row-overlapped? set-glyph-row-overlapped!)      (ends-in-middle-of-char glyph-row-ends-in-middle-of-char? set-glyph-row-ends-in-middle-of-char!)      (starts-in-middle-of-char glyph-row-starts-in-middle-of-char? set-glyph-row-starts-in-middle-of-char!)      (overlapping glyph-row-overlapping? set-glyph-row-overlapping!)      (mouse-face glyph-row-mouse-face? set-glyph-row-mouse-face!)      (ends-in-newline-from-string glyph-row-ends-in-newline-from-string? set-glyph-row-ends-in-newline-from-string!)      (exact-window-width-line glyph-row-exact-window-width-line? set-glyph-row-exact-window-width-line!)      (cursor-in-fringe glyph-row-cursor-in-fringe? set-glyph-row-cursor-in-fringe!)      (ends-in-ellipsis glyph-row-ends-in-ellipsis? set-glyph-row-ends-in-ellipsis!)      (indicate-bob glyph-row-indicate-bob? set-glyph-row-indicate-bob!)      (indicate-top-line glyph-row-indicate-top-line? set-glyph-row-indicate-top-line!)      (indicate-eob glyph-row-indicate-eob? set-glyph-row-indicate-eob!)      (indicate-bottom-line glyph-row-indicate-bottom-line? set-glyph-row-indicate-bottom-line!)      (reversed glyph-row-reversed? set-glyph-row-reversed!)      (stipple glyph-row-stipple? set-glyph-row-stipple!)      (continuation-lines-width glyph-row-continuation-lines-width set-glyph-row-continuation-lines-width!)      (left-margin-text glyph-row-left-margin-text set-glyph-row-left-margin-text!)      (right-margin-text glyph-row-right-margin-text set-glyph-row-right-margin-text!)      )
+      (hash glyph-row-hash set-glyph-row-hash!)      (x glyph-row-x set-glyph-row-x!)      (y glyph-row-y set-glyph-row-y!)      (pixel-width glyph-row-pixel-width set-glyph-row-pixel-width!)      (ascent glyph-row-ascent set-glyph-row-ascent!)      (height glyph-row-height set-glyph-row-height!)      (phys-ascent glyph-row-phys-ascent set-glyph-row-phys-ascent!)      (phys-height glyph-row-phys-height set-glyph-row-phys-height!)      (visible-height glyph-row-visible-height set-glyph-row-visible-height!)      (extra-line-spacing glyph-row-extra-line-spacing set-glyph-row-extra-line-spacing!)      (extra-line-spacing-above glyph-row-extra-line-spacing-above set-glyph-row-extra-line-spacing-above!)      (start glyph-row-start set-glyph-row-start!)      (end glyph-row-end set-glyph-row-end!)      (minpos glyph-row-minpos set-glyph-row-minpos!)      (maxpos glyph-row-maxpos set-glyph-row-maxpos!)      (overlay-arrow-bitmap glyph-row-overlay-arrow-bitmap set-glyph-row-overlay-arrow-bitmap!)      (left-user-fringe-bitmap glyph-row-left-user-fringe-bitmap set-glyph-row-left-user-fringe-bitmap!)      (right-user-fringe-bitmap glyph-row-right-user-fringe-bitmap set-glyph-row-right-user-fringe-bitmap!)      (left-fringe-bitmap glyph-row-left-fringe-bitmap set-glyph-row-left-fringe-bitmap!)      (right-fringe-bitmap glyph-row-right-fringe-bitmap set-glyph-row-right-fringe-bitmap!)      (left-user-fringe-face glyph-row-left-user-fringe-face set-glyph-row-left-user-fringe-face!)      (right-user-fringe-face glyph-row-right-user-fringe-face set-glyph-row-right-user-fringe-face!)      (left-fringe-face glyph-row-left-fringe-face set-glyph-row-left-fringe-face!)      (right-fringe-face glyph-row-right-fringe-face set-glyph-row-right-fringe-face!)      (left-fringe-offset glyph-row-left-fringe-offset set-glyph-row-left-fringe-offset!)      (right-fringe-offset glyph-row-right-fringe-offset set-glyph-row-right-fringe-offset!)      (fringe-bitmap-periodic glyph-row-fringe-bitmap-periodic? set-glyph-row-fringe-bitmap-periodic!)      (redraw-fringe-bitmaps glyph-row-redraw-fringe-bitmaps? set-glyph-row-redraw-fringe-bitmaps!)      (enabled glyph-row-enabled? set-glyph-row-enabled!)      (truncated-on-left glyph-row-truncated-on-left? set-glyph-row-truncated-on-left!)      (truncated-on-right glyph-row-truncated-on-right? set-glyph-row-truncated-on-right!)      (continued glyph-row-continued? set-glyph-row-continued!)      (displays-text glyph-row-displays-text? set-glyph-row-displays-text!)      (ends-at-zv glyph-row-ends-at-zv? set-glyph-row-ends-at-zv!)      (fill-line glyph-row-fill-line? set-glyph-row-fill-line!)      (indicate-empty-line glyph-row-indicate-empty-line? set-glyph-row-indicate-empty-line!)      (contains-overlapping-glyphs glyph-row-contains-overlapping-glyphs? set-glyph-row-contains-overlapping-glyphs!)      (full-width glyph-row-full-width? set-glyph-row-full-width!)      (mode-line glyph-row-mode-line? set-glyph-row-mode-line!)      (tab-line glyph-row-tab-line? set-glyph-row-tab-line!)      (overlapped glyph-row-overlapped? set-glyph-row-overlapped!)      (ends-in-middle-of-char glyph-row-ends-in-middle-of-char? set-glyph-row-ends-in-middle-of-char!)      (starts-in-middle-of-char glyph-row-starts-in-middle-of-char? set-glyph-row-starts-in-middle-of-char!)      (overlapping glyph-row-overlapping? set-glyph-row-overlapping!)      (mouse-face glyph-row-mouse-face? set-glyph-row-mouse-face!)      (ends-in-newline-from-string glyph-row-ends-in-newline-from-string? set-glyph-row-ends-in-newline-from-string!)      (exact-window-width-line glyph-row-exact-window-width-line? set-glyph-row-exact-window-width-line!)      (cursor-in-fringe glyph-row-cursor-in-fringe? set-glyph-row-cursor-in-fringe!)      (ends-in-ellipsis glyph-row-ends-in-ellipsis? set-glyph-row-ends-in-ellipsis!)      (indicate-bob glyph-row-indicate-bob? set-glyph-row-indicate-bob!)      (indicate-top-line glyph-row-indicate-top-line? set-glyph-row-indicate-top-line!)      (indicate-eob glyph-row-indicate-eob? set-glyph-row-indicate-eob!)      (indicate-bottom-line glyph-row-indicate-bottom-line? set-glyph-row-indicate-bottom-line!)      (reversed glyph-row-reversed? set-glyph-row-reversed!)      (stipple glyph-row-stipple? set-glyph-row-stipple!)      (continuation-lines-width glyph-row-continuation-lines-width set-glyph-row-continuation-lines-width!)      )
 
     ;; `row->glyphs[AREA]` and `row->used[AREA]` (`dispextern.h:932`).
     ;; The record stores the C's four-entry vectors; these procedures are
@@ -653,8 +651,6 @@
        (if continuation-line
                            (if (integer? continuation-line) continuation-line 1)
                            0)
-       #f
-       #f
        ))
 
     (define (row-hash row)
@@ -794,10 +790,6 @@
                       (glyph-row-fringe-bitmap-periodic? b))
                  (eqv? (glyph-row-overlay-arrow-bitmap a)
                        (glyph-row-overlay-arrow-bitmap b))
-                 (equal? (glyph-row-left-margin-text a)
-                         (glyph-row-left-margin-text b))
-                 (equal? (glyph-row-right-margin-text a)
-                         (glyph-row-right-margin-text b))
                  (eq? (glyph-row-indicate-bob? a)
                       (glyph-row-indicate-bob? b))
                  (eq? (glyph-row-indicate-top-line? a)
@@ -897,10 +889,6 @@
                        (glyph-row-overlay-arrow-bitmap b))
                  (eq? (glyph-row-redraw-fringe-bitmaps? a)
                       (glyph-row-redraw-fringe-bitmaps? b))
-                 (equal? (glyph-row-left-margin-text a)
-                         (glyph-row-left-margin-text b))
-                 (equal? (glyph-row-right-margin-text a)
-                         (glyph-row-right-margin-text b))
                  (eq? (glyph-row-indicate-bob? a)
                       (glyph-row-indicate-bob? b))
                  (eq? (glyph-row-indicate-top-line? a)
