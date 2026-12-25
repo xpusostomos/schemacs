@@ -33135,15 +33135,29 @@ adapting through `write-glyphs!`:
 - `xdisp.scm`'s `draw-glyph-row!` comment corrected; `test-display.scm`
   deliberately remains a recording adapter.
 
-**Named gaps, unchanged and now in DEPARTURES.md's Phase 4c section:**
-text-row `:box`/`:overline`/`:strike-through` are not painted (the token
-does not carry them and the iterator's box-run flags / `IT_APPLY_FACE_BOX`
-metrics are absent), `DRAW_CURSOR`/`DRAW_MOUSE_FACE`/`DRAW_INVERSE_VIDEO`
-paint modes, overhangs/images/compositions/bidi, and
+Also in this pass, face decorations: the pgtk token carries
+`:overline`, `:strike-through` and the normalized box spec;
+`face-box` is a `(schemacs dispnew)` generic (default #f, pgtk answers
+`face-token-box`) so `produce_glyphs` can apply the C's
+`IT_APPLY_FACE_BOX` metrics and overline margin; `handle_face_prop` /
+`get_next_display_element` set the iterator's box-run flags
+(`face-before-or-after-it-position` and `reset-box-start-end-flags`);
+and the Gtk painter draws overline, strike-through, and box rectangles
+(including the left box-line text shift). `*overline-margin*` is a
+`cus-start` `define-custom` (default 2). Mode-line/tab-line boxes still
+go through `draw-mode-line!`/`draw-box!`.
+
+**Named gaps, now in DEPARTURES.md's Phase 4c section:** raised/sunken
+relief corners (square edges plus the existing lighten/darken
+approximation), overline thickness scaling, box background inset,
+`DRAW_CURSOR`/`DRAW_MOUSE_FACE`/`DRAW_INVERSE_VIDEO` paint modes,
+stipple/alpha-background, overhangs/images/compositions/bidi, and
 `notice_overwritten_cursor` (the renderer erases/repaints the cursor
 around every frame update, so there is no live cursor to notice).
 
-Tests on the switched tree: `xdisp-draw-test` 11, `pgtk-test` 236,
-`tty-editor-test` 437, plus the display suites. `imports.scm` unchanged.
-The pty battery is owed and runs alone, on request. A running editor
-keeps its code - restart and `make install-local` before judging.
+Tests on the switched tree: `xdisp-draw-test` 11, `pgtk-test` 243
+(overline/strike-through/box pixel checks), `tty-editor-test` 437, plus
+the display suites; `imports.scm` regenerated (278 libraries, 13691
+names) and compiled. The pty battery is owed and runs alone, on request.
+A running editor keeps its code - restart and `make install-local`
+before judging.

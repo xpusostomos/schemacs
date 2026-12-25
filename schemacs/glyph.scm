@@ -239,13 +239,12 @@
     ;;   face_id       the display's interned face token - **an
     ;;                 integer**, which is the point of the whole record
     ;;
-    ;; Not carried, each because nothing here paints it: the box-line
-    ;; flags (`:box` is drawn by `draw-box!` from the *face*, not from the
-    ;; glyph), `overlaps_vertically_p`, `glyph_not_available_p` (a
-    ;; missing font is Pango's problem and it draws the box for it),
-    ;; `avoid_cursor_p`, the bidi fields, and the `slice`/`u` unions -
-    ;; whose `ch` member is `char` here and whose other members belong to
-    ;; the glyph kinds the enum does not carry.
+    ;; Carried as well: the box-line flags (the redisplay's box runs set
+    ;; them, and the Gtk glyph-string painter draws the box), the
+    ;; `overlaps_vertically_p`/`glyph_not_available_p`/`avoid_cursor_p`
+    ;; flags, and the bidi placeholders. Not carried: the
+    ;; `slice`/`u` unions' other members - `ch` is `char` here and the
+    ;; remaining members belong to glyph kinds the enum does not carry.
 
     ;; The carried fields of `struct glyph` (`dispextern.h:472`), in
     ;; Emacs's order. The bidi fields and font_type are carried as
@@ -314,9 +313,8 @@
       ;;
       ;; `u.val` is the union compared as one integer - the character, for
       ;; a `CHAR_GLYPH` - and `GLYPH_SLICE_EQUAL_P` is about images and
-      ;; compositions, of which this tree draws none. The box and
-      ;; `avoid_cursor` flags are not carried (above), so what is left is
-      ;; the six that decide what appears.
+      ;; compositions, of which this tree draws none. The box-line flags
+      ;; are compared too, as the C's macro does.
       ;;--------------------------------------------------------------
       (and (eq? (glyph-type x) (glyph-type y))
            (eqv? (%glyph-char x) (%glyph-char y))

@@ -60,7 +60,7 @@
           update-mode-lines? set-update-mode-lines!
           write-glyphs! draw-glyph-string draw-box! draw-fringe!
           make-fringe-draw-params
-          face-metrics face-text-width smallest-font-height display-cell-size clear-frame-area!
+          face-metrics face-text-width face-box smallest-font-height display-cell-size clear-frame-area!
           fill-frame-remainder!
           clear-end-of-line! ensure-surface!
           update-window-begin! update-window-end! scroll-window-bits!
@@ -1577,6 +1577,16 @@ of the top or bottom of the window (see info node `Auto Scrolling')."
       ;; user option despite being a C DEFVAR_INT.
       :type 'integer
       :group 'windows)
+
+    (define-custom *overline-margin* 2
+      "Space between overline and text, in pixels.
+The default value is 2: the height of the overline (1 pixel) plus 1 pixel
+margin to the character height."
+      ;; GNU Emacs's `overline-margin` (`xdisp.c:39341`), a `cus-start`
+      ;; user option (`:group 'display :version "22.1"`).
+      :type 'integer
+      :group 'display
+      :version "22.1")
 
     (define-custom *maximum-scroll-margin* 0.25
       "Maximum effective value of `scroll-margin'.
@@ -6695,37 +6705,120 @@ buffer size, the line number and the column number."
                       (it-stack-entry-from-overlay e))
                      (else (loop (- i 1))))))))))
 
-    (define (handle-face-prop it)
-      ;; GNU Emacs's `handle_face_prop` (`xdisp.c:4910`): recompute the
-      ;; face at the iterator's position. Buffer text asks
-      ;; `face-at-buffer-position`; string text asks
-      ;; `face_at_string_position` over the right base face.
+    (define (face-box-token? token)
+      ;; Whether TOKEN's realized face has a box (`face->box !=
+      ;; FACE_NO_BOX`). The display's `face-box` answers the realized
+      ;; face's box fields - #f on a terminal, whose `realize_tty_face`
+      ;; drops `:box`, even when the merged attributes carry it.
+      ;;--------------------------------------------------------------
+      (and (integer? token)
+           (face-box (current-display) token)
+           #t))
+
+    (define (face-before-or-after-it-position it before?)
+      ;; GNU Emacs's `face_before_or_after_it_pos` (`xdisp.c:4992`), the
+      ;; non-bidi character arms: the face token at the position before
+      ;; or after IT's current character, used by the box-run flags.
+      ;;
+      ;; The overlay-string/display-string branches are simplified to
+      ;; the string's own face over the underlying base; bidi is not
+      ;; carried.
       ;;--------------------------------------------------------------
       (if (string? (it-string it))
-          (let* ((display (current-display))
-                 (str (it-string it))
+          (let* ((str (it-string it))
                  (spos (it-string-charpos it))
-                 (from-overlay (%it-from-overlay it))
-                 (base-face-id
+                 (len (string-length str)))
+            (if (or (>= spos len)
+                    (and (= spos 0) before?)
+                    (<= (it-current-x it) (it-first-visible-x it)))
+                (it-face-id it)
+                (let ((cp (if before? (- spos 1) (+ spos 1))))
+                  (face-at-string-position it str cp
+                                           (underlying-face-id it)))))
+          (let* ((charpos (it-charpos it))
+                 (ed (current-buffer)))
+            (if (or (and (>= charpos (buffer-zv ed)) (not before?))
+                    (and (<= charpos (buffer-begv ed)) before?))
+                (it-face-id it)
+                (let ((pos (if before? (- charpos 1) (+ charpos 1))))
+                  (face-at-buffer-position ed pos))))))
+
+    (define (update-end-of-box-run! it)
+      ;; The `done:` block of `get_next_display_element` (`xdisp.c:8749`):
+      ;; the current character ends a box run when its face has a box and
+      ;; the face after it does not. The string/display-prop corner
+      ;; cases are simplified to the face-after test.
+      ;;--------------------------------------------------------------
+      (when (and (it-face-box it)
+                 (= (it-area it) glyph-area-text))
+        (if (and (= (it-method it) get-from-string) (> (it-sp it) 0))
+            (let ((next-id (face-before-or-after-it-position it #f)))
+              (when (and (not (eqv? next-id (it-face-id it)))
+                         (not (face-box-token? next-id)))
+                (set-it-end-of-box-run! it #t)))
+            (unless (= (it-method it) get-from-display-vector)
+              (let ((next-id (face-before-or-after-it-position it #f)))
+                (when (and (not (eqv? next-id (it-face-id it)))
+                           (not (face-box-token? next-id)))
+                  (set-it-end-of-box-run! it #t)))))))
+
+    (define (reset-box-start-end-flags it)
+      ;; GNU Emacs's `reset_box_start_end_flags` (`xdisp.c:1668`): reset
+      ;; the flags after a glyph with them has been produced, but not for
+      ;; a margin glyph or a fringe bitmap. It is called at the end of
+      ;; `produce_glyphs`, as the C's `PRODUCE_GLYPHS` macro does.
+      ;;--------------------------------------------------------------
+      (when (and (= (it-area it) glyph-area-text)
+                 (not (and (= (it-what it) it-image)
+                           (< (it-image-id it) 0))))
+        (when (it-face-box it)
+          (set-it-start-of-box-run! it #f))
+        (set-it-end-of-box-run! it #f)))
+
+    (define (handle-face-prop it)
+      ;; GNU Emacs's `handle_face_prop` (`xdisp.c:4910`): recompute the
+      ;; face at the iterator's position and its box-run flags. Buffer
+      ;; text asks `face-at-buffer-position`; string text asks
+      ;; `face_at_string_position` over the right base face.
+      ;;--------------------------------------------------------------
+      (let ((new-face-id
+             (if (string? (it-string it))
+                 (let* ((display (current-display))
+                        (str (it-string it))
+                        (spos (it-string-charpos it))
+                        (from-overlay (%it-from-overlay it))
+                        (base-face-id
+                         (cond
+                          (from-overlay
+                           (face-for-overlay-string it from-overlay))
+                          ((and (it-string-from-display-prop it)
+                                (not (= (it-area it) glyph-area-text)))
+                           (lookup-face
+                            display
+                            (merge-face-ref 'margin (face-attributes-empty))))
+                          (else (underlying-face-id it)))))
+                   (face-at-string-position it str spos base-face-id))
+                 (face-at-buffer-position (current-buffer) (it-charpos it)))))
+        (when (not (eqv? new-face-id (it-face-id it)))
+          (let* ((old-face-id (it-face-id it))
+                 (old-box
                   (cond
-                   (from-overlay
-                    (face-for-overlay-string it from-overlay))
-                   ((and (it-string-from-display-prop it)
-                         (not (= (it-area it) glyph-area-text)))
-                    (lookup-face
-                     display
-                     (merge-face-ref 'margin (face-attributes-empty))))
-                   (else (underlying-face-id it))))
-                 (new-face-id (face-at-string-position
-                               it str spos base-face-id)))
-            (when (not (eqv? new-face-id (it-face-id it)))
-              (set-it-face-id! it new-face-id))
-            handled-normally)
-          (let ((new-face-id
-                 (face-at-buffer-position (current-buffer) (it-charpos it))))
-            (when (not (eqv? new-face-id (it-face-id it)))
-              (set-it-face-id! it new-face-id))
-            handled-normally)))
+                   ((not (eqv? old-face-id -1))
+                    (face-box-token? old-face-id))
+                   ((string? (it-string it)) #f)
+                   ((> (it-charpos it) (buffer-begv (current-buffer)))
+                    (face-box-token?
+                     (face-before-or-after-it-position it #t)))
+                   (else #f)))
+                 (new-box (face-box-token? new-face-id)))
+            ;; If the new face has a box and the old one does not, this
+            ;; is the start of a box run; don't reset an existing start
+            ;; while the old face is still boxed.
+            (set-it-face-id! it new-face-id)
+            (unless (and (it-start-of-box-run it) old-box)
+              (set-it-start-of-box-run! it (and new-box (not old-box))))
+            (set-it-face-box! it new-box)))
+        handled-normally))
 
     (define (handle-fontified-prop it)
       ;; GNU Emacs's `handle_fontified_prop` (`xdisp.c:4666`): text whose
@@ -7929,29 +8022,31 @@ buffer size, the line number and the column number."
               (begin
                 (set-iterator-to-next it #f)
                 (loop))
-              (begin
-                (if (= (it-what it) it-character)
-                    (if (and success-p (not (it-dpvec it)))
-                        (let ((c (it-c it)))
-                          (if (it-control-char-displayed-specially? it c)
-                              (let ((len (it-make-control-vector it c)))
-                                (set-it-dpvec-char-len! it (it-len it))
-                                (set-it-dpvec! it (it-ctl-chars it))
-                                (set-it-dpend! it len)
-                                (set-display-pos-dpvec-index!
-                                 (it-current it) 0)
-                                (set-it-dpvec-face-id! it (it-face-id it))
-                                (set-it-saved-face-id! it (it-face-id it))
-                                (set-it-method! it get-from-display-vector)
-                                (set-it-ellipsis! it #f)
-                                (loop))
-                              (begin
-                                (set-it-char-to-display! it c)
-                                success-p)))
-                        (begin
-                          (set-it-char-to-display! it (it-c it))
-                          success-p))
-                    success-p))))))
+              (let ((result
+                     (if (= (it-what it) it-character)
+                         (if (and success-p (not (it-dpvec it)))
+                             (let ((c (it-c it)))
+                               (if (it-control-char-displayed-specially? it c)
+                                   (let ((len (it-make-control-vector it c)))
+                                     (set-it-dpvec-char-len! it (it-len it))
+                                     (set-it-dpvec! it (it-ctl-chars it))
+                                     (set-it-dpend! it len)
+                                     (set-display-pos-dpvec-index!
+                                      (it-current it) 0)
+                                     (set-it-dpvec-face-id! it (it-face-id it))
+                                     (set-it-saved-face-id! it (it-face-id it))
+                                     (set-it-method! it get-from-display-vector)
+                                     (set-it-ellipsis! it #f)
+                                     (loop))
+                                   (begin
+                                     (set-it-char-to-display! it c)
+                                     success-p)))
+                             (begin
+                               (set-it-char-to-display! it (it-c it))
+                               success-p))
+                         success-p)))
+                (update-end-of-box-run! it)
+                result)))))
 
     (define (back-to-previous-line-start it)
       ;; GNU Emacs's `back_to_previous_line_start` (`xdisp.c:7573`):
@@ -8742,6 +8837,34 @@ buffer size, the line number and the column number."
                              (number? (it-space-width it)))
                     (set! w (it-truncate (* w (it-space-width it)))))
                   (set-it-pixel-width! it w))
+                ;; `IT_APPLY_FACE_BOX` (`xdisp.c:33779`): a face with a
+                ;; box adds its horizontal line width to the ascent and
+                ;; descent, and its vertical line width on a box run's
+                ;; first and last glyph to the glyph's width.
+                (let ((box (face-box display (it-face-id it))))
+                  (when box
+                    (let ((hwidth (max 0 (caddr box))))
+                      (when (> hwidth 0)
+                        (set-it-ascent! it (+ (it-ascent it) hwidth))
+                        (set-it-descent! it (+ (it-descent it) hwidth))))
+                    (let ((vwidth (max 0 (cadr box))))
+                      (when (> vwidth 0)
+                        (when (it-start-of-box-run it)
+                          (set-it-pixel-width!
+                           it (+ (it-pixel-width it) vwidth)))
+                        (when (it-end-of-box-run it)
+                          (set-it-pixel-width!
+                           it (+ (it-pixel-width it) vwidth)))))))
+                ;; An overline adds the overline's own height and margin
+                ;; to the character's ascent (`xdisp.c:33929`), in the
+                ;; window-system producer; the terminal producer adds
+                ;; nothing.
+                (when (window-system-display? display)
+                  (let ((ov (attribute-value attrs ':overline)))
+                    (when (and (not (eq? ov *undefined-face-attribute*)) ov)
+                      (set-it-ascent!
+                       it (+ (it-ascent it)
+                             (max 0 (min 1000000 (*overline-margin*))))))))
                 (when (it-constrain-row-ascent-descent it)
                   (when (> (it-descent it) (it-max-descent it))
                     (set-it-ascent!
@@ -8847,6 +8970,9 @@ buffer size, the line number and the column number."
          it (max (it-max-phys-ascent it) (it-phys-ascent it)))
         (set-it-max-phys-descent!
          it (max (it-max-phys-descent it) (it-phys-descent it)))
+        ;; C's `PRODUCE_GLYPHS` calls `reset_box_start_end_flags` after
+        ;; producing glyphs, so a box run's edges reset once consumed.
+        (reset-box-start-end-flags it)
         it))
 
     (define (append-space-for-newline it default-face-p)

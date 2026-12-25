@@ -225,7 +225,7 @@
           ;; is not imported makes a fresh generic in this module and
           ;; the real one keeps its default.
           display-set-frame-position display-monitor-attributes
-          face-metrics face-text-width smallest-font-height
+          face-metrics face-text-width face-box smallest-font-height
           draw-box! draw-window-cursor! erase-window-cursor! flush-display!
           key-event->key
           display-mouse-position get-selection line-height read-input-event
@@ -279,14 +279,20 @@
     ;; pixel y is the row's, and each glyph carries its own face.
     (only (schemacs glyph)
           %glyph-char glyph-char->string glyph-face-id glyph-pixel-width glyph-row-y
+          glyph-ascent glyph-descent
+          glyph-left-box-line? glyph-right-box-line?
           glyph-row-ascent glyph-row-height glyph-row-glyphs-areas
+          glyph-row-full-width?
           glyph-area-left-margin glyph-area-right-margin
           glyph-string-row glyph-string-w glyph-string-area glyph-string-x
           glyph-string-y glyph-string-ybase glyph-string-height
           glyph-string-width glyph-string-background-width glyph-string-face
+          glyph-string-hl glyph-string-extends-to-end-of-line?
           glyph-string-nchars glyph-string-char2b
+          glyph-string-prev glyph-string-next
           glyph-type glyph-type-char glyph-type-stretch
-          glyph-string-glyph-range)
+          glyph-string-glyph-range
+          draw-mouse-face)
     ;; The Lisp half of a *read* of a selection this process owns:
     ;; `pgtk-get-local-selection' looks the requested target up in
     ;; `selection-converter-alist' - the C's `Vselection_converter_alist'
@@ -315,6 +321,7 @@
           ;; outside its window (`build_frame_matrix` and
           ;; `fill_glyph_string` both work from the window's own box).
           window-body-left window-body-width window-left window-width
+          window-pixel-left window-pixel-width
           window-box-left window-box-width window-box-top window-box-height
           ;; ...and vertically to the text area: a row taller than the
           ;; frame's cell (the per-face fonts this backend does not draw
@@ -1101,6 +1108,108 @@
                (map (lambda (c) (/ c 65535.0)) rgb))))
        (else #f)))
 
+    (define (box-spec box fg bg)
+      ;; BOX parsed as `(COLOUR VWIDTH HWIDTH TYPE)`, or `#f` for no
+      ;; box. TYPE is `simple`, `raised` or `sunken`.
+      ;;
+      ;; The defaults are `xfaces.c:6445`'s: a colour string is a
+      ;; one-pixel simple box in that colour; a number is a simple box
+      ;; in the face's foreground, `N` pixels wide vertically and
+      ;; horizontally (`(abs n) . n`); a `(VWIDTH . HWIDTH)` cons is the
+      ;; same with the two widths given; and the plist form starts as a
+      ;; one-pixel simple box in the foreground and takes `:line-width`,
+      ;; `:color` and `:style` from there. `flat-button` with no colour
+      ;; uses the *background* instead, which is the C's one exception
+      ;; (`xfaces.c:6528`).
+      ;;--------------------------------------------------------------
+      (define fg* (or fg (list 0.0 0.0 0.0)))
+      (define bg* (or bg (list 1.0 1.0 1.0)))
+      (cond
+       ((not box) #f)
+       ((eq? box #t) (list fg* 1 1 'simple))
+       ((string? box) (list (or (colour->rgb box) fg*) 1 1 'simple))
+       ((integer? box) (list fg* (abs box) box 'simple))
+       ((and (pair? box) (integer? (car box)) (integer? (cdr box)))
+        (list fg* (car box) (cdr box) 'simple))
+       ((pair? box)
+        (let ((colour #f) (explicit? #f) (flat? #f) (vwidth 1) (hwidth 1)
+              (type 'simple))
+          (let loop ((rest box))
+            (when (pair? rest)
+              (when (pair? (cdr rest))
+                (let ((keyword (car rest)) (value (cadr rest)))
+                  (cond
+                   ((eq? keyword ':line-width)
+                    (cond
+                     ((integer? value)
+                      (set! vwidth (abs value))
+                      (set! hwidth value))
+                     ((and (pair? value) (integer? (car value))
+                           (integer? (cdr value)))
+                      (set! vwidth (car value))
+                      (set! hwidth (cdr value)))))
+                   ((eq? keyword ':color)
+                    (when (string? value)
+                      (let ((rgb (colour->rgb value)))
+                        (when rgb
+                          (set! colour rgb)
+                          (set! explicit? #t)))))
+                   ((eq? keyword ':style)
+                    (cond ((eq? value 'released-button)
+                           (set! type 'raised))
+                          ((eq? value 'pressed-button)
+                           (set! type 'sunken))
+                          ((eq? value 'flat-button)
+                           (set! type 'simple)
+                           (set! flat? #t)))))))
+              (loop (cddr rest))))
+          ;; A plain box defaults to the foreground; a 3D one and
+          ;; `flat-button` default to the background (the manual's rule,
+          ;; which is what the C's relief colours and its flat-button
+          ;; branch amount to).
+          (cond ((and (eq? type 'simple) explicit?)
+                 (list colour vwidth hwidth type))
+                ((and (eq? type 'simple) flat?)
+                 (list bg* vwidth hwidth type))
+                ((eq? type 'simple)
+                 (list fg* vwidth hwidth type))
+                ;; raised/sunken without a colour: shadows from the
+                ;; face's background (`pgtk_setup_relief_colors`).
+                ((not explicit?) (list bg* vwidth hwidth type))
+                (else (list colour vwidth hwidth type)))))
+       (else #f)))
+
+
+    (define (%face-decoration-value attrs attribute)
+      ;; A decoration attribute (`:overline`, `:strike-through`) as the
+      ;; token stores it: #f for absent/nil, the colour string when one
+      ;; was given, #t for the default foreground colour.
+      ;;--------------------------------------------------------------
+      (let ((v (attribute-value attrs attribute)))
+        (cond ((eq? v *undefined-face-attribute*) #f)
+              ((not v) #f)
+              ((string? v) v)
+              (else #t))))
+
+    (define (rgb-lighten rgb)
+      ;; Emacs makes the light relief with `x_alloc_lighter_color`'s
+      ;; factor 1.2 (`pgtkterm.c:1848`). That function also works in
+      ;; the display's colour depth and tries a delta; this frame's
+      ;; colours are already floats, so the factor is applied to them.
+      ;;--------------------------------------------------------------
+      (map (lambda (v) (min 1.0 (* v 1.2))) rgb))
+
+    (define (rgb-darken rgb)
+      ;; The dark relief: factor 0.6 (`pgtkterm.c:1850`).
+      ;;--------------------------------------------------------------
+      (map (lambda (v) (* v 0.6)) rgb))
+
+    (define (fill-box-rect! cr colour x y w h)
+      (apply cairo-set-source-rgb cr colour)
+      (cairo-rectangle cr x y w h)
+      (cairo-fill cr))
+
+
     (define (realize-face-token attrs)
       ;; ATTRS interned to an integer id, 0 for the plain face.
       ;;
@@ -1131,6 +1240,12 @@
                  ;; given). The token carries whatever the face says, and
                  ;; the drawing picks the ink from its type.
                  (underline (attribute-value attrs ':underline))
+                 (overline (%face-decoration-value attrs ':overline))
+                 (strike-through
+                  (%face-decoration-value attrs ':strike-through))
+                 (box-value
+                  (let ((v (attribute-value attrs ':box)))
+                    (if (eq? v *undefined-face-attribute*) #f v)))
                  (font-request (%face-font-key attrs))
                  ;; A request that *is* the frame's font - the `default'
                  ;; face's `:height' resolves to exactly it - costs no
@@ -1146,9 +1261,13 @@
                          (or foreground (list 0.0 0.0 0.0))))
                  (bg (if inverse (or foreground (list 0.0 0.0 0.0))
                          background))
-                 (key (list fg bg bold underline font-key)))
+                 (box (box-spec box-value fg bg))
+                 (key (list fg bg bold underline overline strike-through
+                            box font-key)))
             (if (and (equal? fg (list 0.0 0.0 0.0))
-                     (not bg) (not bold) (not underline) (not font-key))
+                     (not bg) (not bold) (not underline)
+                     (not overline) (not strike-through) (not box)
+                     (not font-key))
                 0
                 (let ((found (assoc key (*face-table*))))
                   (if found
@@ -1173,8 +1292,8 @@
                    (else (loop (cdr lst)))))))
 
     (define (face-token-part token n)
-      ;; Component N of TOKEN's
-      ;; `(FOREGROUND BACKGROUND BOLD UNDERLINE FONT-KEY)`.
+      ;; Component N of TOKEN's `(FOREGROUND BACKGROUND BOLD UNDERLINE
+      ;; OVERLINE STRIKE-THROUGH BOX FONT-KEY)`.
       ;; The table holds `(KEY . ID)`, so the key is taken first.
       ;;--------------------------------------------------------------
       (let ((found (face-entry token)))
@@ -1182,7 +1301,10 @@
 
     (define (face-token-foreground token) (face-token-part token 0))
     (define (face-token-background token) (face-token-part token 1))
-    (define (face-token-font-key token) (face-token-part token 4))
+    (define (face-token-overline token) (face-token-part token 4))
+    (define (face-token-strike-through token) (face-token-part token 5))
+    (define (face-token-box token) (face-token-part token 6))
+    (define (face-token-font-key token) (face-token-part token 7))
 
     ;;----------------------------------------------------------------
     ;; Keys
@@ -3405,6 +3527,12 @@
                                      (vector-ref record 2)))))
               (loop (cdr rest) (min smallest height))))))
 
+    (define-method (face-box (d <pgtk-display>) token)
+      ;; The realized face's box fields, for the redisplay's metrics and
+      ;; the glyph-string painter.
+      ;;--------------------------------------------------------------
+      (face-token-box token))
+
     (define-method (face-text-width (d <pgtk-display>) face-attrs text)
       ;; TEXT's advance in pixels in FACE-ATTRS - GNU Emacs's
       ;; `text_extents`. This is the per-face half of the row layout; the
@@ -3906,7 +4034,10 @@
           ;; **The underline**, drawn by the same helper the filled
           ;; cursor uses for the glyph under it.
           (%pgtk-draw-underline cr x y run-width ascent height descent
-                                token foreground))))
+                                token foreground)
+          (%pgtk-draw-overline cr x y run-width token foreground)
+          (%pgtk-draw-strike-through cr x y run-width height baseline
+                                     token foreground))))
 
     (define (%pgtk-draw-underline cr x y width ascent height descent token
                                   foreground . rest)
@@ -3959,6 +4090,51 @@
                            (face-attribute 'default ':foreground))
                           (list 0.0 0.0 0.0)))
             (cairo-rectangle cr x (+ baseline position) width thickness)
+            (cairo-fill cr)))))
+
+    (define (%pgtk-draw-overline cr x y width token foreground)
+      ;; GNU Emacs's `pgtk_draw_glyph_string` overline arm
+      ;; (`pgtkterm.c:2755`): a one-pixel line at the string's top. The
+      ;; `overline_line_scaling_flag` thickness and the
+      ;; `overline-margin` extra ascent are not carried.
+      ;;--------------------------------------------------------------
+      (let ((v (face-token-overline token)))
+        (when v
+          (apply cairo-set-source-rgb
+                 cr (or (and (string? v) (colour->rgb v))
+                        foreground
+                        (colour->rgb
+                         (face-attribute 'default ':foreground))
+                        (list 0.0 0.0 0.0)))
+          (cairo-rectangle cr x y width 1)
+          (cairo-fill cr))))
+
+    (define (%pgtk-draw-strike-through cr x y width height ybase token
+                                       foreground . metrics)
+      ;; GNU Emacs's strike-through arm (`pgtkterm.c:2769`): a
+      ;; one-pixel line centred in the first glyph's ascent+descent.
+      ;; METRICS, when given, are that glyph's ascent and descent; the
+      ;; row's (ybase - y, height - ascent) are the fallback for a
+      ;; synthesized fragment row.
+      ;;--------------------------------------------------------------
+      (let ((v (face-token-strike-through token)))
+        (when v
+          (let* ((ga (if (pair? metrics)
+                         (car metrics)
+                         (max 0 (- ybase y))))
+                 (gd (if (and (pair? metrics) (pair? (cdr metrics)))
+                         (cadr metrics)
+                         (max 0 (- height ga))))
+                 (glyph-y (- ybase ga))
+                 (glyph-height (+ ga gd))
+                 (dy (quotient (max 0 (- glyph-height 1)) 2)))
+            (apply cairo-set-source-rgb
+                   cr (or (and (string? v) (colour->rgb v))
+                          foreground
+                          (colour->rgb
+                           (face-attribute 'default ':foreground))
+                          (list 0.0 0.0 0.0)))
+            (cairo-rectangle cr x (+ glyph-y dy) width 1)
             (cairo-fill cr)))))
 
     (define-method (write-glyphs! (d <pgtk-display>) window row area x
@@ -4095,15 +4271,15 @@
       ;; `FRAME_RIF (f)->draw_glyph_string`.
       ;;
       ;; The string is one face and one run: `draw_glyphs` has already
-      ;; split it, so this is the C's background, text and underline
-      ;; sequence rather than the row run-splitter (`write-glyphs!`)
-      ;; the first pass adapted. A stretch glyph fills its background
-      ;; and draws no text, as `pgtk_draw_stretch_glyph_string` does.
+      ;; split it, so this is the C's background, box, text, underline,
+      ;; overline and strike-through sequence rather than the row
+      ;; run-splitter (`write-glyphs!`) the first pass adapted. A stretch
+      ;; glyph fills its background and draws no text, as
+      ;; `pgtk_draw_stretch_glyph_string` does.
       ;;
-      ;; Not carried here (named in DEPARTURES.md): the box/overline/
-      ;; strike-through decorations (the face token does not carry
-      ;; those attributes yet), the cursor's special foreground/
-      ;; background selection, overhangs, images and compositions.
+      ;; Not carried here (named in DEPARTURES.md): cursor/mouse-face
+      ;; foreground/background selection, stipple/alpha-background,
+      ;; overhangs, images and compositions.
       ;;--------------------------------------------------------------
       (let* ((cr (pgtk-cr d))
              (row (glyph-string-row s))
@@ -4123,6 +4299,37 @@
              (background (face-token-background token))
              (description (face-token-font-description token))
              (descent (face-token-font-descent token))
+             (box (face-token-box token))
+             (box-vwidth (if box (cadr box) 0))
+             (range (glyph-string-glyph-range s))
+             (first (car range))
+             (vec (vector-ref (glyph-row-glyphs-areas row) area-num))
+             (g0 (and (integer? first)
+                      (>= first 0)
+                      (< first (vector-length vec))
+                      (vector-ref vec first)))
+             (type (and g0 (glyph-type g0)))
+             (nchars (glyph-string-nchars s))
+             (last-index (if (and (integer? first) (> nchars 0))
+                             (+ first (max 0 (- nchars 1)))
+                             first))
+             (last-glyph (if (and (integer? last-index)
+                                  (>= last-index 0)
+                                  (< last-index (vector-length vec)))
+                             (vector-ref vec last-index)
+                             g0))
+             (hl (glyph-string-hl s))
+             (prev (glyph-string-prev s))
+             (next (glyph-string-next s))
+             (left-p (or (and g0 (glyph-left-box-line? g0))
+                         (and (= hl draw-mouse-face)
+                              (or (not prev)
+                                  (not (= (glyph-string-hl prev) hl))))))
+             (right-p (or (and last-glyph
+                               (glyph-right-box-line? last-glyph))
+                          (and (= hl draw-mouse-face)
+                               (or (not next)
+                                   (not (= (glyph-string-hl next) hl))))))
              (unit *cell-width*)
              (right (if window
                         (if (eq? area 'text)
@@ -4158,72 +4365,128 @@
                               (= (+ x fill-w) (* *cell-width* grid)))
                      (cairo-rectangle cr (+ x fill-w) y rest-px height)
                      (cairo-fill cr)))))
-             (let* ((range (glyph-string-glyph-range s))
-                    (first (car range))
-                    (vec (vector-ref (glyph-row-glyphs-areas row) area-num))
-                    (g0 (and (integer? first)
-                             (>= first 0)
-                             (< first (vector-length vec))
-                             (vector-ref vec first)))
-                    (type (and g0 (glyph-type g0))))
+             ;; `pgtk_draw_glyph_string_box` (`pgtkterm.c:2004`): the
+             ;; box's rectangle covers the string's background width;
+             ;; its vertical edges are where a box run begins and ends.
+             (when box
+               (let* ((full-width? (glyph-row-full-width? row))
+                      (last-x (if (and full-width? window)
+                                  (+ (window-pixel-left window)
+                                     (window-pixel-width window))
+                                  right))
+                      (right-x
+                       (if (and full-width?
+                                (glyph-string-extends-to-end-of-line? s))
+                           (- last-x 1)
+                           (- (min last-x (+ x bg-width)) 1)))
+                      (top-y y)
+                      (bottom-y (+ y height -1))
+                      (vwidth (abs box-vwidth))
+                      (hwidth (abs (caddr box)))
+                      (colour (car box))
+                      (box-type (cadddr box))
+                      (top-left-colour
+                       (cond ((eq? box-type 'sunken) (rgb-darken colour))
+                             ((eq? box-type 'raised) (rgb-lighten colour))
+                             (else colour)))
+                      (bottom-right-colour
+                       (cond ((eq? box-type 'sunken) (rgb-lighten colour))
+                             ((eq? box-type 'raised) (rgb-darken colour))
+                             (else colour))))
+                 (when (> hwidth 0)
+                   (fill-box-rect! cr top-left-colour x top-y
+                                   (+ 1 (- right-x x)) hwidth)
+                   (fill-box-rect! cr bottom-right-colour x
+                                   (+ 1 (- bottom-y hwidth))
+                                   (+ 1 (- right-x x)) hwidth))
+                 (when (and (> vwidth 0) left-p)
+                   (fill-box-rect! cr top-left-colour x top-y
+                                   vwidth (+ 1 (- bottom-y top-y))))
+                 (when (and (> vwidth 0) right-p)
+                   (fill-box-rect! cr bottom-right-colour
+                                   (+ 1 (- right-x vwidth))
+                                   top-y vwidth
+                                   (+ 1 (- bottom-y top-y))))))
+             (let* ((part-box (and box (max 0 box-vwidth)))
+                    (text-x (+ x
+                               (if (and part-box g0
+                                        (glyph-left-box-line? g0))
+                                   part-box
+                                   0)))
+                    (room (max 0 (- right x)))
+                    (parts
+                     (if (eq? type glyph-type-char)
+                         (let* ((chars (glyph-string-char2b s))
+                                (adjust (lambda (g)
+                                          (if box
+                                              (let ((w (glyph-pixel-width g)))
+                                                (max 0
+                                                     (- w
+                                                        (if (glyph-left-box-line? g)
+                                                            part-box
+                                                            0)
+                                                        (if (glyph-right-box-line? g)
+                                                            part-box
+                                                            0))))
+                                              (glyph-pixel-width g)))))
+                           (let build ((k 0) (acc '()) (n 0))
+                             (if (or (>= k nchars) (>= n room))
+                                 (reverse acc)
+                                 (let* ((code (if (< k (vector-length chars))
+                                                  (vector-ref chars k)
+                                                  32))
+                                        (g (if (and (integer? first)
+                                                    (< (+ first k)
+                                                       (vector-length vec)))
+                                               (vector-ref vec (+ first k))
+                                               g0))
+                                        (w (adjust g))
+                                        (str (glyph-char->string code)))
+                                   ;; A zero-width glyph - a combining
+                                   ;; mark - joins the previous cluster.
+                                   (if (and (= w 0) (pair? acc))
+                                       (build (+ k 1)
+                                              (cons (cons (string-append
+                                                           (caar acc) str)
+                                                          (cdar acc))
+                                                    (cdr acc))
+                                              n)
+                                       (build (+ k 1)
+                                              (cons (cons str w) acc)
+                                              (+ n w)))))))
+                         '())))
                (if (eq? type glyph-type-stretch)
                    ;; `pgtk_draw_stretch_glyph_string`: the background is
                    ;; the whole glyph - there is no text to paint.
                    #t
-                   (when (eq? type glyph-type-char)
-                     (let* ((nchars (glyph-string-nchars s))
-                            (chars (glyph-string-char2b s))
-                            (room (max 0 (- right x)))
-                            (parts
-                             (let build ((k 0) (acc '()) (n 0))
-                               (if (or (>= k nchars) (>= n room))
-                                   (reverse acc)
-                                   (let* ((code (if (< k (vector-length chars))
-                                                    (vector-ref chars k)
-                                                    32))
-                                          (g (if (and (integer? first)
-                                                      (< (+ first k)
-                                                         (vector-length vec)))
-                                                 (vector-ref vec (+ first k))
-                                                 g0))
-                                          (w (glyph-pixel-width g))
-                                          (str (glyph-char->string code)))
-                                     ;; A zero-width glyph - a combining
-                                     ;; mark - joins the previous cluster.
-                                     (if (and (= w 0) (pair? acc))
-                                         (build (+ k 1)
-                                                (cons (cons (string-append
-                                                             (caar acc) str)
-                                                            (cdar acc))
-                                                      (cdr acc))
-                                                n)
-                                         (build (+ k 1)
-                                                (cons (cons str w) acc)
-                                                (+ n w))))))))
-                       (when (pair? parts)
-                         (apply cairo-set-source-rgb
-                                cr (or foreground
-                                       (colour->rgb
-                                        (face-attribute 'default ':foreground))
-                                       (list 0.0 0.0 0.0)))
-                         (let* ((run-w (let sum ((ps parts) (w 0))
-                                         (if (null? ps) w
-                                             (sum (cdr ps) (+ w (cdar ps))))))
-                                (joined (apply string-append
-                                               (map car parts))))
-                           (unless (and (> (string-length joined) 1)
-                                        (pgtk-show-text-run!
-                                         d joined x ybase description run-w))
-                             (let loop ((ps parts) (px x))
-                               (when (pair? ps)
-                                 (pgtk-show-text! d (caar ps) px ybase
-                                                  description)
-                                 (loop (cdr ps) (+ px (cdar ps))))))))
-               ;; `pgtk_draw_glyph_string`'s underline, at the string's
-               ;; own baseline (which `fill_glyph_string` moved by the
-               ;; glyph's voffset).
-               (%pgtk-draw-underline cr x y width (- ybase y) height
-                                     descent token foreground ybase))))))))))
+                   (when (pair? parts)
+                     (apply cairo-set-source-rgb
+                            cr (or foreground
+                                   (colour->rgb
+                                    (face-attribute 'default ':foreground))
+                                   (list 0.0 0.0 0.0)))
+                     (let* ((run-w (let sum ((ps parts) (w 0))
+                                     (if (null? ps) w
+                                         (sum (cdr ps) (+ w (cdar ps))))))
+                            (joined (apply string-append (map car parts))))
+                       (unless (and (> (string-length joined) 1)
+                                    (pgtk-show-text-run!
+                                     d joined text-x ybase description run-w))
+                         (let loop ((ps parts) (px text-x))
+                           (when (pair? ps)
+                             (pgtk-show-text! d (caar ps) px ybase
+                                              description)
+                             (loop (cdr ps) (+ px (cdar ps)))))))))
+             ;; `pgtk_draw_glyph_string`'s underline, at the string's
+             ;; own baseline (which `fill_glyph_string` moved by the
+             ;; glyph's voffset).
+             (%pgtk-draw-underline cr x y width (- ybase y) height
+                                   descent token foreground ybase)
+             (%pgtk-draw-overline cr x y width token foreground)
+             (%pgtk-draw-strike-through
+              cr x y width height ybase token foreground
+              (if g0 (glyph-ascent g0) 0)
+              (if g0 (glyph-descent g0) 0))))))))
 
     (define-method (cursor-to! (d <pgtk-display>) window vpos hpos)
       ;; A window system has no terminal cursor to move: the cursor is
@@ -4260,93 +4523,12 @@
     ;;------------------------------------------------------------------
 
     (define (box-attributes box token)
-      ;; BOX parsed as `(COLOUR VWIDTH HWIDTH TYPE)`, or `#f` for no
-      ;; box. TYPE is `simple`, `raised` or `sunken`.
-      ;;
-      ;; The defaults are `xfaces.c:6445`'s: a colour string is a
-      ;; one-pixel simple box in that colour; a number is a simple box
-      ;; in the face's foreground, `N` pixels wide vertically and
-      ;; horizontally (`(abs n) . n`); a `(VWIDTH . HWIDTH)` cons is the
-      ;; same with the two widths given; and the plist form starts as a
-      ;; one-pixel simple box in the foreground and takes `:line-width`,
-      ;; `:color` and `:style` from there. `flat-button` with no colour
-      ;; uses the *background* instead, which is the C's one exception
-      ;; (`xfaces.c:6528`).
+      ;; BOX parsed for a face token as `(COLOUR VWIDTH HWIDTH TYPE)`, or
+      ;; #f; the shared parser is `box-spec`, above `realize-face-token`,
+      ;; so the realized token key carries the same normalized box.
       ;;--------------------------------------------------------------
-      (define fg (or (face-token-foreground token) (list 0.0 0.0 0.0)))
-      (define bg (or (face-token-background token) (list 1.0 1.0 1.0)))
-      (cond
-       ((not box) #f)
-       ((eq? box #t) (list fg 1 1 'simple))
-       ((string? box) (list (or (colour->rgb box) fg) 1 1 'simple))
-       ((integer? box) (list fg (abs box) box 'simple))
-       ((and (pair? box) (integer? (car box)) (integer? (cdr box)))
-        (list fg (car box) (cdr box) 'simple))
-       ((pair? box)
-        (let ((colour #f) (explicit? #f) (flat? #f) (vwidth 1) (hwidth 1)
-              (type 'simple))
-          (let loop ((rest box))
-            (when (pair? rest)
-              (when (pair? (cdr rest))
-                (let ((keyword (car rest)) (value (cadr rest)))
-                  (cond
-                   ((eq? keyword ':line-width)
-                    (cond
-                     ((integer? value)
-                      (set! vwidth (abs value))
-                      (set! hwidth value))
-                     ((and (pair? value) (integer? (car value))
-                           (integer? (cdr value)))
-                      (set! vwidth (car value))
-                      (set! hwidth (cdr value)))))
-                   ((eq? keyword ':color)
-                    (when (string? value)
-                      (let ((rgb (colour->rgb value)))
-                        (when rgb
-                          (set! colour rgb)
-                          (set! explicit? #t)))))
-                   ((eq? keyword ':style)
-                    (cond ((eq? value 'released-button)
-                           (set! type 'raised))
-                          ((eq? value 'pressed-button)
-                           (set! type 'sunken))
-                          ((eq? value 'flat-button)
-                           (set! type 'simple)
-                           (set! flat? #t)))))))
-              (loop (cddr rest))))
-          ;; A plain box defaults to the foreground; a 3D one and
-          ;; `flat-button` default to the background (the manual's rule,
-          ;; which is what the C's relief colours and its flat-button
-          ;; branch amount to).
-          (cond ((and (eq? type 'simple) explicit?)
-                 (list colour vwidth hwidth type))
-                ((and (eq? type 'simple) flat?)
-                 (list bg vwidth hwidth type))
-                ((eq? type 'simple)
-                 (list fg vwidth hwidth type))
-                ;; raised/sunken without a colour: shadows from the
-                ;; face's background (`pgtk_setup_relief_colors`).
-                ((not explicit?) (list bg vwidth hwidth type))
-                (else (list colour vwidth hwidth type)))))
-       (else #f)))
-
-    (define (rgb-lighten rgb)
-      ;; Emacs makes the light relief with `x_alloc_lighter_color`'s
-      ;; factor 1.2 (`pgtkterm.c:1848`). That function also works in
-      ;; the display's colour depth and tries a delta; this frame's
-      ;; colours are already floats, so the factor is applied to them.
-      ;;--------------------------------------------------------------
-      (map (lambda (v) (min 1.0 (* v 1.2))) rgb))
-
-    (define (rgb-darken rgb)
-      ;; The dark relief: factor 0.6 (`pgtkterm.c:1850`).
-      ;;--------------------------------------------------------------
-      (map (lambda (v) (* v 0.6)) rgb))
-
-    (define (fill-box-rect! cr colour x y w h)
-      (apply cairo-set-source-rgb cr colour)
-      (cairo-rectangle cr x y w h)
-      (cairo-fill cr))
+      (box-spec box (face-token-foreground token)
+                (face-token-background token)))
 
     (define-method (draw-box! (d <pgtk-display>) box token x y cells height
                               left? right?)

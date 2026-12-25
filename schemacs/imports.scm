@@ -7362,6 +7362,7 @@
     face-attributes-empty
     face-attrs-more-relative-p
     face-background
+    face-box
     face-default-spec
     face-defface-spec
     face-differs-from-default-p

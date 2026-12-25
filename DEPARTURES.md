@@ -47594,21 +47594,38 @@ draw hooks rather than adapters over `write-glyphs!`:
 - `test-display.scm` keeps its recording adapter (it is a test double,
   not a display backend).
 
+Also in this phase: face decorations on text rows. The pgtk face token
+key now carries `:overline`, `:strike-through` and the normalized
+`(COLOUR VWIDTH HWIDTH TYPE)` box spec (`box-spec`, shared with
+`draw-box!`); `face-token-overline`/`-strike-through`/`-box` read them,
+and the pgtk painter draws overline, strike-through and the box
+(`pgtk_draw_glyph_string_box`'s rectangle arithmetic, with the existing
+lighten/darken relief approximation for `raised`/`sunken`) before the
+text, shifting text by the left box-line width and subtracting box line
+widths from glyph advances as the C's `IT_APPLY_FACE_BOX` metrics do.
+On the redisplay side `face-box` is a new `(schemacs dispnew)` display
+generic (default #f; pgtk answers the token's box spec) so
+`produce_glyphs` can add box thickness to ascent/descent and to the
+first/last glyph's pixel width, `handle_face_prop` and
+`get_next_display_element` carry the box-run flags
+(`face-before-or-after-it-position` and `reset-box-start-end-flags` are
+ported), and `*overline-margin*` (2, a `cus-start` integer option) adds
+the overline margin to GUI character ascent. Mode-line/tab-line boxes
+remain drawn by `draw-mode-line!`/`draw-box!` around cell runs.
+
 Named departures and gaps:
 
-- **Boxes, overline and strike-through are not painted on text rows.**
-  The pgtk token carries only foreground/background/bold/underline/font;
-  the iterator's box-run flags (`it->face_box_p`, `start_of_box_run_p`,
-  `end_of_box_run_p`) and `produce_glyphs`' `IT_APPLY_FACE_BOX` metrics
-  are not carried. Mode-line/tab-line boxes remain drawn by
-  `draw-mode-line!`/`draw-box!` around cell runs. A face with only
-  `:box`, `:overline` or `:strike-through` still realizes to token 0.
+- **Relief boxes**: raised/sunken corners are not drawn; overlapping
+  square edges with the existing lighten/darken factors approximate
+  `pgtk_draw_relief_rect`. Overline thickness scaling
+  (`overline_line_scaling_flag`) and box background inset
+  (`pgtk_draw_glyph_string_background`'s `box_line_width`) are not
+  carried.
 - **The cursor highlight modes are not carried in the draw call**:
   `DRAW_CURSOR`, `DRAW_MOUSE_FACE` and `DRAW_INVERSE_VIDEO` are not
   produced by this renderer's `draw_glyphs` calls (they are handled by
   the cursor painter and the mode-line writer); the Gtk method paints a
-  string as normal text. Stipple/alpha-background and the box-line
-  text offset are likewise absent.
+  string as normal text. Stipple/alpha-background are likewise absent.
 - **Overhangs, images, compositions, xwidgets and bidi** remain the
   Phase 4a gaps; text runs have no computed left/right overhang, so
   `draw_glyphs` builds no overlap lists.
@@ -47616,9 +47633,9 @@ Named departures and gaps:
   painted cursor before every frame update and redraws it after the
   window loop, so there is no live cursor for an update to overwrite.
 
-Verification on the switched tree: `pgtk-test` 236, `tty-editor-test`
-437, `xdisp-draw-test` 11; the plus `xdisp-reuse` 83, `xdisp-iterator`
-131, `mode-line-test` 98, `tab-line-test` 38, `tab-bar-test` 56,
-`mouse-test` 97, `scroll-bar-test` 73, `fringe-test` 33, `window-test`
-51, `window-display-test` 38, `loadup-test` 16 (last full battery 317
-suites before Phase 4).
+Tests on the switched tree: `pgtk-test` 243 (overline, strike-through
+and text-row box pixel checks), `tty-editor-test` 437,
+`xdisp-draw-test` 11, `xdisp-reuse-test` 83, `xdisp-iterator-test` 131,
+`mode-line-test` 98, `mouse-test` 97, `loadup-test` 16; `imports.scm`
+regenerated (278 libraries, 13691 names) and compiled. The last full
+battery was 317 suites before Phase 4.

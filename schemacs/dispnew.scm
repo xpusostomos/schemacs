@@ -96,6 +96,7 @@
    smallest-font-height
    face-metrics
    face-text-width
+   face-box
    display-cell-size
    display-set-size!
    display-set-frame-position
@@ -428,6 +429,16 @@ and the other strategic decisions made during redisplay."
     ;; them. A terminal answers `(0 . 1)` for everything - one line, one
     ;; pixel, as `FRAME_LINE_HEIGHT` is 1 there.
     ;; `(face-metrics display face-attrs)`.
+
+    (define-generic face-box)
+    ;; A face's box, as `(COLOUR VWIDTH HWIDTH TYPE)` or #f - the
+    ;; fields `xfaces.c:6445` stores on `struct face` (`face->box`,
+    ;; `box_color`, `box_vertical_line_width`, `box_horizontal_line_width`).
+    ;; `gui_produce_glyphs` reads the line widths when it adds box
+    ;; thickness to a glyph's metrics, and `draw_glyph_string` reads the
+    ;; whole box to paint it. The display's token is opaque to the
+    ;; redisplay, so this is the query that gives those fields back.
+    ;; `(face-box display token)`.
 
     (define-generic face-text-width)
     ;; How many pixels TEXT takes when drawn in FACE-ATTRS on this
@@ -1135,6 +1146,7 @@ and the other strategic decisions made during redisplay."
     ;; the glyph matrix, which is why a smaller face shows more lines.
     ;; A terminal has no fonts, and its matrix is `WINDOW_TOTAL_LINES`.
     (define-method (smallest-font-height (d <display>)) 1)
+    (define-method (face-box (d <display>) token) #f)
 
     (define-generic display-font-families)
     ;; The font families the display can draw with - what `font.c`'s

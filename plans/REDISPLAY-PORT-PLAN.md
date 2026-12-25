@@ -359,9 +359,13 @@ Port Emacs's glyph-string driver:
 - Phase 4c is done: the tty and Gtk `draw-glyph-string` methods are
   direct painters of one glyph string (`tty_write_glyphs_1` and
   `pgtk_draw_glyph_string`'s background/character/stretch/underline
-  subset), replacing the `write-glyphs!` adapters. Named gaps in
-  DEPARTURES.md's Phase 4c section: text-row box/overline/strike-through
-  (and iterator box-run flags / IT_APPLY_FACE_BOX), cursor/mouse/inverse
-  draw modes, overhangs/images/compositions/bidi, and
-  `notice_overwritten_cursor`. Next: those face decorations and
-  `draw_glyphs`'s remaining branches.
+  subset), replacing the `write-glyphs!` adapters. Face decorations are
+  in too: token fields for `:overline`/`:strike-through`/the normalized
+  box spec, the `face-box` display generic, `IT_APPLY_FACE_BOX` metrics
+  and overline margin in `produce_glyphs`, the iterator box-run flags,
+  and the Gtk box/overline/strike-through painters. Named gaps in
+  DEPARTURES.md's Phase 4c section: relief corners/overline scaling/box
+  background inset, cursor/mouse/inverse draw modes, stipple/alpha,
+  overhangs/images/compositions/bidi, and `notice_overwritten_cursor`.
+  Next: `draw_glyphs`'s remaining branches (overhang lists, mouse-face
+  switching, glyphless/composition) and the margin/fragment path.

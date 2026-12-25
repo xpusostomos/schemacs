@@ -1822,6 +1822,64 @@
 
 (test-end "schemacs_pgtk_underline")
 
+;; `:overline` and `:strike-through` are drawn by the Gtk glyph-string
+;; painter (`pgtk_draw_glyph_string`, `pgtkterm.c:2755`/`:2769`): an
+;; overline is a one-pixel line at the run's top, a strike-through is one
+;; centred in the first glyph's ascent and descent. Both take the
+;; attribute's colour when it is a colour string.
+(test-begin "schemacs_pgtk_face_decorations")
+
+(define red '(255 0 0))
+
+(define overline-shot
+  (shot-of (render-with-face "a a" '(:overline "red"))))
+(define strike-shot
+  (shot-of (render-with-face "a a" '(:strike-through "red"))))
+(define plain-shot
+  (shot-of (render-with-face "a a" 'default)))
+
+(test-equal red (overline-shot (+ (* cell-w 1) 4) 0))
+(test-assert "the overline is only at the top"
+             (let ((has-red? (lambda (pix col)
+                               (let loop ((y 0))
+                                 (cond ((>= y cell-h) #f)
+                                       ((equal? (pix (+ (* col cell-w) 4) y) red)
+                                        #t)
+                                       (else (loop (+ y 1))))))))
+               (list (has-red? overline-shot 1)
+                     (has-red? strike-shot 1)
+                     (has-red? plain-shot 1))))
+(test-equal '(#t #f #f)
+  (list (let loop ((y 0))
+          (cond ((>= y cell-h) #f)
+                ((equal? (strike-shot (+ (* cell-w 1) 4) y) red) #t)
+                (else (loop (+ y 1)))))
+        (equal? (strike-shot (+ (* cell-w 1) 4) 0) red)
+        (equal? (overline-shot (+ (* cell-w 1) 4) (+ 1 (quotient cell-h 2)))
+                red)))
+
+(test-end "schemacs_pgtk_face_decorations")
+
+;; A `:box` face on text is drawn by `pgtk_draw_glyph_string_box`
+;; (`pgtkterm.c:2004`) and its thickness is part of `IT_APPLY_FACE_BOX`'s
+;; metrics (`xdisp.c:33779`): a one-pixel box around "ab" is 20 pixels
+;; wide (two 9-pixel advances plus the left and right vertical lines) and
+;; 22 pixels tall (the row gains the horizontal lines).
+(test-begin "schemacs_pgtk_face_box")
+
+(define boxed-shot (shot-of (render-with-face "ab" '(:box "red"))))
+(define plain-box-shot (shot-of (render-with-face "ab" 'default)))
+
+(test-equal red (boxed-shot 19 0))
+(test-equal red (boxed-shot 19 10))
+(test-equal red (boxed-shot 10 (+ cell-h 1)))
+(test-assert "the plain text has no box"
+             (list (equal? (plain-box-shot 19 0) red)
+                   (equal? (plain-box-shot 19 10) red)
+                   (equal? (plain-box-shot 10 (+ cell-h 1)) red)))
+
+(test-end "schemacs_pgtk_face_box")
+
 ;;----------------------------------------------------------------
 ;; The pointer queries are methods of the display interface's generics
 ;;----------------------------------------------------------------
