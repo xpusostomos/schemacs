@@ -14214,16 +14214,15 @@ buffer size, the line number and the column number."
     ;; Glyph strings and `draw_glyphs` - `xdisp.c:31199-32295`
     ;;----------------------------------------------------------------
     ;;
-    ;; These are the first draw-path tranche: the C's glyph-string
-    ;; records, `fill_glyph_string`/`fill_stretch_glyph_string`,
-    ;; `set_glyph_string_background_width` and `draw_glyphs` for the
-    ;; ordinary left-to-right path (character and stretch glyphs). The
-    ;; backend paints each filled string through the new
-    ;; `draw-glyph-string` generic. Overhang handling, mouse-face
-    ;; switching, image/composition/glyphless strings and bidi are not
-    ;; carried (DEPARTURES.md); production callers still use
-    ;; `write-glyphs!` until the backend methods and the remaining
-    ;; draw_glyphs branches land.
+    ;; The C's glyph-string records, `fill_glyph_string`/
+    ;; `fill_stretch_glyph_string`, `set_glyph_string_background_width`
+    ;; and `draw_glyphs` for the ordinary left-to-right path (character
+    ;; and stretch glyphs). Production draws through this path and each
+    ;; backend's `draw-glyph-string` method (`pgtk_draw_glyph_string` /
+    ;; the terminal writer; see DEPARTURES.md). Overhang handling,
+    ;; mouse-face switching, image/composition/glyphless strings and bidi
+    ;; are not carried; margins and synthesized mode-line/overlay
+    ;; fragments still go through `write-glyphs!`/`write-run!`.
 
     (define (%row-area-glyphs row area)
       (vector-ref (glyph-row-glyphs-areas row) area))
@@ -14456,9 +14455,9 @@ buffer size, the line number and the column number."
 
 
     (define (draw-glyph-row! window row)
-      ;; Draw a built row: one `write-glyphs!` per run of glyphs that share
-      ;; a face - the C's `fill_glyph_string` run rule, which is exactly
-      ;; "same face_id".
+      ;; Draw a built row through `draw-glyphs`: one glyph string per run
+      ;; of glyphs that share a face - the C's `fill_glyph_string` run
+      ;; rule, which is exactly "same face_id".
       ;;
       ;; The glyphs of a `<glyph-row>` are one per buffer column and each
       ;; carries its own face token, so the runs are found here rather

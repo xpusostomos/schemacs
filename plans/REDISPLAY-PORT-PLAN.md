@@ -356,6 +356,12 @@ Port Emacs's glyph-string driver:
   `draw-glyph-string` as an adapter over their row run writer; and
   `update-text-area`/`draw-glyph-row!` call `draw_glyphs` in
   production. All display suites, pgtk pixel tests included, pass.
-  Next: replace the backend run-writer adapter with the direct
-  `pgtk_draw_glyph_string`/terminal painting port, then fill
-  `draw_glyphs`'s overhang/mouse-face/composition branches.
+- Phase 4c is done: the tty and Gtk `draw-glyph-string` methods are
+  direct painters of one glyph string (`tty_write_glyphs_1` and
+  `pgtk_draw_glyph_string`'s background/character/stretch/underline
+  subset), replacing the `write-glyphs!` adapters. Named gaps in
+  DEPARTURES.md's Phase 4c section: text-row box/overline/strike-through
+  (and iterator box-run flags / IT_APPLY_FACE_BOX), cursor/mouse/inverse
+  draw modes, overhangs/images/compositions/bidi, and
+  `notice_overwritten_cursor`. Next: those face decorations and
+  `draw_glyphs`'s remaining branches.

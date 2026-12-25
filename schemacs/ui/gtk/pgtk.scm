@@ -282,6 +282,10 @@
           glyph-row-ascent glyph-row-height glyph-row-glyphs-areas
           glyph-area-left-margin glyph-area-right-margin
           glyph-string-row glyph-string-w glyph-string-area glyph-string-x
+          glyph-string-y glyph-string-ybase glyph-string-height
+          glyph-string-width glyph-string-background-width glyph-string-face
+          glyph-string-nchars glyph-string-char2b
+          glyph-type glyph-type-char glyph-type-stretch
           glyph-string-glyph-range)
     ;; The Lisp half of a *read* of a selection this process owns:
     ;; `pgtk-get-local-selection' looks the requested target up in
@@ -3905,7 +3909,7 @@
                                 token foreground))))
 
     (define (%pgtk-draw-underline cr x y width ascent height descent token
-                                  foreground)
+                                  foreground . rest)
       ;; The face's underline over the run at (X, Y), WIDTH wide and
       ;; HEIGHT tall, whose text sits on Y + ASCENT in a font with
       ;; DESCENT. GNU Emacs's `pgtk_draw_glyph_string`
@@ -3932,11 +3936,11 @@
       ;; than Emacs draws it. See DEPARTURES.md.
       ;;--------------------------------------------------------------
       (when (face-token-part token 3)
-        (let* ((baseline (+ y ascent))
+        (let* ((baseline (if (pair? rest) (car rest) (+ y ascent)))
                (raw-descent (max 0 descent))
                (position (max 1 (quotient (+ raw-descent 1) 2)))
                (position (if (<= (+ y height) (+ baseline position))
-                             (max 0 (- height 1 ascent))
+                             (max 0 (- (+ y height) 1 baseline))
                              position))
                (underline-thickness
                 (if underline-line-scaling-flag
@@ -4087,20 +4091,139 @@
 
     (define-method (draw-glyph-string (d <pgtk-display>) s)
       ;; GNU Emacs's Gtk glyph-string painter (`pgtk_draw_glyph_string`,
-      ;; reached from `draw_glyphs` through `FRAME_RIF (f)->draw_glyph_string`).
-      ;; The string is already one face; its slice of the row is
-      ;; painted by the existing cairo run writer, which applies the
-      ;; window clip and the face's box/underline/background rules.
+      ;; `pgtkterm.c:2549`), reached from `draw_glyphs` through
+      ;; `FRAME_RIF (f)->draw_glyph_string`.
+      ;;
+      ;; The string is one face and one run: `draw_glyphs` has already
+      ;; split it, so this is the C's background, text and underline
+      ;; sequence rather than the row run-splitter (`write-glyphs!`)
+      ;; the first pass adapted. A stretch glyph fills its background
+      ;; and draws no text, as `pgtk_draw_stretch_glyph_string` does.
+      ;;
+      ;; Not carried here (named in DEPARTURES.md): the box/overline/
+      ;; strike-through decorations (the face token does not carry
+      ;; those attributes yet), the cursor's special foreground/
+      ;; background selection, overhangs, images and compositions.
       ;;--------------------------------------------------------------
-      (let* ((row (glyph-string-row s))
+      (let* ((cr (pgtk-cr d))
+             (row (glyph-string-row s))
+             (window (glyph-string-w s))
              (area-num (glyph-string-area s))
              (area (cond ((= area-num glyph-area-left-margin) 'left-margin)
                          ((= area-num glyph-area-right-margin) 'right-margin)
                          (else 'text)))
-             (range (glyph-string-glyph-range s))
-             (vec (vector-ref (glyph-row-glyphs-areas row) area-num)))
-        (write-glyphs! d (glyph-string-w s) row area (glyph-string-x s)
-                       vec (cdr range) (car range))))
+             (x (glyph-string-x s))
+             (y (glyph-string-y s))
+             (ybase (glyph-string-ybase s))
+             (width (glyph-string-width s))
+             (bg-width (glyph-string-background-width s))
+             (height (glyph-string-height s))
+             (token (glyph-string-face s))
+             (foreground (face-token-foreground token))
+             (background (face-token-background token))
+             (description (face-token-font-description token))
+             (descent (face-token-font-descent token))
+             (unit *cell-width*)
+             (right (if window
+                        (if (eq? area 'text)
+                            (+ (window-box-left window)
+                               (window-box-width window))
+                            (* unit (+ (window-left window)
+                                       (window-width window))))
+                        (car (pgtk-allocated-pixels d))))
+             (clip (and (eq? area 'text)
+                        (pgtk-text-area-clip d window))))
+        (when cr
+          (with-pgtk-clip
+           d clip
+           (lambda ()
+             ;; The cells this run owns: the face's background, or the
+             ;; frame's, up to `background-width` and the window's edge.
+             (let* ((fill-w (min (max 0 bg-width) (max 0 (- right x)))))
+               (when (> fill-w 0)
+                 (apply cairo-set-source-rgb
+                        cr (or background
+                               (colour->rgb
+                                (face-attribute 'default ':background))
+                               (list 1.0 1.0 1.0)))
+                 (cairo-rectangle cr x y fill-w height)
+                 (cairo-fill cr)
+                 ;; The last grid cell's sub-cell remainder belongs to
+                 ;; the row whose face reaches the frame's edge; the
+                 ;; same host adaptation `%pgtk-write-run` makes.
+                 (let* ((grid (car (pgtk-cells d)))
+                        (alloc (car (pgtk-allocated-pixels d)))
+                        (rest-px (- alloc (* *cell-width* grid))))
+                   (when (and (> rest-px 0)
+                              (= (+ x fill-w) (* *cell-width* grid)))
+                     (cairo-rectangle cr (+ x fill-w) y rest-px height)
+                     (cairo-fill cr)))))
+             (let* ((range (glyph-string-glyph-range s))
+                    (first (car range))
+                    (vec (vector-ref (glyph-row-glyphs-areas row) area-num))
+                    (g0 (and (integer? first)
+                             (>= first 0)
+                             (< first (vector-length vec))
+                             (vector-ref vec first)))
+                    (type (and g0 (glyph-type g0))))
+               (if (eq? type glyph-type-stretch)
+                   ;; `pgtk_draw_stretch_glyph_string`: the background is
+                   ;; the whole glyph - there is no text to paint.
+                   #t
+                   (when (eq? type glyph-type-char)
+                     (let* ((nchars (glyph-string-nchars s))
+                            (chars (glyph-string-char2b s))
+                            (room (max 0 (- right x)))
+                            (parts
+                             (let build ((k 0) (acc '()) (n 0))
+                               (if (or (>= k nchars) (>= n room))
+                                   (reverse acc)
+                                   (let* ((code (if (< k (vector-length chars))
+                                                    (vector-ref chars k)
+                                                    32))
+                                          (g (if (and (integer? first)
+                                                      (< (+ first k)
+                                                         (vector-length vec)))
+                                                 (vector-ref vec (+ first k))
+                                                 g0))
+                                          (w (glyph-pixel-width g))
+                                          (str (glyph-char->string code)))
+                                     ;; A zero-width glyph - a combining
+                                     ;; mark - joins the previous cluster.
+                                     (if (and (= w 0) (pair? acc))
+                                         (build (+ k 1)
+                                                (cons (cons (string-append
+                                                             (caar acc) str)
+                                                            (cdar acc))
+                                                      (cdr acc))
+                                                n)
+                                         (build (+ k 1)
+                                                (cons (cons str w) acc)
+                                                (+ n w))))))))
+                       (when (pair? parts)
+                         (apply cairo-set-source-rgb
+                                cr (or foreground
+                                       (colour->rgb
+                                        (face-attribute 'default ':foreground))
+                                       (list 0.0 0.0 0.0)))
+                         (let* ((run-w (let sum ((ps parts) (w 0))
+                                         (if (null? ps) w
+                                             (sum (cdr ps) (+ w (cdar ps))))))
+                                (joined (apply string-append
+                                               (map car parts))))
+                           (unless (and (> (string-length joined) 1)
+                                        (pgtk-show-text-run!
+                                         d joined x ybase description run-w))
+                             (let loop ((ps parts) (px x))
+                               (when (pair? ps)
+                                 (pgtk-show-text! d (caar ps) px ybase
+                                                  description)
+                                 (loop (cdr ps) (+ px (cdar ps))))))))
+               ;; `pgtk_draw_glyph_string`'s underline, at the string's
+               ;; own baseline (which `fill_glyph_string` moved by the
+               ;; glyph's voffset).
+               (%pgtk-draw-underline cr x y width (- ybase y) height
+                                     descent token foreground ybase))))))))))
 
     (define-method (cursor-to! (d <pgtk-display>) window vpos hpos)
       ;; A window system has no terminal cursor to move: the cursor is

@@ -47568,3 +47568,57 @@ Tests on the switched tree: `pgtk-test` 236, `tty-editor-test` 437,
 `tab-bar-test` 56, `mouse-test` 97, `scroll-bar-test` 73,
 `fringe-test` 33, `xdisp-reuse-test` 83, `xdisp-iterator-test` 131,
 `window-test` 51, `window-display-test` 38, `loadup-test` 16.
+
+## 2026-12-25 (redisplay repair, Phase 4c) — direct backend glyph-string painters
+
+The backend `draw-glyph-string` methods are now direct ports of the
+draw hooks rather than adapters over `write-glyphs!`:
+
+- `term.scm`'s method writes one already-split glyph string straight
+  through the terminal writer (`tty_write_glyphs_1`'s face bracketing,
+  cursor addressing, clipping to the window's body rectangle and
+  `cmplus`/`cmcheckmagic`), taking the scalar position, face and glyph
+  run from the `<glyph-string>` instead of re-splitting the row.
+- `pgtk.scm`'s method follows `pgtk_draw_glyph_string`
+  (`pgtkterm.c:2549`) for the supported glyph kinds: it fills the
+  background over the glyph string's `background-width` (including the
+  frame's sub-cell remainder when the run reaches the frame's grid
+  edge), shapes and draws the character run on the string's own
+  `ybase` (so `voffset` from `(raise ...)` is honoured), paints
+  stretch glyphs as background only as
+  `pgtk_draw_stretch_glyph_string` does, and places the underline at
+  the string's `ybase`/`font` metric through the shared underline
+  helper. The window text box clip is applied around the whole string.
+  A character run's Pango-shaping fast path and per-glyph fallback remain
+  the ones the old run writer used.
+- `test-display.scm` keeps its recording adapter (it is a test double,
+  not a display backend).
+
+Named departures and gaps:
+
+- **Boxes, overline and strike-through are not painted on text rows.**
+  The pgtk token carries only foreground/background/bold/underline/font;
+  the iterator's box-run flags (`it->face_box_p`, `start_of_box_run_p`,
+  `end_of_box_run_p`) and `produce_glyphs`' `IT_APPLY_FACE_BOX` metrics
+  are not carried. Mode-line/tab-line boxes remain drawn by
+  `draw-mode-line!`/`draw-box!` around cell runs. A face with only
+  `:box`, `:overline` or `:strike-through` still realizes to token 0.
+- **The cursor highlight modes are not carried in the draw call**:
+  `DRAW_CURSOR`, `DRAW_MOUSE_FACE` and `DRAW_INVERSE_VIDEO` are not
+  produced by this renderer's `draw_glyphs` calls (they are handled by
+  the cursor painter and the mode-line writer); the Gtk method paints a
+  string as normal text. Stipple/alpha-background and the box-line
+  text offset are likewise absent.
+- **Overhangs, images, compositions, xwidgets and bidi** remain the
+  Phase 4a gaps; text runs have no computed left/right overhang, so
+  `draw_glyphs` builds no overlap lists.
+- **Notice-overwritten-cursor** is not called. This renderer erases the
+  painted cursor before every frame update and redraws it after the
+  window loop, so there is no live cursor for an update to overwrite.
+
+Verification on the switched tree: `pgtk-test` 236, `tty-editor-test`
+437, `xdisp-draw-test` 11; the plus `xdisp-reuse` 83, `xdisp-iterator`
+131, `mode-line-test` 98, `tab-line-test` 38, `tab-bar-test` 56,
+`mouse-test` 97, `scroll-bar-test` 73, `fringe-test` 33, `window-test`
+51, `window-display-test` 38, `loadup-test` 16 (last full battery 317
+suites before Phase 4).

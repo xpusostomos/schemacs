@@ -33117,3 +33117,33 @@ pixel tests (`pgtk-test` 236, `tty-editor-test` 437, `xdisp-draw-test`
 and compiled. The full suite battery was last run green at 317 suites
 before the draw-path addendum. A running editor keeps its code - restart
 before looking.
+
+# Handoff - redisplay repair Phase 4c: direct backend glyph-string painters
+# (2026-12-25)
+
+The two production backends now paint glyph strings directly rather than
+adapting through `write-glyphs!`:
+
+- `schemacs/ui/tty/term.scm`'s `draw-glyph-string` writes one-glyph-
+  string run through the terminal writer with the same window clip,
+  face bracketing and `cmplus`/`cmcheckmagic` as `tty_write_glyphs_1`.
+- `schemacs/ui/gtk/pgtk.scm`'s `draw-glyph-string` follows
+  `pgtk_draw_glyph_string` (`pgtkterm.c:2549`) for character and stretch
+  glyphs: background over `background-width` (plus the frame remainder),
+  Pango run shaping at the string's `ybase` (honouring `voffset`),
+  stretch as background only, underline at the string's `ybase`.
+- `xdisp.scm`'s `draw-glyph-row!` comment corrected; `test-display.scm`
+  deliberately remains a recording adapter.
+
+**Named gaps, unchanged and now in DEPARTURES.md's Phase 4c section:**
+text-row `:box`/`:overline`/`:strike-through` are not painted (the token
+does not carry them and the iterator's box-run flags / `IT_APPLY_FACE_BOX`
+metrics are absent), `DRAW_CURSOR`/`DRAW_MOUSE_FACE`/`DRAW_INVERSE_VIDEO`
+paint modes, overhangs/images/compositions/bidi, and
+`notice_overwritten_cursor` (the renderer erases/repaints the cursor
+around every frame update, so there is no live cursor to notice).
+
+Tests on the switched tree: `xdisp-draw-test` 11, `pgtk-test` 236,
+`tty-editor-test` 437, plus the display suites. `imports.scm` unchanged.
+The pty battery is owed and runs alone, on request. A running editor
+keeps its code - restart and `make install-local` before judging.

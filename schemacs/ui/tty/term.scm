@@ -99,6 +99,7 @@
           glyph-row-glyphs-areas
           glyph-area-left-margin glyph-area-right-margin
           glyph-string-row glyph-string-w glyph-string-area glyph-string-x
+          glyph-string-y glyph-string-face
           glyph-string-glyph-range)
     ;; Opening a terminal runs `startup.el`'s color and face
     ;; initialization against it.
@@ -1364,23 +1365,6 @@
               (cmcheckmagic cm)
               (loop end (+ col taken)))))))
 
-    (define-method (draw-glyph-string (d <tty-display>) s)
-      ;; GNU Emacs's terminal glyph-string painter (`struct
-      ;; redisplay_interface`'s `draw_glyph_string`, the `tty_draw_glyph_string`
-      ;; side of the draw path). `draw_glyphs` has already split the
-      ;; row into one-face glyph strings, so this hands the string's
-      ;; slice of the row to the terminal's row writer - which clips it
-      ;; to the window and brackets the face exactly as `term.c` does.
-      ;;--------------------------------------------------------------
-      (let* ((row (glyph-string-row s))
-             (area-num (glyph-string-area s))
-             (area (cond ((= area-num glyph-area-left-margin) 'left-margin)
-                         ((= area-num glyph-area-right-margin) 'right-margin)
-                         (else 'text)))
-             (range (glyph-string-glyph-range s))
-             (vec (vector-ref (glyph-row-glyphs-areas row) area-num)))
-        (write-glyphs! d (glyph-string-w s) row area (glyph-string-x s)
-                       vec (cdr range) (car range))))
 
     (define (%cm-plus n)
       ;; `cmplus (tty, n)` (`cm.h`) - where the cursor is now that N
@@ -1400,6 +1384,66 @@
                  (set-cm-curX! cm 0)
                  (set-cm-curY! cm (+ (cm-curY cm) 1)))
                 (else (set-cm-curX! cm (- nx 1)))))))
+
+    (define-method (draw-glyph-string (d <tty-display>) s)
+      ;; GNU Emacs's terminal glyph-string painter (`tty_draw_glyph_string`,
+      ;; `term.c`, through the terminal `draw_glyph_string` hook): write
+      ;; one already-split glyph string - one face run - through the
+      ;; terminal writer, clipping it to the window and bracketting the
+      ;; face as `tty_write_glyphs_1` does.
+      ;;
+      ;; A terminal has no background, underline or box painting beyond
+      ;; `turn_on_face`; the cells are exactly the glyphs up to the
+      ;; window's right edge.
+      ;;--------------------------------------------------------------
+      (let* ((row (glyph-string-row s))
+             (window (glyph-string-w s))
+             (area-num (glyph-string-area s))
+             (area (cond ((= area-num glyph-area-left-margin) 'left-margin)
+                         ((= area-num glyph-area-right-margin) 'right-margin)
+                         (else 'text)))
+             (x (glyph-string-x s))
+             (y (glyph-string-y s))
+             (face (glyph-string-face s))
+             (range (glyph-string-glyph-range s))
+             (first (car range))
+             (count (cdr range))
+             (vec (vector-ref (glyph-row-glyphs-areas row) area-num))
+             (caps %terminal)
+             (cm (tty-cm %terminal))
+             (right (if window
+                        (min (cm-cols cm)
+                             (if (eq? area 'text)
+                                 (+ (window-body-left window)
+                                    (window-body-width window))
+                                 (+ (window-left window)
+                                    (window-width window))))
+                        (cm-cols cm)))
+             (room (max 0 (- right x)))
+             (taken (let sum ((j first) (n 0))
+                      (if (or (>= j (+ first count)) (>= n room))
+                          n
+                          (sum (+ j 1)
+                               (+ n (glyph-pixel-width
+                                     (vector-ref vec j)))))))
+             (runner (let build ((j first) (acc '()) (n 0))
+                       (if (or (>= j (+ first count)) (>= n room))
+                           (reverse acc)
+                           (build (+ j 1)
+                                  (cons (glyph-char->string
+                                         (%glyph-char (vector-ref vec j)))
+                                        acc)
+                                  (+ n (glyph-pixel-width
+                                        (vector-ref vec j))))))))
+        (when (and (> count 0) (> room 0) (> taken 0))
+          (cursor-to! d window y x)
+          (tty-highlight-if-desired caps)
+          (when face (tty-turn-on-face face))
+          (%tty-write-string (apply string-append runner))
+          (when face (tty-turn-off-face face))
+          (tty-turn-off-highlight caps)
+          (%cm-plus taken)
+          (cmcheckmagic cm))))
 
     (define-method (clear-end-of-line! (d <tty-display>) window row area x
                                        width token)
