@@ -4095,8 +4095,8 @@
     (define (%pgtk-draw-overline cr x y width token foreground)
       ;; GNU Emacs's `pgtk_draw_glyph_string` overline arm
       ;; (`pgtkterm.c:2755`): a one-pixel line at the string's top. The
-      ;; `overline_line_scaling_flag` thickness and the
-      ;; `overline-margin` extra ascent are not carried.
+      ;; `overline_line_scaling_flag` thickness is not carried; the
+      ;; `overline-margin` extra ascent is applied in `produce_glyphs`.
       ;;--------------------------------------------------------------
       (let ((v (face-token-overline token)))
         (when v

@@ -33158,6 +33158,8 @@ around every frame update, so there is no live cursor to notice).
 Tests on the switched tree: `xdisp-draw-test` 11, `pgtk-test` 243
 (overline/strike-through/box pixel checks), `tty-editor-test` 437, plus
 the display suites; `imports.scm` regenerated (278 libraries, 13691
-names) and compiled. The pty battery is owed and runs alone, on request.
-A running editor keeps its code - restart and `make install-local`
-before judging.
+names) and compiled. Full suite battery (-j 8): 318 suites, every one
+green except `process-test`'s known parallel-load chunking race
+(58 passed, 2 failed; alone 60/60). The pty battery is owed and runs
+alone, on request. A running editor keeps its code - restart and
+`make install-local` before judging.
